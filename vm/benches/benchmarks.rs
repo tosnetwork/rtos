@@ -455,7 +455,10 @@ fn bench_chksignu(c: &mut Criterion) {
     // chksignu/empty: 2.7092 µs -> engine overhead is insignificant
 
     // chksignu insn should cost such amount of gas that the following benchmark
-    // shows roughly the same time as chksignu/dummy
+    // shows roughly the same time as chksignu/dummy. The benches above run at the
+    // engine's default version 0; signature checks beyond the free ones are
+    // charged from version 4, so this one runs at the supported version, where
+    // the dummy loop's gas cannot pay for the checks.
     c.bench_function("chksignu/revised", |b| {
         b.iter(|| {
             let caps = DEFAULT_CAPABILITIES;
@@ -468,6 +471,7 @@ fn bench_chksignu(c: &mut Criterion) {
                     vec![],
                 )
                 .unwrap();
+            engine.set_block_version(rtos_block::SUPPORTED_VERSION);
             let res = engine.execute();
             assert_eq!(
                 rtos_vm::error::tvm_exception_code(&res.unwrap_err()).unwrap(),
