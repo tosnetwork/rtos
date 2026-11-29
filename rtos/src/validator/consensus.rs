@@ -214,7 +214,9 @@ impl SimplexSession for EmulatorSimplexSessionAdapter {
 /// If catchain is ever re-enabled, a nonzero `catchain_max_blocks_coeff` must
 /// be set in ConfigParam 29 first (decision 43): with 0 the block height a
 /// source can reach in a session is unlimited, so a validator could grow its
-/// peers' memory for the whole session.
+/// peers' memory for the whole session. The per-creator delivery gap recorded
+/// beside decision 43 (some creators not reaching some nodes) must be resolved
+/// first as well.
 #[derive(Clone, Debug)]
 pub struct TestOnlyCatchainOptions(CatchainSessionOptions);
 
