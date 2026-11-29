@@ -11,10 +11,15 @@ each point of the operation. Effects are filled only by the pinned C++
 reference (`conformance.py create`); this script never computes an expected
 value.
 
-    vm_dict_depth_contexts.py contexts --profile frozen --seed 1 > ctx.jsonl
-    vm_dict_depth_contexts.py gas-sweep --seed 1 filled.jsonl > sweep.jsonl
+    vm_dict_depth_contexts.py contexts --profile full --seed 1 > ctx.jsonl
+    vm_dict_depth_contexts.py gas-sweep --seed 1 --every 4 filled.jsonl > sweep.jsonl
+    vm_dict_depth_contexts.py gas-sweep --seed 1 --every 0 \
+        --exhaustive 'comb-n1023-canon-[0-9]+/DICTSET/0deepest$' filled.jsonl > deepest.jsonl
 
-Case `i` of a profile depends only on the profile and the seed.
+`full` is the local differential campaign (about 125,000 contexts); `campaign`
+draws random key lengths and shapes from the seed; `regression` is the sample
+frozen in `vm/tests/data/conformance/vm/fixtures/vm-dict-depth.jsonl`. The
+contexts of a profile depend only on the profile and the seed.
 """
 
 from __future__ import annotations
@@ -610,7 +615,9 @@ def values_for_keys(keys: list[str], n: int, rng: random.Random, mode: str) -> d
     return items
 
 
-FROZEN_LENGTHS = (0, 1, 2, 3, 7, 8, 15, 16, 31, 32, 63, 64, 127, 128, 255, 256, 257, 511, 512, 767, 1022, 1023)
+FULL_LENGTHS = (0, 1, 2, 3, 7, 8, 15, 16, 31, 32, 63, 64, 127, 128, 255, 256, 257, 511, 512, 767, 1022, 1023)
+REGRESSION_LENGTHS = (0, 1, 2, 8, 64, 255, 256, 257, 1022, 1023)
+REGRESSION_SHAPES = ("comb", "combrand", "single", "sparse", "dense", "prefixheavy")
 FIXED_SHAPES = ("comb", "comb0", "combrand", "single", "sparse", "dense", "prefixheavy", "halfcomb")
 PFX_SHAPES = ("pfxcomb", "pfxcombrand", "pfxsparse")
 
@@ -619,11 +626,21 @@ def generate(profile: str, seed: int, out) -> int:
     em = Emitter(out)
     rng = random.Random(f"{profile}:{seed}")
     ops = fixed_ops()
-    if profile == "frozen":
-        plans = [(n, shape) for n in FROZEN_LENGTHS for shape in FIXED_SHAPES]
-        pfx_plans = [(n, shape) for n in FROZEN_LENGTHS for shape in PFX_SHAPES]
+    pfx_rates = (1.0, 0.5)
+    sparse_corruptions = False
+    if profile == "full":
+        plans = [(n, shape) for n in FULL_LENGTHS for shape in FIXED_SHAPES]
+        pfx_plans = [(n, shape) for n in FULL_LENGTHS for shape in PFX_SHAPES]
         deep_rate, shallow_rate = 1.0, 0.35
         corrupt_lengths = (8, 64, 256, 1023)
+    elif profile == "regression":
+        # the frozen regression family: every class above, sampled
+        plans = [(n, shape) for n in REGRESSION_LENGTHS for shape in REGRESSION_SHAPES]
+        pfx_plans = [(n, shape) for n in REGRESSION_LENGTHS for shape in PFX_SHAPES]
+        deep_rate, shallow_rate = 0.12, 0.03
+        pfx_rates = (0.3, 0.15)
+        corrupt_lengths = (8, 1023)
+        sparse_corruptions = True
     elif profile == "campaign":
         lengths = [rng.randint(0, 1023) for _ in range(40)] + [1023, 1022, 1, 0]
         plans = [(n, rng.choice(FIXED_SHAPES)) for n in lengths for _ in range(3)]
@@ -665,7 +682,7 @@ def generate(profile: str, seed: int, out) -> int:
             except ValueError:
                 continue
             emit_pfx(em, f"{profile}{seed}-{shape}-n{n}-{variant}-{idx}", root, n, keys, vrng,
-                     1.0 if variant == "canon" else 0.5)
+                     pfx_rates[0] if variant == "canon" else pfx_rates[1])
     # malformed nodes at varied depths of the deepest dictionaries
     for n in corrupt_lengths:
         crng = random.Random(f"{profile}:{seed}:corrupt:{n}")
@@ -673,7 +690,9 @@ def generate(profile: str, seed: int, out) -> int:
         root = build_fixed({k: Value(ubits(0xB2, 8)) for k in keys}, n, Encoder())
         pkeys = sorted({"1" * i + "0" for i in range(n)} | {"1" * n})
         proot = build_pfx({k: Value(ubits(0xB2, 8)) for k in pkeys}, n, Encoder())
-        for depth in sorted({0, 1, n // 2, max(0, n - 2), max(0, n - 1), n, crng.randrange(n + 1)}):
+        depths = {0, n // 2, n} if sparse_corruptions else {
+            0, 1, n // 2, max(0, n - 2), max(0, n - 1), n, crng.randrange(n + 1)}
+        for depth in sorted(depths):
             for kind in CORRUPTIONS:
                 bad = corrupt(root, "1" * depth, kind, n - depth)
                 tag = f"{profile}{seed}-corrupt-n{n}-d{depth}-{kind}"
@@ -767,7 +786,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     gen = sub.add_parser("contexts", help="emit dictionary contexts")
-    gen.add_argument("--profile", choices=("frozen", "campaign"), required=True)
+    gen.add_argument("--profile", choices=("full", "regression", "campaign"), required=True)
     gen.add_argument("--seed", type=int, required=True)
     sweep = sub.add_parser("gas-sweep", help="emit lowered gas limits for filled fixtures")
     sweep.add_argument("--seed", type=int, required=True)
