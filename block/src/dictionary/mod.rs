@@ -1403,6 +1403,17 @@ fn count_internal<T: HashmapType + ?Sized>(
     Ok(true)
 }
 
+/// A fork passed on the way down to the key being set: what rebuilding it
+/// around a changed child needs.
+struct SetFork {
+    label: SliceData,
+    bit_len: usize,
+    is_leaf: bool,
+    /// The fork's contents after its label, with both child references.
+    builder: BuilderData,
+    next_index: usize,
+}
+
 struct HashmapInserter<'a, T: HashmapType + ?Sized> {
     leaf: &'a BuilderData,
     gas_consumer: &'a mut dyn GasConsumer,
@@ -1415,126 +1426,118 @@ impl<'a, T: HashmapType + ?Sized> HashmapInserter<'a, T> {
         Self { leaf, gas_consumer, mode, phantom: PhantomData::<T> }
     }
 
-    /// Puts element to required branch by looking at first bit
-    fn put_to_fork_with_mode(
-        &mut self,
-        builder: &mut BuilderData,
-        bit_len: usize,
-        mut key: SliceData,
-    ) -> Leaf {
-        if builder.references_used() != 2 {
-            fail!(ExceptionCode::CellUnderflow)
-        }
-        let next_index = key.get_next_bit_int()?;
-        let mut cell = builder.references()[next_index].clone();
-        let bit_len = bit_len.checked_sub(1).ok_or(ExceptionCode::CellUnderflow)?;
-        let result = self.put_to_node_with_mode(&mut cell, bit_len, key);
-        builder.replace_reference_cell(next_index, cell);
-        result
-    }
-
-    /// Continues or finishes search of place
+    /// Sets the key in the subtree `cell` (of `bit_len`-bit keys) as the mode
+    /// allows and returns the old value; `cell` becomes the new subtree when it
+    /// changed. Unchanged on error.
+    ///
+    /// Iterative, with an explicit stack of the forks passed (at most one per
+    /// key bit), so the depth of the dictionary does not consume thread stack.
+    /// Cells are loaded on the way down and created on the way up, and errors
+    /// raised, in the order of the recursive reference algorithm.
     fn put_to_node_with_mode(&mut self, cell: &mut Cell, bit_len: usize, key: SliceData) -> Leaf {
-        let mut result = Ok(None);
-        let mut slice = self.gas_consumer.load_cell(cell.clone())?;
-        let label = LabelReader::read_label(&mut slice, bit_len)?;
-        T::check_node(&slice, label.remaining_bits(), bit_len)?;
-        if label == key {
-            // replace existing leaf
-            if T::is_leaf(&mut slice) {
-                result = Ok(Some(slice));
-                if self.mode.bit(REPLACE) {
-                    *cell = self.gas_consumer.finalize_cell(
-                        T::make_cell_with_label_and_builder(&key, bit_len, true, self.leaf)?,
-                    )?;
-                }
-            } else {
-                fail!(ExceptionCode::FatalError)
-            }
-        } else if label.is_empty_bitstring() {
-            // 1-bit edge
-            let is_leaf = T::is_leaf(&mut slice);
-            let mut builder = slice.as_builder()?;
-            match self.put_to_fork_with_mode(&mut builder, bit_len, key)? {
-                None => {
-                    if self.mode.bit(ADD) {
-                        *cell = self.gas_consumer.finalize_cell(
-                            T::make_cell_with_label_and_builder(
-                                &label, bit_len, is_leaf, &builder,
-                            )?,
-                        )?;
-                    }
-                }
-                Some(val) => {
-                    if self.mode.bit(REPLACE) {
-                        *cell = self.gas_consumer.finalize_cell(
-                            T::make_cell_with_label_and_builder(
-                                &label, bit_len, is_leaf, &builder,
-                            )?,
-                        )?;
-                    }
-                    result = Ok(Some(val));
-                }
-            }
-        } else {
-            match SliceData::common_prefix(&label, &key) {
-                (_, _, None) => {
-                    // variable length: key shorter than edge
-                    if self.mode.bit(ADD) {
-                        let is_leaf = T::is_leaf(&mut slice);
-                        *cell = self.gas_consumer.finalize_cell(
-                            T::make_cell_with_label_and_data(&label, bit_len, is_leaf, &slice)?,
-                        )?;
-                    }
-                }
-                (label_prefix, Some(label_remainder), Some(key_remainder)) => {
-                    if self.mode.bit(ADD) {
-                        let b = self.slice_edge(
-                            slice,
-                            bit_len,
-                            label_prefix.unwrap_or_default(),
-                            label_remainder,
-                            key_remainder,
-                        )?;
-                        *cell = self.gas_consumer.finalize_cell(b)?;
-                    }
-                }
-                (Some(prefix), None, Some(key_remainder)) => {
-                    // next iteration
-                    let is_leaf = T::is_leaf(&mut slice);
-                    let mut builder = slice.as_builder()?;
-                    result = self.put_to_fork_with_mode(
-                        &mut builder,
-                        bit_len
-                            .checked_sub(prefix.remaining_bits())
-                            .ok_or(ExceptionCode::CellUnderflow)?,
-                        key_remainder,
-                    );
-                    let make_cell = match result {
-                        Ok(None) => self.mode.bit(ADD),
-                        Ok(Some(_)) => self.mode.bit(REPLACE),
-                        _ => false,
-                    };
-                    if make_cell {
-                        *cell = self.gas_consumer.finalize_cell(
-                            T::make_cell_with_label_and_builder(
-                                &label, bit_len, is_leaf, &builder,
-                            )?,
-                        )?;
-                    }
-                }
-                error @ (_, _, _) => {
-                    log::error!(
-                        target: "tvm",
-                        "If we hit this, there's certainly a bug. {:?}. \
-                        Passed: label: {}, key: {} ",
-                        error, label, key
-                    );
+        let mut forks: Vec<SetFork> = Vec::new();
+        let mut node = cell.clone();
+        let mut bit_len = bit_len;
+        let mut key = key;
+        // the deepest node: its new cell when it changed, and the old value
+        let (mut changed, result) = loop {
+            let mut slice = self.gas_consumer.load_cell(node.clone())?;
+            let label = LabelReader::read_label(&mut slice, bit_len)?;
+            T::check_node(&slice, label.remaining_bits(), bit_len)?;
+            // the label bits of a fork the key passes through, and the key below it
+            let (prefix_len, rest) = if label == key {
+                // replace existing leaf
+                if !T::is_leaf(&mut slice) {
                     fail!(ExceptionCode::FatalError)
                 }
+                let mut changed = None;
+                if self.mode.bit(REPLACE) {
+                    changed = Some(self.gas_consumer.finalize_cell(
+                        T::make_cell_with_label_and_builder(&key, bit_len, true, self.leaf)?,
+                    )?);
+                }
+                break (changed, Some(slice));
+            } else if label.is_empty_bitstring() {
+                // 1-bit edge
+                (0, key)
+            } else {
+                match SliceData::common_prefix(&label, &key) {
+                    (_, _, None) => {
+                        // variable length: key shorter than edge
+                        let mut changed = None;
+                        if self.mode.bit(ADD) {
+                            let is_leaf = T::is_leaf(&mut slice);
+                            changed = Some(self.gas_consumer.finalize_cell(
+                                T::make_cell_with_label_and_data(&label, bit_len, is_leaf, &slice)?,
+                            )?);
+                        }
+                        break (changed, None);
+                    }
+                    (label_prefix, Some(label_remainder), Some(key_remainder)) => {
+                        let mut changed = None;
+                        if self.mode.bit(ADD) {
+                            let b = self.slice_edge(
+                                slice,
+                                bit_len,
+                                label_prefix.unwrap_or_default(),
+                                label_remainder,
+                                key_remainder,
+                            )?;
+                            changed = Some(self.gas_consumer.finalize_cell(b)?);
+                        }
+                        break (changed, None);
+                    }
+                    (Some(prefix), None, Some(key_remainder)) => {
+                        // next iteration
+                        (prefix.remaining_bits(), key_remainder)
+                    }
+                    error @ (_, _, _) => {
+                        log::error!(
+                            target: "tvm",
+                            "If we hit this, there's certainly a bug. {:?}. \
+                            Passed: label: {}, key: {} ",
+                            error, label, key
+                        );
+                        fail!(ExceptionCode::FatalError)
+                    }
+                }
+            };
+            // go down the branch of the fork that the key's next bit selects
+            let is_leaf = T::is_leaf(&mut slice);
+            let builder = slice.as_builder()?;
+            let fork_bit_len =
+                bit_len.checked_sub(prefix_len).ok_or(ExceptionCode::CellUnderflow)?;
+            if builder.references_used() != 2 {
+                fail!(ExceptionCode::CellUnderflow)
+            }
+            key = rest;
+            let next_index = key.get_next_bit_int()?;
+            let child = builder.references()[next_index].clone();
+            let child_bit_len = fork_bit_len.checked_sub(1).ok_or(ExceptionCode::CellUnderflow)?;
+            forks.push(SetFork { label, bit_len, is_leaf, builder, next_index });
+            node = child;
+            bit_len = child_bit_len;
+        };
+        // rebuild each fork above a changed subtree whose change the mode allows
+        while let Some(fork) = forks.pop() {
+            let SetFork { label, bit_len, is_leaf, mut builder, next_index } = fork;
+            if let Some(child) = changed.take() {
+                builder.replace_reference_cell(next_index, child);
+            }
+            let make_cell = match result {
+                None => self.mode.bit(ADD),
+                Some(_) => self.mode.bit(REPLACE),
+            };
+            if make_cell {
+                changed = Some(self.gas_consumer.finalize_cell(
+                    T::make_cell_with_label_and_builder(&label, bit_len, is_leaf, &builder)?,
+                )?);
             }
         }
-        result
+        if let Some(root) = changed {
+            *cell = root;
+        }
+        Ok(result)
     }
 
     /// Slices the edge and puts new leaf
