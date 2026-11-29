@@ -1000,21 +1000,25 @@ fn compile_inline_computed_cell(
         par[1].parse::<u64>().map_err(|_| ParameterError::NotSupported.parameter("capabilities"))?
     };
 
-    // initialize and run vm
-    let mut vm = rtos_vm::executor::Engine::with_capabilities(capabilities)
-        .setup(code, None, None, None, vec![])
-        .expect("Failed to load cell data");
-    match vm.execute() {
-        Err(_e) => return Err(OperationError::CellComputeError),
-        Ok(code) => {
-            if code != 0 {
-                return Err(OperationError::CellComputeError);
+    // initialize and run vm, on a thread with the contract execution stack
+    let computed = rtos_vm::run_with_execution_stack("inline-computed-cell", move || {
+        let mut vm = rtos_vm::executor::Engine::with_capabilities(capabilities)
+            .setup(code, None, None, None, vec![])
+            .map_err(|_| OperationError::CellComputeError)?;
+        match vm.execute() {
+            Err(_e) => return Err(OperationError::CellComputeError),
+            Ok(code) => {
+                if code != 0 {
+                    return Err(OperationError::CellComputeError);
+                }
             }
-        }
-    };
+        };
 
-    // get a cell from the top of the stack
-    let cell = vm.stack().get(0)?.as_cell().map_err(|_| OperationError::CellComputeNotACell)?;
+        // get a cell from the top of the stack
+        vm.stack().get(0)?.as_cell().cloned().map_err(|_| OperationError::CellComputeNotACell)
+    });
+    let cell = computed.map_err(|_| OperationError::CellComputeError)??;
+    let cell = &cell;
 
     // pull refs and data from the cell separately
     let mut refs = Vec::new();
@@ -1209,5 +1213,23 @@ impl Engine {
         self.handlers.insert(".INLINE-COMPUTED-CELL", compile_inline_computed_cell);
         self.handlers.insert(".FRAGMENT",             compile_fragment);
         self.handlers.insert(".LOC",                  compile_loc);
+    }
+}
+
+#[cfg(test)]
+mod inline_computed_cell_tests {
+    #[test]
+    fn computed_cell_runs_and_is_inlined() {
+        let source =
+            ".FRAGMENT cell, {\nPUSHINT 171\nNEWC\nSTU 8\nENDC\n}\n.INLINE-COMPUTED-CELL cell, 0\n";
+        let code = crate::compile_code(source).expect("computes the cell");
+        assert_eq!(code.remaining_bits(), 8);
+        assert_eq!(code.get_bits(0, 8).ok(), Some(171));
+    }
+
+    #[test]
+    fn a_failing_computation_is_a_compile_error() {
+        let source = ".FRAGMENT cell, {\nNEWC\nENDC\nTHROW 7\n}\n.INLINE-COMPUTED-CELL cell, 0\n";
+        assert!(crate::compile_code(source).is_err());
     }
 }

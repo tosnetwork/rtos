@@ -157,6 +157,11 @@ fn run_getter(ctx: &Value) -> Result<Value> {
         "stack":output, "missing_library":vm.missing_library().map(|h| format!("{:X}", h))}))
 }
 fn main() -> Result<()> {
+    // Inputs are untrusted or generated and may drive the deepest dictionary
+    // recursion, so every case runs on a thread with the contract execution stack.
+    rtos_vm::run_with_execution_stack("get-method-conformance", serve)?
+}
+fn serve() -> Result<()> {
     let harness = std::env::args().nth(1).unwrap_or_default();
     if harness == "--info" {
         println!("{}", json!({"harnesses":["get_method"]}));
