@@ -31,6 +31,24 @@ const DB_PATH: &str = "../../target/test";
 const NODE_COUNT: usize = 11;
 const NUM_THREADS_PER_NODE: usize = 30;
 const OVERLAY_THREADS: usize = NODE_COUNT;
+/// Latency samples (delivered blocks summed over all nodes) a run collects.
+const TARGET_LATENCY_SAMPLES: usize = 20_000;
+/// Upper bound on the run when the network delivers fewer blocks.
+const MAX_RUN_TIME: Duration = Duration::from_secs(40);
+/// Peak resident memory of the test process, which may run both tests at once.
+/// Measured about 1.4 GiB (in-process) and 1.8 GiB (ADNL) alone and 3.1 GiB
+/// together; running for a fixed 40 s used to reach about 35 GiB per test.
+const MAX_PEAK_RSS_KIB: u64 = 6 * 1024 * 1024;
+
+/// The process's peak resident set size (VmHWM), in KiB.
+fn peak_rss_kib() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .expect("reads /proc/self/status")
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
+        .expect("VmHWM is reported")
+}
 
 fn init_catchain_test_log(test_name: &str) {
     if !is_test_logging_enabled() {
@@ -286,21 +304,39 @@ fn test_catchain_network(
 
     //instances[0].catchain.request_new_block(SystemTime::now());
 
-    std::thread::sleep(std::time::Duration::from_secs(40));
+    // Each delivered block makes every listener produce another one 10 ms
+    // later, so the block rate, and with it memory, grows for as long as the
+    // network runs. Run until enough blocks were delivered to measure latency,
+    // not for a fixed time.
+    let deadline = std::time::Instant::now() + MAX_RUN_TIME;
+    while std::time::Instant::now() < deadline
+        && instances.iter().map(|instance| instance.latencies.lock().len()).sum::<usize>()
+            < TARGET_LATENCY_SAMPLES
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
 
     for instance in &instances {
         instance.catchain.stop();
     }
 
     let mut all_latencies = Vec::new();
-    for instance in instances {
+    for (i, instance) in instances.into_iter().enumerate() {
         let mut latencies = instance.latencies.lock();
+        assert!(!latencies.is_empty(), "node {i} processed no blocks");
         all_latencies.append(&mut latencies);
     }
 
     all_latencies.sort();
 
     assert!(!all_latencies.is_empty());
+
+    let peak_rss_kib = peak_rss_kib();
+    log::info!("Peak RSS: {} MiB", peak_rss_kib / 1024);
+    assert!(
+        peak_rss_kib <= MAX_PEAK_RSS_KIB,
+        "peak RSS {peak_rss_kib} KiB exceeds {MAX_PEAK_RSS_KIB} KiB"
+    );
 
     if !all_latencies.is_empty() {
         let len = all_latencies.len();
