@@ -20,7 +20,6 @@ use std::{
 use storage::archives::bounded_read::ArchiveReadLimits;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-const MAX_LIVE_REPAIRS: usize = 4;
 const MAX_ARTIFACT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STATE_CELLS: usize = 1_000_000;
 const MAX_STATE_DEPTH: usize = 4096;
@@ -127,9 +126,8 @@ fn check_domain(engine: &Engine, request: &McFinalRepairRequest) -> Result<()> {
 
 fn admit(engine: &Arc<Engine>, request: &McFinalRepairRequest) -> Result<Admission> {
     check_domain(engine.as_ref(), &request)?;
-    static CAPACITY: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    let permit = CAPACITY
-        .get_or_init(|| Arc::new(Semaphore::new(MAX_LIVE_REPAIRS)))
+    let permit = EngineOperations::admission_limits(engine.as_ref())
+        .mc_repairs
         .clone()
         .try_acquire_owned()
         .map_err(|_| error!("MC repair capacity exhausted"))?;

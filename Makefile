@@ -73,10 +73,22 @@ test-ci_run-%:
 test-%:
 	@cargo test $(what) $(config) --package rtos_$* -- --nocapture
 
-test-adnl:
+# Multi-command test targets are split into one target per command, so that
+# `make -k test` still runs the later commands after an earlier one fails. The
+# aggregate targets keep an empty recipe so the `test-%` pattern does not apply.
+test-adnl: test-adnl-adnl test-adnl-overlay test-adnl-rldp test-adnl-quic
+	@:
+
+test-adnl-adnl:
 	@cargo test test_adnl_$(what) $(config) --package adnl --features "client,server,node,telemetry" -- --nocapture
+
+test-adnl-overlay:
 	@cargo test test_overlay_$(what) $(config) --package adnl --features "client,server,node" -- --nocapture
+
+test-adnl-rldp:
 	@cargo test test_rldp_$(what) $(config) --package adnl --features "client,server,node,debug" -- --nocapture
+
+test-adnl-quic:
 	@cargo test test_quic_$(what) $(config) --package adnl --features "client,server,node,telemetry" -- --nocapture
 
 test-catchain:
@@ -85,7 +97,12 @@ test-catchain:
 test-consensus-common:
 	@cargo test $(what) $(config) --package consensus-common -- --nocapture
 
-test-rtos: test-storage test-catchain test-consensus-common test-simplex test-validator_session
+# The node binaries are a sibling prerequisite rather than this target's own
+# recipe: under `make -k` a failed package must not skip them.
+test-rtos: test-storage test-catchain test-consensus-common test-simplex test-validator_session test-rtos-bins
+	@:
+
+test-rtos-bins:
 	@cargo test $(what) $(config) --bins --features "ci_run" -- --nocapture
 
 test-rtosctl:
@@ -100,8 +117,13 @@ test-simplex:
 test-storage:
 	@cargo test $(what) $(config) --package storage -- --nocapture
 
-test-tl:
+test-tl: test-tl-codegen test-tl-api
+	@:
+
+test-tl-codegen:
 	@cargo test $(what) $(config) --package rtos_tl_codegen -- --nocapture
+
+test-tl-api:
 	@cargo test $(what) $(config) --package rtos_api -- --nocapture
 
 test-emulator:

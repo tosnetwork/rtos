@@ -172,7 +172,8 @@ jobs:
         run: bash ci/run_with_resources.sh build-bins cargo test --release --bins --features ci_run --no-run
 
       - name: Run cargo tests
-        run: bash ci/run_with_resources.sh full-tests env NODE_SKIP_TEST_LOGS=yes make test
+        # Every package runs even after a failure; the failures are listed at the end.
+        run: bash ci/run_with_resources.sh full-tests env NODE_SKIP_TEST_LOGS=yes bash ci/run_all_tests.sh
 
       - name: Retain test resource evidence
         if: always()

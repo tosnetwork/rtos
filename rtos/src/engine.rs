@@ -122,6 +122,7 @@ struct EngineOwners {
 
 pub struct Engine {
     pub(crate) served_masterchain: crate::served_masterchain::ServedMasterchain,
+    pub(crate) admission_limits: crate::engine_traits::AdmissionLimits,
     #[cfg(test)]
     state_db_stop_started: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -961,6 +962,7 @@ impl Engine {
                 let candidate_db = CandidateDbPool::with_path(db.db_root_dir()?);
                 let engine = Arc::new(Engine {
                     served_masterchain: Default::default(),
+                    admission_limits: Default::default(),
                     #[cfg(test)]
                     parent_apply_test_gate: std::sync::Mutex::new(None),
                     #[cfg(test)]
