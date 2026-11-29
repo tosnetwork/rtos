@@ -542,7 +542,7 @@ impl ConsensusFactory {
     /// Returns a `SessionHolderPtr` for direct access to `SessionHolder` methods.
     #[allow(clippy::too_many_arguments)]
     pub fn create_catchain_based_session(
-        base_options: &CatchainSessionOptions,
+        base_options: &TestOnlyCatchainOptions,
         session_id: &SessionId,
         nodes: Vec<SessionNode>,
         local_key: &PrivateKey,
@@ -554,7 +554,7 @@ impl ConsensusFactory {
         is_masterchain: bool,
     ) -> consensus_common::Result<SessionHolderPtr> {
         let mut options =
-            Self::configure_catchain_options(base_options.clone(), nodes.len(), is_masterchain);
+            Self::configure_catchain_options((**base_options).clone(), nodes.len(), is_masterchain);
         // Disable callback thread - ValidatorSessionListener has its own
         options.use_callback_thread = false;
 
@@ -826,7 +826,9 @@ impl ConsensusFactory {
 
     /// Create a catchain-based consensus session
     #[allow(clippy::too_many_arguments)]
-    pub fn create_catchain_session(
+    /// Reached only from `create_catchain_based_session`, whose options only
+    /// tests can construct.
+    fn create_catchain_session(
         options: &CatchainSessionOptions,
         session_id: &SessionId,
         nodes: Vec<SessionNode>,
@@ -851,6 +853,7 @@ impl ConsensusFactory {
     }
 
     /// Create a single-node catchain session (for testing/development)
+    #[cfg(test)]
     pub fn create_single_node_catchain_session(
         options: &CatchainSessionOptions,
         session_id: &SessionId,
