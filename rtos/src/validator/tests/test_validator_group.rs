@@ -11,7 +11,7 @@
  */
 
 use super::*;
-use crate::validator::consensus::ConsensusCommonFactory;
+use crate::validator::consensus::{ConsensusCommonFactory, TestOnlyCatchainOptions};
 use rtos_block::{
     signature::SigPubKey, validators::ValidatorDescr, Ed25519KeyOption, KeyId, Serializable,
     ZeroizingBytes,
@@ -387,7 +387,7 @@ fn make_catchain_group_for_cas_tests() -> Arc<ValidatorGroup> {
         UInt256::rand(),
         validator_set,
         0,
-        ConsensusOptions::Catchain(Default::default()),
+        ConsensusOptions::Catchain(TestOnlyCatchainOptions::new(Default::default())),
         Arc::new(DummyEngine),
         false,
         None,
