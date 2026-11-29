@@ -298,6 +298,27 @@ impl SliceData {
     }
 }
 
+/// A fork passed on the way down to a key, kept to resume the search in its
+/// other branch when nothing is found below.
+struct NearFork {
+    cursor: SliceData,
+    /// `path` length before the branch bit of this fork.
+    path_len: usize,
+    key_bit: usize,
+    /// The branch that holds the nearer keys when the key's own branch has none.
+    next: usize,
+    /// Key bits below this fork.
+    bit_len: usize,
+}
+
+/// Finds the next or previous key of `key` (or `key` itself when `eq`),
+/// appending the key found to `path`.
+///
+/// Iterative, with an explicit stack of the forks passed (at most one per key
+/// bit), so the depth of the dictionary does not consume thread stack. Cells
+/// are loaded, and errors raised, in the order of the recursive reference
+/// algorithm: down to the key, then up to the nearest fork whose other branch
+/// is on the searched side, then down that branch to its extreme key.
 #[allow(clippy::too_many_arguments)]
 pub fn find_leaf<T: HashmapType + ?Sized>(
     mut data: Cell,
@@ -306,72 +327,73 @@ pub fn find_leaf<T: HashmapType + ?Sized>(
     mut key: SliceData,
     next_index: usize,
     eq: bool,
-    signed_int: bool,
+    mut signed_int: bool,
     gas_consumer: &mut dyn GasConsumer,
 ) -> Result<Option<SliceData>> {
-    let mut cursor = gas_consumer.load_cell(data.clone())?;
-    let label = LabelReader::read_label(&mut cursor, bit_len)?;
-    T::check_node(&cursor, label.remaining_bits(), bit_len)?;
-    match SliceData::common_prefix(&key, &label) {
-        (_, None, Some(_)) => fail!(ExceptionCode::DictionaryError),
-        (prefix_opt, Some(remainder), Some(_)) => {
-            // hm_edge is sliced
-            let key_bit = remainder.get_bit(0)? as usize;
-            let next = match signed_int && path.is_empty() && prefix_opt.is_none() {
-                false => next_index,
-                true => 1 - next_index,
-            };
-            if key_bit != next {
-                Ok(None)
-            } else {
-                get_min_max::<T>(data, path, bit_len, next_index, next, gas_consumer)
+    let mut forks: Vec<NearFork> = Vec::new();
+    // the result of the deepest node reached
+    let mut found = loop {
+        let mut cursor = gas_consumer.load_cell(data.clone())?;
+        let label = LabelReader::read_label(&mut cursor, bit_len)?;
+        T::check_node(&cursor, label.remaining_bits(), bit_len)?;
+        match SliceData::common_prefix(&key, &label) {
+            (_, None, Some(_)) => fail!(ExceptionCode::DictionaryError),
+            (prefix_opt, Some(remainder), Some(_)) => {
+                // hm_edge is sliced
+                let key_bit = remainder.get_bit(0)? as usize;
+                let next = match signed_int && path.is_empty() && prefix_opt.is_none() {
+                    false => next_index,
+                    true => 1 - next_index,
+                };
+                if key_bit != next {
+                    break None;
+                }
+                break get_min_max::<T>(data, path, bit_len, next_index, next, gas_consumer)?;
             }
-        }
-        (_, None, None) => {
-            if eq {
-                // same leaf found
+            (_, None, None) => {
+                if eq {
+                    // same leaf found
+                    path.append_bytestring(&label)?;
+                    break Some(cursor);
+                }
+                break None;
+            }
+            (prefix_opt, Some(remainder), None) => {
+                // label fully in key
+                if !T::is_fork(&mut cursor)? {
+                    fail!(ExceptionCode::DictionaryError)
+                }
+                let next = match signed_int && path.is_empty() && prefix_opt.is_none() {
+                    false => next_index,
+                    true => 1 - next_index,
+                };
                 path.append_bytestring(&label)?;
-                Ok(Some(cursor))
-            } else {
-                Ok(None)
+                key = remainder;
+                let key_bit = key.get_next_bit_int()?;
+                bit_len = bit_len
+                    .checked_sub(label.remaining_bits() + 1)
+                    .ok_or(ExceptionCode::CellUnderflow)?;
+                let path_len = path.length_in_bits();
+                path.append_bit_bool(key_bit == 1)?;
+                data = cursor.reference(key_bit)?;
+                signed_int = false;
+                forks.push(NearFork { cursor, path_len, key_bit, next, bit_len });
             }
         }
-        (prefix_opt, Some(remainder), None) => {
-            // label fully in key
-            if !T::is_fork(&mut cursor)? {
-                fail!(ExceptionCode::DictionaryError)
-            }
-            let next = match signed_int && path.is_empty() && prefix_opt.is_none() {
-                false => next_index,
-                true => 1 - next_index,
-            };
-            path.append_bytestring(&label)?;
-            key = remainder;
-            let key_bit = key.get_next_bit_int()?;
-            bit_len = bit_len
-                .checked_sub(label.remaining_bits() + 1)
-                .ok_or(ExceptionCode::CellUnderflow)?;
-            let length_in_bits = path.length_in_bits();
-            path.append_bit_bool(key_bit == 1)?;
-            let res = find_leaf::<T>(
-                cursor.reference(key_bit)?,
-                path,
-                bit_len,
-                key,
-                next_index,
-                eq,
-                false,
-                gas_consumer,
-            )?;
-            if res.is_some() || key_bit != next {
-                return Ok(res);
-            }
-            path.trunc(length_in_bits)?;
-            path.append_bit_bool(key_bit == 0)?;
-            data = cursor.reference(1 - key_bit)?;
-            get_min_max::<T>(data, path, bit_len, next_index, next_index, gas_consumer)
+    };
+    while let Some(fork) = forks.pop() {
+        if found.is_some() {
+            break;
         }
+        if fork.key_bit != fork.next {
+            continue;
+        }
+        path.trunc(fork.path_len)?;
+        path.append_bit_bool(fork.key_bit == 0)?;
+        let other = fork.cursor.reference(1 - fork.key_bit)?;
+        found = get_min_max::<T>(other, path, fork.bit_len, next_index, next_index, gas_consumer)?;
     }
+    Ok(found)
 }
 
 /// search min or max element from current subtree. Append path and returns element if found
