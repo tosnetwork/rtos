@@ -224,6 +224,11 @@ impl Replay {
 }
 
 fn main() -> Result<()> {
+    // Inputs are untrusted or generated and may drive the deepest dictionary
+    // recursion, so every case runs on a thread with the contract execution stack.
+    rtos_vm::run_with_execution_stack("stateful-block-replay", serve)?
+}
+fn serve() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     ensure!(args.is_empty() || args == ["--inspect"], "expected no arguments or --inspect");
     let inspect_only = !args.is_empty();

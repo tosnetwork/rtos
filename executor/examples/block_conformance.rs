@@ -259,6 +259,11 @@ fn run_block(ctx: &Value) -> Result<Value> {
     })
 }
 fn main() -> Result<()> {
+    // Inputs are untrusted or generated and may drive the deepest dictionary
+    // recursion, so every case runs on a thread with the contract execution stack.
+    rtos_vm::run_with_execution_stack("block-conformance", serve)?
+}
+fn serve() -> Result<()> {
     let harness = std::env::args().nth(1).unwrap_or_default();
     if harness == "--info" {
         println!("{}", json!({"harnesses":["block"],"protocol_version":1}));
