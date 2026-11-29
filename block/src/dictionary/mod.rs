@@ -1568,7 +1568,23 @@ impl<'a, T: HashmapType + ?Sized> HashmapInserter<'a, T> {
     }
 }
 
-// remove method
+/// A fork passed on the way down to the key being removed.
+struct RemoveFork {
+    cursor: SliceData,
+    label: SliceData,
+    bit_len: usize,
+    next_index: usize,
+}
+
+/// Removes the leaf at `key` (or, with `allow_subtree`, the subtree whose keys
+/// start with `key`) from `cell_opt` and returns it with the rest of its label.
+/// `cell_opt` is unchanged when nothing is removed or on error.
+///
+/// Iterative, with an explicit stack of the forks passed (at most one per key
+/// bit), so the depth of the dictionary does not consume thread stack. Cells
+/// are loaded on the way down, the sibling of a removed child is loaded and
+/// the forks above are created on the way up, and errors raised, in the order
+/// of the recursive reference algorithm.
 fn remove_node<T: HashmapType + ?Sized>(
     cell_opt: &mut Option<Cell>,
     bit_len: usize,
@@ -1576,68 +1592,64 @@ fn remove_node<T: HashmapType + ?Sized>(
     allow_subtree: bool,
     gas_consumer: &mut dyn GasConsumer,
 ) -> Result<Option<(SliceData, SliceData)>> {
-    let mut cursor = match cell_opt {
-        Some(cell) => gas_consumer.load_cell(cell.clone())?,
-        _ => return Ok(None),
+    let Some(mut node) = cell_opt.clone() else {
+        return Ok(None);
     };
-    let label = LabelReader::read_label(&mut cursor, bit_len)?;
-    T::check_node(&cursor, label.remaining_bits(), bit_len)?;
-    match SliceData::common_prefix(&label, &key) {
-        // end of label - recursive down by tree
-        (_, None, Some(mut remainder)) => {
-            if let Some(next_bit_len) = bit_len.checked_sub(1 + label.remaining_bits()) {
-                if T::is_fork(&mut cursor)? {
-                    let next_index = remainder.get_next_bit_int()?;
-                    let mut next_cell = Some(cursor.reference(next_index)?);
-                    let result = remove_node::<T>(
-                        &mut next_cell,
-                        next_bit_len,
-                        remainder,
-                        allow_subtree,
-                        gas_consumer,
-                    )?;
-                    if result.is_some() {
-                        let other = cursor.reference(1 - next_index)?;
-                        if let Some(next) = next_cell {
-                            let (builder, _) =
-                                T::make_fork(&label, bit_len, next, other, next_index == 1)?;
-                            *cell_opt = Some(gas_consumer.finalize_cell(builder)?)
-                        } else {
-                            let builder = T::make_edge(
-                                &label,
-                                bit_len,
-                                next_index == 1,
-                                gas_consumer.load_cell(other)?,
-                            )?;
-                            *cell_opt = Some(gas_consumer.finalize_cell(builder)?)
-                        }
+    let mut forks: Vec<RemoveFork> = Vec::new();
+    let mut bit_len = bit_len;
+    let mut key = key;
+    let removed = loop {
+        let mut cursor = gas_consumer.load_cell(node)?;
+        let label = LabelReader::read_label(&mut cursor, bit_len)?;
+        T::check_node(&cursor, label.remaining_bits(), bit_len)?;
+        match SliceData::common_prefix(&label, &key) {
+            // end of label - down by tree
+            (_, None, Some(mut remainder)) => {
+                if let Some(next_bit_len) = bit_len.checked_sub(1 + label.remaining_bits()) {
+                    if T::is_fork(&mut cursor)? {
+                        let next_index = remainder.get_next_bit_int()?;
+                        node = cursor.reference(next_index)?;
+                        forks.push(RemoveFork { cursor, label, bit_len, next_index });
+                        bit_len = next_bit_len;
+                        key = remainder;
+                        continue;
                     }
-                    return Ok(result);
                 }
+                fail!(ExceptionCode::CellUnderflow)
             }
-            fail!(ExceptionCode::CellUnderflow)
-        }
-        // end of kkey - leaf found
-        (_, None, None) => {
-            if T::is_leaf(&mut cursor) {
-                *cell_opt = None;
-                Ok(Some((cursor, SliceData::default())))
-            } else {
+            // end of key - leaf found
+            (_, None, None) => {
+                if T::is_leaf(&mut cursor) {
+                    break (cursor, SliceData::default());
+                }
+                fail!(ExceptionCode::CellUnderflow)
+            }
+            // no exact branch
+            (_, Some(_), Some(_)) => return Ok(None),
+            // end of key - subtree found
+            (_, Some(label), None) => {
+                if allow_subtree {
+                    break (cursor, label);
+                }
                 fail!(ExceptionCode::CellUnderflow)
             }
         }
-        // no exact branch
-        (_, Some(_), Some(_)) => Ok(None),
-        // end of key - subtree found
-        (_, Some(label), None) => {
-            if allow_subtree {
-                *cell_opt = None;
-                Ok(Some((cursor, label)))
-            } else {
-                fail!(ExceptionCode::CellUnderflow)
-            }
-        }
+    };
+    // rebuild each fork above the removed node: a fork while both children
+    // remain, an edge merged with the sibling where its child went
+    let mut child: Option<Cell> = None;
+    while let Some(RemoveFork { cursor, label, bit_len, next_index }) = forks.pop() {
+        let other = cursor.reference(1 - next_index)?;
+        let builder = if let Some(next) = child {
+            let (builder, _) = T::make_fork(&label, bit_len, next, other, next_index == 1)?;
+            builder
+        } else {
+            T::make_edge(&label, bit_len, next_index == 1, gas_consumer.load_cell(other)?)?
+        };
+        child = Some(gas_consumer.finalize_cell(builder)?);
     }
+    *cell_opt = child;
+    Ok(Some(removed))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
