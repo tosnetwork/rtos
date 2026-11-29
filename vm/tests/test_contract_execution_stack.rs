@@ -147,7 +147,10 @@ fn deepest_dictionary_operations(n: usize, dict: &Cell, pfx: &Cell) -> Vec<Stack
     results.push(result);
 
     let mut stack = Stack::new();
-    stack.push(StackItem::slice(comb_key(n - 1, n))).push(StackItem::cell(dict.clone())).push(nbits());
+    stack
+        .push(StackItem::slice(comb_key(n - 1, n)))
+        .push(StackItem::cell(dict.clone()))
+        .push(nbits());
     let result = run_vm("DICTGETNEXT", stack);
     assert!(flag(&result));
     results.push(result);
