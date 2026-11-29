@@ -36,9 +36,14 @@ ENTRY_POINTS = {
     "offline validation": r"\boffline::run\s*\(",
     "fabric queries": r"\brun_(validate_query\w*|collate_query|accept_block_query)\s*\(",
 }
+VM_CRATE = "rtos_vm"
 WRAPPED_MAIN = re.compile(
-    r'^\{\s*(?://[^\n]*\n\s*)*(?:[\w:]+::)?run_with_execution_stack\(\s*"[^"]*"\s*,\s*serve\s*,?\s*\)'
+    r'^\{\s*(?://[^\n]*\n\s*)*(?P<path>rtos_vm::)?run_with_execution_stack\(\s*"[^"]*"\s*,\s*serve\s*,?\s*\)'
     r'\s*(?:\?|\.unwrap\(\)|\.expect\(\s*"[^"]*"\s*\))?\s*;?\s*\}$'
+)
+# A bare `run_with_execution_stack` must be the VM crate's, imported by name.
+WRAPPER_IMPORT = re.compile(
+    r"\buse\s+rtos_vm::(?:run_with_execution_stack|\{[^}]*\brun_with_execution_stack\b[^}]*\})\s*;"
 )
 CRITERION_MAIN = re.compile(r"^[^/\n]*\bcriterion_main!\s*\(", re.MULTILINE)
 TARGET_DIRS = ("examples", "bin", "benches")
@@ -120,7 +125,10 @@ def check(repo: Path, files: list[str], allowed: dict[str, list[str]]) -> tuple[
         elif CRITERION_MAIN.search(text):
             verdict = "UNWRAPPED (criterion_main! runs the benches on the main thread)"
         else:
-            verdict = "wrapped" if WRAPPED_MAIN.match(body) else "UNWRAPPED"
+            wrapped = WRAPPED_MAIN.match(body)
+            if wrapped and not wrapped.group("path") and not WRAPPER_IMPORT.search(text):
+                wrapped = None
+            verdict = "wrapped" if wrapped else "UNWRAPPED"
         report.append(f"{relative}: {verdict}")
         report.extend(f"    {call}" for call in calls)
         if verdict not in ("wrapped", "allowed"):
@@ -137,7 +145,7 @@ def self_test() -> int:
         (repo / "a/examples/shared").mkdir(parents=True)
         (repo / "a/examples/shared/mod.rs").write_text("fn go() { exec.execute_with_params(x); }\n")
         (repo / "a/examples/good.rs").write_text(
-            "mod shared;\nfn main() { run_with_execution_stack(\"t\", serve).unwrap() }\n"
+            "mod shared;\nfn main() { rtos_vm::run_with_execution_stack(\"t\", serve).unwrap() }\n"
         )
         (repo / "a/examples/bad.rs").write_text(
             '#[path = "shared/mod.rs"]\nmod inner;\nfn main() { serve() }\n'
@@ -153,6 +161,20 @@ def self_test() -> int:
             "mod shared;\nfn main() -> Result<()> {\n    // Runs on the execution stack.\n"
             "    rtos_vm::run_with_execution_stack(\"t\", serve)?\n}\nfn serve() -> Result<()> { Ok(()) }\n"
         )
+        # A look-alike wrapper from another module.
+        (repo / "a/examples/fake.rs").write_text(
+            "mod shared;\nmod fake { pub fn run_with_execution_stack<F>(_: &str, f: F) {} }\n"
+            "fn main() -> Result<()> {\n    fake::run_with_execution_stack(\"txn-conformance\", serve)?\n}\n"
+        )
+        # A bare name without importing the VM crate's wrapper.
+        (repo / "a/examples/bare.rs").write_text(
+            "mod shared;\nfn main() -> Result<()> {\n    run_with_execution_stack(\"t\", serve)?\n}\n"
+        )
+        # A bare name imported from the VM crate is the real wrapper.
+        (repo / "a/examples/imported.rs").write_text(
+            "mod shared;\nuse rtos_vm::{run_with_execution_stack, Other};\n"
+            "fn main() -> Result<()> {\n    run_with_execution_stack(\"t\", serve)?\n}\n"
+        )
         (repo / "a/benches").mkdir()
         (repo / "a/benches/bench.rs").write_text(
             "fn b(c: &mut C) { Engine::with_capabilities(0); }\ncriterion_group!(benches, b);\ncriterion_main!(benches);\n"
@@ -162,6 +184,8 @@ def self_test() -> int:
         expected = [
             "a/benches/bench.rs: UNWRAPPED (criterion_main! runs the benches on the main thread)",
             "a/examples/bad.rs: UNWRAPPED",
+            "a/examples/bare.rs: UNWRAPPED",
+            "a/examples/fake.rs: UNWRAPPED",
             "a/examples/probe.rs: UNWRAPPED",
         ]
         if failures != expected:
