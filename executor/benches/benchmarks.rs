@@ -281,7 +281,6 @@ fn bench_not_aborted_accepted_transaction(c: &mut Criterion) {
     )
 }
 
-// block 9278c99e55994a1636d4343b651c09beceb684cdb3a3a173f2c844feeef541ba
 criterion_group!(
     benches,
     bench_simple_transaction,
