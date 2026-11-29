@@ -204,6 +204,34 @@ impl SimplexSession for EmulatorSimplexSessionAdapter {
 // Consensus Options - Unified options enum for session creation
 // =============================================================================
 
+/// Catchain session options that only test code can create.
+///
+/// TOS networks run Simplex on the masterchain and on shards, and production
+/// group creation refuses a shard without a Simplex configuration. The
+/// constructor is test-only, so a production path that builds a catchain
+/// session does not compile.
+///
+/// If catchain is ever re-enabled, a nonzero `catchain_max_blocks_coeff` must
+/// be set in ConfigParam 29 first (decision 43): with 0 the block height a
+/// source can reach in a session is unlimited, so a validator could grow its
+/// peers' memory for the whole session.
+#[derive(Clone, Debug)]
+pub struct TestOnlyCatchainOptions(CatchainSessionOptions);
+
+impl TestOnlyCatchainOptions {
+    #[cfg(test)]
+    pub fn new(options: CatchainSessionOptions) -> Self {
+        Self(options)
+    }
+}
+
+impl std::ops::Deref for TestOnlyCatchainOptions {
+    type Target = CatchainSessionOptions;
+    fn deref(&self) -> &CatchainSessionOptions {
+        &self.0
+    }
+}
+
 /// Unified consensus options enum.
 ///
 /// This enum determines both the consensus type AND provides the
@@ -211,8 +239,9 @@ impl SimplexSession for EmulatorSimplexSessionAdapter {
 /// Pass this to `ValidatorGroup::new()` instead of separate options + type.
 #[derive(Clone)]
 pub enum ConsensusOptions {
-    /// Catchain-based validator session options
-    Catchain(CatchainSessionOptions),
+    /// Catchain-based validator session options. Only tests can construct
+    /// them: see [`TestOnlyCatchainOptions`].
+    Catchain(TestOnlyCatchainOptions),
     /// Simplex-based consensus options
     Simplex(SimplexSessionOptions),
     /// Test-only Simplex-compatible session backed by ConsensusEmulator.
@@ -234,7 +263,7 @@ impl ConsensusOptions {
     /// Get catchain options if this is a catchain configuration
     pub fn as_catchain(&self) -> Option<&CatchainSessionOptions> {
         match self {
-            ConsensusOptions::Catchain(opts) => Some(opts),
+            ConsensusOptions::Catchain(opts) => Some(&opts.0),
             ConsensusOptions::Simplex(_) => None,
             #[cfg(test)]
             ConsensusOptions::Emulator(_) => None,
@@ -276,9 +305,10 @@ impl ConsensusOptions {
     }
 }
 
+#[cfg(test)]
 impl Default for ConsensusOptions {
     fn default() -> Self {
-        ConsensusOptions::Catchain(CatchainSessionOptions::default())
+        ConsensusOptions::Catchain(TestOnlyCatchainOptions::new(CatchainSessionOptions::default()))
     }
 }
 
@@ -286,7 +316,7 @@ impl Debug for ConsensusOptions {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             ConsensusOptions::Catchain(opts) => {
-                write!(f, "ConsensusOptions::Catchain({:?})", opts)
+                write!(f, "ConsensusOptions::Catchain({:?})", opts.0)
             }
             ConsensusOptions::Simplex(_) => write!(f, "ConsensusOptions::Simplex(...)"),
             #[cfg(test)]
