@@ -31,6 +31,31 @@ const DB_PATH: &str = "../../target/test";
 const NODE_COUNT: usize = 11;
 const NUM_THREADS_PER_NODE: usize = 30;
 const OVERLAY_THREADS: usize = NODE_COUNT;
+/// Latency samples (delivered blocks summed over all nodes) a run collects.
+const TARGET_LATENCY_SAMPLES: usize = 20_000;
+/// Hard stop, whatever the coverage: memory grows with delivered blocks, so a
+/// run whose coverage never completes must still end before it exhausts memory
+/// and reach its assertions.
+const MAX_LATENCY_SAMPLES: usize = 5 * TARGET_LATENCY_SAMPLES;
+/// Upper bound on the run when the network delivers fewer blocks.
+const MAX_RUN_TIME: Duration = Duration::from_secs(40);
+/// Peak resident memory of the test process, which runs both tests either at
+/// once or one after the other. Measured about 1.4 GiB (in-process) and 2.2 GiB
+/// (ADNL) alone and 3.4 to 5.7 GiB for both in one process; running for a fixed
+/// 40 s used to reach about 35 GiB per test.
+#[cfg(target_os = "linux")]
+const MAX_PEAK_RSS_KIB: u64 = 8 * 1024 * 1024;
+
+/// The process's peak resident set size (VmHWM), in KiB.
+#[cfg(target_os = "linux")]
+fn peak_rss_kib() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .expect("reads /proc/self/status")
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
+        .expect("VmHWM is reported")
+}
 
 fn init_catchain_test_log(test_name: &str) {
     if !is_test_logging_enabled() {
@@ -152,6 +177,8 @@ impl catchain::BlockPayload for BlockDesc {
 struct CatchainInstance {
     latencies: spin::mutex::SpinMutex<Vec<Duration>>,
     processed_blocks: spin::mutex::SpinMutex<HashSet<BlockHash>>,
+    /// Creators (source indices) of the blocks this node processed.
+    sources: spin::mutex::SpinMutex<HashSet<u32>>,
     catchain: Arc<dyn catchain::Catchain>,
     _listener: Arc<CatchainListenerImpl>,
 }
@@ -169,6 +196,8 @@ impl CatchainInstance {
         if !self.processed_blocks.lock().insert(block.get_hash().clone()) {
             return;
         }
+
+        self.sources.lock().insert(block.get_source_id());
 
         let creation_time = block.get_payload().get_creation_time();
         if let Ok(latency) = SystemTime::now().duration_since(creation_time) {
@@ -275,6 +304,7 @@ fn test_catchain_network(
         let instance = Arc::new(CatchainInstance {
             latencies: spin::mutex::SpinMutex::new(Vec::new()),
             processed_blocks: spin::mutex::SpinMutex::new(HashSet::new()),
+            sources: spin::mutex::SpinMutex::new(HashSet::new()),
             catchain,
             _listener: listener_impl.clone(),
         });
@@ -286,21 +316,71 @@ fn test_catchain_network(
 
     //instances[0].catchain.request_new_block(SystemTime::now());
 
-    std::thread::sleep(std::time::Duration::from_secs(40));
+    // Each delivered block makes every listener produce another one 10 ms
+    // later, so the block rate, and with it memory, grows for as long as the
+    // network runs. Run until enough blocks were delivered to measure latency,
+    // not for a fixed time.
+    let deadline = std::time::Instant::now() + MAX_RUN_TIME;
+    // Also wait until every creator's blocks reached some other node, but
+    // never past MAX_LATENCY_SAMPLES.
+    let done = || {
+        let samples: usize = instances.iter().map(|instance| instance.latencies.lock().len()).sum();
+        let mut creators = HashSet::<u32>::new();
+        for (i, instance) in instances.iter().enumerate() {
+            creators.extend(instance.sources.lock().iter().filter(|&&s| s as usize != i));
+        }
+        samples >= MAX_LATENCY_SAMPLES
+            || (samples >= TARGET_LATENCY_SAMPLES && creators.len() == num_nodes)
+    };
+    while std::time::Instant::now() < deadline && !done() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
 
     for instance in &instances {
         instance.catchain.stop();
     }
 
+    // Delivery is checked per node against at least one other creator, and
+    // across the network against all of them. A strict per-node check (every
+    // node processed blocks of every creator) is not used: over ADNL with
+    // gossip disabled some creators did not reach some nodes within 40 s, low
+    // source indices dominating, and the in-process overlay needed about 36 s
+    // and 32 GiB to get there. That dormant-catchain delivery gap is recorded
+    // beside memo decision 43 and must be resolved before catchain runs again.
     let mut all_latencies = Vec::new();
-    for instance in instances {
+    let mut all_sources = HashSet::new();
+    for (i, instance) in instances.into_iter().enumerate() {
         let mut latencies = instance.latencies.lock();
+        assert!(!latencies.is_empty(), "node {i} processed no blocks");
         all_latencies.append(&mut latencies);
+        let sources = instance.sources.lock();
+        assert!(
+            sources.iter().any(|&source| source as usize != i),
+            "node {i} processed blocks only from itself: {sources:?}"
+        );
+        // A node's own blocks do not count: every creator's blocks must have
+        // reached some other node.
+        all_sources.extend(sources.iter().copied().filter(|&source| source as usize != i));
     }
+    assert_eq!(
+        all_sources.len(),
+        num_nodes,
+        "blocks of some creators reached no node: {all_sources:?}"
+    );
 
     all_latencies.sort();
 
     assert!(!all_latencies.is_empty());
+
+    #[cfg(target_os = "linux")]
+    {
+        let peak_rss_kib = peak_rss_kib();
+        log::info!("Peak RSS: {} MiB", peak_rss_kib / 1024);
+        assert!(
+            peak_rss_kib <= MAX_PEAK_RSS_KIB,
+            "peak RSS {peak_rss_kib} KiB exceeds {MAX_PEAK_RSS_KIB} KiB"
+        );
+    }
 
     if !all_latencies.is_empty() {
         let len = all_latencies.len();
