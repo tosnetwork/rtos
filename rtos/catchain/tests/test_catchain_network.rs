@@ -38,9 +38,11 @@ const MAX_RUN_TIME: Duration = Duration::from_secs(40);
 /// Peak resident memory of the test process, which may run both tests at once.
 /// Measured about 1.4 GiB (in-process) and 1.8 GiB (ADNL) alone and 3.1 GiB
 /// together; running for a fixed 40 s used to reach about 35 GiB per test.
+#[cfg(target_os = "linux")]
 const MAX_PEAK_RSS_KIB: u64 = 6 * 1024 * 1024;
 
 /// The process's peak resident set size (VmHWM), in KiB.
+#[cfg(target_os = "linux")]
 fn peak_rss_kib() -> u64 {
     std::fs::read_to_string("/proc/self/status")
         .expect("reads /proc/self/status")
@@ -331,12 +333,15 @@ fn test_catchain_network(
 
     assert!(!all_latencies.is_empty());
 
-    let peak_rss_kib = peak_rss_kib();
-    log::info!("Peak RSS: {} MiB", peak_rss_kib / 1024);
-    assert!(
-        peak_rss_kib <= MAX_PEAK_RSS_KIB,
-        "peak RSS {peak_rss_kib} KiB exceeds {MAX_PEAK_RSS_KIB} KiB"
-    );
+    #[cfg(target_os = "linux")]
+    {
+        let peak_rss_kib = peak_rss_kib();
+        log::info!("Peak RSS: {} MiB", peak_rss_kib / 1024);
+        assert!(
+            peak_rss_kib <= MAX_PEAK_RSS_KIB,
+            "peak RSS {peak_rss_kib} KiB exceeds {MAX_PEAK_RSS_KIB} KiB"
+        );
+    }
 
     if !all_latencies.is_empty() {
         let len = all_latencies.len();
