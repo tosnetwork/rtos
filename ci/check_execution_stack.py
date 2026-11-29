@@ -2,8 +2,8 @@
 # Copyright 2026 TOS Blockchain Teams. SPDX-License-Identifier: GPL-3.0-only
 """Fail when a bin or example runs contract code on a thread of unknown stack.
 
-Contract execution recurses once per dictionary key bit and needs several MiB
-of stack (see CONTRACT_EXECUTION_STACK_BYTES). The VM, executor, emulator and
+Contract execution may still recurse in proportion to cell depth and needs a
+larger stack than the thread default (see CONTRACT_EXECUTION_STACK_BYTES). The VM, executor, emulator and
 sandbox libraries own their threads where they can; a binary or example that
 calls a raw entry point below must have a `main` that consists of nothing but
 `run_with_execution_stack("<name>", serve)` (optionally followed by `?`,

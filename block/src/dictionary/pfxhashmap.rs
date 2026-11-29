@@ -313,9 +313,29 @@ fn pfx_fork(
     gas_consumer.finalize_cell(builder)
 }
 
+/// A fork passed on the way down to a prefix-code key: what rebuilding it
+/// around a changed child needs.
+struct PfxFork<C> {
+    /// The key at this fork (a tail of the whole key).
+    key: SliceData,
+    /// Label length of the fork.
+    l: usize,
+    /// Key bits at the fork.
+    n: usize,
+    /// Key bits below the fork.
+    child_n: usize,
+    children: [C; 2],
+    bit: usize,
+}
+
 /// Sets `key` (of at most `n` bits) in the subtree `cell`, following the
 /// reference prefix-code dictionary rules; `None` when the dictionary is
 /// unchanged (a fork or another key in the way, or the mode forbids it).
+///
+/// Iterative, with an explicit stack of the forks passed (at most one per key
+/// bit), so the depth of the dictionary does not consume thread stack. Cells
+/// are loaded on the way down and created on the way up, and errors raised, in
+/// the order of the recursive reference algorithm.
 fn pfx_set(
     cell: Option<Cell>,
     key: &SliceData,
@@ -324,57 +344,66 @@ fn pfx_set(
     mode: u8,
     gas_consumer: &mut dyn GasConsumer,
 ) -> Result<Option<Cell>> {
-    let m = key.remaining_bits();
-    if m > n {
-        return Ok(None);
-    }
-    let Some(cell) = cell else {
-        if !mode.bit(ADD) {
+    let mut forks: Vec<PfxFork<Cell>> = Vec::new();
+    let mut cell = cell;
+    let mut key = key.clone();
+    let mut n = n;
+    // the new subtree below the deepest fork
+    let mut new = loop {
+        let m = key.remaining_bits();
+        if m > n {
             return Ok(None);
         }
-        return Ok(Some(pfx_leaf(key, n, value, gas_consumer)?));
+        let Some(node) = cell else {
+            if !mode.bit(ADD) {
+                return Ok(None);
+            }
+            break pfx_leaf(&key, n, value, gas_consumer)?;
+        };
+        let mut cursor = gas_consumer.load_cell(node)?;
+        let label = LabelReader::read_label(&mut cursor, n)?;
+        let label_len = label.remaining_bits();
+        let l = common_prefix_len(&label, &key)?;
+        if l < label_len {
+            if l == m || !mode.bit(ADD) {
+                return Ok(None);
+            }
+            // split the edge: a new leaf for the key and the lower part of the old edge
+            let q = l.checked_add(1).ok_or(ExceptionCode::CellUnderflow)?;
+            let rest_n = n.checked_sub(q).ok_or(ExceptionCode::CellUnderflow)?;
+            let new_leaf = pfx_leaf(&key_tail(&key, q)?, rest_n, value, gas_consumer)?;
+            let mut builder = hm_label(&key_tail(&label, q)?, rest_n)?;
+            builder.checked_append_references_and_data(&cursor)?;
+            let old_edge = gas_consumer.finalize_cell(builder)?;
+            let (left, right) =
+                if key.get_bit(l)? { (old_edge, new_leaf) } else { (new_leaf, old_edge) };
+            break pfx_fork(&sub_key(&key, 0, l)?, n, left, right, gas_consumer)?;
+        }
+        if !read_constructor(&mut cursor)? {
+            if l != m || !mode.bit(REPLACE) {
+                return Ok(None);
+            }
+            break pfx_leaf(&key, n, value, gas_consumer)?;
+        }
+        if m == l {
+            return Ok(None);
+        }
+        let bit = usize::from(key.get_bit(l)?);
+        let next = l.checked_add(1).ok_or(ExceptionCode::CellUnderflow)?;
+        let child_n = n.checked_sub(next).ok_or(ExceptionCode::CellUnderflow)?;
+        let children = [cursor.reference(0)?, cursor.reference(1)?];
+        cell = Some(children[bit].clone());
+        let tail = key_tail(&key, next)?;
+        forks.push(PfxFork { key, l, n, child_n, children, bit });
+        key = tail;
+        n = child_n;
     };
-    let mut cursor = gas_consumer.load_cell(cell)?;
-    let label = LabelReader::read_label(&mut cursor, n)?;
-    let label_len = label.remaining_bits();
-    let l = common_prefix_len(&label, key)?;
-    if l < label_len {
-        if l == m || !mode.bit(ADD) {
-            return Ok(None);
-        }
-        // split the edge: a new leaf for the key and the lower part of the old edge
-        let q = l.checked_add(1).ok_or(ExceptionCode::CellUnderflow)?;
-        let rest_n = n.checked_sub(q).ok_or(ExceptionCode::CellUnderflow)?;
-        let new_leaf = pfx_leaf(&key_tail(key, q)?, rest_n, value, gas_consumer)?;
-        let mut builder = hm_label(&key_tail(&label, q)?, rest_n)?;
-        builder.checked_append_references_and_data(&cursor)?;
-        let old_edge = gas_consumer.finalize_cell(builder)?;
-        let (left, right) =
-            if key.get_bit(l)? { (old_edge, new_leaf) } else { (new_leaf, old_edge) };
-        return Ok(Some(pfx_fork(&sub_key(key, 0, l)?, n, left, right, gas_consumer)?));
+    while let Some(PfxFork { key, l, n, child_n: _, mut children, bit }) = forks.pop() {
+        children[bit] = new;
+        let [left, right] = children;
+        new = pfx_fork(&sub_key(&key, 0, l)?, n, left, right, gas_consumer)?;
     }
-    if !read_constructor(&mut cursor)? {
-        if l != m || !mode.bit(REPLACE) {
-            return Ok(None);
-        }
-        return Ok(Some(pfx_leaf(key, n, value, gas_consumer)?));
-    }
-    if m == l {
-        return Ok(None);
-    }
-    let bit = usize::from(key.get_bit(l)?);
-    let next = l.checked_add(1).ok_or(ExceptionCode::CellUnderflow)?;
-    let child_n = n.checked_sub(next).ok_or(ExceptionCode::CellUnderflow)?;
-    let mut children = [cursor.reference(0)?, cursor.reference(1)?];
-    let child = children[bit].clone();
-    let Some(new_child) =
-        pfx_set(Some(child), &key_tail(key, next)?, child_n, value, mode, gas_consumer)?
-    else {
-        return Ok(None);
-    };
-    children[bit] = new_child;
-    let [left, right] = children;
-    Ok(Some(pfx_fork(&sub_key(key, 0, l)?, n, left, right, gas_consumer)?))
+    Ok(Some(new))
 }
 
 /// The old value and the new subtree after a deletion.
@@ -382,56 +411,73 @@ type Deleted = (SliceData, Option<Cell>);
 
 /// Deletes `key` from the subtree `cell`, following the reference rules;
 /// `None` when the key is absent.
+///
+/// Iterative, with an explicit stack of the forks passed (at most one per key
+/// bit), so the depth of the dictionary does not consume thread stack. Cells
+/// are loaded on the way down, the sibling of a removed child is loaded and
+/// the forks above are created on the way up, and errors raised, in the order
+/// of the recursive reference algorithm.
 fn pfx_delete(
     cell: Option<Cell>,
     key: &SliceData,
     n: usize,
     gas_consumer: &mut dyn GasConsumer,
 ) -> Result<Option<Deleted>> {
-    let Some(cell) = cell else {
-        return Ok(None);
-    };
-    let m = key.remaining_bits();
-    let mut cursor = gas_consumer.load_cell(cell)?;
-    let label = LabelReader::read_label(&mut cursor, n)?;
-    let label_len = label.remaining_bits();
-    let l = common_prefix_len(&label, key)?;
-    if l < label_len {
-        return Ok(None);
-    }
-    if !read_constructor(&mut cursor)? {
-        if l < m {
+    let mut forks: Vec<PfxFork<Option<Cell>>> = Vec::new();
+    let mut cell = cell;
+    let mut key = key.clone();
+    let mut n = n;
+    // the old value; the deepest fork's child on the key's side becomes empty
+    let old = loop {
+        let Some(node) = cell else {
+            return Ok(None);
+        };
+        let m = key.remaining_bits();
+        let mut cursor = gas_consumer.load_cell(node)?;
+        let label = LabelReader::read_label(&mut cursor, n)?;
+        let label_len = label.remaining_bits();
+        let l = common_prefix_len(&label, &key)?;
+        if l < label_len {
             return Ok(None);
         }
-        return Ok(Some((cursor, None)));
-    }
-    if l == m {
-        return Ok(None);
-    }
-    let bit = usize::from(key.get_bit(l)?);
-    let next = l.checked_add(1).ok_or(ExceptionCode::CellUnderflow)?;
-    let child_n = n.checked_sub(next).ok_or(ExceptionCode::CellUnderflow)?;
-    let mut children = [Some(cursor.reference(0)?), Some(cursor.reference(1)?)];
-    let Some((old, new_child)) =
-        pfx_delete(children[bit].take(), &key_tail(key, next)?, child_n, gas_consumer)?
-    else {
-        return Ok(None);
+        if !read_constructor(&mut cursor)? {
+            if l < m {
+                return Ok(None);
+            }
+            break cursor;
+        }
+        if l == m {
+            return Ok(None);
+        }
+        let bit = usize::from(key.get_bit(l)?);
+        let next = l.checked_add(1).ok_or(ExceptionCode::CellUnderflow)?;
+        let child_n = n.checked_sub(next).ok_or(ExceptionCode::CellUnderflow)?;
+        let mut children = [Some(cursor.reference(0)?), Some(cursor.reference(1)?)];
+        cell = children[bit].take();
+        let tail = key_tail(&key, next)?;
+        forks.push(PfxFork { key, l, n, child_n, children, bit });
+        key = tail;
+        n = child_n;
     };
-    children[bit] = new_child;
-    if let [Some(left), Some(right)] = children {
-        let fork = pfx_fork(&sub_key(key, 0, l)?, n, left, right, gas_consumer)?;
-        return Ok(Some((old, Some(fork))));
+    let mut new_child: Option<Cell> = None;
+    while let Some(PfxFork { key, l, n, child_n, mut children, bit }) = forks.pop() {
+        children[bit] = new_child;
+        if let [Some(left), Some(right)] = children {
+            new_child = Some(pfx_fork(&sub_key(&key, 0, l)?, n, left, right, gas_consumer)?);
+            continue;
+        }
+        // merge this edge with the edge of the remaining child
+        let other = children[1 - bit].take().ok_or(ExceptionCode::FatalError)?;
+        let mut rest = gas_consumer.load_cell(other)?;
+        let rest_label = LabelReader::read_label(&mut rest, child_n)?;
+        let mut merged = sub_key(&key, 0, l)?.as_builder()?;
+        merged.append_bit_bool(bit == 0)?;
+        merged.append_bytestring(&rest_label)?;
+        let mut builder = hm_label(&SliceData::load_bitstring(merged)?, n)?;
+        builder.checked_append_references_and_data(&rest)?;
+        new_child = Some(gas_consumer.finalize_cell(builder)?);
     }
-    // merge this edge with the edge of the remaining child
-    let other = children[1 - bit].take().ok_or(ExceptionCode::FatalError)?;
-    let mut rest = gas_consumer.load_cell(other)?;
-    let rest_label = LabelReader::read_label(&mut rest, child_n)?;
-    let mut merged = sub_key(key, 0, l)?.as_builder()?;
-    merged.append_bit_bool(bit == 0)?;
-    merged.append_bytestring(&rest_label)?;
-    let mut builder = hm_label(&SliceData::load_bitstring(merged)?, n)?;
-    builder.checked_append_references_and_data(&rest)?;
-    Ok(Some((old, Some(gas_consumer.finalize_cell(builder)?))))
+    Ok(Some((old, new_child)))
 }
 
 impl PfxHashmapE {

@@ -73,9 +73,11 @@ resume cursor cannot replace the configured trust anchor.
 
 ## Thread stacks and memory overcommit
 
-Contract execution can recurse once per dictionary key bit, up to 1023 levels,
-which needs about 4.4 MiB of stack in a release build. Every thread of the node's
-three tokio runtimes therefore gets a 32 MiB stack. At the runtime limits (192
+The dictionary instructions are iterative and fit a 256 KiB thread even on the
+deepest 1023-bit dictionaries, but contract execution still recurses elsewhere
+(dropping a cell tree recurses once per level of cell depth, and the rest of the
+VM and executor has not been audited for depth-proportional recursion). Every
+thread of the node's three tokio runtimes therefore keeps a 32 MiB stack. At the runtime limits (192
 worker and 512 blocking threads each) that reserves about 66 GiB of virtual
 address space, of which only the touched pages are committed. This works with
 the kernel's default overcommit policy (`vm.overcommit_memory` 0) and with 1. Under

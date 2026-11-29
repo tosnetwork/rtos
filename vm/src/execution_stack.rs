@@ -1,27 +1,23 @@
 // Copyright 2026 TOS Blockchain Teams. SPDX-License-Identifier: GPL-3.0-only
 //! Stack size for threads that execute contract code.
 //!
-//! Dictionary insertion, deletion and next/previous lookup (the `DICT*`,
-//! `PFXDICT*` and `DICT*GETNEXT`/`GETPREV` families) recurse once per key bit,
-//! and a dictionary key may be up to 1023 bits long. A contract can build the
-//! deepest legal spine (a fork at every bit) within the basechain gas limit, so
-//! the recursion depth is attacker-controlled up to 1023 levels.
+//! A dictionary key may be up to 1023 bits long, and a contract can build the
+//! deepest legal spine (a fork at every bit) within the basechain gas limit.
+//! The dictionary instructions (`DICT*`, `PFXDICT*`, `DICT*GETNEXT`/`GETPREV`,
+//! min/max and removal) walk it iteratively with an explicit stack, so their
+//! thread-stack use does not depend on the depth: all of them on the deepest
+//! spine fit a 256 KiB thread (about 155 KiB in debug, 95 KiB in release).
+//! When they recursed once per key bit they needed up to 4.36 MiB in release
+//! and 15.6 MiB in debug (DICTSET), more than the 2 MiB default of
+//! Rust-spawned and tokio threads, whose overflow aborts the process.
 //!
-//! Measured minimum thread stacks for one operation on the deepest 1023-bit
-//! spine, through the VM instruction path:
-//!
-//! | operation    | release  | debug    |
-//! |--------------|----------|----------|
-//! | DICTSET      | 4.36 MiB | 15.6 MiB |
-//! | DICTDEL      | 3.27 MiB | 11.8 MiB |
-//! | PFXDICTDEL   | 2.38 MiB | 12.7 MiB |
-//! | DICTGETNEXT  | 1.99 MiB |  5.9 MiB |
-//! | PFXDICTSET   | 1.33 MiB |  7.8 MiB |
-//!
-//! That is about 4.4 KiB per key bit for DICTSET in release, so the 2 MiB
-//! default of Rust-spawned and tokio threads overflows, and the process aborts.
-//! 32 MiB leaves more than 7x headroom in release and 2x in debug. The memory
-//! is reserved address space; only the pages actually touched are committed.
+//! Other recursion remains on the contract execution path, so the stack stays
+//! at 32 MiB until it is measured or removed: dropping a cell tree recurses
+//! once per level of cell depth (up to 1024 levels; dropping the deepest
+//! dictionaries needs about 0.5 MiB in debug), and the VM and the transaction
+//! executor have not been audited for other depth-proportional recursion. The
+//! memory is reserved address space; only the pages actually touched are
+//! committed.
 //!
 //! The node gives every thread of its three tokio runtimes this stack. At the
 //! runtime limits (192 workers and 512 blocking threads each) that reserves
