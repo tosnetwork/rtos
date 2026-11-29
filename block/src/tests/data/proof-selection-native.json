@@ -1,5 +1,5 @@
 {
-  "reference_commit": "5af405dcb1f523be0ff3b812e9f6945275c4945b",
+  "reference_commit": "7e61bf80e2f6cd1f07c2eb6dd4e9a3bcf034b885",
   "capture_rtos_commit": "d83c410da1036b1453ee4d153714c0950d35f6a7",
   "bundle": "0.8000000000000000_56703839_5b25cdef_collator_test_bundle",
   "source_state": "rtos/src/tests/static/0.8000000000000000_56703839_5b25cdef_collator_test_bundle/states/328c6fcd9852f853ec845e6b6b6572cbdf24e3cfa3ef69ca4ec602dc970bc9ce",
