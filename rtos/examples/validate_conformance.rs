@@ -200,12 +200,20 @@ async fn run(v: &Value) -> Result<Value> {
     }
 }
 fn main() -> Result<()> {
+    // Validation executes contracts, so it runs on a thread with the contract
+    // execution stack, and so do the runtime's blocking threads.
+    rtos_vm::run_with_execution_stack("validate-conformance", serve)?
+}
+fn serve() -> Result<()> {
     let harness = std::env::args().nth(1).unwrap_or_default();
     if harness == "--info" {
         println!("{}", json!({"harnesses":["validate"]}));
         return Ok(());
     }
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .thread_stack_size(rtos_vm::CONTRACT_EXECUTION_STACK_BYTES)
+        .build()?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     loop {

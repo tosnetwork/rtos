@@ -71,6 +71,17 @@ this does not authenticate history preceding the checkpoint. Without an initial
 checkpoint, cold boot starts from the configured zerostate. A saved database
 resume cursor cannot replace the configured trust anchor.
 
+## Thread stacks and memory overcommit
+
+Contract execution can recurse once per dictionary key bit, up to 1023 levels,
+which needs about 4.4 MiB of stack in a release build. Every thread of the node's
+three tokio runtimes therefore gets a 32 MiB stack. At the runtime limits (192
+worker and 512 blocking threads each) that reserves about 66 GiB of virtual
+address space, of which only the touched pages are committed. This works with
+the kernel's default overcommit policy (`vm.overcommit_memory` 0) and with 1. Under
+strict accounting (`vm.overcommit_memory = 2`) thread creation would fail during
+operation, so RTOS refuses to start in that mode and names the setting.
+
 ## Documentation
 
 - [Release guidelines](RELEASE.md) — versioning, branching, and release process

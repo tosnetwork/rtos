@@ -105,6 +105,11 @@ jobs:
       - name: Check
         run: cargo check --all --tests --release
 
+      - name: Contract execution runs on sized threads
+        run: |
+          python3 ci/check_execution_stack.py --self-test
+          python3 ci/check_execution_stack.py
+
   tests:
     runs-on: ubuntu-latest
     # Upstream uses the ton-large runner group for this workload. Budget the

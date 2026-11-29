@@ -655,10 +655,31 @@ fn shard_overlay_certificate_policy(
     Ok(policy)
 }
 
+/// The kernel's overcommit policy, read at start.
+const OVERCOMMIT_MEMORY_SETTING: &str = "/proc/sys/vm/overcommit_memory";
+
+/// The refusal for an overcommit policy the runtime threads cannot run under.
+/// Every runtime thread reserves the contract execution stack, about 66 GiB of
+/// address space at the runtime limits; strict accounting (mode 2) charges all
+/// of it and would fail thread creation later, mid-run.
+fn overcommit_refusal(mode: &str) -> Option<String> {
+    (mode.trim() == "2").then(|| {
+        format!(
+            "refusing to start: vm.overcommit_memory is 2 (strict accounting); each runtime \
+             thread reserves {} MiB of stack for contract execution, which strict accounting \
+             charges in full; set vm.overcommit_memory to 0 or 1",
+            rtos_vm::CONTRACT_EXECUTION_STACK_BYTES >> 20
+        )
+    })
+}
+
+/// Builds one of the node runtimes. Collation, validation, the liteserver and
+/// the JSON-RPC server execute contracts on these worker and blocking threads,
+/// so all of them get the contract execution stack.
 fn build_runtime(name: &str) -> std::result::Result<tokio::runtime::Runtime, i32> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_stack_size(8 * 1024 * 1024)
+        .thread_stack_size(rtos_vm::CONTRACT_EXECUTION_STACK_BYTES)
         .build()
         .map_err(|e| {
             eprintln!("Can't create {name} tokio runtime: {e}");
@@ -825,6 +846,14 @@ fn run_node() -> i32 {
         }
         Err(error) => {
             eprintln!("{error}");
+            return EXIT_CONFIG;
+        }
+    }
+
+    if let Ok(mode) = std::fs::read_to_string(OVERCOMMIT_MEMORY_SETTING) {
+        if let Some(refusal) = overcommit_refusal(&mode) {
+            eprintln!("{refusal}");
+            log::error!("{refusal}");
             return EXIT_CONFIG;
         }
     }
@@ -1121,6 +1150,24 @@ mod scheduled_shutdown_tests;
 #[cfg(test)]
 #[path = "tests/test_verbosity_logging.rs"]
 mod verbosity_logging_tests;
+
+#[cfg(test)]
+mod overcommit_tests {
+    use super::overcommit_refusal;
+
+    #[test]
+    fn strict_accounting_is_refused_with_the_setting_named() {
+        let refusal = overcommit_refusal("2\n").unwrap();
+        assert!(refusal.contains("vm.overcommit_memory"), "{refusal}");
+    }
+
+    #[test]
+    fn heuristic_and_always_overcommit_are_accepted() {
+        for mode in ["0\n", "1\n", "0", ""] {
+            assert_eq!(overcommit_refusal(mode), None, "mode {mode:?}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod shutdown_tests {
