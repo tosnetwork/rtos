@@ -110,6 +110,13 @@ jobs:
           python3 ci/check_execution_stack.py --self-test
           python3 ci/check_execution_stack.py
 
+      # Each bench runs once in criterion's test mode, so a bench whose inputs or
+      # expectations go stale fails here instead of only when someone benchmarks.
+      - name: Benches build and run once
+        run: |
+          cargo bench --locked -p rtos_vm -p rtos_executor -p rtos_block --bench benchmarks -- --test
+          cargo bench --locked -p raptorq --bench decode_benchmark --bench encode_benchmark -- --test
+
   tests:
     runs-on: ubuntu-latest
     # Upstream uses the ton-large runner group for this workload. Budget the
