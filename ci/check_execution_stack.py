@@ -5,9 +5,12 @@
 Contract execution recurses once per dictionary key bit and needs several MiB
 of stack (see CONTRACT_EXECUTION_STACK_BYTES). The VM, executor, emulator and
 sandbox libraries own their threads where they can; a binary or example that
-calls a raw entry point below must run its `main` through
-`run_with_execution_stack`, or be listed in ALLOWED with the mechanism that
-sizes its threads, which this guard also checks.
+calls a raw entry point below must have a `main` that consists of nothing but
+`run_with_execution_stack("<name>", serve)` (optionally followed by `?`,
+`.unwrap()` or `.expect("...")`), or be listed in ALLOWED with the mechanism
+that sizes its threads, which this guard also checks. A criterion bench
+(`criterion_main!`, `harness = false`) is a target too: its generated `main`
+runs on the main thread, so it must spell `main` out in that form.
 
 The scan is conservative: any target whose module closure names an entry point
 must satisfy the rule, even when the call sits in a module the target shares.
@@ -31,8 +34,18 @@ ENTRY_POINTS = {
     "Collator::new": r"\bCollator::new\s*\(",
     "ValidateQuery::new": r"\bValidateQuery::new\s*\(",
     "offline validation": r"\boffline::run\s*\(",
+    "fabric queries": r"\brun_(validate_query\w*|collate_query|accept_block_query)\s*\(",
 }
-WRAPPER = "run_with_execution_stack("
+VM_CRATE = "rtos_vm"
+WRAPPED_MAIN = re.compile(
+    r'^\{\s*(?://[^\n]*\n\s*)*(?P<path>rtos_vm::)?run_with_execution_stack\(\s*"[^"]*"\s*,\s*serve\s*,?\s*\)'
+    r'\s*(?:\?|\.unwrap\(\)|\.expect\(\s*"[^"]*"\s*\))?\s*;?\s*\}$'
+)
+# A bare `run_with_execution_stack` must be the VM crate's, imported by name.
+WRAPPER_IMPORT = re.compile(
+    r"\buse\s+rtos_vm::(?:run_with_execution_stack|\{[^}]*\brun_with_execution_stack\b[^}]*\})\s*;"
+)
+CRITERION_MAIN = re.compile(r"^[^/\n]*\bcriterion_main!\s*\(", re.MULTILINE)
 TARGET_DIRS = ("examples", "bin", "benches")
 MOD_DECL = re.compile(r'(?:#\[path\s*=\s*"([^"]+)"\]\s*)?\bmod\s+(\w+)\s*;')
 MAIN = re.compile(r"\bfn\s+main\s*\(")
@@ -83,7 +96,10 @@ def target_roots(repo: Path, files: list[str]) -> list[Path]:
         path = repo / name
         parts = Path(name).parts
         is_target = name.endswith("src/main.rs") or any(part in TARGET_DIRS for part in parts[:-1])
-        if is_target and path.suffix == ".rs" and MAIN.search(path.read_text(errors="replace")):
+        if not is_target or path.suffix != ".rs":
+            continue
+        text = path.read_text(errors="replace")
+        if MAIN.search(text) or CRITERION_MAIN.search(text):
             roots.append(path)
     return sorted(roots)
 
@@ -106,8 +122,13 @@ def check(repo: Path, files: list[str], allowed: dict[str, list[str]]) -> tuple[
         if relative in allowed:
             missing = [needle for needle in allowed[relative] if needle not in text]
             verdict = "allowed" if not missing else f"ALLOWED BUT MISSING {missing}"
+        elif CRITERION_MAIN.search(text):
+            verdict = "UNWRAPPED (criterion_main! runs the benches on the main thread)"
         else:
-            verdict = "wrapped" if WRAPPER in body else "UNWRAPPED"
+            wrapped = WRAPPED_MAIN.match(body)
+            if wrapped and not wrapped.group("path") and not WRAPPER_IMPORT.search(text):
+                wrapped = None
+            verdict = "wrapped" if wrapped else "UNWRAPPED"
         report.append(f"{relative}: {verdict}")
         report.extend(f"    {call}" for call in calls)
         if verdict not in ("wrapped", "allowed"):
@@ -124,16 +145,49 @@ def self_test() -> int:
         (repo / "a/examples/shared").mkdir(parents=True)
         (repo / "a/examples/shared/mod.rs").write_text("fn go() { exec.execute_with_params(x); }\n")
         (repo / "a/examples/good.rs").write_text(
-            "mod shared;\nfn main() { run_with_execution_stack(\"t\", serve).unwrap() }\n"
+            "mod shared;\nfn main() { rtos_vm::run_with_execution_stack(\"t\", serve).unwrap() }\n"
         )
         (repo / "a/examples/bad.rs").write_text(
             '#[path = "shared/mod.rs"]\nmod inner;\nfn main() { serve() }\n'
         )
         (repo / "a/examples/sized.rs").write_text("fn main() { run_smc_method(a); thread_stack_size(B) }\n")
         (repo / "a/examples/clean.rs").write_text("fn main() { println!(\"no vm\") }\n")
-        files = [p.relative_to(repo).as_posix() for p in repo.rglob("*.rs")]
+        # The wrapper is named but the work runs on the main thread first.
+        (repo / "a/examples/probe.rs").write_text(
+            "mod shared;\nfn main() -> Result<()> {\n    serve()?;\n"
+            "    rtos_vm::run_with_execution_stack(\"txn-conformance\", || ())?;\n    Ok(())\n}\n"
+        )
+        (repo / "a/examples/wrapped.rs").write_text(
+            "mod shared;\nfn main() -> Result<()> {\n    // Runs on the execution stack.\n"
+            "    rtos_vm::run_with_execution_stack(\"t\", serve)?\n}\nfn serve() -> Result<()> { Ok(()) }\n"
+        )
+        # A look-alike wrapper from another module.
+        (repo / "a/examples/fake.rs").write_text(
+            "mod shared;\nmod fake { pub fn run_with_execution_stack<F>(_: &str, f: F) {} }\n"
+            "fn main() -> Result<()> {\n    fake::run_with_execution_stack(\"txn-conformance\", serve)?\n}\n"
+        )
+        # A bare name without importing the VM crate's wrapper.
+        (repo / "a/examples/bare.rs").write_text(
+            "mod shared;\nfn main() -> Result<()> {\n    run_with_execution_stack(\"t\", serve)?\n}\n"
+        )
+        # A bare name imported from the VM crate is the real wrapper.
+        (repo / "a/examples/imported.rs").write_text(
+            "mod shared;\nuse rtos_vm::{run_with_execution_stack, Other};\n"
+            "fn main() -> Result<()> {\n    run_with_execution_stack(\"t\", serve)?\n}\n"
+        )
+        (repo / "a/benches").mkdir()
+        (repo / "a/benches/bench.rs").write_text(
+            "fn b(c: &mut C) { Engine::with_capabilities(0); }\ncriterion_group!(benches, b);\ncriterion_main!(benches);\n"
+        )
+        files = sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*.rs"))
         _, failures = check(repo, files, {"a/examples/sized.rs": ["thread_stack_size(B)"]})
-        expected = ["a/examples/bad.rs: UNWRAPPED"]
+        expected = [
+            "a/benches/bench.rs: UNWRAPPED (criterion_main! runs the benches on the main thread)",
+            "a/examples/bad.rs: UNWRAPPED",
+            "a/examples/bare.rs: UNWRAPPED",
+            "a/examples/fake.rs: UNWRAPPED",
+            "a/examples/probe.rs: UNWRAPPED",
+        ]
         if failures != expected:
             print(f"self-test failed: {failures} != {expected}", file=sys.stderr)
             return 1

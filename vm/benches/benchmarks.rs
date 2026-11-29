@@ -9,7 +9,7 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use criterion::{criterion_group, criterion_main, Criterion, SamplingMode};
+use criterion::{criterion_group, Criterion, SamplingMode};
 use pprof::criterion::{Output, PProfProfiler};
 use rtos_assembler::compile_code_to_cell;
 use rtos_block::{Deserializable, SliceData, StateInit};
@@ -492,4 +492,12 @@ criterion_group!(
         bench_ed25519_verify,
         bench_chksignu,
 );
-criterion_main!(benches);
+// The criterion main for `benches`, spelled out: the benches run contracts, so they run
+// on a thread with the contract execution stack rather than on the main thread.
+fn main() {
+    rtos_vm::run_with_execution_stack("vm-benchmarks", serve).expect("benchmark thread")
+}
+fn serve() {
+    benches();
+    Criterion::default().configure_from_args().final_summary();
+}
