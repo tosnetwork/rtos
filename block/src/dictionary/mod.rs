@@ -1529,14 +1529,15 @@ impl<'a, T: HashmapType + ?Sized> HashmapInserter<'a, T> {
         let length =
             bit_len.checked_sub(prefix.remaining_bits() + 1).ok_or(ExceptionCode::CellUnderflow)?;
         let is_leaf = T::is_leaf(&mut slice);
-        // Remainder of tree
-        let existing_cell = self
-            .gas_consumer
-            .finalize_cell(T::make_cell_with_label_and_data(&label, length, is_leaf, &slice)?)?;
-        // Leaf for fork
+        // The new leaf first, then the lower part of the old edge, as the
+        // reference does: a value that does not fit fails before any cell of
+        // this split is created (and charged).
         let another_cell = self
             .gas_consumer
             .finalize_cell(T::make_cell_with_label_and_builder(&key, length, true, self.leaf)?)?;
+        let existing_cell = self
+            .gas_consumer
+            .finalize_cell(T::make_cell_with_label_and_data(&label, length, is_leaf, &slice)?)?;
         let (builder, _) = T::make_fork(&prefix, bit_len, existing_cell, another_cell, label_bit)?;
         Ok(builder)
     }
