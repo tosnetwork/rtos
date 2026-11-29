@@ -262,9 +262,14 @@ fn pfxdictget(engine: &mut Engine, name: &'static str, how: u8) -> Status {
     if let Some((value, prefix_len)) =
         convert_dict_error(dict.lookup_prefix_with_gas(&key, engine))?
     {
-        // the matched prefix (bits only, starting where the key starts, even
-        // when empty), the value, then the rest of the key
-        engine.cc.stack.push(StackItem::Slice(key.get_next_slice(prefix_len)?));
+        // the matched prefix (bits only: an empty reference window at the key's
+        // reference position, and bits from where the key starts, even when
+        // empty), the value, then the rest of the key
+        let mut prefix = key.clone();
+        prefix.shrink_data(..prefix_len);
+        prefix.shrink_references(..0)?;
+        key.move_by(prefix_len)?;
+        engine.cc.stack.push(StackItem::Slice(prefix));
         if get_cont {
             engine.cmd.vars.push(StackItem::continuation(ContinuationData::with_code(value)));
         } else {

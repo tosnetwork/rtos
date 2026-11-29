@@ -720,7 +720,26 @@ def generate(profile: str, seed: int, out) -> int:
                                                       integer(n)])
                 em.emit(f"{tag}/PFXDICTDEL", "f473", [slice_item("1" * n), p, integer(n)])
                 em.emit(f"{tag}/PFXDICTGETQ", "f4a8", [slice_item("1" * n), p, integer(n)])
+    emit_pfx_ref_cursor(em, f"{profile}{seed}")
     return em.count
+
+
+def emit_pfx_ref_cursor(em: Emitter, tag: str) -> None:
+    """PFXDICTGET* on a key slice whose reference cursor has moved: the matched
+    prefix keeps the key's reference position (an empty reference window there)."""
+    # LDREF; s1 POP; ROTREV turns [D n s] into [s' D n], s' having consumed one reference
+    consume_ref = "d43159"
+    for name, opcode in (("PFXDICTGETQ", "f4a8"), ("PFXDICTGET", "f4a9")):
+        for plen, keys in (("empty", {"": Value(ubits(0xB2, 8))}), ("onebit", {"1": Value(ubits(0xB2, 8)),
+                                                                                 "0": Value(ubits(0xC3, 8))})):
+            for n in (0, 1, 8) if plen == "empty" else (1, 8):
+                root = build_pfx(keys, n, Encoder())
+                for refs in (1, 2):
+                    key = slice_item("1" + "0110", [Cell(ubits(i, 8)) for i in range(refs)])
+                    em.emit(f"{tag}-pfxrefcursor/{name}/{plen}-n{n}-refs{refs}", consume_ref + opcode,
+                            [cell_item(root), integer(n), key])
+                key = slice_item("10110", [Cell("1")])
+                em.emit(f"{tag}-pfxrefcursor/{name}/{plen}-n{n}-unconsumed", opcode, [key, cell_item(root), integer(n)])
 
 
 # --- gas sweeps --------------------------------------------------------------
