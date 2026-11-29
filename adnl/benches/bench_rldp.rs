@@ -86,11 +86,11 @@ async fn bench_scenario(
     let mut sizes = vec![1, 1024, 1 << 20, 2 << 20, 3 << 20, 10 << 20];
     // A 16 MiB answer, at the 16 MiB transfer ceiling, is measured over RLDP
     // only: over RLDP2 it ends in "RLDP2 query deadline expired" on loopback,
-    // an open finding, so it is left out rather than allowed to fail the run.
+    // a known open problem, so it is left out rather than allowed to fail the run.
     if !v2 {
         sizes.push(16 << 20);
     } else {
-        println!("Skipping 16 MiB over RLDP2: the delivery times out (open finding)");
+        println!("Skipping 16 MiB over RLDP2: the delivery times out (tosnetwork/rtos#86)");
     }
     for size in sizes {
         print!("Testing delivering data of size {:<9}...", size);

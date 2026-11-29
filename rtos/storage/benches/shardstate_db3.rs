@@ -26,9 +26,13 @@ use helper::*;
 // include!("../../../common/src/log.rs");
 
 const DB_PATH: &str = "../target/test";
-const DB_NAME: &str = "bench_shardstate_db3";
+/// The database shardstate_db1 writes; a real run exports its state.
+const DB_NAME: &str = "bench_shardstate_db";
+/// The bench smoke's own small database, kept apart so that `--test` never
+/// replaces or shadows the database shardstate_db1 leaves behind.
+const SMOKE_DB_NAME: &str = "bench_shardstate_db3_smoke";
 
-fn open_db(access: AccessType) -> Result<(Arc<RocksDb>, Arc<ShardStateDb>)> {
+fn open_db(db_name: &str, access: AccessType) -> Result<(Arc<RocksDb>, Arc<ShardStateDb>)> {
     let mut cfs_opts = HashMap::new();
     cfs_opts.insert(
         "cells".to_string(),
@@ -38,7 +42,7 @@ fn open_db(access: AccessType) -> Result<(Arc<RocksDb>, Arc<ShardStateDb>)> {
         "counters".to_string(),
         DynamicBocDb::build_counters_cf_options(&CellsDbConfig::default()).0,
     );
-    let db = RocksDb::new(DB_PATH, DB_NAME, cfs_opts, access)?;
+    let db = RocksDb::new(DB_PATH, db_name, cfs_opts, access)?;
     let ss_db = ShardStateDb::new(
         db.clone(),
         "shardstate_db",
@@ -53,9 +57,9 @@ fn open_db(access: AccessType) -> Result<(Arc<RocksDb>, Arc<ShardStateDb>)> {
 }
 
 /// Writes one small generated masterchain state, for the bench smoke.
-async fn populate() -> Result<()> {
-    destroy_rocks_db(DB_PATH, DB_NAME).await?;
-    let (db, ss_db) = open_db(AccessType::ReadWrite)?;
+async fn populate(db_name: &str) -> Result<()> {
+    destroy_rocks_db(DB_PATH, db_name).await?;
+    let (db, ss_db) = open_db(db_name, AccessType::ReadWrite)?;
     let mut rng = rand::rngs::SmallRng::from_seed([123; 32]);
     let cell = generate_boc(10_000, &mut rng);
     let block_id = BlockIdExt {
@@ -77,19 +81,22 @@ async fn populate() -> Result<()> {
 async fn main() -> Result<()> {
     // init_log("../../common/config/log_cfg_debug.yml");
 
-    // `--test` (the bench smoke) exports a small state it writes itself; a real
-    // run exports the masterchain state already in the database.
-    if std::env::args().any(|arg| arg == "--test") {
-        populate().await?;
-    } else if !Path::new(DB_PATH).join(DB_NAME).is_dir() {
+    // `--test` (the bench smoke) exports a small state it writes itself into its
+    // own database; a real run exports the masterchain state shardstate_db1 wrote.
+    let db_name = if std::env::args().any(|arg| arg == "--test") {
+        populate(SMOKE_DB_NAME).await?;
+        SMOKE_DB_NAME
+    } else if Path::new(DB_PATH).join(DB_NAME).is_dir() {
+        DB_NAME
+    } else {
         println!(
-            "shardstate_db3 skipped: it exports the masterchain state of a shard-state \
-             database at {DB_PATH}/{DB_NAME}, which does not exist"
+            "shardstate_db3 skipped: it exports the masterchain state of the shard-state \
+             database shardstate_db1 writes at {DB_PATH}/{DB_NAME}, which does not exist"
         );
         return Ok(());
-    }
+    };
 
-    let (_db, ss_db) = open_db(AccessType::ReadOnly)?;
+    let (_db, ss_db) = open_db(db_name, AccessType::ReadOnly)?;
 
     let mut mc_state_id = BlockIdExt::default();
     ss_db.enumerate_ids(&mut |id| {
@@ -103,7 +110,7 @@ async fn main() -> Result<()> {
 
     if mc_state_id == BlockIdExt::default() {
         println!(
-            "shardstate_db3 skipped: the shard-state database at {DB_PATH}/{DB_NAME} holds no \
+            "shardstate_db3 skipped: the shard-state database at {DB_PATH}/{db_name} holds no \
              masterchain state"
         );
         return Ok(());
