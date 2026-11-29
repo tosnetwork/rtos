@@ -7,52 +7,89 @@
  *
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use rtos_block::{BlockIdExt, BocWriterStack, Result, MAX_SAFE_DEPTH};
+use rand::SeedableRng;
+use rtos_block::{BlockIdExt, BocWriterStack, Result, ShardIdent, MAX_SAFE_DEPTH};
 use std::{collections::HashMap, fs::OpenOptions, path::Path, sync::Arc};
 #[cfg(feature = "telemetry")]
 use storage::StorageTelemetry;
 use storage::{
-    db::rocksdb::{AccessType, RocksDb},
+    db::rocksdb::{destroy_rocks_db, AccessType, RocksDb},
     dynamic_boc_rc_db::DynamicBocDb,
-    shardstate_db_async::{CellsDbConfig, ShardStateDb},
+    shardstate_db_async::{CellsDbConfig, ShardStateDb, SsNotificationCallback},
     StorageAlloc,
 };
+
+#[allow(dead_code)] // the helper's update functions are shardstate_db1's
+mod helper;
+use helper::*;
 
 // include!("../../../common/src/log.rs");
 
 const DB_PATH: &str = "../target/test";
+const DB_NAME: &str = "bench_shardstate_db3";
+
+fn open_db(access: AccessType) -> Result<(Arc<RocksDb>, Arc<ShardStateDb>)> {
+    let mut cfs_opts = HashMap::new();
+    cfs_opts.insert(
+        "cells".to_string(),
+        DynamicBocDb::build_cells_cf_options(&CellsDbConfig::default()).0,
+    );
+    cfs_opts.insert(
+        "counters".to_string(),
+        DynamicBocDb::build_counters_cf_options(&CellsDbConfig::default()).0,
+    );
+    let db = RocksDb::new(DB_PATH, DB_NAME, cfs_opts, access)?;
+    let ss_db = ShardStateDb::new(
+        db.clone(),
+        "shardstate_db",
+        "cells",
+        "counters",
+        CellsDbConfig::default(),
+        #[cfg(feature = "telemetry")]
+        Arc::new(StorageTelemetry::default()),
+        Arc::new(StorageAlloc::default()),
+    )?;
+    Ok((db, ss_db))
+}
+
+/// Writes one small generated masterchain state, for the bench smoke.
+async fn populate() -> Result<()> {
+    destroy_rocks_db(DB_PATH, DB_NAME).await?;
+    let (db, ss_db) = open_db(AccessType::ReadWrite)?;
+    let mut rng = rand::rngs::SmallRng::from_seed([123; 32]);
+    let cell = generate_boc(10_000, &mut rng);
+    let block_id = BlockIdExt {
+        shard_id: ShardIdent::masterchain(),
+        seq_no: 0,
+        root_hash: cell.repr_hash().clone(),
+        file_hash: Default::default(),
+    };
+    let cb = SsNotificationCallback::new();
+    ss_db.put(&block_id, cell, Some(cb.clone())).await?;
+    cb.wait().await;
+    ss_db.stop().await?;
+    drop(ss_db);
+    drop(db);
+    Ok(())
+}
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<()> {
     // init_log("../../common/config/log_cfg_debug.yml");
 
-    const DB_NAME: &str = "bench_shardstate_db";
-
-    let open_db = || -> Result<(Arc<RocksDb>, Arc<ShardStateDb>)> {
-        let mut cfs_opts = HashMap::new();
-        cfs_opts.insert(
-            "cells".to_string(),
-            DynamicBocDb::build_cells_cf_options(&CellsDbConfig::default()).0,
+    // `--test` (the bench smoke) exports a small state it writes itself; a real
+    // run exports the masterchain state already in the database.
+    if std::env::args().any(|arg| arg == "--test") {
+        populate().await?;
+    } else if !Path::new(DB_PATH).join(DB_NAME).is_dir() {
+        println!(
+            "shardstate_db3 skipped: it exports the masterchain state of a shard-state \
+             database at {DB_PATH}/{DB_NAME}, which does not exist"
         );
-        cfs_opts.insert(
-            "counters".to_string(),
-            DynamicBocDb::build_counters_cf_options(&CellsDbConfig::default()).0,
-        );
-        let db = RocksDb::new(DB_PATH, DB_NAME, cfs_opts, AccessType::ReadOnly)?;
-        let ss_db = ShardStateDb::new(
-            db.clone(),
-            "shardstate_db",
-            "cells",
-            "counters",
-            CellsDbConfig::default(),
-            #[cfg(feature = "telemetry")]
-            Arc::new(StorageTelemetry::default()),
-            Arc::new(StorageAlloc::default()),
-        )?;
-        Ok((db, ss_db))
-    };
+        return Ok(());
+    }
 
-    let (_db, ss_db) = open_db()?;
+    let (_db, ss_db) = open_db(AccessType::ReadOnly)?;
 
     let mut mc_state_id = BlockIdExt::default();
     ss_db.enumerate_ids(&mut |id| {
@@ -64,6 +101,13 @@ async fn main() -> Result<()> {
         }
     })?;
 
+    if mc_state_id == BlockIdExt::default() {
+        println!(
+            "shardstate_db3 skipped: the shard-state database at {DB_PATH}/{DB_NAME} holds no \
+             masterchain state"
+        );
+        return Ok(());
+    }
     println!("Masterchain state id: {}", mc_state_id);
 
     let root_cell = ss_db.get(&mc_state_id)?;
@@ -80,6 +124,6 @@ async fn main() -> Result<()> {
         false
     })?;
 
-    log::info!("TIME {:#?}", now.elapsed());
+    println!("TIME {:#?}", now.elapsed());
     Ok(())
 }
