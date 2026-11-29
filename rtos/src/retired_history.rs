@@ -54,8 +54,6 @@ fn capacity_error(
 }
 
 const SCHEMA: u32 = 1;
-static IO_JOBS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-static PREPARATIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 #[derive(Clone, Debug)]
 pub(crate) struct Limits {
@@ -756,8 +754,12 @@ async fn owned_io<E: EngineOperations + ?Sized, T: Send + 'static>(
     engine: &E,
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let permit =
-        IO_JOBS.try_acquire().map_err(|e| capacity_error(e, RetryableHistoryError::IoCapacity))?;
+    let permit = engine
+        .admission_limits()
+        .history_io
+        .clone()
+        .try_acquire_owned()
+        .map_err(|e| capacity_error(e, RetryableHistoryError::IoCapacity))?;
     let (sent, received) = tokio::sync::oneshot::channel();
     // Register the actual worker before exposing a cancelable observation.
     let completion = engine.register_service_task(
@@ -992,8 +994,11 @@ pub(crate) async fn prepare(
     runtime: Arc<AuthenticatedSessionRuntime>,
     start: BlockIdExt,
 ) -> Result<()> {
-    let permit = PREPARATIONS
-        .try_acquire()
+    let permit = engine
+        .admission_limits()
+        .history_preparations
+        .clone()
+        .try_acquire_owned()
         .map_err(|e| capacity_error(e, RetryableHistoryError::PreparationCapacity))?;
     let task_engine = engine.clone();
     crate::types::service_tasks::spawn_owned(

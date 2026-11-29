@@ -90,6 +90,10 @@ pub(crate) fn deserialize_destroyed_session_ids(data: &[u8]) -> Result<Vec<UInt2
 
 #[async_trait::async_trait]
 impl EngineOperations for Engine {
+    fn admission_limits(&self) -> &crate::engine_traits::AdmissionLimits {
+        &self.admission_limits
+    }
+
     #[cfg(test)]
     fn now(&self) -> u32 {
         u32::try_from(self.test_chain_time.load(std::sync::atomic::Ordering::Relaxed))
