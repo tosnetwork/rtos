@@ -8,8 +8,11 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use adnl::common::{AdnlPeers, QueryAnswer, QueryResult, Subscriber};
+#[cfg(feature = "telemetry")]
+use rtos::engine_traits::EngineTelemetry;
 use rtos::{
-    engine_traits::EngineOperations, network::liteserver::LiteServerQuerySubscriber,
+    engine_traits::{EngineAlloc, EngineOperations},
+    network::liteserver::LiteServerQuerySubscriber,
     shard_state::ShardStateStuff,
 };
 use rtos_api::{
@@ -28,10 +31,16 @@ struct BenchEngine {
     mc_block_id: BlockIdExt,
     mc_state: Arc<ShardStateStuff>,
     zerostate_id: BlockIdExt,
+    #[cfg(feature = "telemetry")]
+    engine_telemetry: Arc<EngineTelemetry>,
+    engine_allocated: Arc<EngineAlloc>,
 }
 
 impl BenchEngine {
     fn new() -> Self {
+        #[cfg(feature = "telemetry")]
+        let engine_telemetry = rtos::collator_test_bundle::create_engine_telemetry();
+        let engine_allocated = rtos::collator_test_bundle::create_engine_allocated();
         let ss = ShardStateUnsplit::with_ident(ShardIdent::masterchain());
         let cell = ss.serialize().expect("serialize shard state");
         let bytes = rtos_block::write_boc(&cell).expect("write boc");
@@ -45,19 +54,35 @@ impl BenchEngine {
             mc_block_id.clone(),
             &bytes,
             #[cfg(feature = "telemetry")]
-            &rtos::collator_test_bundle::create_engine_telemetry(),
-            &rtos::collator_test_bundle::create_engine_allocated(),
+            &engine_telemetry,
+            &engine_allocated,
         )
         .expect("deserialize state");
 
         let zerostate_id = mc_block_id.clone();
 
-        Self { mc_block_id, mc_state, zerostate_id }
+        Self {
+            mc_block_id,
+            mc_state,
+            zerostate_id,
+            #[cfg(feature = "telemetry")]
+            engine_telemetry,
+            engine_allocated,
+        }
     }
 }
 
 #[async_trait::async_trait]
 impl EngineOperations for BenchEngine {
+    #[cfg(feature = "telemetry")]
+    fn engine_telemetry(&self) -> &Arc<EngineTelemetry> {
+        &self.engine_telemetry
+    }
+
+    fn engine_allocated(&self) -> &Arc<EngineAlloc> {
+        &self.engine_allocated
+    }
+
     fn now(&self) -> u32 {
         1_700_000_000
     }

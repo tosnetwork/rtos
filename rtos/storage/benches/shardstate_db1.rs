@@ -29,12 +29,15 @@ const DB_PATH: &str = "../target/test";
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<()> {
     let mut rng = rand::rngs::SmallRng::from_seed([123; 32]);
-    let cells = 3_000_000;
+    // `--test` (the bench smoke) runs the same steps on a small state.
+    let smoke = std::env::args().any(|arg| arg == "--test");
+    let cells = if smoke { 10_000 } else { 3_000_000 };
     let number_of_bocs = 1;
-    let update = 5_000;
-    let updates = 500;
+    let update = if smoke { 100 } else { 5_000 };
+    let updates = if smoke { 5 } else { 500 };
 
-    init_log("../../../common/config/log_cfg_debug.yml");
+    // Benches run in the package directory, rtos/storage.
+    init_log("../../common/config/log_cfg_debug.yml");
 
     const DB_NAME: &str = "bench_shardstate_db";
 
@@ -50,7 +53,8 @@ async fn main() -> Result<()> {
             "counters".to_string(),
             DynamicBocDb::build_counters_cf_options(&CellsDbConfig::default()).0,
         );
-        let db = RocksDb::new(DB_PATH, DB_NAME, cfs_opts, AccessType::ReadOnly)?;
+        // The bench writes the states it measures.
+        let db = RocksDb::new(DB_PATH, DB_NAME, cfs_opts, AccessType::ReadWrite)?;
         let ss_db = ShardStateDb::new(
             db.clone(),
             "shardstate_db",
