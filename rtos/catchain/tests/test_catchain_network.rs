@@ -33,6 +33,10 @@ const NUM_THREADS_PER_NODE: usize = 30;
 const OVERLAY_THREADS: usize = NODE_COUNT;
 /// Latency samples (delivered blocks summed over all nodes) a run collects.
 const TARGET_LATENCY_SAMPLES: usize = 20_000;
+/// Hard stop, whatever the coverage: memory grows with delivered blocks, so a
+/// run whose coverage never completes must still end before it exhausts memory
+/// and reach its assertions.
+const MAX_LATENCY_SAMPLES: usize = 5 * TARGET_LATENCY_SAMPLES;
 /// Upper bound on the run when the network delivers fewer blocks.
 const MAX_RUN_TIME: Duration = Duration::from_secs(40);
 /// Peak resident memory of the test process, which runs both tests either at
@@ -317,14 +321,16 @@ fn test_catchain_network(
     // network runs. Run until enough blocks were delivered to measure latency,
     // not for a fixed time.
     let deadline = std::time::Instant::now() + MAX_RUN_TIME;
-    // Also wait until every creator's blocks reached some node.
+    // Also wait until every creator's blocks reached some other node, but
+    // never past MAX_LATENCY_SAMPLES.
     let done = || {
         let samples: usize = instances.iter().map(|instance| instance.latencies.lock().len()).sum();
-        let mut creators = HashSet::new();
-        for instance in &instances {
-            creators.extend(instance.sources.lock().iter().copied());
+        let mut creators = HashSet::<u32>::new();
+        for (i, instance) in instances.iter().enumerate() {
+            creators.extend(instance.sources.lock().iter().filter(|&&s| s as usize != i));
         }
-        samples >= TARGET_LATENCY_SAMPLES && creators.len() == num_nodes
+        samples >= MAX_LATENCY_SAMPLES
+            || (samples >= TARGET_LATENCY_SAMPLES && creators.len() == num_nodes)
     };
     while std::time::Instant::now() < deadline && !done() {
         std::thread::sleep(Duration::from_millis(100));
@@ -352,7 +358,9 @@ fn test_catchain_network(
             sources.iter().any(|&source| source as usize != i),
             "node {i} processed blocks only from itself: {sources:?}"
         );
-        all_sources.extend(sources.iter().copied());
+        // A node's own blocks do not count: every creator's blocks must have
+        // reached some other node.
+        all_sources.extend(sources.iter().copied().filter(|&source| source as usize != i));
     }
     assert_eq!(
         all_sources.len(),
