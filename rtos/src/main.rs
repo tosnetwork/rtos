@@ -655,10 +655,13 @@ fn shard_overlay_certificate_policy(
     Ok(policy)
 }
 
+/// Builds one of the node runtimes. Collation, validation, the liteserver and
+/// the JSON-RPC server execute contracts on these worker and blocking threads,
+/// so all of them get the contract execution stack.
 fn build_runtime(name: &str) -> std::result::Result<tokio::runtime::Runtime, i32> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_stack_size(8 * 1024 * 1024)
+        .thread_stack_size(rtos_vm::CONTRACT_EXECUTION_STACK_BYTES)
         .build()
         .map_err(|e| {
             eprintln!("Can't create {name} tokio runtime: {e}");

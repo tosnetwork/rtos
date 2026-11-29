@@ -459,8 +459,7 @@ async fn run(args: clap::ArgMatches) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     // init_log("common/config/log_cfg_debug.yml");
 
     let args = Command::new(env!("CARGO_PKG_NAME"))
@@ -490,5 +489,12 @@ async fn main() {
         )
         .get_matches();
 
-    run(args).await.unwrap();
+    // Collation executes contracts, so the work runs on runtime threads with
+    // the contract execution stack rather than on the main thread.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(rtos_vm::CONTRACT_EXECUTION_STACK_BYTES)
+        .build()
+        .unwrap();
+    runtime.block_on(runtime.spawn(run(args))).unwrap().unwrap();
 }
