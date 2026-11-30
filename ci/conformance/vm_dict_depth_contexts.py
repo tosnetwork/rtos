@@ -755,6 +755,20 @@ def emit_empty_dicts(em: Emitter, tag: str, ops: list) -> None:
     for n in EMPTY_LENGTHS:
         rng = random.Random(f"{tag}:empty:{n}")
         emit_fixed(em, f"{tag}-empty-n{n}", None, n, [], None, rng, ops, 1.0, False)
+    # The sampled prefixes above leave out the integer SUBDICT* forms at width 0
+    # (a signed prefix needs a bit) and at width 1023 (past the integer key
+    # widths): their short prefixes still apply, so run them directly.
+    for n, prefixes in ((0, ("",)), (1023, ("", "1"))):
+        for name, opcode, kind in SUBDICT_OPS:
+            if kind == "s":
+                continue
+            for prefix in prefixes:
+                if kind == "i":
+                    key = integer(signed_of(prefix) if prefix else 0)
+                else:
+                    key = integer(unsigned_of(prefix))
+                em.emit(f"{tag}-empty-n{n}/{name}/intprefix-l{len(prefix)}", opcode,
+                        [key, integer(len(prefix)), null(), integer(n)])
 
 
 def emit_pfx_ref_cursor(em: Emitter, tag: str) -> None:
