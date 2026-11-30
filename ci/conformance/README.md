@@ -27,9 +27,9 @@ process error, or a change to source, inputs or tested binaries during the run.
 The summary records commits, input/binary digests and every family command.
 `--skip-build` explicitly uses existing binaries and records that limitation.
 
-The suite contains 259823 cases across all 11 harnesses, including local
-regressions (the vm harness 170298, of which the `vm-dict-depth` family from
-`vm_dict_depth_contexts.py` is 5913). Initial-fill provenance is beside the fixtures; effects were generated only by
+The suite contains 259991 cases across all 11 harnesses, including local
+regressions (the vm harness 170466, of which the `vm-dict-depth` family from
+`vm_dict_depth_contexts.py` is 6081). Initial-fill provenance is beside the fixtures; effects were generated only by
 the clean pinned C++ CLI. Use the shared `regenerate` command on the fixture
 and retain updated build/filler provenance when refreshing it.
 

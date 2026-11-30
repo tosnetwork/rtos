@@ -1352,7 +1352,8 @@ fn subdict(
     let Some(key) = keyreader(engine.cmd.var(3), lbits, 0)? else {
         fail!(ExceptionCode::CellUnderflow, "not enough bits for a dictionary key prefix")
     };
-    let dict = into(&dict, &key, engine)?;
+    // a pruned node is a cell underflow here too, as in the other dictionary operations
+    let dict = convert_dict_error(into(&dict, &key, engine))?;
     engine.cc.stack.push(StackItem::dict(dict.data()));
     Ok(())
 }

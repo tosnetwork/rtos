@@ -51,9 +51,28 @@ class Cell:
         self.exotic = exotic
 
 
-def cell_bytes(cell: Cell, index: dict[int, int], ref_size: int) -> bytes:
+def level_mask(cell: Cell, memo: dict[int, int]) -> int:
+    """The level mask of a cell: a pruned branch's own, else its children's union."""
+    key = id(cell)
+    if key not in memo:
+        if cell.exotic and cell.bits[:8] == "00000001":
+            memo[key] = int(cell.bits[8:16], 2)
+        else:
+            mask = 0
+            for ref in cell.refs:
+                mask |= level_mask(ref, memo)
+            memo[key] = mask
+    return memo[key]
+
+
+def pruned_branch(seed: int) -> Cell:
+    """A level-1 pruned branch: type 1, level mask 1, a 256-bit hash and a depth."""
+    return Cell(ubits(1, 8) + ubits(1, 8) + ubits(seed, 256) + ubits(1, 16), exotic=True)
+
+
+def cell_bytes(cell: Cell, index: dict[int, int], ref_size: int, levels: dict[int, int]) -> bytes:
     bits = cell.bits
-    d1 = len(cell.refs) + (8 if cell.exotic else 0)
+    d1 = len(cell.refs) + (8 if cell.exotic else 0) + 32 * level_mask(cell, levels)
     d2 = (len(bits) + 7) // 8 + len(bits) // 8
     if len(bits) % 8:
         bits = bits + "1" + "0" * (7 - len(bits) % 8)
@@ -82,7 +101,8 @@ def boc(root: Cell) -> str:
     order.reverse()
     index = {id(c): i for i, c in enumerate(order)}
     ref_size = max(1, (len(order).bit_length() + 7) // 8)
-    body = b"".join(cell_bytes(c, index, ref_size) for c in order)
+    levels: dict[int, int] = {}
+    body = b"".join(cell_bytes(c, index, ref_size, levels) for c in order)
     off_size = max(1, (len(body).bit_length() + 7) // 8)
     head = bytes.fromhex("b5ee9c72") + bytes([ref_size, off_size])
     head += len(order).to_bytes(ref_size, "big") + (1).to_bytes(ref_size, "big")
@@ -721,6 +741,7 @@ def generate(profile: str, seed: int, out) -> int:
                 em.emit(f"{tag}/PFXDICTDEL", "f473", [slice_item("1" * n), p, integer(n)])
                 em.emit(f"{tag}/PFXDICTGETQ", "f4a8", [slice_item("1" * n), p, integer(n)])
     emit_pfx_ref_cursor(em, f"{profile}{seed}")
+    emit_pruned_subdict(em, f"{profile}{seed}")
     return em.count
 
 
@@ -740,6 +761,43 @@ def emit_pfx_ref_cursor(em: Emitter, tag: str) -> None:
                             [cell_item(root), integer(n), key])
                 key = slice_item("10110", [Cell("1")])
                 em.emit(f"{tag}-pfxrefcursor/{name}/{plen}-n{n}-unconsumed", opcode, [key, cell_item(root), integer(n)])
+
+
+SUBDICT_OPS = (
+    ("SUBDICTGET", "f4b1", "s"),
+    ("SUBDICTIGET", "f4b2", "i"),
+    ("SUBDICTUGET", "f4b3", "u"),
+    ("SUBDICTRPGET", "f4b5", "s"),
+    ("SUBDICTIRPGET", "f4b6", "i"),
+    ("SUBDICTURPGET", "f4b7", "u"),
+)
+
+
+def emit_pruned_subdict(em: Emitter, tag: str) -> None:
+    """SUBDICT* on a dictionary whose root, or the child the prefix leads to, is a
+    pruned branch, with gas that cannot pay for the load of that node and with
+    ample gas: the load is charged before the pruned node is refused."""
+    n = 8
+    leaves = build_fixed({"0" * n: Value(ubits(0xB2, 8)), "1" * n: Value(ubits(0xC3, 8))}, n, Encoder())
+    if leaves is None:
+        raise ValueError("a two-key dictionary has a root")
+    roots = {
+        "root": pruned_branch(0xA5),
+        "child": Cell(leaves.bits, (leaves.refs[0], pruned_branch(0x5A))),
+    }
+    for shape, root in roots.items():
+        for prefix in ("", "1011", "0100", "1" * n):
+            for name, opcode, kind in SUBDICT_OPS:
+                if kind == "s":
+                    key = slice_item(prefix)
+                elif kind == "i":
+                    key = integer(signed_of(prefix) if prefix else 0)
+                else:
+                    key = integer(unsigned_of(prefix))
+                stack = [key, integer(len(prefix)), cell_item(root), integer(n)]
+                for gas in (100, 200, BASE_GAS):
+                    em.emit(f"{tag}-prunedsubdict/{name}/{shape}-l{len(prefix)}-{prefix or 'e'}-gas{gas}", opcode,
+                            stack, gas)
 
 
 # --- gas sweeps --------------------------------------------------------------
