@@ -742,7 +742,19 @@ def generate(profile: str, seed: int, out) -> int:
                 em.emit(f"{tag}/PFXDICTGETQ", "f4a8", [slice_item("1" * n), p, integer(n)])
     emit_pfx_ref_cursor(em, f"{profile}{seed}")
     emit_pruned_subdict(em, f"{profile}{seed}")
+    emit_empty_dicts(em, f"{profile}{seed}", ops)
     return em.count
+
+
+EMPTY_LENGTHS = (0, 1, 8, 64, 256, 257, 1023)
+
+
+def emit_empty_dicts(em: Emitter, tag: str, ops: list) -> None:
+    """Every fixed-length instruction on an empty dictionary (a null root), the
+    zero-bit one included: look-ups report absence, the setting forms add."""
+    for n in EMPTY_LENGTHS:
+        rng = random.Random(f"{tag}:empty:{n}")
+        emit_fixed(em, f"{tag}-empty-n{n}", None, n, [], None, rng, ops, 1.0, False)
 
 
 def emit_pfx_ref_cursor(em: Emitter, tag: str) -> None:
