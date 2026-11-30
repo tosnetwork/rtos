@@ -743,7 +743,26 @@ def generate(profile: str, seed: int, out) -> int:
     emit_pfx_ref_cursor(em, f"{profile}{seed}")
     emit_pruned_subdict(em, f"{profile}{seed}")
     emit_empty_dicts(em, f"{profile}{seed}", ops)
+    emit_subdict_widths(em, f"{profile}{seed}")
     return em.count
+
+
+# prefix widths at and past each SUBDICT* key limit: 257 signed, 256 unsigned, 1023 slice
+SUBDICT_WIDTHS = (256, 257, 258, 1023, 1024)
+
+
+def emit_subdict_widths(em: Emitter, tag: str) -> None:
+    """Every SUBDICT* form with a prefix width at and past the limits of its key
+    kind, on a null and a non-null 1023-bit dictionary: the width is range
+    checked against the kind's limit before the dictionary is looked at."""
+    n = 1023
+    leaf = build_fixed({"1" * n: Value(ubits(0xB2, 8))}, n, Encoder())
+    for root_name, root in (("null", null()), ("leaf", cell_item(leaf))):
+        for name, opcode, kind in SUBDICT_OPS:
+            for width in SUBDICT_WIDTHS:
+                key = slice_item("1" * min(width, MAX_CELL_BITS)) if kind == "s" else integer(0)
+                em.emit(f"{tag}-subdictwidth/{name}/{root_name}-k{width}", opcode,
+                        [key, integer(width), root, integer(n)])
 
 
 EMPTY_LENGTHS = (0, 1, 8, 64, 256, 257, 1023)

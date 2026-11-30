@@ -1336,10 +1336,13 @@ pub(super) fn execute_plddictq(engine: &mut Engine) -> Status {
 }
 
 type IntoSubtree = fn(&HashmapE, &SliceData, &mut dyn GasConsumer) -> Result<HashmapE>;
+/// `max_prefix_bits` is the widest prefix of the key kind: 1023 bits for a
+/// slice, 257 for a signed and 256 for an unsigned integer.
 fn subdict(
     engine: &mut Engine,
     name: &'static str,
     keyreader: KeyReader,
+    max_prefix_bits: usize,
     into: IntoSubtree,
 ) -> Status {
     engine.load_instruction(Instruction::new(name))?;
@@ -1347,7 +1350,8 @@ fn subdict(
     let nbits = engine.cmd.var(0).as_integer_value(0..=1023)?;
     let dict = engine.cmd.var(1).as_dict()?.cloned();
     let dict = HashmapE::with_hashmap(nbits, dict);
-    let lbits = engine.cmd.var(2).as_integer_value(0..=nbits)?;
+    // range checked before the prefix is read and the dictionary looked at
+    let lbits = engine.cmd.var(2).as_integer_value(0..=max_prefix_bits.min(nbits))?;
     // an integer prefix that does not fit is reported like a short slice prefix
     let Some(key) = keyreader(engine.cmd.var(3), lbits, 0)? else {
         fail!(ExceptionCode::CellUnderflow, "not enough bits for a dictionary key prefix")
@@ -1360,32 +1364,32 @@ fn subdict(
 
 // prefix lbits dict nbits - dict'
 pub(super) fn execute_subdictget(engine: &mut Engine) -> Status {
-    subdict(engine, "SUBDICTGET", keyreader_from_slice, HashmapSubtree::subtree_with_prefix)
+    subdict(engine, "SUBDICTGET", keyreader_from_slice, 1023, HashmapSubtree::subtree_with_prefix)
 }
 
 // prefix lbits dict nbits - dict'
 pub(super) fn execute_subdictiget(engine: &mut Engine) -> Status {
-    subdict(engine, "SUBDICTIGET", keyreader_from_int, HashmapSubtree::subtree_with_prefix)
+    subdict(engine, "SUBDICTIGET", keyreader_from_int, 257, HashmapSubtree::subtree_with_prefix)
 }
 
 // prefix lbits dict nbits - dict'
 pub(super) fn execute_subdictuget(engine: &mut Engine) -> Status {
-    subdict(engine, "SUBDICTUGET", keyreader_from_uint, HashmapSubtree::subtree_with_prefix)
+    subdict(engine, "SUBDICTUGET", keyreader_from_uint, 256, HashmapSubtree::subtree_with_prefix)
 }
 
 // prefix lbits dict nbits - dict'
 pub(super) fn execute_subdictrpget(engine: &mut Engine) -> Status {
-    subdict(engine, "SUBDICTRPGET", keyreader_from_slice, HashmapE::subtree_without_prefix)
+    subdict(engine, "SUBDICTRPGET", keyreader_from_slice, 1023, HashmapE::subtree_without_prefix)
 }
 
 // prefix lbits dict nbits - dict'
 pub(super) fn execute_subdictirpget(engine: &mut Engine) -> Status {
-    subdict(engine, "SUBDICTIRPGET", keyreader_from_int, HashmapE::subtree_without_prefix)
+    subdict(engine, "SUBDICTIRPGET", keyreader_from_int, 257, HashmapE::subtree_without_prefix)
 }
 
 // prefix lbits dict nbits - dict'
 pub(super) fn execute_subdicturpget(engine: &mut Engine) -> Status {
-    subdict(engine, "SUBDICTURPGET", keyreader_from_uint, HashmapE::subtree_without_prefix)
+    subdict(engine, "SUBDICTURPGET", keyreader_from_uint, 256, HashmapE::subtree_without_prefix)
 }
 
 pub(super) fn execute_dictgetoptref(engine: &mut Engine) -> Status {
