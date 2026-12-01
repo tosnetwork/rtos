@@ -36,8 +36,13 @@ parser.add_argument(
 )
 parser.add_argument(
     "--cpp-revision",
-    choices=[ACTIVE_CPP_REVISION, PREVIOUS_ACTIVE_CPP_REVISION, PREVIOUS_CPP_REVISION],
-    help="Explicit reference selection; active signing defaults to TOSed8e0a80",
+    choices=[
+        ACTIVE_CPP_REVISION,
+        PREVIOUS_ACTIVE_CPP_REVISION,
+        "ed8e0a80bdafede324d97b041fa4174e0a5dce33",
+        PREVIOUS_CPP_REVISION,
+    ],
+    help="Explicit reference selection; active signing defaults to the pinned reference",
 )
 parser.add_argument("--timeout", type=float, default=180)
 parser.add_argument("--block-checker", type=Path)

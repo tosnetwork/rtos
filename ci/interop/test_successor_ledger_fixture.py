@@ -74,6 +74,10 @@ class SuccessorLedgerTest(unittest.TestCase):
         self.profile["cpp_revision"] = PREVIOUS_ACTIVE_CPP_REVISION
         self.test_only_fresh_cpp_successor_and_second_invocation_refused()
 
+    def test_earlier_tagged_profile_provisions_once_and_refuses_reuse(self):
+        self.profile["cpp_revision"] = "ed8e0a80bdafede324d97b041fa4174e0a5dce33"
+        self.test_only_fresh_cpp_successor_and_second_invocation_refused()
+
     def test_existing_state_or_running_process_refused_before_command(self):
         with patch("successor_ledger_fixture.subprocess.run") as run:
             self.nodes[4].process_id = 123

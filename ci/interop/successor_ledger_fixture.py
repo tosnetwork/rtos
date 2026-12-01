@@ -12,6 +12,7 @@ def prepare_successor_ledgers(args, profile, nodes, zerostate, output):
     if profile["cpp_revision"] not in {
         ACTIVE_CPP_REVISION,
         PREVIOUS_ACTIVE_CPP_REVISION,
+        "ed8e0a80bdafede324d97b041fa4174e0a5dce33",
     }:
         return
     successors = set(profile["successor_members"]) - set(profile["initial_members"])
