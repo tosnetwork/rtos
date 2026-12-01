@@ -263,7 +263,12 @@ fn check_state_copies(value: &Value) -> Result<Value> {
 }
 
 fn check_masterchain_states(value: &Value, configuration: &Value) -> Result<Value> {
-    let states = value.get("masterchain_states").context("masterchain states required")?;
+    let states = value["masterchain_states"].as_array().context("masterchain states required")?;
+    ensure!((2..=6).contains(&states.len()), "expected two to six masterchain state copies");
+    let references = value["references"]
+        .as_object()
+        .context("all endpoint references required for masterchain states")?;
+    ensure!(references.len() == states.len(), "masterchain state/reference endpoint counts differ");
     let mut copies = check_state_copies(&json!({"block":value["block"], "states":states}))?;
     let names: std::collections::BTreeSet<_> = copies["sources"]
         .as_array()
@@ -271,12 +276,7 @@ fn check_masterchain_states(value: &Value, configuration: &Value) -> Result<Valu
         .iter()
         .map(|name| name.as_str().context("masterchain endpoint name required"))
         .collect::<Result<_>>()?;
-    let required: std::collections::BTreeSet<_> = value["references"]
-        .as_object()
-        .context("all endpoint references required for masterchain states")?
-        .keys()
-        .map(String::as_str)
-        .collect();
+    let required: std::collections::BTreeSet<_> = references.keys().map(String::as_str).collect();
     let members = configuration["current"]["members"]
         .as_array()
         .context("authenticated committee required for masterchain states")?;
