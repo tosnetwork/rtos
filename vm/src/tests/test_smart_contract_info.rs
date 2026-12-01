@@ -34,7 +34,36 @@ fn test_smart_contract_info() {
         .as_tuple()
         .expect("SMCI list must be a tuple")
         .len();
-    assert_eq!(result, 17);
+    assert_eq!(result, 10);
+}
+
+#[test]
+fn transaction_context_has_native_versioned_tuple_length() {
+    use rtos_block::ConfigParam8;
+    // ConfigParam8 is unsigned on the wire; its execution version is signed.
+    for (raw_version, length) in [
+        (0, 10),
+        (3, 10),
+        (4, 14),
+        (5, 14),
+        (6, 17),
+        (10, 17),
+        (11, 18),
+        (15, 18),
+        (16, 19),
+        (i32::MAX as u32, 19),
+        (0x8000_0000, 10),
+        (u32::MAX, 10),
+    ] {
+        let mut config = ConfigParams::default();
+        let mut param = ConfigParam8::default();
+        param.global_version.version = raw_version;
+        config.set_config(ConfigParamEnum::ConfigParam8(param)).unwrap();
+        let info = SmartContractInfo { config_params: config, ..Default::default() };
+        let outer = info.as_temp_data_item();
+        let fields = outer.as_tuple().unwrap()[0].as_tuple().unwrap();
+        assert_eq!(fields.len(), length, "raw version {raw_version:#x}");
+    }
 }
 
 #[test]

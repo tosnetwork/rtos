@@ -537,6 +537,14 @@ impl SmartContractInfo {
             StackItem::int(self.due_payment),
             precompiled_gas_usage,
         ];
+        // Transaction::prepare_vm_c7 exposes the historical tuple shape. Its
+        // length is observable both through c7 and through random-seed updates,
+        // which charge tuple gas for every field.
+        if version < 4 {
+            params.truncate(10);
+        } else if version < 6 {
+            params.truncate(14);
+        }
         if version >= 11 {
             params.push(msg_info);
         }
