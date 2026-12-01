@@ -187,8 +187,14 @@ sessions of the initial set. It refuses a separate next validator set; this is
 not live key rotation. The node advertises global-version support through 16,
 matching the active fixture and the pinned native ae2f4f74 ceiling (16), defined
 in `common/global-version.h`. Above-ceiling configuration behavior and full
-later-version node qualification remain separate checks; the native collator
-logs an above-ceiling version and continues, while Rust currently rejects it.
+later-version node qualification remain separate checks. As in the native
+collator and Rust validation path, unknown capability bits or an above-ceiling
+version produce an upgrade diagnostic while collation continues; the advertised
+ceiling stays16. `above-ceiling-v17-template.json` is an explicit reference-parity
+admission probe for the matrix adapter, not a claim of version17 feature support.
+Use it as `scenarios.py run matrix4-cpp2 --profile-template <template>` with the
+usual explicit binaries/snapshot/output; the adapter first runs native control,
+creates fresh Genesis and requires every declared MC/WC creator and full states.
 
 To require a Rust-created block with matching applied-state checkpoints:
 

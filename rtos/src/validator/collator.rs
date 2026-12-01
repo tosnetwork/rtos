@@ -2305,7 +2305,7 @@ impl Collator {
         if mc_data.config().has_capabilities()
             && (0 != (mc_data.config().capabilities() & !supported_capabilities()))
         {
-            fail!(
+            log::error!(
                 "block generation capabilities {:016x} have been enabled in global configuration, \
                 but we support only {:016x} (upgrade validator software?)",
                 mc_data.config().capabilities(),
@@ -2313,7 +2313,7 @@ impl Collator {
             );
         }
         if mc_data.config().global_version() > supported_version() {
-            fail!(
+            log::error!(
                 "block version {} have been enabled in global configuration, \
                 but we support only {} (upgrade validator software?)",
                 mc_data.config().global_version(),
