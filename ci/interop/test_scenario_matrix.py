@@ -112,6 +112,43 @@ class MatrixAdapterTest(unittest.TestCase):
             self.assertIn("--verify-workchain", run)
             self.assertIn("--prepare-genesis-only", prepare)
             self.assertNotIn("--recovery-timeout", run)
+            self.assertEqual(
+                "--deploy-workchain-account" in run, MATRICES[name][2] == "deployment"
+            )
+
+    def test_deployment_is_not_an_ordinary_healthy_receipt(self):
+        from test_workchain_deployment_fixture import inputs
+
+        for name in ["matrix4-deployment-control", "matrix4-deployment-mixed"]:
+            profile = make_matrix_profile(name, TEMPLATE, 500)
+            result = healthy(name)
+            with self.assertRaises(ValueError):
+                check_matrix_result(name, result, profile)
+            receipt, _, checked = inputs()
+            cpp = MATRICES[name][1]
+            result["workchain_deployment"] = {
+                "status": "funded_transaction_in_authenticated_workchain",
+                "amount_nanotos": 1_000_000_000,
+                "receipt": receipt,
+                "checked_transaction": checked["workchain_check"]["transaction"],
+                "rust_execution": {
+                    str(i): {
+                        "kind": "exact_candidate_validation",
+                        "line": "checked log",
+                    }
+                    for i in range(cpp, 4)
+                },
+            }
+            check_matrix_result(name, result, profile)
+            result["workchain_deployment"]["checked_transaction"][
+                "block_membership_checked"
+            ] = False
+            with self.assertRaises(ValueError):
+                check_matrix_result(name, result, profile)
+        with self.assertRaises(ValueError):
+            make_matrix_profile(
+                "matrix4-deployment-control", {**TEMPLATE, "global_version": 17}, 500
+            )
 
     def test_threshold_receipt_mutations(self):
         name, profile, result = threshold()

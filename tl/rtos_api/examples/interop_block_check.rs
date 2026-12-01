@@ -3,7 +3,7 @@
 use anyhow::{ensure, Context, Result};
 use rtos_block::{
     base64_decode, base64_encode, read_single_root_boc, BlkPrevInfo, Block, BlockIdExt,
-    Deserializable, ShardIdent, ShardStateUnsplit, UInt256,
+    Deserializable, HashmapAugType, ShardIdent, ShardStateUnsplit, SliceData, Transaction, UInt256,
 };
 use serde_json::{json, Value};
 use std::{io::Write, path::PathBuf};
@@ -13,6 +13,65 @@ fn hash(value: &Value) -> Result<UInt256> {
         .try_into()
         .map_err(|_| anyhow::anyhow!("32-byte hash required"))?;
     Ok(UInt256::from(bytes))
+}
+
+// Called only after the enclosing WC block's file/cell/header and anchor checks.
+// Bind a transfer receipt to its exact transaction, rather than an RPC echo.
+fn check_required_transaction(block: &Block, required: &Value) -> Result<Value> {
+    let account = hash(&required["account"])?;
+    let expected_hash = hash(&required["hash"])?;
+    let lt = required["lt"].as_u64().context("transaction LT required")?;
+    let info = block.read_info()?;
+    ensure!(info.start_lt() < lt && lt < info.end_lt(), "transaction LT outside block");
+    let key = SliceData::from_raw(account.as_slice().to_vec(), 256);
+    let accounts = block.read_extra()?.read_account_blocks()?;
+    let account_block = accounts.get(&key)?.context("required transaction account absent")?;
+    ensure!(account_block.account_id() == &key, "required account block identity differs");
+    let entry =
+        account_block.transactions().get_as_slice(&lt)?.context("required transaction absent")?;
+    let cell = entry.reference(0)?;
+    ensure!(cell.repr_hash() == &expected_hash, "required transaction hash differs");
+    let transaction = Transaction::construct_from_cell(cell)?;
+    ensure!(
+        transaction.account_id() == &key && transaction.logical_time() == lt,
+        "required transaction identity differs"
+    );
+    Ok(json!({"account":base64_encode(account.as_slice()),
+        "lt":transaction.logical_time(), "hash":base64_encode(expected_hash.as_slice()),
+        "block_membership_checked":true}))
+}
+
+#[cfg(test)]
+mod transaction_membership_tests {
+    use super::*;
+
+    #[test]
+    fn actual_native_deployment_requires_exact_account_lt_and_hash() -> Result<()> {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/data/interop/funded-wc-membership.json"))?;
+        let bytes = base64_decode(fixture["block"].as_str().unwrap())?;
+        ensure!(UInt256::calc_file_hash(&bytes) == hash(&fixture["block_id"]["file_hash"])?);
+        let cell = read_single_root_boc(&bytes)?;
+        ensure!(cell.repr_hash() == &hash(&fixture["block_id"]["root_hash"])?);
+        let block = Block::construct_from_cell(cell)?;
+        let required = &fixture["required_transaction"];
+        let result = check_required_transaction(&block, required)?;
+        assert_eq!(result["block_membership_checked"], true);
+        for field in ["account", "lt", "hash"] {
+            assert_eq!(result[field], required[field]);
+        }
+        for field in ["account", "hash"] {
+            let mut wrong = required.clone();
+            wrong[field] = json!(base64_encode(&[0; 32]));
+            assert!(check_required_transaction(&block, &wrong).is_err(), "{field}");
+        }
+        for lt in [json!(0), json!(-1), json!(block.read_info()?.end_lt())] {
+            let mut wrong = required.clone();
+            wrong["lt"] = lt;
+            assert!(check_required_transaction(&block, &wrong).is_err());
+        }
+        Ok(())
+    }
 }
 
 fn identity(value: &Value) -> Result<(i64, i64, u64, UInt256, UInt256)> {
@@ -683,6 +742,9 @@ fn check_request(value: &Value, depth: u8) -> Result<Value> {
             "fixture_validator_count":fixture_count,
             "all_declared_states_match_block_update":true,
             "all_four_states_match_block_update":fixture_count == 4});
+        if let Some(required) = workchain.get("required_transaction") {
+            workchain_check["transaction"] = check_required_transaction(&wc_block, required)?;
+        }
     }
     let result = json!({"status":"block_and_state_match", "block":reference["last"],
         "created_by":base64_encode(block.read_extra()?.created_by().as_slice()),

@@ -589,6 +589,7 @@ async def run(args, root, snapshot, artifacts):
             ).decode(): ("cpp" if i < args.cpp_count else "rust", i)
             for i in range(member_count)
         }
+        workload = workload_task = None
         try:
             for i in range(args.cpp_count, member_count):
                 directory = root / f"rust-{i}"
@@ -742,7 +743,24 @@ async def run(args, root, snapshot, artifacts):
             masterchain_history_cache = {}
             historical_masterchain_checks = set()
             deadline = time.monotonic() + args.timeout
+            if getattr(args, "deploy_workchain_account", False):
+                from workchain_deployment_fixture import WorkchainDeployment
+
+                workload = WorkchainDeployment(
+                    args,
+                    root,
+                    network,
+                    cpp_nodes[0],
+                    lite_configs,
+                    endpoint_names,
+                    rust_nodes,
+                )
+                workload_task = asyncio.create_task(workload.deploy(deadline))
             while time.monotonic() < deadline:
+                if workload_task is not None and workload_task.done():
+                    workload_task.result()
+                if workload is not None:
+                    await workload.poll(deadline)
                 for node in rust_nodes:
                     if node["process"].returncode is not None:
                         raise RuntimeError(
@@ -961,6 +979,10 @@ async def run(args, root, snapshot, artifacts):
                                 workchain_creators,
                                 root,
                             )
+                            if workload is not None:
+                                await workload.observe(
+                                    sample, checked, directory, deadline
+                                )
                             if args.workchain_creator_history:
                                 from workchain_history_fixture import (
                                     collect_workchain_history,
@@ -1058,9 +1080,13 @@ async def run(args, root, snapshot, artifacts):
                             historical_masterchain_checks.add(
                                 identity(item[0]["block"])
                             )
-                    if set(creators) == set(expected_creators) and (
-                        not args.verify_workchain
-                        or set(workchain_creators) == set(expected_creators)
+                    if (
+                        set(creators) == set(expected_creators)
+                        and (
+                            not args.verify_workchain
+                            or set(workchain_creators) == set(expected_creators)
+                        )
+                        and (workload is None or workload.verified is not None)
                     ):
                         for path, expected in artifacts.items():
                             if digest(Path(path)) != expected:
@@ -1086,6 +1112,11 @@ async def run(args, root, snapshot, artifacts):
                                 deadline,
                             )
                         return {
+                            **(
+                                {"workchain_deployment": workload.verified}
+                                if workload is not None
+                                else {}
+                            ),
                             "threshold_fault": threshold_fault,
                             "status": (
                                 "all_four_creators_accepted_with_matching_states"
@@ -1122,6 +1153,9 @@ async def run(args, root, snapshot, artifacts):
                 f"Not all {member_count} declared creators were accepted within {args.timeout} seconds"
             )
         finally:
+            if workload_task is not None:
+                workload_task.cancel()
+                await asyncio.gather(workload_task, return_exceptions=True)
             codes = await asyncio.gather(
                 *(stop_rust(node) for node in rust_nodes), return_exceptions=True
             )
@@ -1176,6 +1210,11 @@ def main():
     parser.add_argument("--verify-certificates", action="store_true")
     parser.add_argument("--verify-workchain", action="store_true")
     parser.add_argument(
+        "--deploy-workchain-account",
+        action="store_true",
+        help="Require one funded local WC deployment with exact transaction and all endpoint states",
+    )
+    parser.add_argument(
         "--masterchain-creator-history",
         action="store_true",
         help="Recover missed MC creators from native finality witnesses and all endpoint states",
@@ -1193,6 +1232,18 @@ def main():
     args.genesis_profile = args.genesis_profile.resolve()
     profile = json.loads(args.genesis_profile.read_text())
     member_count = matrix_committee_size(profile, args.cpp_count)
+    if args.deploy_workchain_account and (
+        member_count != 4
+        or args.cpp_count < 1
+        or profile.get("global_id") != 3
+        or profile.get("global_version") != 16
+        or profile.get("economics") != "cpp-local-test-default"
+        or not args.verify_certificates
+        or not args.verify_workchain
+    ):
+        raise SystemExit(
+            "WC deployment requires a four-member isolated local v16 fixture and Final/full states"
+        )
     require_history_scope(args, member_count)
     matrix_weights(profile, args.cpp_count)
     matrix_threshold_plan(profile, args.cpp_count)
@@ -1232,6 +1283,9 @@ def main():
             Path(__file__).with_name("binary_identity.py"),
         ]
     }
+    if args.deploy_workchain_account:
+        workload_helper = Path(__file__).with_name("workchain_deployment_fixture.py")
+        artifacts[str(workload_helper)] = digest(workload_helper)
     for item in manifest["binaries"]:
         path = args.snapshot / "build" / item["path"]
         if digest(path) != item["sha256"]:

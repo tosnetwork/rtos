@@ -635,3 +635,31 @@ The catalog and an Approval-required retention selector remain unintegrated.
 The helper's `require_approval` option is not a CLI qualification. The finite
 93dce run covers one original WC Final on retained ecb Rust/TOS ed8; it does not
 grant current-TOS or all-Approval-set recovery qualification.
+
+### Funded workchain deployment matrix
+
+`matrix4-deployment-mixed` depends on `matrix4-deployment-control`. Both require
+one real local genesis-wallet deployment of 1 TOS into workchain 0, in addition
+to all four MC/WC creators and authenticated full states. The mixed case reuses
+the completed control's frozen MC/WC Genesis identities, time and wallet seed
+label; a changed control profile or different regenerated Genesis is refused.
+The existing 180-second observation budget also covers the deployment.
+
+The adapter enables `mixed_matrix.py --deploy-workchain-account`, restricted to
+four-member local version-16/global-id-3 fixtures with a C++ endpoint and
+Final/full-state checks. It broadcasts once and waits for the actual funded
+account, expected code/data and its transaction. A timeout never retries the
+transfer. This is not an operational-wallet or public-network payment tool.
+
+The current `interop_block_check` is required: `workchain.required_transaction`
+binds the account, LT and transaction hash to the authenticated WC block body.
+The collector traces that exact block back from the checked MC anchor, requires
+its full state from every declared endpoint and retains the Final witness.
+Rust members additionally need exact root/file validation logs, or local
+collation evidence for the producer bound to the authenticated block. A
+broadcast, a matching height or an RPC transaction echo is insufficient.
+
+The final receipt is still a bounded scenario result, not general mixed-validator,
+queue, split/merge, recovery or release qualification. Native and Rust program
+revisions remain separate from the driver revision when only fixture tools have
+changed; all executables and fixture sources are fingerprinted in the receipts.
