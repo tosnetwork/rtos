@@ -743,10 +743,18 @@ async def run(args, root, snapshot, artifacts):
             masterchain_history_cache = {}
             historical_masterchain_checks = set()
             deadline = time.monotonic() + args.timeout
-            if getattr(args, "deploy_workchain_account", False):
-                from workchain_deployment_fixture import WorkchainDeployment
+            if getattr(args, "deploy_workchain_account", False) or getattr(
+                args, "deploy_roundtrip", False
+            ):
+                if getattr(args, "deploy_roundtrip", False):
+                    from roundtrip_fixture import RoundtripDeployment
 
-                workload = WorkchainDeployment(
+                    workload_type = RoundtripDeployment
+                else:
+                    from workchain_deployment_fixture import WorkchainDeployment
+
+                    workload_type = WorkchainDeployment
+                workload = workload_type(
                     args,
                     root,
                     network,
@@ -909,6 +917,10 @@ async def run(args, root, snapshot, artifacts):
                                 hashlib.sha256(f"n6-validator-id-{i}".encode()).digest()
                             ).decode(),
                         )
+                    if workload is not None and getattr(
+                        args, "deploy_roundtrip", False
+                    ):
+                        await workload.observe(sample, checked, directory, deadline)
                     if args.verify_workchain:
                         tops = [
                             top
@@ -1113,7 +1125,7 @@ async def run(args, root, snapshot, artifacts):
                             )
                         return {
                             **(
-                                {"workchain_deployment": workload.verified}
+                                {workload.result_key: workload.verified}
                                 if workload is not None
                                 else {}
                             ),
@@ -1209,10 +1221,16 @@ def main():
     parser.add_argument("--prepare-genesis-only", action="store_true")
     parser.add_argument("--verify-certificates", action="store_true")
     parser.add_argument("--verify-workchain", action="store_true")
-    parser.add_argument(
+    workloads = parser.add_mutually_exclusive_group()
+    workloads.add_argument(
         "--deploy-workchain-account",
         action="store_true",
         help="Require one funded local WC deployment with exact transaction and all endpoint states",
+    )
+    workloads.add_argument(
+        "--deploy-roundtrip",
+        action="store_true",
+        help="Require a funded MC-WC-MC roundtrip with joint transaction and state proof",
     )
     parser.add_argument(
         "--masterchain-creator-history",
@@ -1232,7 +1250,7 @@ def main():
     args.genesis_profile = args.genesis_profile.resolve()
     profile = json.loads(args.genesis_profile.read_text())
     member_count = matrix_committee_size(profile, args.cpp_count)
-    if args.deploy_workchain_account and (
+    if (args.deploy_workchain_account or args.deploy_roundtrip) and (
         member_count != 4
         or args.cpp_count < 1
         or profile.get("global_id") != 3
@@ -1283,7 +1301,10 @@ def main():
             Path(__file__).with_name("binary_identity.py"),
         ]
     }
-    if args.deploy_workchain_account:
+    if args.deploy_roundtrip:
+        helper = Path(__file__).with_name("roundtrip_fixture.py")
+        artifacts[str(helper)] = digest(helper)
+    if args.deploy_workchain_account or args.deploy_roundtrip:
         workload_helper = Path(__file__).with_name("workchain_deployment_fixture.py")
         artifacts[str(workload_helper)] = digest(workload_helper)
     for item in manifest["binaries"]:

@@ -9,6 +9,8 @@ from quorum_profile import matrix_threshold_plan, quorum_threshold
 MATRICES = {f"matrix4-cpp{i}": (4, i, "healthy") for i in range(5)}
 MATRICES.update(
     {
+        "matrix4-roundtrip-control": (4, 4, "roundtrip"),
+        "matrix4-roundtrip-mixed": (4, 2, "roundtrip"),
         "matrix4-deployment-control": (4, 4, "deployment"),
         "matrix4-deployment-mixed": (4, 2, "deployment"),
     }
@@ -29,7 +31,7 @@ def member_id(index):
 
 def make_matrix_profile(name, template, now):
     count, cpp, variant = MATRICES[name]
-    if variant == "deployment" and template["global_version"] != 16:
+    if variant in ("deployment", "roundtrip") and template["global_version"] != 16:
         raise ValueError("Deployment matrix requires the isolated v16 fixture")
     profile = {
         key: template[key]
@@ -52,7 +54,7 @@ def make_matrix_profile(name, template, now):
         expected_zerostate=None,
         expected_workchain_zerostate=None,
     )
-    if variant not in ("healthy", "deployment"):
+    if variant not in ("healthy", "deployment", "roundtrip"):
         plan = {
             "pause_at_quorum": [2] if count == 3 else [1, 5],
             "pause_below_quorum": [1] if count == 3 else [3],
@@ -110,6 +112,8 @@ def matrix_commands(args, name, case):
         run.extend(["--workchain-creator-history", "--masterchain-creator-history"])
     if MATRICES[name][2] == "deployment":
         run.append("--deploy-workchain-account")
+    if MATRICES[name][2] == "roundtrip":
+        run.append("--deploy-roundtrip")
     return prepare, run
 
 
@@ -151,13 +155,17 @@ def check_matrix_result(name, result, profile):
         if type(result.get(key)) is not int or result[key] <= 0:
             raise ValueError("Matrix lacks full state checkpoints")
     fault = result.get("threshold_fault")
-    if variant in ("healthy", "deployment"):
+    if variant in ("healthy", "deployment", "roundtrip"):
         if fault is not None:
             raise ValueError("Unexpected matrix fault")
         if variant == "deployment":
             from workchain_deployment_fixture import check_deployment_result
 
             check_deployment_result(result.get("workchain_deployment"), cpp)
+        if variant == "roundtrip":
+            from roundtrip_fixture import check_roundtrip_result
+
+            check_roundtrip_result(result.get("workchain_roundtrip"), cpp)
         return
     if not isinstance(fault, dict):
         raise TypeError("Missing threshold fault receipt")

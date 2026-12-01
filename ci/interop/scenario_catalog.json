@@ -20,7 +20,8 @@
     "threshold_fault_fixture.py",
     "weighted_quorum_fixture.py",
     "workchain_deployment_fixture.py",
-    "workchain_history_fixture.py"
+    "workchain_history_fixture.py",
+    "roundtrip_fixture.py"
   ],
   "scenarios": [
     {
@@ -527,6 +528,22 @@
       "scope": "Two C++ plus two Rust, same frozen Genesis as completed native control; funded WC deployment, per-Rust execution, exact transaction membership and all endpoint states",
       "depends_on": [
         "matrix4-deployment-control"
+      ],
+      "execution": "matrix_v1"
+    },
+    {
+      "id": "matrix4-roundtrip-control",
+      "driver": "mixed_matrix.py",
+      "scope": "Native-backed same-Genesis MC-WC-MC local deployment; exact source/destination transactions and same-message link, Final, all MC/WC endpoint states and Rust execution",
+      "depends_on": [],
+      "execution": "matrix_v1"
+    },
+    {
+      "id": "matrix4-roundtrip-mixed",
+      "driver": "mixed_matrix.py",
+      "scope": "Native-backed same-Genesis MC-WC-MC local deployment; exact source/destination transactions and same-message link, Final, all MC/WC endpoint states and Rust execution",
+      "depends_on": [
+        "matrix4-roundtrip-control"
       ],
       "execution": "matrix_v1"
     }

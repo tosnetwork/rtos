@@ -115,6 +115,43 @@ class MatrixAdapterTest(unittest.TestCase):
             self.assertEqual(
                 "--deploy-workchain-account" in run, MATRICES[name][2] == "deployment"
             )
+            self.assertEqual(
+                "--deploy-roundtrip" in run, MATRICES[name][2] == "roundtrip"
+            )
+
+    def test_roundtrip_requires_joint_evidence_and_local_version(self):
+        from test_roundtrip_fixture import funding_proof, inputs
+
+        for name in ["matrix4-roundtrip-control", "matrix4-roundtrip-mixed"]:
+            profile = make_matrix_profile(name, TEMPLATE, 500)
+            result = healthy(name)
+            with self.assertRaises(ValueError):
+                check_matrix_result(name, result, profile)
+            cpp = MATRICES[name][1]
+            receipts, _names, checked = inputs(cpp)
+            result["workchain_roundtrip"] = {
+                "status": "funded_roundtrip_in_authenticated_blocks",
+                "funding_amount_nanotos": 1_000_000_000,
+                "return_amount_nanotos": 100_000_000,
+                "receipts": receipts,
+                "funding_proof": funding_proof(receipts, cpp),
+                "checked": checked,
+                "rust_execution": {
+                    str(i): {
+                        k: {"kind": "exact_candidate_validation", "line": "exact"}
+                        for k in ["mc", "wc"]
+                    }
+                    for i in range(cpp, 4)
+                },
+            }
+            check_matrix_result(name, result, profile)
+            result["workchain_roundtrip"]["checked"]["transaction_link"][
+                "same_message_checked"
+            ] = False
+            with self.assertRaises(RuntimeError):
+                check_matrix_result(name, result, profile)
+            with self.assertRaises(ValueError):
+                make_matrix_profile(name, {**TEMPLATE, "global_version": 17}, 500)
 
     def test_deployment_is_not_an_ordinary_healthy_receipt(self):
         from test_workchain_deployment_fixture import inputs
