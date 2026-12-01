@@ -1258,3 +1258,11 @@ key stays in the source queue between those blocks. The receiving workchain
 block imports that key and records it in its processed marker. The control
 uses MC4, WC15 and MC7, and the mixed case uses MC2, WC4 and MC5. Both import
 blocks are already covered by the mixed-roundtrip family.
+
+The return-drain family adds the workchain short dequeue and the masterchain
+block that first registers its resulting chain in each network. This archive
+capture kept the nodes running for 90 seconds following the successful
+180-second roundtrip acceptance gates. A native state replay ties each removed
+queue key to the proved return message and its destination ProcessedUpto entry.
+The control covers WC44 and MC24, and the mixed case covers WC35 and MC16.
+In the mixed case MC16 registers WC36, the immediate descendant of WC35.
