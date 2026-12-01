@@ -185,8 +185,10 @@ The preparer now includes enabled workchains whose first shard descriptor is
 not yet in Genesis, and explicitly provisions current and immediate-successor
 sessions of the initial set. It refuses a separate next validator set; this is
 not live key rotation. The node advertises global-version support through 16,
-matching the active fixture. The C++ baseline advertises a higher ceiling (19);
-full later-version node qualification remains outstanding.
+matching the active fixture and the pinned native ae2f4f74 ceiling (16), defined
+in `common/global-version.h`. Above-ceiling configuration behavior and full
+later-version node qualification remain separate checks; the native collator
+logs an above-ceiling version and continues, while Rust currently rejects it.
 
 To require a Rust-created block with matching applied-state checkpoints:
 
@@ -455,6 +457,20 @@ of the experiment, not quorum assembly or signature verification.
 
 For full active committee size checks, `mixed_matrix.py` accepts a frozen
 profile with `validator_count` equal to 3 or 6 and the same `shard_validators`.
+`--masterchain-creator-history` also recovers missed MC creators in matrices
+with a native body source. The predecessor ID comes from the authenticated block
+header. Already admitted creators are traversed using hash-bound parent headers
+descending from a verified Final, without claiming their finality or applied states.
+Only missing creators trigger full Final/state exports; header-only cached entries
+must be upgraded before admission. Each historical creator admitted needs an exact native Final proof and full state
+copies from every declared endpoint. The existing `finality-witness` mode
+explicitly reports `rpc_heads_checked=false`; a separate `state-copies` check
+binds all endpoint bodies to that block's state update. Historical evidence is
+labelled separately and never increments the common live-head checkpoint count.
+The original deadline and 64-parent bound apply. Missing certificate/full-state
+checks or frozen Genesis inputs are still refused; Rust creator admission also
+requires its original node's exact-height successful collation log.
+
 Three-, four- and six-member matrices with a C++ body source enable authenticated
 workchain ancestry sampling. A missed creator is counted only after the native
 checker verifies the exact parent body, its chain back to the authenticated MC

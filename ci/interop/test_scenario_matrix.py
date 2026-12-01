@@ -39,6 +39,7 @@ def healthy(name):
         "final_certificates_required": True,
         "workchain_states_required": True,
         "workchain_creator_history": cpp > 0,
+        "masterchain_creator_history": cpp > 0,
         "creators": {member_id(i): {} for i in range(count)},
         "workchain_creators": {member_id(i): {} for i in range(count)},
         "common_state_checkpoints": 2,
@@ -106,6 +107,7 @@ class MatrixAdapterTest(unittest.TestCase):
             prepare, run = matrix_commands(args, name, Path("fresh"))
             self.assertEqual(run[run.index("--timeout") + 1], "180")
             self.assertEqual("--workchain-creator-history" in run, cpp > 0)
+            self.assertEqual("--masterchain-creator-history" in run, cpp > 0)
             self.assertIn("--verify-certificates", run)
             self.assertIn("--verify-workchain", run)
             self.assertIn("--prepare-genesis-only", prepare)

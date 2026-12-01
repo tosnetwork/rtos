@@ -31,13 +31,13 @@ fn identity(value: &Value) -> Result<(i64, i64, u64, UInt256, UInt256)> {
 
 // The fixture has one unsplit full workchain. Historical creator evidence must
 // remain linked to an authenticated masterchain top through every real body.
-fn workchain_parent(block: &Block) -> Result<Value> {
+fn block_parent(block: &Block) -> Result<Value> {
     let info = block.read_info()?;
-    ensure!(!info.after_split() && !info.after_merge(), "split workchain ancestry is unsupported");
+    ensure!(!info.after_split() && !info.after_merge(), "split block ancestry is unsupported");
     let BlkPrevInfo::Block { prev } = info.read_prev_ref()? else {
-        anyhow::bail!("single workchain parent required");
+        anyhow::bail!("single block parent required");
     };
-    ensure!(prev.seq_no.checked_add(1) == Some(info.seq_no()), "workchain ancestry height gap");
+    ensure!(prev.seq_no.checked_add(1) == Some(info.seq_no()), "block ancestry height gap");
     Ok(json!({"@type":"tos.blockIdExt", "workchain":info.shard().workchain_id(),
         "shard":(info.shard().shard_prefix_with_tag() as i64).to_string(),
         "seqno":prev.seq_no, "root_hash":base64_encode(prev.root_hash.as_slice()),
@@ -78,10 +78,34 @@ fn check_workchain_anchor(workchain: &Value, tops: &[Value], global_id: i32) -> 
                 && info.shard().shard_prefix_with_tag() == 1_u64 << 63,
             "workchain anchor header differs"
         );
-        expected = identity(&workchain_parent(&block)?)?;
+        expected = identity(&block_parent(&block)?)?;
     }
     ensure!(expected == target, "workchain anchor does not reach the exact target");
     Ok(chain.len())
+}
+
+/// Read a hash-bound MC predecessor without claiming finality or applied states.
+/// The collector may use it only along a chain descending from a verified Final.
+fn check_masterchain_header(value: &Value) -> Result<Value> {
+    let expected = identity(&value["block"]["id"])?;
+    ensure!(expected.0 == -1 && expected.1 == i64::MIN && expected.2 > 0, "MC header required");
+    let bytes = base64_decode(value["block"]["boc"].as_str().context("block BOC required")?)?;
+    ensure!(UInt256::calc_file_hash(&bytes) == expected.4, "block file hash differs");
+    let root = read_single_root_boc(&bytes)?;
+    ensure!(root.repr_hash() == &expected.3, "block cell hash differs");
+    let block = Block::construct_from_cell(root)?;
+    let info = block.read_info()?;
+    ensure!(
+        u64::from(info.seq_no()) == expected.2
+            && info.shard().workchain_id() == -1
+            && info.shard().shard_prefix_with_tag() == 1_u64 << 63,
+        "block header identity differs"
+    );
+    Ok(json!({"mode":"masterchain-header", "block":value["block"]["id"],
+        "previous_block":block_parent(&block)?,
+        "created_by":base64_encode(block.read_extra()?.created_by().as_slice()),
+        "state_root_hash":base64_encode(block.read_state_update()?.new_hash.as_slice()),
+        "finality_checked":false, "states_checked":false, "rpc_heads_checked":false}))
 }
 
 /// Compare native historical state bodies without claiming endpoint-head or
@@ -237,6 +261,7 @@ fn main() -> Result<()> {
     let value: Value = serde_json::from_slice(&std::fs::read(request)?)?;
     let result = match value.get("mode").and_then(Value::as_str) {
         Some("state-copies") => check_state_copies(&value)?,
+        Some("masterchain-header") => check_masterchain_header(&value)?,
         Some("workchain-carrier") => check_workchain_carrier(&value)?,
         Some("finality-witness") => {
             ensure!(
@@ -654,7 +679,7 @@ fn check_request(value: &Value, depth: u8) -> Result<Value> {
             "created_by":base64_encode(wc_block.read_extra()?.created_by().as_slice()),
             "state_root_hash":base64_encode(wc_root.as_slice()), "states":checked_states,
             "masterchain_anchor_checked":true, "block_file_cell_and_header_checked":true,
-            "masterchain_anchor_links":anchor_links, "previous_block":workchain_parent(&wc_block)?,
+            "masterchain_anchor_links":anchor_links, "previous_block":block_parent(&wc_block)?,
             "fixture_validator_count":fixture_count,
             "all_declared_states_match_block_update":true,
             "all_four_states_match_block_update":fixture_count == 4});
@@ -663,6 +688,7 @@ fn check_request(value: &Value, depth: u8) -> Result<Value> {
         "created_by":base64_encode(block.read_extra()?.created_by().as_slice()),
         "state_root_hash":base64_encode(state.as_slice()), "global_id":block.global_id(),
         "gen_utime":info.gen_utime(), "key_block":info.key_block(),
+        "previous_block":block_parent(&block)?,
         "prev_key_block_seqno":info.prev_key_block_seqno(),
         "gen_catchain_seqno":info.gen_catchain_seqno(), "configuration":configuration,
         "file_hash_checked":true, "cell_hash_checked":true, "header_identity_checked":true,
