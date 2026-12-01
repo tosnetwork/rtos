@@ -702,7 +702,9 @@ transport reads or a fresh live run.
 `matrix4-roundtrip-control` and its dependent `matrix4-roundtrip-mixed` use the
 same frozen Genesis and the existing per-case 180-second budget. The local
 Genesis wallet can submit its transfer once MC1 is ready: WC0 is already
-installed by the frozen Genesis, so submission does not wait for WC1. It funds
+installed by the frozen Genesis, so submission does not wait for WC1. Only
+explicit SDK `500 LITE_SERVER_NOTREADY` account reads retry within the same
+deadline; broadcasts are never retried and other errors propagate. It funds
 one WC wallet with 1 TOS; that wallet deploys one MC wallet
 with 0.1 TOS. The first leg must pass the existing authenticated WC
 deployment collector, including all endpoint states and every Rust member's

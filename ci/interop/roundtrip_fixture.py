@@ -24,6 +24,21 @@ from workchain_deployment_fixture import (
 )
 
 
+async def read_account_state(client, address, deadline):
+    # Reads may precede local WC state availability after the one-shot send.
+    # Retry only the SDK's explicit readiness error, never the broadcast.
+    async with asyncio.timeout_at(deadline):
+        while True:
+            try:
+                return await client.raw_get_account_state(address)
+            except Exception as error:
+                if getattr(error, "code", None) != 500 or not str(error).startswith(
+                    "LITE_SERVER_NOTREADY:"
+                ):
+                    raise
+            await asyncio.sleep(0.2)
+
+
 def require_roundtrip_membership(checked, receipts, names):
     require_deployment_membership(checked, receipts["source"], names)
     if identity(checked["block"]) != identity(receipts["destination"]["block"]):
@@ -167,7 +182,9 @@ class RoundtripDeployment:
             )
             client = await self.node.toslib_client()
             wallet = self.network.zerostate.main_wallet(client)
-            balance = (await client.raw_get_account_state(wallet.address)).balance
+            balance = (
+                await read_account_state(client, wallet.address, deadline)
+            ).balance
             if balance <= 2_000_000_000:
                 raise RuntimeError("Roundtrip genesis wallet lacks amount and reserve")
             blueprint = WalletV1Blueprint(
@@ -188,7 +205,7 @@ class RoundtripDeployment:
             )
             source = await wallet.deploy(blueprint, tos(1))
             while True:
-                state = await client.raw_get_account_state(source.address)
+                state = await read_account_state(client, source.address, deadline)
                 if (
                     state.balance > 0
                     and state.last_transaction_id is not None
@@ -225,8 +242,8 @@ class RoundtripDeployment:
             )
             target = await source.deploy(target_blueprint, tos("0.1"))
             while True:
-                dst = await client.raw_get_account_state(target.address)
-                src = await client.raw_get_account_state(source.address)
+                dst = await read_account_state(client, target.address, deadline)
+                src = await read_account_state(client, source.address, deadline)
                 if (
                     dst.balance > 0
                     and dst.last_transaction_id is not None

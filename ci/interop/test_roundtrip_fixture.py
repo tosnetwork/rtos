@@ -1,5 +1,6 @@
 """Counterexamples for the joint proof gate and bounded execution-log reader."""
 
+import asyncio
 import base64
 import copy
 import hashlib
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock
 from roundtrip_fixture import (
     RoundtripDeployment,
     check_roundtrip_result,
+    read_account_state,
     require_roundtrip_membership,
 )
 from test_workchain_deployment_fixture import inputs as wc_inputs
@@ -198,6 +200,46 @@ class LateReceiptTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(obj.funding_ready.is_set())
             obj.capture.assert_awaited_once()
             self.assertIsNotNone(obj.verified)
+
+
+class AccountReadinessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_readiness_retry_never_calls_sender(self):
+        class NotReady(Exception):
+            code = 500
+
+        client = type("Client", (), {})()
+        client.raw_get_account_state = AsyncMock(
+            side_effect=[
+                NotReady("LITE_SERVER_NOTREADY: cannot load block"),
+                {"balance": 1},
+            ]
+        )
+        client.send = AsyncMock()
+        self.assertEqual(
+            await read_account_state(client, "target", time.monotonic() + 2),
+            {"balance": 1},
+        )
+        self.assertEqual(client.raw_get_account_state.await_count, 2)
+        client.send.assert_not_awaited()
+
+    async def test_unknown_error_is_not_retried_and_readiness_has_deadline(self):
+        class ServerError(Exception):
+            code = 500
+
+        client = type("Client", (), {})()
+        fatal = ServerError("invalid proof")
+        client.raw_get_account_state = AsyncMock(side_effect=fatal)
+        with self.assertRaisesRegex(ServerError, "invalid proof"):
+            await read_account_state(client, "target", time.monotonic() + 1)
+        client.raw_get_account_state.assert_awaited_once()
+        client.raw_get_account_state = AsyncMock(
+            side_effect=ServerError("LITE_SERVER_NOTREADY: cannot load block")
+        )
+        with self.assertRaises(TimeoutError):
+            await read_account_state(
+                client, "target", asyncio.get_running_loop().time() + 0.01
+            )
+        client.raw_get_account_state.assert_awaited_once()
 
 
 if __name__ == "__main__":
