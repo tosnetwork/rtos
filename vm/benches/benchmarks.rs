@@ -9,7 +9,7 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use criterion::{criterion_group, criterion_main, Criterion, SamplingMode};
+use criterion::{criterion_group, Criterion, SamplingMode};
 use pprof::criterion::{Output, PProfProfiler};
 use rtos_assembler::compile_code_to_cell;
 use rtos_block::{Deserializable, SliceData, StateInit};
@@ -455,7 +455,10 @@ fn bench_chksignu(c: &mut Criterion) {
     // chksignu/empty: 2.7092 µs -> engine overhead is insignificant
 
     // chksignu insn should cost such amount of gas that the following benchmark
-    // shows roughly the same time as chksignu/dummy
+    // shows roughly the same time as chksignu/dummy. The benches above run at the
+    // engine's default version 0; signature checks beyond the free ones are
+    // charged from version 4, so this one runs at the supported version, where
+    // the dummy loop's gas cannot pay for the checks.
     c.bench_function("chksignu/revised", |b| {
         b.iter(|| {
             let caps = DEFAULT_CAPABILITIES;
@@ -468,6 +471,7 @@ fn bench_chksignu(c: &mut Criterion) {
                     vec![],
                 )
                 .unwrap();
+            engine.set_block_version(rtos_block::SUPPORTED_VERSION);
             let res = engine.execute();
             assert_eq!(
                 rtos_vm::error::tvm_exception_code(&res.unwrap_err()).unwrap(),
@@ -492,4 +496,12 @@ criterion_group!(
         bench_ed25519_verify,
         bench_chksignu,
 );
-criterion_main!(benches);
+// The criterion main for `benches`, spelled out: the benches run contracts, so they run
+// on a thread with the contract execution stack rather than on the main thread.
+fn main() {
+    rtos_vm::run_with_execution_stack("vm-benchmarks", serve).expect("benchmark thread")
+}
+fn serve() {
+    benches();
+    Criterion::default().configure_from_args().final_summary();
+}

@@ -1,7 +1,7 @@
 # Shared conformance target
 
 The formal conformance reference is pinned by `REFERENCE` to clean TOS
-`ed8e0a80bdafede324d97b041fa4174e0a5dce33`. Use the maintained entry point to
+`7e61bf80e2f6cd1f07c2eb6dd4e9a3bcf034b885`. Use the maintained entry point to
 build all 11 adapters and execute the shared vectors plus local regressions:
 
 ```sh
@@ -27,13 +27,21 @@ process error, or a change to source, inputs or tested binaries during the run.
 The summary records commits, input/binary digests and every family command.
 `--skip-build` explicitly uses existing binaries and records that limitation.
 
-The suite contains 253910 cases across all 11 harnesses, including local
-regressions. Initial-fill provenance is beside the fixtures; effects were generated only by
+The suite contains 261327 cases across all 11 harnesses, including local
+regressions (the vm harness 171802, of which the `vm-dict-depth` family from
+`vm_dict_depth_contexts.py` is 7417). Initial-fill provenance is beside the fixtures; effects were generated only by
 the clean pinned C++ CLI. Use the shared `regenerate` command on the fixture
 and retain updated build/filler provenance when refreshing it.
 
-The shared pin and active interop baseline both use TOS ed8e0a80. Its production sources, shared runner and vectors
-are identical to the previous 5af405d baseline; only documentation changed.
+The shared pin and active interop baseline both use TOS 7e61bf80.
+Three native fixtures record the pin and their tests require it to equal
+`REFERENCE`, so moving the pin means regenerating or re-verifying them with
+the pinned clean C++ build: `collator_size_limits_reference.py` writes
+`rtos/src/tests/data/collator-size-limits-migrations.json`,
+`generate_gc_history_fixture.py` writes `signed.json` for
+`rtos/src/full_node/finality/testdata/native-gc-history.json`, and
+`proof_selection_reference.py` verifies
+`block/src/tests/data/proof-selection-native.json` and its `.tsv` view.
 Retained receipts keep their original commit identities. A fixture run
 does not qualify the runtime scenarios; historical baselines require explicit selection.
 Whole-history native state replay, runtime integration, resource qualification,

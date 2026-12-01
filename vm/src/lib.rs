@@ -15,11 +15,15 @@ pub mod stack;
 #[macro_use]
 pub mod executor;
 pub mod error;
+pub mod execution_stack;
 pub mod smart_contract_info;
 pub mod utils;
 
-pub use self::smart_contract_info::{
-    run_smc_method, run_smc_method_with_block_id, SmartContractInfo, SmcMethodResult,
+pub use self::{
+    execution_stack::{run_with_execution_stack, CONTRACT_EXECUTION_STACK_BYTES},
+    smart_contract_info::{
+        run_smc_method, run_smc_method_with_block_id, SmartContractInfo, SmcMethodResult,
+    },
 };
 
 include!("../../common/src/info.rs");

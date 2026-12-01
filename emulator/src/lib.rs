@@ -444,7 +444,20 @@ impl Emulator {
         Emulator { config_params, ..Default::default() }
     }
 
+    /// Contract execution needs a deeper stack than the caller's thread is
+    /// guaranteed to have, so the emulation runs on its own thread.
     fn emulate_transaction(
+        &self,
+        shard_acc: ShardAccount,
+        in_msg_cell: Option<Cell>,
+        is_tock: bool,
+    ) -> Result<String> {
+        rtos_vm::run_with_execution_stack("emulator", || {
+            self.emulate_transaction_here(shard_acc, in_msg_cell, is_tock)
+        })?
+    }
+
+    fn emulate_transaction_here(
         &self,
         mut shard_acc: ShardAccount,
         in_msg_cell: Option<Cell>,

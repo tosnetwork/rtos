@@ -105,6 +105,42 @@ jobs:
       - name: Check
         run: cargo check --all --tests --release
 
+      - name: Contract execution runs on sized threads
+        run: |
+          python3 ci/check_execution_stack.py --self-test
+          python3 ci/check_execution_stack.py
+
+  # Each bench runs once in criterion's test mode (or its own `--test` mode), so a
+  # bench whose inputs or expectations go stale fails here instead of only when
+  # someone benchmarks. A job of its own: the bench profile of the node crate
+  # takes long to build.
+  benches:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libssl-dev libzstd-dev libgoogle-perftools-dev build-essential
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: benches
+
+      - name: Benches build and run once
+        run: |
+          cargo bench --locked -p rtos_vm -p rtos_executor -p rtos_block --bench benchmarks -- --test
+          cargo bench --locked -p raptorq --bench decode_benchmark --bench encode_benchmark -- --test
+          cargo bench --locked -p raptorq --features benchmarking --bench codec_benchmark --bench matrix_sparsity -- --test
+          cargo bench --locked -p adnl --bench bench_rldp -- --test
+          cargo bench --locked -p storage --bench shardstate_db1 --bench shardstate_db2 --bench shardstate_db3 -- --test
+          cargo bench --locked -p rtos --bench liteserver_pipeline -- --test
+
   tests:
     runs-on: ubuntu-latest
     # Upstream uses the ton-large runner group for this workload. Budget the
@@ -167,7 +203,8 @@ jobs:
         run: bash ci/run_with_resources.sh build-bins cargo test --release --bins --features ci_run --no-run
 
       - name: Run cargo tests
-        run: bash ci/run_with_resources.sh full-tests env NODE_SKIP_TEST_LOGS=yes make test
+        # Every package runs even after a failure; the failures are listed at the end.
+        run: bash ci/run_with_resources.sh full-tests env NODE_SKIP_TEST_LOGS=yes bash ci/run_all_tests.sh
 
       - name: Retain test resource evidence
         if: always()

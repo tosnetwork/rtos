@@ -41,7 +41,8 @@ async fn main() -> Result<()> {
             "counters".to_string(),
             DynamicBocDb::build_counters_cf_options(&CellsDbConfig::default()).0,
         );
-        let db = RocksDb::new(DB_PATH, DB_NAME, cfs_opts, AccessType::ReadOnly)?;
+        // The bench writes the states it reads in.
+        let db = RocksDb::new(DB_PATH, DB_NAME, cfs_opts, AccessType::ReadWrite)?;
         let ss_db = ShardStateDb::new(
             db.clone(),
             "shardstate_db",
@@ -55,17 +56,19 @@ async fn main() -> Result<()> {
         Ok((db, ss_db))
     };
 
-    let files = [
-        "/root/kirill/rtos/target/node_db/shard_state_persistent_db/2670/8ae1a60a88e184a1252812ca1c84ea22ed0a46aed67988413f65a2ea59cc", // master
-        "/root/kirill/rtos/target/node_db/shard_state_persistent_db/3f20/02235495b9ea963514f5f6e1a5ec8a6003a8bd324b84ba863f3042bd0334",
-        "/root/kirill/rtos/target/node_db/shard_state_persistent_db/2c61/61457ab9aa936fbe7858ebc8f1d0404b3e4334a8c0893a242e6ad29de331",
-        "/root/kirill/rtos/target/node_db/shard_state_persistent_db/b739/a754580d4ba752768d355eed15c9375704ca160a2055cfedc681232a38ac",
-        "/root/kirill/rtos/target/node_db/shard_state_persistent_db/c069/9e313f78f0bea170c8c8b5c8a29b67e4960eb8ee8aa19ccab83599a07479",
-    ];
+    // The bench replays persistent-state BOCs taken from a real node database.
+    let Ok(paths) = std::env::var("RTOS_BENCH_PERSISTENT_STATES") else {
+        println!(
+            "shardstate_db2 skipped: it replays persistent-state BOCs of a real node; \
+             set RTOS_BENCH_PERSISTENT_STATES to their paths, separated by ':'"
+        );
+        return Ok(());
+    };
+    let files: Vec<String> = paths.split(':').map(str::to_string).collect();
 
     let mut max_size = 0;
     let mut max_cells = 0;
-    for name in files {
+    for name in &files {
         let size = std::fs::metadata(name)?.len();
         if size > max_size {
             max_size = size;
@@ -84,7 +87,7 @@ async fn main() -> Result<()> {
 
     let (_db, ss_db) = open_db()?;
 
-    for name in files {
+    for name in &files {
         // println!("{} started at {}", name, chrono::Local::now().format("%Y-%m-%d %H:%M:%S")); // chrono = "0.4.40"
         let mut file = tokio::fs::File::open(name).await?;
         let d = 'a: loop {

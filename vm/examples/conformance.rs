@@ -228,6 +228,11 @@ fn run_vm(ctx: &Value) -> Result<Value> {
         "c4_hash": state.as_ref().map(|(a, _)| hash(a)), "c5_hash": state.as_ref().map(|(_, b)| hash(b)), "stack": output}))
 }
 fn main() -> Result<()> {
+    // Inputs are untrusted or generated and may drive the deepest dictionary
+    // recursion, so every case runs on a thread with the contract execution stack.
+    rtos_vm::run_with_execution_stack("vm-conformance", serve)?
+}
+fn serve() -> Result<()> {
     let harness = std::env::args().nth(1).ok_or_else(|| anyhow!("usage: conformance <harness>"))?;
     if harness == "--info" {
         println!("{}", json!({"harnesses": ["vm"]}));

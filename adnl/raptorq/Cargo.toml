@@ -22,7 +22,8 @@ rand = '0.8'
 threadpool = '1.7'
 
 [features]
-benchmarking = [ 'std' ]
+# The benchmarks measure memory with the size_in_bytes accessors of dummy_code.
+benchmarking = [ 'dummy_code', 'std' ]
 default = [ 'std' ]
 dummy_code = [  ]
 python = [ 'pyo3', 'std' ]

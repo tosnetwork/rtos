@@ -195,11 +195,70 @@ pub trait PrivateOverlayOperations: Sync + Send {
 /// instead of starting from a persistent state inside it.
 pub const DEFAULT_SYNC_BLOCKS_BEFORE: u32 = 3600;
 
+/// Concurrent live masterchain repairs one engine admits.
+pub(crate) const MAX_LIVE_REPAIRS: usize = 4;
+/// Concurrent retired-history IO jobs one engine admits.
+pub(crate) const MAX_HISTORY_IO_JOBS: usize = 2;
+/// Concurrent retired-history preparations one engine admits; they bound
+/// working memory.
+pub(crate) const MAX_HISTORY_PREPARATIONS: usize = 2;
+
+/// Bounds on concurrent repair and retired-history work, owned by the engine
+/// whose work they bound. A node runs one engine, so these are the node's
+/// limits; engines sharing a process (tests) do not starve each other.
+pub struct AdmissionLimits {
+    pub(crate) mc_repairs: Arc<tokio::sync::Semaphore>,
+    pub(crate) history_io: Arc<tokio::sync::Semaphore>,
+    pub(crate) history_preparations: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for AdmissionLimits {
+    fn default() -> Self {
+        Self {
+            mc_repairs: Arc::new(tokio::sync::Semaphore::new(MAX_LIVE_REPAIRS)),
+            history_io: Arc::new(tokio::sync::Semaphore::new(MAX_HISTORY_IO_JOBS)),
+            history_preparations: Arc::new(tokio::sync::Semaphore::new(MAX_HISTORY_PREPARATIONS)),
+        }
+    }
+}
+
+/// The limits of an engine implementation that does not own any: one set
+/// shared by every such implementation in the process.
+fn shared_admission_limits() -> &'static AdmissionLimits {
+    static SHARED: std::sync::OnceLock<AdmissionLimits> = std::sync::OnceLock::new();
+    SHARED.get_or_init(AdmissionLimits::default)
+}
+
+#[cfg(test)]
+mod admission_limits_tests {
+    use super::{AdmissionLimits, MAX_HISTORY_IO_JOBS, MAX_HISTORY_PREPARATIONS, MAX_LIVE_REPAIRS};
+
+    #[test]
+    fn each_engine_has_its_own_limits_at_the_node_values() {
+        let first = AdmissionLimits::default();
+        let second = AdmissionLimits::default();
+        let held: Vec<_> = (0..MAX_LIVE_REPAIRS)
+            .map(|_| first.mc_repairs.clone().try_acquire_owned().unwrap())
+            .collect();
+        assert!(first.mc_repairs.clone().try_acquire_owned().is_err());
+        assert_eq!(second.mc_repairs.available_permits(), MAX_LIVE_REPAIRS);
+        assert_eq!(second.history_io.available_permits(), MAX_HISTORY_IO_JOBS);
+        assert_eq!(second.history_preparations.available_permits(), MAX_HISTORY_PREPARATIONS);
+        drop(held);
+        assert_eq!(first.mc_repairs.available_permits(), MAX_LIVE_REPAIRS);
+    }
+}
+
 // TODO make separate traits for read and write operations (may be critical and not etc.)
 #[async_trait::async_trait]
 #[allow(unused)]
 pub trait EngineOperations: Sync + Send {
     // Global node's state
+
+    /// Bounds on concurrent repair and retired-history work for this engine.
+    fn admission_limits(&self) -> &AdmissionLimits {
+        shared_admission_limits()
+    }
 
     fn set_sync_status(&self, status: u32) {
         unimplemented!()

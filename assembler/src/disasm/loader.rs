@@ -195,7 +195,11 @@ impl Loader {
             let mut bytecode = slice.clone();
             let handler = self.handlers.get_handler(&mut slice.clone())?;
             let mut insn = handler(self, slice)?;
-            assert_eq!(bytecode.cell()?, slice.cell()?);
+            // A handler only advances the slice. A slice not backed by a cell
+            // has no cell to keep, so its code is rejected rather than decoded.
+            if bytecode.cell()? != slice.cell()? {
+                fail!("the code slice is not backed by a cell")
+            }
             let bits = bytecode.remaining_bits() - slice.remaining_bits();
             let refs = bytecode.remaining_references() - slice.remaining_references();
             bytecode.shrink_data(..bits);
@@ -1956,5 +1960,24 @@ impl Loader {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod uncelled_slice_tests {
+    use super::Loader;
+    use rtos_block::SliceData;
+
+    // A slice built from raw bytes has no cell behind it. The loader refused
+    // such code with a panic; it is an error now, and disasm renders the code
+    // as a blob instead of decoding it.
+    #[test]
+    fn a_slice_without_a_cell_is_an_error_not_a_panic() {
+        let mut slice = SliceData::new(vec![0xF9, 0x32, 0x02, 0x80]);
+        assert!(Loader::new(false).load_slice(&mut slice).is_err());
+
+        let mut slice = SliceData::new(vec![0xF9, 0x32, 0x02, 0x80]);
+        let text = crate::disasm::disasm(&mut slice).expect("disassembles as a blob");
+        assert!(!text.contains("POSEIDON2_PATH7"), "{text}");
     }
 }

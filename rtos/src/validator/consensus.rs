@@ -204,6 +204,36 @@ impl SimplexSession for EmulatorSimplexSessionAdapter {
 // Consensus Options - Unified options enum for session creation
 // =============================================================================
 
+/// Catchain session options that only test code can create.
+///
+/// TOS networks run Simplex on the masterchain and on shards, and production
+/// group creation refuses a shard without a Simplex configuration. The
+/// constructor is test-only, so a production path that builds a catchain
+/// session does not compile.
+///
+/// If catchain is ever re-enabled, a nonzero `catchain_max_blocks_coeff` must
+/// be set in ConfigParam 29 first (decision 43): with 0 the block height a
+/// source can reach in a session is unlimited, so a validator could grow its
+/// peers' memory for the whole session. The per-creator delivery gap recorded
+/// beside decision 43 (some creators not reaching some nodes) must be resolved
+/// first as well.
+#[derive(Clone, Debug)]
+pub struct TestOnlyCatchainOptions(CatchainSessionOptions);
+
+impl TestOnlyCatchainOptions {
+    #[cfg(test)]
+    pub fn new(options: CatchainSessionOptions) -> Self {
+        Self(options)
+    }
+}
+
+impl std::ops::Deref for TestOnlyCatchainOptions {
+    type Target = CatchainSessionOptions;
+    fn deref(&self) -> &CatchainSessionOptions {
+        &self.0
+    }
+}
+
 /// Unified consensus options enum.
 ///
 /// This enum determines both the consensus type AND provides the
@@ -211,8 +241,9 @@ impl SimplexSession for EmulatorSimplexSessionAdapter {
 /// Pass this to `ValidatorGroup::new()` instead of separate options + type.
 #[derive(Clone)]
 pub enum ConsensusOptions {
-    /// Catchain-based validator session options
-    Catchain(CatchainSessionOptions),
+    /// Catchain-based validator session options. Only tests can construct
+    /// them: see [`TestOnlyCatchainOptions`].
+    Catchain(TestOnlyCatchainOptions),
     /// Simplex-based consensus options
     Simplex(SimplexSessionOptions),
     /// Test-only Simplex-compatible session backed by ConsensusEmulator.
@@ -234,7 +265,7 @@ impl ConsensusOptions {
     /// Get catchain options if this is a catchain configuration
     pub fn as_catchain(&self) -> Option<&CatchainSessionOptions> {
         match self {
-            ConsensusOptions::Catchain(opts) => Some(opts),
+            ConsensusOptions::Catchain(opts) => Some(&opts.0),
             ConsensusOptions::Simplex(_) => None,
             #[cfg(test)]
             ConsensusOptions::Emulator(_) => None,
@@ -276,9 +307,10 @@ impl ConsensusOptions {
     }
 }
 
+#[cfg(test)]
 impl Default for ConsensusOptions {
     fn default() -> Self {
-        ConsensusOptions::Catchain(CatchainSessionOptions::default())
+        ConsensusOptions::Catchain(TestOnlyCatchainOptions::new(CatchainSessionOptions::default()))
     }
 }
 
@@ -286,7 +318,7 @@ impl Debug for ConsensusOptions {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             ConsensusOptions::Catchain(opts) => {
-                write!(f, "ConsensusOptions::Catchain({:?})", opts)
+                write!(f, "ConsensusOptions::Catchain({:?})", opts.0)
             }
             ConsensusOptions::Simplex(_) => write!(f, "ConsensusOptions::Simplex(...)"),
             #[cfg(test)]
@@ -510,7 +542,7 @@ impl ConsensusFactory {
     /// Returns a `SessionHolderPtr` for direct access to `SessionHolder` methods.
     #[allow(clippy::too_many_arguments)]
     pub fn create_catchain_based_session(
-        base_options: &CatchainSessionOptions,
+        base_options: &TestOnlyCatchainOptions,
         session_id: &SessionId,
         nodes: Vec<SessionNode>,
         local_key: &PrivateKey,
@@ -522,7 +554,7 @@ impl ConsensusFactory {
         is_masterchain: bool,
     ) -> consensus_common::Result<SessionHolderPtr> {
         let mut options =
-            Self::configure_catchain_options(base_options.clone(), nodes.len(), is_masterchain);
+            Self::configure_catchain_options((**base_options).clone(), nodes.len(), is_masterchain);
         // Disable callback thread - ValidatorSessionListener has its own
         options.use_callback_thread = false;
 
@@ -794,7 +826,9 @@ impl ConsensusFactory {
 
     /// Create a catchain-based consensus session
     #[allow(clippy::too_many_arguments)]
-    pub fn create_catchain_session(
+    /// Reached only from `create_catchain_based_session`, whose options only
+    /// tests can construct.
+    fn create_catchain_session(
         options: &CatchainSessionOptions,
         session_id: &SessionId,
         nodes: Vec<SessionNode>,
@@ -819,6 +853,7 @@ impl ConsensusFactory {
     }
 
     /// Create a single-node catchain session (for testing/development)
+    #[cfg(test)]
     pub fn create_single_node_catchain_session(
         options: &CatchainSessionOptions,
         session_id: &SessionId,
