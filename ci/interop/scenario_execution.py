@@ -450,12 +450,10 @@ def execute(args, names, catalog):
                 if name in MATRICES
                 else make_profile
             )(name, template, time.time())
-            if name == "matrix4-deployment-mixed":
-                control = root / "matrix4-deployment-control"
-                if not any(
-                    item["id"] == "matrix4-deployment-control"
-                    for item in receipt["completed"]
-                ):
+            if name in ("matrix4-deployment-mixed", "matrix4-roundtrip-mixed"):
+                control_name = name.replace("-mixed", "-control")
+                control = root / control_name
+                if not any(item["id"] == control_name for item in receipt["completed"]):
                     raise ValueError(
                         "Deployment mixed case requires its completed native control"
                     )
@@ -572,10 +570,12 @@ def execute(args, names, catalog):
                 check_bootstrap_result(name, result, profile, case / "runtime")
             elif name in MATRICES:
                 check_matrix_result(name, result, profile)
-                if name == "matrix4-deployment-mixed":
+                if name in ("matrix4-deployment-mixed", "matrix4-roundtrip-mixed"):
                     control_genesis = json.loads(
                         (
-                            root / "matrix4-deployment-control/runtime/genesis.json"
+                            root
+                            / name.replace("-mixed", "-control")
+                            / "runtime/genesis.json"
                         ).read_text()
                     )
                     mixed_genesis = json.loads(

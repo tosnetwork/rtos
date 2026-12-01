@@ -40,6 +40,10 @@ class ScenarioCatalogTest(unittest.TestCase):
             order(entries, ["matrix4-deployment-mixed"]),
             ["matrix4-deployment-control", "matrix4-deployment-mixed"],
         )
+        self.assertEqual(
+            order(entries, ["matrix4-roundtrip-mixed"]),
+            ["matrix4-roundtrip-control", "matrix4-roundtrip-mixed"],
+        )
 
     def test_unknown_selection_refused(self):
         with self.assertRaisesRegex(ValueError, "Unknown scenario"):

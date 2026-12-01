@@ -76,6 +76,8 @@ def check_deployment_result(value, cpp_count):
 
 
 class WorkchainDeployment:
+    result_key = "workchain_deployment"
+
     def __init__(self, args, root, network, node, configs, names, rust_nodes):
         self.args, self.network, self.node = args, network, node
         self.configs, self.names, self.rust_nodes = configs, names, rust_nodes

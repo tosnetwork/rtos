@@ -696,3 +696,30 @@ The native MC16 recipient fixture tests exact MC membership. The MC state-copy
 unit fixture intentionally labels one retained native MC1 state four times to
 test parsing and name/count guards; it is not evidence of four independent
 transport reads or a fresh live run.
+
+### Same-Genesis two-leg roundtrip
+
+`matrix4-roundtrip-control` and its dependent `matrix4-roundtrip-mixed` use the
+same frozen Genesis and the existing per-case 180-second budget. The local
+Genesis wallet funds one WC wallet with 1 TOS; that wallet deploys one MC wallet
+with 0.1 TOS. Each leg is broadcast once. The receiving MC block is verified as
+an historical Final witness, with actual full MC and WC states from every
+endpoint; historical state reads do not claim current RPC heads. The source WC
+transaction is anchored by that MC block through actual WC predecessor bodies.
+
+The optional full-checker `required_roundtrip: {"amount_nanotos": 100000000}`
+requires both exact transaction requirements and the WC proof. It checks that
+the one raw source output cell and target input cell have the same hash and
+that the internal message names those WC/MC accounts, with exactly that native
+coin amount and no extra currencies. Merely reserializing similar messages or
+observing two positive balances cannot satisfy this link. Lightweight modes
+reject a requested roundtrip proof.
+
+The result gate requires original MC/WC creator and state progress plus the
+joint proof and both-chain execution logs from every Rust member. Exact
+root/file validation is preferred; an authenticated creator's collation is
+explicitly labeled if its cached result bypasses that log. State retries,
+ancestry, log scans and subprocess/task cancellation stay bounded by the shared
+deadline. These two catalog entries increase executable inventory to 48 of 61;
+that count is not a claim that every entry has passed. No whole queue,
+split/merge, fault or release qualification follows from this finite workload.

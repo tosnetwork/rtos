@@ -1,0 +1,174 @@
+"""Counterexamples for the joint proof gate and bounded execution-log reader."""
+
+import base64
+import copy
+import hashlib
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+from roundtrip_fixture import (
+    RoundtripDeployment,
+    check_roundtrip_result,
+    require_roundtrip_membership,
+)
+from test_workchain_deployment_fixture import inputs as wc_inputs
+
+
+def inputs(cpp=2):
+    source, _names, checked = wc_inputs()
+    source["address"] = "0:source"
+    funding = copy.deepcopy(source)
+    funding["required_transaction"]["lt"] -= 1
+    destination = copy.deepcopy(source)
+    destination["address"] = "-1:target"
+    destination["block"].update(workchain=-1, seqno=20)
+    destination["required_transaction"] = {"account": "m", "lt": 25, "hash": "mh"}
+    receipts = {"funding": funding, "source": source, "destination": destination}
+    names = [f"cpp-{i}" if i < cpp else f"rust-{i}" for i in range(4)]
+    checked["workchain_check"]["states"] = [{"name": name} for name in names]
+    checked.update(
+        status="block_and_state_match",
+        block=destination["block"],
+        created_by="cpp",
+        mode="finality-witness",
+        rpc_heads_checked=False,
+        state_update_matches_full_state=True,
+        file_hash_checked=True,
+        cell_hash_checked=True,
+        header_identity_checked=True,
+        state_root_hash="state",
+        transaction=dict(
+            destination["required_transaction"], block_membership_checked=True
+        ),
+        masterchain_states_check={
+            "mode": "state-copies",
+            "block": destination["block"],
+            "sources": names.copy(),
+            "state_root_hash": "state",
+            "finality_checked": False,
+            "fixture_validator_count": 4,
+            "all_declared_states_match_block_update": True,
+        },
+        transaction_link={
+            "same_message_checked": True,
+            "amount_nanotos": 100_000_000,
+            "message_hash": base64.b64encode(b"m" * 32).decode(),
+            "source_transaction": source["required_transaction"],
+            "destination_transaction": destination["required_transaction"],
+        },
+    )
+    return receipts, names, checked
+
+
+class RoundtripTests(unittest.TestCase):
+    def test_joint_gate_requires_both_transactions_all_states_and_final(self):
+        receipts, names, checked = inputs()
+        require_roundtrip_membership(checked, receipts, names)
+        defects = [
+            lambda c: c["transaction"].update(hash="wrong"),
+            lambda c: c["block"].update(seqno=999),
+            lambda c: c["masterchain_states_check"]["sources"].pop(),
+            lambda c: c["masterchain_states_check"].update(finality_checked=True),
+            lambda c: c.update(rpc_heads_checked=True),
+            lambda c: c.update(verified_final_certificates=[]),
+            lambda c: c["transaction_link"].update(same_message_checked=False),
+            lambda c: c["transaction_link"].update(amount_nanotos=100_000_001),
+            lambda c: c["transaction_link"].update(message_hash=""),
+            lambda c: c["workchain_check"]["transaction"].update(hash="wrong"),
+        ]
+        for mutate in defects:
+            bad = copy.deepcopy(checked)
+            mutate(bad)
+            with self.assertRaises((RuntimeError, ValueError)):
+                require_roundtrip_membership(bad, receipts, names)
+
+    def test_result_requires_every_rust_member_in_both_chains(self):
+        for cpp in [2, 4]:
+            receipts, _names, checked = inputs(cpp)
+            result = {
+                "status": "funded_roundtrip_in_authenticated_blocks",
+                "funding_amount_nanotos": 1_000_000_000,
+                "return_amount_nanotos": 100_000_000,
+                "receipts": receipts,
+                "checked": checked,
+                "rust_execution": {
+                    str(i): {
+                        k: {"kind": "exact_candidate_validation", "line": "exact"}
+                        for k in ["mc", "wc"]
+                    }
+                    for i in range(cpp, 4)
+                },
+            }
+            check_roundtrip_result(result, cpp)
+            if cpp == 2:
+                result["rust_execution"]["2"].pop("mc")
+                with self.assertRaises(ValueError):
+                    check_roundtrip_result(result, cpp)
+
+    def test_log_identity_and_authenticated_producer_are_required(self):
+        receipts, _names, checked = inputs()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            obj = RoundtripDeployment.__new__(RoundtripDeployment)
+            obj.receipts = receipts
+            obj.evidence = checked, root
+            obj.rust_nodes = [{"index": 2, "directory": root}]
+
+            def line(block):
+                rh = base64.b64decode(block["root_hash"]).hex()
+                fh = base64.b64decode(block["file_hash"]).hex()
+                return f"ASYNC VALIDATED ({block['workchain']}:8000000000000000, {block['seqno']}, rh {rh}, fh {fh})"
+
+            mc, wc = (
+                line(receipts["destination"]["block"]),
+                line(receipts["source"]["block"]),
+            )
+            log = root / "node.log"
+            log.write_text(
+                wc + "\n" + mc.replace("fh " + "66" * 32, "fh " + "00" * 32) + "\n"
+            )
+            self.assertIsNone(obj.execution_logs())
+            log.write_text(wc + "\n" + mc + "\n")
+            self.assertEqual(
+                obj.execution_logs()["2"]["mc"]["kind"], "exact_candidate_validation"
+            )
+            log.write_text(
+                wc
+                + "\n(-1:8000000000000000, 20): ValidatorGroup::on_generate_slot: ready Collation successful\n"
+            )
+            self.assertIsNone(obj.execution_logs())
+            checked["created_by"] = base64.b64encode(
+                hashlib.sha256(b"n6-validator-id-2").digest()
+            ).decode()
+            self.assertEqual(
+                obj.execution_logs()["2"]["mc"]["kind"],
+                "authenticated_creator_collation",
+            )
+            log.write_bytes(b"x" * ((1 << 20) + 1))
+            with self.assertRaisesRegex(RuntimeError, "fixture bound"):
+                obj.execution_logs()
+
+
+class LateReceiptTest(unittest.IsolatedAsyncioTestCase):
+    async def test_cached_checkpoint_is_reused_after_receipts_arrive(self):
+        receipts, names, checked = inputs(4)
+        with tempfile.TemporaryDirectory() as directory:
+            obj = RoundtripDeployment(None, Path(directory), None, None, [], names, [])
+            deadline = time.monotonic() + 10
+            await obj.observe({}, checked, Path(directory), deadline)
+
+            async def capture(*_args):
+                obj.evidence = checked, Path(directory)
+
+            obj.capture = AsyncMock(side_effect=capture)
+            obj.receipts = receipts
+            await obj.poll(deadline)
+            obj.capture.assert_awaited_once()
+            self.assertIsNotNone(obj.verified)
+
+
+if __name__ == "__main__":
+    unittest.main()

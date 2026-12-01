@@ -2,8 +2,9 @@
 //! Check native block/state checkpoints and optional authenticated final certificates.
 use anyhow::{ensure, Context, Result};
 use rtos_block::{
-    base64_decode, base64_encode, read_single_root_boc, BlkPrevInfo, Block, BlockIdExt,
-    Deserializable, HashmapAugType, ShardIdent, ShardStateUnsplit, SliceData, Transaction, UInt256,
+    base64_decode, base64_encode, read_single_root_boc, BlkPrevInfo, Block, BlockIdExt, Cell,
+    Deserializable, HashmapAugType, Message, ShardIdent, ShardStateUnsplit, SliceData, Transaction,
+    UInt15, UInt256,
 };
 use serde_json::{json, Value};
 use std::{io::Write, path::PathBuf};
@@ -18,6 +19,13 @@ fn hash(value: &Value) -> Result<UInt256> {
 // Called only after the enclosing block's file/cell/header and requested proof checks.
 // Bind a transfer receipt to its exact transaction, rather than an RPC echo.
 fn check_required_transaction(block: &Block, required: &Value) -> Result<Value> {
+    let transaction = required_transaction(block, required)?;
+    Ok(json!({"account":base64_encode(hash(&required["account"])?.as_slice()),
+        "lt":transaction.logical_time(), "hash":base64_encode(hash(&required["hash"])?.as_slice()),
+        "block_membership_checked":true}))
+}
+
+fn required_transaction(block: &Block, required: &Value) -> Result<Transaction> {
     let account = hash(&required["account"])?;
     let expected_hash = hash(&required["hash"])?;
     let lt = required["lt"].as_u64().context("transaction LT required")?;
@@ -36,14 +44,131 @@ fn check_required_transaction(block: &Block, required: &Value) -> Result<Value> 
         transaction.account_id() == &key && transaction.logical_time() == lt,
         "required transaction identity differs"
     );
-    Ok(json!({"account":base64_encode(account.as_slice()),
-        "lt":transaction.logical_time(), "hash":base64_encode(expected_hash.as_slice()),
-        "block_membership_checked":true}))
+    Ok(transaction)
+}
+
+fn check_transaction_link(
+    source: &Block,
+    source_required: &Value,
+    destination: &Block,
+    destination_required: &Value,
+    amount: u64,
+) -> Result<Value> {
+    ensure!(
+        source.read_info()?.shard().workchain_id() == 0
+            && destination.read_info()?.shard().is_masterchain(),
+        "roundtrip must link WC to MC"
+    );
+    let sender = required_transaction(source, source_required)?;
+    let recipient = required_transaction(destination, destination_required)?;
+    ensure!(sender.msg_count() == 1, "roundtrip requires one source output message");
+    let outgoing_cell = sender
+        .out_msgs
+        .get_as_slice(&UInt15(0))?
+        .context("source output message required")?
+        .reference(0)?;
+    let incoming = recipient.in_msg_cell().context("destination input message required")?;
+    check_linked_message(&outgoing_cell, &incoming, &sender, &recipient, amount)?;
+    Ok(json!({"same_message_checked":true,
+        "message_hash":base64_encode(incoming.repr_hash().as_slice()), "amount_nanotos":amount,
+        "source_transaction":source_required, "destination_transaction":destination_required}))
+}
+
+fn check_linked_message(
+    outgoing_cell: &Cell,
+    incoming: &Cell,
+    sender: &Transaction,
+    recipient: &Transaction,
+    amount: u64,
+) -> Result<()> {
+    ensure!(outgoing_cell.repr_hash() == incoming.repr_hash(), "roundtrip message hashes differ");
+    let outgoing = Message::construct_from_cell(outgoing_cell.clone())?;
+    let header = outgoing.int_header().context("internal roundtrip message required")?;
+    ensure!(
+        header.src()?.workchain_id() == 0
+            && header.src()?.address() == sender.account_id()
+            && header.dst.workchain_id() == -1
+            && header.dst.address() == recipient.account_id(),
+        "roundtrip message endpoints differ from transaction accounts"
+    );
+    ensure!(
+        amount > 0
+            && header.value.coins.as_u128() == u128::from(amount)
+            && header.value.other.is_empty(),
+        "roundtrip message amount differs"
+    );
+    Ok(())
 }
 
 #[cfg(test)]
 mod transaction_membership_tests {
     use super::*;
+
+    #[test]
+    fn actual_native_wc_to_mc_requires_the_same_internal_message() -> Result<()> {
+        let source: Value = serde_json::from_str(include_str!(
+            "../tests/data/interop/outbound-wc-membership.json"
+        ))?;
+        let destination: Value =
+            serde_json::from_str(include_str!("../tests/data/interop/funded-mc-membership.json"))?;
+        let decode = |v: &Value| -> Result<Block> {
+            Block::construct_from_cell(read_single_root_boc(&base64_decode(
+                v["block"].as_str().unwrap(),
+            )?)?)
+        };
+        let src = decode(&source)?;
+        let dst = decode(&destination)?;
+        let checked = check_transaction_link(
+            &src,
+            &source["required_transaction"],
+            &dst,
+            &destination["required_transaction"],
+            100_000_000,
+        )?;
+        assert_eq!(checked["same_message_checked"], true);
+        let sender = required_transaction(&src, &source["required_transaction"])?;
+        let recipient = required_transaction(&dst, &destination["required_transaction"])?;
+        let incoming = recipient.in_msg_cell().unwrap();
+        assert!(check_linked_message(
+            &incoming,
+            &Cell::default(),
+            &sender,
+            &recipient,
+            100_000_000
+        )
+        .is_err());
+        assert_eq!(
+            base64_decode(checked["message_hash"].as_str().unwrap())?,
+            hex::decode(source["message_hash"].as_str().unwrap())?
+        );
+        assert!(check_transaction_link(
+            &src,
+            &source["required_transaction"],
+            &dst,
+            &destination["required_transaction"],
+            100_000_001
+        )
+        .is_err());
+        assert!(check_transaction_link(
+            &dst,
+            &destination["required_transaction"],
+            &src,
+            &source["required_transaction"],
+            100_000_000
+        )
+        .is_err());
+        let other: Value =
+            serde_json::from_str(include_str!("../tests/data/interop/funded-wc-membership.json"))?;
+        assert!(check_transaction_link(
+            &decode(&other)?,
+            &other["required_transaction"],
+            &dst,
+            &destination["required_transaction"],
+            100_000_000
+        )
+        .is_err());
+        Ok(())
+    }
 
     #[test]
     fn actual_native_deployment_requires_exact_account_lt_and_hash() -> Result<()> {
@@ -403,7 +528,10 @@ fn main() -> Result<()> {
     let output = PathBuf::from(args.next().context("output argument required")?);
     ensure!(args.next().is_none(), "unexpected argument");
     let value: Value = serde_json::from_slice(&std::fs::read(request)?)?;
-    if value.get("required_transaction").is_some() || value.get("masterchain_states").is_some() {
+    if value.get("required_transaction").is_some()
+        || value.get("masterchain_states").is_some()
+        || value.get("required_roundtrip").is_some()
+    {
         ensure!(
             value.get("mode").is_none() || value["mode"] == "finality-witness",
             "masterchain transaction/state requirements need full block validation"
@@ -855,6 +983,18 @@ fn check_request(value: &Value, depth: u8) -> Result<Value> {
     }
     if value.get("masterchain_states").is_some() {
         result["masterchain_states_check"] = check_masterchain_states(value, &configuration)?;
+    }
+    if let Some(link) = value.get("required_roundtrip") {
+        let wc = value.get("workchain").context("roundtrip workchain proof required")?;
+        let bytes = base64_decode(wc["block"]["boc"].as_str().context("source block required")?)?;
+        let source = Block::construct_from_cell(read_single_root_boc(&bytes)?)?;
+        result["transaction_link"] = check_transaction_link(
+            &source,
+            &wc["required_transaction"],
+            &block,
+            &value["required_transaction"],
+            link["amount_nanotos"].as_u64().context("roundtrip amount required")?,
+        )?;
     }
     Ok(result)
 }
