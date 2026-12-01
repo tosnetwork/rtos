@@ -99,7 +99,7 @@ def matrix_commands(args, name, case):
         "--verify-workchain",
     ]
     if cpp:
-        run.append("--workchain-creator-history")
+        run.extend(["--workchain-creator-history", "--masterchain-creator-history"])
     return prepare, run
 
 
@@ -128,6 +128,7 @@ def check_matrix_result(name, result, profile):
             "final_certificates_required": True,
             "workchain_states_required": True,
             "workchain_creator_history": cpp > 0,
+            "masterchain_creator_history": cpp > 0,
         },
     )
     identities = {member_id(i) for i in range(count)}

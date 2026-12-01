@@ -739,6 +739,8 @@ async def run(args, root, snapshot, artifacts):
             checked_keys, creators = set(), {}
             workchain_keys, workchain_creators = set(), {}
             workchain_history_cache = {}
+            masterchain_history_cache = {}
+            historical_masterchain_checks = set()
             deadline = time.monotonic() + args.timeout
             while time.monotonic() < deadline:
                 for node in rust_nodes:
@@ -1025,6 +1027,37 @@ async def run(args, root, snapshot, artifacts):
                         evidence["local_collation"] = match.group(0)
                     creators.setdefault(creator, evidence)
                     write(root / "creators.json", creators)
+                    if getattr(args, "masterchain_creator_history", False):
+                        from masterchain_history import (
+                            collect_masterchain_history,
+                            record_masterchain_history,
+                        )
+
+                        historical_mc = await collect_masterchain_history(
+                            args,
+                            cpp_nodes,
+                            lite_configs,
+                            endpoint_names,
+                            sample,
+                            checked,
+                            directory,
+                            deadline,
+                            set(expected_creators) - set(creators),
+                            expected_weights,
+                            masterchain_history_cache,
+                        )
+                        for item in historical_mc:
+                            record_masterchain_history(
+                                item,
+                                infos[0]["last"],
+                                expected_creators,
+                                rust_nodes,
+                                creators,
+                                root,
+                            )
+                            historical_masterchain_checks.add(
+                                identity(item[0]["block"])
+                            )
                     if set(creators) == set(expected_creators) and (
                         not args.verify_workchain
                         or set(workchain_creators) == set(expected_creators)
@@ -1074,6 +1107,12 @@ async def run(args, root, snapshot, artifacts):
                             "final_certificates_required": args.verify_certificates,
                             "workchain_states_required": args.verify_workchain,
                             "workchain_creator_history": args.workchain_creator_history,
+                            "masterchain_creator_history": getattr(
+                                args, "masterchain_creator_history", False
+                            ),
+                            "historical_masterchain_checkpoints": len(
+                                historical_masterchain_checks
+                            ),
                             "workchain_creators": workchain_creators,
                             "workchain_state_checkpoints": len(workchain_keys),
                             "mixed_validator_qualified": False,
@@ -1102,7 +1141,10 @@ async def run(args, root, snapshot, artifacts):
 
 
 def require_history_scope(args, member_count):
-    if args.workchain_creator_history and (
+    if (
+        args.workchain_creator_history
+        or getattr(args, "masterchain_creator_history", False)
+    ) and (
         member_count not in (3, 4, 6)
         or args.cpp_count < 1
         or not args.verify_certificates
@@ -1133,6 +1175,11 @@ def main():
     parser.add_argument("--prepare-genesis-only", action="store_true")
     parser.add_argument("--verify-certificates", action="store_true")
     parser.add_argument("--verify-workchain", action="store_true")
+    parser.add_argument(
+        "--masterchain-creator-history",
+        action="store_true",
+        help="Recover missed MC creators from native finality witnesses and all endpoint states",
+    )
     parser.add_argument(
         "--workchain-creator-history",
         action="store_true",
@@ -1194,6 +1241,9 @@ def main():
     if args.workchain_creator_history:
         history_helper = Path(__file__).with_name("workchain_history_fixture.py")
         artifacts[str(history_helper)] = digest(history_helper)
+    if args.masterchain_creator_history:
+        mc_helper = Path(__file__).with_name("masterchain_history.py")
+        artifacts[str(mc_helper)] = digest(mc_helper)
     helper = Path(__file__).with_name("quorum_profile.py")
     artifacts[str(helper)] = digest(helper)
     if profile.get("threshold_fault") is not None:

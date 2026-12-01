@@ -32,6 +32,28 @@ class MatrixHistoryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 require_history_scope(SimpleNamespace(**good), count)
 
+    def test_masterchain_history_requires_the_same_native_full_state_prerequisites(
+        self,
+    ):
+        good = {
+            "workchain_creator_history": False,
+            "masterchain_creator_history": True,
+            "cpp_count": 1,
+            "verify_certificates": True,
+            "verify_workchain": True,
+        }
+        for count in [3, 4, 6]:
+            require_history_scope(SimpleNamespace(**good), count)
+            for key, value in [
+                ("cpp_count", 0),
+                ("verify_certificates", False),
+                ("verify_workchain", False),
+            ]:
+                with self.subTest(count=count, key=key), self.assertRaises(ValueError):
+                    require_history_scope(
+                        SimpleNamespace(**{**good, key: value}), count
+                    )
+
     def test_disabled_history_preserves_existing_modes(self):
         require_history_scope(SimpleNamespace(workchain_creator_history=False), 6)
 
