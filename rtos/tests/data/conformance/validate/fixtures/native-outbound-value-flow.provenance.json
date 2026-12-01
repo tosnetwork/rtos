@@ -1,0 +1,20 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "generator": "test/conformance/migrate/validate-export.cpp unchanged native exporter",
+  "inputs": "PR99 native4 isolated v16/globalid3 archive, genesis wallet1localTOSdeployment",
+  "positive": "mc-8, native accepted",
+  "negative": "mc-8:out_msg_removed; native rejected value_flow_invalid; original Rust rejected message_invalid before executing deferred ValueFlow precheck",
+  "scope": "one native MC block and one authored omission, not full queue or split/merge qualification",
+  "limitations": [
+    "ConsensusExtraData gen_utime_ms reconstructed from header seconds*1000",
+    "MC ShardTopBlockDescr reconstructed from archives with skip_shard_signatures=true",
+    "offline validator default parallel account validation disabled"
+  ],
+  "upstream": "TOSae2f4f74 validate-query.cpp:3007 calls ValueFlow synchronously from unpack_block_data before account/queue checks at7757+; TON99143587 same strategy (unpack_block_data at7806). RTOS-only deferred precheck reordered synchronously, no native algorithm changed.",
+  "retained_evidence": "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/current-chain-range",
+  "files": {
+    "contexts.jsonl": "93c7d9f2acb18f9a8b1a1eec647b7f7719f8f2ec286a4ff2e4a8707e751f18c1",
+    "out-msg-removed-contexts.jsonl": "e7a9c52e5456c3645877112faf28baf3453b13f5d142a3873a372f80e809fa0d",
+    "out-msg-comparison.json": "d269d856a9dc8552074fc4fbffb6b9d253e9e88796bd47aff3a78883ad488819"
+  }
+}
