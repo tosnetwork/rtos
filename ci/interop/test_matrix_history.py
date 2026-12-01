@@ -16,7 +16,8 @@ class MatrixHistoryTests(unittest.TestCase):
             "verify_certificates": True,
             "verify_workchain": True,
         }
-        require_history_scope(SimpleNamespace(**good), 4)
+        for count in [3, 4, 6]:
+            require_history_scope(SimpleNamespace(**good), count)
         for field, value in [
             ("cpp_count", 0),
             ("verify_certificates", False),
@@ -24,7 +25,7 @@ class MatrixHistoryTests(unittest.TestCase):
         ]:
             with self.subTest(field=field), self.assertRaises(ValueError):
                 require_history_scope(SimpleNamespace(**{**good, field: value}), 4)
-        for count in [3, 6]:
+        for count in [0, 1, 2, 5, 7]:
             with self.assertRaises(ValueError):
                 require_history_scope(SimpleNamespace(**good), count)
 

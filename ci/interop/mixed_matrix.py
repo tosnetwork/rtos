@@ -1103,13 +1103,13 @@ async def run(args, root, snapshot, artifacts):
 
 def require_history_scope(args, member_count):
     if args.workchain_creator_history and (
-        member_count != 4
+        member_count not in (3, 4, 6)
         or args.cpp_count < 1
         or not args.verify_certificates
         or not args.verify_workchain
     ):
         raise ValueError(
-            "Historical creator checks require four members, a C++ body source, certificates and full states"
+            "Historical creator checks require three, four or six members, a C++ body source, certificates and full states"
         )
 
 
@@ -1150,7 +1150,7 @@ def main():
     matrix_weights(profile, args.cpp_count)
     matrix_threshold_plan(profile, args.cpp_count)
     if (
-        member_count != 4
+        member_count not in (3, 4, 6)
         and not args.prepare_genesis_only
         and not (args.verify_certificates and args.verify_workchain)
     ):
@@ -1158,7 +1158,7 @@ def main():
             "Full active three/six matrix requires certificates and workchain state checks"
         )
     if (
-        member_count != 4
+        member_count not in (3, 4, 6)
         and not args.prepare_genesis_only
         and any(
             profile.get(key) is None

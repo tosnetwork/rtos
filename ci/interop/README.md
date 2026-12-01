@@ -455,6 +455,14 @@ of the experiment, not quorum assembly or signature verification.
 
 For full active committee size checks, `mixed_matrix.py` accepts a frozen
 profile with `validator_count` equal to 3 or 6 and the same `shard_validators`.
+Three-, four- and six-member matrices with a C++ body source enable authenticated
+workchain ancestry sampling. A missed creator is counted only after the native
+checker verifies the exact parent body, its chain back to the authenticated MC
+anchor and full states from every declared endpoint. Native receipts must report
+`all_declared_states_match_block_update` and the exact committee size, including
+when reusing cached evidence. The 64-link bound and original 180-second matrix
+deadline remain in force; an ancestry observation alone is insufficient.
+
 The default remains four. `--cpp-count` must fit that declared committee.
 Prepare with `--prepare-genesis-only`, then use its `frozen-profile.json` for
 the namespace run; both complete MC/WC Genesis identities are mandatory before
