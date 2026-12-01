@@ -1,0 +1,148 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "ton_comparison_commit": "99143587e6babb2e577eadea0fc741cb1b413fab",
+  "upstream": "Native TOS ValidateQuery archive exporter and harness reused unchanged. The TOS conformance tooling is absent in TON.",
+  "archive_run": "PR #107, driver b6b4f35ec09d60b06fde2ff176ca9158dcbeca0e",
+  "generating_cases": [
+    "matrix4-roundtrip-control",
+    "matrix4-roundtrip-mixed"
+  ],
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/mixed-roundtrip/next-native-queue-contexts",
+  "source_hashes": {
+    "control/contexts.jsonl": "7fbaf2fde1c73fb277c9cfe01b7c7a48a7dad8dbf032581eaa57e2e6df3fbbd4",
+    "control/comparison.json": "5d8666c82ff6f72866b2612046d586aec316e44c3bec23e0a3c6b3d9a9c3d430",
+    "control/outbound-contexts.jsonl": "598bb0621803b7f90017ab24f8d382a601000c707cdc192aef3949b6d06e46b5",
+    "control/outbound-comparison.json": "9cf8777918d6c8e6c34fce3b791ac0c7cdc10b6f55b435658b295129e4dedb8c",
+    "mixed/contexts.jsonl": "bb925a9efdcd93ff736239ead220dbe05f0b38cd6d7afcc3bb064ea6ba62d353",
+    "mixed/comparison.json": "e81a5820e7df5ec9413c8f05c6ba1546f5f40caafdc458ca4150d04874405c27",
+    "mixed/outbound-contexts.jsonl": "99b53e3ce46b48c56d5dcb0e61bc9d5d94789b93fd39ecf51ec01895e61ba43d",
+    "mixed/outbound-comparison.json": "9cf8777918d6c8e6c34fce3b791ac0c7cdc10b6f55b435658b295129e4dedb8c"
+  },
+  "cases": [
+    {
+      "id": "control-positive-base-15",
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 15,
+        "root_hash": "B7826A44166C3F4361C26766230E98F490275DE46359B86D9DD24F8D7551A173",
+        "file_hash": "FB55E710C7EBD583CCF614B77008059849264D5D95AF8FD8DFA28BA00E37F0A7"
+      },
+      "skip_shard_signatures": false,
+      "effect": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796165693000
+      }
+    },
+    {
+      "id": "control-positive-base-25",
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 25,
+        "root_hash": "EEC4D9C9A6DB7D86F70AC52A2EA334AC1FE060DE1CC2829AA6A0AF7FA7627270",
+        "file_hash": "7AFC30853790EDDB27C6F3EBB927D7AE621438091FC5C654BB9CE22D2A72343D"
+      },
+      "skip_shard_signatures": false,
+      "effect": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796165718000
+      }
+    },
+    {
+      "id": "control-positive-mc-9",
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 9,
+        "root_hash": "0EA9A8ACD4A4F6F115D5F2EAAADEA53AA4E1555F2FE87E93F74280E056C0E06A",
+        "file_hash": "E8842F09890D0BBD4553EABFA101CB7CE18042CF9684252F9BB6E17D84DA3B79"
+      },
+      "skip_shard_signatures": true,
+      "effect": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796165735000
+      }
+    },
+    {
+      "id": "control-outbound-omission-base-25:out_msg_removed",
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 25,
+        "root_hash": "873FB4B538EC737A74FFDCC8E3C731CD8FFDA2B2385B21C54C71EECE8EB34261",
+        "file_hash": "73CAB0EEF417F024C9ECA9E494D16DE9727BC16D32B64D6A28EFCFFD9BB4B72F"
+      },
+      "skip_shard_signatures": false,
+      "effect": {
+        "outcome": "rejected",
+        "reason": "value_flow_invalid"
+      }
+    },
+    {
+      "id": "mixed-positive-base-4",
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 4,
+        "root_hash": "788E8C4C90535D2515305F611FCC2CA1BE8AC2C519707D3ECDD4815A247C5009",
+        "file_hash": "460F7F90CAE93369C248C8F1F8E08DD7E8CC1B64E4D0B64B5EC5699B9B543CAD"
+      },
+      "skip_shard_signatures": false,
+      "effect": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796165793000
+      }
+    },
+    {
+      "id": "mixed-positive-base-21",
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 21,
+        "root_hash": "65222CD8D8EE88FCC624B3693B6F6962DE0EC0386BD7665220C7AE6EB869C38D",
+        "file_hash": "6E3DB8FFF72DCC2A8BEFB4E9C0821523059EE6EF936E0E730FC52532E86AFE7B"
+      },
+      "skip_shard_signatures": false,
+      "effect": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796165869000
+      }
+    },
+    {
+      "id": "mixed-positive-mc-12",
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 12,
+        "root_hash": "162734EDCE9146E9D45E87AAE284A1F58AF33146156D1150206504DDA34285D8",
+        "file_hash": "D0D58F6E05FF6E769B4DA8106D9B028FB3CBDA5E44606AC3C1DDCFE580BDA802"
+      },
+      "skip_shard_signatures": true,
+      "effect": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796165899000
+      }
+    },
+    {
+      "id": "mixed-outbound-omission-base-21:out_msg_removed",
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 21,
+        "root_hash": "79D08DBDA61AC0811653FF7D98BE3F42CA644835F3F7A8F85565EDC977CF1F0A",
+        "file_hash": "DB42E9BDC985DB7C75CAA958A7128D3A2752EBEB1D8CC7459910C519DB58D242"
+      },
+      "skip_shard_signatures": false,
+      "effect": {
+        "outcome": "rejected",
+        "reason": "value_flow_invalid"
+      }
+    }
+  ],
+  "limits": [
+    "Archival candidate reconstruction uses seconds multiplied by 1000 for collated milliseconds.",
+    "Each request records its actual shard signature policy.",
+    "Six positive candidates and two OutMsgDescr omissions cover these roundtrips. Full queue, configuration, and split/merge acceptance remain open."
+  ]
+}
