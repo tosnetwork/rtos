@@ -1,0 +1,108 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "driver_commit": "b6b4f35ec09d60b06fde2ff176ca9158dcbeca0e",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/mixed-roundtrip/next-native-queue-contexts",
+  "source_hashes": {
+    "control/archive-range/crosschain-descriptor-links.json": "f53269dbcc9cf5f7e26fe9a53fa006eb7260aee137d691e66a49992bfe7d6008",
+    "control/archive-range/contexts.jsonl": "7d9f37f80ebd3eae3f1f8cd41e7cdb3284d6f53d1a1f7bcfab2d1fddbdd8f5f9",
+    "control/archive-range/comparison.json": "bba772a60cdcc89abba72fba160ef18151c06527fe92c5c9f01eba1a15678697",
+    "queue-state-audit/control-state.txt": "fac11e5445025a503395f31cdd89f1f5499d8f03ee573803a613edd0c5338525",
+    "mixed/archive-range/crosschain-descriptor-links.json": "017b5fcffed9233ad213bf80f1c5060e62e33d2149c1acc8c11dbf6f616c0af0",
+    "mixed/archive-range/contexts.jsonl": "039108b871e36a569f4ed6e2df8e5f2ea8a68bcac77c1615776f8e65685c2dd0",
+    "mixed/archive-range/comparison.json": "5d854317264811de30f34135dc5c92437357d219fb041b1ba845e35eca76a607",
+    "queue-state-audit/mixed-state.txt": "f6cb47622fd0f512d375f3810a0ada1aaf9c63ea04d529c36d848e539084efcc"
+  },
+  "transitions": [
+    {
+      "network": "control",
+      "message_hash": "E39F5B06EB0442B00EF7852E3A5030C0572726D341A7057A364DB10FE5422776",
+      "queue_key": "000000009D7F340DCA3A8580E39F5B06EB0442B00EF7852E3A5030C0572726D341A7057A364DB10FE5422776",
+      "enqueue": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 4,
+        "root_hash": "1F7A14648716F3C8D481C04CC7F47B18354B42F8F742482FC3ABCE2EE27C36BB",
+        "file_hash": "6DAE2C85A6AA401E17309B81D6B8CE333108527B3AA93C605D54DFDE41D51F55"
+      },
+      "import": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 15,
+        "root_hash": "B7826A44166C3F4361C26766230E98F490275DE46359B86D9DD24F8D7551A173",
+        "file_hash": "FB55E710C7EBD583CCF614B77008059849264D5D95AF8FD8DFA28BA00E37F0A7"
+      },
+      "dequeue": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 7,
+        "root_hash": "60AC28190E9FACEF71439779F47F3024AD15F6B1E40275EFD959C2832BFC8362",
+        "file_hash": "7AC249A7E0F641BA7F91AD757899BCDF84D5644FBC93C365F84349F1C1D28ED9"
+      },
+      "processed_upto": {
+        "key": "800000000000000000000005",
+        "logical_time": 8000005,
+        "message_hash": "E39F5B06EB0442B00EF7852E3A5030C0572726D341A7057A364DB10FE5422776"
+      },
+      "queue_present_mc_heights": [
+        4,
+        5,
+        6
+      ],
+      "state_roots": {
+        "-1:3": "F40EAE429A428DD19F8ECFA8B85673C6447CD5A7AC9F26DFFCF915B2E6FC8764",
+        "-1:4": "603E9B781900A5226C65F60F23ACC3FF5413A1378E12FCF1F67F2E4EF8EA7939",
+        "-1:5": "CB2ED008418867F548D23FADBED6960EEE1CA05FF0567E36DC2ED863985B5FCF",
+        "-1:6": "F24ADE08B8403D29C80395A143A3CD0FC06C81C02E28C478FA6B3DCD656EBB25",
+        "-1:7": "EFC90E9DF8A17B44024648FBEB21D7E85035159DD8B8236FE755B00137BCE96C",
+        "0:14": "9AD8F04601DB9AE7A8BAB68BCE649DE972F2B39E22158B7636D34473A0DDE795",
+        "0:15": "396DFD985C75BF0AA94DFC255B2413A8098940531A291B25B5C7C08F2DB28E6E"
+      }
+    },
+    {
+      "network": "mixed",
+      "message_hash": "55934AC36804F7AB67E402BEDBC072E2E16177A5DDD3AF10548C38C0B32804A4",
+      "queue_key": "000000009D7F340DCA3A858055934AC36804F7AB67E402BEDBC072E2E16177A5DDD3AF10548C38C0B32804A4",
+      "enqueue": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 2,
+        "root_hash": "52668D2580A0582743ADCC56B226ED79921A6267BCA0D3FB10382D8020248C62",
+        "file_hash": "02B4CA20B7E4801E3DC3374FB87AC72CB07B8D827B9796BFA3A52E13979B7EB6"
+      },
+      "import": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 4,
+        "root_hash": "788E8C4C90535D2515305F611FCC2CA1BE8AC2C519707D3ECDD4815A247C5009",
+        "file_hash": "460F7F90CAE93369C248C8F1F8E08DD7E8CC1B64E4D0B64B5EC5699B9B543CAD"
+      },
+      "dequeue": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 5,
+        "root_hash": "03C2C2B08598D44796CA84D02E0938792CA07097AA96734A4F4B60215C195B72",
+        "file_hash": "CA5C5113420FA0580037BF479CB752CEEB8853C7DF8F9685F1F32743649D33A1"
+      },
+      "processed_upto": {
+        "key": "800000000000000000000002",
+        "logical_time": 2000003,
+        "message_hash": "55934AC36804F7AB67E402BEDBC072E2E16177A5DDD3AF10548C38C0B32804A4"
+      },
+      "queue_present_mc_heights": [
+        2,
+        3,
+        4
+      ],
+      "state_roots": {
+        "-1:1": "56E836782AC20841286C26A0AA07EC71F79D1D8ED0E25BC6AED5058FB43FB1F6",
+        "-1:2": "6D6B1FCADE636B934B24DE1F06B22F4C9B855E5FD83869EC69B5AF4AD5FC83E9",
+        "-1:3": "A7E1F904825C81A4F6A9EC0A57832F551AD86DA1BA71CC2B5FCE4E85A232777A",
+        "-1:4": "3EAD46E6F87A17D359CA1AEDBD74DC85D355EFBF14E6BB0628074483281CEC18",
+        "-1:5": "8DD179D3DA11D9B81DF3C467C5AAB8E6BAE26BF813BB5D3968B32D36D201E606",
+        "0:3": "8AD9D5120A62A607BD9802BD066CE6F1CAA8AABB19D93BCDDDABBDFD226EFD3C",
+        "0:4": "8E2956210E9303104503605685C0E72C89323F892DE501F7626EACB4E8E5A5EA"
+      }
+    }
+  ],
+  "scope": "Native unsplit archive state replay; four MC queue boundaries. Both import blocks are already in native-mixed-roundtrip. Archive proof settings are preserved per context."
+}
