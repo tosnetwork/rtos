@@ -1,0 +1,67 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "upstream_comparison": "TON99143587 lacks conformance harness/vector package; existing TOS native ValidateQuery exporter strategy reused unchanged. RTOS local fixture discovery addition, no native/runtime fix.",
+  "source_main": "9eb02c3d7aa90c3a77eed2cda7d2736a489fa12e",
+  "runtime_artifact_source": "daa3a553e2a2aed54f19440d7c127fca9062335a",
+  "runtime_code_unchanged": true,
+  "native_exporter_source": "test/conformance/migrate/validate-export.cpp",
+  "exporter_build_command_sha256": "8185c4e38dc29ddca63636b8b3369cc3356eaf153886ab54d23f4b026292bd30",
+  "export_command": {
+    "command": [
+      "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/validate-export/validate-export",
+      "--packs",
+      "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/validate-export/packs.txt",
+      "--zerostate",
+      "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/attempt2/network/state/zerostate.boc",
+      "--basestate",
+      "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/attempt2/network/state/basestate0.boc",
+      "--targets",
+      "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/validate-export/targets.txt",
+      "--out",
+      "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/validate-export/wc15-contexts.jsonl"
+    ],
+    "native_reference": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+    "binary_sha256": "b81dc67a436b6b19fac488bcbb53d418f5390695f721e96fec654776f38a0beb",
+    "inputs": {
+      "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/attempt2/network/node1/archive/packages/arch0000/archive.00000.0_8000000000000000.pack": "d135670e597dac105411e8bceae73674b22493fd7d222b9d0b57d64148b455a5",
+      "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/attempt2/network/node1/archive/packages/arch0000/archive.00000.pack": "81c7e004d5608491ef44d0c98f25b7942dbfc3f52667604041d35cced01ba2ab",
+      "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/attempt2/network/state/zerostate.boc": "ab3982a94c92c387c657751189a30f28bbab058e3523a80182507d07fe09eec1",
+      "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/attempt2/network/state/basestate0.boc": "3cbfa0a9dba4cbe8e4b21cd29ba777c1e2be873862757616ffed3e78495677c6"
+    },
+    "started": 1796153199.5582647
+  },
+  "native_export_target": "0 15",
+  "original_native_network": "four local C++ validators v16/globalid3, genesis wallet deploys1localTOS intoWC0; receipt/actualWC15transaction match, retained in siblingattempt2",
+  "used_state_ids": [
+    {
+      "workchain": -1,
+      "seqno": 6
+    },
+    {
+      "workchain": -1,
+      "seqno": 7
+    },
+    {
+      "workchain": -1,
+      "seqno": 8
+    },
+    {
+      "workchain": 0,
+      "seqno": 9
+    },
+    {
+      "workchain": 0,
+      "seqno": 14
+    }
+  ],
+  "collated_data": "Existing native exporter reconstructs ConsensusExtraData gen_utime_ms=gen_utime*1000; not archived original milliseconds. No Masterchain ShardTopBlockDescr for this WC candidate. skip_shard_signatures=false. Manager wait_verify_shard_blocks default and parallel_validation off remain harness limits.",
+  "cases": {
+    "accepted_nonempty_candidate": 1,
+    "omitted_required_state_errors": 4,
+    "harness_setup_error_excluded": 1
+  },
+  "excluded_control": "Removing validator_set_from MC8 yields matching harness_error before ValidateQuery; retained only in raw evidence, not a protocol fixture.",
+  "fixture_sha256": "c9d989c389b5a71a32a3fd2174f2b09bdc2cc2ad2e14e9723c25ed7df6593fd4",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/validate-export",
+  "scope": "One current native nonemptyWC candidate with actual transaction re-execution and used neighbor/state dependencies. Offline native/Rust only, not mixed live or fullqueue/split/merge/release qualification."
+}
