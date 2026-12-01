@@ -77,6 +77,46 @@ async def collect_masterchain_history(
             raise TimeoutError("Historical MC exceeded the original matrix deadline")
         return budget
 
+    def verify_full(full, parent):
+        members = full["configuration"]["current"]["members"]
+        if (
+            identity(full["block"]) != identity(parent)
+            or full.get("mode") != "finality-witness"
+            or full.get("rpc_heads_checked") is not False
+            or full.get("state_update_matches_full_state") is not True
+            or not certificates_valid(full)
+            or full["created_by"] not in expected_members
+            or len(members) != len(expected_members)
+            or {m["validator_id"]: m["weight"] for m in members} != expected_members
+        ):
+            raise RuntimeError(
+                "Historical MC native evidence differs from the exact checkpoint"
+            )
+
+    if (
+        not certificates_valid(checked)
+        or checked.get("state_update_matches_both") is not True
+        or any(
+            checked.get(k) is not True
+            for k in (
+                "file_hash_checked",
+                "cell_hash_checked",
+                "header_identity_checked",
+            )
+        )
+    ):
+        raise RuntimeError(
+            "Historical MC requires an authenticated live Final checkpoint"
+        )
+    root_members = checked["configuration"]["current"]["members"]
+    if (
+        len(root_members) != len(expected_members)
+        or {m["validator_id"]: m["weight"] for m in root_members} != expected_members
+    ):
+        raise RuntimeError(
+            "Historical MC root committee differs from the frozen profile"
+        )
+
     cursor = checked
     results = []
     for _ in range(64):
@@ -92,19 +132,48 @@ async def collect_masterchain_history(
             raise RuntimeError("Historical MC parent is not the exact predecessor")
         key = (identity(sample["zerostate"]), identity(parent), tuple(endpoint_names))
         if key in cache:
-            item = cache[key]
+            header, target, full, copies = cache[key]
         else:
             target = directory / ("mc-history-" + str(parent["seqno"]))
             target.mkdir()
             body = await asyncio.wait_for(
                 cpp_block(args.snapshot, nodes[0], parent, target), remaining()
             )
-            states = await asyncio.wait_for(
-                asyncio.gather(
-                    *(
-                        native_state(args.snapshot, config, name, parent, target / name)
-                        for name, config in zip(endpoint_names, lite_configs)
-                    )
+            write(target / "header.json", {"mode": "masterchain-header", "block": body})
+            await asyncio.wait_for(
+                child_checked(
+                    [
+                        args.block_checker,
+                        target / "header.json",
+                        target / "header-checked.json",
+                    ],
+                    target / "header-checker.log",
+                ),
+                remaining(),
+            )
+            header = json.loads((target / "header-checked.json").read_text())
+            full, copies = None, None
+        if (
+            identity(header["block"]) != identity(parent)
+            or header.get("mode") != "masterchain-header"
+            or "previous_block" not in header
+            or header.get("finality_checked") is not False
+            or header.get("states_checked") is not False
+            or header.get("rpc_heads_checked") is not False
+            or header["created_by"] not in expected_members
+        ):
+            raise RuntimeError(
+                "Historical MC native header differs from the exact checkpoint"
+            )
+        if header["created_by"] in missing and full is None:
+            body = json.loads((target / "header.json").read_text())["block"]
+            first_state = await asyncio.wait_for(
+                native_state(
+                    args.snapshot,
+                    lite_configs[0],
+                    endpoint_names[0],
+                    parent,
+                    target / endpoint_names[0],
                 ),
                 remaining(),
             )
@@ -129,7 +198,7 @@ async def collect_masterchain_history(
             request.update(
                 mode="finality-witness",
                 block=body,
-                masterchain_state=states[0],
+                masterchain_state=first_state,
                 certificates=[certificate],
             )
             write(target / "sample.json", request)
@@ -144,8 +213,27 @@ async def collect_masterchain_history(
                 ),
                 remaining(),
             )
-            copies = {"mode": "state-copies", "block": body, "states": states}
-            write(target / "states.json", copies)
+            full = json.loads((target / "checked.json").read_text())
+            verify_full(full, parent)
+            states = [first_state] + list(
+                await asyncio.wait_for(
+                    asyncio.gather(
+                        *(
+                            native_state(
+                                args.snapshot, config, name, parent, target / name
+                            )
+                            for name, config in zip(
+                                endpoint_names[1:], lite_configs[1:]
+                            )
+                        )
+                    ),
+                    remaining(),
+                )
+            )
+            write(
+                target / "states.json",
+                {"mode": "state-copies", "block": body, "states": states},
+            )
             await asyncio.wait_for(
                 child_checked(
                     [
@@ -157,36 +245,32 @@ async def collect_masterchain_history(
                 ),
                 remaining(),
             )
-            item = (
-                json.loads((target / "checked.json").read_text()),
-                target,
-                json.loads((target / "states-checked.json").read_text()),
-            )
-        full, target, copies = item
-        members = full["configuration"]["current"]["members"]
-        if (
-            identity(full["block"]) != identity(parent)
-            or full.get("mode") != "finality-witness"
-            or full.get("rpc_heads_checked") is not False
-            or full.get("state_update_matches_full_state") is not True
-            or not certificates_valid(full)
-            or full["created_by"] not in expected_members
-            or len(members) != len(expected_members)
-            or {m["validator_id"]: m["weight"] for m in members} != expected_members
-            or copies.get("mode") != "state-copies"
-            or copies.get("finality_checked") is not False
-            or identity(copies["block"]) != identity(parent)
-            or copies["state_root_hash"] != full["state_root_hash"]
-            or len(copies["sources"]) != len(endpoint_names)
-            or set(copies["sources"]) != set(endpoint_names)
-        ):
-            raise RuntimeError(
-                "Historical MC native evidence differs from the exact checkpoint"
-            )
-        cache[key] = item
-        cursor = full
+            copies = json.loads((target / "states-checked.json").read_text())
+        if full is not None:
+            verify_full(full, parent)
+            if (
+                full["created_by"] != header["created_by"]
+                or full["state_root_hash"] != header["state_root_hash"]
+                or identity(full["previous_block"])
+                != identity(header["previous_block"])
+                or copies.get("mode") != "state-copies"
+                or copies.get("finality_checked") is not False
+                or identity(copies["block"]) != identity(parent)
+                or copies["state_root_hash"] != full["state_root_hash"]
+                or len(copies["sources"]) != len(endpoint_names)
+                or set(copies["sources"]) != set(endpoint_names)
+            ):
+                raise RuntimeError(
+                    "Historical MC native evidence differs from the exact checkpoint"
+                )
+        cache[key] = (header, target, full, copies)
+        cursor = header
         if cursor["created_by"] in missing:
-            results.append(item)
+            if full is None or copies is None:
+                raise RuntimeError(
+                    "Historical MC creator lacks Final and all endpoint states"
+                )
+            results.append((full, target, copies))
             missing.remove(cursor["created_by"])
             if not missing:
                 break

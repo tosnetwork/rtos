@@ -84,6 +84,30 @@ fn check_workchain_anchor(workchain: &Value, tops: &[Value], global_id: i32) -> 
     Ok(chain.len())
 }
 
+/// Read a hash-bound MC predecessor without claiming finality or applied states.
+/// The collector may use it only along a chain descending from a verified Final.
+fn check_masterchain_header(value: &Value) -> Result<Value> {
+    let expected = identity(&value["block"]["id"])?;
+    ensure!(expected.0 == -1 && expected.1 == i64::MIN && expected.2 > 0, "MC header required");
+    let bytes = base64_decode(value["block"]["boc"].as_str().context("block BOC required")?)?;
+    ensure!(UInt256::calc_file_hash(&bytes) == expected.4, "block file hash differs");
+    let root = read_single_root_boc(&bytes)?;
+    ensure!(root.repr_hash() == &expected.3, "block cell hash differs");
+    let block = Block::construct_from_cell(root)?;
+    let info = block.read_info()?;
+    ensure!(
+        u64::from(info.seq_no()) == expected.2
+            && info.shard().workchain_id() == -1
+            && info.shard().shard_prefix_with_tag() == 1_u64 << 63,
+        "block header identity differs"
+    );
+    Ok(json!({"mode":"masterchain-header", "block":value["block"]["id"],
+        "previous_block":block_parent(&block)?,
+        "created_by":base64_encode(block.read_extra()?.created_by().as_slice()),
+        "state_root_hash":base64_encode(block.read_state_update()?.new_hash.as_slice()),
+        "finality_checked":false, "states_checked":false, "rpc_heads_checked":false}))
+}
+
 /// Compare native historical state bodies without claiming endpoint-head or
 /// finality evidence. BOC flags/layout may differ; consensus cell roots may not.
 fn check_state_copies(value: &Value) -> Result<Value> {
@@ -237,6 +261,7 @@ fn main() -> Result<()> {
     let value: Value = serde_json::from_slice(&std::fs::read(request)?)?;
     let result = match value.get("mode").and_then(Value::as_str) {
         Some("state-copies") => check_state_copies(&value)?,
+        Some("masterchain-header") => check_masterchain_header(&value)?,
         Some("workchain-carrier") => check_workchain_carrier(&value)?,
         Some("finality-witness") => {
             ensure!(

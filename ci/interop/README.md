@@ -457,7 +457,10 @@ For full active committee size checks, `mixed_matrix.py` accepts a frozen
 profile with `validator_count` equal to 3 or 6 and the same `shard_validators`.
 `--masterchain-creator-history` also recovers missed MC creators in matrices
 with a native body source. The predecessor ID comes from the authenticated block
-header. Each historical body needs an exact native Final proof and full state
+header. Already admitted creators are traversed using hash-bound parent headers
+descending from a verified Final, without claiming their finality or applied states.
+Only missing creators trigger full Final/state exports; header-only cached entries
+must be upgraded before admission. Each historical creator admitted needs an exact native Final proof and full state
 copies from every declared endpoint. The existing `finality-witness` mode
 explicitly reports `rpc_heads_checked=false`; a separate `state-copies` check
 binds all endpoint bodies to that block's state update. Historical evidence is

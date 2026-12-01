@@ -30,6 +30,31 @@ def member(i):
     ).decode()
 
 
+def live_root(n=3, count=4):
+    return {
+        "block": block(n),
+        "previous_block": block(n - 1),
+        "file_hash_checked": True,
+        "cell_hash_checked": True,
+        "header_identity_checked": True,
+        "state_update_matches_both": True,
+        "configuration": {
+            "current": {
+                "members": [
+                    {"validator_id": member(i), "weight": 17} for i in range(count)
+                ]
+            }
+        },
+        "verified_final_certificates": [
+            {
+                "final_certificate_checked": True,
+                "validator_ids": [member(i) for i in range(count)],
+                "verified_weight": count * 17,
+            }
+        ],
+    }
+
+
 class MasterchainHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -67,7 +92,18 @@ class MasterchainHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def native(self, command, log):
         request = json.loads(Path(command[1]).read_text())
         n = request["block"]["id"]["seqno"]
-        if request["mode"] == "state-copies":
+        if request["mode"] == "masterchain-header":
+            result = {
+                "mode": "masterchain-header",
+                "block": block(n),
+                "previous_block": block(n - 1),
+                "created_by": member(1) if n == 1 else member(0),
+                "state_root_hash": f"state-{n}",
+                "finality_checked": False,
+                "states_checked": False,
+                "rpc_heads_checked": False,
+            }
+        elif request["mode"] == "state-copies":
             result = {
                 "mode": "state-copies",
                 "block": block(n),
@@ -117,7 +153,7 @@ class MasterchainHistoryTests(unittest.IsolatedAsyncioTestCase):
                 "comparison": {"last": block(3)},
                 "rust": {"last": block(3)},
             },
-            "checked": {"block": block(3), "previous_block": block(2)},
+            "checked": live_root(3, count),
             "directory": self.directory,
             "deadline": time.monotonic() + 5,
             "missing": {member(1)},
@@ -135,7 +171,7 @@ class MasterchainHistoryTests(unittest.IsolatedAsyncioTestCase):
                 self.states.reset_mock()
                 result = await self.collect(count, directory=directory, cache={})
                 self.assertEqual(result[0][0]["block"], block(1))
-                self.assertEqual(self.states.await_count, 2 * count)
+                self.assertEqual(self.states.await_count, count)
                 request = json.loads((result[0][1] / "sample.json").read_text())
                 self.assertEqual(request["mode"], "finality-witness")
                 for key in ["reference", "comparison", "rust", "references"]:
@@ -156,7 +192,9 @@ class MasterchainHistoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cache_cannot_skip_state_admission(self):
         await self.collect()
-        next(iter(self.cache.values()))[2]["sources"][-1] = "foreign"
+        next(v for v in self.cache.values() if v[3] is not None)[3]["sources"][-1] = (
+            "foreign"
+        )
         other = self.root / "changed-cache"
         other.mkdir()
         self.body.reset_mock()
@@ -165,15 +203,38 @@ class MasterchainHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.body.assert_not_awaited()
 
     async def test_search_keeps_the_64_parent_bound(self):
-        result = await self.collect(
-            checked={"block": block(1001), "previous_block": block(1000)}
-        )
+        result = await self.collect(checked=live_root(1001))
         self.assertEqual(result, [])
         self.assertEqual(self.body.await_count, 64)
-        self.assertEqual(self.states.await_count, 64 * 4)
+        self.assertEqual(self.states.await_count, 0)
 
     async def test_no_missing_creator_does_no_io(self):
         self.assertEqual(await self.collect(missing=set()), [])
+        self.body.assert_not_awaited()
+
+    async def test_cached_header_needs_full_upgrade_before_creator_admission(self):
+        await self.collect()
+        self.body.reset_mock()
+        self.states.reset_mock()
+        result = await self.collect(missing={member(0)})
+        self.assertEqual(result[0][0]["created_by"], member(0))
+        self.assertEqual(set(result[0][2]["sources"]), {f"peer-{i}" for i in range(4)})
+        self.assertEqual(self.states.await_count, 4)
+        self.body.assert_not_awaited()
+
+    async def test_unverified_descendant_cannot_authorize_header_traversal(self):
+        for field in [
+            "verified_final_certificates",
+            "state_update_matches_both",
+            "file_hash_checked",
+            "cell_hash_checked",
+            "header_identity_checked",
+        ]:
+            with self.subTest(field=field):
+                checked = live_root()
+                checked[field] = [] if field == "verified_final_certificates" else False
+                with self.assertRaisesRegex(RuntimeError, "authenticated live Final"):
+                    await self.collect(checked=checked)
         self.body.assert_not_awaited()
 
     async def test_expired_deadline_starts_no_read(self):
@@ -198,16 +259,20 @@ class MasterchainHistoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_genesis_and_old_checker_never_fetch_fake_parent(self):
         self.assertEqual(
-            await self.collect(checked={"block": block(1), "previous_block": block(0)}),
+            await self.collect(checked=live_root(1)),
             [],
         )
+        old = live_root()
+        del old["previous_block"]
         with self.assertRaisesRegex(RuntimeError, "ancestry-capable"):
-            await self.collect(checked={"block": block(3)})
+            await self.collect(checked=old)
         self.body.assert_not_awaited()
 
     async def test_height_gap_is_refused_before_reads(self):
+        wrong = live_root()
+        wrong["previous_block"] = block(1)
         with self.assertRaisesRegex(RuntimeError, "exact predecessor"):
-            await self.collect(checked={"block": block(3), "previous_block": block(1)})
+            await self.collect(checked=wrong)
         self.body.assert_not_awaited()
 
     async def test_native_rejection_never_populates_cache(self):
@@ -250,7 +315,7 @@ class MasterchainHistoryTests(unittest.IsolatedAsyncioTestCase):
                             ] = False
                         if field == "weight":
                             r["verified_final_certificates"][0]["verified_weight"] = 1
-                    else:
+                    elif r["mode"] == "state-copies":
                         if field == "sources":
                             r["sources"][-1] = "foreign"
                         if field == "copy-root":
