@@ -1150,7 +1150,7 @@ def main():
     matrix_weights(profile, args.cpp_count)
     matrix_threshold_plan(profile, args.cpp_count)
     if (
-        member_count not in (3, 4, 6)
+        member_count != 4
         and not args.prepare_genesis_only
         and not (args.verify_certificates and args.verify_workchain)
     ):
@@ -1158,7 +1158,7 @@ def main():
             "Full active three/six matrix requires certificates and workchain state checks"
         )
     if (
-        member_count not in (3, 4, 6)
+        member_count != 4
         and not args.prepare_genesis_only
         and any(
             profile.get(key) is None
