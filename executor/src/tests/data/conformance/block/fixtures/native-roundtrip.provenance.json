@@ -1,0 +1,49 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "probe": "fresh native4 localv16/globalid3; nativeSDK WalletV1.deploy twice, no replay/resend",
+  "source_amounts_nanotos": [
+    1000000000,
+    100000000
+  ],
+  "target_blocks": {
+    "wc-outbound": 28,
+    "mc-inbound": 16
+  },
+  "target_transaction_hashes": {
+    "wc-outbound": "C90E70D57B67A74AB62BC6E022116FBA86A75449DD4BF242E2BBB4E81B18EF4B",
+    "mc-inbound": "56DFB4279C093BDE6FCD123B57C8D1264C35CDB5E99BD167A0B6828309FC4617"
+  },
+  "matched_out_in_message_hash": "B1FF1F21D737E22E7D1869A95D4FA84E1DC07DCC1D686A193245346936E14773",
+  "block_cases": 2,
+  "validate_cases": {
+    "accepted": 2,
+    "rejected_outbound_omission": 1,
+    "missing_used_state_input_errors": 5
+  },
+  "excluded_harness_initialization_errors": [
+    "base-28:omit--1-12",
+    "mc-16:omit--1-15"
+  ],
+  "old_pre102_outbound_result": "rejected message_invalid; current/native rejected value_flow_invalid, preserved actual red",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/roundtrip-native/attempt1",
+  "source_hashes": {
+    "command.json": "5629dcab1f047005a0bf267b851018f6eba7886dbf2e5302e14ecba235f461b5",
+    "probe.executed.py": "5eddee0144da1700639f60a345267df89cfaf4a840416eb21c4a7d53e3b01d5e",
+    "comparison.json": "f0a8407f4e2f3ae8c65dc64b51814572884c8f49dfa7c9fc00f2b431039847c8",
+    "roundtrip-receipt.json": "3e513f51f3cba1c7e76ecc4836ad4fb0d19a0a57b1e96b257fbc992c1cfc0b6c",
+    "message-link.json": "a27fc8735ef82bf8fe862488cabfd1a15e5e6dfba7b094bcc8a7190881a449ad",
+    "message-probe.cpp": "53ceaabbb1d7dadfd81ad5b25c3dda27c54c08af7871345000900e5b1725ba86",
+    "validate-export/contexts.jsonl": "f7f5ba3f955d39a16e82e5d66d4964f55e2a6a4d0934811490614dde91880e33",
+    "validate-export/omission-contexts.jsonl": "85adc4b8a34827d7e5c1627c580a934b86c325b06289cb3fd4b986fac72b4d6f",
+    "validate-export/outbound-omission-context.jsonl": "116006e29890629c175de31f316fe98e632a1a7a81a3c243363826384ed95412"
+  },
+  "limits": [
+    "C++4actors only; Rust offline block/ValidateQuery, no new mixedlivequalification",
+    "descriptor-key link plus SDK receipts/targettransaction hashes; not a general adversarial forwarding proof",
+    "native used-state proofs from archived replay; collatedmilliseconds reconstructed seconds*1000",
+    "MC16 skip_shard_signatures=true for reconstructed shardtop descriptor; WC28 false",
+    "five missing inputs are errors not complete-block-invalid verdicts; two harnesssetup failures excluded",
+    "no fullqueue/splitmerge/fault/release qualification"
+  ],
+  "upstream": "unchanged TOSae2f4f74 block/validate harnesses, native exporter and SDK reused, absent TON99143587 conformance layer; no native/runtime code changed"
+}
