@@ -5906,12 +5906,8 @@ impl ValidateQuery {
         tasks: &mut TasksVec,
     ) -> Result<()> {
         // log::debug!(target: "validate_query", "({}): checking all transactions", base.next_block_descr);
-        let (capabilities, block_version) =
-            base.info.gen_software().map_or((0, 0), |v| (v.capabilities, v.version));
-        let config = BlockchainConfig::with_params_for_shard(
-            capabilities,
-            block_version,
-            base.config_params.clone(),
+        let config = super::transaction_config::from_chain(
+            &base.config_params,
             base.shard().is_masterchain(),
         )?;
         base.account_blocks.iterate_with_keys_and_aug(|account_addr, acc_block, _fee| {

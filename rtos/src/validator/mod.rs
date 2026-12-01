@@ -31,6 +31,7 @@ pub(crate) mod retired_session_service;
 pub mod retirement_preparation;
 pub(crate) mod session_publication;
 pub mod state_resolver_cache;
+mod transaction_config;
 pub(crate) mod validator_cleanup_gc;
 pub(crate) use session_publication::recover_retained_finality;
 #[cfg(feature = "telemetry")]

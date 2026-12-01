@@ -192,6 +192,10 @@ collator and Rust validation path, unknown capability bits or an above-ceiling
 version produce an upgrade diagnostic while collation continues; the advertised
 ceiling stays16. The optional block `gen_software` stamp is diagnostic rather
 than a separate minimum-version admission rule, matching native validation.
+Both collation and validation construct transaction execution rules from the
+same authenticated chain configuration (version and capabilities), including
+versions below the local software ceiling. The software stamp does not select
+transaction execution rules.
 `above-ceiling-v17-template.json` is an explicit reference-parity
 admission probe for the matrix adapter, not a claim of version17 feature support.
 Use it as `scenarios.py run matrix4-cpp2 --profile-template <template>` with the

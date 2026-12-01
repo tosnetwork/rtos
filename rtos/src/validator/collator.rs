@@ -1795,11 +1795,7 @@ impl Collator {
 
         let (now, now_ms) = self.init_utime(&mc_data, &prev_data)?;
         mc_data.config().validate_local_workchain_execution(self.shard.workchain_id())?;
-        let config = BlockchainConfig::with_params(
-            mc_data.config().capabilities(),
-            supported_version(),
-            mc_data.config().clone(),
-        )?;
+        let config = super::transaction_config::from_chain(mc_data.config(), is_masterchain)?;
         let mut collator_data = CollatorData::new(
             now,
             now_ms,
