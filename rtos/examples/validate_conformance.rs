@@ -135,6 +135,7 @@ fn reason(e: &anyhow::Error) -> &'static str {
         ("last transaction mismatch", "transaction_invalid"),
         ("claims to be transaction", "transaction_invalid"),
         ("claims that the previous transaction", "transaction_invalid"),
+        ("new block contains transactions", "transaction_invalid"),
         ("after_split mismatch in block header", "shard_mismatch"),
         ("invalid InMsg", "message_invalid"),
         ("invalid OutMsg", "message_invalid"),

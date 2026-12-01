@@ -1018,6 +1018,7 @@ impl ValidateQuery {
                 config_params,
                 &mc_state_extra,
                 true,
+                mc_state.state()?.gen_time(),
                 base.now(),
             )
             .map_err(|e| {

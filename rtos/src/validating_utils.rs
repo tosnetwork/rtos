@@ -54,6 +54,7 @@ pub fn check_this_shard_mc_info(
     config_params: &ConfigParams,
     mc_state_extra: &McStateExtra,
     is_validate: bool,
+    config_utime: u32,
     now: u32,
 ) -> Result<(u32, bool, bool)> {
     let next_block_descr = fmt_next_block_descr(block_id);
@@ -75,7 +76,9 @@ pub fn check_this_shard_mc_info(
     if !wc_info.basic() {
         fail!("cannot create new block for non-basic workchain {}", shard.workchain_id());
     }
-    if wc_info.enabled_since != 0 && wc_info.enabled_since > now {
+    // Activation belongs to the authenticated MC configuration. Candidate time
+    // remains separate below for shard split/merge windows.
+    if wc_info.enabled_since != 0 && wc_info.enabled_since > config_utime {
         fail!(
             "cannot create new block for workchain {} which is not enabled yet",
             shard.workchain_id()

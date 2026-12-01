@@ -1,0 +1,13 @@
+{
+  "native_reference": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "upstream": "TON99143587 and TOS both use config_->utime for workchain enabled_since (validate-query/collator); candidate now remains for FSM",
+  "generator": "unchanged test/conformance/migrate/validate-export.cpp, actual native WC15 archive from PR99",
+  "source_contexts_sha256": {
+    "transaction_duplicated": "b55fab915b9d5fc2183e3c5a9347a5b098043bcda6816550544c44237581f66c",
+    "gen_utime_earlier": "93aaa0cf4f459ad484b78b9d5aa4f4706f0a5709460bb0862ee7b4cd5ca85775",
+    "gen_utime_header_only": "84011c168d22f0388634a5d622c2749d090d7f9ccbc6590266196ae3412ca5a6"
+  },
+  "before": "all three rejected both sides, Rust wrongreason from AccountBlock wrapper or candidate-time activation check",
+  "scope": "three native mutations, not full queue/splitmerge/live qualification",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/current-chain-range"
+}

@@ -1817,6 +1817,7 @@ impl Collator {
                 collator_data.config.raw_config(),
                 mc_data.mc_state_extra(),
                 false,
+                mc_data.state().state()?.gen_time(),
                 now,
             )?;
             collator_data.set_now_upper_limit(now_upper_limit);
