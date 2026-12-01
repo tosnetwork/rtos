@@ -1243,3 +1243,11 @@ block replays and two positive native ValidateQuery proofs agree, plus five
 missing-used-state errors and one omitted-outbound rejection. Two missing
 validator-initialization contexts are excluded as harness errors. This is a
 native four-node baseline with Rust offline replay, not mixed live qualification.
+
+The native mixed-roundtrip family replays the funding receipt, return sender,
+and return receiver blocks from each of the same-Genesis C++ control and
+C++/Rust networks. Six archived candidate contexts are accepted on both
+implementations. Removing one outbound message descriptor from each return
+sender block yields `value_flow_invalid` on both. The provenance lists the
+signature policy and exact block identity for each replay. Wider message queue,
+configuration change, and split/merge cases remain separate coverage.
