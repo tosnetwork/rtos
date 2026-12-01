@@ -1103,13 +1103,13 @@ async def run(args, root, snapshot, artifacts):
 
 def require_history_scope(args, member_count):
     if args.workchain_creator_history and (
-        member_count != 4
+        member_count not in (3, 4, 6)
         or args.cpp_count < 1
         or not args.verify_certificates
         or not args.verify_workchain
     ):
         raise ValueError(
-            "Historical creator checks require four members, a C++ body source, certificates and full states"
+            "Historical creator checks require three, four or six members, a C++ body source, certificates and full states"
         )
 
 

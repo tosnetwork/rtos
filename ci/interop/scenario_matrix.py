@@ -62,7 +62,7 @@ def make_matrix_profile(name, template, now):
 
 
 def matrix_commands(args, name, case):
-    count, cpp, _ = MATRICES[name]
+    _count, cpp, _ = MATRICES[name]
     common = [
         str(args.cpp_python),
         str(Path(__file__).with_name("mixed_matrix.py")),
@@ -98,7 +98,7 @@ def matrix_commands(args, name, case):
         "--verify-certificates",
         "--verify-workchain",
     ]
-    if count == 4 and cpp:
+    if cpp:
         run.append("--workchain-creator-history")
     return prepare, run
 
@@ -127,7 +127,7 @@ def check_matrix_result(name, result, profile):
             else "mixed",
             "final_certificates_required": True,
             "workchain_states_required": True,
-            "workchain_creator_history": count == 4 and cpp > 0,
+            "workchain_creator_history": cpp > 0,
         },
     )
     identities = {member_id(i) for i in range(count)}
