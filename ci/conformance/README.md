@@ -1251,3 +1251,10 @@ implementations. Removing one outbound message descriptor from each return
 sender block yields `value_flow_invalid` on both. The provenance lists the
 signature policy and exact block identity for each replay. Wider message queue,
 configuration change, and split/merge cases remain separate coverage.
+
+Four additional masterchain candidates cover the first leg's queue insertion
+and short dequeue. Replaying the native archive states confirms one message
+key stays in the source queue between those blocks. The receiving workchain
+block imports that key and records it in its processed marker. The control
+uses MC4, WC15 and MC7, and the mixed case uses MC2, WC4 and MC5. Both import
+blocks are already covered by the mixed-roundtrip family.
