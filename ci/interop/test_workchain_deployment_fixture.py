@@ -3,12 +3,13 @@
 import base64
 import copy
 import hashlib
+import json
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from workchain_deployment_fixture import (
     WorkchainDeployment,
@@ -123,6 +124,47 @@ class TimingTests(unittest.IsolatedAsyncioTestCase):
             await workload.poll(deadline)
             workload.capture.assert_awaited_once()
             self.assertEqual(workload.verified["checked_transaction"]["hash"], "h")
+
+
+class AuthenticatedTopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_mc_anchor_starts_full_wc_proof_without_general_wc_checkpoint(self):
+        receipt, names, result = inputs()
+        checked = {"shard_tops": [receipt["block"]]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = SimpleNamespace(snapshot=root, block_checker="checker")
+            node = SimpleNamespace(toslib_client=AsyncMock())
+            workload = WorkchainDeployment(args, root, None, node, names, names, [])
+            workload.receipt = receipt
+
+            async def run_checker(command, _log):
+                request = json.loads(Path(command[1]).read_text())
+                self.assertEqual(
+                    request["workchain"]["required_transaction"],
+                    receipt["required_transaction"],
+                )
+                self.assertEqual(len(request["workchain"]["states"]), 4)
+                Path(command[2]).write_text(json.dumps(result))
+
+            body = {"id": receipt["block"], "boc": "native-body"}
+            with (
+                patch(
+                    "workchain_deployment_fixture.cpp_block",
+                    new=AsyncMock(return_value=body),
+                ) as block,
+                patch(
+                    "workchain_deployment_fixture.native_state",
+                    new=AsyncMock(return_value={"boc": "native-state"}),
+                ) as state,
+                patch(
+                    "workchain_deployment_fixture.child_checked",
+                    new=AsyncMock(side_effect=run_checker),
+                ),
+            ):
+                await workload.capture({}, checked, time.monotonic() + 5)
+                block.assert_awaited_once()
+                self.assertEqual(state.await_count, 4)
+                self.assertIsNotNone(workload.evidence)
 
 
 if __name__ == "__main__":

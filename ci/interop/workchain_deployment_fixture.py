@@ -225,7 +225,22 @@ class WorkchainDeployment:
     async def capture(self, sample, checked, deadline):
         cursor = checked.get("workchain_check")
         target = self.receipt["block"]
-        if cursor is None or int(cursor["block"]["seqno"]) < int(target["seqno"]):
+        # An authenticated MC state already supplies its WC top. Do not wait
+        # for the separate general WC checkpoint/history collector to finish.
+        if cursor is None:
+            tops = [
+                top
+                for top in checked.get("shard_tops", [])
+                if int(top["workchain"]) == 0 and int(top["shard"]) == -(1 << 63)
+            ]
+            if len(tops) > 1:
+                raise RuntimeError("Deployment requires one full WC anchor")
+            if not tops:
+                return
+            current = tops[0]
+        else:
+            current = cursor["block"]
+        if int(current["seqno"]) < int(target["seqno"]):
             return
         if time.monotonic() < self.next_attempt:
             return
@@ -236,8 +251,12 @@ class WorkchainDeployment:
         directory = self.root / ("check-" + str(self.attempts))
         directory.mkdir()
         client = await self.node.toslib_client()
-        current = cursor["block"]
-        body = sample["workchain"]["block"]
+        if cursor is None:
+            top_dir = directory / "anchored-top"
+            top_dir.mkdir()
+            body = await cpp_block(self.args.snapshot, self.node, current, top_dir)
+        else:
+            body = sample["workchain"]["block"]
         chain = []
         for _ in range(64):
             if identity(current) == identity(target):
