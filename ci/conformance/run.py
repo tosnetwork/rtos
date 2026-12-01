@@ -54,7 +54,11 @@ TARGETS = {
         "tl/rtos_api/tests/data/conformance/consensus",
     ),
     "net": ("adnl", "net_conformance", "adnl/tests/data/conformance/net"),
-    "validate": ("rtos", "validate_conformance", None),
+    "validate": (
+        "rtos",
+        "validate_conformance",
+        "rtos/tests/data/conformance/validate",
+    ),
 }
 TALLY = re.compile(
     r"compared (\d+), equal (\d+), mismatched (\d+), refused (\d+), skipped (\d+)"
