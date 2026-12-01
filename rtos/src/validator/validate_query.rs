@@ -2378,7 +2378,7 @@ impl ValidateQuery {
         Ok(())
     }
 
-    fn precheck_value_flow(base: Arc<ValidateBase>) -> Result<()> {
+    fn precheck_value_flow(base: &ValidateBase) -> Result<()> {
         log::debug!(
             target: "validate_query",
             "({}): value flow: {}",
@@ -7098,9 +7098,10 @@ impl ValidateQuery {
 
         let base = Arc::new(base);
         let manager = Arc::new(manager);
+        // Native unpack_block_data checks ValueFlow before account/message checks.
+        // Deferring this to run_tasks lets a synchronous queue error hide it.
+        Self::precheck_value_flow(&base)?;
         let mut tasks = vec![];
-        let b = base.clone();
-        Self::add_task(&mut tasks, move || Self::precheck_value_flow(b));
         let b = base.clone();
         Self::add_task(&mut tasks, move || Self::precheck_account_updates(b));
         Self::precheck_account_transactions(base.clone(), &mut tasks)?;
