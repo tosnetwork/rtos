@@ -471,7 +471,7 @@ fn bench_chksignu(c: &mut Criterion) {
                     vec![],
                 )
                 .unwrap();
-            engine.set_block_version(rtos_block::SUPPORTED_VERSION);
+            engine.set_block_version(rtos_block::SUPPORTED_VERSION as i32);
             let res = engine.execute();
             assert_eq!(
                 rtos_vm::error::tvm_exception_code(&res.unwrap_err()).unwrap(),

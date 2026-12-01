@@ -39,8 +39,8 @@ pub fn supported_capabilities() -> u64 {
         | GlobalCapabilities::CapFullCollatedData as u64
 }
 
-pub fn supported_version() -> u32 {
-    SUPPORTED_VERSION
+pub fn supported_version() -> i32 {
+    SUPPORTED_VERSION as i32
 }
 
 #[allow(clippy::too_many_arguments)]

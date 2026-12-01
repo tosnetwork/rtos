@@ -10,14 +10,14 @@ use rtos_pq_crypto::{MAX_CONTEXT_BYTES, MAX_MESSAGE_BYTES, PUBLIC_KEY_BYTES, SIG
 const CHUNK_BYTES: usize = 127;
 
 /// First global version with PQCHECKSIG_MLDSA44 (F93100).
-pub const PQ_MLDSA44_MIN_VERSION: u32 = 16;
+pub const PQ_MLDSA44_MIN_VERSION: i32 = 16;
 /// First global version with PQCHECKSIG_FALCON512_PADDED (F93101). Suite 2 of
 /// PQCHECKSIG_SUITE shares this gate.
-pub const PQ_FALCON512_MIN_VERSION: u32 = 16;
+pub const PQ_FALCON512_MIN_VERSION: i32 = 16;
 /// First global version with PQCHECKSIG_SUITE (F93102).
-pub const PQ_SUITE_MIN_VERSION: u32 = 16;
+pub const PQ_SUITE_MIN_VERSION: i32 = 16;
 /// First global version with LMSCHECKFEEHASH (F93103).
-pub const PQ_LMS_FEE_HASH_MIN_VERSION: u32 = 16;
+pub const PQ_LMS_FEE_HASH_MIN_VERSION: i32 = 16;
 
 fn read_bytes(engine: &mut Engine, cell: Cell, limit: usize) -> Result<Vec<u8>> {
     read_bytes_priced(engine, cell, limit, 0)

@@ -176,20 +176,21 @@ fn falcon512_complete_transactions() {
                 let rtos_block::TrComputePhase::Vm(compute) = desc.compute_ph else {
                     panic!("VM phase");
                 };
-                let expected_exit = if version < rtos_vm::executor::PQ_FALCON512_MIN_VERSION {
-                    6
-                } else {
-                    match case["expected"][0].as_i64().unwrap() {
-                        0 => {
-                            if case["expected"][2] == -1 {
-                                0
-                            } else {
-                                99
+                let expected_exit =
+                    if (version as i32) < rtos_vm::executor::PQ_FALCON512_MIN_VERSION {
+                        6
+                    } else {
+                        match case["expected"][0].as_i64().unwrap() {
+                            0 => {
+                                if case["expected"][2] == -1 {
+                                    0
+                                } else {
+                                    99
+                                }
                             }
+                            x => x as i32,
                         }
-                        x => x as i32,
-                    }
-                };
+                    };
                 assert_eq!(compute.exit_code, expected_exit, "{name}");
                 assert_eq!(desc.aborted, expected_exit != 0, "{name}");
                 if expected_exit == 0 {

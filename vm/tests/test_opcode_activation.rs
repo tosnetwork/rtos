@@ -46,7 +46,7 @@ fn historical_opcode_activation_matches_cpp() {
                 vec![],
             )
             .unwrap();
-        vm.set_block_version(version);
+        vm.set_block_version(version as i32);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vm.execute()));
         let result = match outcome {
             Ok(result) => result,

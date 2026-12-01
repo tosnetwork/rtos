@@ -76,7 +76,7 @@ const RESULT_CODE_LIB_FORBIDDEN: i32 = 46;
 // Action validation uses structural currency encodings, while execution ignores
 // user forwarding fees from version 8 onward. Keep this normalization local:
 // shared message codecs and transaction ingress still require canonical values.
-fn decode_action(slice: &mut SliceData, version: u32) -> Result<OutAction> {
+fn decode_action(slice: &mut SliceData, version: i32) -> Result<OutAction> {
     let mut header = slice.clone();
     if version < 8 || header.get_next_u32()? != rtos_block::ACTION_SEND_MSG {
         return OutAction::construct_from(slice);
@@ -2230,7 +2230,7 @@ fn change_library_action_handler(
     mode: u8,
     mut code: Option<Cell>,
     hash: Option<UInt256>,
-    version: u32,
+    version: i32,
     is_special: bool,
 ) -> Result<i32> {
     let mode = mode & !CHANGE_SET_LIB_BOUNCE_IF_FAIL;
@@ -2289,7 +2289,7 @@ fn init_gas(
     is_external: bool,
     is_special: bool,
     is_ordinary: bool,
-    version: u32,
+    version: i32,
     gas_info: &GasLimitsPrices,
 ) -> Result<Gas> {
     let (gas_limit, max_gas_threshold) = if let Some(gas_limit) = override_gas(acc, now) {
@@ -2487,7 +2487,7 @@ fn finish_action_phase_with_fine(
     msg_remaining_balance: Option<&mut CurrencyCollection>,
     acc_balance: &mut CurrencyCollection,
     bounce: bool,
-    version: u32,
+    version: i32,
 ) -> Result<ActionPhaseResult> {
     // Before action fines were enabled, failed actions retained their attempted
     // forwarding-fee statistics without charging those fees to the account.
@@ -2534,7 +2534,7 @@ fn check_changed_state_limits(
     cfg: &SizeLimitsConfig,
     acc: &mut Account,
     original: &Account,
-    version: u32,
+    version: i32,
 ) -> Result<bool> {
     // Root roles matter: moving a library root into data still changes the state.
     if acc.code() == original.code()
@@ -2561,7 +2561,7 @@ fn check_changed_state_limits(
 pub(super) fn check_account_size_limits(
     cfg: &SizeLimitsConfig,
     acc: &mut Account,
-    version: u32,
+    version: i32,
 ) -> Result<bool> {
     let max_acc_state_cells =
         if version >= 12 && acc.get_addr().is_some_and(|addr| addr.is_masterchain()) {

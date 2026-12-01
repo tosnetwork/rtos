@@ -42,11 +42,11 @@ use std::{
 const CALLX: u8 = 0x40; // CALLX to found value
 const SWITCH: u8 = 0x80; // SWITCH to found value
 const PREPARE: u8 = 0xC0; // pass found value to stack
-const TVM_VERSION_14: u32 = 14;
+const TVM_VERSION_14: i32 = 14;
 /// Jumps resolved inside one jump that are free of charge; each further one costs 1 gas.
 const FREE_NESTED_CONT_JUMP: usize = 8;
 /// First global version with the nested-jump charge and the in-chain stack adjustment.
-const NESTED_JUMP_VERSION: u32 = 9;
+const NESTED_JUMP_VERSION: i32 = 9;
 
 // Continuation values ********************************************************
 

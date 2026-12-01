@@ -837,7 +837,7 @@ fn run_smc_method_with_seed(
     let mut vm = Engine::with_capabilities(caps)
         .setup_with_optional_code(code, ctrls, stack, gas, libraries)?;
 
-    let block_version = smc_info.config_params.get_global_version()?.version;
+    let block_version = smc_info.config_params.global_version();
     vm.set_block_version(block_version);
 
     let result = vm.execute();

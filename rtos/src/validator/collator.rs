@@ -4263,7 +4263,7 @@ impl Collator {
 
         if collator_data.config.raw_config().has_capability(GlobalCapabilities::CapReportVersion) {
             info.set_gen_software(Some(GlobalVersion {
-                version: supported_version(),
+                version: supported_version() as u32,
                 capabilities: supported_capabilities(),
             }));
         }

@@ -74,7 +74,7 @@ fn lms_fee_vm_matches_frozen_cpp_cases() {
                 vec![],
             )
             .unwrap();
-        engine.set_block_version(case["version"].as_u64().unwrap() as u32);
+        engine.set_block_version(case["version"].as_u64().unwrap() as i32);
         let mut modifiers = BehaviorModifiers::default();
         modifiers.chksig_always_succeed = case["ignore"].as_bool().unwrap();
         engine.modify_behavior(modifiers);

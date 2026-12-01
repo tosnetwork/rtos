@@ -81,7 +81,12 @@ fn extra_flags_rule_matches_reference_verdicts() {
         match Coins::construct_from(&mut slice) {
             Ok(value) => {
                 assert!(slice.is_empty_cell(), "{}", f[0]);
-                assert_eq!(extra_flags_within_valid_mask(&value, version), expected, "{}", f[0]);
+                assert_eq!(
+                    extra_flags_within_valid_mask(&value, version as i32),
+                    expected,
+                    "{}",
+                    f[0]
+                );
             }
             // A nonminimal encoding never decodes here, so such a message is
             // refused before the rule runs; the reference rule refuses it from

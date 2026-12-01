@@ -118,7 +118,7 @@ fn continuation_regressions_match_reference() {
         let mut vm = Engine::with_capabilities(0)
             .setup_checked(code, ctrls, Stack::new(), Gas::test_with_limit(*gas), vec![])
             .unwrap();
-        vm.set_block_version(*version);
+        vm.set_block_version(*version as i32);
         let result = vm.execute();
         let (actual_exit, skip) = match &result {
             Ok(n) => (*n, 0),

@@ -55,10 +55,10 @@ fn run(
     rows.push(format!("{input}\t{th}\t{ah}"));
     (tx, account)
 }
-fn cfg(version: u32) -> BlockchainConfig {
+fn cfg(version: i32) -> BlockchainConfig {
     let mut raw = BLOCKCHAIN_CONFIG.raw_config().clone();
     let mut v = raw.get_global_version().unwrap();
-    v.version = version;
+    v.version = version as u32;
     raw.set_config(ConfigParamEnum::ConfigParam8(ConfigParam8 { global_version: v })).unwrap();
     BlockchainConfig::with_config(raw).unwrap()
 }

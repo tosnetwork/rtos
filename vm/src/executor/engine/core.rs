@@ -137,7 +137,7 @@ pub struct Engine {
     log_string: Option<&'static str>,
     max_data_depth: u16,
     capabilities: u64,
-    block_version: u32,
+    block_version: i32,
     /// Exit code recorded when a jump reached a quit continuation.
     finished: Option<i32>,
     /// Exception being dispatched; reported as is when the dispatch terminates the VM with its
@@ -295,7 +295,9 @@ impl Engine {
         self.max_library_loads = Some(limit);
     }
 
-    pub fn set_block_version(&mut self, block_version: u32) {
+    /// Set the signed execution version used by the native VM. Chain callers
+    /// obtain this value from ConfigParams::global_version().
+    pub fn set_block_version(&mut self, block_version: i32) {
         self.block_version = block_version
     }
 
@@ -328,7 +330,7 @@ impl Engine {
         }
     }
 
-    pub fn block_version(&self) -> u32 {
+    pub fn block_version(&self) -> i32 {
         self.block_version
     }
 

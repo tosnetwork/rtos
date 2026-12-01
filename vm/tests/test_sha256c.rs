@@ -43,7 +43,7 @@ fn sha256c_matches_cpp() {
                 vec![libs],
             )
             .unwrap();
-        engine.set_block_version(case["version"].as_u64().unwrap() as u32);
+        engine.set_block_version(case["version"].as_u64().unwrap() as i32);
         let exit = match engine.execute() {
             Ok(code) => code,
             Err(error) => match tvm_exception_code(&error) {

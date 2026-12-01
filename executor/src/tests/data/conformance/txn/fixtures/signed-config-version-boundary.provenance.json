@@ -1,9 +1,15 @@
 {
-  "cases": 9,
-  "fixture_sha256": "37dcfc6338e73f24223a1c46165f480e69f31a120942713cf057ffade2cc3685",
+  "cases": 36,
+  "fixture_sha256": "15b04d30999a4c1bc758505c8c067cf1e604e67c80605bc7da65cd0a95e92657",
   "generator": "signed_config_version_reference.py",
-  "generator_sha256": "7f94ba24c17a17ce157e5be89357a77194b02c520cd9d956927367ef73c1710c",
-  "mutation": "only32bit version in known13byte GlobalVersion leaf",
+  "generator_sha256": "24ff9e056a7c9a16206293e08327248a1e4e86f25a37b21ba0c843a29b68e900",
+  "mutation": "32bit version in known13byte leaf and16bit code in known2byte leaf",
+  "programs": {
+    "accept": "f800",
+    "gasconsumed": "f807",
+    "getgasfee": "f836",
+    "nop": "0000"
+  },
   "reference": {
     "dirty": false,
     "harnesses": [
