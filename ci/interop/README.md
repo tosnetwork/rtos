@@ -185,8 +185,10 @@ The preparer now includes enabled workchains whose first shard descriptor is
 not yet in Genesis, and explicitly provisions current and immediate-successor
 sessions of the initial set. It refuses a separate next validator set; this is
 not live key rotation. The node advertises global-version support through 16,
-matching the active fixture. The C++ baseline advertises a higher ceiling (19);
-full later-version node qualification remains outstanding.
+matching the active fixture and the pinned native ae2f4f74 ceiling (16), defined
+in `common/global-version.h`. Above-ceiling configuration behavior and full
+later-version node qualification remain separate checks; the native collator
+logs an above-ceiling version and continues, while Rust currently rejects it.
 
 To require a Rust-created block with matching applied-state checkpoints:
 
