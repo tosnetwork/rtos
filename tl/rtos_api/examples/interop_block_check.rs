@@ -15,7 +15,7 @@ fn hash(value: &Value) -> Result<UInt256> {
     Ok(UInt256::from(bytes))
 }
 
-// Called only after the enclosing WC block's file/cell/header and anchor checks.
+// Called only after the enclosing block's file/cell/header and requested proof checks.
 // Bind a transfer receipt to its exact transaction, rather than an RPC echo.
 fn check_required_transaction(block: &Block, required: &Value) -> Result<Value> {
     let account = hash(&required["account"])?;
@@ -47,8 +47,16 @@ mod transaction_membership_tests {
 
     #[test]
     fn actual_native_deployment_requires_exact_account_lt_and_hash() -> Result<()> {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../tests/data/interop/funded-wc-membership.json"))?;
+        require_exact_transaction(include_str!("../tests/data/interop/funded-wc-membership.json"))
+    }
+
+    #[test]
+    fn actual_native_masterchain_recipient_requires_exact_account_lt_and_hash() -> Result<()> {
+        require_exact_transaction(include_str!("../tests/data/interop/funded-mc-membership.json"))
+    }
+
+    fn require_exact_transaction(data: &str) -> Result<()> {
+        let fixture: Value = serde_json::from_str(data)?;
         let bytes = base64_decode(fixture["block"].as_str().unwrap())?;
         ensure!(UInt256::calc_file_hash(&bytes) == hash(&fixture["block_id"]["file_hash"])?);
         let cell = read_single_root_boc(&bytes)?;
@@ -69,6 +77,49 @@ mod transaction_membership_tests {
             let mut wrong = required.clone();
             wrong["lt"] = lt;
             assert!(check_required_transaction(&block, &wrong).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_mc_state_copies_require_every_named_endpoint_and_committee_count() -> Result<()> {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/data/interop/mc-state-copies.json"))?;
+        let request = &fixture["request"];
+        let configuration = &fixture["configuration"];
+        let checked = check_masterchain_states(request, configuration)?;
+        assert_eq!(checked["all_declared_states_match_block_update"], true);
+        assert_eq!(checked["fixture_validator_count"], 4);
+        assert_eq!(checked["finality_checked"], false);
+        for defect in 0..7 {
+            let mut wrong = request.clone();
+            let mut config = configuration.clone();
+            match defect {
+                0 => {
+                    wrong["masterchain_states"].as_array_mut().unwrap().pop();
+                }
+                1 => {
+                    wrong["masterchain_states"][1]["name"] =
+                        wrong["masterchain_states"][0]["name"].clone();
+                }
+                2 => {
+                    wrong["masterchain_states"][0]["id"]["seqno"] = json!(999);
+                }
+                3 => {
+                    wrong["masterchain_states"][0]["file_hash"] = json!(base64_encode(&[0; 32]));
+                }
+                4 => {
+                    wrong["references"].as_object_mut().unwrap().remove("cpp-0");
+                }
+                5 => {
+                    config["current"]["members"].as_array_mut().unwrap().pop();
+                }
+                6 => {
+                    wrong["fixture_validator_count"] = json!(6);
+                }
+                _ => unreachable!(),
+            }
+            assert!(check_masterchain_states(&wrong, &config).is_err(), "{defect}");
         }
         Ok(())
     }
@@ -211,6 +262,40 @@ fn check_state_copies(value: &Value) -> Result<Value> {
         "finality_checked":false}))
 }
 
+fn check_masterchain_states(value: &Value, configuration: &Value) -> Result<Value> {
+    let states = value.get("masterchain_states").context("masterchain states required")?;
+    let mut copies = check_state_copies(&json!({"block":value["block"], "states":states}))?;
+    let names: std::collections::BTreeSet<_> = copies["sources"]
+        .as_array()
+        .context("checked masterchain state sources required")?
+        .iter()
+        .map(|name| name.as_str().context("masterchain endpoint name required"))
+        .collect::<Result<_>>()?;
+    let required: std::collections::BTreeSet<_> = value["references"]
+        .as_object()
+        .context("all endpoint references required for masterchain states")?
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let members = configuration["current"]["members"]
+        .as_array()
+        .context("authenticated committee required for masterchain states")?;
+    let count = match value.get("fixture_validator_count") {
+        Some(count) => count.as_u64().context("integer fixture validator count required")?,
+        None => 4,
+    };
+    ensure!(
+        [3, 4, 6].contains(&count)
+            && members.len() as u64 == count
+            && names == required
+            && names.len() as u64 == count,
+        "exactly one masterchain state from every authenticated fixture endpoint required"
+    );
+    copies["fixture_validator_count"] = json!(count);
+    copies["all_declared_states_match_block_update"] = json!(true);
+    Ok(copies)
+}
+
 /// Select only a link traversed by the preceding authenticated MC proof check.
 /// Header predecessor heights, not extra JSON fields, authorize each descent.
 fn historical_governing_state(mut cursor: &Value, mut height: u64, target: u64) -> Result<&Value> {
@@ -318,6 +403,12 @@ fn main() -> Result<()> {
     let output = PathBuf::from(args.next().context("output argument required")?);
     ensure!(args.next().is_none(), "unexpected argument");
     let value: Value = serde_json::from_slice(&std::fs::read(request)?)?;
+    if value.get("required_transaction").is_some() || value.get("masterchain_states").is_some() {
+        ensure!(
+            value.get("mode").is_none() || value["mode"] == "finality-witness",
+            "masterchain transaction/state requirements need full block validation"
+        );
+    }
     let result = match value.get("mode").and_then(Value::as_str) {
         Some("state-copies") => check_state_copies(&value)?,
         Some("masterchain-header") => check_masterchain_header(&value)?,
@@ -746,7 +837,7 @@ fn check_request(value: &Value, depth: u8) -> Result<Value> {
             workchain_check["transaction"] = check_required_transaction(&wc_block, required)?;
         }
     }
-    let result = json!({"status":"block_and_state_match", "block":reference["last"],
+    let mut result = json!({"status":"block_and_state_match", "block":reference["last"],
         "created_by":base64_encode(block.read_extra()?.created_by().as_slice()),
         "state_root_hash":base64_encode(state.as_slice()), "global_id":block.global_id(),
         "gen_utime":info.gen_utime(), "key_block":info.key_block(),
@@ -759,5 +850,11 @@ fn check_request(value: &Value, depth: u8) -> Result<Value> {
         "verified_governing_key_blocks":governing_chain,
         "shard_tops":shard_tops, "workchain_check":workchain_check,
         "active_signing_qualified":false});
+    if let Some(required) = value.get("required_transaction") {
+        result["transaction"] = check_required_transaction(&block, required)?;
+    }
+    if value.get("masterchain_states").is_some() {
+        result["masterchain_states_check"] = check_masterchain_states(value, &configuration)?;
+    }
     Ok(result)
 }

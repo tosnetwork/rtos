@@ -663,3 +663,36 @@ The final receipt is still a bounded scenario result, not general mixed-validato
 queue, split/merge, recovery or release qualification. Native and Rust program
 revisions remain separate from the driver revision when only fixture tools have
 changed; all executables and fixture sources are fingerprinted in the receipts.
+
+### Masterchain transaction and full-state requirements
+
+Full MC requests may add top-level `required_transaction` with base64 32-byte
+`account`/`hash` and integer `lt`, using the same native account/transaction
+dictionary membership check as WC requests. The enclosing MC file, cell, header,
+state update and any requested Final proofs are checked before membership.
+The checked transaction is returned as `transaction` with
+`block_membership_checked: true`.
+
+`masterchain_states` optionally supplies full native state objects from every
+named fixture endpoint. The existing state-copy parser checks each complete
+state against the exact MC block and its state-update root, including file and
+header identity. Names must equal the `references` keys, with exactly the
+supported fixture count (3/4/6, default 4) and the same number of members in the
+MC state's authenticated configuration. This requires `masterchain_state` for
+that configuration. The result is `masterchain_states_check`; its
+`all_declared_states_match_block_update` flag concerns the supplied state data.
+Collection from independent physical endpoints remains the caller's duty.
+
+These requirements are accepted for full requests and `finality-witness`, and
+rejected in lightweight header/state-copy/carrier modes. Historical witnesses
+keep `rpc_heads_checked: false` and do not claim that historical states were
+observed as current heads. A nested state-copy result keeps
+`finality_checked: false`; transaction membership and equal state copies alone
+do not establish Final. A workload must separately require nonempty verified
+Final certificates and every expected endpoint. No active-signing or mixed
+roundtrip qualification follows from these parser fields alone.
+
+The native MC16 recipient fixture tests exact MC membership. The MC state-copy
+unit fixture intentionally labels one retained native MC1 state four times to
+test parsing and name/count guards; it is not evidence of four independent
+transport reads or a fresh live run.
