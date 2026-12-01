@@ -19,6 +19,7 @@
     "successor_ledger_fixture.py",
     "threshold_fault_fixture.py",
     "weighted_quorum_fixture.py",
+    "workchain_deployment_fixture.py",
     "workchain_history_fixture.py"
   ],
   "scenarios": [
@@ -512,6 +513,22 @@
         "cpp-bootstrap"
       ],
       "execution": "bootstrap_v1"
+    },
+    {
+      "id": "matrix4-deployment-control",
+      "driver": "mixed_matrix.py",
+      "scope": "Native four-member control: one funded local WC deployment, exact transaction membership, Final and all endpoint states",
+      "depends_on": [],
+      "execution": "matrix_v1"
+    },
+    {
+      "id": "matrix4-deployment-mixed",
+      "driver": "mixed_matrix.py",
+      "scope": "Two C++ plus two Rust, same frozen Genesis as completed native control; funded WC deployment, per-Rust execution, exact transaction membership and all endpoint states",
+      "depends_on": [
+        "matrix4-deployment-control"
+      ],
+      "execution": "matrix_v1"
     }
   ]
 }

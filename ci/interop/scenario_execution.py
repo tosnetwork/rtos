@@ -450,6 +450,29 @@ def execute(args, names, catalog):
                 if name in MATRICES
                 else make_profile
             )(name, template, time.time())
+            if name == "matrix4-deployment-mixed":
+                control = root / "matrix4-deployment-control"
+                if not any(
+                    item["id"] == "matrix4-deployment-control"
+                    for item in receipt["completed"]
+                ):
+                    raise ValueError(
+                        "Deployment mixed case requires its completed native control"
+                    )
+                frozen = control / "genesis/frozen-profile.json"
+                control_source = json.loads(
+                    (control / "runtime/source.json").read_text()
+                )
+                if digest(frozen) != control_source["genesis_profile_sha256"]:
+                    raise ValueError("Completed deployment control profile changed")
+                profile = json.loads(frozen.read_text())
+                if any(
+                    profile.get(key) is None
+                    for key in ("expected_zerostate", "expected_workchain_zerostate")
+                ):
+                    raise ValueError(
+                        "Completed deployment control lacks frozen Genesis"
+                    )
             write(case / "profile.json", profile)
             if name in BOOTSTRAPS:
                 prepare, run = bootstrap_commands(args, name, case)
@@ -549,6 +572,22 @@ def execute(args, names, catalog):
                 check_bootstrap_result(name, result, profile, case / "runtime")
             elif name in MATRICES:
                 check_matrix_result(name, result, profile)
+                if name == "matrix4-deployment-mixed":
+                    control_genesis = json.loads(
+                        (
+                            root / "matrix4-deployment-control/runtime/genesis.json"
+                        ).read_text()
+                    )
+                    mixed_genesis = json.loads(
+                        (case / "runtime/genesis.json").read_text()
+                    )
+                    if any(
+                        control_genesis[key] != mixed_genesis[key]
+                        for key in ("zerostate", "workchain_zerostate")
+                    ):
+                        raise ValueError(
+                            "Deployment mixed/control Genesis identities differ"
+                        )
             else:
                 check_result(name, result)
                 if name in PACKETS:
