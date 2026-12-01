@@ -190,7 +190,9 @@ in `common/global-version.h`. Above-ceiling configuration behavior and full
 later-version node qualification remain separate checks. As in the native
 collator and Rust validation path, unknown capability bits or an above-ceiling
 version produce an upgrade diagnostic while collation continues; the advertised
-ceiling stays16. `above-ceiling-v17-template.json` is an explicit reference-parity
+ceiling stays16. The optional block `gen_software` stamp is diagnostic rather
+than a separate minimum-version admission rule, matching native validation.
+`above-ceiling-v17-template.json` is an explicit reference-parity
 admission probe for the matrix adapter, not a claim of version17 feature support.
 Use it as `scenarios.py run matrix4-cpp2 --profile-template <template>` with the
 usual explicit binaries/snapshot/output; the adapter first runs native control,

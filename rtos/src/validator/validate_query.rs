@@ -927,15 +927,9 @@ impl ValidateQuery {
         let mc_state_extra = mc_state.shard_state_extra()?.clone();
         let config_params = mc_state_extra.config();
         CHECK!(config_params, inited);
-        let block_version = base.info.gen_software().map_or(0, |v| v.version);
-        if block_version < config_params.global_version() {
-            reject_query!(
-                "This block version {} is too old, node_version: {} net version: {}",
-                block_version,
-                supported_version(),
-                config_params.global_version()
-            )
-        }
+        // Native ValidateQuery treats gen_software as diagnostic metadata, not
+        // an admission floor. Execution rules come from authenticated config;
+        // the block/state/transaction checks below still enforce those rules.
         // ihr_enabled_ = config_params->ihr_enabled();
         self.create_stats_enabled =
             config_params.has_capability(GlobalCapabilities::CapCreateStatsEnabled);
