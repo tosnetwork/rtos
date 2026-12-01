@@ -26,6 +26,7 @@ fn check_required_transaction(block: &Block, required: &Value) -> Result<Value> 
     let key = SliceData::from_raw(account.as_slice().to_vec(), 256);
     let accounts = block.read_extra()?.read_account_blocks()?;
     let account_block = accounts.get(&key)?.context("required transaction account absent")?;
+    ensure!(account_block.account_id() == &key, "required account block identity differs");
     let entry =
         account_block.transactions().get_as_slice(&lt)?.context("required transaction absent")?;
     let cell = entry.reference(0)?;
