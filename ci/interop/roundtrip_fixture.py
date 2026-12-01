@@ -342,7 +342,7 @@ class RoundtripDeployment:
             return
         async with asyncio.timeout_at(deadline):
             if self.evidence is None:
-                await self.capture(sample, checked, deadline)
+                await self.capture(sample, deadline)
             if self.evidence is not None:
                 logs = self.execution_logs()
                 if logs is not None:
@@ -363,10 +363,10 @@ class RoundtripDeployment:
         if self.last_checkpoint is not None:
             await self.observe(*self.last_checkpoint, deadline)
 
-    async def capture(self, sample, checked, deadline):
+    async def capture(self, sample, deadline):
+        # The exact historical target has its own Final certificate and full
+        # state checks. A previous checkpoint supplies only the proof context.
         target = self.receipts["destination"]["block"]
-        if int(checked["block"]["seqno"]) < int(target["seqno"]):
-            return
         if time.monotonic() < self.next_attempt:
             return
         if self.attempts >= 180:

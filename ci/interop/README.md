@@ -714,7 +714,8 @@ the authenticated MC state's WC top; it still fetches the exact WC body and
 every endpoint state and runs the full checker, without waiting for the general
 WC history collector. Each leg is broadcast once. The receiving MC block is verified as
 an historical Final witness, with actual full MC and WC states from every
-endpoint; historical state reads do not claim current RPC heads. The source WC
+endpoint. The receipt selects the exact historical target, and state collection
+can start before a common RPC head reaches that target. The source WC
 transaction is anchored by that MC block through actual WC predecessor bodies.
 
 The optional full-checker `required_roundtrip: {"amount_nanotos": 100000000}`

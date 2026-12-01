@@ -8,9 +8,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from roundtrip_fixture import (
+    NativeStateNotReady,
     RoundtripDeployment,
     check_roundtrip_result,
     read_account_state,
@@ -200,6 +202,31 @@ class LateReceiptTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(obj.funding_ready.is_set())
             obj.capture.assert_awaited_once()
             self.assertIsNotNone(obj.verified)
+
+
+class HistoricalCaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_fetches_target_states_before_common_rpc_head(self):
+        receipts, names, checked = inputs(4)
+        checked["block"] = {"seqno": receipts["destination"]["block"]["seqno"] - 1}
+        with tempfile.TemporaryDirectory() as directory:
+            obj = RoundtripDeployment(
+                SimpleNamespace(snapshot=Path(directory)),
+                Path(directory),
+                None,
+                None,
+                names,
+                names,
+                [],
+            )
+            obj.receipts = receipts
+            with patch(
+                "roundtrip_fixture.native_state",
+                new=AsyncMock(side_effect=NativeStateNotReady("target unavailable")),
+            ) as state:
+                obj.funding.verified = funding_proof(receipts, 4)
+                await obj.observe({}, checked, Path(directory), time.monotonic() + 10)
+                self.assertEqual(state.await_count, 8)
+                self.assertIsNone(obj.evidence)
 
 
 class AccountReadinessTests(unittest.IsolatedAsyncioTestCase):
