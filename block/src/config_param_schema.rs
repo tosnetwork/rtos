@@ -20,9 +20,9 @@ pub(crate) const PARAM_VISIT_BUDGET: u32 = 1024;
 pub(crate) const CONFIG_SHAPE_VISIT_BUDGET: u32 = 10000;
 
 /// Every parameter index the schema defines.
-pub const SCHEMA_CONFIG_PARAMS: [u32; 49] = [
+pub const SCHEMA_CONFIG_PARAMS: [u32; 50] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40, 43, 44, 45, 48, 71, 72, 73, 79, 81, 82, 83,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40, 43, 44, 45, 48, 71, 72, 73, 79, 81, 82, 83, 84,
 ];
 
 #[derive(Clone, Copy)]
@@ -40,6 +40,7 @@ enum Leaf {
     ValidatorDescr,
     ValidatorSignedTempKey,
     PrecompiledSmc,
+    SettlementAsset,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +58,7 @@ enum Node {
     SignedCertificate,
     NewConsensusConfig,
     JettonBridgePrices,
+    SettlementAssetOrigin,
 }
 
 struct Walker {
@@ -280,6 +282,17 @@ impl Walker {
             }
             // precompiled_smc#b0 gas_usage:uint64
             Leaf::PrecompiledSmc => tag(slice, 8, 0xb0) && skip(slice, 64),
+            // settlement_asset_v1#01 status:uint8 decimals:uint8
+            // minter_code_hash:bits256 wallet_code_hash:bits256
+            // max_liability_per_actor:Coins origin:^SettlementAssetOriginV1
+            // The generated schema admits every uint8 and structural Coins encoding;
+            // the explorer's semantic decoder imposes separate policy constraints.
+            Leaf::SettlementAsset => {
+                tag(slice, 8, 1)
+                    && skip(slice, 528)
+                    && tomis(slice)
+                    && self.push_ref(slice, Node::SettlementAssetOrigin)
+            }
         }
     }
 
@@ -346,6 +359,8 @@ impl Walker {
             Node::NewConsensusConfig => self.new_consensus_config(slice),
             // jetton_bridge_prices#_ six Coins fields
             Node::JettonBridgePrices => (0..6).all(|_| tomis(slice)),
+            // kind:uint8 bridge_address:bits256 source_chain_id:uint32 source_token:bits160
+            Node::SettlementAssetOrigin => skip(slice, 456),
         }
     }
 
@@ -517,6 +532,8 @@ impl Walker {
                 skip(slice, 512) && self.hashmap_e(slice, 256, Leaf::Bits(256)) && skip(slice, 256)
             }
             79 | 81 | 82 | 83 => self.jetton_bridge_params(slice),
+            // settlement_assets_v1#01 assets:(HashmapE 256 SettlementAssetV1)
+            84 => tag(slice, 8, 1) && self.hashmap_e(slice, 256, Leaf::SettlementAsset),
             _ => false,
         }
     }

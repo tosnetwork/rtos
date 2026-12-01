@@ -413,6 +413,26 @@ mod protocol_tests {
     use super::*;
 
     #[test]
+    fn config_param84_matches_native_schema() {
+        let rows =
+            include_str!("../src/tests/data/conformance/codec/fixtures/rtos-config-param84.jsonl");
+        assert_eq!(rows.lines().count(), 27);
+        for line in rows.lines() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(
+                row["metadata"]["reference_commit"],
+                "ae2f4f74cfd86293900e36b982a892ad5f9debe4"
+            );
+            assert_eq!(
+                run_codec(&row["context"]).unwrap(),
+                row["effects"],
+                "{}",
+                row["metadata"]["fixture_id"]
+            );
+        }
+    }
+
+    #[test]
     fn decimal_protocol_matches_cpp() {
         let rows: Vec<_> =
             include_str!("../src/tests/data/codec-decimal-reference.jsonl").lines().collect();
