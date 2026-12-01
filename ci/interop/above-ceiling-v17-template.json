@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "cpp_revision": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "global_version": 17,
+  "consensus": {
+    "target_block_rate_ms": 400,
+    "slots_per_leader_window": 4,
+    "first_block_timeout_ms": 1000,
+    "max_leader_window_desync": 250,
+    "protocol_version": 2,
+    "use_quic": true
+  },
+  "auth_network_tag": "76b12fa4e8d1d6b2f8738db6350c388dd28ac69fbb8458199e08a928cfc8f96a",
+  "purpose": "Reference-parity admission probe above the advertised16 ceiling; not a version17 feature qualification."
+}

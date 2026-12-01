@@ -1795,11 +1795,7 @@ impl Collator {
 
         let (now, now_ms) = self.init_utime(&mc_data, &prev_data)?;
         mc_data.config().validate_local_workchain_execution(self.shard.workchain_id())?;
-        let config = BlockchainConfig::with_params(
-            mc_data.config().capabilities(),
-            supported_version(),
-            mc_data.config().clone(),
-        )?;
+        let config = super::transaction_config::from_chain(mc_data.config(), is_masterchain)?;
         let mut collator_data = CollatorData::new(
             now,
             now_ms,
@@ -2305,7 +2301,7 @@ impl Collator {
         if mc_data.config().has_capabilities()
             && (0 != (mc_data.config().capabilities() & !supported_capabilities()))
         {
-            fail!(
+            log::error!(
                 "block generation capabilities {:016x} have been enabled in global configuration, \
                 but we support only {:016x} (upgrade validator software?)",
                 mc_data.config().capabilities(),
@@ -2313,7 +2309,7 @@ impl Collator {
             );
         }
         if mc_data.config().global_version() > supported_version() {
-            fail!(
+            log::error!(
                 "block version {} have been enabled in global configuration, \
                 but we support only {} (upgrade validator software?)",
                 mc_data.config().global_version(),
