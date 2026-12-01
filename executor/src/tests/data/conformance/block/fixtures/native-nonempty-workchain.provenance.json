@@ -1,0 +1,77 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "native_reference_info": {
+    "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+    "dirty": false,
+    "harnesses": [
+      "block",
+      "codec",
+      "consensus",
+      "crypto",
+      "fee",
+      "get_method",
+      "net",
+      "tl",
+      "txn",
+      "validate",
+      "vm"
+    ]
+  },
+  "upstream_comparison": "Conformance harness/vector package absent in current TON99143587; native TOS block harness unchanged. RTOS regression coverage only, no shared protocol fix.",
+  "source_main": "148bd27df41cb65fdab58574e30ca4f6ea2b751b",
+  "rust_runtime_artifact_source": "daa3a553e2a2aed54f19440d7c127fca9062335a",
+  "runtime_code_unchanged": true,
+  "capture": "Four native C++ validators in a new isolated local namespace, version16/globalid3; existing native SDK genesis WalletV1 deploys funded WC0 WalletV1. Actual destination transaction hash matches native nonempty block effect. WC15 block/previous WC14 fullstate and actual referenced MC8 block/fullstate read via native LiteServer. Native parser measured MC reference seqno/root; no current-head substitute.",
+  "block": {
+    "@type": "tos.blockIdExt",
+    "workchain": 0,
+    "shard": -9223372036854775808,
+    "seqno": 15,
+    "root_hash": "HpYxFuC+BI5IhgLnvOfH0idWux9lP70/rPf1HoAYf2o=",
+    "file_hash": "E3svywxO+RVGIRZNWMsmEzW0fzC7hryVkvjavDKgk5Q="
+  },
+  "master": {
+    "@type": "tos.blockIdExt",
+    "workchain": -1,
+    "shard": -9223372036854775808,
+    "seqno": 8,
+    "root_hash": "5opbT1zjFO8G057JkQpBLcWtCZd01r+jdZHDGrzCFA8=",
+    "file_hash": "0kee+kAIpYP6FUe0r+Ddcjhg+SzfqJJC71WlrqV731k="
+  },
+  "destination_receipt": {
+    "address": "0:3be487eb2a6dbb167fe110be29a34509090945aa14c77ade2c037130b483667d",
+    "balance": 999999000,
+    "last_transaction_id": {
+      "@type": "internal.transactionId",
+      "lt": 17000001,
+      "hash": "j4LfOUnBfNegY8HaSbrlKxG9C6z7wkTfb+W4o9dy+vw="
+    },
+    "reported_block": {
+      "@type": "tos.blockIdExt",
+      "workchain": -1,
+      "shard": -9223372036854775808,
+      "seqno": 11,
+      "root_hash": "wIPeK8/PU57f5tctyeetRGQ+uHYfjiLoWFyG+KR2qKk=",
+      "file_hash": "ssVAhKxxP/zc4+yTSIb42xUCRIEQHuvLVpCh7CF5ZTw="
+    }
+  },
+  "cases": {
+    "positive_nonempty_internal_deployment": 1,
+    "context_negative_controls": 3,
+    "positive_transactions": 1
+  },
+  "negative_controls": {
+    "wrong-predecessor-state": "replace prev_state with captured MC8 state",
+    "wrong-master-state": "replace master_state with captured WC14 predecessor",
+    "missing-master-context": "remove both master fields"
+  },
+  "native_effects_authored": false,
+  "all_four_current_rust_equal": true,
+  "fixture_sha256": "cea41337064a72039ed5870d59df1811018dda92d41624a15b38252a02678c9b",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/nonempty-wc-native/attempt2",
+  "script_source_sha256": "42eb26107599b3cc547b0c2dbb5657e577475c234b9a4db63245f7edec92483b",
+  "context_sha256": "cc2ba670927764736e5865c6ff2feff575817ea582683943cb839eacacbcd24e",
+  "original_native_run_timeout_seconds": 180,
+  "owned_native_processes_after_shutdown": 0,
+  "qualification": "One actual funded WC deployment and its three context controls. Rust offline whole-block replay only; no mixed live network or fullqueue/split/merge qualification. A setup-only missing-profile-key failure is retained separately, not a protocol red."
+}
