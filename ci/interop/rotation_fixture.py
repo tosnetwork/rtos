@@ -52,6 +52,25 @@ def member_id(index):
     ).decode()
 
 
+async def sample_rotation_heads(url, zero, history, latest, index, deadline):
+    """Observe heads while the main loop is busy verifying proofs."""
+    while time.monotonic() < deadline:
+        try:
+            value = await asyncio.to_thread(rpc, url, "getMasterchainInfo")
+        except (OSError, RuntimeError, ValueError):
+            latest[index] = None
+        else:
+            if identity(value["init"]) != identity(zero):
+                raise RuntimeError(
+                    f"Rotation endpoint {index} moved to another Genesis"
+                )
+            latest[index] = value["last"]["seqno"]
+            history[identity(value["last"])] = value
+            if len(history) > 512:
+                del history[next(iter(history))]
+        await asyncio.sleep(0.1)
+
+
 def state_id(state, workchain):
     return {
         "@type": "tos.blockIdExt",
@@ -972,6 +991,7 @@ async def run(args, profile, root, artifacts):
             raise RuntimeError("Insufficient time for a real pre-rotation checkpoint")
         prepare_successor_ledgers(args, profile, nodes, zero, root)
         await dht.run(StartOptions(threads=1, verbosity=3))
+        head_tasks = []
         try:
             global_config = root / "config.global.json"
             _write_model(
@@ -1149,7 +1169,19 @@ async def run(args, profile, root, artifacts):
             baseline_wc_cc = 0
             workchain_history_cache = {}
             deadline = time.monotonic() + args.timeout
+            latest_heads = [None] * len(endpoints)
+            head_tasks = [
+                asyncio.create_task(
+                    sample_rotation_heads(
+                        endpoint, zero, histories[index], latest_heads, index, deadline
+                    )
+                )
+                for index, endpoint in enumerate(endpoints)
+            ]
             while time.monotonic() < deadline:
+                for task in head_tasks:
+                    if task.done():
+                        task.result()
                 if first_intent_task is not None and first_intent_task.done():
                     first_intent_task.result()
                 for node in rust_nodes:
@@ -1159,21 +1191,6 @@ async def run(args, profile, root, artifacts):
                         raise RuntimeError(
                             f"Rust {node['index']} exited {node['process'].returncode}"
                         )
-                replies = await asyncio.gather(
-                    *(
-                        asyncio.to_thread(rpc, url, "getMasterchainInfo")
-                        for url in endpoints
-                    ),
-                    return_exceptions=True,
-                )
-                for index, value in enumerate(replies):
-                    if isinstance(value, BaseException):
-                        continue
-                    if identity(value["init"]) != identity(zero):
-                        raise RuntimeError("C++ endpoint moved to another Genesis")
-                    histories[index][identity(value["last"])] = value
-                    if len(histories[index]) > 512:
-                        del histories[index][next(iter(histories[index]))]
                 common = set.intersection(*(set(history) for history in histories))
                 common = sorted(
                     (key for key in common if key[2] > 0 and key not in seen),
@@ -1184,16 +1201,13 @@ async def run(args, profile, root, artifacts):
                     root / "status.json",
                     {
                         "status": "waiting_for_membership_rotation",
-                        "heights": [
-                            v["last"]["seqno"]
-                            if not isinstance(v, BaseException)
-                            else None
-                            for v in replies
-                        ],
+                        "heights": latest_heads,
                         "epochs": epochs,
                     },
                 )
                 for key in common:
+                    if any(key not in history for history in histories):
+                        continue
                     infos = [history[key] for history in histories]
                     if any(
                         value["state_root_hash"] != infos[0]["state_root_hash"]
@@ -1878,6 +1892,9 @@ async def run(args, profile, root, artifacts):
                 )
             )
         finally:
+            for task in head_tasks:
+                task.cancel()
+            head_results = await asyncio.gather(*head_tasks, return_exceptions=True)
             if first_intent_task is not None:
                 if not first_intent_task.done():
                     first_intent_task.cancel()
@@ -1941,6 +1958,10 @@ async def run(args, profile, root, artifacts):
                     raise RuntimeError(
                         "Nonvoting native receiver did not stop normally"
                     )
+            if sys.exception() is None:
+                for result in head_results:
+                    if isinstance(result, Exception):
+                        raise result
             if any(code != 0 for code in codes) and sys.exception() is None:
                 raise RuntimeError("Owned Rust rotation nodes did not stop normally")
 
