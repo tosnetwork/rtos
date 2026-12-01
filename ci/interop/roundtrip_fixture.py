@@ -155,7 +155,16 @@ class RoundtripDeployment:
 
         async with asyncio.timeout_at(deadline):
             await self.network.wait_mc_block(1)
-            await self.network.wait_block(0, -(1 << 63), 1)
+            # The frozen Genesis already installs WC0. The sender is on MC;
+            # a produced WC1 is not a prerequisite for submitting its transfer.
+            # Actual WC execution/state/Final proofs still gate the return send.
+            write(
+                self.root / "source-ready.json",
+                {
+                    "source_workchain": -1,
+                    "remaining_seconds": deadline - time.monotonic(),
+                },
+            )
             client = await self.node.toslib_client()
             wallet = self.network.zerostate.main_wallet(client)
             balance = (await client.raw_get_account_state(wallet.address)).balance
