@@ -1,0 +1,62 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "upstream_commit": "99143587e6babb2e577eadea0fc741cb1b413fab",
+  "upstream_comparison": "same native version-gated transaction c7 layout: TOS crypto/block/transaction.cpp:1740/1760; TON crypto/block/transaction.cpp:1540/1561; absent version gating in Rust, no native fix needed",
+  "source_block_id": {
+    "@type": "tos.blockIdExt",
+    "workchain": -1,
+    "shard": "-9223372036854775808",
+    "seqno": 1,
+    "root_hash": "vgIYBvCABBfmLU0pDMal5R+QcBH/9C5j3oGa7AHQKD0=",
+    "file_hash": "d6+bdv1j+P/Kr6Cz6dZwfSSr9llCBNBCY7h3Vp0OCOI="
+  },
+  "extraction": "native harness-block account dictionary iteration and native emulator chaining, every transaction matched original block; raw original contexts retained under evidence_root",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/signed-global-version/tick-tock-extraction",
+  "rows": 8,
+  "fixture_sha256": "4de1c9bb52030f5282297eaaa520068bc8d7f1818f7a044b44ac0e63bd164624",
+  "red": {
+    "matched": 7,
+    "mismatched": 1,
+    "tock_compute_gas_native": 2257,
+    "tock_compute_gas_rust": 2264
+  },
+  "original_accepted_block_replay": {
+    "outcome": "accepted",
+    "block_root_hash": "BE021806F0800417E62D4D290CC6A5E51F907011FFF42E63DE819AEC01D0283D",
+    "new_state_hash": "9F7D55F52D7DDD83D6D31954D75EC62FDFDE03DFA3E13A757A217162A78CE8BB",
+    "transactions": [
+      {
+        "transaction_hash": "5E096CC48AF6A38EA3F21F7438F9A8AAD6C080D73C686FDDA6D95588770E8C28",
+        "account_hash": "323ACF49FBB0CACFE0B37B834FA65FD86415C3EEB8F92BF4C9483A79FABD7990"
+      },
+      {
+        "transaction_hash": "A9137EC0056B93199B3C088A489862A82B65247C336150EE6088DE63CAAACAF2",
+        "account_hash": "BF8229E6E684701825A6F8E1FB0F8155ABA759D58B82E73B8405092874E23FA8"
+      },
+      {
+        "transaction_hash": "034CF01A30594532B345DDBDF7EF54E3B7BBA5700C7CDD712A90EB8AB0942320",
+        "account_hash": "C5CBF30537E4757A1B26E4767E1FA0CBA41C405BFDA5CBC166975E0D5610046E"
+      },
+      {
+        "transaction_hash": "E2640B1DDF629EB2BB26F168A34A661B4D24B38EE1184F677DFAB696D6EDF6EE",
+        "account_hash": "F984490C5D944A5B2CD01EEF807A2290E1A069592A937F9B2B1C002EB3C92A84"
+      },
+      {
+        "transaction_hash": "8E4BBD74EE2DC60F3939AB1E3C7BC8E064057029DBE5ED561ABAF60586C9856C",
+        "account_hash": "0F1CF45906B82376EBC4AC8702D1B9F73BB707F1F3FC15F0112A7E8FDC140282"
+      },
+      {
+        "transaction_hash": "D9BD0623FC76867DAB40210925E3CC7AD2E6CA558AB07335D567C548716EF125",
+        "account_hash": "BFF9F00D330F0D74848BFFDE8319BC9DF702946FD3C7DEEB835F4BCF29AEB346"
+      },
+      {
+        "transaction_hash": "3377B33EA680968A5716C1D82908E52ADCA72F840D3FBD0673D9E25923E0C243",
+        "account_hash": "92B291F89934C75E07BFF56E02D968DBF2F5611052E1B5FF37ACE76CF86AAF10"
+      },
+      {
+        "transaction_hash": "80F6552CDD401F4D694F50613BDA58CC91F2022448C10CB4CE70052F0585DC69",
+        "account_hash": "90AEC8965AFABB16EBC3CB9B408EBAE71B618D78788BC80D09843593CAC98DA4"
+      }
+    ]
+  }
+}

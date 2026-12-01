@@ -67,9 +67,11 @@ pub(super) fn lookup(opcode: u32) -> &'static Entry {
 /// the gas charged by the stage and whether the instruction body may run. A rejection (unassigned
 /// range, instruction above the global version, fewer bits than the instruction) is an invalid
 /// opcode after that gas.
-pub(super) fn dispatch(opcode: u32, bits: usize, version: u32) -> (i64, bool) {
+// Table version0 denotes an unwrapped opcode, not require_version(0).
+// Native OpcodeInstrWithVersion exists only for explicitly versioned entries.
+pub(super) fn dispatch(opcode: u32, bits: usize, version: i32) -> (i64, bool) {
     let entry = lookup(opcode);
-    if entry.kind == Kind::Dummy || u32::from(entry.version) > version {
+    if entry.kind == Kind::Dummy || (entry.version != 0 && i32::from(entry.version) > version) {
         return (GAS_PER_INSTRUCTION, false);
     }
     (GAS_PER_INSTRUCTION + i64::from(entry.tot_bits), bits >= usize::from(entry.tot_bits))

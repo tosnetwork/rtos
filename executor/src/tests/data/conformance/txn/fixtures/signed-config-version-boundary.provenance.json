@@ -1,0 +1,43 @@
+{
+  "cases": 36,
+  "fixture_sha256": "15b04d30999a4c1bc758505c8c067cf1e604e67c80605bc7da65cd0a95e92657",
+  "generator": "signed_config_version_reference.py",
+  "generator_sha256": "24ff9e056a7c9a16206293e08327248a1e4e86f25a37b21ba0c843a29b68e900",
+  "mutation": "32bit version in known13byte leaf and16bit code in known2byte leaf",
+  "programs": {
+    "accept": "f800",
+    "gasconsumed": "f807",
+    "getgasfee": "f836",
+    "nop": "0000"
+  },
+  "reference": {
+    "dirty": false,
+    "harnesses": [
+      "block",
+      "codec",
+      "consensus",
+      "crypto",
+      "fee",
+      "get_method",
+      "net",
+      "tl",
+      "txn",
+      "validate",
+      "vm"
+    ],
+    "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4"
+  },
+  "source_fixture": "storage-hash-version-boundary.jsonl",
+  "source_sha256": "2b24e7ab28402a3bc4ff944f3d7d1f7200faa9f21af2b07ce84e592358ccff02",
+  "versions": [
+    0,
+    1,
+    10,
+    11,
+    16,
+    17,
+    2147483647,
+    2147483648,
+    4294967295
+  ]
+}

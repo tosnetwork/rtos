@@ -302,7 +302,7 @@ fn unregistered_gas_conversion_opcodes_match_cpp() {
         let mut engine = Engine::with_capabilities(0)
             .setup_checked(code, SaveList::new(), stack, Gas::test_with_limit(gas_limit), vec![])
             .unwrap();
-        engine.set_block_version(version);
+        engine.set_block_version(version as i32);
         let actual_exit = match engine.execute() {
             Ok(code) => code,
             Err(error) => match tvm_exception_code(&error) {

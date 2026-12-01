@@ -12,7 +12,7 @@ use super::{
 use crate::stack::{integer::IntegerData, StackItem};
 use rtos_block::{fail, poseidon2, Cell, ExceptionCode, Result, Status};
 
-pub(super) const MIN_VERSION: u32 = 16;
+pub(super) const MIN_VERSION: i32 = 16;
 /// Fixed protocol tariff, matching the C++ PERM8 and HASH7 instructions.
 pub(super) const GAS_PRICE: i64 = 2800;
 
@@ -83,7 +83,7 @@ pub(super) fn execute_poseidon2_hash7(engine: &mut Engine) -> Status {
 // --- POSEIDON2_PATH7 --------------------------------------------------------
 
 /// All three instructions activate at version 16.
-pub(super) const PATH7_MIN_VERSION: u32 = 16;
+pub(super) const PATH7_MIN_VERSION: i32 = 16;
 /// Fixed protocol tariffs: base operand processing and each path level.
 pub(super) const PATH7_BASE_GAS_PRICE: i64 = 500;
 pub(super) const PATH7_LEVEL_GAS_PRICE: i64 = 3000;

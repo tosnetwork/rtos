@@ -595,7 +595,7 @@ impl TestCase {
         );
         let (execution_result, executor) = match setup_result {
             Ok(mut executor) => {
-                executor.set_block_version(args.block_version);
+                executor.set_block_version(args.block_version as i32);
                 if let Some(modifiers) = args.behavior_modifiers {
                     executor.modify_behavior(modifiers);
                 }

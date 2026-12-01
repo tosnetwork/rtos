@@ -164,7 +164,7 @@ pub struct BlockchainConfig {
     special_contracts: FundamentalSmcAddresses,
     limits: SizeLimitsConfig,
     capabilities: u64,
-    global_version: u32,
+    global_version: i32,
     raw_config: ConfigParams,
     pub deferring_enabled: bool,
 }
@@ -182,7 +182,7 @@ impl Default for BlockchainConfig {
             special_contracts: Self::get_default_special_contracts(),
             limits: Default::default(),
             raw_config: Self::get_defult_raw_config(),
-            global_version: SUPPORTED_VERSION,
+            global_version: SUPPORTED_VERSION as i32,
             capabilities,
             deferring_enabled: capabilities.bit(GlobalCapabilities::CapDeferMessages as u64),
         }
@@ -212,10 +212,11 @@ impl BlockchainConfig {
         Self::with_params(config.capabilities(), config.global_version(), config)
     }
 
-    /// Create `BlockchainConfig` struct with `ConfigParams` taken from blockchain
+    /// Create execution rules with the native signed global-version semantics.
+    /// ConfigParams::global_version() interprets the uint32 ConfigParam8 field.
     pub fn with_params(
         capabilities: u64,
-        global_version: u32,
+        global_version: i32,
         config: ConfigParams,
     ) -> Result<Self> {
         Self::with_params_for_shard(capabilities, global_version, config, true)
@@ -225,7 +226,7 @@ impl BlockchainConfig {
     /// Their partial configuration proofs therefore need not contain parameter31.
     pub fn with_params_for_shard(
         capabilities: u64,
-        global_version: u32,
+        global_version: i32,
         config: ConfigParams,
         is_masterchain: bool,
     ) -> Result<Self> {
@@ -256,7 +257,7 @@ impl BlockchainConfig {
         })
     }
 
-    pub fn global_version(&self) -> u32 {
+    pub fn global_version(&self) -> i32 {
         self.global_version
     }
 
@@ -320,7 +321,7 @@ impl BlockchainConfig {
         }
     }
 
-    pub fn block_version(&self) -> u32 {
+    pub fn block_version(&self) -> i32 {
         self.global_version
     }
 

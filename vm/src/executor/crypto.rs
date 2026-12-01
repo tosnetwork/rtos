@@ -34,7 +34,7 @@ use rtos_block::{
 };
 use std::sync::{Arc, LazyLock};
 
-const TVM_VERSION_14: u32 = 14;
+const TVM_VERSION_14: i32 = 14;
 const ED25519_IDENTITY_PUBLIC_KEY: [u8; ED25519_PUBLIC_KEY_LENGTH] = {
     let mut key = [0; ED25519_PUBLIC_KEY_LENGTH];
     key[0] = 1;

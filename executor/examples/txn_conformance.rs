@@ -241,6 +241,23 @@ fn serve() -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn signed_version_native_block_transactions_match_reference() {
+        for line in include_str!(
+            "../src/tests/data/conformance/txn/fixtures/signed-config-version-tick-tock.jsonl"
+        )
+        .lines()
+        {
+            let row: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(
+                run_txn(&row["context"]).unwrap(),
+                row["effects"],
+                "{}",
+                row["metadata"]["fixture_id"]
+            );
+        }
+    }
+
     fn resolve(value: Value, blobs: &Value) -> Value {
         match value {
             Value::Object(map) if map.len() == 1 && map.contains_key("blob") => {

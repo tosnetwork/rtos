@@ -539,8 +539,11 @@ impl ConfigParams {
     pub fn capabilities(&self) -> u64 {
         self.get_global_version().map_or(0, |gb| gb.capabilities)
     }
-    pub fn global_version(&self) -> u32 {
-        self.get_global_version().map_or(0, |gb| gb.version)
+    /// Effective protocol version, as the reference Config stores it in `int`.
+    /// GlobalVersion retains its uint32 wire representation; high-bit values
+    /// become negative for execution and activation comparisons.
+    pub fn global_version(&self) -> i32 {
+        self.get_global_version().map_or(0, |gb| gb.version as i32)
     }
 }
 

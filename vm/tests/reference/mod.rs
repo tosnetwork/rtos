@@ -191,7 +191,7 @@ pub fn run_case(
             vec![],
         )
         .unwrap();
-    vm.set_block_version(version);
+    vm.set_block_version(version as i32);
     let result = vm.execute();
     let failed = result.is_err();
     let exit = match &result {

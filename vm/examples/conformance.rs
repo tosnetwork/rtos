@@ -185,7 +185,7 @@ fn run_vm(ctx: &Value) -> Result<Value> {
         Gas::new(limit, credit, max, 10),
         libraries,
     )?;
-    vm.set_block_version(version as u32);
+    vm.set_block_version(version as i32);
     if let Some(value) = ctx.get("max_library_loads") {
         vm.set_max_library_loads(u32::try_from(integer(value)?)?);
     }

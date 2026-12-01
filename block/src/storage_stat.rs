@@ -349,7 +349,7 @@ impl AccountStorageStat {
         )
     }
 
-    pub(crate) fn configure_version(&mut self, version: u32) {
+    pub(crate) fn configure_version(&mut self, version: i32) {
         let legacy = version < 10;
         if self.include_extra_currencies != legacy {
             let seed = self.seeded_usage.take();

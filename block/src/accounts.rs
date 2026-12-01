@@ -597,7 +597,7 @@ impl AccountStuff {
         }
     }
 
-    fn finalize_storage_stat(&mut self, version: u32, min_cells: u32) -> Result<Option<Cell>> {
+    fn finalize_storage_stat(&mut self, version: i32, min_cells: u32) -> Result<Option<Cell>> {
         self.storage_stat.configure_version(version);
         let roots_changed = self.storage_stat.roots_changed(&self.storage);
         let store_hash = version >= 11 && !self.addr.is_masterchain();
@@ -977,14 +977,14 @@ impl Account {
 
     /// Select a storage-stat view (pre10 billing includes currency roots).
     /// State-size checks always select the currency-free view.
-    pub fn configure_storage_stat_version(&mut self, version: u32) {
+    pub fn configure_storage_stat_version(&mut self, version: i32) {
         if let Some(stuff) = self.stuff_mut() {
             stuff.storage_stat.configure_version(version);
         }
     }
 
-    /// Finalize usage and optional dictionary hash with the chain version's rules.
-    pub fn finalize_storage_stat(&mut self, version: u32, min_cells: u32) -> Result<Option<Cell>> {
+    /// Finalize usage and optional dictionary hash with the signed chain version's rules.
+    pub fn finalize_storage_stat(&mut self, version: i32, min_cells: u32) -> Result<Option<Cell>> {
         self.stuff_mut()
             .map(|stuff| stuff.finalize_storage_stat(version, min_cells))
             .transpose()

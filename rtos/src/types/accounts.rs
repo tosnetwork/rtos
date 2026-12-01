@@ -37,7 +37,7 @@ pub struct ShardAccountStuff {
     original_root: Cell,
     lt_compatible: bool,
     dict_hash_min_cells: u32,
-    block_version: u32,
+    block_version: i32,
 }
 
 impl ShardAccountStuff {
@@ -49,7 +49,7 @@ impl ShardAccountStuff {
         full_collated_data: bool,
         lt_compatible: bool,
         dict_hash_min_cells: u32,
-        block_version: u32,
+        block_version: i32,
     ) -> Result<Self> {
         let mut account = shard_acc.read_account()?;
         let account_hash = shard_acc.account_hash();

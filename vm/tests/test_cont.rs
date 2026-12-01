@@ -2719,7 +2719,7 @@ fn short_code_matches_reference() {
         let mut vm = Engine::with_capabilities(0)
             .setup_checked(code, ctrls, stack, Gas::test_with_limit(gas_limit), vec![])
             .unwrap();
-        vm.set_block_version(version);
+        vm.set_block_version(version as i32);
         let exit = match vm.execute() {
             Ok(n) => n,
             Err(e) => match tvm_exception_code(&e) {

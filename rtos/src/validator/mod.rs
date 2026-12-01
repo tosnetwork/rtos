@@ -55,7 +55,7 @@ use std::{sync::Arc, time::SystemTime};
 /// Applies to all consensus types (not simplex-specific despite the name).
 /// Under `xp25` feature this constant is unused — `allow_same_timestamp` is always true.
 #[cfg(not(feature = "xp25"))]
-pub(super) const SIMPLEX_ALLOW_SAME_TIMESTAMP_FROM_GLOBAL_VERSION: u32 = 13;
+pub(super) const SIMPLEX_ALLOW_SAME_TIMESTAMP_FROM_GLOBAL_VERSION: i32 = 13;
 
 #[derive(Clone, Default, Debug)]
 pub struct BlockCandidate {

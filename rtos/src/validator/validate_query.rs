@@ -265,8 +265,8 @@ impl ValidateBase {
 /// Reserved `extra_flags` bits of inbound and imported internal messages: from
 /// global version 12 only the bits the executor supports may be set. The
 /// version is compared as the signed integer the reference reads it as.
-fn extra_flags_within_valid_mask(extra_flags: &Coins, global_version: u32) -> bool {
-    if i32::from_be_bytes(global_version.to_be_bytes()) < 12 {
+fn extra_flags_within_valid_mask(extra_flags: &Coins, global_version: i32) -> bool {
+    if global_version < 12 {
         return true;
     }
     let mask = u128::from(rtos_executor::SUPPORTED_EXTRA_FLAGS);

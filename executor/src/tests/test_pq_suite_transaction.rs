@@ -188,7 +188,7 @@ fn pq_suite_complete_transactions() {
                 let rtos_block::TrComputePhase::Vm(compute) = desc.compute_ph else {
                     panic!("VM phase");
                 };
-                let expected_exit = if version < rtos_vm::executor::PQ_SUITE_MIN_VERSION {
+                let expected_exit = if (version as i32) < rtos_vm::executor::PQ_SUITE_MIN_VERSION {
                     6
                 } else {
                     match case["expected"][0].as_i64().unwrap() {
