@@ -702,7 +702,10 @@ transport reads or a fresh live run.
 `matrix4-roundtrip-control` and its dependent `matrix4-roundtrip-mixed` use the
 same frozen Genesis and the existing per-case 180-second budget. The local
 Genesis wallet funds one WC wallet with 1 TOS; that wallet deploys one MC wallet
-with 0.1 TOS. Each leg is broadcast once. The receiving MC block is verified as
+with 0.1 TOS. The first leg must pass the existing authenticated WC
+deployment collector, including all endpoint states and every Rust member's
+execution evidence, before the second send is allowed. Its proof and matching
+receipt are retained in the final result. Each leg is broadcast once. The receiving MC block is verified as
 an historical Final witness, with actual full MC and WC states from every
 endpoint; historical state reads do not claim current RPC heads. The source WC
 transaction is anchored by that MC block through actual WC predecessor bodies.

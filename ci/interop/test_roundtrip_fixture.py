@@ -63,6 +63,21 @@ def inputs(cpp=2):
     return receipts, names, checked
 
 
+def funding_proof(receipts, cpp=2):
+    return {
+        "status": "funded_transaction_in_authenticated_workchain",
+        "amount_nanotos": 1_000_000_000,
+        "receipt": copy.deepcopy(receipts["funding"]),
+        "checked_transaction": dict(
+            receipts["funding"]["required_transaction"], block_membership_checked=True
+        ),
+        "rust_execution": {
+            str(i): {"kind": "exact_candidate_validation", "line": "funded"}
+            for i in range(cpp, 4)
+        },
+    }
+
+
 class RoundtripTests(unittest.TestCase):
     def test_joint_gate_requires_both_transactions_all_states_and_final(self):
         receipts, names, checked = inputs()
@@ -93,6 +108,7 @@ class RoundtripTests(unittest.TestCase):
                 "funding_amount_nanotos": 1_000_000_000,
                 "return_amount_nanotos": 100_000_000,
                 "receipts": receipts,
+                "funding_proof": funding_proof(receipts, cpp),
                 "checked": checked,
                 "rust_execution": {
                     str(i): {
@@ -103,6 +119,15 @@ class RoundtripTests(unittest.TestCase):
                 },
             }
             check_roundtrip_result(result, cpp)
+            missing = copy.deepcopy(result)
+            missing.pop("funding_proof")
+            with self.assertRaises(ValueError):
+                check_roundtrip_result(missing, cpp)
+            wrong = copy.deepcopy(result)
+            wrong["funding_proof"]["receipt"]["required_transaction"]["lt"] -= 1
+            wrong["funding_proof"]["checked_transaction"]["lt"] -= 1
+            with self.assertRaisesRegex(ValueError, "differs from its receipt"):
+                check_roundtrip_result(wrong, cpp)
             if cpp == 2:
                 result["rust_execution"]["2"].pop("mc")
                 with self.assertRaises(ValueError):
@@ -166,6 +191,11 @@ class LateReceiptTest(unittest.IsolatedAsyncioTestCase):
             obj.capture = AsyncMock(side_effect=capture)
             obj.receipts = receipts
             await obj.poll(deadline)
+            obj.capture.assert_not_awaited()
+            self.assertFalse(obj.funding_ready.is_set())
+            obj.funding.verified = funding_proof(receipts, 4)
+            await obj.poll(deadline)
+            self.assertTrue(obj.funding_ready.is_set())
             obj.capture.assert_awaited_once()
             self.assertIsNotNone(obj.verified)
 

@@ -120,7 +120,7 @@ class MatrixAdapterTest(unittest.TestCase):
             )
 
     def test_roundtrip_requires_joint_evidence_and_local_version(self):
-        from test_roundtrip_fixture import inputs
+        from test_roundtrip_fixture import funding_proof, inputs
 
         for name in ["matrix4-roundtrip-control", "matrix4-roundtrip-mixed"]:
             profile = make_matrix_profile(name, TEMPLATE, 500)
@@ -134,6 +134,7 @@ class MatrixAdapterTest(unittest.TestCase):
                 "funding_amount_nanotos": 1_000_000_000,
                 "return_amount_nanotos": 100_000_000,
                 "receipts": receipts,
+                "funding_proof": funding_proof(receipts, cpp),
                 "checked": checked,
                 "rust_execution": {
                     str(i): {

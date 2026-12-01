@@ -17,7 +17,11 @@ from mixed_matrix import (
     native_state,
     write,
 )
-from workchain_deployment_fixture import require_deployment_membership
+from workchain_deployment_fixture import (
+    WorkchainDeployment,
+    check_deployment_result,
+    require_deployment_membership,
+)
 
 
 def require_roundtrip_membership(checked, receipts, names):
@@ -78,6 +82,9 @@ def check_roundtrip_result(value, cpp_count):
     ):
         raise ValueError("Matrix lacks a confirmed funded roundtrip")
     receipts = value["receipts"]
+    check_deployment_result(value.get("funding_proof"), cpp_count)
+    if value["funding_proof"]["receipt"] != receipts["funding"]:
+        raise ValueError("Roundtrip funding proof differs from its receipt")
     if (
         receipts["funding"]["address"] != receipts["source"]["address"]
         or receipts["source"]["required_transaction"]["lt"]
@@ -110,6 +117,10 @@ class RoundtripDeployment:
         self.configs, self.names, self.rust_nodes = configs, names, rust_nodes
         self.root = root / "workchain-roundtrip"
         self.root.mkdir()
+        self.funding = WorkchainDeployment(
+            args, root, network, node, configs, names, rust_nodes
+        )
+        self.funding_ready = asyncio.Event()
         self.receipts = self.evidence = self.verified = None
         self.last_checkpoint = None
         self.attempts = 0
@@ -180,6 +191,8 @@ class RoundtripDeployment:
                     write(self.root / "funding-receipt.json", funding)
                     break
                 await asyncio.sleep(0.2)
+            self.funding.receipt = funding
+            await self.funding_ready.wait()
 
             if state.balance <= 200_000_000:
                 raise RuntimeError(
@@ -292,7 +305,14 @@ class RoundtripDeployment:
 
     async def observe(self, sample, checked, directory, deadline):
         self.last_checkpoint = (sample, checked, directory)
-        if self.receipts is None or self.verified is not None:
+        await self.funding.observe(sample, checked, directory, deadline)
+        if self.funding.verified is not None:
+            self.funding_ready.set()
+        if (
+            self.receipts is None
+            or self.funding.verified is None
+            or self.verified is not None
+        ):
             return
         async with asyncio.timeout_at(deadline):
             if self.evidence is None:
@@ -306,6 +326,7 @@ class RoundtripDeployment:
                         "funding_amount_nanotos": 1_000_000_000,
                         "return_amount_nanotos": 100_000_000,
                         "receipts": self.receipts,
+                        "funding_proof": self.funding.verified,
                         "checked": result,
                         "proof_directory": str(proof_directory),
                         "rust_execution": logs,
