@@ -1178,33 +1178,7 @@ mod actions {
 
         // simple masterchain
         let dst = MsgAddressInt::with_standart(None, -1, RECEIVER_ACCOUNT.clone()).unwrap();
-        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg, &dst).unwrap(), dst);
-
-        // from masterchain to workchain
-        let dst = MsgAddressInt::with_standart(None, 0, THIRD_ACCOUNT.clone()).unwrap();
-        let src = MsgAddressInt::with_standart(None, -1, RECEIVER_ACCOUNT.clone()).unwrap();
-        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg, &src).unwrap(), dst);
-
-        // from workchain to masterchain
-        let dst = MsgAddressInt::with_standart(None, -1, THIRD_ACCOUNT.clone()).unwrap();
-        let src = MsgAddressInt::with_standart(None, 0, RECEIVER_ACCOUNT.clone()).unwrap();
-        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg, &src).unwrap(), dst);
-
-        // from workchain to masterchain
-        let dst = MsgAddressInt::with_standart(None, -1, THIRD_ACCOUNT.clone()).unwrap();
-        let src = MsgAddressInt::with_standart(None, 2, RECEIVER_ACCOUNT.clone()).unwrap();
-        pretty_assertions::assert_eq!(
-            check_rewrite_dest_addr(&dst, &cfg, &src),
-            Err(IncorrectCheckRewrite::Other)
-        );
-
-        // from workchain to workchain
-        let dst = MsgAddressInt::with_standart(None, 0, THIRD_ACCOUNT.clone()).unwrap();
-        let src = MsgAddressInt::with_standart(None, 2, RECEIVER_ACCOUNT.clone()).unwrap();
-        pretty_assertions::assert_eq!(
-            check_rewrite_dest_addr(&dst, &cfg, &src),
-            Err(IncorrectCheckRewrite::Other)
-        );
+        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg).unwrap(), dst);
 
         // anycast masterchain
         let dst = MsgAddressInt::with_standart(
@@ -1214,18 +1188,18 @@ mod actions {
         )
         .unwrap();
         pretty_assertions::assert_eq!(
-            check_rewrite_dest_addr(&dst, &cfg, &dst),
+            check_rewrite_dest_addr(&dst, &cfg),
             Err(IncorrectCheckRewrite::Anycast)
         );
 
         // simple workchain
         let dst = MsgAddressInt::with_standart(None, 0, RECEIVER_ACCOUNT.clone()).unwrap();
-        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg, &dst).unwrap(), dst);
+        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg).unwrap(), dst);
 
         // unknown workchain
         let dst = MsgAddressInt::with_standart(None, 10, RECEIVER_ACCOUNT.clone()).unwrap();
         pretty_assertions::assert_eq!(
-            check_rewrite_dest_addr(&dst, &cfg, &dst),
+            check_rewrite_dest_addr(&dst, &cfg),
             Err(IncorrectCheckRewrite::WrongWorkchain)
         );
 
@@ -1237,7 +1211,7 @@ mod actions {
         )
         .unwrap();
         pretty_assertions::assert_eq!(
-            check_rewrite_dest_addr(&dst, &cfg, &dst),
+            check_rewrite_dest_addr(&dst, &cfg),
             Err(IncorrectCheckRewrite::Anycast)
         );
 
@@ -1245,24 +1219,24 @@ mod actions {
         let dst =
             MsgAddressInt::with_variant(None, 0, SliceData::from_raw(vec![0x22; 32], 256)).unwrap();
         let answer = MsgAddressInt::with_standart(None, 0, RECEIVER_ACCOUNT.clone()).unwrap();
-        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg, &dst).unwrap(), answer);
+        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg).unwrap(), answer);
 
         // incorrect len address
         let dst =
             MsgAddressInt::with_variant(None, 0, SliceData::from_raw(vec![0x22; 32], 255)).unwrap();
         pretty_assertions::assert_eq!(
-            check_rewrite_dest_addr(&dst, &cfg, &dst),
+            check_rewrite_dest_addr(&dst, &cfg),
             Err(IncorrectCheckRewrite::HandWriteCheck)
         );
 
         // custom workchain
         let dst = MsgAddressInt::with_standart(None, 3, RECEIVER_ACCOUNT.clone()).unwrap();
-        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg, &dst).unwrap(), dst);
+        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg).unwrap(), dst);
 
         // custom workchain not accept msgs
         let dst = MsgAddressInt::with_standart(None, 4, RECEIVER_ACCOUNT.clone()).unwrap();
         pretty_assertions::assert_eq!(
-            check_rewrite_dest_addr(&dst, &cfg, &dst),
+            check_rewrite_dest_addr(&dst, &cfg),
             Err(IncorrectCheckRewrite::Other)
         );
 
@@ -1270,20 +1244,20 @@ mod actions {
         let dst =
             MsgAddressInt::with_variant(None, 3, SliceData::from_raw(vec![0x22; 20], 160)).unwrap();
         pretty_assertions::assert_eq!(
-            check_rewrite_dest_addr(&dst, &cfg, &dst),
+            check_rewrite_dest_addr(&dst, &cfg),
             Err(IncorrectCheckRewrite::HandWriteCheck)
         );
 
         // custom workchain addr_var
         let dst =
             MsgAddressInt::with_variant(None, 3, SliceData::from_raw(vec![0x22; 16], 128)).unwrap();
-        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg, &dst).unwrap(), dst);
+        pretty_assertions::assert_eq!(check_rewrite_dest_addr(&dst, &cfg).unwrap(), dst);
 
         // masterchain addr_var
         let dst = MsgAddressInt::with_variant(None, -1, SliceData::from_raw(vec![0x22; 16], 128))
             .unwrap();
         pretty_assertions::assert_eq!(
-            check_rewrite_dest_addr(&dst, &cfg, &dst),
+            check_rewrite_dest_addr(&dst, &cfg),
             Err(IncorrectCheckRewrite::Other)
         );
 
@@ -1295,7 +1269,7 @@ mod actions {
         )
         .unwrap();
         pretty_assertions::assert_eq!(
-            check_rewrite_dest_addr(&dst, &cfg, &dst),
+            check_rewrite_dest_addr(&dst, &cfg),
             Err(IncorrectCheckRewrite::Anycast)
         )
     }

@@ -23,12 +23,12 @@ use rtos_block::{
     NewBounceComputePhaseInfo, NewBounceOriginalInfo, OutAction, Result, Serializable, SimpleLib,
     SizeLimitsConfig, SliceData, StateInit, StorageUsageCalc, TrActionPhase, TrBouncePhase,
     TrComputePhase, TrComputePhaseVm, TrCreditPhase, TrStoragePhase, Transaction, UInt256,
-    VarUInteger16, VarUInteger32, WorkchainFormat, BASE_WORKCHAIN_ID,
-    CHANGE_SET_LIB_BOUNCE_IF_FAIL, MASTERCHAIN_ID, MAX_MERKLE_DEPTH, MAX_MSG_MERKLE_DEPTH,
-    RESERVE_ALL_BUT, RESERVE_BOUNCE_IF_FAIL, RESERVE_IGNORE_ERROR, RESERVE_PLUS_ORIG,
-    RESERVE_REVERSE, RESERVE_VALID_MODES, SENDMSG_ALL_BALANCE, SENDMSG_BOUNCE_IF_FAIL,
-    SENDMSG_DELETE_IF_EMPTY, SENDMSG_IGNORE_ERROR, SENDMSG_PAY_FEE_SEPARATELY,
-    SENDMSG_REMAINING_MSG_BALANCE, SENDMSG_VALID_FLAGS, SET_LIB_CODE_ADD_PUBLIC,
+    VarUInteger16, VarUInteger32, WorkchainFormat, CHANGE_SET_LIB_BOUNCE_IF_FAIL, MASTERCHAIN_ID,
+    MAX_MERKLE_DEPTH, MAX_MSG_MERKLE_DEPTH, RESERVE_ALL_BUT, RESERVE_BOUNCE_IF_FAIL,
+    RESERVE_IGNORE_ERROR, RESERVE_PLUS_ORIG, RESERVE_REVERSE, RESERVE_VALID_MODES,
+    SENDMSG_ALL_BALANCE, SENDMSG_BOUNCE_IF_FAIL, SENDMSG_DELETE_IF_EMPTY, SENDMSG_IGNORE_ERROR,
+    SENDMSG_PAY_FEE_SEPARATELY, SENDMSG_REMAINING_MSG_BALANCE, SENDMSG_VALID_FLAGS,
+    SET_LIB_CODE_ADD_PUBLIC,
 };
 use rtos_vm::{
     error::tvm_exception_full,
@@ -1496,7 +1496,6 @@ fn is_valid_addr_len(
 fn check_rewrite_dest_addr(
     dst: &MsgAddressInt,
     config: &BlockchainConfig,
-    my_addr: &MsgAddressInt,
 ) -> std::result::Result<MsgAddressInt, IncorrectCheckRewrite> {
     let repack;
     let (anycast_opt, addr_len, workchain_id, address) = match dst {
@@ -1514,14 +1513,6 @@ fn check_rewrite_dest_addr(
 
     let is_masterchain = workchain_id == MASTERCHAIN_ID;
     if !is_masterchain {
-        if my_addr.workchain_id() != workchain_id && my_addr.workchain_id() != MASTERCHAIN_ID {
-            log::debug!(
-                target: "executor",
-                "cannot send message from {} to {} it doesn't allow yet",
-                my_addr, dst
-            );
-            return Err(IncorrectCheckRewrite::Other);
-        }
         let workchains = config.raw_config().workchains().unwrap_or_default();
         if let Ok(Some(wc)) = workchains.get(&workchain_id) {
             if !wc.accept_msgs {
@@ -1554,23 +1545,13 @@ fn check_rewrite_dest_addr(
             );
             return Err(IncorrectCheckRewrite::WrongWorkchain);
         }
-    } else {
-        if my_addr.workchain_id() != MASTERCHAIN_ID && my_addr.workchain_id() != BASE_WORKCHAIN_ID {
-            log::debug!(
-                target: "executor",
-                "masterchain cannot accept from {} workchain",
-                my_addr.workchain_id()
-            );
-            return Err(IncorrectCheckRewrite::Other);
-        }
-        if addr_len != 256 {
-            log::debug!(
-                target: "executor",
-                "destination address has length {} invalid for destination workchain {}",
-                addr_len, workchain_id
-            );
-            return Err(IncorrectCheckRewrite::Other);
-        }
+    } else if addr_len != 256 {
+        log::debug!(
+            target: "executor",
+            "destination address has length {} invalid for destination workchain {}",
+            addr_len, workchain_id
+        );
+        return Err(IncorrectCheckRewrite::Other);
     }
 
     if anycast_opt.is_some() {
@@ -1783,7 +1764,7 @@ fn outmsg_action_handler(
     }
 
     if let Some(int_header) = msg.int_header_mut() {
-        match check_rewrite_dest_addr(&int_header.dst, config, my_addr) {
+        match check_rewrite_dest_addr(&int_header.dst, config) {
             Ok(new_dst) => int_header.dst = new_dst,
             Err(IncorrectCheckRewrite::Anycast) => {
                 log::warn!(target: "executor", "Incorrect destination anycast address {}", int_header.dst);
