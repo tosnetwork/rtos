@@ -59,6 +59,39 @@ fn only_validated_dequeue_descriptors_count_as_dispatch_cleanup() {
 }
 
 #[test]
+fn accepts_native_transit_requeue_at_capacity() -> Result<()> {
+    use rtos_block::{read_single_root_boc, OutMsgQueue};
+
+    // These dictionaries come from the requeue case of TOS ae2f4f74
+    // OutMsgQueueLimits.RealCollatorAllowsNeutralImportsAtCapacity.
+    let prior = OutMsgQueue::construct_from_cell(read_single_root_boc(include_bytes!(
+        "data/native-requeue/old.boc"
+    ))?)?;
+    let next = OutMsgQueue::construct_from_cell(read_single_root_boc(include_bytes!(
+        "data/native-requeue/next.boc"
+    ))?)?;
+    let descriptors = OutMsgDescr::construct_from_cell(read_single_root_boc(include_bytes!(
+        "data/native-requeue/descriptors.boc"
+    ))?)?;
+    let mut base = ValidateBase { out_msg_descr: descriptors, ..Default::default() };
+    base.info.set_start_lt(50_000);
+    base.info.set_end_lt(51_000);
+    let mut size = Some(prior.len()?);
+    let mut updates = 0;
+    prior.scan_diff_with_aug(&next, |key, old, new| {
+        let cleanup =
+            ValidateQuery::precheck_one_message_queue_update(&base, &mut size, &key, old, new)?;
+        assert!(!cleanup);
+        updates += 1;
+        Ok(true)
+    })?;
+    assert_eq!(updates, 2);
+    assert_eq!(size, Some(2));
+    assert_eq!(next.len()?, 2);
+    Ok(())
+}
+
+#[test]
 fn outbound_queue_decoder_distinguishes_missing_size_from_zero() {
     let encoded = rtos_block::OutMsgQueueInfo::default().serialize().unwrap();
     let info = rtos_block::OutMsgQueueInfo::construct_from_cell(encoded).unwrap();

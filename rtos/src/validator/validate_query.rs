@@ -3169,33 +3169,24 @@ impl ValidateQuery {
         if dequeue {
             // dequeued message
             if let OutMsg::TransitRequeued(info) = out_msg {
-                // this is a msg_export_tr_req$111, a re-queued transit message (after merge)
-                // check that q_msg_env still contains msg
-                let q_msg = info.out_message_cell();
-                if *info.out_message_cell().repr_hash() != out_msg_id.hash {
+                // A transit requeue rewrites the envelope while retaining the message.
+                let message_hash = info.read_out_message()?.message_hash();
+                if message_hash != out_msg_id.hash {
                     reject_query!(
-                        "MsgEnvelope in the old outbound queue with key {:x} \
-                        contains a Message with incorrect hash {:x}",
-                        out_msg_id,
-                        q_msg.repr_hash()
+                        "Transit requeue for key {out_msg_id:x} contains a message with incorrect hash {message_hash:x}",
                     )
                 }
-                // must be msg_import_tr$100
                 let in_msg = info.read_imported()?;
-                match in_msg {
-                    InMsg::Immediate(info) => {
-                        if info.envelope_message_hash() != enq.envelope_hash() {
-                            reject_query!(
-                                "OutMsgDescr corresponding to dequeued message with key {:x} \
-                                is a msg_export_tr_req referring to a reimport InMsgDescr that \
-                                contains a MsgEnvelope distinct from that \
-                                originally kept in the old queue",
-                                out_msg_id
-                            )
-                        }
-                    }
-                    _ => reject_query!("OutMsgDescr for {:x} refers to a reimport InMsgDescr with invalid tag ${:05b} \
-                        instead of msg_import_tr$100", out_msg_id, in_msg.tag())
+                let InMsg::Transit(import) = in_msg else {
+                    reject_query!(
+                        "Transit requeue for key {out_msg_id:x} has reimport tag ${:05b}, expected msg_import_tr$101",
+                        in_msg.tag()
+                    )
+                };
+                if import.in_envelope_message_hash() != enq.envelope_hash() {
+                    reject_query!(
+                        "Transit requeue for key {out_msg_id:x} refers to a different original envelope",
+                    )
                 }
             } else if out_msg.envelope_message_hash() != Some(enq.envelope_hash()) {
                 reject_query!(
