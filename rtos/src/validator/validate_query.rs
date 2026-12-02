@@ -4277,7 +4277,13 @@ impl ValidateQuery {
         }
     }
 
-    ///
+    fn require_implicit_emission_time(env: &MsgEnvelope, hash: &UInt256) -> Result<()> {
+        if env.emitted_lt_opt().is_some() {
+            reject_query!("Message with hash {hash:x} has an explicit emitted_lt");
+        }
+        Ok(())
+    }
+
     /// Checks the validity of an outbound message listed in OutMsgDescr.
     ///
     /// # Arguments
@@ -4309,6 +4315,9 @@ impl ValidateQuery {
         let trans_cell = out_msg.transaction_cell();
         // it will be used correctly by checking type of OutMsg
         let env = out_msg.read_msg_envelope()?.unwrap_or_default();
+        if matches!(out_msg, OutMsg::Immediate(_) | OutMsg::New(_) | OutMsg::NewDefer(_)) {
+            Self::require_implicit_emission_time(&env, key)?;
+        }
         let msg_cell = out_msg.message_cell()?.unwrap_or_default();
         let mut src_wc = INVALID_WORKCHAIN_ID;
         let mut src_addr = AccountId::ZERO_ID;
@@ -6305,6 +6314,7 @@ impl ValidateQuery {
                 has a non-zero fwd_fee_remaining",
             );
         }
+        Self::require_implicit_emission_time(&env, &msg_hash)?;
         if !header.fwd_fee.is_zero() {
             reject_query!("special message with hash {:x} has a non-zero fwd_fee", msg_hash);
         }
