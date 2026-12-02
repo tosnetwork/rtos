@@ -1,0 +1,101 @@
+{
+  "message_hash": "bea5fdecaf924ed1a4cfdf983fc065de7f583e4ab662c68289fc0ed4b4c661e4",
+  "matches": [
+    {
+      "id": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 28,
+        "root_hash": "EBAC9778A7797DD96ECBF4F52F3AE6E6529078069314BD995339056DA37D50A1",
+        "file_hash": "B1B4BDB750CAA4E107472299FE1E65E3B9107A8E82C32587FC3AE80956FC9976"
+      },
+      "descriptors": [
+        [
+          "out",
+          "1"
+        ]
+      ],
+      "role": "source",
+      "masterchain_anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 15,
+        "root_hash": "9F85F000036315E836FEBA095CC39B534454831FD7A829B3E0A64D9ACBE4056E",
+        "file_hash": "2E08F92B9F1B513B0BEDA2E9024DD882A6F6412DED157B975A52BB08C54AF29D"
+      }
+    },
+    {
+      "id": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 53,
+        "root_hash": "3D8F5D31C94B8F1F8ACA36EEDD364916976C1319B52290367D5284E3C1A8C163",
+        "file_hash": "3430CE24FA336558B668951844DEB12D9611FE06C7EB262D23CCB2344510A676"
+      },
+      "descriptors": [
+        [
+          "out",
+          "13"
+        ]
+      ],
+      "role": "dequeue",
+      "masterchain_anchor": null
+    },
+    {
+      "id": {
+        "workchain": 1,
+        "shard": "4000000000000000",
+        "seqno": 36,
+        "root_hash": "E766A94E5E06CD409E4104983404D2075428225C5DD155F944C5746717749EFF",
+        "file_hash": "19963D4BF4EAC0114769AA88282F259EDE6470DEF6D9D113571535661A33F6BE"
+      },
+      "descriptors": [
+        [
+          "in",
+          "5"
+        ],
+        [
+          "out",
+          "3"
+        ]
+      ],
+      "role": "transit",
+      "masterchain_anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 22,
+        "root_hash": "7C14C55DBEF84E7A3DFCB52DA88D5013A181C981E4F2A1EAF53E2557B4DA2864",
+        "file_hash": "FC090934D7D38D419887C709015E64E51903A7C8CC3BCA7660582265A11D2F83"
+      }
+    },
+    {
+      "id": {
+        "workchain": 1,
+        "shard": "c000000000000000",
+        "seqno": 46,
+        "root_hash": "921823A7E2B89A0C596DF9DBC083AA742961B11610A98D04D20FF97E4CA2DA39",
+        "file_hash": "96122ABBBF85C745652B8004022C8D38B81AE7F94FFEB8F1D61A07B19DF8A496"
+      },
+      "descriptors": [
+        [
+          "in",
+          "4"
+        ]
+      ],
+      "role": "delivery",
+      "masterchain_anchor": null
+    }
+  ],
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "profile": "Isolated native TOS localnet with basechain and workchain 1. Workchain 1 split to two shards. A normal wallet sent a deployment message across workchains.",
+  "scope": "The source and transit blocks have exact mainchain anchors. The delivery and short-dequeue records are archived candidates without a masterchain anchor in this capture. Full four-context replay uses native validator outcomes.",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/shard-transition-corpus/native-cross-workchain-transit-02/route-trace",
+  "source_hashes": {
+    "descriptor-trace.json": "5229c059410bb3783efe67755468077f426627e04925667512b036053f964aeb",
+    "anchored-descriptor-trace.json": "3cc7ad78f4722f1bded57621f6dc4bab822cd8f9217dfef7c861a1c86b8bd49c",
+    "route-contexts.jsonl": "6dfd832c85a96bc6ec221fe6a8d485578b2763c5bd975fbf986330a902186700",
+    "cpp.jsonl": "d782883b679921cc3e507c094d5f2b6c2a55d64cb3a3d42270a9e904bc8a5bd3",
+    "rust.jsonl": "ab60ad3e1f33fbaab086c04e23a31cdd628ffd4e0704e33051c13527b3ebc00e"
+  },
+  "maintained_input_hash": "fbab5056d870bb19382a23ca584641939e2649f377c25db404fecccf9a53ad42"
+}
