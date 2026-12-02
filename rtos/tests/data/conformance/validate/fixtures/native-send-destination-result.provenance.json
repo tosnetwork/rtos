@@ -1,0 +1,55 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "profile": "Isolated native TOS network, global ID 130221. Workchain 1 is registered and active with accept_msgs disabled.",
+  "scope": "A normal wallet deployment control and a finalized source block containing an ordinary wallet send to the closed inbox. The latter records an aborted transaction, SENDMSG code 36 and zero emitted messages.",
+  "cases": [
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 10,
+        "root_hash": "D84F42066266FF9B539102A08956BAEF53683718D4ED9E5B51284A9B051F2848",
+        "file_hash": "CF2AB8D1E34C028082FA3A8F846B230163D51233909C7D32CE7509CE6AC68B8A"
+      },
+      "facts": [
+        "lt=11000001 code=0 aborted=false success=true created=0"
+      ],
+      "anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 8,
+        "root_hash": "E022200773ADAD2A0EF9944BDD89B0593553ABF7BE5863A8F1054E79103CA493",
+        "file_hash": "6CBCE4E8FB8FADD55A483697017D820C6BB2AB156C626E2414C59DD69264630A"
+      }
+    },
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 21,
+        "root_hash": "10B2C702C49CFA07201FEAF9CC1CFF55C385F5931834BD7BA0D09E5A25D0E0F6",
+        "file_hash": "BAFDB2EAB45CB2C75E7023CCE3974648805C4A2BE79004B7A5C06CC93E1B3E02"
+      },
+      "facts": [
+        "lt=22000001 code=36 aborted=true success=false created=0"
+      ],
+      "anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 14,
+        "root_hash": "4F95BB6AEADDF5384B6E1AC227FA96475A714C501174254A01541DD530B436A4",
+        "file_hash": "81586064A51E41D71C6AB4BF6B554168C3C685199C49D4F79DBCB5AB2E55023A"
+      }
+    }
+  ],
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/shard-transition-corpus/native-send-destination-result/native-closed-inbox",
+  "source_hashes": {
+    "run_control.py": "54584109c616c617481c8a52d06e002c93e21c40b3e77891fa455a50c8b6c3ce",
+    "command.txt": "fa657fbe1a7a93b477fc8265c1f708f387bdee14542623660bd44b2253986ede",
+    "exit.json": "d24219f6de94b955cf36d25bd2aca88e2d35eef45b9317b7083f55ec8fe9653c",
+    "final/maintained-cases.json": "1dac8788c2d3267f601e2d57b4b587c33d57bdeff15efdb9fe65a90bc103931e",
+    "final/maintained-contexts.jsonl": "7025466ee93054af53fa74506b304fcb05703db71e5f27cceedef6d97cf58362",
+    "final/cpp.jsonl": "571a124a8d5656d97e4a692f70b87a9ee0cbd00b733c98cc1b166c5eb8e6c45f",
+    "final/base-rust.jsonl": "9b58400ae515e33201ff065b662b1d1f0db47f51f8a3e99966901fbe04dcc923"
+  }
+}
