@@ -225,6 +225,7 @@ pub struct OutMsgQueueInfoStuff {
     block_id: BlockIdExt,
     out_queue: OutMsgQueue,
     out_queue_extra: OutMsgQueueExtra,
+    recorded_queue_size: bool,
     entries: Vec<ProcessedUptoStuff>,
     min_seqno: u32,
     end_lt: u64,
@@ -251,25 +252,6 @@ impl OutMsgQueueInfoStuff {
         end_lt: u64,
         states_manager: &mut StatesManager,
     ) -> Result<Self> {
-        Self::with_params(
-            block_id,
-            out_queue_info.out_queue().clone(),
-            out_queue_info.proc_info(),
-            out_queue_info.extra().clone(),
-            end_lt,
-            states_manager,
-        )
-        .await
-    }
-
-    async fn with_params(
-        block_id: BlockIdExt,
-        out_queue: OutMsgQueue,
-        proc_info: &ProcessedInfo,
-        out_queue_extra: OutMsgQueueExtra,
-        end_lt: u64,
-        states_manager: &mut StatesManager,
-    ) -> Result<Self> {
         // NOTE: no new states are loaded for an old implementation
         #[cfg(not(feature = "xp25"))]
         let _ = states_manager;
@@ -278,7 +260,7 @@ impl OutMsgQueueInfoStuff {
         let mut entries = vec![];
         let mut min_seqno = u32::MAX;
 
-        for item in proc_info.clone().inner().iter() {
+        for item in out_queue_info.proc_info().clone().inner().iter() {
             let (key, mut value) = item?;
             let key = ProcessedInfoKey::construct_from(&mut SliceData::load_builder(key)?)?;
             let value = ProcessedUpto::construct_from(&mut value)?;
@@ -341,8 +323,9 @@ impl OutMsgQueueInfoStuff {
 
         Ok(Self {
             block_id,
-            out_queue,
-            out_queue_extra,
+            out_queue: out_queue_info.out_queue().clone(),
+            out_queue_extra: out_queue_info.extra().clone(),
+            recorded_queue_size: out_queue_info.has_recorded_queue_size(),
             entries,
             min_seqno,
             end_lt,
@@ -356,6 +339,7 @@ impl OutMsgQueueInfoStuff {
         self.out_queue_mut().combine_with(other.out_queue())?;
         self.out_queue_mut().update_root_extra()?;
         self.out_queue_extra_mut().merge(other.out_queue_extra(), &shard.shard_key(false))?;
+        self.recorded_queue_size &= other.recorded_queue_size;
         for entry in &other.entries {
             if self.min_seqno > entry.mc_seqno() {
                 self.min_seqno = entry.mc_seqno();
@@ -495,6 +479,7 @@ impl OutMsgQueueInfoStuff {
         queue_extra.dispatch_queue =
             queue_extra.dispatch_queue.subtree_with_prefix(&subshard.shard_key(false), &mut 0)?;
         queue_extra.out_queue_size = size0;
+        self.recorded_queue_size = true;
         let sibling = subshard.sibling();
 
         let mut entries = vec![];
@@ -545,6 +530,7 @@ impl OutMsgQueueInfoStuff {
                 out_queue_size: sibling_out_queue_size,
                 ..OutMsgQueueExtra::default()
             },
+            recorded_queue_size: true,
             entries,
             min_seqno,
             end_lt: self.end_lt,
@@ -645,6 +631,10 @@ impl OutMsgQueueInfoStuff {
 
     pub fn out_queue_extra(&self) -> &OutMsgQueueExtra {
         &self.out_queue_extra
+    }
+
+    pub fn has_authenticated_queue_size(&self) -> bool {
+        self.recorded_queue_size || self.out_queue.is_empty()
     }
 
     pub fn out_queue_extra_mut(&mut self) -> &mut OutMsgQueueExtra {

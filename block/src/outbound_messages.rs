@@ -441,17 +441,24 @@ impl Serializable for OutMsgQueueExtra {
 
 impl Deserializable for OutMsgQueueExtra {
     fn read_from(&mut self, cell: &mut SliceData) -> Result<()> {
+        self.read_with_size_presence(cell).map(|_| ())
+    }
+}
+
+impl OutMsgQueueExtra {
+    fn read_with_size_presence(&mut self, cell: &mut SliceData) -> Result<bool> {
         let tag = cell.get_next_int(4)?;
         if tag != 0 {
             fail!(Self::invalid_tag(tag as u32))
         }
         self.dispatch_queue.read_from(cell)?;
-        if cell.get_next_bit()? {
+        let present = cell.get_next_bit()?;
+        if present {
             self.out_queue_size = cell.get_next_int(48)? as usize; // uint48
         } else {
             self.out_queue_size = 0;
         }
-        Ok(())
+        Ok(present)
     }
 }
 
@@ -464,6 +471,7 @@ pub struct OutMsgQueueInfo {
     out_queue: OutMsgQueue,
     proc_info: ProcessedInfo,
     extra: OutMsgQueueExtra,
+    size_omitted: bool,
 }
 
 #[derive(Default)]
@@ -484,7 +492,7 @@ impl OutMsgQueueInfo {
         proc_info: ProcessedInfo,
         extra: OutMsgQueueExtra,
     ) -> Self {
-        OutMsgQueueInfo { out_queue, proc_info, extra }
+        OutMsgQueueInfo { out_queue, proc_info, extra, size_omitted: false }
     }
 
     pub fn out_queue(&self) -> &OutMsgQueue {
@@ -515,6 +523,11 @@ impl OutMsgQueueInfo {
         &self.extra
     }
 
+    /// Whether the queue size was present in the state or supplied by the constructor.
+    pub fn has_recorded_queue_size(&self) -> bool {
+        !self.size_omitted
+    }
+
     pub fn merge_with(&mut self, other: &Self) -> Result<bool> {
         let mut result = self.out_queue.combine_with(&other.out_queue)?;
         if result {
@@ -539,11 +552,12 @@ impl Deserializable for OutMsgQueueInfo {
     fn read_from(&mut self, cell: &mut SliceData) -> Result<()> {
         self.out_queue.read_from(cell)?;
         self.proc_info.read_from(cell)?;
-        if cell.get_next_bit()? {
-            self.extra.read_from(cell)?;
+        self.size_omitted = if cell.get_next_bit()? {
+            !self.extra.read_with_size_presence(cell)?
         } else {
             self.extra = OutMsgQueueExtra::default();
-        }
+            true
+        };
         Ok(())
     }
 }

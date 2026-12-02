@@ -3053,7 +3053,7 @@ impl ValidateQuery {
         out_msg_id: &OutMsgQueueKey,
         old_value: Option<(EnqueuedMsg, u64)>,
         new_value: Option<(EnqueuedMsg, u64)>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         log::debug!(
             target: "validate_query",
             "({}): checking update of enqueued outbound message {:x}",
@@ -3101,7 +3101,7 @@ impl ValidateQuery {
             }
             (None, None) => {
                 // unreachable
-                return Ok(());
+                return Ok(false);
             }
         };
         let Some(out_msg) = out_msg_opt else {
@@ -3123,6 +3123,7 @@ impl ValidateQuery {
                 out_msg.tag()
             )
         }
+        let pre_dispatch_cleanup = Self::is_pre_dispatch_cleanup(dequeue, &out_msg);
         if dequeue {
             // dequeued message
             if let OutMsg::TransitRequeued(info) = out_msg {
@@ -3189,27 +3190,39 @@ impl ValidateQuery {
                 new_key
             )
         }
-        Ok(())
+        Ok(pre_dispatch_cleanup)
+    }
+
+    fn is_pre_dispatch_cleanup(dequeue: bool, out_msg: &OutMsg) -> bool {
+        dequeue && matches!(out_msg, OutMsg::Dequeue(_) | OutMsg::DequeueShort(_))
     }
 
     fn precheck_message_queue_update(
         base: Arc<ValidateBase>,
         manager: &MsgQueueManager,
-    ) -> Result<()> {
+    ) -> Result<Option<usize>> {
         log::debug!(target: "validate_query", "({}): pre-checking the difference between the \
             old and the new outbound message queues", base.next_block_descr);
         let prev_out_queue = manager.prev().out_queue();
         let next_out_queue = manager.next().out_queue();
         let old_out_msg_queue_size = manager.prev().out_queue_extra().out_queue_size();
+        let size_authenticated = manager.prev().has_authenticated_queue_size();
         let mut expected_out_msg_queue_size = old_out_msg_queue_size;
+        let mut cleanup_count = 0;
         let result = prev_out_queue.scan_diff_with_aug(next_out_queue, |key, val1, val2| {
-            Self::precheck_one_message_queue_update(
+            let cleanup = Self::precheck_one_message_queue_update(
                 &base,
                 &mut expected_out_msg_queue_size,
                 &key,
                 val1,
                 val2,
             )?;
+            if cleanup && size_authenticated {
+                if cleanup_count >= old_out_msg_queue_size {
+                    reject_query!("cleanup count exceeds old outbound queue size");
+                }
+                cleanup_count += 1;
+            }
             Ok(true)
         });
         if let Err(err) = result {
@@ -3234,7 +3247,7 @@ impl ValidateQuery {
                 new_out_msg_queue_size,
             );
         }
-        Ok(())
+        Ok(size_authenticated.then_some(old_out_msg_queue_size - cleanup_count))
     }
 
     ///
@@ -3358,6 +3371,7 @@ impl ValidateQuery {
     fn unpack_dispatch_queue_update(
         base: Arc<ValidateBase>,
         manager: &MsgQueueManager,
+        post_cleanup_size: Option<usize>,
     ) -> Result<()> {
         log::info!(target: "validate_query", "checking the difference between the old and the new dispatch queues");
         let prev = manager.prev().out_queue_extra();
@@ -3375,7 +3389,10 @@ impl ValidateQuery {
                 )
             },
         )?;
-        if prev.out_queue_size <= base.limits.defer_out_queue_size_limit as usize {
+        let limit = base.limits.defer_out_queue_size_limit as usize;
+        if post_cleanup_size
+            .is_some_and(|size| Self::dispatch_progress_required(prev.out_queue_size, size, limit))
+        {
             // Check that at least one message was taken from each AccountDispatchQueue
             let mut total_account_dispatch_queues = 0;
             let res = prev.dispatch_queue().iterate_slices(|_, _| {
@@ -3395,6 +3412,10 @@ impl ValidateQuery {
             }
         }
         Ok(())
+    }
+
+    fn dispatch_progress_required(old_size: usize, post_cleanup_size: usize, limit: usize) -> bool {
+        old_size <= limit || post_cleanup_size <= limit
     }
 
     fn update_max_processed_lt_hash(base: &ValidateBase, lt: u64, hash: &UInt256) -> Result<bool> {
@@ -7163,8 +7184,8 @@ impl ValidateQuery {
         let b = base.clone();
         Self::add_task(&mut tasks, move || Self::precheck_account_updates(b));
         Self::precheck_account_transactions(base.clone(), &mut tasks)?;
-        Self::precheck_message_queue_update(base.clone(), &manager)?;
-        Self::unpack_dispatch_queue_update(base.clone(), &manager)?;
+        let post_cleanup_size = Self::precheck_message_queue_update(base.clone(), &manager)?;
+        Self::unpack_dispatch_queue_update(base.clone(), &manager, post_cleanup_size)?;
 
         Self::check_in_msg_descr(base.clone(), manager.clone(), &mut tasks)?;
         Self::check_out_msg_descr(base.clone(), manager.clone(), &mut tasks)?;
