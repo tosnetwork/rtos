@@ -4233,8 +4233,8 @@ impl ValidateQuery {
                         "cur_addr and next_addr of the message in DispatchQueue must be zero"
                     )
                 }
-                cur_prefix = dest_prefix.clone();
-                next_prefix = dest_prefix.clone();
+                // TOS leaves both routing prefixes at their default for a
+                // deferred message. Its out-queue absence check uses that key.
             } else {
                 cur_prefix =
                     src_prefix.interpolate_addr_intermediate(&dest_prefix, env.cur_addr())?;

@@ -485,7 +485,16 @@ impl OutMsgQueueInfoStuff {
             (sibling_queue, size0)
         };
 
-        let sibling_out_queue_extra = self.out_queue_extra_mut().split(&subshard, size0)?;
+        let queue_extra = self.out_queue_extra_mut();
+        let sibling_out_queue_size = queue_extra
+            .out_queue_size
+            .checked_sub(size0)
+            .ok_or_else(|| error!("Split out queue exceeds parent queue size"))?;
+        // The virtual sibling supplies only the outbound queue and processed markers.
+        // Native split proofs can omit the sibling's dispatch queue subtree.
+        queue_extra.dispatch_queue =
+            queue_extra.dispatch_queue.subtree_with_prefix(&subshard.shard_key(false), &mut 0)?;
+        queue_extra.out_queue_size = size0;
         let sibling = subshard.sibling();
 
         let mut entries = vec![];
@@ -532,7 +541,10 @@ impl OutMsgQueueInfoStuff {
         let mut sibling = OutMsgQueueInfoStuff {
             block_id,
             out_queue: sibling_queue,
-            out_queue_extra: sibling_out_queue_extra,
+            out_queue_extra: OutMsgQueueExtra {
+                out_queue_size: sibling_out_queue_size,
+                ..OutMsgQueueExtra::default()
+            },
             entries,
             min_seqno,
             end_lt: self.end_lt,

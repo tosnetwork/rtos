@@ -1266,3 +1266,11 @@ capture kept the nodes running for 90 seconds following the successful
 queue key to the proved return message and its destination ProcessedUpto entry.
 The control covers WC44 and MC24, and the mixed case covers WC35 and MC16.
 In the mixed case MC16 registers WC36, the immediate descendant of WC35.
+
+The native shard-transition family uses an isolated four-node C++ archive.
+It covers two split predecessors with deferred outbound messages, both
+children of those splits, and three two-parent merge candidates. The C++
+validator prunes the prior-state proofs, so a split child can omit the
+sibling's dispatch queue. The export retains the archived block and
+reconstructs collated time from the header's seconds. Shard signatures remain
+enabled for validation.
