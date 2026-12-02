@@ -51,7 +51,7 @@ use rtos_block::{
     Serializable, ShardAccount, ShardAccountBlocks, ShardAccounts, ShardDescr, ShardFees,
     ShardHashes, ShardIdent, ShardStateSplit, ShardStateUnsplit, SliceData, StorageStatDict,
     TopBlockDescrSet, Transaction, TransactionTickTock, UInt256, UsageTree, ValidatorSet,
-    ValueFlow, WorkchainDescr, Workchains, MASTERCHAIN_ID,
+    ValueFlow, WcSplitMergeTimings, WorkchainDescr, Workchains, MASTERCHAIN_ID,
 };
 #[cfg(feature = "xp25")]
 use rtos_block::{RefShardBlocks, ShardBlockRef, WcExtra};
@@ -72,9 +72,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-// TODO move all constants (see validator query too) into one place
-pub const SPLIT_MERGE_DELAY: u32 = 100; // prepare (delay) split/merge for 100 seconds
-pub const SPLIT_MERGE_INTERVAL: u32 = 100; // split/merge is enabled during 60 second interval
+/// Scheduling delay used by workchain descriptors without explicit timings.
+pub const SPLIT_MERGE_DELAY: u32 = WcSplitMergeTimings::DEFAULT.split_merge_delay;
+/// Scheduling interval used by workchain descriptors without explicit timings.
+pub const SPLIT_MERGE_INTERVAL: u32 = WcSplitMergeTimings::DEFAULT.split_merge_interval;
 pub const MAX_ERROR_ATTEMPTS: u32 = 5;
 pub const PREV_STATE_WAIT_TIMEOUT_MS: u64 = 1_000;
 
@@ -4858,6 +4859,7 @@ impl Collator {
             if let Some(wc_info) = &wc_info {
                 // workchain present in configuration?
                 let depth = shard.prefix_len();
+                let timings = wc_info.split_merge_timings.clone().unwrap_or_default();
                 if info.is_fsm_none() &&                                // split/merge is not in progress
                    (info.want_split || depth < wc_info.min_split()) &&  // shard want splits (because of limits) or min_split was increased ↑ (in current or prev blocks)
                    depth < wc_info.max_split() &&                       // max_split allows split
@@ -4866,8 +4868,8 @@ impl Collator {
                 {
                     // prepare split
                     info.split_merge_at = FutureSplitMerge::Split {
-                        split_utime: now + SPLIT_MERGE_DELAY,
-                        interval: SPLIT_MERGE_INTERVAL,
+                        split_utime: now.wrapping_add(timings.split_merge_delay),
+                        interval: timings.split_merge_interval,
                     };
                     changed = true;
                     log::debug!(
@@ -4887,8 +4889,8 @@ impl Collator {
                     {
                         // prepare merge
                         info.split_merge_at = FutureSplitMerge::Merge {
-                            merge_utime: now + SPLIT_MERGE_DELAY,
-                            interval: SPLIT_MERGE_INTERVAL,
+                            merge_utime: now.wrapping_add(timings.split_merge_delay),
+                            interval: timings.split_merge_interval,
                         };
                         changed = true;
                         log::debug!(
