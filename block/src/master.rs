@@ -1344,8 +1344,8 @@ impl ShardDescr {
     }
     pub fn fsm_utime_end(&self) -> u32 {
         match self.split_merge_at {
-            FutureSplitMerge::Split { split_utime, interval } => split_utime + interval,
-            FutureSplitMerge::Merge { merge_utime, interval } => merge_utime + interval,
+            FutureSplitMerge::Split { split_utime, interval } => split_utime.wrapping_add(interval),
+            FutureSplitMerge::Merge { merge_utime, interval } => merge_utime.wrapping_add(interval),
             _ => 0,
         }
     }

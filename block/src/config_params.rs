@@ -2826,14 +2826,17 @@ pub struct WcSplitMergeTimings {
     pub min_split_merge_interval: u32,
     pub max_split_merge_delay: u32,
 }
+impl WcSplitMergeTimings {
+    pub const DEFAULT: Self = Self {
+        split_merge_delay: 100,
+        split_merge_interval: 100,
+        min_split_merge_interval: 30,
+        max_split_merge_delay: 1000,
+    };
+}
 impl Default for WcSplitMergeTimings {
     fn default() -> Self {
-        Self {
-            split_merge_delay: 100,
-            split_merge_interval: 100,
-            min_split_merge_interval: 30,
-            max_split_merge_delay: 1000,
-        }
+        Self::DEFAULT
     }
 }
 const WC_SPLIT_MERGE_TIMINGS_TAG: u8 = 0x0;

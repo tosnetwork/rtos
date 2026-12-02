@@ -54,7 +54,7 @@ use rtos_block::{
     Serializable, ShardAccount, ShardAccountBlocks, ShardAccounts, ShardFeeCreated, ShardHashes,
     ShardIdent, ShardStateUnsplit, SizeLimitsConfig, SliceData, StateInitLib, TopBlockDescrSet,
     TrComputePhase, Transaction, TransactionDescr, UInt15, UInt256, ValidatorSet, ValueFlow,
-    WorkchainDescr, INVALID_WORKCHAIN_ID, MASTERCHAIN_ID, MAX_SPLIT_DEPTH,
+    WcSplitMergeTimings, WorkchainDescr, INVALID_WORKCHAIN_ID, MASTERCHAIN_ID, MAX_SPLIT_DEPTH,
 };
 #[cfg(feature = "xp25")]
 use rtos_block::{ShardDescr, SHARD_FULL};
@@ -82,10 +82,10 @@ mod extra_flags_tests;
 #[path = "tests/test_validate_query.rs"]
 mod tests;
 
-// pub const SPLIT_MERGE_DELAY: u32 = 100;        // prepare (delay) split/merge for 100 seconds
-// pub const SPLIT_MERGE_INTERVAL: u32 = 100;     // split/merge is enabled during 60 second interval
-pub const MIN_SPLIT_MERGE_INTERVAL: u32 = 30; // split/merge interval must be at least 30 seconds
-pub const MAX_SPLIT_MERGE_DELAY: u32 = 1000; // end of split/merge interval must be at most 1000 seconds in the future
+/// Minimum interval used by workchain descriptors without explicit timings.
+pub const MIN_SPLIT_MERGE_INTERVAL: u32 = WcSplitMergeTimings::DEFAULT.min_split_merge_interval;
+/// Latest permitted interval end for workchains without explicit timings.
+pub const MAX_SPLIT_MERGE_DELAY: u32 = WcSplitMergeTimings::DEFAULT.max_split_merge_delay;
 
 macro_rules! error {
     ($($arg:tt)*) => {
@@ -1657,12 +1657,13 @@ impl ValidateQuery {
 
         if !fsm_inherited && !info.descr().is_fsm_none() {
             {
+                let timings = wc_info.split_merge_timings.clone().unwrap_or_default();
                 let fsm_begin = info.descr().fsm_utime();
                 let fsm_end = info.descr().fsm_utime_end();
                 if fsm_begin < base.now()
                     || fsm_end <= fsm_begin
-                    || fsm_end < fsm_begin + MIN_SPLIT_MERGE_INTERVAL
-                    || fsm_end > base.now() + MAX_SPLIT_MERGE_DELAY
+                    || fsm_end < fsm_begin.wrapping_add(timings.min_split_merge_interval)
+                    || fsm_end > base.now().wrapping_add(timings.max_split_merge_delay)
                 {
                     reject_query!(
                         "incorrect future split/merge interval {} .. {} \
