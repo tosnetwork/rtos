@@ -98,11 +98,9 @@ impl EnqueuedMsg {
 impl Augmentation<u64> for EnqueuedMsg {
     fn aug(&self) -> Result<u64> {
         let env = self.read_envelope_msg()?;
-        let emitted_lt = env.emitted_lt();
-        if emitted_lt != 0 {
-            Ok(emitted_lt)
-        } else {
-            env.created_lt()
+        match env.emitted_lt_opt() {
+            Some(lt) => Ok(lt),
+            None => env.created_lt(),
         }
     }
 }

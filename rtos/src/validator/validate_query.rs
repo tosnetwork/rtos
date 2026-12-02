@@ -3203,11 +3203,11 @@ impl ValidateQuery {
                     out_msg_id
                 )
             }
-            let emitted_lt = match enq.emitted_lt() {
-                0 => enq.message().created_lt().ok_or_else(|| {
+            let emitted_lt = match enq.envelope().emitted_lt_opt() {
+                None => enq.message().created_lt().ok_or_else(|| {
                     error!("outbound queue message {out_msg_id:x} has no created_lt")
                 })?,
-                lt => lt,
+                Some(lt) => lt,
             };
             let enqueued_lt = enq.enqueued_lt();
             let start_lt = base.info.start_lt();
@@ -3421,7 +3421,7 @@ impl ValidateQuery {
                 )
             }
             let env = enq.read_envelope_msg()?;
-            if env.emitted_lt() != 0 {
+            if env.emitted_lt_opt().is_some() {
                 reject_query!(
                     "invalid EnqueuedMsg in AccountDispatchQueue for {addr:x}, lt={lt}: \
                     unexpected emitted_lt"
@@ -3730,7 +3730,7 @@ impl ValidateQuery {
             // msg_import_imm$011 in_msg:^MsgEnvelope transaction:^Transaction fwd_fee:Coins
             // importing and processing an internal message generated in this very block
             InMsg::Immediate(info) => {
-                let emitted_lt = if env.emitted_lt() == 0 { created_lt } else { env.emitted_lt() };
+                let emitted_lt = env.emitted_lt_opt().unwrap_or(created_lt);
                 if !base.is_special_in_msg(in_msg) {
                     Self::update_max_processed_lt_hash(base, emitted_lt, key)?;
                 }
@@ -3881,12 +3881,11 @@ impl ValidateQuery {
                     the dispatch queue"
                 )
             };
-            let emitted_lt = env.emitted_lt();
-            if emitted_lt == 0 {
+            let Some(emitted_lt) = env.emitted_lt_opt() else {
                 reject_query!(
                     "no dispatch_lt in deferred InMsg with src_addr={addr:x}, lt={created_lt}"
                 )
-            }
+            };
             if emitted_lt < base.info.start_lt() || emitted_lt > base.info.end_lt() {
                 reject_query!(
                     "dispatch_lt in deferred InMsg with src_addr={addr:x}, lt={created_lt} \
@@ -4153,12 +4152,12 @@ impl ValidateQuery {
                     env.metadata(),
                 )
             }
-            if tr_env.emitted_lt() != env.emitted_lt() {
+            if tr_env.emitted_lt_opt() != env.emitted_lt_opt() {
                 reject_query!(
                     "InMsg for transit message with hash {key:x} contains \
-                    invalid emitted_lt: {} in in_msg, but {} in out_msg",
-                    tr_env.emitted_lt(),
-                    env.emitted_lt(),
+                    invalid emitted_lt: {:?} in in_msg, but {:?} in out_msg",
+                    tr_env.emitted_lt_opt(),
+                    env.emitted_lt_opt(),
                 )
             }
             if Some(tr_env_cell) != out_msg_env {
@@ -4370,13 +4369,12 @@ impl ValidateQuery {
             OutMsg::TransitRequeued(_) => (true, true), // removed from OutMsgQueue, and then added
             OutMsg::NewDefer(_) => (false, false),
             OutMsg::DeferredTransit(_) => {
-                let emitted_lt = env.emitted_lt();
-                if emitted_lt == 0 {
+                let Some(emitted_lt) = env.emitted_lt_opt() else {
                     reject_query!(
                         "msg_export_deferred_tr for OutMsg with key {key:x} \
                         does not have emitted_lt in MsgEnvelope",
                     )
-                }
+                };
                 if emitted_lt < base.info.start_lt() || emitted_lt > base.info.end_lt() {
                     reject_query!(
                         "emitted_lt for msg_export_deferred_tr with key {key:x} \
@@ -4864,7 +4862,7 @@ impl ValidateQuery {
                     return Ok(());
                 }
             }
-            let emitted_lt = if env.emitted_lt() == 0 { created_lt } else { env.emitted_lt() };
+            let emitted_lt = env.emitted_lt_opt().unwrap_or(created_lt);
             base.result.msg_emitted_lt.push((src_addr, created_lt, emitted_lt));
         }
         Ok(())
@@ -5407,8 +5405,8 @@ impl ValidateQuery {
                     if !is_special {
                         msg_metadata = env.metadata_add_depth();
                     }
-                    if env.emitted_lt() != 0 {
-                        emitted_lt = env.emitted_lt();
+                    if let Some(time) = env.emitted_lt_opt() {
+                        emitted_lt = time;
                     }
                     if header.created_lt != base.info.start_lt() || !is_special {
                         base.result.msg_proc_lt.push((account_addr.clone(), lt, emitted_lt));

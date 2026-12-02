@@ -3822,13 +3822,14 @@ impl Collator {
         nb_shard: &ShardIdent,
     ) -> Result<()> {
         let header = enq.message().int_header().ok_or_else(|| error!("message is not internal"))?;
-        if enq.emitted_lt() == 0 && enq.lt() != header.created_lt {
+        let emitted_lt = enq.envelope().emitted_lt_opt();
+        if emitted_lt.is_none() && enq.lt() != header.created_lt {
             fail!(
                 "inbound internal message has an augmentation value in source OutMsgQueue \
                 distinct from the one in its contents (CommonMsgInfo)"
             )
         }
-        if enq.emitted_lt() != 0 && enq.lt() != enq.emitted_lt() {
+        if emitted_lt.is_some_and(|lt| enq.lt() != lt) {
             fail!(
                 "inbound internal message has an augmentation value in source OutMsgQueue \
                 distinct from the one in its contents (deferred_it in MsgEnvelope)"
