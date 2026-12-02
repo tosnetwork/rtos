@@ -100,14 +100,15 @@ impl MsgEnvelopeStuff {
             self.next_prefix.interpolate_addr_intermediate(&self.dst_prefix, &cur_addr)?;
         let next_prefix =
             self.next_prefix.interpolate_addr_intermediate(&self.dst_prefix, &next_addr)?;
-        let env = MsgEnvelope::with_routing(
+        let mut env = MsgEnvelope::with_routing(
             self.env.message().clone(),
             fwd_fee_remaining,
             cur_addr,
             next_addr,
-            self.emitted_lt(),
+            0,
             self.metadata().cloned(),
         );
+        env.set_emitted_lt_opt(self.env.emitted_lt_opt());
         let msg = self.message().clone();
         let env = MsgEnvelopeStuff {
             env,
@@ -171,7 +172,9 @@ pub struct MsgEnqueueStuff {
 
 impl MsgEnqueueStuff {
     fn checked_new(enq: EnqueuedMsg, env: MsgEnvelopeStuff, lt: u64, text: &str) -> Result<Self> {
-        if env.emitted_lt() != 0 && env.emitted_lt() != lt || enq.enqueued_lt < lt {
+        if env.inner().emitted_lt_opt().is_some_and(|emitted_lt| emitted_lt != lt)
+            || enq.enqueued_lt < lt
+        {
             fail!(
                 "Inconsistent {text} hash: {:x}, lt values: created_lt={:?}, emitted_lt={}, enqueued_lt={}, lt={}",
                 env.message_hash(),
@@ -190,7 +193,7 @@ impl MsgEnqueueStuff {
     }
     pub fn from_enqueue(enq: EnqueuedMsg, mut lt: u64) -> Result<MsgEnqueueStuff> {
         let env = MsgEnvelopeStuff::from_envelope(enq.read_envelope_msg()?)?;
-        if lt == 0 {
+        if lt == 0 && env.inner().emitted_lt_opt() != Some(0) {
             lt = env
                 .message()
                 .created_lt()

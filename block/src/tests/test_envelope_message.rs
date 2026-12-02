@@ -15,6 +15,25 @@ use crate::{
 };
 use std::fmt::Debug;
 
+#[test]
+fn native_envelope_preserves_emission_time_presence() -> Result<()> {
+    use crate::{read_single_root_boc, Augmentation, EnqueuedMsg};
+
+    // TOS ae2f4f74 packs these using its native MsgEnvelope serializer.
+    for (boc, explicit, effective) in [
+        (&include_bytes!("data/native-emitted-lt/absent.boc")[..], None, 90),
+        (&include_bytes!("data/native-emitted-lt/zero.boc")[..], Some(0), 0),
+        (&include_bytes!("data/native-emitted-lt/positive.boc")[..], Some(91), 91),
+    ] {
+        let cell = read_single_root_boc(boc)?;
+        let envelope = MsgEnvelope::construct_from_cell(cell.clone())?;
+        assert_eq!(envelope.emitted_lt_opt(), explicit);
+        assert_eq!(envelope.serialize()?, cell);
+        assert_eq!(EnqueuedMsg::with_param(100, &envelope)?.aug()?, effective);
+    }
+    Ok(())
+}
+
 fn check_serialize<T: Debug + Default + Deserializable + PartialEq + Serializable>(src: &T) {
     let mut b = BuilderData::new();
     src.write_to(&mut b).unwrap();

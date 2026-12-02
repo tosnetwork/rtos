@@ -424,7 +424,7 @@ pub struct MsgEnvelope {
     next_addr: IntermediateAddress,
     fwd_fee_remaining: Coins,
     msg: ChildCell<Message>,
-    emitted_lt: u64,
+    emitted_lt: Option<u64>,
     metadata: Option<MsgMetadata>,
 }
 
@@ -458,7 +458,14 @@ impl MsgEnvelope {
         emitted_lt: u64,
         metadata: Option<MsgMetadata>,
     ) -> Self {
-        MsgEnvelope { cur_addr, next_addr, fwd_fee_remaining, msg, emitted_lt, metadata }
+        MsgEnvelope {
+            cur_addr,
+            next_addr,
+            fwd_fee_remaining,
+            msg,
+            emitted_lt: (emitted_lt != 0).then_some(emitted_lt),
+            metadata,
+        }
     }
 
     ///
@@ -485,7 +492,7 @@ impl MsgEnvelope {
             next_addr: route_info.1,
             fwd_fee_remaining,
             msg: ChildCell::with_cell(msg_cell),
-            emitted_lt: 0,
+            emitted_lt: None,
             metadata: None,
         })
     }
@@ -607,19 +614,31 @@ impl MsgEnvelope {
     }
 
     pub fn set_metadata(&mut self, emitted_lt: u64, metadata: Option<MsgMetadata>) {
-        self.emitted_lt = emitted_lt;
+        self.set_emitted_lt(emitted_lt);
         self.metadata = metadata;
     }
 
     pub const fn emitted_lt(&self) -> u64 {
+        match self.emitted_lt {
+            Some(lt) => lt,
+            None => 0,
+        }
+    }
+
+    /// The optional emission time as encoded in the envelope.
+    pub const fn emitted_lt_opt(&self) -> Option<u64> {
         self.emitted_lt
     }
 
     pub fn clear_emitted_lt(&mut self) {
-        self.emitted_lt = 0;
+        self.emitted_lt = None;
     }
 
     pub fn set_emitted_lt(&mut self, emitted_lt: u64) {
+        self.emitted_lt = (emitted_lt != 0).then_some(emitted_lt);
+    }
+
+    pub fn set_emitted_lt_opt(&mut self, emitted_lt: Option<u64>) {
         self.emitted_lt = emitted_lt;
     }
 
@@ -631,7 +650,7 @@ impl MsgEnvelope {
 
 impl Serializable for MsgEnvelope {
     fn write_to(&self, cell: &mut BuilderData) -> Result<()> {
-        let tag = if self.emitted_lt == 0 && self.metadata.is_none() {
+        let tag = if self.emitted_lt.is_none() && self.metadata.is_none() {
             MSG_ENVELOPE_TAG
         } else {
             MSG_ENVELOPE_TAG2
@@ -642,7 +661,7 @@ impl Serializable for MsgEnvelope {
         self.fwd_fee_remaining.write_to(cell)?;
         cell.checked_append_reference(self.msg.cell())?;
         if tag == MSG_ENVELOPE_TAG2 {
-            self.emitted_lt.write_maybe_to(cell, self.emitted_lt != 0)?;
+            self.emitted_lt.write_to(cell)?;
             self.metadata.write_to(cell)?;
         }
         Ok(())
@@ -661,10 +680,10 @@ impl Deserializable for MsgEnvelope {
         let msg_cell = cell.checked_drain_reference()?;
         self.msg = ChildCell::with_cell(msg_cell);
         if tag == MSG_ENVELOPE_TAG2 {
-            self.emitted_lt.read_maybe_from(cell)?;
+            self.emitted_lt.read_from(cell)?;
             self.metadata.read_from(cell)?;
         } else {
-            self.emitted_lt = 0;
+            self.emitted_lt = None;
             self.metadata = None;
         }
         Ok(())
