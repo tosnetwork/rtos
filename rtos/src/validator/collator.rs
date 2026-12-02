@@ -304,6 +304,7 @@ struct CollatorData {
     imported_visited: Option<Arc<ahash::AHashSet<UInt256>>>,
     last_dispatch_queue_emitted_lt: HashMap<AccountId, u64>,
     unprocessed_deferred_messages: HashMap<AccountId, usize>, // number of messages from dispatch queue in new_msgs
+    pending_dispatched_messages: usize,
     sender_generated_messages_count: HashMap<AccountId, usize>,
     dispatch_queue_total_limit_reached: bool,
     have_unprocessed_account_dispatch_queue: bool,
@@ -384,6 +385,7 @@ impl CollatorData {
             external_messages: Vec::new(),
             imported_visited: None,
             unprocessed_deferred_messages: HashMap::new(),
+            pending_dispatched_messages: 0,
             sender_generated_messages_count: HashMap::new(),
             last_dispatch_queue_emitted_lt: HashMap::new(),
             dispatch_queue_total_limit_reached: false,
@@ -774,12 +776,28 @@ impl CollatorData {
 
     fn add_unprocessed_deferred_message(&mut self, account_id: AccountId) {
         *self.unprocessed_deferred_messages.entry(account_id).or_default() += 1;
+        self.pending_dispatched_messages += 1;
     }
 
-    fn del_unprocessed_deferred_messages(&mut self, account_id: &AccountId) {
-        if let Some(count) = self.unprocessed_deferred_messages.get_mut(account_id) {
-            *count = count.saturating_sub(1)
+    fn del_unprocessed_deferred_messages(&mut self, account_id: &AccountId) -> Result<()> {
+        let count = self
+            .unprocessed_deferred_messages
+            .get_mut(account_id)
+            .ok_or_else(|| error!("no pending dispatched message for account {account_id:x}"))?;
+        *count -= 1;
+        self.pending_dispatched_messages -= 1;
+        if *count == 0 {
+            self.unprocessed_deferred_messages.remove(account_id);
         }
+        Ok(())
+    }
+
+    fn outbound_queue_is_full(&self) -> bool {
+        outbound_queue_reached_hard_limit(
+            self.out_msg_queue_size,
+            self.pending_dispatched_messages,
+            self.config.size_limits_config().out_msg_queue_size_hard_limit as usize,
+        )
     }
 
     fn has_unprocessed_deferred_messages(&self, account_id: &AccountId) -> bool {
@@ -1911,8 +1929,7 @@ impl Collator {
             self.request_neighbor_msg_queues(mc_data, prev_data, collator_data).await?;
         let do_collate_started = tokio::time::Instant::now();
 
-        collator_data.old_out_msg_queue_size =
-            output_queue_manager.prev().out_queue_extra().out_queue_size();
+        collator_data.old_out_msg_queue_size = output_queue_manager.prev().outbound_queue_size()?;
         collator_data.out_msg_queue_size = collator_data.old_out_msg_queue_size;
 
         let mut out_queue_cleaned_partial = false;
@@ -3443,6 +3460,10 @@ impl Collator {
             let extra = collator_data.out_msg_queue_info.out_queue_extra();
             let mut current_dispatch_queue = extra.dispatch_queue.clone();
             while !current_dispatch_queue.is_empty() {
+                if collator_data.outbound_queue_is_full() {
+                    collator_data.have_unprocessed_account_dispatch_queue = false;
+                    return Ok(());
+                }
                 collator_data.block_full |= !collator_data.limit_fits(ParamLimitIndex::Normal);
                 if collator_data.block_full {
                     log::info!(
@@ -3737,8 +3758,8 @@ impl Collator {
                 enq.enqueued_lt(),
                 enq.emitted_lt(),
             );
-            collator_data.update_last_proc_int_msg((enq.lt(), enq.message_hash()))?;
             if collator_data.out_msg_queue_info.already_processed(&enq)? {
+                collator_data.update_last_proc_int_msg((enq.lt(), enq.message_hash()))?;
                 log::trace!(
                     "{}: message {:x} has been already processed by us before, skipping",
                     self.collated_block_descr,
@@ -3755,6 +3776,12 @@ impl Collator {
                 )?;
                 let our = self.shard.contains_full_prefix(enq.cur_prefix());
                 let to_us = self.shard.contains_full_prefix(enq.dst_prefix());
+                if !our && !to_us && collator_data.outbound_queue_is_full() {
+                    // Leave this message and all later entries beyond ProcessedUpto.
+                    collator_data.inbound_queues_empty = false;
+                    return Ok(());
+                }
+                collator_data.update_last_proc_int_msg((enq.lt(), enq.message_hash()))?;
                 if to_us {
                     let account_id = enq.dst_account_id().clone();
                     log::debug!(
@@ -3961,7 +3988,7 @@ impl Collator {
             collator_data.enqueue_only || !self.shard.contains_full_prefix(msg.enq.dst_prefix());
         let mut defer = false;
         if from_dispatch_queue {
-            collator_data.del_unprocessed_deferred_messages(&account_id);
+            collator_data.del_unprocessed_deferred_messages(&account_id)?;
         } else {
             if collator_data.config.deferring_enabled
                 && !is_special_account
@@ -3974,7 +4001,9 @@ impl Collator {
             {
                 defer = true;
             }
-            if collator_data.must_be_deferred(&account_id)? {
+            if collator_data.must_be_deferred(&account_id)?
+                || collator_data.outbound_queue_is_full()
+            {
                 defer = true;
             }
         }
@@ -4265,8 +4294,15 @@ impl Collator {
         collator_data.out_msg_queue_info.out_queue_extra_mut().out_queue_size =
             collator_data.out_msg_queue_size;
 
-        let (out_msg_queue_info, min_ref_mc_seqno) =
+        let (mut out_msg_queue_info, min_ref_mc_seqno) =
             collator_data.out_msg_queue_info.serialize()?;
+        if !collator_data
+            .config
+            .raw_config()
+            .has_capability(GlobalCapabilities::CapStoreOutMsgQueueSize)
+        {
+            out_msg_queue_info.omit_queue_size();
+        }
         collator_data.update_min_mc_seqno(min_ref_mc_seqno);
         let (mc_state_extra, master_ref) = if self.shard.is_masterchain() {
             let (extra, min_seqno) =
@@ -5617,6 +5653,11 @@ pub fn report_collation_metrics(
 
 #[cfg(test)]
 use rtos_block::ExceptionCode;
+
+fn outbound_queue_reached_hard_limit(queue_size: usize, pending: usize, hard_limit: usize) -> bool {
+    queue_size.saturating_add(pending) >= hard_limit
+}
+
 #[cfg(test)]
 #[path = "tests/test_collator.rs"]
 mod tests;

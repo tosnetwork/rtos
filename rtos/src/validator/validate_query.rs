@@ -32,7 +32,7 @@ use crate::{
         collator::{shard_load_flags, PREV_STATE_WAIT_TIMEOUT_MS},
         consensus::ResolverPurpose,
         dependency_deadline::DependencyDeadline,
-        out_msg_queue::{MsgQueueManager, StatesManager},
+        out_msg_queue::{MsgQueueManager, OutMsgQueueInfoStuff, StatesManager},
         state_resolver_cache::{self, StateResolverCache},
         validator_utils::calc_subset_for_masterchain,
         BlockCandidate, McData,
@@ -3083,7 +3083,7 @@ impl ValidateQuery {
     // Message can be removed from queue if it was not from this shard - split case
     fn precheck_one_message_queue_update(
         base: &ValidateBase,
-        out_msg_queue_size: &mut usize,
+        out_msg_queue_size: &mut Option<usize>,
         out_msg_id: &OutMsgQueueKey,
         old_value: Option<(EnqueuedMsg, u64)>,
         new_value: Option<(EnqueuedMsg, u64)>,
@@ -3118,7 +3118,11 @@ impl ValidateQuery {
                         base.info.end_lt()
                     )
                 }
-                *out_msg_queue_size += 1;
+                if let Some(size) = out_msg_queue_size {
+                    *size = size
+                        .checked_add(1)
+                        .ok_or_else(|| error!("outbound queue size overflow"))?;
+                }
                 (MsgEnqueueStuff::from_enqueue(new_enq, lt)?, false, "en")
             }
             (Some((old_enq, lt)), None) => {
@@ -3130,7 +3134,11 @@ impl ValidateQuery {
                         base.info.start_lt()
                     )
                 }
-                *out_msg_queue_size -= 1;
+                if let Some(size) = out_msg_queue_size {
+                    *size = size
+                        .checked_sub(1)
+                        .ok_or_else(|| error!("outbound queue size underflow"))?;
+                }
                 (MsgEnqueueStuff::from_enqueue(old_enq, lt)?, true, "de")
             }
             (None, None) => {
@@ -3231,7 +3239,44 @@ impl ValidateQuery {
         dequeue && matches!(out_msg, OutMsg::Dequeue(_) | OutMsg::DequeueShort(_))
     }
 
-    fn precheck_message_queue_update(
+    async fn recover_previous_outbound_queue_size(
+        &self,
+        base: &ValidateBase,
+        prior: &OutMsgQueueInfoStuff,
+    ) -> Result<usize> {
+        if !base.full_collated_data {
+            return prior.outbound_queue_size();
+        }
+
+        // A collated proof can omit unchanged branches of the previous queue.
+        let mut total = 0usize;
+        for previous in &base.prev_states {
+            let queue = previous.state()?.read_out_msg_queue_info()?;
+            let size = if queue.has_recorded_queue_size() {
+                queue.extra().out_queue_size()
+            } else {
+                match queue.out_queue().len() {
+                    Ok(size) => size,
+                    Err(err) if err.downcast_ref() == Some(&ExceptionCode::PrunedCellAccess) => {
+                        let full_state =
+                            self.wait_prev_state_via_engine_or_cache(previous.block_id()).await?;
+                        full_state.verify_state_root(
+                            previous.block_id(),
+                            previous.root_cell().repr_hash(),
+                        )?;
+                        full_state.state()?.read_out_msg_queue_info()?.out_queue().len()?
+                    }
+                    Err(err) => return Err(err),
+                }
+            };
+            total =
+                total.checked_add(size).ok_or_else(|| error!("outbound queue size overflow"))?;
+        }
+        Ok(total)
+    }
+
+    async fn precheck_message_queue_update(
+        &self,
         base: Arc<ValidateBase>,
         manager: &MsgQueueManager,
     ) -> Result<Option<usize>> {
@@ -3239,9 +3284,17 @@ impl ValidateQuery {
             old and the new outbound message queues", base.next_block_descr);
         let prev_out_queue = manager.prev().out_queue();
         let next_out_queue = manager.next().out_queue();
-        let old_out_msg_queue_size = manager.prev().out_queue_extra().out_queue_size();
-        let size_authenticated = manager.prev().has_authenticated_queue_size();
-        let mut expected_out_msg_queue_size = old_out_msg_queue_size;
+        let prior = manager.prev();
+        let recorded_old_size =
+            prior.has_authenticated_queue_size().then(|| prior.out_queue_extra().out_queue_size());
+        let store_size =
+            base.config_params.has_capability(GlobalCapabilities::CapStoreOutMsgQueueSize);
+        let old_size = if recorded_old_size.is_none() && store_size {
+            Some(self.recover_previous_outbound_queue_size(&base, prior).await?)
+        } else {
+            recorded_old_size
+        };
+        let mut expected_out_msg_queue_size = old_size;
         let mut cleanup_count = 0;
         let result = prev_out_queue.scan_diff_with_aug(next_out_queue, |key, val1, val2| {
             let cleanup = Self::precheck_one_message_queue_update(
@@ -3251,8 +3304,8 @@ impl ValidateQuery {
                 val1,
                 val2,
             )?;
-            if cleanup && size_authenticated {
-                if cleanup_count >= old_out_msg_queue_size {
+            if cleanup {
+                if old_size.is_some_and(|size| cleanup_count >= size) {
                     reject_query!("cleanup count exceeds old outbound queue size");
                 }
                 cleanup_count += 1;
@@ -3265,23 +3318,42 @@ impl ValidateQuery {
                 err
             )
         }
-        let new_out_msg_queue_size = manager.next().out_queue_extra().out_queue_size();
+        let new_size = manager.next().recorded_queue_size();
         log::info!(
             target: "validate_query",
-            "({}): outbound message queue size: {} -> new size: {}, expected: {}",
+            "({}): outbound message queue size: {:?} -> new size: {:?}, expected: {:?}",
             base.next_block_descr,
-            old_out_msg_queue_size,
-            new_out_msg_queue_size,
+            old_size,
+            new_size,
             expected_out_msg_queue_size
         );
-        if new_out_msg_queue_size != expected_out_msg_queue_size {
+        if store_size && (new_size.is_none() || new_size != expected_out_msg_queue_size) {
             reject_query!(
-                "outbound message queue size in the new state is not correct (expected: {}, found: {})",
+                "outbound message queue size in the new state is not correct (expected: {:?}, found: {:?})",
                 expected_out_msg_queue_size,
-                new_out_msg_queue_size,
+                new_size,
             );
         }
-        Ok(size_authenticated.then_some(old_out_msg_queue_size - cleanup_count))
+        if !store_size && new_size.is_some() {
+            reject_query!("outbound message queue size in the new state is present, but shouldn't");
+        }
+        let hard_limit = base.limits.out_msg_queue_size_hard_limit as usize;
+        if let Some(size) = new_size {
+            if Self::outbound_queue_exceeds_hard_limit(size, hard_limit, recorded_old_size) {
+                reject_query!(
+                    "outbound message queue size {size} exceeds hard limit {hard_limit}, prior size {recorded_old_size:?}"
+                );
+            }
+        }
+        Ok(recorded_old_size.map(|size| size - cleanup_count))
+    }
+
+    fn outbound_queue_exceeds_hard_limit(
+        size: usize,
+        hard_limit: usize,
+        recorded_old: Option<usize>,
+    ) -> bool {
+        size > hard_limit.max(recorded_old.unwrap_or(0))
     }
 
     ///
@@ -7230,7 +7302,7 @@ impl ValidateQuery {
         let b = base.clone();
         Self::add_task(&mut tasks, move || Self::precheck_account_updates(b));
         Self::precheck_account_transactions(base.clone(), &mut tasks)?;
-        let post_cleanup_size = Self::precheck_message_queue_update(base.clone(), &manager)?;
+        let post_cleanup_size = self.precheck_message_queue_update(base.clone(), &manager).await?;
         Self::unpack_dispatch_queue_update(base.clone(), &manager, post_cleanup_size)?;
 
         Self::check_in_msg_descr(base.clone(), manager.clone(), &mut tasks)?;
