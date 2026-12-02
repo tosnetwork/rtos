@@ -1340,6 +1340,155 @@ impl ValidateQuery {
         Ok((tsbd, chain_len))
     }
 
+    // The topology and predecessor lookup are checked before applying the forecast rules.
+    fn check_shard_forecast(
+        now: u32,
+        info: &McShardRecord,
+        sibling: Option<&McShardRecord>,
+        prev: Option<&McShardRecord>,
+        wc_info: Option<&WorkchainDescr>,
+    ) -> Result<()> {
+        let shard = info.shard();
+        let mut fsm_inherited = false;
+        if let Some(prev) = prev {
+            // shard was not created, split or merged; it is a successor of `prev`
+            fsm_inherited = !prev.descr().is_fsm_none() && prev.descr().fsm_equal(info.descr());
+            if !prev.descr().is_fsm_none() &&               // fsm was not none
+                !prev.descr().fsm_equal(info.descr()) &&     // fsm was changed
+                now < prev.descr().fsm_utime_end() && // split/merge time is not come
+                !info.descr.before_split
+            {
+                reject_query!(
+                    "future split/merge information for shard {} has been arbitrarily \
+                    changed without a good reason",
+                    shard
+                )
+            }
+            if fsm_inherited && (now >= prev.descr().fsm_utime_end() || info.descr.before_split) {
+                reject_query!(
+                    "future split/merge information for shard {} has been carried on \
+                    to the new shard configuration, but it is either expired \
+                    (expire time {}, now {}), or before_split bit has been set ({})",
+                    shard,
+                    prev.descr().fsm_utime_end(),
+                    now,
+                    info.descr.before_split
+                );
+            }
+        } else {
+            // shard was created, split or merged
+            if info.descr.before_split {
+                reject_query!(
+                    "a newly-created, split or merged shard {} cannot have \
+                    before_split set immediately after",
+                    shard
+                )
+            }
+        }
+        let wc_info = wc_info.expect("in ton node it is a bug");
+        let depth = shard.prefix_len();
+
+        let split_cond = (info.descr.want_split || depth < wc_info.min_split())
+            && depth < wc_info.max_split()
+            && depth < MAX_SPLIT_DEPTH;
+
+        let merge_required = depth > wc_info.max_split();
+        let merge_cond = !info.descr.before_split
+            && depth > wc_info.min_split()
+            && (info.descr.want_merge || merge_required)
+            && sibling
+                .is_some_and(|s| !s.descr.before_split && (s.descr.want_merge || merge_required));
+
+        if !fsm_inherited && !info.descr().is_fsm_none() {
+            {
+                let timings = wc_info.split_merge_timings.clone().unwrap_or_default();
+                let fsm_begin = info.descr().fsm_utime();
+                let fsm_end = info.descr().fsm_utime_end();
+                if fsm_begin < now
+                    || fsm_end <= fsm_begin
+                    || fsm_end < fsm_begin.wrapping_add(timings.min_split_merge_interval)
+                    || fsm_end > now.wrapping_add(timings.max_split_merge_delay)
+                {
+                    reject_query!(
+                        "incorrect future split/merge interval {} .. {} \
+                        set for shard {} in new shard configuration (it is {} now)",
+                        fsm_begin,
+                        fsm_end,
+                        shard,
+                        now
+                    );
+                }
+            }
+            if info.descr().is_fsm_split() && !split_cond {
+                reject_query!(
+                    "announcing future split for shard {} in new shard configuration, \
+                    but split conditions are not met",
+                    shard
+                )
+            }
+            if info.descr().is_fsm_merge() && !merge_cond {
+                reject_query!(
+                    "announcing future merge for shard {} in new shard configuration, \
+                    but merge conditions are not met",
+                    shard
+                )
+            }
+        }
+        if info.descr().is_fsm_merge() && sibling.is_none_or(|s| s.descr.before_split) {
+            reject_query!(
+                "future merge for shard {} is still set in the new shard configuration, \
+                but its sibling is absent or has before_split set",
+                shard
+            )
+        }
+        if info.descr.before_merge {
+            let Some(sibling) = sibling.filter(|s| s.descr.before_merge) else {
+                reject_query!(
+                    "before_merge set for shard {} in shard configuration, \
+                    but not for its sibling",
+                    shard
+                )
+            };
+            if !info.descr().is_fsm_merge() {
+                reject_query!(
+                    "before_merge set for shard {} in shard configuration, \
+                    but it has not been announced in future split/merge \
+                    for this shard",
+                    shard
+                )
+            }
+            if info.descr().fsm_utime() > now {
+                reject_query!(
+                    "before_merge set for shard {} in shard configuration, \
+                    but fsm_utime is in the future",
+                    shard
+                )
+            }
+            if !sibling.descr().is_fsm_merge() {
+                reject_query!(
+                    "before_merge set for shard {} in shard configuration, \
+                    but its sibling has no future merge announcement",
+                    shard
+                )
+            }
+            if sibling.descr().fsm_utime() > now {
+                reject_query!(
+                    "before_merge set for shard {} in shard configuration, \
+                    but fsm_utime in its sibling is in the future",
+                    shard
+                )
+            }
+            if !merge_cond {
+                reject_query!(
+                    "before_merge set for shard {} in shard configuration, \
+                    but merge conditions are not met",
+                    shard
+                )
+            }
+        }
+        Ok(())
+    }
+
     // similar to Collator::update_one_shard()
     fn check_one_shard(
         &mut self,
@@ -1367,7 +1516,6 @@ impl ValidateQuery {
         let old = self.old_mc_shards.find_shard(&shard.left_ancestor_mask()?)?;
         let mut prev: Option<McShardRecord> = None;
         let mut cc_seqno = !0;
-        let mut old_before_merge = false;
         let workchain_created = false;
         if old.is_none() {
             if !shard.is_full() {
@@ -1604,116 +1752,8 @@ impl ValidateQuery {
                 }
             }
         }
-        let mut fsm_inherited = false;
-        if let Some(prev) = &prev {
-            // shard was not created, split or merged; it is a successor of `prev`
-            fsm_inherited = !prev.descr().is_fsm_none() && prev.descr().fsm_equal(info.descr());
-            old_before_merge = prev.descr.before_merge;
-            if !prev.descr().is_fsm_none() &&               // fsm was not none
-                !prev.descr().fsm_equal(info.descr()) &&     // fsm was changed
-                base.now() < prev.descr().fsm_utime_end() && // split/merge time is not come
-                !info.descr.before_split
-            {
-                reject_query!(
-                    "future split/merge information for shard {} has been arbitrarily \
-                    changed without a good reason",
-                    shard
-                )
-            }
-            if fsm_inherited
-                && (base.now() > prev.descr().fsm_utime_end() || info.descr.before_split)
-            {
-                reject_query!(
-                    "future split/merge information for shard {} has been carried on \
-                    to the new shard configuration, but it is either expired \
-                    (expire time {}, now {}), or before_split bit has been set ({})",
-                    shard,
-                    prev.descr().fsm_utime_end(),
-                    base.now(),
-                    info.descr.before_split
-                );
-            }
-        } else {
-            // shard was created, split or merged
-            if info.descr.before_split {
-                reject_query!(
-                    "a newly-created, split or merged shard {} cannot have \
-                    before_split set immediately after",
-                    shard
-                )
-            }
-        }
-        let wc_info = wc_info.expect("in ton node it is a bug");
-        let depth = shard.prefix_len();
-
-        let split_cond = (info.descr.want_split || depth < wc_info.min_split())
-            && depth < wc_info.max_split()
-            && depth < MAX_SPLIT_DEPTH;
-
-        let merge_cond = depth > wc_info.min_split()
-            && (info.descr.want_merge || depth > wc_info.max_split())
-            && (sibling.map(|s| s.descr.want_merge).unwrap_or_default()
-                || depth > wc_info.max_split());
-
-        if !fsm_inherited && !info.descr().is_fsm_none() {
-            {
-                let timings = wc_info.split_merge_timings.clone().unwrap_or_default();
-                let fsm_begin = info.descr().fsm_utime();
-                let fsm_end = info.descr().fsm_utime_end();
-                if fsm_begin < base.now()
-                    || fsm_end <= fsm_begin
-                    || fsm_end < fsm_begin.wrapping_add(timings.min_split_merge_interval)
-                    || fsm_end > base.now().wrapping_add(timings.max_split_merge_delay)
-                {
-                    reject_query!(
-                        "incorrect future split/merge interval {} .. {} \
-                        set for shard {} in new shard configuration (it is {} now)",
-                        fsm_begin,
-                        fsm_end,
-                        shard,
-                        base.now()
-                    );
-                }
-            }
-            if info.descr().is_fsm_split() && !split_cond {
-                reject_query!(
-                    "announcing future split for shard {} in new shard configuration, \
-                    but split conditions are not met",
-                    shard
-                )
-            }
-            if info.descr().is_fsm_merge() && !merge_cond {
-                reject_query!(
-                    "announcing future merge for shard {} in new shard configuration, \
-                    but merge conditions are not met",
-                    shard
-                )
-            }
-        }
-        if info.descr.before_merge {
-            if !sibling.map(|s| s.descr.before_merge).unwrap_or_default() {
-                reject_query!(
-                    "before_merge set for shard {} in shard configuration, \
-                    but not for its sibling",
-                    shard
-                )
-            }
-            if !info.descr().is_fsm_merge() {
-                reject_query!(
-                    "before_merge set for shard {} in shard configuration, \
-                    but it has not been announced in future split/merge \
-                    for this shard",
-                    shard
-                )
-            }
-            if !merge_cond {
-                reject_query!(
-                    "before_merge set for shard {} in shard configuration, \
-                    but merge conditions are not met",
-                    shard
-                )
-            }
-        }
+        Self::check_shard_forecast(base.now(), info, sibling, prev.as_ref(), wc_info)?;
+        let old_before_merge = prev.as_ref().is_some_and(|record| record.descr.before_merge);
         CHECK!(cc_seqno != !0);
         let cc_updated = info.descr.next_catchain_seqno != cc_seqno;
         if info.descr.next_catchain_seqno != cc_seqno + cc_updated as u32 {
