@@ -6298,7 +6298,8 @@ impl ValidateQuery {
         );
         if base.info.want_split() != want_split || base.info.want_merge() != want_merge {
             reject_query!(
-                "new block declares want_split={} and want_merge={}, expected {} and {} +                from the new state's load history and outbound queue size",
+                "new block declares want_split={} and want_merge={}, expected {} and {} \
+                from the new state's load history and outbound queue size",
                 base.info.want_split(),
                 base.info.want_merge(),
                 want_split,
