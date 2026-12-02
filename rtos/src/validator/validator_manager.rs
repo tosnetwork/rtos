@@ -2591,6 +2591,7 @@ impl ValidatorManagerImpl {
         Ok(())
     }
 
+    #[cfg(test)]
     async fn stop_and_remove_sessions(
         &mut self,
         sessions_to_remove: &HashSet<UInt256>,
@@ -3016,7 +3017,6 @@ impl ValidatorManagerImpl {
         our_current_shards: &mut HashMap<ShardIdent, ValidatorSet>,
         keyblock_seqno: u32,
         sessions_options: &SessionsOptions,
-        gc_validator_sessions: &mut HashSet<UInt256>,
         mc_now: u32,
         mc_state: &ShardStateStuff,
         mc_state_extra: &McStateExtra,
@@ -3202,7 +3202,6 @@ impl ValidatorManagerImpl {
                     if let Some(group) = self.current_sessions.get(&session_id) {
                         new_current_sessions.insert(session_id.clone(), group.clone());
                     }
-                    gc_validator_sessions.remove(&session_id);
                     our_current_shards.remove(&ident);
                     continue;
                 }
@@ -3239,8 +3238,6 @@ impl ValidatorManagerImpl {
                     ident, cc_seqno, keyblock_seqno,
                     validatorset_to_string(&vsubset), session_id
                 );
-
-                gc_validator_sessions.remove(&session_id);
 
                 let engine = self.engine.clone();
                 let allow_unsafe_self_blocks_resync =
@@ -3660,7 +3657,7 @@ impl ValidatorManagerImpl {
     /// 2. Collect current and future shards from the masterchain state
     /// 3. Create/start sessions for current shards (`start_sessions`)
     /// 4. Pre-create sessions for upcoming shards (future-sessions loop)
-    /// 5. GC sessions that are no longer needed (`stop_and_remove_sessions`)
+    /// 5. Retire replaced current sessions and stale tentative sessions
     /// 6. Clear the destroyed-sessions blacklist on full shard rotation
     async fn update_shards(&mut self, mc_state: Arc<ShardStateStuff>) -> Result<()> {
         let mc_state_extra = mc_state.shard_state_extra()?;
@@ -3724,10 +3721,6 @@ impl ValidatorManagerImpl {
         }
 
         let master_cc_range = master_cc_seqno..=master_cc_seqno; // Todo: compute always
-
-        // Collect info about shards
-        let mut gc_validator_sessions: HashSet<UInt256> =
-            self.current_sessions.keys().chain(self.future_sessions.keys()).cloned().collect();
 
         // Shards that are working or about to start (continue) in this masterstate: shard_ident -> prevs
         let mut new_shards = HashMap::new();
@@ -3913,7 +3906,6 @@ impl ValidatorManagerImpl {
                 &mut our_current_shards,
                 keyblock_seqno,
                 &sessions_options,
-                &mut gc_validator_sessions,
                 mc_now,
                 &mc_state,
                 mc_state_extra,
@@ -3921,6 +3913,8 @@ impl ValidatorManagerImpl {
                 last_masterchain_block,
             )
             .await?;
+        } else {
+            self.replace_current_sessions(HashMap::new()).await?;
         }
         log::trace!(target: "validator_manager", "Missing sessions started. Current shards:");
 
@@ -3978,7 +3972,6 @@ impl ValidatorManagerImpl {
 
                 let vsubset = wc.compute_validator_set(*next_cc_seqno)?;
                 let current_session_options = sessions_options.get_session_options(&ident);
-                gc_validator_sessions.remove(&session_id);
 
                 // Select consensus type based on ConfigParam 30
                 let (consensus_options, block_sync_overlay_params) = match self
@@ -4113,6 +4106,8 @@ impl ValidatorManagerImpl {
         self.owned_current_shards = our_current_shards.len();
         self.owned_future_shards = owned_future_shards;
 
+        // A tentative shard can disappear from the forecast and become current
+        // again after a merge. Retire it only when an active session supersedes it.
         self.cull_stale_future_sessions().await?;
 
         let mut precalc_split_queues_for: HashSet<BlockIdExt> = HashSet::new();
@@ -4135,9 +4130,6 @@ impl ValidatorManagerImpl {
         // Notify simplex sessions with the currently applied top for their shard.
         // This drives C++-parity empty-block recovery logic and MC validation ordering.
         self.notify_simplex_sessions_applied_tops(mc_state.as_ref(), mc_state_extra);
-
-        log::trace!(target: "validator_manager", "starting stop&remove");
-        self.stop_and_remove_sessions(&gc_validator_sessions).await?;
 
         if rotate_all_shards(mc_state_extra) {
             log::info!(target: "validator_manager", "New last rotation block: {}", last_masterchain_block);
