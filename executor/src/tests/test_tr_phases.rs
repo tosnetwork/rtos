@@ -1261,6 +1261,45 @@ mod actions {
             Err(IncorrectCheckRewrite::Other)
         );
 
+        // Destinations rejected by the native SENDMSG action use result code 36.
+        let sender = MsgAddressInt::with_standart(None, 0, SENDER_ACCOUNT.clone()).unwrap();
+        let closed_workchain =
+            MsgAddressInt::with_standart(None, 4, RECEIVER_ACCOUNT.clone()).unwrap();
+        let short_masterchain =
+            MsgAddressInt::with_variant(None, -1, SliceData::from_raw(vec![0x22; 16], 128))
+                .unwrap();
+        for destination in [closed_workchain, short_masterchain] {
+            for (mode, result) in [
+                (0, RESULT_CODE_INCORRECT_DST_ADDRESS),
+                (SENDMSG_IGNORE_ERROR, RESULT_CODE_SKIPPED),
+            ] {
+                let mut msg = Message::with_int_header(InternalMessageHeader::with_addresses(
+                    sender.clone(),
+                    destination.clone(),
+                    CurrencyCollection::with_coins(1_000_000),
+                ));
+                let mut balance = CurrencyCollection::with_coins(2_000_000);
+                assert_eq!(
+                    outmsg_action_handler(
+                        &mut TrActionPhase::default(),
+                        mode,
+                        &mut msg,
+                        &mut balance,
+                        &mut CurrencyCollection::default(),
+                        &Coins::zero(),
+                        &cfg,
+                        false,
+                        &sender,
+                        &Coins::zero(),
+                        &mut false,
+                        &mut Coins::zero(),
+                    ),
+                    Err(result)
+                );
+                assert_eq!(balance, CurrencyCollection::with_coins(2_000_000));
+            }
+        }
+
         // custom workchain anycast
         let dst = MsgAddressInt::with_variant(
             Some(AnycastInfo::with_rewrite_pfx(SliceData::new(vec![0x33; 3])).unwrap()),

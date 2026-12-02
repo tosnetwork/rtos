@@ -1780,7 +1780,7 @@ fn outmsg_action_handler(
             }
             Err(IncorrectCheckRewrite::Other) => {
                 log::warn!(target: "executor", "Incorrect destination address {}", int_header.dst);
-                return check_skip_invalid(RESULT_CODE_UNKNOWN_OR_INVALID_ACTION);
+                return check_skip_invalid(RESULT_CODE_INCORRECT_DST_ADDRESS);
             }
         }
 
