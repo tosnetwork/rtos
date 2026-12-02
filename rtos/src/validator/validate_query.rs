@@ -1385,7 +1385,7 @@ impl ValidateQuery {
                 )
             }
         }
-        let wc_info = wc_info.expect("in ton node it is a bug");
+        let Some(wc_info) = wc_info else { reject_query!("shard {} in unknown workchain", shard) };
         let depth = shard.prefix_len();
 
         let split_cond = (info.descr.want_split || depth < wc_info.min_split())
