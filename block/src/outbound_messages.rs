@@ -373,6 +373,8 @@ _ (HashmapAugE 256 AccountDispatchQueue uint64) = DispatchQueue;
  */
 define_HashmapAugE!(DispatchQueue, 256, AccountId, AccountDispatchQueue, MinMsgTime);
 
+impl HashmapSubtree for DispatchQueue {}
+
 /*
 out_msg_queue_extra#0 dispatch_queue:DispatchQueue out_queue_size:(Maybe uint48) = OutMsgQueueExtra;
  */

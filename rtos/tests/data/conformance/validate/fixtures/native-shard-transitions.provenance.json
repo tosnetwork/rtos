@@ -1,0 +1,417 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "baseline_rtos": "aa4b46344d9121ba3a37c8f12ebdd1ce129c155a",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/shard-transition-corpus",
+  "source_hashes": {
+    "graph-export/graph-driver.inc": "16179c16a3cc712845cad756b4c05bdc1335815805fb3231363964bdf947f716",
+    "complete-native-archive-01/input-manifest.json": "d893d742ce506c2af2856d56e7bc4835c890989b0bf6f6233af365908a08f3e3",
+    "complete-native-archive-01/transition-identities.jsonl": "e44a05a436281743c0e9172c3aca185c7767d958d235804430695d61849e2ebb",
+    "complete-native-archive-01/contexts.jsonl": "65c377af41345687a3af9781233719676a0c2ba41d65a6ae0240390d0aa1e7f0",
+    "complete-native-archive-01/baseline-replay/comparison.json": "4f202075ebbf7c8be3f1b177f9c4e4d1bff7598354c6bac8ee51c7355bf91466",
+    "native-capture-01/t2/t2-verdict.json": "074daa547f9f8041cda0430afbca5b36235a8e7b91bd4e6e3f8724859581c148"
+  },
+  "capture": "Isolated four-C++-validator shard-bench archive with continuous transitions and empty opening and closing queues.",
+  "proof": "Prior-state Merkle proofs tracked and pruned by the pinned C++ validator. Archived block BOCs are retained byte-for-byte. Collated time uses header seconds multiplied by 1000.",
+  "selection": "All six native transition candidates that disagreed with RTOS main, plus the three two-parent merge controls.",
+  "candidates": [
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 324,
+        "root_hash": "8CCA10F387006555A5FEA0680E89D3748CE737F2984225946D0056C213F8199B",
+        "file_hash": "FF9FF8EF8BEE35F8336C90B160B27A439875C40937B0AEE7CAD793502C3D34B8"
+      },
+      "master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 323,
+        "root_hash": "546A54E4B502AB8D424328799318BE5D1898E33C08ADE0EC1B256C99645467F7",
+        "file_hash": "F60D729221172BF48C96DDEC740751038E5201F1E57892853A763960B6FEDBCB"
+      },
+      "before_split": true,
+      "after_split": false,
+      "after_merge": false,
+      "prev": [
+        {
+          "workchain": 0,
+          "shard": "8000000000000000",
+          "seqno": 323,
+          "root_hash": "BAA05992B69A7402FD29413BA90C8963558D19A2913A9B87E0C535FB3A4605E3",
+          "file_hash": "AEA27522F58623F9C4399143E9F2B92172D0D6C181982AE0EAA817869922F014"
+        }
+      ],
+      "effects": {
+        "cpp": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796168996000
+        },
+        "baseline": {
+          "outcome": "rejected",
+          "reason": "message_invalid"
+        },
+        "deferred": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796168996000
+        }
+      }
+    },
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "4000000000000000",
+        "seqno": 325,
+        "root_hash": "3D73A503BFD951B4C4C3F1EEC8E43BCC5E11E76B3E71B94B045D90B0649485FD",
+        "file_hash": "AB9E2D65E7E5467106122FA42827E112C3912BA9787F67C15724664BDF02A8C6"
+      },
+      "master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 326,
+        "root_hash": "E4300618E130C41A901FF1D90426169C8CEBD54B4E9152C33C4A95978BFD2606",
+        "file_hash": "57C66D5886267FA9AEFFCB035BE842667C8FD3A8EAA87903AC102C1B7AB8FCBB"
+      },
+      "before_split": false,
+      "after_split": true,
+      "after_merge": false,
+      "prev": [
+        {
+          "workchain": 0,
+          "shard": "8000000000000000",
+          "seqno": 324,
+          "root_hash": "8CCA10F387006555A5FEA0680E89D3748CE737F2984225946D0056C213F8199B",
+          "file_hash": "FF9FF8EF8BEE35F8336C90B160B27A439875C40937B0AEE7CAD793502C3D34B8"
+        }
+      ],
+      "effects": {
+        "cpp": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796168997000
+        },
+        "baseline": {
+          "outcome": "error",
+          "reason": "pruned_input"
+        },
+        "deferred": {
+          "outcome": "error",
+          "reason": "pruned_input"
+        }
+      }
+    },
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "c000000000000000",
+        "seqno": 325,
+        "root_hash": "25AA4713FDEB0A7F1FEE4304C57D552103D3E54DF9D85C5AB99663E1E2EF4CBB",
+        "file_hash": "D91BB55C5D3A61873C4D1E3CB6F6335BDCC990CA278F1F3D071578329309723F"
+      },
+      "master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 326,
+        "root_hash": "E4300618E130C41A901FF1D90426169C8CEBD54B4E9152C33C4A95978BFD2606",
+        "file_hash": "57C66D5886267FA9AEFFCB035BE842667C8FD3A8EAA87903AC102C1B7AB8FCBB"
+      },
+      "before_split": false,
+      "after_split": true,
+      "after_merge": false,
+      "prev": [
+        {
+          "workchain": 0,
+          "shard": "8000000000000000",
+          "seqno": 324,
+          "root_hash": "8CCA10F387006555A5FEA0680E89D3748CE737F2984225946D0056C213F8199B",
+          "file_hash": "FF9FF8EF8BEE35F8336C90B160B27A439875C40937B0AEE7CAD793502C3D34B8"
+        }
+      ],
+      "effects": {
+        "cpp": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796168997000
+        },
+        "baseline": {
+          "outcome": "error",
+          "reason": "pruned_input"
+        },
+        "deferred": {
+          "outcome": "error",
+          "reason": "pruned_input"
+        }
+      }
+    },
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "4000000000000000",
+        "seqno": 610,
+        "root_hash": "107A898089ADF1AD44F5EEC519EB89D395BE3D54F66D66817E3DE00B8B74EA99",
+        "file_hash": "F21099D1B5999BD310BADE3ACF3E0B140893BE4D12AA2681ADC6B7890E8DDAA6"
+      },
+      "master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 609,
+        "root_hash": "F1E58CEAA49111867A6F8349F268BD3D759B456221148DD8BEBF6E5A1A2A1857",
+        "file_hash": "A7C5B82C141274CC1EA4AAC3624FDBA9A1E525DDA276A2F59582856CEF681CC5"
+      },
+      "before_split": true,
+      "after_split": false,
+      "after_merge": false,
+      "prev": [
+        {
+          "workchain": 0,
+          "shard": "4000000000000000",
+          "seqno": 609,
+          "root_hash": "13790C522C38EFC65CE1D63386A587DBAD20629D54668354AB4C9F9D63F9E297",
+          "file_hash": "92954D644322A84E76195DC0D32EF5C52EE1F70F61F1E00134BE91BE23375749"
+        }
+      ],
+      "effects": {
+        "cpp": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169111000
+        },
+        "baseline": {
+          "outcome": "rejected",
+          "reason": "message_invalid"
+        },
+        "deferred": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169111000
+        }
+      }
+    },
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "2000000000000000",
+        "seqno": 611,
+        "root_hash": "3F2DA250CD7CEA38D68AC1D52A4B6EF6412215B957820509D5E1B64B5C44F8F8",
+        "file_hash": "8FCF154A7229A26E0C56EE78F57674CE2C069E98BA5AE067FF66B759810FFAC6"
+      },
+      "master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 612,
+        "root_hash": "471E604854DFFCED6B90F19F84C92C3FCEDC30709031A2C3379AC5528E9C1B4C",
+        "file_hash": "5E6569FF374358E6E80E972C1CA1C28FABDEE916E89560443BCBFBC1862262F9"
+      },
+      "before_split": false,
+      "after_split": true,
+      "after_merge": false,
+      "prev": [
+        {
+          "workchain": 0,
+          "shard": "4000000000000000",
+          "seqno": 610,
+          "root_hash": "107A898089ADF1AD44F5EEC519EB89D395BE3D54F66D66817E3DE00B8B74EA99",
+          "file_hash": "F21099D1B5999BD310BADE3ACF3E0B140893BE4D12AA2681ADC6B7890E8DDAA6"
+        }
+      ],
+      "effects": {
+        "cpp": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169112000
+        },
+        "baseline": {
+          "outcome": "error",
+          "reason": "pruned_input"
+        },
+        "deferred": {
+          "outcome": "error",
+          "reason": "pruned_input"
+        }
+      }
+    },
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "6000000000000000",
+        "seqno": 611,
+        "root_hash": "3B5E630AE54C0D83FA8B6B0AAF7B043B439830671DECC5C992573F0B21F4C572",
+        "file_hash": "18DBD4A2086D5EF0036A1DB4A644617B4BEF499B7218537B6247FF311C640F26"
+      },
+      "master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 612,
+        "root_hash": "471E604854DFFCED6B90F19F84C92C3FCEDC30709031A2C3379AC5528E9C1B4C",
+        "file_hash": "5E6569FF374358E6E80E972C1CA1C28FABDEE916E89560443BCBFBC1862262F9"
+      },
+      "before_split": false,
+      "after_split": true,
+      "after_merge": false,
+      "prev": [
+        {
+          "workchain": 0,
+          "shard": "4000000000000000",
+          "seqno": 610,
+          "root_hash": "107A898089ADF1AD44F5EEC519EB89D395BE3D54F66D66817E3DE00B8B74EA99",
+          "file_hash": "F21099D1B5999BD310BADE3ACF3E0B140893BE4D12AA2681ADC6B7890E8DDAA6"
+        }
+      ],
+      "effects": {
+        "cpp": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169112000
+        },
+        "baseline": {
+          "outcome": "error",
+          "reason": "pruned_input"
+        },
+        "deferred": {
+          "outcome": "error",
+          "reason": "pruned_input"
+        }
+      }
+    },
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "c000000000000000",
+        "seqno": 1204,
+        "root_hash": "8CB024E495C091E842E5901BC88CC2F0BEEDB9FF21328B0DD709ED5DA7BBD896",
+        "file_hash": "AAD94E17626A4E760F4572B66535CF985999260B6022B7CC435530F7B75C83B5"
+      },
+      "master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 1202,
+        "root_hash": "B42FAA4DE0391D61A78C27E7696FF1172B98920FD5D164E9B6E0A40BC5ED0BC8",
+        "file_hash": "CB6422EAA3F0720DCDC9F89B97100585C5B0C3E2E38D6EF9662254A72A7F1778"
+      },
+      "before_split": false,
+      "after_split": false,
+      "after_merge": true,
+      "prev": [
+        {
+          "workchain": 0,
+          "shard": "a000000000000000",
+          "seqno": 1203,
+          "root_hash": "15F93CD0BD7CF4E9AA2AD6B2E54A5F2C7C19D142CD60F1BF7C5BC01B00F24D6B",
+          "file_hash": "ADF72C35873148A04DF49BDB3D083AD9B1290FE165FB2450541B0AB6A69F1876"
+        },
+        {
+          "workchain": 0,
+          "shard": "e000000000000000",
+          "seqno": 1202,
+          "root_hash": "163CF82D11FF304823AE6CB3C9BFC27D125E7FE0BB9B855515554A6AC4567451",
+          "file_hash": "512D27ECEA8CA5E8D5302E3905AEEC3B2C1C533D4346456EE4E22A4C9FA9250D"
+        }
+      ],
+      "effects": {
+        "cpp": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169351000
+        },
+        "baseline": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169351000
+        },
+        "deferred": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169351000
+        }
+      }
+    },
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "4000000000000000",
+        "seqno": 1206,
+        "root_hash": "170538B9190FA91B975AE2A6C7420819B8D7A1E9ADC57D21E875CA61A02EA3CD",
+        "file_hash": "23920759681BDE435A9677F41722896012DC6B0F992BD72C5FEE760D0941290A"
+      },
+      "master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 1205,
+        "root_hash": "7F850D9799665DC7AD255463A4A8D8B904554652CDECC4B987D492F69F4A566A",
+        "file_hash": "1BD8B39DA2657653E45E3029E5326AEA86F3E8A8874DBCEAB18734D8EB626722"
+      },
+      "before_split": false,
+      "after_split": false,
+      "after_merge": true,
+      "prev": [
+        {
+          "workchain": 0,
+          "shard": "2000000000000000",
+          "seqno": 1205,
+          "root_hash": "F83C08C88D50E00A98905CF717F779F3CC296DF0B48B8BBB1A4282EA484031F6",
+          "file_hash": "12345440A2E5AEF4FDF473078355EC05D5FC56B84BEADAB930EF1ECDBD750211"
+        },
+        {
+          "workchain": 0,
+          "shard": "6000000000000000",
+          "seqno": 1204,
+          "root_hash": "8A45173B899659EB1E18D50DEA717B07960ACCE8FCCB6A4A486959B70E5E7366",
+          "file_hash": "BC1EE45FB7AA2B43D6E0A6E4BE8E76CE7E639A7EAAFFE7F896B191F8F4F2B213"
+        }
+      ],
+      "effects": {
+        "cpp": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169352000
+        },
+        "baseline": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169352000
+        },
+        "deferred": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169352000
+        }
+      }
+    },
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 1480,
+        "root_hash": "C8771617561824D6F43901CB7BF2270F103DF309D568983C9C3D44C176CD4CDF",
+        "file_hash": "A6DD0A8E3CDCEFCAE2EB656F0391A2427F1BAA17C4670E99D7614AA232CC76B2"
+      },
+      "master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 1477,
+        "root_hash": "0F6BAD0F5FE4BBFFF8276CDF47F3D1D68E2F4006094835B2F555F393F2581D50",
+        "file_hash": "225457D3C0B2D58DA53C550F4C8924416254DEC2DA83FA1DF52DC8382DFF54C1"
+      },
+      "before_split": false,
+      "after_split": false,
+      "after_merge": true,
+      "prev": [
+        {
+          "workchain": 0,
+          "shard": "4000000000000000",
+          "seqno": 1478,
+          "root_hash": "90C4DD4A5790AFC1A587BECBDE24F98699C119763F116A7012AB64D6C913EA7A",
+          "file_hash": "9E2502C88555D88D3647B3C544824F3D9B404044CF86F235D18E8C8864CA5781"
+        },
+        {
+          "workchain": 0,
+          "shard": "c000000000000000",
+          "seqno": 1479,
+          "root_hash": "A1D26793608E589A691B0C0FFA3C7611B2A36E043AB9E8F41D8065B7647EA9B4",
+          "file_hash": "521B0A482250CC67A5927BFF7E8836F46DA17D9498512DB6DE5FC60FC7984AC6"
+        }
+      ],
+      "effects": {
+        "cpp": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169461000
+        },
+        "baseline": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169461000
+        },
+        "deferred": {
+          "outcome": "accepted",
+          "ok_from_utime_ms": 1796169461000
+        }
+      }
+    }
+  ]
+}
