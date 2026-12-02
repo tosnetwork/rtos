@@ -116,6 +116,94 @@ fn outbound_queue_hard_limit_matches_native_capacity_cases() {
     }
 }
 
+#[tokio::test]
+async fn unrecorded_pruned_queue_recovers_size_from_the_same_predecessor() -> Result<()> {
+    use rtos_block::{
+        ChildCell, IntermediateAddress, InternalMessageHeader, OutMsgQueue, OutMsgQueueInfo,
+        ProcessedInfo,
+    };
+
+    struct Predecessor(Arc<ShardStateStuff>);
+
+    #[async_trait::async_trait]
+    impl EngineOperations for Predecessor {
+        async fn wait_state(
+            self: Arc<Self>,
+            id: &BlockIdExt,
+            timeout_ms: Option<u64>,
+            _: bool,
+        ) -> Result<Arc<ShardStateStuff>> {
+            assert_eq!(id, self.0.block_id());
+            assert!(timeout_ms.is_some());
+            Ok(self.0.clone())
+        }
+    }
+
+    let shard = ShardIdent::with_workchain_id(0)?;
+    let id = BlockIdExt::with_params(shard.clone(), 8, [1; 32].into(), [2; 32].into());
+    let mut queue = OutMsgQueue::default();
+    let message =
+        Message::with_int_header(InternalMessageHeader { created_lt: 1, ..Default::default() });
+    let envelope = MsgEnvelope::with_routing(
+        ChildCell::with_struct(&message)?,
+        Coins::default(),
+        IntermediateAddress::full_dest(),
+        IntermediateAddress::full_dest(),
+        1,
+        None,
+    );
+    for prefix in [1, 2] {
+        let key = OutMsgQueueKey::with_workchain_id_and_prefix(0, prefix, envelope.message_hash());
+        queue.set_augmentable(&key, &EnqueuedMsg::with_param(prefix + 1, &envelope)?)?;
+    }
+    let hidden = queue.data().unwrap().reference(0)?.repr_hash().clone();
+    let mut queue =
+        OutMsgQueueInfo::with_params(queue, ProcessedInfo::default(), Default::default());
+    queue.omit_queue_size();
+    let mut state = ShardStateUnsplit::with_ident(shard.clone());
+    state.set_seq_no(id.seq_no);
+    state.write_out_msg_queue_info(&queue)?;
+    let root = state.serialize()?;
+    let proof = MerkleProof::create(&root, |hash| hash != &hidden)?.proof.virtualize(1);
+    let allocated = crate::collator_test_bundle::create_engine_allocated();
+    #[cfg(feature = "telemetry")]
+    let telemetry = crate::collator_test_bundle::create_engine_telemetry();
+    let make_state = |root| {
+        ShardStateStuff::from_root_cell(
+            id.clone(),
+            root,
+            #[cfg(feature = "telemetry")]
+            &telemetry,
+            &allocated,
+        )
+    };
+    let full = make_state(root)?;
+    let partial = make_state(proof)?;
+    let partial_queue = partial.state()?.read_out_msg_queue_info()?;
+    assert!(!partial_queue.has_recorded_queue_size());
+    assert_eq!(
+        partial_queue.out_queue().len().unwrap_err().downcast_ref(),
+        Some(&ExceptionCode::PrunedCellAccess),
+    );
+    let base =
+        ValidateBase { full_collated_data: true, prev_states: vec![partial], ..Default::default() };
+    let validator = ValidateQuery::new(
+        shard,
+        0,
+        vec![id],
+        None,
+        BlockCandidate::default(),
+        ValidatorSet::default(),
+        Arc::new(Predecessor(full)),
+        false,
+        false,
+        false,
+    );
+    let prior = OutMsgQueueInfoStuff::default();
+    assert_eq!(validator.recover_previous_outbound_queue_size(&base, &prior).await?, 2);
+    Ok(())
+}
+
 #[test]
 fn shard_forecast_matches_tos_rules() {
     for row in include_str!("shard_forecast_cases.tsv").lines().filter(|row| !row.starts_with('#'))

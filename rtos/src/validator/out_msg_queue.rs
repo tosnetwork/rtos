@@ -426,11 +426,14 @@ impl OutMsgQueueInfoStuff {
     ) -> Result<Self> {
         let shard = self.block_id().shard().clone();
         let (s0, _s1) = shard.split()?;
-        let parent_queue_size = self.outbound_queue_size()?;
-        let (sibling_queue, size0) = if let Some((q0, q1, visited)) =
+        let (sibling_queue, size0, sibling_out_queue_size) = if let Some((q0, q1, visited)) =
             engine.get_split_queues(self.block_id())
         {
-            let (size0, size1) = q0.concurent_len(&q1, parent_queue_size)?;
+            let (size0, size1) = if let Some(parent_size) = self.recorded_queue_size() {
+                q0.concurent_len(&q1, parent_size)?
+            } else {
+                (q0.len()?, q1.len()?)
+            };
             if let Some(imported_visited) = imported_visited {
                 for cell_id in visited {
                     imported_visited.insert(cell_id);
@@ -439,13 +442,14 @@ impl OutMsgQueueInfoStuff {
             log::info!("Use split queues from cache (prev block {})", self.block_id());
             if s0 == subshard {
                 self.out_queue = q0;
-                (q1, size0)
+                (q1, size0, size1)
             } else {
                 self.out_queue = q1;
-                (q0, size1)
+                (q0, size1, size0)
             }
         } else {
             let now = Instant::now();
+            let parent_queue_size = self.outbound_queue_size()?;
             let sibling_queue = Self::calc_split_queues(self.out_queue_mut(), &shard, &subshard)?;
             let (size0, size1) =
                 self.out_queue().concurent_len(&sibling_queue, parent_queue_size)?;
@@ -466,13 +470,10 @@ impl OutMsgQueueInfoStuff {
                     now.elapsed().as_millis()
                 );
             }
-            (sibling_queue, size0)
+            (sibling_queue, size0, size1)
         };
 
         let queue_extra = self.out_queue_extra_mut();
-        let sibling_out_queue_size = parent_queue_size
-            .checked_sub(size0)
-            .ok_or_else(|| error!("Split out queue exceeds parent queue size"))?;
         // The virtual sibling supplies only the outbound queue and processed markers.
         // Native split proofs can omit the sibling's dispatch queue subtree.
         queue_extra.dispatch_queue =

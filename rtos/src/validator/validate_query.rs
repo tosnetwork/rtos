@@ -32,7 +32,7 @@ use crate::{
         collator::{shard_load_flags, PREV_STATE_WAIT_TIMEOUT_MS},
         consensus::ResolverPurpose,
         dependency_deadline::DependencyDeadline,
-        out_msg_queue::{MsgQueueManager, StatesManager},
+        out_msg_queue::{MsgQueueManager, OutMsgQueueInfoStuff, StatesManager},
         state_resolver_cache::{self, StateResolverCache},
         validator_utils::calc_subset_for_masterchain,
         BlockCandidate, McData,
@@ -3239,7 +3239,44 @@ impl ValidateQuery {
         dequeue && matches!(out_msg, OutMsg::Dequeue(_) | OutMsg::DequeueShort(_))
     }
 
-    fn precheck_message_queue_update(
+    async fn recover_previous_outbound_queue_size(
+        &self,
+        base: &ValidateBase,
+        prior: &OutMsgQueueInfoStuff,
+    ) -> Result<usize> {
+        if !base.full_collated_data {
+            return prior.outbound_queue_size();
+        }
+
+        // A collated proof can omit unchanged branches of the previous queue.
+        let mut total = 0usize;
+        for previous in &base.prev_states {
+            let queue = previous.state()?.read_out_msg_queue_info()?;
+            let size = if queue.has_recorded_queue_size() {
+                queue.extra().out_queue_size()
+            } else {
+                match queue.out_queue().len() {
+                    Ok(size) => size,
+                    Err(err) if err.downcast_ref() == Some(&ExceptionCode::PrunedCellAccess) => {
+                        let full_state =
+                            self.wait_prev_state_via_engine_or_cache(previous.block_id()).await?;
+                        full_state.verify_state_root(
+                            previous.block_id(),
+                            previous.root_cell().repr_hash(),
+                        )?;
+                        full_state.state()?.read_out_msg_queue_info()?.out_queue().len()?
+                    }
+                    Err(err) => return Err(err),
+                }
+            };
+            total =
+                total.checked_add(size).ok_or_else(|| error!("outbound queue size overflow"))?;
+        }
+        Ok(total)
+    }
+
+    async fn precheck_message_queue_update(
+        &self,
         base: Arc<ValidateBase>,
         manager: &MsgQueueManager,
     ) -> Result<Option<usize>> {
@@ -3253,7 +3290,7 @@ impl ValidateQuery {
         let store_size =
             base.config_params.has_capability(GlobalCapabilities::CapStoreOutMsgQueueSize);
         let old_size = if recorded_old_size.is_none() && store_size {
-            Some(prior.outbound_queue_size()?)
+            Some(self.recover_previous_outbound_queue_size(&base, prior).await?)
         } else {
             recorded_old_size
         };
@@ -7265,7 +7302,7 @@ impl ValidateQuery {
         let b = base.clone();
         Self::add_task(&mut tasks, move || Self::precheck_account_updates(b));
         Self::precheck_account_transactions(base.clone(), &mut tasks)?;
-        let post_cleanup_size = Self::precheck_message_queue_update(base.clone(), &manager)?;
+        let post_cleanup_size = self.precheck_message_queue_update(base.clone(), &manager).await?;
         Self::unpack_dispatch_queue_update(base.clone(), &manager, post_cleanup_size)?;
 
         Self::check_in_msg_descr(base.clone(), manager.clone(), &mut tasks)?;
