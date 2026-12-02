@@ -111,6 +111,37 @@ macro_rules! soft_reject_query {
 
 type LibPublisher = (UInt256, AccountId, bool);
 
+struct AccountDeferral {
+    defer_all: bool,
+    always_allow: bool,
+}
+
+impl AccountDeferral {
+    fn new(
+        had_backlog: bool,
+        queue_changed: bool,
+        still_has_earlier_messages: bool,
+        over_soft_limit: bool,
+    ) -> Self {
+        Self {
+            defer_all: still_has_earlier_messages || (had_backlog && !queue_changed),
+            always_allow: had_backlog || over_soft_limit,
+        }
+    }
+
+    fn refusal(&self, first: bool, special: bool) -> Option<&'static str> {
+        if self.defer_all || self.always_allow {
+            None
+        } else if first {
+            Some("the first message cannot be deferred without earlier deferred messages or queue pressure")
+        } else if special {
+            Some("messages from special accounts cannot be deferred without earlier deferred messages or queue pressure")
+        } else {
+            None
+        }
+    }
+}
+
 struct ValidateResult {
     lt_hash: lockfree::map::Map<u8, (u64, UInt256)>,
 
@@ -124,6 +155,7 @@ struct ValidateResult {
     have_unprocessed_account_dispatch_queue: AtomicBool,
     removed_dispatch_queue_messages: lockfree::map::Map<(AccountId, u64), Cell>,
     new_dispatch_queue_messages: lockfree::map::Map<(AccountId, u64), Cell>,
+    accounts_with_dispatch_queue_diff: lockfree::set::Set<AccountId>,
     account_expected_defer_all_messages: lockfree::set::Set<AccountId>,
     blackhole_burned: Mutex<Coins>,
 }
@@ -145,6 +177,7 @@ impl Default for ValidateResult {
             have_unprocessed_account_dispatch_queue: AtomicBool::new(false),
             removed_dispatch_queue_messages: lockfree::map::Map::new(),
             new_dispatch_queue_messages: lockfree::map::Map::new(),
+            accounts_with_dispatch_queue_diff: lockfree::set::Set::new(),
             account_expected_defer_all_messages: lockfree::set::Set::new(),
             blackhole_burned: Mutex::new(Coins::default()),
         }
@@ -235,7 +268,8 @@ impl ValidateBase {
         self.result.max_shard_lt.load(Ordering::Relaxed)
     }
     fn is_special_smartcontract(&self, addr: &AccountId) -> Result<bool> {
-        Ok(self.special_smartcontracts.get_raw(addr.clone())?.is_some())
+        Ok(*addr == self.config_params.config_addr
+            || self.special_smartcontracts.get_raw(addr.clone())?.is_some())
     }
     fn have_unprocessed_account_dispatch_queue(&self) -> bool {
         self.result.have_unprocessed_account_dispatch_queue.load(Ordering::Relaxed)
@@ -3284,9 +3318,6 @@ impl ValidateQuery {
                     log::debug!(target: "validate_query", "({}): added message to DispatchQueue: \
                         account={addr:x}, lt={lt}", base.next_block_descr);
                     expected_size += 1;
-                    if base.shard().is_masterchain() && base.is_special_smartcontract(&addr)? {
-                        reject_query!("cannot defer message from a special account -1:{:x}", addr)
-                    }
                     (enq, false)
                 }
                 (None, None) => return Ok(true) // no change - unreachable
@@ -3338,6 +3369,7 @@ impl ValidateQuery {
                 )
             }
         }
+        let _ = base.result.accounts_with_dispatch_queue_diff.insert(addr.clone());
         if let Some((key, _)) = old_queue.messages().find_min_max_raw(false, false)? {
             let old_max_lt = u64::construct_from_bitstring(key)?;
             if old_max_lt >= min_added_lt {
@@ -5222,6 +5254,7 @@ impl ValidateQuery {
         trans_root: Cell,
         is_first: bool,
         is_last: bool,
+        deferral: &mut AccountDeferral,
     ) -> Result<bool> {
         let trans_hash = trans_root.repr_hash();
         log::debug!(
@@ -5413,27 +5446,26 @@ impl ValidateQuery {
                 )
             }
             if !is_exported {
-                let addr_contains = base.result.account_expected_defer_all_messages.contains(account_addr);
                 if matches!(out_msg, OutMsg::NewDefer(_)) {
                     log::debug!(
                         target: "validate_query",
                         "message from account {workchain_id}:{account_addr:x} with lt \
                         {created_lt} was deferred");
-                    if !addr_contains && !base.config_params.has_capability(GlobalCapabilities::CapDeferMessages) {
+                    if !deferral.defer_all && !base.config_params.has_capability(GlobalCapabilities::CapDeferMessages) {
                         reject_query!(
                             "outbound message #{i} on account {workchain_id}:{account_addr:x} \
                             is deferred, but deferring messages is disabled",
                         )
                     }
-                    if !addr_contains && i == 1 {
+                    let special = base.shard().is_masterchain()
+                        && base.is_special_smartcontract(account_addr)?;
+                    if let Some(reason) = deferral.refusal(i == 1, special) {
                         reject_query!(
-                            "outbound message #1 on account {workchain_id}:{account_addr:x} \
-                            must not be deferred (the first message cannot be deferred unless \
-                            some previous messages are deferred)",
+                            "outbound message #{i} on account {workchain_id}:{account_addr:x} must not be deferred: {reason}",
                         )
                     }
-                    let _ = base.result.account_expected_defer_all_messages.insert(account_addr.clone());
-                } else if addr_contains {
+                    deferral.defer_all = true;
+                } else if deferral.defer_all {
                     reject_query!(
                         "outbound message #{i} on account {workchain_id}:{account_addr:x} \
                         must be deferred because this account has earlier messages in DispatchQueue",
@@ -5887,6 +5919,7 @@ impl ValidateQuery {
         account_root: &mut Cell,
         account: Account,
         acc_block: AccountBlock,
+        mut deferral: AccountDeferral,
     ) -> Result<()> {
         // CHECK!(account.get_id(), Some(account_addr.as_slice().into()));
         let Some((min_trans_lt, _)) = acc_block.transactions().get_min(false)? else {
@@ -5929,6 +5962,7 @@ impl ValidateQuery {
                     trans.reference(0)?,
                     lt == min_trans_lt,
                     lt == max_trans_lt,
+                    &mut deferral,
                 )
             })
             .map_err(|err| {
@@ -5966,6 +6000,7 @@ impl ValidateQuery {
         engine: Arc<dyn EngineOperations>,
         base: Arc<ValidateBase>,
         libraries: Libraries,
+        manager: &MsgQueueManager,
         tasks: &mut TasksVec,
     ) -> Result<()> {
         // log::debug!(target: "validate_query", "({}): checking all transactions", base.next_block_descr);
@@ -5973,7 +6008,17 @@ impl ValidateQuery {
             &base.config_params,
             base.shard().is_masterchain(),
         )?;
+        let prior = manager.prev();
+        let queue = prior.out_queue_extra();
+        let over_soft_limit = prior.has_authenticated_queue_size()
+            && queue.out_queue_size > base.limits.out_msg_queue_size_soft_limit as usize;
         base.account_blocks.iterate_with_keys_and_aug(|account_addr, acc_block, _fee| {
+            let deferral = AccountDeferral::new(
+                queue.dispatch_queue().get_raw(&account_addr)?.is_some(),
+                base.result.accounts_with_dispatch_queue_diff.contains(&account_addr),
+                base.result.account_expected_defer_all_messages.contains(&account_addr),
+                over_soft_limit,
+            );
             let base = base.clone();
             let libraries = libraries.clone();
             let config = config.clone();
@@ -5989,6 +6034,7 @@ impl ValidateQuery {
                     &mut account_root,
                     account,
                     acc_block,
+                    deferral,
                 )
             });
             Ok(true)
@@ -7193,6 +7239,7 @@ impl ValidateQuery {
             self.engine.clone(),
             base.clone(),
             mc_data.libraries()?.clone(),
+            &manager,
             &mut tasks,
         )?;
 

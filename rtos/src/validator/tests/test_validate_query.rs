@@ -15,6 +15,26 @@ use rtos_block::{
 };
 
 #[test]
+fn account_deferral_matches_native_queue_context() {
+    // TOS ae2f4f74, OutMsgQueueLimits.SoftLimitOpensDeferral.
+    let empty = AccountDeferral::new(false, false, false, false);
+    assert!(empty.refusal(true, false).unwrap().contains("first message"));
+    assert!(empty.refusal(false, true).unwrap().contains("special accounts"));
+    assert_eq!(empty.refusal(false, false), None);
+    for permissive in [
+        AccountDeferral::new(false, false, false, true),
+        AccountDeferral::new(true, true, false, false),
+        AccountDeferral::new(false, true, true, false),
+    ] {
+        assert_eq!(permissive.refusal(true, true), None);
+    }
+
+    assert!(AccountDeferral::new(true, false, false, false).defer_all);
+    assert!(!AccountDeferral::new(true, true, false, false).defer_all);
+    assert!(AccountDeferral::new(true, true, true, false).defer_all);
+}
+
+#[test]
 fn dispatch_progress_uses_the_post_cleanup_queue_size() {
     // TOS ae2f4f74, SecurityBoundaries.DispatchCleanupAndRegrowth.
     let (old, post_cleanup, final_size, limit) = (2000, 800, 2100, 1000);
