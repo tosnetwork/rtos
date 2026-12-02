@@ -1,0 +1,93 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "baseline_rtos": "4b2f33f66ca06dd49937481a13c0e37d7b02e49c",
+  "source_archive": "/datax/rtos-conformance/2026-12-01-resume/shard-transition-corpus/split-prefix-01/input-manifest.json",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/shard-transition-corpus/shard-load-policy",
+  "source_hashes": {
+    "probe-contexts.jsonl": "8710d7bb1a6c09654e80495711cf745aedec7276ea60e25d3afbd7e4f9be5471",
+    "probe-cpp-effects.jsonl": "18afbbf1f185294eb1900a233a7ce7a12a8eb3c65eaa0c4739c8f66b3f74f40e",
+    "probe-baseline-effects.jsonl": "a3b0df0b0a20c6466c6d765883d85e9bcae2ba3c67e4554474576194f4d87534",
+    "probe-build-command.json": "9eadb1577604c6fa590939a932cc4500eff7967275301290dbfcec001be5c6ae",
+    "probe-targets.txt": "2137f7756e485695fdcce8145e7874775f0d957d5ba0323f2ab7761281b27a41",
+    "probe-mutations.txt": "5b7b9a291032f6cc5e5abcf7dd6dfb0e10469b2d1bba44d6041cec923202750c",
+    "probe-export.log": "ef66a483968fa236873ff5408f169013d5f06da8d6b9a400c3a93f55adcd8fc1"
+  },
+  "cases": [
+    {
+      "id": "base-15:invert_want_split",
+      "block_id": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 15,
+        "root_hash": "E6FEFBC017E9F6D7EC43231BC65209831D6B0117B400607336572D3D22ABA4DE",
+        "file_hash": "CE788A58CEEC17FA272D7B1232C5D7E88DE61CE494F41FA64187319C2C481A01"
+      },
+      "signature_bypass": false,
+      "reference_effect": {
+        "outcome": "rejected",
+        "reason": "unclassified"
+      },
+      "original_rust_effect": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796168873000
+      }
+    },
+    {
+      "id": "base-15:invert_want_merge",
+      "block_id": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 15,
+        "root_hash": "749F6A1B136571FE761991EA789E44E4CD5D66B04670F0E21EA1FB15EC85EEB5",
+        "file_hash": "F9DC1C1E51793411F1CFECB207431414266B61C23682FB374AB158FBDF07A8FC"
+      },
+      "signature_bypass": false,
+      "reference_effect": {
+        "outcome": "rejected",
+        "reason": "unclassified"
+      },
+      "original_rust_effect": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796168873000
+      }
+    },
+    {
+      "id": "mc-15:invert_want_split",
+      "block_id": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 15,
+        "root_hash": "23C48B81AF05EC736B414DF5774CAD56AA110BA7EBB4CD99B88141DCFB62CD44",
+        "file_hash": "57AC8E6F21D2CE8EAC252D2BC56ECE9D31BC59B20BA39296011DEAB8A03F6399"
+      },
+      "signature_bypass": false,
+      "reference_effect": {
+        "outcome": "rejected",
+        "reason": "unclassified"
+      },
+      "original_rust_effect": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796168872000
+      }
+    },
+    {
+      "id": "mc-15:invert_want_merge",
+      "block_id": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 15,
+        "root_hash": "9EBD89E230E7FB33C92104F6D3E34A9AD2F5A4247A92D241699074E7C53296FF",
+        "file_hash": "6B60C17765540CE51671AA1BBC4FFA1735E63AE8CB81D59C8B66943E1C4E2C2E"
+      },
+      "signature_bypass": false,
+      "reference_effect": {
+        "outcome": "rejected",
+        "reason": "unclassified"
+      },
+      "original_rust_effect": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796168872000
+      }
+    }
+  ]
+}

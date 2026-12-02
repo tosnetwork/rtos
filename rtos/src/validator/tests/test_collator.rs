@@ -41,6 +41,36 @@ use storage::{
     types::BlockMeta,
 };
 
+#[test]
+fn native_shard_load_history_bits() {
+    use ParamLimitIndex::{Normal, Soft, Underload};
+
+    for (class, dispatch_full, slow, queue, expected) in [
+        (Underload, false, false, 2047, (false, true)),
+        (Underload, false, false, 2048, (false, false)),
+        (Underload, true, false, 2047, (true, false)),
+        (Underload, false, true, 2047, (true, false)),
+        (Normal, false, false, 4095, (false, false)),
+        (Normal, false, false, 4096, (true, false)),
+        (Normal, false, false, 100_000, (true, false)),
+        (Normal, false, false, 100_001, (false, false)),
+        (Soft, false, false, 100_000, (true, false)),
+        (Soft, false, false, 100_001, (false, false)),
+    ] {
+        assert_eq!(shard_load_bits(class, dispatch_full, slow, queue), expected);
+    }
+}
+
+#[test]
+fn native_shard_load_flags_from_candidate_state() {
+    let threshold = 0x00ff_ffff;
+    let below_threshold = threshold ^ (1 << 16);
+    assert_eq!(shard_load_flags(below_threshold, below_threshold, 0, 5), (false, false));
+    assert_eq!(shard_load_flags(threshold, threshold, 2, 5), (true, false));
+    assert_eq!(shard_load_flags(0, threshold, 2, 5), (false, true));
+    assert_eq!(shard_load_flags(0, threshold, 3, 5), (false, false));
+}
+
 async fn deadline_fixture_collator() -> Result<(Collator, BlockIdExt)> {
     let bundle = Arc::new(
         CollatorTestBundle::build_with_zero_state(

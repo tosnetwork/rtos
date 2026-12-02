@@ -1274,3 +1274,8 @@ validator prunes the prior-state proofs, so a split child can omit the
 sibling's dispatch queue. The export retains the archived block and
 reconstructs collated time from the header's seconds. Shard signatures remain
 enabled for validation.
+
+The native shard-load family replays workchain and masterchain headers with
+one load flag inverted. Each candidate retains the original queue, load
+history, and prior-state proofs. The C++ validator rejects the changed flag
+when it disagrees with the committed state.
