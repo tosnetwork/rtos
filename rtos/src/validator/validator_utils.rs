@@ -16,10 +16,10 @@ use crate::{engine_traits::EngineOperations, shard_state::ShardStateStuff};
 #[cfg(test)]
 use rtos_api::ton::engine::validator::validator::groupmember::GroupMember;
 use rtos_block::{
-    error, fail, BlockIdExt, BlockSignatures, BlockSignaturesPure, BuilderData, ConfigParams,
-    CryptoSignature, CryptoSignaturePair, KeyId, Result, Serializable, Sha256, ShardIdent,
-    SigPubKey, UInt256, ValidatorBaseInfo, ValidatorDescr, ValidatorSet, WorkchainDescr,
-    Workchains,
+    error, fail, BlockIdExt, BlockSignatures, BlockSignaturesPure, BuilderData, Coins,
+    ConfigParamEnum, ConfigParams, CryptoSignature, CryptoSignaturePair, KeyId, Result,
+    Serializable, Sha256, ShardIdent, SigPubKey, UInt256, ValidatorBaseInfo, ValidatorDescr,
+    ValidatorSet, WorkchainDescr, Workchains,
 };
 use secrets_vault::vault_block::get_key_option_factory;
 use std::{
@@ -27,6 +27,20 @@ use std::{
     hash::Hash,
     sync::Arc,
 };
+
+pub(super) fn block_creation_reward(config: &ConfigParams, shard: &ShardIdent) -> Result<Coins> {
+    let Some(ConfigParamEnum::ConfigParam14(param)) = config.config(14)? else {
+        return Ok(Coins::zero());
+    };
+    let fees = param.block_create_fees;
+    if shard.is_masterchain() {
+        Ok(fees.masterchain_block_fee)
+    } else if shard.is_base_workchain() {
+        Ok(fees.basechain_block_fee >> shard.prefix_len())
+    } else {
+        Ok(Coins::zero())
+    }
+}
 
 pub fn sigpubkey_to_publickey(k: &SigPubKey) -> PublicKey {
     get_key_option_factory().from_public_key(k.key_bytes())

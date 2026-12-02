@@ -34,7 +34,7 @@ use crate::{
         dependency_deadline::DependencyDeadline,
         out_msg_queue::{MsgQueueManager, OutMsgQueueInfoStuff, StatesManager},
         state_resolver_cache::{self, StateResolverCache},
-        validator_utils::calc_subset_for_masterchain,
+        validator_utils::{block_creation_reward, calc_subset_for_masterchain},
         BlockCandidate, McData,
     },
     CHECK,
@@ -2527,9 +2527,10 @@ impl ValidateQuery {
                 )
             }
         }
-        let create_fee =
-            base.config_params.block_create_fees(base.shard().is_masterchain()).unwrap_or_default();
-        let create_fee = CurrencyCollection::from_coins(create_fee >> base.shard().prefix_len());
+        let create_fee = CurrencyCollection::from_coins(block_creation_reward(
+            &base.config_params,
+            base.shard(),
+        )?);
         if base.value_flow.created != create_fee {
             reject_query!(
                 "ValueFlow of block {} declares block creation fee {}, \

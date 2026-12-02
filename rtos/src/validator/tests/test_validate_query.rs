@@ -10,9 +10,36 @@
  */
 use super::*;
 use rtos_block::{
-    BuilderData, ConfigParam0, ConfigParam15, FutureSplitMerge, IBitstring, MsgAddressInt,
-    ShardDescr, StateInit,
+    BlockCreateFees, BuilderData, ConfigParam0, ConfigParam14, ConfigParam15, FutureSplitMerge,
+    IBitstring, MsgAddressInt, ShardDescr, StateInit,
 };
+
+#[test]
+fn block_creation_reward_matches_native_workchain_rule() {
+    let mut config = ConfigParams::default();
+    assert_eq!(block_creation_reward(&config, &ShardIdent::MASTERCHAIN).unwrap(), Coins::zero());
+
+    config
+        .set_config(ConfigParamEnum::ConfigParam14(ConfigParam14 {
+            block_create_fees: BlockCreateFees {
+                masterchain_block_fee: 19.into(),
+                basechain_block_fee: 11.into(),
+            },
+        }))
+        .unwrap();
+    let base_left = ShardIdent::with_tagged_prefix(0, 0x4000_0000_0000_0000).unwrap();
+    let other_full = ShardIdent::with_workchain_id(1).unwrap();
+    let other_left = ShardIdent::with_tagged_prefix(1, 0x4000_0000_0000_0000).unwrap();
+    for (shard, amount) in [
+        (ShardIdent::MASTERCHAIN, 19),
+        (ShardIdent::BASE_WORKCHAIN, 11),
+        (base_left, 5),
+        (other_full, 0),
+        (other_left, 0),
+    ] {
+        assert_eq!(block_creation_reward(&config, &shard).unwrap(), Coins::from(amount));
+    }
+}
 
 #[test]
 fn account_deferral_matches_native_queue_context() {

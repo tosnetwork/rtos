@@ -1,0 +1,62 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "profile": "Isolated native TOS network, global ID 130219, basechain and standard workchain 1 both active at depth zero.",
+  "scope": "Finalized workchain 0 and 1 blocks of seqno 1. ConfigParam 14 has a nonzero basechain reward. Its basechain rate is reserved for workchain 0.",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/shard-transition-corpus/native-block-creation-rewards/native-two-workchain",
+  "cases": [
+    {
+      "id": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 1,
+        "root_hash": "5AB7C83E204C0E93B2E8B52E1AE4A193666A4804DE7CA50718793055919D2F90",
+        "file_hash": "061D9ED937B7BE9FF313D5FF1038516D3E826652BCFBAE58DF18B5734615619B"
+      },
+      "previous": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 0,
+        "root_hash": "CCB72A25ABF364785B2F1F72A6220D453DEB949CC172DC911D35A08B6FC6FE29",
+        "file_hash": "967C34FAFAB75833AF28EDA1AEE4B9288E7E4C429B12542053D8CB1B8C331A30"
+      },
+      "masterchain_anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 3,
+        "root_hash": "D669FC26006BC453644E5B3F877525FCFD7CB56517C81DFD0DB85687EBC6E3CF",
+        "file_hash": "5AD7896C8129DFA8B4B6B90A9C515C53011393ECD22DD29D228B2A555EAF3D6C"
+      }
+    },
+    {
+      "id": {
+        "workchain": 1,
+        "shard": "8000000000000000",
+        "seqno": 1,
+        "root_hash": "096E0B401D30AB5A52EB76325177DBC0B7C494E25D4E0BA76C0E31051A15F699",
+        "file_hash": "440F8A7B26E24CAA08C75B79D125A266D9AA017FDF93D815B664CE1FADE3642D"
+      },
+      "previous": {
+        "workchain": 1,
+        "shard": "8000000000000000",
+        "seqno": 0,
+        "root_hash": "45E490C0E4504C89A7ED4746CF20B49497FEB392FC99A57491E20FF808E0DBC6",
+        "file_hash": "F92742A66B8FD9D4CAFC25A7C9917DAFDC1A452946FD67D617A1349E0CDF884E"
+      },
+      "masterchain_anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 3,
+        "root_hash": "D669FC26006BC453644E5B3F877525FCFD7CB56517C81DFD0DB85687EBC6E3CF",
+        "file_hash": "5AD7896C8129DFA8B4B6B90A9C515C53011393ECD22DD29D228B2A555EAF3D6C"
+      }
+    }
+  ],
+  "source_hashes": {
+    "run_control.py": "9109fa838fb9cb8e73b499e3770f926e6a1095431d82d4101738920899fcccb3",
+    "command.txt": "b397b84a0a6ccbd8c0986019f7f4f998493f618a43054d01069fbd87540d1ad9",
+    "finalized.jsonl": "bfb90ca67193336575dd8cbce4f218926ff6b40bdc41518e99310addd1becb55",
+    "maintained-contexts.jsonl": "996310274d4bb9d0f1030bb1074bc6a44696f8ef1e7ecccfab9e7eb55794ad2f",
+    "cpp.jsonl": "d93171d5c6ece7c5ead2f985fa3c9306fc4e32ab560626a5909ea6cb5e03e7a4",
+    "base-rust.jsonl": "66ca214b6a95b2f955aaf051ad3b24cab500c7fed31b2ca0f69349dc76226d27"
+  }
+}
