@@ -31,7 +31,7 @@ use crate::{
         consensus::ResolverPurpose,
         out_msg_queue::{MsgQueueManager, OutMsgQueueInfoStuff, StatesManager},
         state_resolver_cache::{self, StateResolverCache},
-        validator_utils::{calc_subset_for_masterchain, PrevBlockHistory},
+        validator_utils::{block_creation_reward, calc_subset_for_masterchain, PrevBlockHistory},
         BlockCandidate, CollatorSettings, McData,
     },
     CHECK,
@@ -3242,10 +3242,9 @@ impl Collator {
     ) -> Result<()> {
         log::trace!("{}: update_value_flow", self.collated_block_descr);
 
+        collator_data.value_flow.created.coins =
+            block_creation_reward(collator_data.config.raw_config(), &self.shard)?;
         if self.shard.is_masterchain() {
-            collator_data.value_flow.created.coins =
-                collator_data.config.raw_config().block_create_fees(true)?;
-
             collator_data.value_flow.recovered = collator_data.value_flow.created.clone();
             collator_data.value_flow.recovered.add(&collator_data.value_flow.fees_collected)?;
             collator_data
@@ -3286,10 +3285,6 @@ impl Collator {
                 );
                 collator_data.value_flow.minted = CurrencyCollection::default();
             }
-        } else {
-            collator_data.value_flow.created.coins =
-                collator_data.config.raw_config().block_create_fees(false)?;
-            collator_data.value_flow.created.coins >>= self.shard.prefix_len();
         }
         collator_data.value_flow.from_prev_blk = prev_data.total_balance().clone();
         Ok(())
