@@ -59,6 +59,17 @@ fn only_validated_dequeue_descriptors_count_as_dispatch_cleanup() {
 }
 
 #[test]
+fn implicit_emission_requires_absence_on_the_wire() {
+    let mut envelope = MsgEnvelope::default();
+    let hash = UInt256::default();
+    assert!(ValidateQuery::require_implicit_emission_time(&envelope, &hash).is_ok());
+    for time in [0, 91] {
+        envelope.set_emitted_lt_opt(Some(time));
+        assert!(ValidateQuery::require_implicit_emission_time(&envelope, &hash).is_err());
+    }
+}
+
+#[test]
 fn outbound_enqueue_lt_matches_native_rules() {
     let start = 7_000_000;
     for msg in [OutMsg::New(Default::default()), OutMsg::DeferredTransit(Default::default())] {
