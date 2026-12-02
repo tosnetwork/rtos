@@ -15,6 +15,50 @@ use rtos_block::{
 };
 
 #[test]
+fn dispatch_progress_uses_the_post_cleanup_queue_size() {
+    // TOS ae2f4f74, SecurityBoundaries.DispatchCleanupAndRegrowth.
+    let (old, post_cleanup, final_size, limit) = (2000, 800, 2100, 1000);
+    assert!(ValidateQuery::dispatch_progress_required(old, post_cleanup, limit));
+    assert!(!ValidateQuery::dispatch_progress_required(old, final_size, limit));
+    assert!(ValidateQuery::dispatch_progress_required(old, limit, limit));
+    assert!(!ValidateQuery::dispatch_progress_required(old, limit + 1, limit));
+    assert!(ValidateQuery::dispatch_progress_required(limit, 2000, limit));
+}
+
+#[test]
+fn only_validated_dequeue_descriptors_count_as_dispatch_cleanup() {
+    let ordinary = OutMsg::Dequeue(Default::default());
+    let short = OutMsg::DequeueShort(Default::default());
+    let immediate = OutMsg::DequeueImmediate(Default::default());
+    let requeued = OutMsg::TransitRequeued(Default::default());
+    assert!(ValidateQuery::is_pre_dispatch_cleanup(true, &ordinary));
+    assert!(ValidateQuery::is_pre_dispatch_cleanup(true, &short));
+    assert!(!ValidateQuery::is_pre_dispatch_cleanup(true, &immediate));
+    assert!(!ValidateQuery::is_pre_dispatch_cleanup(true, &requeued));
+    assert!(!ValidateQuery::is_pre_dispatch_cleanup(false, &ordinary));
+}
+
+#[test]
+fn outbound_queue_decoder_distinguishes_missing_size_from_zero() {
+    let encoded = rtos_block::OutMsgQueueInfo::default().serialize().unwrap();
+    let info = rtos_block::OutMsgQueueInfo::construct_from_cell(encoded).unwrap();
+    assert!(info.has_recorded_queue_size());
+    assert_eq!(info.extra().out_queue_size(), 0);
+
+    let mut encoded = BuilderData::new();
+    rtos_block::OutMsgQueue::default().write_to(&mut encoded).unwrap();
+    rtos_block::ProcessedInfo::default().write_to(&mut encoded).unwrap();
+    encoded.append_bit_one().unwrap();
+    encoded.append_bits(0, 4).unwrap();
+    rtos_block::DispatchQueue::default().write_to(&mut encoded).unwrap();
+    encoded.append_bit_zero().unwrap();
+    let info =
+        rtos_block::OutMsgQueueInfo::construct_from_cell(encoded.into_cell().unwrap()).unwrap();
+    assert!(!info.has_recorded_queue_size());
+    assert_eq!(info.extra().out_queue_size(), 0);
+}
+
+#[test]
 fn shard_forecast_matches_tos_rules() {
     for row in include_str!("shard_forecast_cases.tsv").lines().filter(|row| !row.starts_with('#'))
     {
