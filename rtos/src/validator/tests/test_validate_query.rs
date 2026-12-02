@@ -76,6 +76,24 @@ fn shard_forecast_matches_tos_rules() {
     }
 }
 
+#[test]
+fn shard_forecast_rejects_unknown_workchain() {
+    let shard = ShardIdent::with_prefix_len(1, 0, 0).unwrap();
+    let info = McShardRecord::from_shard_descr(
+        shard,
+        ShardDescr {
+            split_merge_at: FutureSplitMerge::Split { split_utime: 100, interval: 20 },
+            ..Default::default()
+        },
+    );
+    let error =
+        ValidateQuery::check_shard_forecast(119, &info, None, Some(&info), None).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<NodeError>(),
+        Some(NodeError::ValidatorReject(message)) if message.contains("in unknown workchain")
+    ));
+}
+
 /// A configuration the reference accepts (`workchain-base-original-r0` in the
 /// block crate's configuration corpus).
 fn base_config() -> ConfigParams {
