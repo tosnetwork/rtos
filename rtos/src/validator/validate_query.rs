@@ -2512,7 +2512,7 @@ impl ValidateQuery {
                 base.block_id()
             )
         }
-        if !base.value_flow.minted.is_zero()? {
+        if base.shard().is_masterchain() {
             let to_mint = Self::compute_minted_amount(&base).map_err(|err| {
                 error!(
                     "cannot compute the correct amount of extra currencies to be minted : {}",
