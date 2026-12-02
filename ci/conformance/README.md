@@ -1266,3 +1266,9 @@ capture kept the nodes running for 90 seconds following the successful
 queue key to the proved return message and its destination ProcessedUpto entry.
 The control covers WC44 and MC24, and the mixed case covers WC35 and MC16.
 In the mixed case MC16 registers WC36, the immediate descendant of WC35.
+
+The native shard-split family starts with WC324, the last block before the
+first workchain split in an isolated four-node C++ run. It validates deferred
+outbound messages using the prior-state proofs pruned by the C++ validator.
+The proof export retains the archived block and reconstructs collated time
+from the header's seconds. Shard signatures remain enabled for validation.

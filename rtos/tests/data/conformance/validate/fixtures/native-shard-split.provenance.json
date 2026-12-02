@@ -1,0 +1,45 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "baseline_rtos": "aa4b46344d9121ba3a37c8f12ebdd1ce129c155a",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/shard-transition-corpus",
+  "source_hashes": {
+    "graph-export/graph-driver.inc": "16179c16a3cc712845cad756b4c05bdc1335815805fb3231363964bdf947f716",
+    "split-prefix-01/input-manifest.json": "fc06714c1c75c7d921d84f74515d90c61ac35da8e5d112995b72eae5685de810",
+    "split-prefix-01/transition-identities.jsonl": "7cf98a38d329c6b0b469443fa4dd1372480c79e606a1c14df1ab448162ebbd05",
+    "split-prefix-01/contexts.jsonl": "8aebb87d922a489a71815c5f71f8f6fe6543a9c31a1522f5a398e0249899bb93",
+    "split-prefix-01/cpp-effects.jsonl": "5f7ed84becc5c76ad534ff6d42adf69a00b56e99957cb51a3a42bd7b0160a2da",
+    "split-prefix-01/rust-effects.jsonl": "a573292b8dd51a131e91c52da5cb1063af66775a65b90eb01f2630481eaa3352"
+  },
+  "capture": "Isolated four-C++-validator shard-bench archive, matching initial and recovered state roots.",
+  "proof": "Prior-state Merkle proofs tracked and pruned by the pinned C++ validator. Archived block BOCs are retained byte-for-byte. Collated time uses header seconds multiplied by 1000.",
+  "candidates": [
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 324,
+        "root_hash": "8CCA10F387006555A5FEA0680E89D3748CE737F2984225946D0056C213F8199B",
+        "file_hash": "FF9FF8EF8BEE35F8336C90B160B27A439875C40937B0AEE7CAD793502C3D34B8"
+      },
+      "master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 323,
+        "root_hash": "546A54E4B502AB8D424328799318BE5D1898E33C08ADE0EC1B256C99645467F7",
+        "file_hash": "F60D729221172BF48C96DDEC740751038E5201F1E57892853A763960B6FEDBCB"
+      },
+      "before_split": true,
+      "after_split": false,
+      "after_merge": false,
+      "prev": [
+        {
+          "workchain": 0,
+          "shard": "8000000000000000",
+          "seqno": 323,
+          "root_hash": "BAA05992B69A7402FD29413BA90C8963558D19A2913A9B87E0C535FB3A4605E3",
+          "file_hash": "AEA27522F58623F9C4399143E9F2B92172D0D6C181982AE0EAA817869922F014"
+        }
+      ]
+    }
+  ]
+}
