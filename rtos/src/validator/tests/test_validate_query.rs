@@ -59,6 +59,55 @@ fn only_validated_dequeue_descriptors_count_as_dispatch_cleanup() {
 }
 
 #[test]
+fn special_message_shape_matches_native_flags_time_and_payload() {
+    let mut info = BlockInfo::default();
+    info.set_gen_utime(100);
+    info.set_start_lt(7_000_000);
+    let header = InternalMessageHeader {
+        bounce: true,
+        created_at: info.gen_utime(),
+        created_lt: info.start_lt(),
+        ..Default::default()
+    };
+    let message = Message::with_int_header(header);
+    let mut envelope = MsgEnvelope::default();
+    let validate = |env: &MsgEnvelope, msg: &Message| {
+        ValidateQuery::check_special_message_shape(env, msg, &info).is_ok()
+    };
+    assert!(validate(&envelope, &message));
+
+    let mut changed = message.clone();
+    changed.int_header_mut().unwrap().ihr_disabled = false;
+    assert!(!validate(&envelope, &changed));
+    changed = message.clone();
+    changed.int_header_mut().unwrap().bounce = false;
+    assert!(!validate(&envelope, &changed));
+    changed = message.clone();
+    changed.int_header_mut().unwrap().bounced = true;
+    assert!(!validate(&envelope, &changed));
+    changed = message.clone();
+    changed.int_header_mut().unwrap().created_at += 1;
+    assert!(!validate(&envelope, &changed));
+    changed = message.clone();
+    changed.int_header_mut().unwrap().created_lt += 1;
+    assert!(!validate(&envelope, &changed));
+    changed = message.clone();
+    changed.set_state_init(StateInit::default());
+    assert!(!validate(&envelope, &changed));
+
+    let mut cell = BuilderData::new();
+    message.header().write_to(&mut cell).unwrap();
+    cell.append_bit_bool(false).unwrap();
+    cell.append_bit_bool(true).unwrap();
+    cell.checked_append_reference(Cell::default()).unwrap();
+    let referenced_body = Message::construct_from_cell(cell.into_cell().unwrap()).unwrap();
+    assert!(!validate(&envelope, &referenced_body));
+
+    envelope.set_metadata(0, Some(MsgMetadata::default()));
+    assert!(!validate(&envelope, &message));
+}
+
+#[test]
 fn implicit_emission_requires_absence_on_the_wire() {
     let mut envelope = MsgEnvelope::default();
     let hash = UInt256::default();

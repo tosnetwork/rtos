@@ -48,13 +48,14 @@ use rtos_block::{
     BlockError, BlockExtra, BlockIdExt, BlockInfo, BlockLimits, Cell, CellType, Coins,
     ConfigParamEnum, ConfigParams, ConsensusExtraData, Counters, CreatorStats, CurrencyCollection,
     DepthBalanceInfo, Deserializable, EnqueuedMsg, ExceptionCode, FundamentalSmcAddresses,
-    GlobalCapabilities, HashmapAugType, HashmapType, InMsg, InMsgDescr, KeyExtBlkRef, KeyMaxLt,
-    LibDescr, Libraries, McBlockExtra, McShardRecord, McStateExtra, MerkleProof, MerkleUpdate,
-    Message, MsgAddressInt, MsgEnvelope, MsgMetadata, OutMsg, OutMsgDescr, OutMsgQueueKey, Result,
-    Serializable, ShardAccount, ShardAccountBlocks, ShardAccounts, ShardFeeCreated, ShardHashes,
-    ShardIdent, ShardStateUnsplit, SizeLimitsConfig, SliceData, StateInitLib, TopBlockDescrSet,
-    TrComputePhase, Transaction, TransactionDescr, UInt15, UInt256, ValidatorSet, ValueFlow,
-    WcSplitMergeTimings, WorkchainDescr, INVALID_WORKCHAIN_ID, MASTERCHAIN_ID, MAX_SPLIT_DEPTH,
+    GlobalCapabilities, HashmapAugType, HashmapType, InMsg, InMsgDescr, InternalMessageHeader,
+    KeyExtBlkRef, KeyMaxLt, LibDescr, Libraries, McBlockExtra, McShardRecord, McStateExtra,
+    MerkleProof, MerkleUpdate, Message, MsgAddressInt, MsgEnvelope, MsgMetadata, OutMsg,
+    OutMsgDescr, OutMsgQueueKey, Result, Serializable, ShardAccount, ShardAccountBlocks,
+    ShardAccounts, ShardFeeCreated, ShardHashes, ShardIdent, ShardStateUnsplit, SizeLimitsConfig,
+    SliceData, StateInitLib, TopBlockDescrSet, TrComputePhase, Transaction, TransactionDescr,
+    UInt15, UInt256, ValidatorSet, ValueFlow, WcSplitMergeTimings, WorkchainDescr,
+    INVALID_WORKCHAIN_ID, MASTERCHAIN_ID, MAX_SPLIT_DEPTH,
 };
 #[cfg(feature = "xp25")]
 use rtos_block::{ShardDescr, SHARD_FULL};
@@ -6230,6 +6231,31 @@ impl ValidateQuery {
         Ok(())
     }
 
+    fn check_special_message_shape<'a>(
+        env: &MsgEnvelope,
+        msg: &'a Message,
+        info: &BlockInfo,
+    ) -> Result<&'a InternalMessageHeader> {
+        let hash = env.message_hash();
+        let Some(header) = msg.int_header() else {
+            reject_query!("InMsg of special message with hash {hash:x} has wrong header");
+        };
+        if env.metadata().is_some() {
+            reject_query!("special message with hash {hash:x} has metadata");
+        }
+        if !header.ihr_disabled || !header.bounce || header.bounced {
+            reject_query!("special message with hash {hash:x} has invalid flags");
+        }
+        if header.created_at != info.gen_utime() || header.created_lt != info.start_lt() {
+            reject_query!("special message with hash {hash:x} has invalid creation time");
+        }
+        // Native special messages end in two zero bits for absent StateInit and an empty inline body.
+        if msg.state_init().is_some() || msg.body_to_ref() == Some(true) || msg.has_body() {
+            reject_query!("special message with hash {hash:x} has a non-empty body");
+        }
+        Ok(header)
+    }
+
     fn check_special_message(
         base: &ValidateBase,
         in_msg: Option<&InMsg>,
@@ -6268,10 +6294,7 @@ impl ValidateQuery {
         }
 
         let msg = env.read_message()?;
-        // CHECK!(tlb::unpack(cs, info));  // this has been already checked for all InMsgDescr
-        let Some(header) = msg.int_header() else {
-            reject_query!("InMsg of special message with hash {msg_hash:x} has wrong header")
-        };
+        let header = Self::check_special_message_shape(&env, &msg, &base.info)?;
         if header.src.rewrite_pfx().is_some() {
             reject_query!(
                 "source address of message {msg_hash:x} contains anycast info - it is not supported"
@@ -6353,9 +6376,6 @@ impl ValidateQuery {
             )
         }
 
-        if msg.has_body() {
-            reject_query!("special message with hash {:x} has a non-empty body", msg_hash)
-        }
         Ok(())
     }
 
