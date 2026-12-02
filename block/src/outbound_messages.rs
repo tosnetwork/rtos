@@ -431,10 +431,18 @@ impl OutMsgQueueExtra {
 
 impl Serializable for OutMsgQueueExtra {
     fn write_to(&self, cell: &mut BuilderData) -> Result<()> {
+        self.write_with_size_presence(cell, true)
+    }
+}
+
+impl OutMsgQueueExtra {
+    fn write_with_size_presence(&self, cell: &mut BuilderData, present: bool) -> Result<()> {
         cell.append_bits(0, 4)?; // tag 0
         self.dispatch_queue.write_to(cell)?;
-        cell.append_bit_one()?; // has size
-        cell.append_bits(self.out_queue_size, 48)?; // uint48
+        cell.append_bit_bool(present)?;
+        if present {
+            cell.append_bits(self.out_queue_size, 48)?; // uint48
+        }
         Ok(())
     }
 }
@@ -528,6 +536,12 @@ impl OutMsgQueueInfo {
         !self.size_omitted
     }
 
+    /// Omit the size when the governing configuration does not store it.
+    pub fn omit_queue_size(&mut self) {
+        self.size_omitted = true;
+        self.extra.out_queue_size = 0;
+    }
+
     pub fn merge_with(&mut self, other: &Self) -> Result<bool> {
         let mut result = self.out_queue.combine_with(&other.out_queue)?;
         if result {
@@ -542,8 +556,12 @@ impl Serializable for OutMsgQueueInfo {
     fn write_to(&self, cell: &mut BuilderData) -> Result<()> {
         self.out_queue.write_to(cell)?;
         self.proc_info.write_to(cell)?;
-        cell.append_bit_one()?; // has extra
-        self.extra.write_to(cell)?;
+        let has_size = self.has_recorded_queue_size();
+        let has_extra = has_size || !self.extra.dispatch_queue.is_empty();
+        cell.append_bit_bool(has_extra)?;
+        if has_extra {
+            self.extra.write_with_size_presence(cell, has_size)?;
+        }
         Ok(())
     }
 }

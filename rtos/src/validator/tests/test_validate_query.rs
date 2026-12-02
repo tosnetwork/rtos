@@ -76,6 +76,44 @@ fn outbound_queue_decoder_distinguishes_missing_size_from_zero() {
         rtos_block::OutMsgQueueInfo::construct_from_cell(encoded.into_cell().unwrap()).unwrap();
     assert!(!info.has_recorded_queue_size());
     assert_eq!(info.extra().out_queue_size(), 0);
+
+    let mut canonical = BuilderData::new();
+    rtos_block::OutMsgQueue::default().write_to(&mut canonical).unwrap();
+    rtos_block::ProcessedInfo::default().write_to(&mut canonical).unwrap();
+    canonical.append_bit_zero().unwrap();
+    assert_eq!(info.serialize().unwrap(), canonical.into_cell().unwrap());
+
+    let mut extra = rtos_block::OutMsgQueueExtra::default();
+    let mut account_queue = rtos_block::AccountDispatchQueue::default();
+    account_queue.insert(1, &rtos_block::EnqueuedMsg::default()).unwrap();
+    extra.dispatch_queue.set_augmentable(&AccountId::from([0; 32]), &account_queue).unwrap();
+    let mut info = rtos_block::OutMsgQueueInfo::with_params(
+        rtos_block::OutMsgQueue::default(),
+        rtos_block::ProcessedInfo::default(),
+        extra,
+    );
+    info.omit_queue_size();
+    let decoded =
+        rtos_block::OutMsgQueueInfo::construct_from_cell(info.serialize().unwrap()).unwrap();
+    assert!(!decoded.has_recorded_queue_size());
+    assert_eq!(decoded.extra().dispatch_queue, info.extra().dispatch_queue);
+}
+
+#[test]
+fn outbound_queue_hard_limit_matches_native_capacity_cases() {
+    let hard = 100;
+    for (next, prior, reject) in [
+        (0, Some(0), false),
+        (100, Some(40), false),
+        (101, Some(40), true),
+        (150, Some(150), false),
+        (120, Some(150), false),
+        (151, Some(150), true),
+        (150, None, true),
+        (100, None, false),
+    ] {
+        assert_eq!(ValidateQuery::outbound_queue_exceeds_hard_limit(next, hard, prior), reject);
+    }
 }
 
 #[test]

@@ -42,6 +42,15 @@ use storage::{
 };
 
 #[test]
+fn native_outbound_capacity_counts_pending_dispatch() {
+    assert!(!outbound_queue_reached_hard_limit(99, 0, 100));
+    assert!(outbound_queue_reached_hard_limit(100, 0, 100));
+    assert!(!outbound_queue_reached_hard_limit(95, 4, 100));
+    assert!(outbound_queue_reached_hard_limit(95, 5, 100));
+    assert!(outbound_queue_reached_hard_limit(1, usize::MAX, 100));
+}
+
+#[test]
 fn native_shard_load_history_bits() {
     use ParamLimitIndex::{Normal, Soft, Underload};
 
