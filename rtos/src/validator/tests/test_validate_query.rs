@@ -9,7 +9,72 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use super::*;
-use rtos_block::{BuilderData, ConfigParam0, ConfigParam15, IBitstring, MsgAddressInt, StateInit};
+use rtos_block::{
+    BuilderData, ConfigParam0, ConfigParam15, FutureSplitMerge, IBitstring, MsgAddressInt,
+    ShardDescr, StateInit,
+};
+
+#[test]
+fn shard_forecast_matches_tos_rules() {
+    for row in include_str!("shard_forecast_cases.tsv").lines().filter(|row| !row.starts_with('#'))
+    {
+        let fields = row.split_ascii_whitespace().collect::<Vec<_>>();
+        let [case, now, depth, max_split, predecessor, own_fsm, own_start, own_flags, sibling_fsm, sibling_start, sibling_flags, expected] =
+            fields.as_slice()
+        else {
+            panic!("invalid forecast case: {row}");
+        };
+        let depth = depth.parse().unwrap();
+        let shard = ShardIdent::with_prefix_len(depth, 0, 0).unwrap();
+        let record = |shard, fsm, start: &str, flags: &str| {
+            let start = start.parse().unwrap();
+            let split_merge_at = match fsm {
+                "none" => FutureSplitMerge::None,
+                "split" => FutureSplitMerge::Split { split_utime: start, interval: 20 },
+                "merge" => FutureSplitMerge::Merge { merge_utime: start, interval: 20 },
+                _ => panic!("{case}: unknown forecast {fsm}"),
+            };
+            McShardRecord::from_shard_descr(
+                shard,
+                ShardDescr {
+                    split_merge_at,
+                    want_merge: flags.contains('W'),
+                    before_split: flags.contains('S'),
+                    before_merge: flags.contains('M'),
+                    ..Default::default()
+                },
+            )
+        };
+        let info = record(shard.clone(), own_fsm, own_start, own_flags);
+        let prev = match *predecessor {
+            "same" => info.clone(),
+            "idle" => record(shard.clone(), "none", "0", "-"),
+            _ => panic!("{case}: unknown predecessor {predecessor}"),
+        };
+        let sibling = (*sibling_fsm != "absent")
+            .then(|| record(shard.sibling(), sibling_fsm, sibling_start, sibling_flags));
+        let wc = WorkchainDescr {
+            max_split: max_split.parse().unwrap(),
+            split_merge_timings: Some(WcSplitMergeTimings {
+                min_split_merge_interval: 10,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let outcome = ValidateQuery::check_shard_forecast(
+            now.parse().unwrap(),
+            &info,
+            sibling.as_ref(),
+            Some(&prev),
+            Some(&wc),
+        );
+        match *expected {
+            "accept" => assert!(outcome.is_ok(), "{case}: {outcome:?}"),
+            "reject" => assert!(outcome.is_err(), "{case} was accepted"),
+            _ => panic!("{case}: unknown expected result {expected}"),
+        }
+    }
+}
 
 /// A configuration the reference accepts (`workchain-base-original-r0` in the
 /// block crate's configuration corpus).

@@ -1,0 +1,24 @@
+# TOS ae2f4f74, ValidateQuery::check_one_shard, forecast rules only.
+# Flags: W = want_merge, S = before_split, M = before_merge. "-" = clear.
+# Inputs use min_split=0, min_interval=10, max_delay=1000; all windows last 20 seconds.
+# case now depth max_split predecessor own_fsm own_start own_flags sibling_fsm sibling_start sibling_flags result
+split-before-expiry       119 1 3 same   split 100 -  absent   0 -  accept
+split-at-expiry           120 1 3 same   split 100 -  absent   0 -  reject
+split-after-expiry        121 1 3 same   split 100 -  absent   0 -  reject
+inherited-merge-at-expiry 120 1 3 same   merge 100 W  merge  100 W  reject
+inherited-merge-ongoing   119 1 3 same   merge 100 W  merge  100 W  accept
+inherited-sibling-split   118 1 3 same   merge 100 W  merge  100 WS reject
+inherited-missing-sibling 118 1 3 same   merge 100 W  absent   0 -  reject
+fresh-voluntary-merge     100 1 3 idle   merge 110 W  none     0 W  accept
+fresh-own-before-split    100 1 3 idle   merge 110 WS none     0 W  reject
+fresh-sibling-before-split 100 1 3 idle  merge 110 W  none     0 WS reject
+fresh-forced-merge        100 2 1 idle   merge 110 -  none     0 -  accept
+forced-missing-sibling    100 2 1 idle   merge 110 -  absent   0 -  reject
+forced-sibling-splitting  100 2 1 idle   merge 110 -  none     0 S  reject
+ready-at-both-starts      100 1 3 same   merge 100 WM merge  100 WM accept
+ready-after-both-starts   102 1 3 same   merge 100 WM merge  101 WM accept
+ready-before-own-start    100 1 3 same   merge 101 WM merge   99 WM reject
+ready-before-sibling-start 100 1 3 same  merge  99 WM merge  101 WM reject
+ready-sibling-unannounced 100 1 3 same   merge 100 WM none     0 WM reject
+ready-sibling-not-ready   100 1 3 same   merge 100 WM merge  100 W  reject
+owner-merge-flag-at-start 100 1 3 same   merge 100 W  merge  101 W  accept
