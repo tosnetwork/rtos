@@ -3203,6 +3203,20 @@ impl ValidateQuery {
                     out_msg_id
                 )
             }
+            let emitted_lt = match enq.emitted_lt() {
+                0 => enq.message().created_lt().ok_or_else(|| {
+                    error!("outbound queue message {out_msg_id:x} has no created_lt")
+                })?,
+                lt => lt,
+            };
+            let enqueued_lt = enq.enqueued_lt();
+            let start_lt = base.info.start_lt();
+            if !Self::outbound_enqueue_lt_matches(&out_msg, emitted_lt, enqueued_lt, start_lt) {
+                reject_query!(
+                    "Outbound queue entry {out_msg_id:x} has inconsistent time for tag {}: emitted_lt={emitted_lt}, enqueued_lt={enqueued_lt}, start_lt={start_lt}",
+                    out_msg.tag()
+                );
+            }
         };
         if enq.message_hash() != out_msg_id.hash {
             reject_query!(
@@ -3228,6 +3242,20 @@ impl ValidateQuery {
 
     fn is_pre_dispatch_cleanup(dequeue: bool, out_msg: &OutMsg) -> bool {
         dequeue && matches!(out_msg, OutMsg::Dequeue(_) | OutMsg::DequeueShort(_))
+    }
+
+    fn outbound_enqueue_lt_matches(
+        out_msg: &OutMsg,
+        emitted_lt: u64,
+        enqueued_lt: u64,
+        block_start_lt: u64,
+    ) -> bool {
+        emitted_lt <= enqueued_lt
+            && match out_msg {
+                OutMsg::New(_) | OutMsg::DeferredTransit(_) => emitted_lt == enqueued_lt,
+                OutMsg::Transit(_) | OutMsg::TransitRequeued(_) => enqueued_lt == block_start_lt,
+                _ => false,
+            }
     }
 
     async fn recover_previous_outbound_queue_size(

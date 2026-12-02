@@ -549,8 +549,9 @@ impl CollatorData {
         requeue: bool,
         from_dispatch_queue: bool,
     ) -> Result<()> {
-        let lt = self.start_lt()?.max(enq.lt());
-        let (new_enq, transit_fee) = enq.next_hop(shard, lt, &self.config, from_dispatch_queue)?;
+        let enqueued_lt = if from_dispatch_queue { enq.emitted_lt() } else { self.start_lt()? };
+        let (new_enq, transit_fee) =
+            enq.next_hop(shard, enqueued_lt, &self.config, from_dispatch_queue)?;
         let in_msg = if from_dispatch_queue {
             log::debug!(
                 "{}: enqueueing message from dispatch queue {:x}, emitted_lt={}",

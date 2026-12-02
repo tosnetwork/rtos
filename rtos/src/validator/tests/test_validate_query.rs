@@ -59,6 +59,34 @@ fn only_validated_dequeue_descriptors_count_as_dispatch_cleanup() {
 }
 
 #[test]
+fn outbound_enqueue_lt_matches_native_rules() {
+    let start = 7_000_000;
+    for msg in [OutMsg::New(Default::default()), OutMsg::DeferredTransit(Default::default())] {
+        for (enqueued, expected) in
+            [(start + 5, true), (start + 6, false), (start + 900, false), (start + 4, false)]
+        {
+            assert_eq!(
+                ValidateQuery::outbound_enqueue_lt_matches(&msg, start + 5, enqueued, start),
+                expected
+            );
+        }
+    }
+    for msg in [OutMsg::Transit(Default::default()), OutMsg::TransitRequeued(Default::default())] {
+        for (emitted, enqueued, expected) in [
+            (start - 3000, start, true),
+            (start - 3000, start + 1, false),
+            (start - 3000, start + 500, false),
+            (start + 1, start, false),
+        ] {
+            assert_eq!(
+                ValidateQuery::outbound_enqueue_lt_matches(&msg, emitted, enqueued, start),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
 fn accepts_native_transit_requeue_at_capacity() -> Result<()> {
     use rtos_block::{read_single_root_boc, OutMsgQueue};
 
