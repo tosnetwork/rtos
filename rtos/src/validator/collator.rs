@@ -78,6 +78,39 @@ pub const SPLIT_MERGE_INTERVAL: u32 = 100; // split/merge is enabled during 60 s
 pub const MAX_ERROR_ATTEMPTS: u32 = 5;
 pub const PREV_STATE_WAIT_TIMEOUT_MS: u64 = 1_000;
 
+const FORCE_SPLIT_QUEUE_SIZE: usize = 4096;
+const SPLIT_MAX_QUEUE_SIZE: usize = 100_000;
+const MERGE_MAX_QUEUE_SIZE: usize = 2047;
+
+pub(super) fn shard_load_flags(
+    overload_history: u64,
+    underload_history: u64,
+    queue_size: usize,
+    queue_hard_limit: u32,
+) -> (bool, bool) {
+    let want_split = CollatorData::history_weight(overload_history) >= 0;
+    let want_merge = !want_split
+        && queue_size <= (queue_hard_limit / 2) as usize
+        && CollatorData::history_weight(underload_history) >= 0;
+    (want_split, want_merge)
+}
+
+fn shard_load_bits(
+    limit_class: ParamLimitIndex,
+    dispatch_limit_reached: bool,
+    too_long_collation: bool,
+    queue_size: usize,
+) -> (bool, bool) {
+    let overloaded =
+        limit_class >= ParamLimitIndex::Soft || dispatch_limit_reached || too_long_collation;
+    let overload =
+        queue_size <= SPLIT_MAX_QUEUE_SIZE && (overloaded || queue_size >= FORCE_SPLIT_QUEUE_SIZE);
+    let underload = !overloaded
+        && limit_class == ParamLimitIndex::Underload
+        && queue_size <= MERGE_MAX_QUEUE_SIZE;
+    (overload, underload)
+}
+
 /// Overrides supplied by the hardfork crafter utility to the collator.
 #[derive(Clone, Default)]
 pub struct HardforkData {
@@ -1875,6 +1908,7 @@ impl Collator {
         // loads out queues from neighbors and out queue of current shard
         let mut output_queue_manager =
             self.request_neighbor_msg_queues(mc_data, prev_data, collator_data).await?;
+        let do_collate_started = tokio::time::Instant::now();
 
         collator_data.old_out_msg_queue_size =
             output_queue_manager.prev().out_queue_extra().out_queue_size();
@@ -2101,7 +2135,7 @@ impl Collator {
         }
 
         // update block history
-        self.check_block_overload(collator_data, out_queue_cleaned_partial);
+        self.check_block_overload(collator_data, do_collate_started.elapsed())?;
 
         // update processed upto
         self.update_processed_upto(mc_data, collator_data)?;
@@ -4071,55 +4105,60 @@ impl Collator {
     fn check_block_overload(
         &self,
         collator_data: &mut CollatorData,
-        out_queue_cleaned_partial: bool,
-    ) {
+        do_collate_time: Duration,
+    ) -> Result<()> {
         log::trace!("{}: check_block_overload", self.collated_block_descr);
         collator_data.classify_block_limit_class();
-        if collator_data.block_limit_class == ParamLimitIndex::Underload {
-            // we don't want to merge if collation too long
-            if !self.check_cutoff_timeout()
-                && !out_queue_cleaned_partial
-                && !collator_data.before_split
-            {
-                collator_data.underload_history |= 1;
-                log::info!("{}: Block is underloaded", self.collated_block_descr);
-            }
-        } else if collator_data.block_limit_class >= ParamLimitIndex::Soft {
+        let total_time = self.started.elapsed().as_secs_f64();
+        // Simplex workchain collation uses the slot start as its external intake
+        // deadline. The Rust iterator reads available messages without an external wait.
+        let too_long_collation = !self.shard.is_masterchain()
+            && self.collator_settings.collation_budget_anchor.is_some()
+            && total_time > 0.1
+            && do_collate_time.as_secs_f64() > total_time * 0.6;
+        let (overload, underload) = shard_load_bits(
+            collator_data.block_limit_class,
+            collator_data.dispatch_queue_total_limit_reached,
+            too_long_collation,
+            collator_data.out_msg_queue_size,
+        );
+        if overload {
             collator_data.overload_history |= 1;
-            log::info!(
-                "{}: Block is overloaded (category {:?})",
-                self.collated_block_descr,
-                collator_data.block_limit_class
-            );
+            log::info!("{}: Block is overloaded", self.collated_block_descr);
+        } else if underload {
+            collator_data.underload_history |= 1;
+            log::info!("{}: Block is underloaded", self.collated_block_descr);
         } else {
             log::info!("{}: Block is loaded normally", self.collated_block_descr);
         }
 
-        if let Some(true) = self.collator_settings.want_split {
-            log::info!("{}: want_split manually set", self.collated_block_descr);
-            collator_data.want_split = true;
-            return;
-        } else if let Some(true) = self.collator_settings.want_merge {
-            log::info!("{}: want_merge manually set", self.collated_block_descr);
-            collator_data.want_merge = true;
-            return;
+        let (want_split, want_merge) = shard_load_flags(
+            collator_data.overload_history,
+            collator_data.underload_history,
+            collator_data.out_msg_queue_size,
+            collator_data.config.size_limits_config().out_msg_queue_size_hard_limit,
+        );
+        if (self.collator_settings.want_split == Some(true) && !want_split)
+            || (self.collator_settings.want_merge == Some(true) && !want_merge)
+        {
+            fail!("Requested split or merge flag conflicts with the shard load history");
         }
-
-        if CollatorData::history_weight(collator_data.overload_history) >= 0 {
+        collator_data.want_split = want_split;
+        collator_data.want_merge = want_merge;
+        if want_split {
             log::info!(
                 "{}: want_split set because of overload history 0x{:X}",
                 self.collated_block_descr,
                 collator_data.overload_history
             );
-            collator_data.want_split = true;
-        } else if CollatorData::history_weight(collator_data.underload_history) >= 0 {
+        } else if want_merge {
             log::info!(
                 "{}: want_merge set because of underload history 0x{:X}",
                 self.collated_block_descr,
                 collator_data.underload_history
             );
-            collator_data.want_merge = true;
         }
+        Ok(())
     }
 
     //

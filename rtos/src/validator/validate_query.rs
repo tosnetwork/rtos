@@ -29,7 +29,7 @@ use crate::{
         UNREGISTERED_CHAIN_MAX_LEN,
     },
     validator::{
-        collator::PREV_STATE_WAIT_TIMEOUT_MS,
+        collator::{shard_load_flags, PREV_STATE_WAIT_TIMEOUT_MS},
         consensus::ResolverPurpose,
         dependency_deadline::DependencyDeadline,
         out_msg_queue::{MsgQueueManager, StatesManager},
@@ -6289,6 +6289,22 @@ impl ValidateQuery {
                     prev_state.underload_history()
                 )
             }
+        }
+        let (want_split, want_merge) = shard_load_flags(
+            next_state.overload_history(),
+            next_state.underload_history(),
+            manager.next().out_queue_extra().out_queue_size(),
+            base.limits.out_msg_queue_size_hard_limit,
+        );
+        if base.info.want_split() != want_split || base.info.want_merge() != want_merge {
+            reject_query!(
+                "new block declares want_split={} and want_merge={}, expected {} and {} \
+                from the new state's load history and outbound queue size",
+                base.info.want_split(),
+                base.info.want_merge(),
+                want_split,
+                want_merge,
+            );
         }
         if next_state.total_balance() != &base.value_flow.to_next_blk {
             reject_query!(
