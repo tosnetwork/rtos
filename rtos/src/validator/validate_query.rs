@@ -1621,7 +1621,7 @@ impl ValidateQuery {
                 )
             }
             if fsm_inherited
-                && (base.now() > prev.descr().fsm_utime_end() || info.descr.before_split)
+                && (base.now() >= prev.descr().fsm_utime_end() || info.descr.before_split)
             {
                 reject_query!(
                     "future split/merge information for shard {} has been carried on \
@@ -1650,10 +1650,12 @@ impl ValidateQuery {
             && depth < wc_info.max_split()
             && depth < MAX_SPLIT_DEPTH;
 
-        let merge_cond = depth > wc_info.min_split()
-            && (info.descr.want_merge || depth > wc_info.max_split())
-            && (sibling.map(|s| s.descr.want_merge).unwrap_or_default()
-                || depth > wc_info.max_split());
+        let merge_required = depth > wc_info.max_split();
+        let merge_cond = !info.descr.before_split
+            && depth > wc_info.min_split()
+            && (info.descr.want_merge || merge_required)
+            && sibling
+                .is_some_and(|s| !s.descr.before_split && (s.descr.want_merge || merge_required));
 
         if !fsm_inherited && !info.descr().is_fsm_none() {
             {
@@ -1690,19 +1692,47 @@ impl ValidateQuery {
                 )
             }
         }
+        if info.descr().is_fsm_merge() && sibling.is_none_or(|s| s.descr.before_split) {
+            reject_query!(
+                "future merge for shard {} is still set in the new shard configuration, \
+                but its sibling is absent or has before_split set",
+                shard
+            )
+        }
         if info.descr.before_merge {
-            if !sibling.map(|s| s.descr.before_merge).unwrap_or_default() {
+            let Some(sibling) = sibling.filter(|s| s.descr.before_merge) else {
                 reject_query!(
                     "before_merge set for shard {} in shard configuration, \
                     but not for its sibling",
                     shard
                 )
-            }
+            };
             if !info.descr().is_fsm_merge() {
                 reject_query!(
                     "before_merge set for shard {} in shard configuration, \
                     but it has not been announced in future split/merge \
                     for this shard",
+                    shard
+                )
+            }
+            if info.descr().fsm_utime() > base.now() {
+                reject_query!(
+                    "before_merge set for shard {} in shard configuration, \
+                    but fsm_utime is in the future",
+                    shard
+                )
+            }
+            if !sibling.descr().is_fsm_merge() {
+                reject_query!(
+                    "before_merge set for shard {} in shard configuration, \
+                    but its sibling has no future merge announcement",
+                    shard
+                )
+            }
+            if sibling.descr().fsm_utime() > base.now() {
+                reject_query!(
+                    "before_merge set for shard {} in shard configuration, \
+                    but fsm_utime in its sibling is in the future",
                     shard
                 )
             }
