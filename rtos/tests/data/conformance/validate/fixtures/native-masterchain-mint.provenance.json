@@ -1,0 +1,28 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "profile": "One-validator isolated TOS test network, global ID 130218. ConfigParam 7 requests an initial supply of one test unit of extra currency ID 1.",
+  "block_id": {
+    "workchain": -1,
+    "shard": "8000000000000000",
+    "seqno": 1,
+    "root_hash": "279C13761FF6DC17FDD328C9757F6278932A78E827CE54284E3EE57B9310B4C0",
+    "file_hash": "7F429829F9B614C6AA536EF1FAD8B9B2C7754B494E3AE9A84ED2277CE8B968A5"
+  },
+  "parent": {
+    "workchain": -1,
+    "shard": "8000000000000000",
+    "seqno": 0,
+    "root_hash": "D66557CAEA1CF7FDF05EE4BF35064EC84A9D0FE553A856492D0F7E0E269194F7",
+    "file_hash": "CE9DE2F8C1E0B5B4F526CE60DDE112C070F4F46ECCDE9A07520EFA94E48FD9A0"
+  },
+  "capture_scope": "Finalized masterchain block 1 contains an extra-currency mint and a fee-recovery message. Both use the native special-message envelope and header shape.",
+  "evidence_root": "/datax/rtos-conformance/2026-12-01-resume/shard-transition-corpus/special-message-shape/native-mint",
+  "source_hashes": {
+    "run_mint_control.py": "9e2c8c386ca69e7bedbafad7df71b07bafb7b0848d7b795309ff1a60bae11d32",
+    "command-retry.txt": "4f8cb51284f1376ab0db8f4f10b1107bf58489083451f5eb9e4a67a7ba200f46",
+    "finalized.jsonl": "1997efe6ceafdd8093647000c750a1c3167b2a463a9f2f7a3a867151f1d2bb7e",
+    "shape-audit.json": "8fd21e8d4ad092ac80f969610e81f1d82577652d60624a5f56395e1b3023e3e4",
+    "maintained-context.jsonl": "147eb1c1b06b628ffb497cfeeb6fb1c9acfb02c5268a74bf1d0254b533e1592b",
+    "cpp.jsonl": "03de9671e4f4e257f75819f000042c3cb6ad50a30e5cbb7af67f01302896ec57"
+  }
+}
