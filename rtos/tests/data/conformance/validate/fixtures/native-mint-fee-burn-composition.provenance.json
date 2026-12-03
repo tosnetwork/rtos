@@ -1,0 +1,98 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "profile": "Isolated native TOS network, global ID 130224. ConfigParam 5 burns one third of base-coin fees, and ConfigParam 7 targets one unit of currency 1.",
+  "scope": "Native masterchain first issuance while burning local fees and its already-satisfied successor. The workchain topology remains unchanged.",
+  "archives": {
+    "archive.00000.0_8000000000000000.pack": "dbf25029e084eba14e0ea355faab6be0a2e684e86f02c4a9287010ccd913dcae",
+    "archive.00000.pack": "96978f3839e75832a3462168009f53d4ee8e881fa18e3165f976145a7673f4f1",
+    "basestate0.boc": "988ecefc7bb4932552cd7b3e581c63832617d4e59cc59c403f7319a211137f32",
+    "zerostate.boc": "14569cd7044779e86d807a0c0cdc377ba27c3ac67724df36b4e616cb9f26d709"
+  },
+  "native_event_log_sha256": "5aa5ffdff40270b6a3936154dad6e026baa1392f1d640d55fe71f474e0dda91a",
+  "limits": [
+    "The offline exporter reconstructs consensus time in milliseconds from the block header seconds.",
+    "If the archive exporter must reconstruct shard-top descriptors, the offline replay skips their signatures. The retained native finalization events identify the exact archived masterchain blocks."
+  ],
+  "cases": [
+    {
+      "fixture_id": "mint-and-local-fee-burn",
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 1,
+        "root_hash": "E0BA10BDEFC8241744C04BACCC21D8F0E9301F9271DA0C42DCC2346FBC214220",
+        "file_hash": "1BFBC50C4D2FCD7F65377F38D77CE4AD8CA75EF9A463FA5C3FDB2D0F8D88266A"
+      },
+      "native_finality_candidate": {
+        "@type": "consensus.candidateId",
+        "slot": 0,
+        "hash": "ApNB2SVkN79ZEodR2sIHsIkepou7hzG+m1/lxKfq2XQ="
+      },
+      "value_flow": {
+        "burn_num": "1",
+        "burn_denom": "3",
+        "previous_global_currency_1": "0",
+        "next_global_currency_1": "1",
+        "mint_target_1": "1",
+        "mint_message_hash": "FBCB7020DBB6535026EC81FD3FFD47954A8B4442BFA3ABF78A658DFBA58D141F",
+        "minted_currency_1": "1",
+        "transition": "ordinary",
+        "from_prev_blk": "5000000000000000000",
+        "to_next_blk": "5000000001469999900",
+        "imported": "0",
+        "exported": "230000000",
+        "fees_collected": "1700000067",
+        "fees_imported": "0",
+        "recovered": "1700000000",
+        "created": "1700000000",
+        "minted": "0",
+        "burned": "33",
+        "local_fee_base": "100",
+        "imported_created": "0",
+        "local_fee_burn": "33",
+        "imported_fee_burn": "0",
+        "blackhole_burn": "0"
+      },
+      "note": "The first native masterchain block mints one unit of currency 1 and burns 33 nanotomis of local fees under ConfigParam 5."
+    },
+    {
+      "fixture_id": "mint-target-met-with-local-fee-burn",
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 2,
+        "root_hash": "81CD37BD14FFCD1F0E5F359DDD0E5B5DF9B424C2B3D5F9CE5DDD5CB90AB76B74",
+        "file_hash": "173CDFA145B6846982D8C363FB83FC97860686627C1CF5C5B112D5C1D4533A09"
+      },
+      "native_finality_candidate": {
+        "@type": "consensus.candidateId",
+        "slot": 8,
+        "hash": "kENiPcKqLFKeb0k8ImKSHnibl754Ng0wgova8lyqCio="
+      },
+      "value_flow": {
+        "burn_num": "1",
+        "burn_denom": "3",
+        "previous_global_currency_1": "1",
+        "next_global_currency_1": "1",
+        "mint_target_1": "1",
+        "transition": "ordinary",
+        "from_prev_blk": "5000000001469999900",
+        "to_next_blk": "5000000003169999767",
+        "imported": "230000000",
+        "exported": "230000000",
+        "fees_collected": "1700000134",
+        "fees_imported": "0",
+        "recovered": "1700000067",
+        "created": "1700000000",
+        "minted": "0",
+        "burned": "66",
+        "local_fee_base": "200",
+        "imported_created": "0",
+        "local_fee_burn": "66",
+        "imported_fee_burn": "0",
+        "blackhole_burn": "0"
+      },
+      "note": "The next native masterchain block has already met the configured currency 1 target and burns 66 nanotomis without issuing more currency."
+    }
+  ]
+}
