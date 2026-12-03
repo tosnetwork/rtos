@@ -3009,18 +3009,92 @@ fn build_block_with_multi_tx_account(
     )
 }
 
+async fn native_metadata_block() -> Result<(Arc<dyn EngineOperations>, BlockIdExt)> {
+    // Native WC0/19, authenticated by MC15 in the retained loopback capture.
+    let data = include_bytes!("static/tos-wc19-inbound-metadata.boc").to_vec();
+    let block_id = BlockIdExt::with_params(
+        ShardIdent::with_tagged_prefix(0, 0x8000_0000_0000_0000)?,
+        19,
+        "68b733dfd9d2faeb11937bdbddeaabba7782c4b608b73050ad85ac06ebcdfea8".parse()?,
+        "3996fb2e4aa631531a016608d3c357d5333d2225712760089ed7e06bbafb646f".parse()?,
+    );
+    let mut engine = LiteServerTestEngine::new().await;
+    engine.add_mock_block_with_handle(block_id.clone(), data).await?;
+    Ok((Arc::new(engine), block_id))
+}
+
+#[tokio::test]
+async fn test_list_block_transactions_returns_native_inbound_metadata() -> Result<()> {
+    let (engine, block_id) = native_metadata_block().await?;
+    let result =
+        LiteServerQuerySubscriber::list_block_transactions(&engine, block_id.clone(), 295, 1, None)
+            .await?;
+    let profile = rtos_api::WireProfile::T0;
+    let bytes = profile.serialize(&result.into_boxed().into_tl_object())?;
+    let result = profile
+        .deserialize(&bytes)?
+        .downcast::<BlockTxEnum>()
+        .map_err(|_| error!("unexpected T0 reply type"))?;
+    let BlockTxEnum::LiteServer_BlockTransactions(result) = result;
+    assert_eq!(result.id, block_id);
+    assert!(!result.proof.is_empty());
+    assert_eq!(result.ids.len(), 1);
+    assert_eq!(result.ids[0].mode, 295);
+    let metadata = result.ids[0].metadata.as_ref().expect("native inbound metadata");
+    assert_eq!(metadata.mode, 0);
+    assert_eq!(metadata.depth, 0);
+    assert_eq!(metadata.initiator.workchain, -1);
+    assert_eq!(metadata.initiator.id, UInt256::default());
+    assert_eq!(metadata.initiator_lt, 7000002);
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_list_block_transactions_ext_implies_native_inbound_metadata_proof() -> Result<()> {
+    let (engine, block_id) = native_metadata_block().await?;
+    let result = LiteServerQuerySubscriber::list_block_transactions_ext(
+        &engine,
+        block_id.clone(),
+        256,
+        1,
+        None,
+    )
+    .await?;
+    assert_eq!(result.id, block_id);
+    assert!(!result.proof.is_empty());
+    let proof = MerkleProof::construct_from_bytes(&result.proof)?;
+    assert_eq!(&proof.hash, block_id.root_hash());
+    let proved: Block = proof.virtualize()?;
+    let msg_hash = "cf55c54b8ea5dbe71475e0c54a16159750fc002216ae24c3bc1714387e7c39ae".parse()?;
+    let descriptor = proved
+        .read_extra()?
+        .read_in_msg_descr()?
+        .get(&msg_hash)?
+        .expect("native inbound descriptor");
+    let envelope = descriptor.read_in_msg_envelope()?.expect("native inbound envelope");
+    let metadata = envelope.metadata().expect("native inbound metadata");
+    assert_eq!(metadata.depth(), 0);
+    assert_eq!(metadata.initiator_addr().workchain_id(), -1);
+    assert_eq!(
+        UInt256::from_slice(&metadata.initiator_addr().address().get_bytestring(0)),
+        UInt256::default()
+    );
+    assert_eq!(metadata.initiator_lt(), 7000002);
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_list_block_transactions_empty_block() -> Result<()> {
     let mut engine = LiteServerTestEngine::new().await;
     let shard = ShardIdent::masterchain();
     let (data, block_id) = build_block_with_txs(shard, 200, &[])?;
     engine.add_mock_block_with_handle(block_id.clone(), data).await?;
-    let engine = Arc::new(engine);
+    let engine: Arc<dyn EngineOperations> = Arc::new(engine);
 
     let result = LiteServerQuerySubscriber::list_block_transactions(
-        &(engine.clone() as Arc<dyn EngineOperations>),
+        &engine,
         block_id.clone(),
-        0,
+        256,
         100,
         None,
     )
@@ -3030,6 +3104,21 @@ async fn test_list_block_transactions_empty_block() -> Result<()> {
     assert_eq!(result.incomplete, false.into());
     assert_eq!(result.req_count, 100);
     assert_eq!(result.id, block_id);
+    assert!(result.proof.is_empty());
+
+    let ext = LiteServerQuerySubscriber::list_block_transactions_ext(
+        &engine,
+        block_id.clone(),
+        256,
+        100,
+        None,
+    )
+    .await?;
+    assert!(ext.transactions.is_empty());
+    assert_eq!(ext.incomplete, false.into());
+    assert_eq!(ext.req_count, 100);
+    assert_eq!(ext.id, block_id);
+    assert_eq!(&MerkleProof::construct_from_bytes(&ext.proof)?.hash, block_id.root_hash());
     Ok(())
 }
 
@@ -3115,10 +3204,10 @@ async fn test_list_block_transactions_ext_returns_tx_cells() -> Result<()> {
     let txs = vec![(UInt256::from([0x11; 32]), 100), (UInt256::from([0x22; 32]), 200)];
     let (data, block_id) = build_block_with_txs(shard, 207, &txs)?;
     engine.add_mock_block_with_handle(block_id.clone(), data).await?;
-    let engine = Arc::new(engine);
+    let engine: Arc<dyn EngineOperations> = Arc::new(engine);
 
     let result = LiteServerQuerySubscriber::list_block_transactions_ext(
-        &(engine.clone() as Arc<dyn EngineOperations>),
+        &engine,
         block_id.clone(),
         0,
         100,
@@ -3129,6 +3218,22 @@ async fn test_list_block_transactions_ext_returns_tx_cells() -> Result<()> {
     assert_eq!(result.id, block_id);
     assert_eq!(result.incomplete, false.into());
     assert!(!result.transactions.is_empty());
+    assert!(result.proof.is_empty());
+
+    let with_metadata = LiteServerQuerySubscriber::list_block_transactions_ext(
+        &engine,
+        block_id.clone(),
+        256,
+        100,
+        None,
+    )
+    .await?;
+    assert_eq!(with_metadata.transactions, result.transactions);
+    assert_eq!(with_metadata.incomplete, result.incomplete);
+    assert_eq!(
+        &MerkleProof::construct_from_bytes(&with_metadata.proof)?.hash,
+        block_id.root_hash()
+    );
     Ok(())
 }
 

@@ -64,9 +64,10 @@ use rtos_api::{
 use rtos_block::{
     error, fail, find_leaf, read_single_root_boc, write_boc, write_boc_multi, Account, AccountId,
     AccountIdPrefixFull, Block, BlockError, BlockIdExt, BlockInfo, BocWriter, BuilderData, Cell,
-    CurrencyCollection, Deserializable, HashmapAugType, HashmapType, IBitstring, MerkleProof,
-    MsgAddrStd, MsgAddressInt, Result, Serializable, ShardIdent, ShardStateUnsplit, SliceData,
-    Transaction, Transactions, UInt256, UsageTree, INVALID_WORKCHAIN_ID, MASTERCHAIN_ID,
+    CurrencyCollection, Deserializable, HashmapAugType, HashmapType, IBitstring, InMsg, InMsgDescr,
+    MerkleProof, MsgAddrStd, MsgAddressInt, MsgEnvelope, Result, Serializable, ShardIdent,
+    ShardStateUnsplit, SliceData, Transaction, Transactions, UInt256, UsageTree,
+    INVALID_WORKCHAIN_ID, MASTERCHAIN_ID,
 };
 use rtos_vm::{smart_contract_info::convert_stack, stack::StackItem};
 use std::{
@@ -140,6 +141,7 @@ bitflags::bitflags! {
         const WANT_PROOF = 0x20;
         const REVERSE_ORDER = 0x40;
         const AFTER_PRESENT = 0x80;
+        const WITH_METADATA = 0x100;
     }
 }
 
@@ -497,6 +499,52 @@ fn find_nearest_tx_cell(
         }
         None => Ok(None),
     }
+}
+
+fn list_transaction_metadata(
+    inbound: &InMsgDescr,
+    transaction: &Cell,
+    proof_only: bool,
+) -> Result<Option<TransactionMetadata>> {
+    let transaction = Transaction::construct_from_cell(transaction.clone())?;
+    let Some(message) = transaction.in_msg_cell() else {
+        return Ok(None);
+    };
+    let message_hash = message.repr_hash();
+    let descriptor = inbound
+        .get(message_hash)?
+        .ok_or_else(|| error!("no InMsg in InMsgDescr for message {message_hash:x}"))?;
+    if !matches!(descriptor, InMsg::Immediate(_) | InMsg::Final(_) | InMsg::DeferredFinal(_)) {
+        return Ok(None);
+    }
+
+    let envelope = descriptor
+        .in_msg_envelope_cell()
+        .ok_or_else(|| error!("missing inbound envelope for message {message_hash:x}"))?;
+    if proof_only {
+        // Reading the cell marks it for inclusion without expanding its message reference.
+        let _ = envelope.data();
+        return Ok(None);
+    }
+    let envelope = MsgEnvelope::construct_from_cell(envelope)?;
+    let Some(metadata) = envelope.metadata() else {
+        return Ok(None);
+    };
+    let MsgAddressInt::AddrStd(initiator) = metadata.initiator_addr() else {
+        fail!("inbound metadata initiator is not a standard address");
+    };
+    if initiator.anycast.is_some() {
+        fail!("inbound metadata initiator is an anycast address");
+    }
+    Ok(Some(TransactionMetadata {
+        mode: 0,
+        depth: metadata.depth() as i32,
+        initiator: AccountIdTl {
+            workchain: initiator.workchain_id as i32,
+            id: initiator.address.clone().get_next_hash()?,
+        },
+        initiator_lt: metadata.initiator_lt() as i64,
+    }))
 }
 
 fn create_state_proof(block_root: &Cell) -> Result<MerkleProof> {
@@ -2171,6 +2219,7 @@ impl LiteServerQuerySubscriber {
             let acc_blocks = extra.read_account_blocks()?;
 
             let mode = ListBlockTransactionsMode::from_bits_truncate(request_mode);
+            let with_metadata = mode.contains(ListBlockTransactionsMode::WITH_METADATA);
             let reverse = mode.contains(ListBlockTransactionsMode::REVERSE_ORDER);
             let forward = !reverse;
             let need = (count as usize).min(MAX_BLOCK_TRANSACTION_PAGE);
@@ -2188,7 +2237,7 @@ impl LiteServerQuerySubscriber {
                     (AccountId::from([0x00; 32]), 0u64)
                 };
 
-            let mut result_txs: Vec<(UInt256, u64, Cell)> = Vec::new();
+            let mut result_txs = Vec::new();
             let mut allow_same = true;
             let mut incomplete = true;
 
@@ -2222,7 +2271,7 @@ impl LiteServerQuerySubscriber {
 
                     match find_nearest_tx_cell(transactions, cur_lt, forward)? {
                         Some((lt, tx_cell)) => {
-                            result_txs.push((acc_uint.clone(), lt, tx_cell));
+                            result_txs.push((acc_uint.clone(), lt, tx_cell, None));
                             cur_lt = lt;
                         }
                         None => {
@@ -2233,14 +2282,21 @@ impl LiteServerQuerySubscriber {
                 }
             }
 
-            let proof_bytes = if mode.contains(ListBlockTransactionsMode::WANT_PROOF) {
-                MerkleProof::create_by_usage_tree(&root, &usage)?.write_to_bytes()?
-            } else {
-                Vec::new()
-            };
+            if with_metadata && (ext || !result_txs.is_empty()) {
+                let inbound = extra.read_in_msg_descr()?;
+                for (_, _, cell, metadata) in &mut result_txs {
+                    *metadata = list_transaction_metadata(&inbound, cell, ext)?;
+                }
+            }
+            let proof_bytes =
+                if mode.contains(ListBlockTransactionsMode::WANT_PROOF) || (ext && with_metadata) {
+                    MerkleProof::create_by_usage_tree(&root, &usage)?.write_to_bytes()?
+                } else {
+                    Vec::new()
+                };
 
             if ext {
-                let tx_roots: Vec<Cell> = result_txs.iter().map(|(_, _, c)| c.clone()).collect();
+                let tx_roots = result_txs.into_iter().map(|(_, _, cell, _)| cell).collect();
                 let tx_boc = write_boc_multi(tx_roots)?;
                 Ok(BlockTransactionsExt {
                     id,
@@ -2252,24 +2308,24 @@ impl LiteServerQuerySubscriber {
                 .into_boxed()
                 .into_tl_object())
             } else {
-                // The reference server echoes the request mode, with the metadata bit
-                // set only when it can return inbound message metadata. This handler
-                // does not load that metadata.
+                // The response echoes the request mode and marks metadata per transaction.
                 let flags = TransactionIdMode::from_bits_retain(
                     request_mode & !TransactionIdMode::METADATA.bits(),
                 );
                 let ids = result_txs
-                    .iter()
-                    .map(|(account, lt, cell)| TransactionId {
-                        mode: flags.bits(),
-                        account: flags
-                            .contains(TransactionIdMode::ACCOUNT)
-                            .then(|| account.clone()),
-                        lt: flags.contains(TransactionIdMode::LT).then_some(*lt as i64),
+                    .into_iter()
+                    .map(|(account, lt, cell, metadata)| TransactionId {
+                        mode: if metadata.is_some() {
+                            (flags | TransactionIdMode::METADATA).bits()
+                        } else {
+                            flags.bits()
+                        },
+                        account: flags.contains(TransactionIdMode::ACCOUNT).then_some(account),
+                        lt: flags.contains(TransactionIdMode::LT).then_some(lt as i64),
                         hash: flags
                             .contains(TransactionIdMode::HASH)
                             .then(|| cell.repr_hash().clone()),
-                        metadata: None,
+                        metadata,
                     })
                     .collect();
                 Ok(BlockTransactions {
