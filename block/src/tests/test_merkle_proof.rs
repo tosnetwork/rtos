@@ -418,6 +418,20 @@ fn test_check_correct_transaction_proof() {
     }
 }
 
+#[test]
+fn checks_native_transaction_proof_with_pruned_transaction_reference() -> Result<()> {
+    // Original TOS WC0/11 GetOneTransaction reply. The transaction is returned
+    // separately, and the Merkle proof retains only its dictionary reference.
+    let proof =
+        MerkleProof::construct_from_bytes(include_bytes!("data/tos-wc11-native-proof.boc"))?;
+    let transaction =
+        Transaction::construct_from_bytes(include_bytes!("data/tos-wc11-native-transaction.boc"))?;
+    let block_root: UInt256 =
+        "1e1a5e9c4267f3da9598cfafe4b24e1f40895392268fb969836d9f35c22d5781".parse()?;
+    assert_eq!(transaction.logical_time(), 12_000_001);
+    check_transaction_proof(&proof, &transaction, &block_root)
+}
+
 fn get_in_msg_from_block(block: &Block) -> (Option<Message>, Option<UInt256>) {
     let mut msg = None;
     let mut tr = None;

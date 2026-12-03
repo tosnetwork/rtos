@@ -632,6 +632,15 @@ pub trait HashmapAugType<
     }
     /// deserialize not empty root
     fn read_hashmap_root(&mut self, slice: &mut SliceData) -> Result<()> {
+        self.read_hashmap_root_with_leaf(slice, |leaf| X::default().read_from(leaf))
+    }
+
+    /// Read an inline root using a specified reader for a singleton leaf value.
+    fn read_hashmap_root_with_leaf(
+        &mut self,
+        slice: &mut SliceData,
+        read_leaf: impl FnOnce(&mut SliceData) -> Result<()>,
+    ) -> Result<()> {
         let mut root = slice.clone(); // copy to get as data
         let label = LabelReader::read_label(slice, self.bit_len())?;
         if label.remaining_bits() != self.bit_len() {
@@ -641,8 +650,7 @@ pub trait HashmapAugType<
         } else {
             // single leaf as root
             self.set_root_extra(Y::construct_from(slice)?);
-            let mut value = X::default();
-            value.read_from(slice)?;
+            read_leaf(slice)?;
         }
         root.shrink_by_remainder(slice);
         *self.data_mut() = Some(root.into_cell()?);
