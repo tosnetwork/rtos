@@ -1848,6 +1848,40 @@ impl AccountBlock {
     pub fn transaction(&self, lt: u64) -> Result<Option<Transaction>> {
         Ok(self.transactions.get(&lt)?.map(|InRefValue(tr)| tr))
     }
+
+    pub(crate) fn transaction_reference_in_proof(
+        mut slice: SliceData,
+        expected_account: &AccountId,
+        lt: u64,
+    ) -> Result<Option<Cell>> {
+        let mut account = Self::default();
+        account.read_header(&mut slice)?;
+        if account.account_id() != expected_account {
+            fail!(BlockError::WrongMerkleProof("Account block address differs".to_string()));
+        }
+
+        // A proof can keep only the transaction reference and its hash.
+        account.transactions.read_hashmap_root_with_leaf(&mut slice, |leaf| {
+            leaf.checked_drain_reference().map(drop)
+        })?;
+        account.state_update.read_from(&mut slice)?;
+        account
+            .transactions
+            .get_as_slice(&lt)?
+            .map(|mut entry| entry.checked_drain_reference())
+            .transpose()
+    }
+
+    fn read_header(&mut self, slice: &mut SliceData) -> Result<()> {
+        let tag = slice.get_next_int(4)? as usize;
+        if tag != ACCOUNT_BLOCK_TAG {
+            fail!(BlockError::InvalidConstructorTag {
+                t: tag as u32,
+                s: std::any::type_name::<Self>().to_string()
+            })
+        }
+        self.account_addr.read_from(slice)
+    }
 }
 
 const ACCOUNT_BLOCK_TAG: usize = 0x5;
@@ -1866,14 +1900,7 @@ impl Serializable for AccountBlock {
 
 impl Deserializable for AccountBlock {
     fn read_from(&mut self, slice: &mut SliceData) -> Result<()> {
-        let tag = slice.get_next_int(4)? as usize;
-        if tag != ACCOUNT_BLOCK_TAG {
-            fail!(BlockError::InvalidConstructorTag {
-                t: tag as u32,
-                s: std::any::type_name::<Self>().to_string()
-            })
-        }
-        self.account_addr.read_from(slice)?;
+        self.read_header(slice)?;
 
         let mut trs = Transactions::default();
         trs.read_hashmap_root(slice)?;

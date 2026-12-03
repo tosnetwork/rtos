@@ -17,7 +17,7 @@ use crate::{
     merkle_update::MerkleUpdate,
     messages::Message,
     shard::ShardStateUnsplit,
-    transactions::Transaction,
+    transactions::{AccountBlock, Transaction},
     types::UInt256,
     BuilderData, Cell, CellType, Deserializable, GetRepresentationHash, IBitstring, Result,
     Serializable, SliceData, UsageTree,
@@ -193,8 +193,8 @@ pub fn check_block_info_proof(
     block.read_info()
 }
 
-/// checks if transaction with given id is exist in block.
-/// Proof must contain transaction's root cell and block info
+/// Checks that the block proof commits to the supplied transaction.
+/// The proof may retain only a pruned reference to the transaction body.
 pub fn check_transaction_proof(
     proof: &MerkleProof,
     tr: &Transaction,
@@ -234,26 +234,20 @@ pub fn check_transaction_proof(
     })?;
 
     let account_block = account_blocks
-        .get_serialized(tr.account_id().clone())?
+        .get_serialized_as_slice(tr.account_id().clone())?
         .ok_or_else(|| BlockError::WrongMerkleProof("No account block in proof".to_string()))?;
 
-    // find transaction
-    let tr_parent_slice_opt =
-        account_block.transactions().get_as_slice(&tr.logical_time()).map_err(|err| {
-            BlockError::WrongMerkleProof(format!(
-                "Error extracting transaction from dictionary in proof: {}",
-                err
-            ))
-        })?;
-    if let Some(mut tr_parent_slice) = tr_parent_slice_opt {
-        if let Ok(tr_slice) = tr_parent_slice.checked_drain_reference() {
-            // check hash
-            if *tr_slice.repr_hash() != tr.hash()? {
-                fail!(BlockError::WrongMerkleProof("Wrong transaction's hash in proof".to_string()))
-            }
-        }
-    } else {
-        fail!(BlockError::WrongMerkleProof("No transaction in proof".to_string()))
+    let transaction = AccountBlock::transaction_reference_in_proof(
+        account_block,
+        tr.account_id(),
+        tr.logical_time(),
+    )
+    .map_err(|err| {
+        BlockError::WrongMerkleProof(format!("Error extracting transaction from proof: {err}"))
+    })?
+    .ok_or_else(|| BlockError::WrongMerkleProof("No transaction in proof".to_string()))?;
+    if *transaction.repr_hash() != tr.hash()? {
+        fail!(BlockError::WrongMerkleProof("Wrong transaction's hash in proof".to_string()))
     }
     Ok(())
 }
