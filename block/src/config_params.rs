@@ -339,7 +339,8 @@ impl ConfigParams {
     pub fn fundamental_smc_addr(&self) -> Result<FundamentalSmcAddresses> {
         match self.config(31)? {
             Some(ConfigParamEnum::ConfigParam31(param)) => Ok(param.fundamental_smc_addr),
-            _ => fail!("fundamental_smc_addr not found in config"),
+            None => Ok(FundamentalSmcAddresses::default()),
+            Some(_) => fail!("invalid fundamental smart contract list in config"),
         }
     }
     pub fn prev_validator_set(&self) -> Result<ValidatorSet> {
