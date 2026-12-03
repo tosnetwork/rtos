@@ -1,0 +1,261 @@
+{
+  "scope": "Exact preexisting non-base currency crosses a governed workchain merge, and masterchain registers the exact resulting shard tip.",
+  "tos_reference": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "rtos_comparison": "b70dbd98865fbf1e2033caa93fa962d8f2ff3e62",
+  "rtos_comparison_exact_tree": "abf16261f7df44f537d3ca87d6a21939df8a8ef4",
+  "dedup_main": "82071a19c7c899bda4d7d70791fae73a4e8eafb4",
+  "earlier_validate_cases": 804,
+  "maintained_rtos_cases": 161,
+  "official_tos_cases": 643,
+  "native_global_id": 130250,
+  "cp12_authority": {
+    "old_cp12": "8e4e1e6b37c32c81d3af04b186092459893e052f1171e34913ca3821bf02bf7d",
+    "new_cp12": "15e4df7e9539ae74654455fd4ba0affb5deed32791e06cf41f79b0fee858d047",
+    "proposal": {
+      "receiving_tx": "83C24F5B52810EB4B4AEC61537C4779DB296B7CB2B900BC01FE5F21F87D90E1E",
+      "outgoing_tx": "8A9FD4010FE8868166462F1DF0F8997D03D0690E1B3730FDF2F9E10D487C41BB",
+      "outgoing_block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 14,
+        "root_hash": "BE3493396D9AF2CD9E2E1B6190703C4C966377467E7CC7BC3A87FAD8D8722F8B",
+        "file_hash": "9E78CFA76AAA6A2BF8F64C9D8DD8700E5628ECEE4FBBF244112B97B90A65A070"
+      },
+      "message": "92AEBFC62869BCCF8C49BD532BEBE73727C6392BC06137073B2B28BD42AB29A8",
+      "body": "B842F2A8EFD2CE4BA6D43CEEB09B682367593AFCA49ECAA14DB4DEDEF7EEE5F1"
+    },
+    "vote": {
+      "receiving_tx": "E2030D04BCA382D262D9E768151B2D482206BD0C02CFC1104D906B9A29A3EB66",
+      "outgoing_tx": "F726BEB9C5BF49B5274841BC63C8F2A652E73CB18A03324A8D0FA705D8AAA229",
+      "outgoing_block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 17,
+        "root_hash": "9C6F16F2758F11D45CC7EA55397EA8438D9435A3E3B933526471362FD23DBC32",
+        "file_hash": "BC2F2FFB0F04C7970706ECC3F9EDB281FD58019AC69E6C4EAA2673FF63CE08BB"
+      },
+      "message": "A737627D5518A568094790E12CF4620865C4B6ACC446ED0C8ACBC65C71EA3325",
+      "body": "ACB7E022D48CECADA5606E17211733A6DAE54591479518D804F5EF664BC77189"
+    }
+  },
+  "split_delivery": {
+    "workchain": 0,
+    "shard": "c000000000000000",
+    "seqno": 12,
+    "root_hash": "F5C8B56CDB517DEB98559F557114535485C1FE1B47873B5BA4A0FF08B2848FFF",
+    "file_hash": "3B98DFD5AAB23F3A078E84D8465C76C7223E351B035A6E505122DEEB49D72ABA"
+  },
+  "credit_inbound_message": "8633063ABA7565727257EEFE977F8D5D351E269423E98D9015FE7C712292A844",
+  "wallet_account_hash": "0F2A6F5DAE5361E03B2CB43140ACCB13B64F13308B8DA9EAB853936161963236",
+  "wallet_last_tx_hash": "91AEE4A2566A57C161F1C35ABE4FCEA37FCCE520895390B379DADAD5CC9C4227",
+  "wallet_last_tx_lt": "14000001",
+  "currency": {
+    "1": 1
+  },
+  "before_after_wallet_state": {
+    "split_delivery": {
+      "anchor": {
+        "block": {
+          "workchain": 0,
+          "shard": "c000000000000000",
+          "seqno": 12,
+          "root_hash": "F5C8B56CDB517DEB98559F557114535485C1FE1B47873B5BA4A0FF08B2848FFF",
+          "file_hash": "3B98DFD5AAB23F3A078E84D8465C76C7223E351B035A6E505122DEEB49D72ABA"
+        },
+        "state": "E630F6F40C534AE86C12B1F0BA12936D93B08001A7A70D178A8F2256C2DC683C"
+      },
+      "shard_currency": {
+        "1": 1
+      },
+      "wallet_present": true,
+      "wallet": {
+        "account": "0F2A6F5DAE5361E03B2CB43140ACCB13B64F13308B8DA9EAB853936161963236",
+        "shard_account": "ADEFB1F59FDC5E106A072E248E4873AC26E57D3A1B2695DBED71DB2E497CBCF8",
+        "balance": 999999000,
+        "currency": {
+          "1": 1
+        },
+        "last_tx": "91AEE4A2566A57C161F1C35ABE4FCEA37FCCE520895390B379DADAD5CC9C4227",
+        "last_lt": "14000001"
+      }
+    },
+    "left_merge_input": {
+      "anchor": {
+        "block": {
+          "workchain": 0,
+          "shard": "4000000000000000",
+          "seqno": 27,
+          "root_hash": "250311F6BF224F946793744ED1B89AE11C06377DC2FC83A7770BC57C95F0AF0F",
+          "file_hash": "DCE56DE856E11176FDB738689C4827984AF777C4BFC6D1DA9055026E22F105BA"
+        },
+        "state": "AC2696695C0FEE1FB657CD968323E4063417C8E4BDF8347544605288EE9A1E09"
+      },
+      "shard_currency": {},
+      "wallet_present": false
+    },
+    "right_merge_input": {
+      "anchor": {
+        "block": {
+          "workchain": 0,
+          "shard": "c000000000000000",
+          "seqno": 26,
+          "root_hash": "0D979A80CD4BC3BB30F418A0BA1C0F7A47EFD0101FAF65336C51B46E576F3F0F",
+          "file_hash": "09B079D5C3401C2571B5A7F14D8F1F05BC0FB4AB698748F87CE3C2BC4217B62F"
+        },
+        "state": "3078E74668C79D0775F12CFDBAE5E981FDF945E9BCEEC24C50D41F6BABBC6421"
+      },
+      "shard_currency": {
+        "1": 1
+      },
+      "wallet_present": true,
+      "wallet": {
+        "account": "0F2A6F5DAE5361E03B2CB43140ACCB13B64F13308B8DA9EAB853936161963236",
+        "shard_account": "ADEFB1F59FDC5E106A072E248E4873AC26E57D3A1B2695DBED71DB2E497CBCF8",
+        "balance": 999999000,
+        "currency": {
+          "1": 1
+        },
+        "last_tx": "91AEE4A2566A57C161F1C35ABE4FCEA37FCCE520895390B379DADAD5CC9C4227",
+        "last_lt": "14000001"
+      }
+    },
+    "first_merged": {
+      "anchor": {
+        "block": {
+          "workchain": 0,
+          "shard": "8000000000000000",
+          "seqno": 28,
+          "root_hash": "E905A3BCC561C02E92B6A97B740346BC432EE41086B304FBB7FF5D46751AFC38",
+          "file_hash": "C009CBC681F1A50AB5DB8176ABAC50F8ED08A4E0C3530B50F0075B1AFF2135E4"
+        },
+        "state": "51719760503EBC15DBCC7053FE834DD4EB9195AAE3119E24D01E77DB84C89794"
+      },
+      "shard_currency": {
+        "1": 1
+      },
+      "wallet_present": true,
+      "wallet": {
+        "account": "0F2A6F5DAE5361E03B2CB43140ACCB13B64F13308B8DA9EAB853936161963236",
+        "shard_account": "ADEFB1F59FDC5E106A072E248E4873AC26E57D3A1B2695DBED71DB2E497CBCF8",
+        "balance": 999999000,
+        "currency": {
+          "1": 1
+        },
+        "last_tx": "91AEE4A2566A57C161F1C35ABE4FCEA37FCCE520895390B379DADAD5CC9C4227",
+        "last_lt": "14000001"
+      }
+    },
+    "merged_registration_tip": {
+      "anchor": {
+        "block": {
+          "workchain": 0,
+          "shard": "8000000000000000",
+          "seqno": 28,
+          "root_hash": "E905A3BCC561C02E92B6A97B740346BC432EE41086B304FBB7FF5D46751AFC38",
+          "file_hash": "C009CBC681F1A50AB5DB8176ABAC50F8ED08A4E0C3530B50F0075B1AFF2135E4"
+        },
+        "state": "51719760503EBC15DBCC7053FE834DD4EB9195AAE3119E24D01E77DB84C89794"
+      },
+      "shard_currency": {
+        "1": 1
+      },
+      "wallet_present": true,
+      "wallet": {
+        "account": "0F2A6F5DAE5361E03B2CB43140ACCB13B64F13308B8DA9EAB853936161963236",
+        "shard_account": "ADEFB1F59FDC5E106A072E248E4873AC26E57D3A1B2695DBED71DB2E497CBCF8",
+        "balance": 999999000,
+        "currency": {
+          "1": 1
+        },
+        "last_tx": "91AEE4A2566A57C161F1C35ABE4FCEA37FCCE520895390B379DADAD5CC9C4227",
+        "last_lt": "14000001"
+      }
+    },
+    "previous_cp12": {
+      "anchor": {
+        "block": {
+          "workchain": -1,
+          "shard": "8000000000000000",
+          "seqno": 16,
+          "root_hash": "EFE6376BF17E5D2B31712C65983CFDEFDDDD790E0FC9551A48A6C67D9DB6E1EC",
+          "file_hash": "418E077C43EC3BF16537F162009CFC43DFB70449B443478ED65C7AE0251BE06A"
+        },
+        "state": "2B5208036AAF15E63E2DC34CEF8973904831041DB6B35AD39FE90EDC8F66A8BB"
+      },
+      "cp12": "8e4e1e6b37c32c81d3af04b186092459893e052f1171e34913ca3821bf02bf7d",
+      "global_currency": {
+        "1": 1
+      }
+    },
+    "activated_cp12": {
+      "anchor": {
+        "block": {
+          "workchain": -1,
+          "shard": "8000000000000000",
+          "seqno": 17,
+          "root_hash": "9C6F16F2758F11D45CC7EA55397EA8438D9435A3E3B933526471362FD23DBC32",
+          "file_hash": "BC2F2FFB0F04C7970706ECC3F9EDB281FD58019AC69E6C4EAA2673FF63CE08BB"
+        },
+        "state": "893D14C4DB17A918E98CACA41F6790F9D02D65D17D0A0E8E7FB46362F57669B0"
+      },
+      "cp12": "15e4df7e9539ae74654455fd4ba0affb5deed32791e06cf41f79b0fee858d047",
+      "global_currency": {
+        "1": 1
+      }
+    },
+    "successor_cp12": {
+      "anchor": {
+        "block": {
+          "workchain": -1,
+          "shard": "8000000000000000",
+          "seqno": 18,
+          "root_hash": "DDC429EF576176147DF9A56685DF07169CDB0B939CB88332E878ED6D0EB98F8E",
+          "file_hash": "0474A63DDF5C65E95FE7892C9FD2F58DC274800DB1F9D078607CB45531C9C470"
+        },
+        "state": "C7A165B900A91782304E591B4B19C854400030A171E04BB3259DDA592E2ED7BF"
+      },
+      "cp12": "15e4df7e9539ae74654455fd4ba0affb5deed32791e06cf41f79b0fee858d047",
+      "global_currency": {
+        "1": 1
+      }
+    }
+  },
+  "raw_archive_digests": {
+    "archive.00000.0_8000000000000000.pack": "71c5b64e5626acc725d9c6b10a6f08072f4ab51513702fda77c0fe3a94e4691c",
+    "archive.00000.pack": "6a4f99dfb7e07603a436faca21b4598889f9196cf62cc4aec30c7361ea3e841f",
+    "archive.00017.0_8000000000000000.pack": "ce9be36927c23bb264ec81af5a368b8bfe10a9045fa564cf9fcb343205054ec9",
+    "archive.00017.pack": "83b94cd4fc428f5b0c67c0a1f3bcd7c56f93cbe1835995c38b4c2470786a5345"
+  },
+  "native_finality_log": "ae9705771e370b8c066f370f86649c3c196db7054709ff98272d996b7991394f",
+  "original_cases": [
+    {
+      "role": "first_merged",
+      "fixture_id": "first-merged-wallet-currency-carry",
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 28,
+        "root_hash": "E905A3BCC561C02E92B6A97B740346BC432EE41086B304FBB7FF5D46751AFC38",
+        "file_hash": "C009CBC681F1A50AB5DB8176ABAC50F8ED08A4E0C3530B50F0075B1AFF2135E4"
+      },
+      "skip_shard_signatures": false
+    },
+    {
+      "role": "first_merge_registration",
+      "fixture_id": "first-merge-registration-with-currency-custody",
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 20,
+        "root_hash": "15918C6255FFF708B4D9A34DF9D4E535DBB999E89F76991D03034006CDD631C3",
+        "file_hash": "DEFF4B414DCF8186D18E57E7A9D9DD63E956217DB821220FB25E2CD3F28E5305"
+      },
+      "skip_shard_signatures": true
+    }
+  ],
+  "upstream_comparison": {
+    "tos": "ae2f4f74cfd86293900e36b982a892ad5f9debe4 validator/impl/collator.cpp:5212-5228",
+    "ton": "99143587e6babb2e577eadea0fc741cb1b413fab validator/impl/collator.cpp:5160-5176",
+    "behavior": "Both schedule and force merger above configured max_split when the sibling and min_split allow merging."
+  }
+}
