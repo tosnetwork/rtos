@@ -1,0 +1,135 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "candidate_replay_rust_base": "e57a1f9e",
+  "scope": "Isolated native TOS archive, predeclared committee activation by the config account tick-tock path. Governance proposals, voting, dynamic election or staking, global-version upgrades, and issuance-policy changes require separate fixtures.",
+  "source_sha256": {
+    "/datax/rtos-conformance/2026-12-01-resume/mixed-roundtrip/rotation-current-main-aa4b4634/archive-audit-control/control/contexts.jsonl": "aa83e85ce47cc778b149870a4dbb995edeb180bcc914dfcef53f1dd2a97ccb02",
+    "/datax/rtos-conformance/2026-12-01-resume/mixed-roundtrip/rotation-current-main-aa4b4634/archive-audit-control/control/command.json": "9297165fefc26aa5ec70b654b46e65accd189d53398076603aff1bdefb05d656",
+    "/datax/rtos-conformance/2026-12-01-resume/mixed-roundtrip/rotation-current-main-aa4b4634/control-transition-authority.json": "bfee2b1deecfbc90dcb508340fce8e5efd7eebed0f20f8d1bdb5917561172408",
+    "/datax/rtos-conformance/2026-12-01-resume/mixed-roundtrip/rotation-current-main-aa4b4634/manifest.json": "e3473995fcafebc93636668131ea19bc0e0f6f8c7441f95f767648f25f0334ae",
+    "/datax/rtos-conformance/2026-12-03-native-config-rotation/selection.jsonl": "f0c0b418bc76a6833e495d3016bbb6f1df1e247f704fb628228e3754c73855dd",
+    "/datax/rtos-conformance/2026-12-03-native-config-rotation/cpp-effects.jsonl": "5babbb5613b2243ca5fbdaef7dbe774997a611a2439ae3fc894de18bda686f63",
+    "/datax/rtos-conformance/2026-12-03-native-config-rotation/rust-effects.jsonl": "5babbb5613b2243ca5fbdaef7dbe774997a611a2439ae3fc894de18bda686f63",
+    "/datax/rtos-conformance/2026-12-03-native-config-rotation/config-state-delta.jsonl": "fb60d9e6ecc91d121764cd1283ab1c1676cb99a94b2f0633501b6626dc1d8285",
+    "/datax/rtos-conformance/2026-12-03-native-config-rotation/certificate-mc-12.json": "182083072dadcf3cccc65c9c4362ac19435d991f4ce3a8a5cfccc6d74df35823",
+    "/datax/rtos-conformance/2026-12-03-native-config-rotation/certificate-mc-13.json": "9fbe4cb2477e5093725317e1553befe0f4c06ef2b23899d276911d81c64d39a8",
+    "/datax/rtos-conformance/2026-12-03-native-config-rotation/anchor-wc-28.json": "50e35035bc1e4ebebd34c0bf6d9bae35df40f6edb378f81a6ce24eaf5ded8827"
+  },
+  "window": {
+    "mc-11": {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 11,
+        "root_hash": "77527F24080D59762B654A439FC5C0A3156A69090A013160595DAD10DF01B67D",
+        "file_hash": "F629BCEEE87CE8F35008668A2BE2D717EFD362F709B5CA8923B2D09048E3DA14"
+      },
+      "key_block": false,
+      "prev_key_block": 0,
+      "state_root": "70EE4119D8D20AF3AC01864E3CA65FADF4A8818731AB7F0368D51E94023D63C9"
+    },
+    "mc-12": {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 12,
+        "root_hash": "F6809135CB2A35F85A8A068187FD852805BDBDB972A855B1C1EFE6ABA9B19D8C",
+        "file_hash": "F19E12FBF8C76F28EF5F3D4EDD77293FAF2599D05F563BE200464753EC303993"
+      },
+      "key_block": true,
+      "prev_key_block": 0,
+      "state_root": "B79FB4EC1E57B802121E12AED09B60E9565D26F426DF38FBD69C309CD6A2064B"
+    },
+    "mc-13": {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 13,
+        "root_hash": "E0CC7D631025409655305BFBA0C8449DB087D05A330892DA16B876202BD892E5",
+        "file_hash": "9378C7EE73B266E6DD0D503D2BFFE9B184920BF4CD2E32A2111EA5A7D26EE170"
+      },
+      "key_block": false,
+      "prev_key_block": 12,
+      "state_root": "15A9CBF43374C8410ECDCE67683393331BA6495979AF0D066C9D0557537AC8C2"
+    },
+    "base-28": {
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 28,
+        "root_hash": "BF32CE358DBCF66D70EDF2DD3CF23FAC9E1CE680DE82537C3DAFCAAF6C93E50B",
+        "file_hash": "60E24DDF4E0CFD0BAD4BEA93D6E533A40A87B17B4618D96FDCBF570309C4CF89"
+      },
+      "key_block": false,
+      "prev_key_block": 12,
+      "state_root": "657038C6AA5D072773FDB49561CB71014B27289AFD6ECAA39D15E4326E1436FD"
+    }
+  },
+  "config_contract": "5555555555555555555555555555555555555555555555555555555555555555",
+  "config_account_transactions": [
+    {
+      "lt": 29000003,
+      "hash": "84D0D728434E9D698A19EE36F349E6D174D7B56F2D6DCEFCAF98C45E9783802E",
+      "tick_tock": true
+    }
+  ],
+  "changed_param_cell_hashes": {
+    "32": {
+      "before": null,
+      "after": "F9A35B8EC9E67039133262151DA6B43DFD9E5F0BF15B2C17592765F9CE39B035"
+    },
+    "34": {
+      "before": "F9A35B8EC9E67039133262151DA6B43DFD9E5F0BF15B2C17592765F9CE39B035",
+      "after": "01F16C34961E5BEBC84D6597619D3BF679C32A2193D62D36D41D392AB6B4AC11"
+    },
+    "36": {
+      "before": "01F16C34961E5BEBC84D6597619D3BF679C32A2193D62D36D41D392AB6B4AC11",
+      "after": null
+    }
+  },
+  "global_id": 4,
+  "config_param_8": {
+    "version": 16,
+    "capabilities": "00000000000001EE"
+  },
+  "key_block_catchain_seqno": {
+    "candidate_header": 0,
+    "parent_state": 0,
+    "result_state": 1
+  },
+  "key_block_validator_list_hash_short": {
+    "parent_state": 1941526402,
+    "result_state": 3034827796
+  },
+  "candidate_re_execution": {
+    "cpp_accepted": 4,
+    "rtos_accepted": 4,
+    "effect_mismatches": 0,
+    "skip_shard_signatures": [
+      "mc-11",
+      "mc-12"
+    ],
+    "shard_signatures_enabled": [
+      "mc-13",
+      "base-28"
+    ]
+  },
+  "separate_finality_proofs": {
+    "mc-12": {
+      "committee": "previous",
+      "verified_weight": 51,
+      "total_weight": 68
+    },
+    "mc-13": {
+      "committee": "successor",
+      "verified_weight": 51,
+      "total_weight": 68,
+      "governing_key_block": 12
+    },
+    "base-28": {
+      "masterchain_anchor": 14,
+      "verified_anchor_weight": 51,
+      "total_weight": 68
+    }
+  }
+}
