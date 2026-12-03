@@ -1,0 +1,73 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "tested_rtos_release": "d341f9021b0d2483408a90e9bec7a3b08c4135b1",
+  "scope": "The minted extra currency moves to a normal workchain wallet and its ordinary fee is included in authenticated masterchain value flow.",
+  "global_id": 130244,
+  "fee_burn_ratio": "1/3",
+  "native_session_log_sha256": "26560cd2b75311daa81af48277e41fa020e7050d04432404139630efd932e44e",
+  "receipt_sha256": "53658040382dd5923b08cf5b5bda9a586c766a5d93449f3bfa2a3b21ffa8a7c3",
+  "raw_package_sha256": {
+    "frozen/packs/archive.00000.0_8000000000000000.pack": "c731bd73c92a6297f34d0a49656b11f8f795b5ffa6b91771bfb6ebb66bde3af5",
+    "frozen/packs/archive.00000.pack": "1e3c8da0076b506b284341db95085d3fe302c70aa412d8324a4029b59b569ca3"
+  },
+  "genesis_state_sha256": {
+    "frozen/genesis/basestate0.boc": "e6ae92c6eeaf20c1e1fc970b905051aad5a981720c7ecf843dc9aab2bb2a8489",
+    "frozen/genesis/zerostate.boc": "29bbeaf1b8578c9f68de976ab6930d208a00dd96d5b4fd1bda4f46a498277326"
+  },
+  "authoritative_mint_witness": {
+    "workchain": -1,
+    "shard": "8000000000000000",
+    "seqno": 1,
+    "root_hash": "A480A266E03DC31B381E3293A9986463BC8FB210FB9FB7D3128BB5C272224796",
+    "file_hash": "BCA22E2B2D767F649A80503125C1C24916ADBAE4BA8A6EC3AD9E093AC075D3B9"
+  },
+  "exact_message_hash": "3A47ACEBC3C62CEC1D7A73782675B6068FD4E43C67F815E25E23021541B010CC",
+  "case_summary": [
+    {
+      "fixture_id": "masterchain-minted-currency-export",
+      "block": {
+        "file_hash": "E12B4662345FF724C5D8104E49E086D3EF6C8BEED75BC7C825ADE7A46C4EB2B1",
+        "root_hash": "D020D9E852E2A17F1EF6796531F22243B6F2D650ED1BEF6E0B9B3BC8C4645559",
+        "seqno": 6,
+        "shard": "8000000000000000",
+        "workchain": -1
+      },
+      "skip_shard_signatures": true
+    },
+    {
+      "fixture_id": "workchain-minted-currency-credit",
+      "block": {
+        "file_hash": "2F635FF1D968CE2BE541DEECF5A946C9C8683079761E98E97F2877995A41AD3B",
+        "root_hash": "4AD3A2B48E229E3A25E7397F92EEDC045C661B9A36B662F452293679F179F981",
+        "seqno": 16,
+        "shard": "8000000000000000",
+        "workchain": 0
+      },
+      "skip_shard_signatures": false
+    },
+    {
+      "fixture_id": "masterchain-minted-currency-fee-registration",
+      "block": {
+        "file_hash": "C32276689B9F53EAE86A59E490BAB7BF66ED5F4D332A16345B4FA025A4F97029",
+        "root_hash": "6834532B7BA393E3EC2C3FB117DC36C1836EDE59E8773B88FA9D307D5459F2F4",
+        "seqno": 9,
+        "shard": "8000000000000000",
+        "workchain": -1
+      },
+      "skip_shard_signatures": true
+    }
+  ],
+  "source_transaction": "8B504B8779CCD115E4D6630496513A45973DAB92C1CD153DE1E8958ABDD59485",
+  "delivery_transaction": "93CD1FA84D05D4985C86C74C8600B3C617FDD9D8BF3B54541BC494E13A377A75",
+  "delivery_fee": 1000,
+  "import_created": 3000000000,
+  "imported_burn": 333,
+  "archive_tx_equality_count": 2,
+  "previous_candidate_roots_checked": 799,
+  "upstream_comparison": {
+    "upstream_commit": "99143587e6babb2e577eadea0fc741cb1b413fab",
+    "tos_mint_and_import_fee": "validator/impl/collator.cpp:2337,2058",
+    "ton_mint_and_import_fee": "validator/impl/collator.cpp:2327,2084",
+    "relationship": "Both derive minting from the configured extra-currency target and burn imported fees after excluding creation rewards."
+  }
+}
