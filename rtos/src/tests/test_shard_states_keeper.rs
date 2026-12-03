@@ -373,18 +373,18 @@ async fn test_cleanup_floor_custody_restores_and_refuses_a_missing_floor() -> Re
     Ok(())
 }
 
-/// Stores a masterchain state for `id`; with `prev`, its history records it.
-async fn store_mc_state(
+/// Stores a masterchain state recording the supplied previous blocks.
+async fn store_mc_state<'a>(
     keeper: &Arc<ShardStatesKeeper>,
     id: &BlockIdExt,
-    prev: Option<&BlockIdExt>,
+    previous: impl IntoIterator<Item = &'a BlockIdExt>,
 ) -> Result<()> {
     use crate::collator_test_bundle::create_block_handle_storage;
     use rtos_block::{ExtBlkRef, HashmapAugType, KeyExtBlkRef, KeyMaxLt, McStateExtra};
     let mut header = ShardStateUnsplit::with_ident(ShardIdent::masterchain());
     header.set_seq_no(id.seq_no());
     let mut extra = McStateExtra::default();
-    if let Some(prev) = prev {
+    for prev in previous {
         let reference = KeyExtBlkRef {
             key: false,
             blk_ref: ExtBlkRef {
@@ -445,7 +445,8 @@ async fn test_cleanup_floor_adoption_is_monotonic_and_uncertain_writes_fail_clos
     assert!(keeper
         .adopt_cleanup_floor(&fork, wait_pin(&keeper, &fork).await?, keeper.cleanup_floor_epoch())
         .is_err());
-    assert_eq!(keeper.cleanup_floor().map(|(id, _)| id), Some(floor.clone()));
+    let (published, floor_reader) = keeper.cleanup_floor().unwrap();
+    assert_eq!(published, floor);
     // A write that committed but reported an error leaves the floor uncertain:
     // cleanup is disabled and nothing can be adopted until the key is re-read.
     keeper.fail_floor_write_after_commit.store(true, std::sync::atomic::Ordering::Release);
@@ -478,6 +479,10 @@ async fn test_cleanup_floor_adoption_is_monotonic_and_uncertain_writes_fail_clos
     keeper.resolve_uncertain_cleanup_floor(keeper.cleanup_floor_epoch())?;
     assert_eq!(keeper.cleanup_floor().map(|(id, _)| id), Some(successor.clone()));
     assert!(keeper.adopt_cleanup_floor(&floor, floor_pin, keeper.cleanup_floor_epoch()).is_err());
+    assert_eq!(keeper.gc_resolver.test_pin_count(&floor), 1);
+    assert_eq!(floor_reader.state().block_id(), &floor);
+    drop(floor_reader);
+    assert_eq!(keeper.gc_resolver.test_pin_count(&floor), 0);
     stopper.set_stop();
     engine.db.stop_states_db().await.unwrap();
     Ok(())
@@ -520,22 +525,31 @@ async fn test_uncertain_first_floor_resolves_only_from_a_genuinely_absent_key() 
 async fn test_cleanup_floor_is_re_pinned_from_the_same_db_after_restart() -> Result<()> {
     let floor = BlockIdExt::with_params(
         ShardIdent::masterchain(),
-        42,
+        20_001,
         UInt256::from([2; 32]),
         UInt256::from([2; 32]),
     );
+    let previous: Vec<_> = (1..floor.seq_no())
+        .map(|seqno| {
+            let hash = UInt256::calc_file_hash(&seqno.to_be_bytes());
+            BlockIdExt::with_params(ShardIdent::masterchain(), seqno, hash.clone(), hash)
+        })
+        .collect();
     let dir = tempfile::tempdir()?;
     let path = dir.path().to_str().unwrap().to_owned();
     {
         let engine = TestEngine::new_db_dir(&path, None).await?;
         let stopper = Arc::new(Stopper::new());
         let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
-        store_mc_state(&keeper, &floor, None).await?;
-        keeper.adopt_cleanup_floor(
-            &floor,
-            wait_pin(&keeper, &floor).await?,
-            keeper.cleanup_floor_epoch(),
-        )?;
+        store_mc_state(&keeper, &floor, &previous).await?;
+        let guard = wait_pin(&keeper, &floor).await?;
+        assert!(guard.state().has_prev_block(previous.last().unwrap())?);
+        keeper.seed_cleanup_floor(&floor, keeper.cleanup_floor_epoch())?;
+        // This state remains too large for a detached public history read.
+        let budget = crate::history_read_budget::HistoryReadBudget::new(Default::default());
+        let error = keeper.load_and_pin_bounded_state(&floor, &budget).err().unwrap();
+        assert!(error.chain().any(|cause| cause.to_string().contains("detached allocations")));
+        drop(guard);
         stopper.set_stop();
         engine.db.stop_states_db().await.unwrap();
     }
@@ -546,7 +560,8 @@ async fn test_cleanup_floor_is_re_pinned_from_the_same_db_after_restart() -> Res
     let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
     let (restored, state) = keeper.cleanup_floor().expect("the floor is re-pinned at boot");
     assert_eq!(restored, floor);
-    assert_eq!(state.block_id(), &floor, "the pinned state is the floor's own");
+    assert_eq!(state.state().block_id(), &floor, "the pinned state is the floor's own");
+    assert!(state.state().has_prev_block(previous.last().unwrap())?);
     assert!(!keeper.cleanup_floor_unset());
     stopper.set_stop();
     engine.db.stop_states_db().await.unwrap();
@@ -706,7 +721,7 @@ async fn test_cleanup_floor_driver_advances_one_verified_step_on_real_storage() 
     assert_eq!(current(&source), Some(successor.clone()));
     assert_eq!(durable_floor(&engine.db)?, Some(successor.clone()));
     let (_, pinned) = source.keeper.cleanup_floor().unwrap();
-    assert_eq!(pinned.block_id(), &successor);
+    assert_eq!(pinned.state().block_id(), &successor);
     // No next1 from S: like the reference, no successor means no step.
     maintain_cleanup_floor(&source).await?;
     assert_eq!(current(&source), Some(successor.clone()));

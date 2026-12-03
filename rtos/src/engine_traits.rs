@@ -686,7 +686,7 @@ pub trait EngineOperations: Sync + Send {
     }
     /// The published cleanup GC floor and its pinned state; None disables
     /// deletion.
-    fn validator_cleanup_floor(&self) -> Option<(BlockIdExt, Arc<ShardStateStuff>)> {
+    fn validator_cleanup_floor(&self) -> Option<(BlockIdExt, PinnedShardStateGuard)> {
         None
     }
     /// Blocking: deletes one retired namespace already reserved for cleanup;

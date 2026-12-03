@@ -1032,6 +1032,7 @@ impl ValidatorManagerImpl {
         let Some((gc_id, gc_state)) = self.engine.validator_cleanup_floor() else {
             return;
         };
+        let gc_state = gc_state.state();
         if gc_state.block_id() != &gc_id {
             return;
         }
@@ -1065,8 +1066,8 @@ impl ValidatorManagerImpl {
                         || observers.keys().any(|(id, _)| id == session)
                 };
                 let ancestor =
-                    |checkpoint: &BlockIdExt| gc::ancestor_or_equal(&gc_state, checkpoint);
-                let catchain = |shard: &ShardIdent| gc::shard_catchain_seqno(&gc_state, shard);
+                    |checkpoint: &BlockIdExt| gc::ancestor_or_equal(gc_state, checkpoint);
+                let catchain = |shard: &ShardIdent| gc::shard_catchain_seqno(gc_state, shard);
                 let veto = gc::authenticated_cleanup_veto;
                 let oracles = Oracles {
                     gc: gc_id.clone(),

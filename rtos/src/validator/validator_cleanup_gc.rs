@@ -214,7 +214,7 @@ async fn advance_cleanup_floor_once(
     };
     if !floor_may_advance(
         floor_id.seq_no(),
-        floor_state.state()?.gen_time(),
+        floor_state.state().state()?.gen_time(),
         &inputs,
         system_now(),
         keeper.cleanup_state_ttl(),
