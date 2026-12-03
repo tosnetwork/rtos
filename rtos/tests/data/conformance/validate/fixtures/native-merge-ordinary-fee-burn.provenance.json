@@ -1,0 +1,111 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "profile": "Isolated ordinary native C++ profile with global ID 130231 and ConfigParam 5 fee burning of one third. The workchain splits and merges organically at maximum depth one.",
+  "scope": "First masterchain registration of an organically merged shard imports a 1,003-nanotomi ordinary delivery fee above two block creation rewards and burns 334 nanotomis at the configured one-third ratio.",
+  "archives": {
+    "archive.00000.0_8000000000000000.pack": "1f181a7d5f33a54c8c65a5f1af2d6dc58c7882916dc1501919e15b92645e0013",
+    "archive.00000.pack": "d697f898ea01d28fe415d9f62ee0344499541dd2096dbcdd1549f61a4d7f22b7",
+    "archive.00100.0_8000000000000000.pack": "fbc6d046e17d851ea8538c4a4a84a217d2cfc9919f14b0529dcf75bc008502dc",
+    "archive.00100.pack": "cff98040df7bba8f96b9f6171b03be39f4397fa7c87e265b9270a1552bfa9cdf",
+    "basestate0.boc": "543b1e78b16c95d57f7e34b0609de216c44c1c46e3ea79f8f284d00e7301b58c",
+    "zerostate.boc": "5901de0b1015d324f0abec81d9a9eaeb10fec690d0e7eec3b3b99ff4fd17dee5"
+  },
+  "native_event_log_sha256": "b25f1f6a5903eba00badb737efd340d762799f015f692b02d13ce94be9e8ed6c",
+  "native_finality_candidates": [
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 102,
+        "root_hash": "D151C3AC59BF8322E1259EFDF5C28AD5253C2104AE1F108EC7230867A1F30839",
+        "file_hash": "7D70D47C68FBA918EDC96D375CFCBBDC102F368F709304B30817CFFF1F1B14D1"
+      },
+      "candidate": {
+        "@type": "consensus.candidateId",
+        "slot": 560,
+        "hash": "LE5ZK0s/LIvxl0tZQHj3PviL7el12ETDx1ceN3OZAmo="
+      }
+    },
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 218,
+        "root_hash": "552978DE0BA186DE0AC38768D8CDDB73B7342F6F64AEFA345F35D684768812D5",
+        "file_hash": "383D67ABD9E07A0144ACB23AC84E865E6C326783258A4A8E5F46DF2C2E750EB2"
+      },
+      "candidate": {
+        "@type": "consensus.candidateId",
+        "slot": 0,
+        "hash": "1sJ6c8eDPJsOBCgTslQrIgJB/K9pR7jA3N5sgzdEO2w="
+      }
+    },
+    {
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 219,
+        "root_hash": "AA552785C055D4EB26B054771469CA26AB2A53E0CA73FE24D9B75E86D3B8BCDC",
+        "file_hash": "3DD621ED0E7C05C0A873151CC7ECC94F037F40D91FC5088C30D013C4AAF3EEAA"
+      },
+      "candidate": {
+        "@type": "consensus.candidateId",
+        "slot": 1,
+        "hash": "DFzPWrRkSqywgEoWWw1MhBr/nuNQqQ+66b2Eh+2scqM="
+      }
+    },
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 104,
+        "root_hash": "9C5EE8CAF2C4EF0E50062AC0C7365975214CE2DEF792C103CF83B4EBACDA642D",
+        "file_hash": "065C5205F940B254CBAB074E4B5BA70CF9E3232C58292DD279DE9AD6938D969B"
+      },
+      "candidate": {
+        "@type": "consensus.candidateId",
+        "slot": 572,
+        "hash": "VYF9qk/uyuCIzHJH58TR80XwV5cWdqTzaS+j49oBof0="
+      }
+    }
+  ],
+  "source_masterchain": {
+    "workchain": -1,
+    "shard": "8000000000000000",
+    "seqno": 102,
+    "root_hash": "D151C3AC59BF8322E1259EFDF5C28AD5253C2104AE1F108EC7230867A1F30839",
+    "file_hash": "7D70D47C68FBA918EDC96D375CFCBBDC102F368F709304B30817CFFF1F1B14D1"
+  },
+  "first_after_merge_workchain": {
+    "workchain": 0,
+    "shard": "8000000000000000",
+    "seqno": 218,
+    "root_hash": "552978DE0BA186DE0AC38768D8CDDB73B7342F6F64AEFA345F35D684768812D5",
+    "file_hash": "383D67ABD9E07A0144ACB23AC84E865E6C326783258A4A8E5F46DF2C2E750EB2"
+  },
+  "delivery_workchain": {
+    "workchain": 0,
+    "shard": "8000000000000000",
+    "seqno": 219,
+    "root_hash": "AA552785C055D4EB26B054771469CA26AB2A53E0CA73FE24D9B75E86D3B8BCDC",
+    "file_hash": "3DD621ED0E7C05C0A873151CC7ECC94F037F40D91FC5088C30D013C4AAF3EEAA"
+  },
+  "first_registration_masterchain": {
+    "workchain": -1,
+    "shard": "8000000000000000",
+    "seqno": 104,
+    "root_hash": "9C5EE8CAF2C4EF0E50062AC0C7365975214CE2DEF792C103CF83B4EBACDA642D",
+    "file_hash": "065C5205F940B254CBAB074E4B5BA70CF9E3232C58292DD279DE9AD6938D969B"
+  },
+  "internal_message_hash": "B46DF341C479C1A5A37F8E6E77C581DBF08D757D35F01DCDEDD742C99533E1A1",
+  "delivery_transaction_hash": "2743408DEB746F5911C1AEFBFE31E38F271568DC0EC3B83096214EA61EA11EF3",
+  "delivery_transaction_fee": 1003,
+  "imported_total": 2000001003,
+  "imported_creation_reward": 2000000000,
+  "ordinary_fee_base": 1003,
+  "imported_fee_burn": 334,
+  "limits": [
+    "The first after-merge block precedes the delivery. The masterchain's first registration imports both of those newly merged shard blocks.",
+    "The offline validator uses archived predecessor state proofs and reconstructed shard-top descriptors. It skips original shard-top signatures and reconstructs the millisecond consensus timestamp from the native header seconds. Independent native finalization events match all four archived block identities."
+  ]
+}
