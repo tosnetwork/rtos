@@ -1,0 +1,120 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "native_source": "Original finalized archive from a fresh loopback-only native TOS chain using the local one-round governance profile.",
+  "global_id": 370621234,
+  "governance": {
+    "proposal_hash": "779f233941fbdc8e3440bba14de8c52b4d74a6feb23aa86c61e7487cd97f01a6",
+    "proposal_body_hash": "1a1a1db25d29b8c6de3b876fa7e0d69f99f67f9d552e3636c606ab4edf1688ca",
+    "proposal_config_tx": {
+      "@type": "internal.transactionId",
+      "hash": "MrcmbRMtf9H9f/4yFz/prG28RB73pSP0co+KYPCR7zc=",
+      "lt": "7000003"
+    },
+    "native_vote_body_hash": "b37322d6f669f48ca76986ac4a409672dafcdac8f87fe8b195b0e3b9c1bc4f16",
+    "native_vote_config_tx": "F4C0AD68B06B27AC067939B8712E4AD3E4A87BF30AB604E50CC677ED7468628A",
+    "native_vote_config_tx_lt": 14000003,
+    "new_cp7": "d32655e42b4dd087ace59b67c3f690656c7e0da14c647f1c228d4290f28d12c4",
+    "old_cp7": "90aec8965afabb16ebc3cb9b408ebae71b618d78788bc80d09843593cac98da4",
+    "currency_id": 1,
+    "target": 1
+  },
+  "authority_scope": "Pinned C++ and Rust compare original candidate replay effects. The original native archive records and exact-ID finalize certificate observations are separate evidence. The recorded candidate signature flags apply to shard-top signatures. Independent cryptographic verification of masterchain final certificates is outside this fixture.",
+  "capture_exit": "Native run exited 1 in the wrapper after successful governance, readback and four additional finalized heads. The frozen network config getter asserted during result collection. Receipt and archive were recovered offline from the original captured bytes.",
+  "receipt_sha256": "317a857613e6649e0b9dbf15c40df69a3fa1eefc4e52c85f2cea98c9fe1b8ac3",
+  "native_session_log_sha256": "34190c63fe053454d96a780e4e335aea646ec18128f190e1a7c540e5aaf38804",
+  "cases": [
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 7,
+        "root_hash": "BAFEF28E697862B3D6ACE4C26C89CA6364ED58F1BDE8E3B956E44B8497B551FD",
+        "file_hash": "798201CD6D151CF259EA2FADE7B18C01EE962FB4F2DFCDFD3BA0462DAF52EB4F"
+      },
+      "prev_key_block_seqno": 0,
+      "key_block": false,
+      "changed_config_params": {},
+      "parent_state_root": "F09340EF2CEF9066E18366648202B4FF29A3B0CFDDD8E90C165153C6B39B58DB",
+      "resulting_state_root": "9712EC977EDDF3D408D8DE4A6C8C096F577C27781A694B6416177188FEBFBB7A",
+      "skip_shard_signatures": true,
+      "original_proof_sha256": "952e9293c1ed5a52c53013975c3c08be81c316ffe770ba7b86029fe16e00e604",
+      "native_finality_certificate_observed": true,
+      "native_block_accepted_event_observed": true,
+      "currency_1_previous_global_balance": 0,
+      "currency_1_resulting_global_balance": 0,
+      "currency_1_minted": 0,
+      "mint_message_root": null
+    },
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 8,
+        "root_hash": "B0B0F3472F145FC175B5CCE2A38762892C041EE4384F09F1C69B9BFB1D9EE18B",
+        "file_hash": "9D5200DA78BBA03CEB7E5C39E79B32EB4D6DDB49E06D6AED25A2A789C0B72D34"
+      },
+      "prev_key_block_seqno": 0,
+      "key_block": true,
+      "changed_config_params": {
+        "7": {
+          "before": "90AEC8965AFABB16EBC3CB9B408EBAE71B618D78788BC80D09843593CAC98DA4",
+          "after": "D32655E42B4DD087ACE59B67C3F690656C7E0DA14C647F1C228D4290F28D12C4"
+        }
+      },
+      "parent_state_root": "9712EC977EDDF3D408D8DE4A6C8C096F577C27781A694B6416177188FEBFBB7A",
+      "resulting_state_root": "567D89968907FA13AC549DBDB465A96676A7247C2E6A22B9A1A7530D70A36ACD",
+      "skip_shard_signatures": true,
+      "original_proof_sha256": "236f758d3d6c18022909372835f57016aaaca9493210ad1cb1bfbdb6fdf55d3f",
+      "native_finality_certificate_observed": true,
+      "native_block_accepted_event_observed": false,
+      "currency_1_previous_global_balance": 0,
+      "currency_1_resulting_global_balance": 0,
+      "currency_1_minted": 0,
+      "mint_message_root": null
+    },
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 9,
+        "root_hash": "98665CB059E52419C8B41058998582F59819100489C7C3C80028141E4FA9BE32",
+        "file_hash": "6D25EFE3D4AE8BA93929BA96E0606F3C9A675F35EE06E4B04ABBB35BB35DDDC5"
+      },
+      "prev_key_block_seqno": 8,
+      "key_block": false,
+      "changed_config_params": {},
+      "parent_state_root": "567D89968907FA13AC549DBDB465A96676A7247C2E6A22B9A1A7530D70A36ACD",
+      "resulting_state_root": "EE9729B19F0CD41ED93682416ECFE0D658022FA2269F36E644FF12AA0922C4F3",
+      "skip_shard_signatures": false,
+      "original_proof_sha256": "6e2df544b39a4446145239190c1c73b05940789bb5c37a02037e533aae5a4bce",
+      "native_finality_certificate_observed": true,
+      "native_block_accepted_event_observed": true,
+      "currency_1_previous_global_balance": 0,
+      "currency_1_resulting_global_balance": 1,
+      "currency_1_minted": 1,
+      "mint_message_root": "33E7372A4C04EFB5833EBFAEFED6BFBEDDBCC29A49E667A2B5FBCF3D30412874"
+    },
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 10,
+        "root_hash": "2DB154F8664528AFAF6C7CB70D79C6833DFDE636F5DBCA55D9635F1864A6E1A3",
+        "file_hash": "475B53AF1F9868868E395B4F2A407109086972EE9FFA46BBB49E6B857AC45E6D"
+      },
+      "prev_key_block_seqno": 8,
+      "key_block": false,
+      "changed_config_params": {},
+      "parent_state_root": "EE9729B19F0CD41ED93682416ECFE0D658022FA2269F36E644FF12AA0922C4F3",
+      "resulting_state_root": "5B73045F5576B8AF3F997E68C262915BA6CABAC0A029B28312A6F90C9A132552",
+      "skip_shard_signatures": true,
+      "original_proof_sha256": "a3d404819a62460dde56c318564684b7e8b55bc476c497e4304a928e846eb58b",
+      "native_finality_certificate_observed": true,
+      "native_block_accepted_event_observed": true,
+      "currency_1_previous_global_balance": 1,
+      "currency_1_resulting_global_balance": 1,
+      "currency_1_minted": 0,
+      "mint_message_root": null
+    }
+  ]
+}
