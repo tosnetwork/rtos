@@ -1,0 +1,110 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "rtos_target": "1eee1cf0e0d62ddfcbfda0b79950dfd0f32a45f0",
+  "source_equivalent_rust_release": "d341f9021b0d2483408a90e9bec7a3b08c4135b1",
+  "global_id": 130249,
+  "scope": "Native wallet delivery of an issued extra currency into an already registered split child and first mainchain import of that child's ordinary fee.",
+  "fixture_ids": [
+    "minted-currency-right-child-delivery",
+    "minted-currency-split-child-fee-import"
+  ],
+  "original_archive_sha256": {
+    "archive.00000.0_8000000000000000.pack": "788f9f28c6f77895da67dc5355049e7a364d6dffecd9773d599d37b3d3bef1b7",
+    "archive.00000.pack": "68a8ef34eb4c36a789ffe0fb921b55142f7ef7caba6046502a9885811104ff29"
+  },
+  "original_genesis_sha256": {
+    "basestate0.boc": "5cfa3d0186987c413e29055fea367e9c2642764f3098df2328f7d39880ad68a7",
+    "zerostate.boc": "4c2ecb30ab5256d5b695660f35419da44b40b8e1a4c5a543fba75e67f78a01e1"
+  },
+  "native_session_events_sha256": "ec729a56d63cfad02cb95ce004262ed617cd868cf8f1213ed06fce6fcd307a4b",
+  "receipt_sha256": "a7f0fc2305af4f95cd65a71a9b0bd1f8680b911d2da21e2afe1a080226928b62",
+  "delivery": {
+    "workchain": 0,
+    "shard": "c000000000000000",
+    "seqno": 37,
+    "root_hash": "103303F2D1C61E1AA91B68559AED1AA30AE7D3E78DBC32C724955742AD273F85",
+    "file_hash": "16BF7B1BBE9D3E7572F971E58B9DC20567DEEB6B3088F267188176928C969B0B"
+  },
+  "first_fee_registration": {
+    "workchain": -1,
+    "shard": "8000000000000000",
+    "seqno": 20,
+    "root_hash": "0DACFAEA9D4BBE874DAB7CF20633039657B457708EA3A39A3E0E9CEF78F65CE2",
+    "file_hash": "D3CBA2C9254B697F0B9A8F982350D25096B8D134A43A2B2B40234F5327C2D0A4"
+  },
+  "opening_split_registration": {
+    "workchain": -1,
+    "shard": "8000000000000000",
+    "seqno": 15,
+    "root_hash": "C841E0B586BC6D3B611E4D9AFB1FF35861FDFC9BC6D2436DC00C4C642CA3B98C",
+    "file_hash": "6DB9B3455991938E9E344CB3BFE603318DF0FB685A35070B57CB0D3A98302BF2"
+  },
+  "split_parent": {
+    "workchain": 0,
+    "shard": "8000000000000000",
+    "seqno": 22,
+    "root_hash": "2276AE1ECEA8DCE49D25606C53CCC4D14FDF7BC72E7BB4A0C68617135926E88A",
+    "file_hash": "DB4CE9D20D15E7CE3B3DE65471DA66802FE7D118F77039CD29C6A57B901FF74C"
+  },
+  "first_children": {
+    "c000000000000000": {
+      "workchain": 0,
+      "shard": "c000000000000000",
+      "seqno": 23,
+      "root_hash": "72C4993A1415418344C4181D9DBB1623AAF3E685E722A4E9989C5BF66F977D52",
+      "file_hash": "86629E85A835CCFC1C0F3F76DE2379D2DD250045FBDE7A9AF9CA58C3EDD9E461"
+    },
+    "4000000000000000": {
+      "workchain": 0,
+      "shard": "4000000000000000",
+      "seqno": 23,
+      "root_hash": "FD5FF1525B566444E020C5994872D4C6F51AEB779D873780731494DA8106ADBE",
+      "file_hash": "72E668FC8C1D9DB8F380FBEA804383957647F6032229BDF96E9CCF26C4A7D206"
+    }
+  },
+  "message": "09950BF04C9B5DC95CB49D95AC1719457335A685CA25D6A260DC5FC0A9EDC84D",
+  "recipient_tx": "1DF75E2D6130276B7212D924E90676D9717E1746F16BC2621AF9A882B6138CE7",
+  "account_value": {
+    "recipient": {
+      "shard_currency_totals": {
+        "1": 1
+      },
+      "wallet_present": true,
+      "anchor": {
+        "block": {
+          "workchain": 0,
+          "shard": "c000000000000000",
+          "seqno": 37,
+          "root_hash": "103303F2D1C61E1AA91B68559AED1AA30AE7D3E78DBC32C724955742AD273F85",
+          "file_hash": "16BF7B1BBE9D3E7572F971E58B9DC20567DEEB6B3088F267188176928C969B0B"
+        },
+        "state": "F031D0922F368093D48984F1BD188F50A5D3E0FA624013B46B8F78C8B1DAB3CB"
+      }
+    },
+    "sibling": {
+      "shard_currency_totals": {},
+      "wallet_present": false,
+      "anchor": {
+        "block": {
+          "workchain": 0,
+          "shard": "4000000000000000",
+          "seqno": 37,
+          "root_hash": "36B25F08128D95DB018D6FCF1E15DC979EA326166588CF9BCBB9AD00023C4C46",
+          "file_hash": "AFD7D30602F1399258CAF596792FA24B8C8A8EE633398730B9C191916957C543"
+        },
+        "state": "DA9DC7A5406DE56C78A626E8EC4ED2C6B84FD37E146C01D944D5A5BFAD650660"
+      }
+    }
+  },
+  "child_ordinary_fees": 1000,
+  "imported_burn_nanos": 333,
+  "native_finalized_contexts_checked": 8,
+  "maintained_against_rtos": "abf16261f7df44f537d3ca87d6a21939df8a8ef4",
+  "candidate_rows_checked_for_root_overlap": 802,
+  "upstream_comparison": {
+    "ton_commit": "99143587e6babb2e577eadea0fc741cb1b413fab",
+    "tos": "crypto/block/block.cpp:1189-1198 and validator/impl/collator.cpp:2058",
+    "ton": "crypto/block/block.cpp:1146-1155 and validator/impl/collator.cpp:2084",
+    "shared": "Derive the split balance from the filtered account dictionary and burn the ordinary imported fees after excluding creation rewards."
+  }
+}
