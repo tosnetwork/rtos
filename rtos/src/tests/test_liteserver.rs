@@ -3133,6 +3133,79 @@ async fn test_list_block_transactions_ext_returns_tx_cells() -> Result<()> {
 }
 
 #[tokio::test]
+async fn test_list_block_transactions_caps_page_and_preserves_cursor() -> Result<()> {
+    let account = UInt256::from([0x42; 32]);
+    let lts: Vec<u64> = (1..=257).collect();
+    let (data, id) =
+        build_block_with_multi_tx_account(ShardIdent::masterchain(), 208, &account, &lts)?;
+    let mut engine = LiteServerTestEngine::new().await;
+    engine.add_mock_block_with_handle(id.clone(), data).await?;
+    let engine: Arc<dyn EngineOperations> = Arc::new(engine);
+    let count = 300;
+    let fields = (TransactionIdMode::ACCOUNT | TransactionIdMode::LT).bits();
+
+    for (order, expected, tail) in
+        [(0, (1..=256).collect::<Vec<_>>(), 257), (0x40, (2..=257).rev().collect(), 1)]
+    {
+        let first = LiteServerQuerySubscriber::list_block_transactions(
+            &engine,
+            id.clone(),
+            fields | order,
+            count,
+            None,
+        )
+        .await?;
+        let ext = LiteServerQuerySubscriber::list_block_transactions_ext(
+            &engine,
+            id.clone(),
+            order,
+            count,
+            None,
+        )
+        .await?;
+        assert_eq!(first.req_count, count);
+        assert_eq!(ext.req_count, count);
+        assert_eq!(first.incomplete, true.into());
+        assert_eq!(ext.incomplete, true.into());
+        let listed: Vec<_> = first.ids.iter().map(|tx| tx.lt.unwrap()).collect();
+        assert_eq!(listed, expected);
+        let expanded = rtos_block::read_boc(&ext.transactions)?
+            .roots
+            .into_iter()
+            .map(|cell| Transaction::construct_from_cell(cell).map(|tx| tx.logical_time() as i64))
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(expanded, expected);
+
+        let last = first.ids.last().unwrap();
+        let cursor =
+            TransactionId3 { account: last.account.clone().unwrap(), lt: last.lt.unwrap() };
+        let second = LiteServerQuerySubscriber::list_block_transactions(
+            &engine,
+            id.clone(),
+            fields | order | 0x80,
+            count,
+            Some(cursor.clone()),
+        )
+        .await?;
+        let ext = LiteServerQuerySubscriber::list_block_transactions_ext(
+            &engine,
+            id.clone(),
+            order | 0x80,
+            count,
+            Some(cursor),
+        )
+        .await?;
+        assert_eq!(second.incomplete, false.into());
+        assert_eq!(ext.incomplete, false.into());
+        assert_eq!(second.ids.len(), 1);
+        assert_eq!(second.ids[0].lt, Some(tail));
+        let tx = Transaction::construct_from_cell(read_single_root_boc(&ext.transactions)?)?;
+        assert_eq!(tx.logical_time() as i64, tail);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_list_block_transactions_multiple_txs_per_account() -> Result<()> {
     let mut engine = LiteServerTestEngine::new().await;
     let shard = ShardIdent::masterchain();
