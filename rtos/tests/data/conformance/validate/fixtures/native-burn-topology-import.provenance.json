@@ -1,0 +1,203 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "profile": "Isolated native TOS global ID 130228, ConfigParam 5 fee burning 1/3. A bounded ordinary internal-message workload drives organic split and merge with maximum depth 1.",
+  "archives": {
+    "archive.00000.0_8000000000000000.pack": "c5a1bbba5f3ac80dd049124d175f4cef799dea896658829cd9297965291ca125",
+    "archive.00000.pack": "3c50a1ea832d7d59273bd47cf7b27d40448b47891845fe858ab602b597bf36bc",
+    "archive.00100.0_8000000000000000.pack": "95202052797243bb6c87c7a937cf4b77cd77bf10701b22a033ee0e70fdf1c97e",
+    "archive.00100.pack": "4e607ab216503ce40c3d3808599f1a61713763251259b1621acf50f367f2726a",
+    "basestate0.boc": "0405daf4039175caa902626fee3297b691c10eae8771bcdab436c254f6f29514",
+    "zerostate.boc": "842c194995e0ef48e77673628b4f13ea741f2056e6c7d43030ca56c26baeb128"
+  },
+  "native_event_log_sha256": "e8f0b8898c71299b0f46fcfd486cfbdb54f0cce9e2f5351b520d08075c00f23f",
+  "scope": "Native masterchain fee import across actual split and merge of workchain 0. The split imports ordinary fees above creation rewards. The merge imports creation rewards only under the same nonzero ratio.",
+  "limits": [
+    "The offline exporter reconstructs ConsensusExtraData.gen_utime_ms from header seconds and rebuilds TopBlockDescrSet from exact archived proof links.",
+    "The offline validator skips shard-top signatures in reconstructed descriptors. The independent native finalization events match the archive's exact masterchain IDs.",
+    "The merge case has no ordinary imported fees above its creation reward."
+  ],
+  "cases": [
+    {
+      "kind": "split",
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 77,
+        "root_hash": "7A1ED68E552EDA711E2CA8D3D27B43970F804B84387135B21029923248C0DB7E",
+        "file_hash": "9D5D89DEE6FEE1FF3E6AFACDE3B7A80088AC272321D713DD07A357D8DB11B5D9"
+      },
+      "previous_block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 76,
+        "root_hash": "2D91DB03907C510D539D61D2C1D4AD06864CC1F5DD3023E8FEA99D2FC837A58C",
+        "file_hash": "F96B99FDB2F1FE5B666A6F726685F3CF7B83A65D2EA1B1E6ED15455EE9BBF835"
+      },
+      "old_tops": [
+        {
+          "workchain": 0,
+          "shard": "8000000000000000",
+          "seqno": 162,
+          "root_hash": "A1D8FED67770E40B0F7E04D5B6737254AE03EDA978A2F66CC36D871E17135906",
+          "file_hash": "597A3F172D80502E01E5D5F51220E442014A995F2A4AA3E93775C095DC0731D3"
+        }
+      ],
+      "new_tops": [
+        {
+          "workchain": 0,
+          "shard": "4000000000000000",
+          "seqno": 164,
+          "root_hash": "0B528E9DF13A8E715C1866FFBCB20402E27C194155FCEF382B006FB27EA2A058",
+          "file_hash": "5425B5920F0D386FDEA02CAF37F84065894E9B49D7F9255544BC72307AD0CF28"
+        },
+        {
+          "workchain": 0,
+          "shard": "c000000000000000",
+          "seqno": 164,
+          "root_hash": "123705BF7B63DC848C02EF94E08CA1A3A2628890FC889798266147A83D6F78A8",
+          "file_hash": "76225AB7CE7B926457018140069EB58770DE445D3E644928F6A4BB811987FE97"
+        }
+      ],
+      "created_shards": [
+        {
+          "workchain": 0,
+          "shard": "4000000000000000",
+          "seqno": 164,
+          "root_hash": "0B528E9DF13A8E715C1866FFBCB20402E27C194155FCEF382B006FB27EA2A058",
+          "file_hash": "5425B5920F0D386FDEA02CAF37F84065894E9B49D7F9255544BC72307AD0CF28"
+        },
+        {
+          "workchain": 0,
+          "shard": "c000000000000000",
+          "seqno": 164,
+          "root_hash": "123705BF7B63DC848C02EF94E08CA1A3A2628890FC889798266147A83D6F78A8",
+          "file_hash": "76225AB7CE7B926457018140069EB58770DE445D3E644928F6A4BB811987FE97"
+        }
+      ],
+      "accepted": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796295047000
+      },
+      "accounting": {
+        "shardfee.0:4000000000000000": "1000233080,1000000000",
+        "shardfee.0:c000000000000000": "1000233098,1000000000",
+        "burn_num": "1",
+        "burn_denom": "3",
+        "previous_global_currency_1": "0",
+        "next_global_currency_1": "0",
+        "transition": "ordinary",
+        "from_prev_blk": "5000000165228739470",
+        "to_next_blk": "5000000168929050256",
+        "imported": "0",
+        "exported": "0",
+        "fees_collected": "3700310786",
+        "fees_imported": "2000466178",
+        "recovered": "3700310786",
+        "created": "1700000000",
+        "minted": "0",
+        "burned": "155392",
+        "local_fee_base": "0",
+        "imported_created": "2000000000",
+        "local_fee_burn": "0",
+        "imported_fee_burn": "155392",
+        "blackhole_burn": "0"
+      },
+      "changed_shard_fees_above_creation_rewards": 466178,
+      "nonzero_imported_fee_burn": true,
+      "native_finality_candidate": {
+        "@type": "consensus.candidateId",
+        "slot": 420,
+        "hash": "yIGTZClNR8Bio3rzyKgoCqwVD2zlsTRZPtdridzB3qQ="
+      },
+      "fixture_id": "split-shard-fee-burn",
+      "note": "The first masterchain block registering the two post-split shards imports their ordinary fees and creation rewards. It burns 155392 nanotomis after excluding creation rewards."
+    },
+    {
+      "kind": "merge",
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 99,
+        "root_hash": "B4705303B5AFFA40F896F6A39920A82D8257666D751C5E1512FDEB2CE4177D09",
+        "file_hash": "897A4A5954DF4228FD485764B15EEFF5A1599713E19460D0F2411C415DD02D9C"
+      },
+      "previous_block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 98,
+        "root_hash": "FA39578C7273BD70C82557BB9B93B1748B9CFE2620A574D6472F9B2F175D4D6D",
+        "file_hash": "126C878F3221EDE9247C212F0C239D6FC5AA92D38050DBBE7716A7FE1AC4F94E"
+      },
+      "old_tops": [
+        {
+          "workchain": 0,
+          "shard": "4000000000000000",
+          "seqno": 205,
+          "root_hash": "F9EAD988FD3AB610311AADE1608E3F49C3CE3126FD4FDBC03C82DA50334B03AD",
+          "file_hash": "4060D6FDD2AC9B796789191CC68A32C2AFEFCADBBB67C79229AB44E37E6E1CE2"
+        },
+        {
+          "workchain": 0,
+          "shard": "c000000000000000",
+          "seqno": 203,
+          "root_hash": "806D37F6F9171B529955993DCC24AADB2BCE7B56E008355B30E4C7169CE13B78",
+          "file_hash": "6093DE5344439B30C96C991CFF7E1559C178C57512082BE6BCBC1B6B9FE998B2"
+        }
+      ],
+      "new_tops": [
+        {
+          "workchain": 0,
+          "shard": "8000000000000000",
+          "seqno": 206,
+          "root_hash": "28B65C1DD8950FD891A49B3EB36503B8763C0615D3F035E4D8DE86D29A072382",
+          "file_hash": "9BBBA705EB5F250F7B984C12D1DA0444A936E3DCEF3B81C6D63EC0E8B85AA0DA"
+        }
+      ],
+      "created_shards": [
+        {
+          "workchain": 0,
+          "shard": "8000000000000000",
+          "seqno": 206,
+          "root_hash": "28B65C1DD8950FD891A49B3EB36503B8763C0615D3F035E4D8DE86D29A072382",
+          "file_hash": "9BBBA705EB5F250F7B984C12D1DA0444A936E3DCEF3B81C6D63EC0E8B85AA0DA"
+        }
+      ],
+      "accepted": {
+        "outcome": "accepted",
+        "ok_from_utime_ms": 1796295127000
+      },
+      "accounting": {
+        "shardfee.0:8000000000000000": "1000000000,1000000000",
+        "burn_num": "1",
+        "burn_denom": "3",
+        "previous_global_currency_1": "0",
+        "next_global_currency_1": "0",
+        "transition": "ordinary",
+        "from_prev_blk": "5000000244632138606",
+        "to_next_blk": "5000000247332138606",
+        "imported": "0",
+        "exported": "0",
+        "fees_collected": "2700000000",
+        "fees_imported": "1000000000",
+        "recovered": "2700000000",
+        "created": "1700000000",
+        "minted": "0",
+        "burned": "0",
+        "local_fee_base": "0",
+        "imported_created": "1000000000",
+        "local_fee_burn": "0",
+        "imported_fee_burn": "0",
+        "blackhole_burn": "0"
+      },
+      "changed_shard_fees_above_creation_rewards": 0,
+      "nonzero_imported_fee_burn": false,
+      "native_finality_candidate": {
+        "@type": "consensus.candidateId",
+        "slot": 547,
+        "hash": "LFWGjYnGr/xuC1cqB+eOhzNoJLZMdj/xkNeBoy7Jk3s="
+      },
+      "fixture_id": "merge-creation-reward-excluded",
+      "note": "The first masterchain block registering the post-merge shard imports its creation reward. The imported fee burn base is zero at the same nonzero ConfigParam 5 ratio."
+    }
+  ]
+}
