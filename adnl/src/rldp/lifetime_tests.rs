@@ -1129,10 +1129,10 @@ async fn rldp2_connection_count_matches_native_global_cap() {
         })
         .await
         .expect("fabricated-route probe must finish within its bound");
-        let retained = rldps[0].allocated.peers.load(Ordering::Acquire);
+        let retained = rldps[0].peers.connection_count_for_tests();
         eprintln!("CONNECTION_PROBE: submitted=4097 retained={retained}");
         assert!(
-            retained <= 4096,
+            retained <= super::peers::PeerTable::MAX_CONNECTIONS,
             "native retains at most4096 connections, Rust retained{retained}"
         );
     })
@@ -1223,8 +1223,9 @@ async fn check_connection_eviction(use_native: bool) {
                         .is_err());
                 }
             }
+            // A pending query can still own an evicted peer while the table admits its replacement.
             assert_eq!(
-                rldps[0].allocated.peers.load(Ordering::Acquire) as u64,
+                rldps[0].peers.connection_count_for_tests() as u64,
                 expected["live"].as_u64().unwrap()
             );
             assert_eq!(
@@ -1262,6 +1263,7 @@ async fn check_connection_eviction(use_native: bool) {
     if let Err(panic) = outcome {
         std::panic::resume_unwind(panic);
     }
+    assert_eq!(rldps[0].allocated.peers.load(Ordering::Acquire), 0, "peers after shutdown");
 }
 
 fn ack_reuse_native_effects() -> serde_json::Value {
