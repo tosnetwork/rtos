@@ -121,6 +121,7 @@ fn lkp_check(mode: LookupBlockMode) -> Result<()> {
 }
 
 pub const MAX_TRANSACTION_COUNT: usize = 16;
+const MAX_BLOCK_TRANSACTION_PAGE: usize = 256;
 
 const LS_VERSION: i32 = 0x101;
 const LS_CAPABILITIES: i64 = 15;
@@ -2172,7 +2173,7 @@ impl LiteServerQuerySubscriber {
             let mode = ListBlockTransactionsMode::from_bits_truncate(request_mode);
             let reverse = mode.contains(ListBlockTransactionsMode::REVERSE_ORDER);
             let forward = !reverse;
-            let need = count as usize;
+            let need = (count as usize).min(MAX_BLOCK_TRANSACTION_PAGE);
             let boundary_lt: u64 = if reverse { u64::MAX } else { 0 };
 
             // Determine starting point
