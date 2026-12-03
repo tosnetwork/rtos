@@ -1,0 +1,210 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "global_id": 109496766,
+  "native_profile": "Fresh isolated native TOS one-round governance fixture using its original test genesis.",
+  "governance": {
+    "proposal_hash": "393b956b95b5b99e0ba94cd70e819fd78c0625648f34eed476d54b2f8d8ef90c",
+    "proposal_body_hash": "33036d60b9444d039dedd7d5bd41b2a72ff8f829588edee761498eb4e6de7a55",
+    "proposal_config_tx": {
+      "@type": "internal.transactionId",
+      "lt": "7000003",
+      "hash": "C6F6XHghxl+N0nXi5G6V9ozlUrNl6l3ficPhbYWyjn8="
+    },
+    "native_vote_body_hash": "e73c6b0b83f0ad577bb585fb794d59ed78ef86e3e98f921212f0e00c79335aaa",
+    "native_vote_config_tx": "AC191DC4D4410DC2641DCF52E2D0135F1C3D4229F5D67EC82A9803AC086EE4A2",
+    "native_vote_config_tx_lt": 14000003,
+    "local_critical_flag": true,
+    "voting_scope": "Native critical-flag vote in the pinned tostester one-winning-round profile. Production governance round thresholds are not exercised.",
+    "voting_profile_proof": {
+      "cp10_root": "01055ddb059ca0ac64006eadf03aa00af55685d63503056b1d735cef87681bbc",
+      "cp11_root": "ea5fffb183d1450d05b9ee4d2285977fb7a7dc09b21dd5e1481d8ef63757f757",
+      "cp5_listed_critical": true,
+      "ballot_used_critical_flag": true,
+      "local_critical_profile_min_rounds": 1,
+      "local_critical_profile_max_rounds": 8,
+      "local_critical_profile_winning_rounds": 1,
+      "local_critical_profile_max_losses": 8
+    },
+    "old_cp5": "4a7efb91b2d7006f4426820ee15042fab527da54de62845ed42224e56bca77bd",
+    "new_cp5": "2d284c94791bff3ad5362f90419a041ff4cc9fb0806cd252aaa6eb5e3084a86a",
+    "old_ratio": [
+      0,
+      1
+    ],
+    "new_ratio": [
+      1,
+      2
+    ],
+    "unchanged_blackhole": "-1:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  "ordinary_fee_activity": {
+    "amount_nano": 10000000,
+    "sender_tx": "9F8FE4A9CD0199115DCA5D2B334A010BED76DF722EA5AA8F775FEE93693ECC46",
+    "receiver_tx": "301EAC882D91CC9AEABE2E98F0497A2AD7E19692C1D77367F842A40D2077BE50",
+    "sender_block_seqno": 11,
+    "receiver_block_seqno": 11,
+    "wire_message_hash": "Y32qZLmXi7/Qaip1T/acOhzUBYz5ik5CwCmzWGofqSI=",
+    "original_transaction_and_message_proof": {
+      "send": {
+        "hash": "9f8fe4a9cd0199115dca5d2b334a010bed76df722ea5aa8f775fee93693ecc46",
+        "lt": 18000001,
+        "archive_seqno": 11,
+        "total_fees_nano": 0,
+        "boc_sha256": "b1d2e37816a0618fd775aa5113e43fc893fe5d00a3893540ec408ab7bfd1f5b5"
+      },
+      "receive": {
+        "hash": "301eac882d91cc9aeabe2e98f0497a2ad7e19692c1d77367f842a40d2077be50",
+        "lt": 18000003,
+        "archive_seqno": 11,
+        "total_fees_nano": 1499,
+        "boc_sha256": "c4bd6da5aaf372e60be68d724103979cb96cde87aa992c1abc9abb2c540f8192"
+      },
+      "message_root": "637daa64b9978bbfd06a2a754ff69c3a1cd4058cf98a4e42c029b3586a1fa922",
+      "message_boc_sha256": "3332f6a0df3e49e22bff79681b722ac5d1fd36b705553e45c717ae58d94b4e97",
+      "amount_nano": 10000000,
+      "burn_seqno": 11,
+      "burned_nano": 749,
+      "fee_base_nano": 1499,
+      "masterchain_created_nano": 1700000000,
+      "imported_shard_created_nano": 3000000000
+    }
+  },
+  "verified_complete_window": [
+    7,
+    8,
+    9,
+    10,
+    11
+  ],
+  "first_fee_bearing_successor": 11,
+  "native_archive_authority_scope": "Original native finality observations and pinned candidate validation. The latter does not independently verify archived masterchain certificates.",
+  "receipt_sha256": "c2ae8c6dc61e1af91085844968d1d0bd184faf9530a36aa532a0850069fbd9a8",
+  "native_session_events_sha256": "e455ca47d33786e88b80c8ea613f47e6557d73125f9a9a784ac21aed173e064d",
+  "cases": [
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 7,
+        "root_hash": "88A160D550014749D7BCC4247A96DC8ACB76C5E8C6CD7883B9E840EC05917F30",
+        "file_hash": "5C7EF1DFFD1507E165414DEAEFDF274E105EDE3A4A4F3C3D4BFA82D37A35C188"
+      },
+      "key_block": false,
+      "prev_key_block_seqno": 0,
+      "changed_config_params": {},
+      "parent_state_root": "6A262DE330A0974823A7DAA9C5D90B08F92D9449C037DD8D39631E12DD7AE219",
+      "resulting_state_root": "341467E7F7AB6A277540DF0F03F716A8CCFD164716D39C3AA1721954A90C1806",
+      "skip_shard_signatures": true,
+      "value_flow": {
+        "burn_num": 0,
+        "burn_denom": 1,
+        "local_fee_base": 0,
+        "local_fee_burn": 0,
+        "fees_imported": 2000000000,
+        "created": 1700000000,
+        "imported_created": 2000000000,
+        "imported_fee_burn": 0,
+        "blackhole_burn": 0,
+        "burned": 0
+      },
+      "original_proof_sha256": "a3cf9b17537d64ed283aebc8507e882f0632ac9df5f2b78dc8eb5a92a42c7b81",
+      "native_finalize_certificate_observed": true,
+      "native_block_accepted_event_observed": true
+    },
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 8,
+        "root_hash": "4D18F6F9DF2E9BC98F98170FB9AB67A08DCBCFF116B2F163669717FDA2474D3F",
+        "file_hash": "4320434AFBC71B68F2262196BFA01228C0E94208393B443E343C6412018A5F07"
+      },
+      "key_block": true,
+      "prev_key_block_seqno": 0,
+      "changed_config_params": {
+        "5": {
+          "before": "4A7EFB91B2D7006F4426820EE15042FAB527DA54DE62845ED42224E56BCA77BD",
+          "after": "2D284C94791BFF3AD5362F90419A041FF4CC9FB0806CD252AAA6EB5E3084A86A"
+        }
+      },
+      "parent_state_root": "341467E7F7AB6A277540DF0F03F716A8CCFD164716D39C3AA1721954A90C1806",
+      "resulting_state_root": "2D744EAD59CE849930123FB7CBE9ABF56DDEE0016AC969F1A291DE636894B0CC",
+      "skip_shard_signatures": true,
+      "value_flow": {
+        "burn_num": 0,
+        "burn_denom": 1,
+        "local_fee_base": 429585,
+        "local_fee_burn": 0,
+        "fees_imported": 2000000000,
+        "created": 1700000000,
+        "imported_created": 2000000000,
+        "imported_fee_burn": 0,
+        "blackhole_burn": 0,
+        "burned": 0
+      },
+      "original_proof_sha256": "4e4189975388f22533e2013249d06d5c8243b6145fe8a39b4787eaf4ec9cd7e5",
+      "native_finalize_certificate_observed": true,
+      "native_block_accepted_event_observed": false
+    },
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 9,
+        "root_hash": "CBC68CF192E0A66AC9FCAC6392933840502903BC28CE12F2EB7672F0BF4F3157",
+        "file_hash": "02DF29C030279C5E772D3D4376119F01EB62B0DA49869256439ACEE211C9E3DD"
+      },
+      "key_block": false,
+      "prev_key_block_seqno": 8,
+      "changed_config_params": {},
+      "parent_state_root": "2D744EAD59CE849930123FB7CBE9ABF56DDEE0016AC969F1A291DE636894B0CC",
+      "resulting_state_root": "B340EF76B9513F0943B64EA416181824ADDF60CE65A6CBEB6761E82D663C4919",
+      "skip_shard_signatures": false,
+      "value_flow": {
+        "burn_num": 1,
+        "burn_denom": 2,
+        "local_fee_base": 0,
+        "local_fee_burn": 0,
+        "fees_imported": 0,
+        "created": 1700000000,
+        "imported_created": 0,
+        "imported_fee_burn": 0,
+        "blackhole_burn": 0,
+        "burned": 0
+      },
+      "original_proof_sha256": "2503b3863c13e909ec592d48d45fa8af7229b9d9756d04588f9b7dc051742d8f",
+      "native_finalize_certificate_observed": true,
+      "native_block_accepted_event_observed": true
+    },
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 11,
+        "root_hash": "B6A7E0D6A9D6DBC36CF94532693CBCAA3D17DD49F2FB57784E8995206F318F88",
+        "file_hash": "DB9EB548B24DCB2939A89B357E5A5BC3D5818AA860884E7B403BF66CE86DA654"
+      },
+      "key_block": false,
+      "prev_key_block_seqno": 8,
+      "changed_config_params": {},
+      "parent_state_root": "C9B4EC62C7D396A323C6003670FA272DC10B0141584AD0A6EB1AF336273F50B7",
+      "resulting_state_root": "4EA2D2067AE0B20DF2B560AD62B4866725756BE30A9E054911DE5DAA29D6CF77",
+      "skip_shard_signatures": true,
+      "value_flow": {
+        "burn_num": 1,
+        "burn_denom": 2,
+        "local_fee_base": 1499,
+        "local_fee_burn": 749,
+        "fees_imported": 3000000000,
+        "created": 1700000000,
+        "imported_created": 3000000000,
+        "imported_fee_burn": 0,
+        "blackhole_burn": 0,
+        "burned": 749
+      },
+      "original_proof_sha256": "0c1000261b8b37ae46c874ee6c374686b007f8c3335e2b3f0448ced432a1755f",
+      "native_finalize_certificate_observed": true,
+      "native_block_accepted_event_observed": true
+    }
+  ]
+}
