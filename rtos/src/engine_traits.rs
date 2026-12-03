@@ -909,6 +909,7 @@ pub trait EngineOperations: Sync + Send {
     async fn apply_persistent_state_part(
         &self,
         id: &PersistentStatePartId,
+        expected_root: &UInt256,
         data: Arc<Vec<u8>>,
         cells_index: Vec<(UInt256, u16)>,
     ) -> Result<(Cell, Vec<(UInt256, u16)>)> {

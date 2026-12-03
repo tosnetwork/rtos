@@ -26,7 +26,7 @@ use crate::{
 use adnl::common::add_unbound_object_to_map_with_update;
 use rtos_block::{
     error, fail, BlockIdExt, BocReader, Cell, CellsArena, Deserializable, HashmapSubtree,
-    MerkleProof, OldMcBlocksInfo, Result, Serializable, ShardAccounts, ShardIdent,
+    HashmapType, MerkleProof, OldMcBlocksInfo, Result, Serializable, ShardAccounts, ShardIdent,
     ShardStateUnsplit, SliceData, UInt256, UnixTime, UsageTree, BASE_WORKCHAIN_ID,
 };
 use std::{
@@ -899,6 +899,7 @@ impl ShardStatesKeeper {
     pub async fn store_state_part(
         self: &Arc<Self>,
         id: &PersistentStatePartId,
+        expected_root: &UInt256,
         data: Arc<Vec<u8>>,
         cells_index: Vec<(UInt256, u16)>,
     ) -> Result<(Cell, Vec<(UInt256, u16)>)> {
@@ -906,6 +907,7 @@ impl ShardStatesKeeper {
         log::info!("store_state_part: deserialize, length: {}, {}...", data.len(), id);
 
         let ssk = self.clone();
+        let expected_root = expected_root.clone();
         let (state_root, fast_cell_storage) =
             tokio::task::spawn_blocking(move || -> Result<(Cell, AsyncCellsStorageAdapter)> {
                 let mut fast_cell_storage = ssk.db.create_fast_cell_storage(cells_index)?;
@@ -913,6 +915,13 @@ impl ShardStatesKeeper {
                     .set_abort(&|| ssk.stopper.check_stop())
                     .read_to_storage(data.as_slice(), &mut fast_cell_storage)?
                     .withdraw_single_root()?;
+                if r.repr_hash() != &expected_root {
+                    fail!(
+                        "Persistent state part root {:x} differs from {:x}",
+                        r.repr_hash(),
+                        expected_root
+                    );
+                }
                 Ok((r, fast_cell_storage))
             })
             .await??;
@@ -947,36 +956,28 @@ impl ShardStatesKeeper {
         // deserialize state head in memory
         let ssk = self.clone();
         let data_clone = header_boc.clone();
-        let proof_root = tokio::task::spawn_blocking(move || -> Result<Cell> {
-            BocReader::new()
-                .set_abort(&|| ssk.stopper.check_stop())
-                .read(&data_clone[..])?
-                .withdraw_single_root()
+        let id = handle.id().clone();
+        let expected_root = root_hash.clone();
+        let state = tokio::task::spawn_blocking(move || {
+            read_split_state_header(&id, &expected_root, &data_clone, &|| ssk.stopper.check_stop())
         })
         .await??;
-        let proof = MerkleProof::construct_from_cell(proof_root)?;
-        let mut state: ShardStateUnsplit = proof.virtualize()?;
 
-        // merge all parts together
-        let mut accounts_dict = ShardAccounts::default();
-        for part_id in part_root_hashes {
-            let root = self.db.load_cell(part_id).map_err(|e| {
-                error!(
-                    "Failed to load persistent state part {} of state {}: {}",
-                    part_id,
-                    handle.id(),
-                    e
-                )
-            })?;
-            let dict = ShardAccounts::construct_from_cell(root)?;
-            accounts_dict.merge(&dict, &SliceData::default())?;
-        }
-
-        // replace accounts root in the state
-        state.replace_accounts_cell(accounts_dict.serialize()?);
+        let state_root = merge_split_pss_parts(
+            state,
+            part_root_hashes.iter().map(|part_id| {
+                self.db.load_cell(part_id).map_err(|e| {
+                    error!(
+                        "Failed to load persistent state part {} of state {}: {}",
+                        part_id,
+                        handle.id(),
+                        e
+                    )
+                })
+            }),
+        )?;
 
         // check and save result
-        let state_root = state.serialize()?;
         if state_root.repr_hash() != root_hash {
             fail!("Invalid state hash {:x} != {:x}", state_root.repr_hash(), root_hash);
         }
@@ -1438,6 +1439,124 @@ pub fn calc_pss_split_parts(
     Ok(())
 }
 
+fn visit_split_pss_accounts(
+    accounts: &ShardAccounts,
+    shard: &ShardIdent,
+    split_depth: u8,
+    stop: &dyn Fn() -> bool,
+    visit: &mut impl FnMut(&ShardIdent, ShardAccounts) -> Result<()>,
+) -> Result<()> {
+    if stop() {
+        fail!("Split state part planning was stopped");
+    }
+    let part = accounts.subtree_with_prefix(&shard.shard_key(false), &mut 0)?;
+    if part.is_empty() {
+        return Ok(());
+    }
+    if shard.prefix_len() == split_depth {
+        return visit(shard, part);
+    }
+    let (left, right) = shard.split()?;
+    visit_split_pss_accounts(accounts, &left, split_depth, stop, visit)?;
+    visit_split_pss_accounts(accounts, &right, split_depth, stop, visit)
+}
+
+fn read_split_state_header(
+    id: &BlockIdExt,
+    expected_root: &UInt256,
+    bytes: &[u8],
+    stop: &dyn Fn() -> bool,
+) -> Result<ShardStateUnsplit> {
+    let root = BocReader::new().set_abort(stop).read(bytes)?.withdraw_single_root()?;
+    let proof = MerkleProof::construct_from_cell(root)?;
+    if &proof.hash != expected_root {
+        fail!("Split state header {} carries a different state root", id);
+    }
+    let mut raw = ShardStateUnsplit::construct_from_cell(proof.proof.clone())?;
+    raw.replace_accounts_cell(ShardAccounts::default().serialize()?);
+    if raw.serialize()?.level() != 0 {
+        fail!("Split state header {} is pruned outside the accounts dictionary", id);
+    }
+    let state: ShardStateUnsplit = proof.virtualize()?;
+    if state.shard() != id.shard() || state.seq_no() != id.seq_no() {
+        fail!("Split state header does not match shard and height of {}", id);
+    }
+    Ok(state)
+}
+
+pub(crate) fn plan_split_pss_parts(
+    id: &BlockIdExt,
+    expected_root: &UInt256,
+    split_depth: u8,
+    bytes: &[u8],
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<(u64, UInt256)>> {
+    if split_depth > 63 || id.shard().prefix_len() >= split_depth {
+        fail!("Split depth {} does not subdivide shard {}", split_depth, id.shard());
+    }
+    let header = read_split_state_header(id, expected_root, bytes, stop)?;
+    let accounts = header.read_accounts()?;
+    let mut parts = Vec::new();
+    visit_split_pss_accounts(&accounts, id.shard(), split_depth, stop, &mut |shard, part| {
+        parts.push((shard.shard_prefix_with_tag(), part.serialize()?.repr_hash().clone()));
+        Ok(())
+    })?;
+    Ok(parts)
+}
+
+fn merge_split_pss_parts(
+    mut state: ShardStateUnsplit,
+    parts: impl IntoIterator<Item = Result<Cell>>,
+) -> Result<Cell> {
+    let mut accounts = ShardAccounts::default();
+    for part in parts {
+        let dict = ShardAccounts::construct_from_cell(part?)?;
+        accounts.merge(&dict, &SliceData::default())?;
+    }
+    state.replace_accounts_cell(accounts.serialize()?);
+    state.serialize()
+}
+
+fn build_split_pss_export(
+    mut state: ShardStateUnsplit,
+    original_root: &Cell,
+    split_depth: u8,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Cell, Vec<(u64, Cell)>)> {
+    let raw_accounts = state.read_accounts()?;
+    let accounts_root = state.accounts_cell();
+    let usage = UsageTree::with_root(accounts_root.clone());
+    let accounts = ShardAccounts::construct_from_cell(usage.root_cell())?;
+    let mut parts = Vec::new();
+    visit_split_pss_accounts(&accounts, state.shard(), split_depth, stop, &mut |prefix, _| {
+        let part = raw_accounts.subtree_with_prefix(&prefix.shard_key(false), &mut 0)?;
+        parts.push((prefix.shard_prefix_with_tag(), part.serialize()?));
+        Ok(())
+    })?;
+    let accounts_proof = MerkleProof::create_raw(
+        &accounts_root,
+        &|hash| usage.contains(hash),
+        &|_| false,
+        0,
+        &mut None,
+        &mut ahash::AHashMap::new(),
+    )?;
+    state.replace_accounts_cell(accounts_proof);
+    let proof = state.serialize()?;
+    if Cell::hash(&proof, 0) != original_root.repr_hash()
+        || Cell::depth(&proof, 0) != original_root.repr_depth()
+    {
+        fail!("Split state export does not reproduce the original state commitment");
+    }
+    let header = MerkleProof {
+        hash: original_root.repr_hash().clone(),
+        depth: original_root.repr_depth(),
+        proof,
+    }
+    .serialize()?;
+    Ok((header, parts))
+}
+
 pub async fn find_prev_pss(
     db: &InternalDb,
     mut handle: Arc<BlockHandle>,
@@ -1803,46 +1922,12 @@ impl PssStorer {
             )
             .await?;
         } else {
-            // Calc needed parts
-            let mut part_prefixes = Vec::new();
-            calc_pss_split_parts(id.shard().clone(), split_depth, &mut part_prefixes)?;
-            if part_prefixes.len() <= 1 {
-                fail!("INTERNAL ERROR: no parts for persistent state {}", id);
-            }
-
-            let mut state = ss.state()?.clone();
-            let accounts_dict_nonused = state.read_accounts()?;
-            let accounts_root = state.accounts_cell();
-            let usage_tree = UsageTree::with_root(accounts_root.clone());
-
-            // Collect parts
-            let accounts_dict = ShardAccounts::construct_from_cell(usage_tree.root_cell())?;
-            let mut parts = vec![];
-            for part_prefix in &part_prefixes {
-                // Parts mustnot be a usage cells because later it is checked by type.
-                parts.push((
-                    part_prefix.shard_prefix_with_tag(),
-                    accounts_dict_nonused
-                        .subtree_with_prefix(&part_prefix.shard_key(false), &mut 0)?
-                        .write_to_new_cell()?
-                        .into_cell()?,
-                ));
-                // Make same to mark cells as usage
-                let _subtree =
-                    accounts_dict.subtree_with_prefix(&part_prefix.shard_key(false), &mut 0)?;
-            }
-
-            // Build header
-            let accounts_dict_proof = MerkleProof::create_raw(
-                &accounts_root,
-                &|h| usage_tree.contains(h),
-                &|_| false,
-                0,
-                &mut None,
-                &mut ahash::AHashMap::new(),
+            let (header, parts) = build_split_pss_export(
+                ss.state()?.clone(),
+                ss.root_cell(),
+                split_depth,
+                self.abort.deref(),
             )?;
-            state.replace_accounts_cell(accounts_dict_proof);
-            let header = state.serialize()?;
 
             // Store all parts
             for (part_prefix, part_root) in parts {
