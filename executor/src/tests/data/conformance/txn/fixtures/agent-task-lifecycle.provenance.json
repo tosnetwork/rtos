@@ -1,0 +1,109 @@
+{
+  "agent_account": {
+    "code_hash": "53600F89A4849412001F3C075B8F02FE2845FF6DE60866FB65DC2B6B98FA1DD1",
+    "phases": [
+      {
+        "fees_nanotomis": 5234,
+        "gas_used": 785,
+        "name": "deploy",
+        "out_message": null,
+        "seqno": 0,
+        "spent_today_nanotomis": 0
+      },
+      {
+        "fees_nanotomis": 274338,
+        "gas_used": 16747,
+        "name": "send_1_tos",
+        "out_message": {
+          "destination": "0:5555555555555555555555555555555555555555555555555555555555555555",
+          "forward_fee_nanotomis": 44446,
+          "hash": "0CD4D05E1C267F7563EFC5B660490133AF7F383CC72A90BF82224BA9D7E70BD8",
+          "value_nanotomis": 1000000000
+        },
+        "seqno": 1,
+        "spent_today_nanotomis": 1000000000
+      }
+    ],
+    "scenario_source": "tosctl/src/node-control/contracts/tests/agent_account_sandbox.rs::native_send_is_one_bodyless_non_bouncing_transfer",
+    "sdk_source": "tosctl/src/node-control/contracts/src/agent_account.rs"
+  },
+  "blob_sidecar_sha256": "4ba8f9977d2f707b19d4f9a40f931ad33bdd58199e6d8c7bd196721156255262",
+  "cases": 6,
+  "fixture_sha256": "f6a3f944931bce1e5db3e4a337c8e246db8a0e951bda05afc2db0a3c843f59f1",
+  "inputs": {
+    "capabilities": 494,
+    "carrier_block": {
+      "file_hash": "10F6D3DE43EE964753DF95AF8DE3F6E8715AACE97535C81CC967E3393FB36216",
+      "root_hash": "110BD84DE91ADF2F46E028B9445D9825CF6F4019587F1C42F729F9C2E05FBEC6",
+      "seqno": 108099,
+      "shard": "8000000000000000",
+      "workchain": -1
+    },
+    "carrier_input_line_sha256": "6d2c1b4a5c61b5519b72ee46c7bd71be1f36345270b4c0e742af19ac400e198d",
+    "carrier_transaction": "DB71E7C0B78AE45E18431770EEE6F10F57A7971A1AB14DAF7437DA76C8F0B7A9",
+    "config_root": "7898296485FC29F98AA54AEA221148451C86433666590E21DE7B15F8001DF324",
+    "global_id": 2,
+    "global_version": 16,
+    "predecessor_chain": "Each independent deployment starts with the empty account. Later transactions consume the pinned C++ emulator's preceding ShardAccount BOC verbatim.",
+    "previous_blocks_root": "B7B5A3D669124D99D6AC25DFF60D2594A7EFD7C3CFC84544D6C61258163B0D78",
+    "retained_config_origin": "Authenticated public epoch-6 archive replay at MC108099, signed by three validators. The config and previous-block information are byte-exact from the owner request replay context.",
+    "workchain": 0
+  },
+  "native_emulator_sha256": "11765c02ed1d4c30307d3158d14152da1916abc6b82fbc1121b97ac1934e1d8d",
+  "reference_cli_sha256": "e6ce632bd60e7511e15af0c1c201a2afacc609a20434875ae77ea3a0bacf4a07",
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "reference_generation": "Pinned clean TOS conformance.py create --harness txn --family agent-task-lifecycle --source authored --blob-threshold 512",
+  "source_kind": "Authored isolated transaction chains. Participants, predecessor accounts and messages are generated. The current TOS SDK code cells and historical config and previous-block information are preserved.",
+  "task_escrow": {
+    "code_hash": "0B39A86F1D2974981B4669981B17F9AFF285E10D19C007292CAC7DAE920D2BE5",
+    "phases": [
+      {
+        "balance_nanotomis": 5199995379,
+        "fees_nanotomis": 4621,
+        "gas_used": 693,
+        "name": "deploy",
+        "out_messages": [],
+        "status": 0
+      },
+      {
+        "balance_nanotomis": 5299952010,
+        "fees_nanotomis": 43369,
+        "gas_used": 6505,
+        "name": "accept",
+        "out_messages": [],
+        "status": 1
+      },
+      {
+        "balance_nanotomis": 5399908181,
+        "fees_nanotomis": 43829,
+        "gas_used": 6574,
+        "name": "result",
+        "out_messages": [],
+        "status": 2
+      },
+      {
+        "balance_nanotomis": 0,
+        "fees_nanotomis": 110151,
+        "gas_used": 9856,
+        "name": "settle",
+        "out_messages": [
+          {
+            "destination": "0:2222222222222222222222222222222222222222222222222222222222222222",
+            "forward_fee_nanotomis": 44446,
+            "hash": "74206D3482D5D88D148298D263BA8D9F80BB480316A4A9CB7CB6BA6F240966E5",
+            "value_nanotomis": 3000000000
+          },
+          {
+            "destination": "0:1111111111111111111111111111111111111111111111111111111111111111",
+            "forward_fee_nanotomis": 44446,
+            "hash": "485652F15D070CE36F5334BA6F980B3BC5D7BCA2D9FC2F5D0F43FDF70F5E56F1",
+            "value_nanotomis": 2499709138
+          }
+        ],
+        "status": 3
+      }
+    ],
+    "scenario_source": "tosctl/src/node-control/contracts/tests/task_escrow_sandbox.rs::full_happy_path_settles_exact_payout",
+    "sdk_source": "tosctl/src/node-control/contracts/src/task_escrow.rs"
+  }
+}
