@@ -15,7 +15,7 @@ use crate::{
     engine::Engine,
     engine_traits::EngineOperations,
     shard_state::ShardStateStuff,
-    shard_states_keeper::calc_pss_split_parts,
+    shard_states_keeper::plan_split_pss_parts,
     validator::accept_block::create_new_proof_link,
     CHECK,
 };
@@ -359,10 +359,9 @@ pub(crate) async fn download_start_blocks_and_states(
 ) -> Result<()> {
     engine.set_sync_status(Engine::SYNC_STATUS_LOAD_STATES);
 
-    let mut tasks = vec![];
     let mut states_hashes = vec![];
     let mut handles = vec![];
-    let mut part_ids = vec![];
+    let mut downloads = vec![];
 
     // Download master block to obtain shards list
 
@@ -376,13 +375,7 @@ pub(crate) async fn download_start_blocks_and_states(
     let mc_state_hash = mc_block.block()?.read_state_update()?.new_hash;
     states_hashes.push(mc_state_hash.clone());
     handles.push(mc_handle.clone());
-    let id = PersistentStatePartId::WholeState(mc_handle.id().clone());
-    part_ids.push(id.clone());
-    tasks.push(engine.download_persistent_state(
-        id,
-        mc_handle.id(),
-        Some(RETRY_MASTER_STATE_DOWNLOAD),
-    ));
+    downloads.push((PersistentStatePartId::WholeState(mc_handle.id().clone()), None, None));
 
     // Downloading start blocks of all shardchains
 
@@ -411,43 +404,52 @@ pub(crate) async fn download_start_blocks_and_states(
             };
 
             let state_hash = block.block()?.read_state_update()?.new_hash;
-            states_hashes.push(state_hash);
+            states_hashes.push(state_hash.clone());
 
             if block_id.shard().prefix_len() >= pss_split_depth {
                 let id = PersistentStatePartId::WholeState(handle.id().clone());
-                part_ids.push(id.clone());
-                tasks.push(engine.download_persistent_state(
-                    id,
-                    mc_handle.id(),
-                    Some(RETRY_SHARD_STATE_DOWNLOAD),
-                ));
+                downloads.push((id, None, None));
             } else {
-                let mut parts = vec![];
-                calc_pss_split_parts(block_id.shard().clone(), pss_split_depth, &mut parts)?;
-                for part in parts {
-                    let id =
-                        PersistentStatePartId::Part(block_id.clone(), part.shard_prefix_with_tag());
-                    part_ids.push(id.clone());
-                    tasks.push(engine.download_persistent_state(
-                        id,
+                let head = PersistentStatePartId::Head(block_id.clone());
+                let downloaded = engine
+                    .download_persistent_state(
+                        head.clone(),
                         mc_handle.id(),
                         Some(RETRY_SHARD_STATE_DOWNLOAD),
-                    ));
+                    )
+                    .await?;
+                let mut bytes = Vec::new();
+                engine.load_persistent_state_to(&head, &mut bytes).await?;
+                let parts =
+                    plan_split_pss_parts(block_id, &state_hash, pss_split_depth, &bytes, &|| {
+                        engine.check_stop()
+                    })?;
+                for (prefix, expected_root) in parts {
+                    let id = PersistentStatePartId::Part(block_id.clone(), prefix);
+                    downloads.push((id, Some(expected_root), None));
                 }
-                // It is important for later parsing to put the downloading header task
-                // after all part tasks.
-                let id = PersistentStatePartId::Head(block_id.clone());
-                part_ids.push(id.clone());
-                tasks.push(engine.download_persistent_state(
-                    id,
-                    mc_handle.id(),
-                    Some(RETRY_SHARD_STATE_DOWNLOAD),
-                ));
+                // The apply phase merges the parts when it reaches the authenticated header.
+                downloads.push((head, None, Some(downloaded)));
             }
             // one handle for all parts of single state
             handles.push(handle);
         }
     }
+
+    let tasks: Vec<_> = downloads
+        .iter()
+        .map(|(id, _, downloaded)| async move {
+            if let Some(result) = downloaded {
+                return Ok(*result);
+            }
+            let attempts = if id.block_id().shard().is_masterchain() {
+                RETRY_MASTER_STATE_DOWNLOAD
+            } else {
+                RETRY_SHARD_STATE_DOWNLOAD
+            };
+            engine.download_persistent_state(id.clone(), mc_handle.id(), Some(attempts)).await
+        })
+        .collect();
 
     // Download states
     let result = if pss_downloading_threads > 0 && tasks.len() > pss_downloading_threads {
@@ -487,7 +489,7 @@ pub(crate) async fn download_start_blocks_and_states(
     let mut cells_index = Vec::with_capacity(largest_cells_count);
     let mut part_root_hashes = vec![];
     let mut handle_index = 0;
-    for (id, cells_count) in part_ids.iter().zip(result.iter().map(|(_b, c)| c)) {
+    for ((id, part_hash, _), (_, cells_count)) in downloads.iter().zip(&result) {
         let mut attempts = 10;
         let b = loop {
             if let Some(b) = Arc::get_mut(&mut boc_buffer) {
@@ -515,9 +517,13 @@ pub(crate) async fn download_start_blocks_and_states(
         cells_index.fill((UInt256::default(), 0));
 
         if matches!(id, PersistentStatePartId::Part(_, _)) {
+            let expected_root = part_hash
+                .as_ref()
+                .ok_or_else(|| error!("No authenticated part root for {}", id))?;
             let root;
-            (root, cells_index) =
-                engine.apply_persistent_state_part(&id, boc_buffer.clone(), cells_index).await?;
+            (root, cells_index) = engine
+                .apply_persistent_state_part(id, expected_root, boc_buffer.clone(), cells_index)
+                .await?;
             part_root_hashes.push(root.repr_hash().clone());
         } else {
             if handles.is_empty() {

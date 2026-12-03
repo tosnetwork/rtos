@@ -212,6 +212,77 @@ async fn test_snapshot_cache_and_merge_require_authenticated_state_identity() ->
     Ok(())
 }
 
+#[test]
+fn test_split_pss_native_epoch5_omits_empty_prefixes() -> Result<()> {
+    // Original unmodified epoch-5 MC248300 / WC249420 archive files.
+    // The signed MC top and exact WC proof link commit this state root.
+    let state_root = "D40A733FDDEBC7526FD071468FBEC3A50B4120FF265BF4B0E189E997CA649B58".parse()?;
+    let id = BlockIdExt::with_params(
+        ShardIdent::full(0),
+        249420,
+        "62F86943E47219AB1637229ABDF98C52F9D3676DE2A3993A31C824C15A088A47".parse()?,
+        "E2186AFDB40DB3B19D32D98B9001F290B8C84840BA2FBE2AF10DA8EECBF6B57A".parse()?,
+    );
+    let header = include_bytes!("data/native-split-pss/wc-header.boc");
+    macro_rules! original_part {
+        ($prefix:literal) => {
+            (
+                u64::from_str_radix($prefix, 16)?,
+                rtos_block::read_single_root_boc(include_bytes!(concat!(
+                    "data/native-split-pss/wc-part-",
+                    $prefix,
+                    ".boc"
+                )))?,
+            )
+        };
+    }
+    let parts = [
+        original_part!("0800000000000000"),
+        original_part!("2800000000000000"),
+        original_part!("3800000000000000"),
+        original_part!("4800000000000000"),
+        original_part!("5800000000000000"),
+        original_part!("6800000000000000"),
+        original_part!("7800000000000000"),
+        original_part!("8800000000000000"),
+        original_part!("9800000000000000"),
+        original_part!("d800000000000000"),
+        original_part!("e800000000000000"),
+        original_part!("f800000000000000"),
+    ];
+    let expected: Vec<_> =
+        parts.iter().map(|(prefix, cell)| (*prefix, cell.repr_hash().clone())).collect();
+    let planned = plan_split_pss_parts(&id, &state_root, 4, header, &|| false)?;
+    assert_eq!(planned, expected);
+
+    let state = read_split_state_header(&id, &state_root, header, &|| false)?;
+    let merged = merge_split_pss_parts(state, parts.into_iter().map(|(_, cell)| Ok(cell)))?;
+    assert_eq!(merged.repr_hash(), &state_root);
+
+    let (exported_head, exported_parts) = build_split_pss_export(
+        ShardStateUnsplit::construct_from_cell(merged.clone())?,
+        &merged,
+        4,
+        &|| false,
+    )?;
+    let exported_head = rtos_block::write_boc(&exported_head)?;
+    assert_eq!(plan_split_pss_parts(&id, &state_root, 4, &exported_head, &|| false)?, expected,);
+    assert_eq!(
+        exported_parts
+            .iter()
+            .map(|(prefix, cell)| (*prefix, cell.repr_hash().clone()))
+            .collect::<Vec<_>>(),
+        expected,
+    );
+    let exported_state = read_split_state_header(&id, &state_root, &exported_head, &|| false)?;
+    let restored = merge_split_pss_parts(
+        exported_state,
+        exported_parts.into_iter().map(|(_, cell)| Ok(cell)),
+    )?;
+    assert_eq!(restored.repr_hash(), &state_root);
+    Ok(())
+}
+
 /// The state write is asynchronous; pin once it is physically present.
 async fn wait_pin(
     keeper: &Arc<ShardStatesKeeper>,

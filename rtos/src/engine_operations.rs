@@ -879,10 +879,11 @@ impl EngineOperations for Engine {
     async fn apply_persistent_state_part(
         &self,
         id: &PersistentStatePartId,
+        expected_root: &UInt256,
         data: Arc<Vec<u8>>,
         cells_index: Vec<(UInt256, u16)>,
     ) -> Result<(Cell, Vec<(UInt256, u16)>)> {
-        self.shard_states_keeper().store_state_part(id, data, cells_index).await
+        self.shard_states_keeper().store_state_part(id, expected_root, data, cells_index).await
     }
 
     async fn apply_persistent_state_header(
