@@ -1,0 +1,257 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "profile": "Isolated native TOS with global ID 130223 and two active workchains",
+  "scope": "Source, ordinary relay, destination delivery and source short dequeue for one message. Every case has an exact ancestry path from a finalized mainchain shard top. The later relay dequeue has shard finality in the archived run and no captured masterchain anchor.",
+  "message_hash": "4ee14d92274cb30f281eb5dda78af80b3e21ce170b76481098b6a02cc001d604",
+  "cases": [
+    {
+      "fixture_id": "wc0-28-source",
+      "role": "source",
+      "tags": [
+        [
+          "out",
+          1
+        ]
+      ],
+      "id": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 28,
+        "root_hash": "FCD43075BCE617FBAC48E24B04B4BC06B8441213ACBAEACFBB4BB549B3AEC454",
+        "file_hash": "D0B5C29A34EC670A4C892353B4346CBDF4ADD59A9D558C312E568C19BC490812"
+      },
+      "governing_master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 12,
+        "root_hash": "A759972814CDFEAE880173FBEEAE87C2D15F4523FD78D9FE5C3E916518A03AFB",
+        "file_hash": "B6C0E2F83ABCAEC6A6E065A587B416DB0B6487D3A026A0D94F6AC575D117B1B3"
+      },
+      "anchor": {
+        "master": {
+          "workchain": -1,
+          "shard": "8000000000000000",
+          "seqno": 15,
+          "root_hash": "9EBFE04C8037F02A81549B7D889A4A01E4BF4514CC0EEE4733AB64ED0511FE14",
+          "file_hash": "C75D634ED99466C29F37A45F065E16EBDAED78F88AF273557813FD39578D31D2"
+        },
+        "exact_shard_ancestry_from_top": [
+          {
+            "workchain": 0,
+            "shard": "8000000000000000",
+            "seqno": 28,
+            "root_hash": "FCD43075BCE617FBAC48E24B04B4BC06B8441213ACBAEACFBB4BB549B3AEC454",
+            "file_hash": "D0B5C29A34EC670A4C892353B4346CBDF4ADD59A9D558C312E568C19BC490812"
+          }
+        ]
+      },
+      "workchain_finality": {
+        "slot": 85,
+        "candidate_hash_base64": "JIpQauLUnvKiR5DT2p15pGr977vL4D4Zn7cOxpP2Elc=",
+        "accepted_ts": 1796292353.801498
+      },
+      "masterchain_finality": {
+        "slot": 108,
+        "candidate_hash_base64": "9mqcs9OH50ZU2kH7wlGA6mFo/49s3AnBWp7ubU40oMk=",
+        "accepted_ts": 1796292361.271688
+      }
+    },
+    {
+      "fixture_id": "wc0-48-dequeue",
+      "role": "dequeue",
+      "tags": [
+        [
+          "out",
+          13
+        ]
+      ],
+      "id": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 48,
+        "root_hash": "3AA9D0E4D7F74F008C2B932E7CA8BDC1C7C335C585F51845E9D5AEE12DDCD7E0",
+        "file_hash": "07564AB0DB66FB63C2097E56B71FC14FE84D0745F4090C58F4412AA9C586A27B"
+      },
+      "governing_master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 20,
+        "root_hash": "0716B726AF32D5EA7458352FF6715309B9AC780D0BAB1AEC66C01EF4B1AE4696",
+        "file_hash": "A4BA3B3B0E5FA1301051338BFECC6584038F23A18F5450A106D71C06D6EFB611"
+      },
+      "anchor": {
+        "master": {
+          "workchain": -1,
+          "shard": "8000000000000000",
+          "seqno": 25,
+          "root_hash": "586DEDA69F0588ADE07347A9F4D380054DBAF120ECA2CAD338C0FBB2F380192C",
+          "file_hash": "3564DE9181F8D7CFB97E6511ABC3BB9716EC492027A1B38A1DEF1B04935DE8EF"
+        },
+        "exact_shard_ancestry_from_top": [
+          {
+            "workchain": 0,
+            "shard": "8000000000000000",
+            "seqno": 48,
+            "root_hash": "3AA9D0E4D7F74F008C2B932E7CA8BDC1C7C335C585F51845E9D5AEE12DDCD7E0",
+            "file_hash": "07564AB0DB66FB63C2097E56B71FC14FE84D0745F4090C58F4412AA9C586A27B"
+          }
+        ]
+      },
+      "workchain_finality": {
+        "slot": 149,
+        "candidate_hash_base64": "XB5JswAWOG/Rgzo0B8ZcQDIwN3A53LQDsJ+SGbED5l0=",
+        "accepted_ts": 1796292405.338276
+      },
+      "masterchain_finality": {
+        "slot": 183,
+        "candidate_hash_base64": "O+DYvN67Pw2Bbc5F477tKLRmd94jkdgtmCwMW3Zw7OU=",
+        "accepted_ts": 1796292412.563847
+      },
+      "proved_queue_change": {
+        "message_hash": "4ee14d92274cb30f281eb5dda78af80b3e21ce170b76481098b6a02cc001d604",
+        "envelope_hash": "ec3b1aa9292c20030ffe7f009caf95c8a05d550ae59359bb779b5835ef09f2c1",
+        "next_workchain": "1",
+        "next_prefix": "71bee56bc860c187",
+        "enqueued_lt": "30000002",
+        "import_block_lt": "37000001",
+        "old_state": "2d6623a53556636c170d223ba98d366b780ff1c760bd352c024b010939a015d6",
+        "new_state": "6a3742acad99f24a9e63565904c28b77340e7f9ea4eb64e38b6fe5e1608d7cbf"
+      }
+    },
+    {
+      "fixture_id": "wc1-31-relay",
+      "role": "relay",
+      "tags": [
+        [
+          "in",
+          5
+        ],
+        [
+          "out",
+          3
+        ]
+      ],
+      "id": {
+        "workchain": 1,
+        "shard": "4000000000000000",
+        "seqno": 31,
+        "root_hash": "64AA3C9D7907A83ABD0F9C6669CF6C818CB8F06537AECA4783C58636939A7FE3",
+        "file_hash": "387E1766D571E2F2ADD2133C261C8278B3CB94C289C9AAC92FD19E0923E3A271"
+      },
+      "governing_master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 15,
+        "root_hash": "9EBFE04C8037F02A81549B7D889A4A01E4BF4514CC0EEE4733AB64ED0511FE14",
+        "file_hash": "C75D634ED99466C29F37A45F065E16EBDAED78F88AF273557813FD39578D31D2"
+      },
+      "anchor": {
+        "master": {
+          "workchain": -1,
+          "shard": "8000000000000000",
+          "seqno": 19,
+          "root_hash": "1ED3FAA1994CEDEA47CD45247C304DAE1286B3FF2E0A68AC4CE6A8EB65C6D508",
+          "file_hash": "7CA7E867C25A7C8F78FA14797260E538B643F0BC2CAF3AD663D78725FF0F8A3B"
+        },
+        "exact_shard_ancestry_from_top": [
+          {
+            "workchain": 1,
+            "shard": "4000000000000000",
+            "seqno": 33,
+            "root_hash": "2268732018EAACBBB8779FA646C9BAAD497E46AD4394EC2025CB8E440D60FDDD",
+            "file_hash": "741E87E3013E9AE4E46350273057751B882AB8C3C0A241401E75A98CCC9E6DA1"
+          },
+          {
+            "workchain": 1,
+            "shard": "4000000000000000",
+            "seqno": 32,
+            "root_hash": "1B5EF48454D2A0EABF5796CA59D4BB74DDE434B064E991BA21716343296DCF8B",
+            "file_hash": "7B62473EDAA8BDDD9F245E69144551FA913D86F97FFC850B6FEB553F883524C3"
+          },
+          {
+            "workchain": 1,
+            "shard": "4000000000000000",
+            "seqno": 31,
+            "root_hash": "64AA3C9D7907A83ABD0F9C6669CF6C818CB8F06537AECA4783C58636939A7FE3",
+            "file_hash": "387E1766D571E2F2ADD2133C261C8278B3CB94C289C9AAC92FD19E0923E3A271"
+          }
+        ]
+      },
+      "workchain_finality": {
+        "slot": 65,
+        "candidate_hash_base64": "3lkidCSa/VQDO/DJM4kkaDe10k4+RcWhva3VTQKe0qg=",
+        "accepted_ts": 1796292376.345109
+      },
+      "masterchain_finality": {
+        "slot": 144,
+        "candidate_hash_base64": "6GZ7akA1OaubRzqHoMX1T20mQXxqO4xsSCEwEfg33QE=",
+        "accepted_ts": 1796292386.049281
+      }
+    },
+    {
+      "fixture_id": "wc1-43-delivery",
+      "role": "delivery",
+      "tags": [
+        [
+          "in",
+          4
+        ]
+      ],
+      "id": {
+        "workchain": 1,
+        "shard": "c000000000000000",
+        "seqno": 43,
+        "root_hash": "27CE7D453DAFBFD99E51950D38882601A2D86C0ED5B9A445A246B1A89725B893",
+        "file_hash": "0E4CD91E58E2619AC9FD922C5DCFFD2C5AB7C663421FCD44E7C30C51226D79FC"
+      },
+      "governing_master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 20,
+        "root_hash": "0716B726AF32D5EA7458352FF6715309B9AC780D0BAB1AEC66C01EF4B1AE4696",
+        "file_hash": "A4BA3B3B0E5FA1301051338BFECC6584038F23A18F5450A106D71C06D6EFB611"
+      },
+      "anchor": {
+        "master": {
+          "workchain": -1,
+          "shard": "8000000000000000",
+          "seqno": 24,
+          "root_hash": "3C5C3178FD66BDE0F74883D65EFCC29DB13F2F3F44106D56D7EBEC3A38D3163A",
+          "file_hash": "EFDF86B1804216F4B8C043ED516EC03AB94C5D7F449B58E1F2C584B1E2C51F8C"
+        },
+        "exact_shard_ancestry_from_top": [
+          {
+            "workchain": 1,
+            "shard": "c000000000000000",
+            "seqno": 43,
+            "root_hash": "27CE7D453DAFBFD99E51950D38882601A2D86C0ED5B9A445A246B1A89725B893",
+            "file_hash": "0E4CD91E58E2619AC9FD922C5DCFFD2C5AB7C663421FCD44E7C30C51226D79FC"
+          }
+        ]
+      },
+      "workchain_finality": {
+        "slot": 98,
+        "candidate_hash_base64": "Vmv8ppmmm9AtiAK1oPNtwHMZrIePu5Zs8mg6Dj6HPHU=",
+        "accepted_ts": 1796292403.776731
+      },
+      "masterchain_finality": {
+        "slot": 176,
+        "candidate_hash_base64": "o0pdTEAtVdQMglRFmplDCkhGd00Lw20/f/qIwNMzFCY=",
+        "accepted_ts": 1796292408.481758
+      }
+    }
+  ],
+  "evidence_root": "/datax/rtos-conformance/2026-12-03-shard-queue",
+  "source_hashes": {
+    "run_control.py": "30086f8ef07b57842d63bc9f15a95474e97a9110cb113f2a17009e11779a9350",
+    "command.txt": "acf6bea2ae4bf8e0ee99ffe10666c9bbfd83dbb43a897b4e32ecd5f55de18ef7",
+    "fresh-network-exit.json": "d24219f6de94b955cf36d25bd2aca88e2d35eef45b9317b7083f55ec8fe9653c",
+    "finalized-route.json": "8791e4206173a9a88af65b6fad9e91e3e3428dd7363a72bc125b29ac885eeb8a",
+    "finality-certificates.json": "ce5fb18b29a27fc782e522a1b22161c054e8eb0b925c0322f95db23d7331399f",
+    "route-contexts.jsonl": "5448fab22fdbf7513c61aca1dfa64cff6388c6b7669351010655f99b9b9156b2",
+    "route-native.jsonl": "133143a05abc6404d805b9ac77343412e871cc804b1616ce5871517e3551a3dc",
+    "route-rust.jsonl": "133143a05abc6404d805b9ac77343412e871cc804b1616ce5871517e3551a3dc",
+    "wc0-native-parent-state.jsonl": "07a967cd85b9941e64481330a67df5c36e8abd0efe503db8db4369c1273fddd6",
+    "wc0-dequeue-state-update.log": "ace29e864272563b716f3cc8682e3dd257c5916c8289d952bc77e8f865ec9d7b"
+  }
+}
