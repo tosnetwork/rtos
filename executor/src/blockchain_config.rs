@@ -124,6 +124,33 @@ impl DefaultConfig for GasLimitsPrices {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rtos_block::{base64_decode, read_single_root_boc, ConfigParam31};
+    use serde_json::Value;
+
+    #[test]
+    fn optional_fundamental_contracts_keep_config_account_special() -> Result<()> {
+        let row: Value = serde_json::from_str(
+            include_str!("tests/data/conformance/txn/fixtures/storage-hash-version-boundary.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )?;
+        let raw_config = base64_decode(row["context"]["config"].as_str().unwrap())?;
+        let mut config = ConfigParams::with_root(read_single_root_boc(raw_config)?)?;
+        let extra_account = AccountId::from([0x42; 32]);
+        let mut fundamental = ConfigParam31::default();
+        fundamental.add_address(extra_account.clone());
+        config.set_config(ConfigParamEnum::ConfigParam31(fundamental))?;
+        let with_list = BlockchainConfig::with_config(config.clone())?;
+        assert!(with_list.is_special_account(true, &extra_account)?);
+
+        config.update_param(31, |entry| *entry = None)?;
+        let config_account = config.config_addr.clone();
+        let without_list = BlockchainConfig::with_config(config)?;
+        assert!(without_list.is_special_account(true, &config_account)?);
+        assert!(!without_list.is_special_account(true, &extra_account)?);
+        Ok(())
+    }
 
     #[test]
     fn calc_storage_fees_rounds_after_summing_intervals() {
