@@ -980,11 +980,32 @@ impl ShardStateDb {
         budget: &dyn crate::bounded_cell::CellReadBudget,
         pin: impl FnOnce(u64) -> Result<T>,
     ) -> Result<(Cell, T)> {
+        budget.metadata(DbEntry::SIZE)?;
+        self.with_pinned_root(id, pin, |root| {
+            self.dynamic_boc_db.cell_db().load_detached(root, budget)
+        })
+    }
+
+    /// Returns a checked lazy root together with its deletion-coordinated
+    /// lease. The caller must hold the lease while reading any of its cells.
+    pub fn get_pinned_local<T>(
+        &self,
+        id: &BlockIdExt,
+        pin: impl FnOnce(u64) -> Result<T>,
+    ) -> Result<(Cell, T)> {
+        self.with_pinned_root(id, pin, |root| self.dynamic_boc_db.cell_db().load_verified(root))
+    }
+
+    fn with_pinned_root<T>(
+        &self,
+        id: &BlockIdExt,
+        pin: impl FnOnce(u64) -> Result<T>,
+        load: impl FnOnce(&UInt256) -> Result<Cell>,
+    ) -> Result<(Cell, T)> {
         let _gate = self
             .bounded_read_gate
             .read()
             .map_err(|_| rtos_block::error!("State read gate poisoned"))?;
-        budget.metadata(DbEntry::SIZE)?;
         let data = self.shardstate_db.get(id)?;
         if data.len() != DbEntry::SIZE {
             return Err(crate::bounded_cell::InvalidBoundedState("index length").into());
@@ -999,7 +1020,7 @@ impl ShardStateDb {
             }
         }
         let lease = pin(entry.save_utime)?;
-        let root = self.dynamic_boc_db.cell_db().load_detached(&entry.cell_id, budget)?;
+        let root = load(&entry.cell_id)?;
         Ok((root, lease))
     }
 

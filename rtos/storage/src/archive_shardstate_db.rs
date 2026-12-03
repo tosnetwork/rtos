@@ -258,6 +258,25 @@ impl ArchiveShardStateDb {
         pin: impl FnOnce(u64) -> Result<T>,
     ) -> Result<(Cell, T)> {
         budget.metadata(DbEntry::SIZE)?;
+        self.with_pinned_root(id, pin, |root| self.boc_db.cell_db().load_detached(root, budget))
+    }
+
+    /// Returns a checked lazy root together with its deletion-coordinated
+    /// lease. The caller must hold the lease while reading any of its cells.
+    pub fn get_pinned_local<T>(
+        &self,
+        id: &BlockIdExt,
+        pin: impl FnOnce(u64) -> Result<T>,
+    ) -> Result<(Cell, T)> {
+        self.with_pinned_root(id, pin, |root| self.boc_db.cell_db().load_verified(root))
+    }
+
+    fn with_pinned_root<T>(
+        &self,
+        id: &BlockIdExt,
+        pin: impl FnOnce(u64) -> Result<T>,
+        load: impl FnOnce(&UInt256) -> Result<Cell>,
+    ) -> Result<(Cell, T)> {
         let data = self.index.get(id)?;
         if data.len() != DbEntry::SIZE {
             return Err(crate::bounded_cell::InvalidBoundedState("archive index length").into());
@@ -267,7 +286,7 @@ impl ArchiveShardStateDb {
             return Err(crate::bounded_cell::InvalidBoundedState("archive index identity").into());
         }
         let lease = pin(entry.save_utime)?;
-        let root = self.boc_db.cell_db().load_detached(&entry.cell_id, budget)?;
+        let root = load(&entry.cell_id)?;
         Ok((root, lease))
     }
 

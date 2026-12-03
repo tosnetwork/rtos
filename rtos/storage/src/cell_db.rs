@@ -39,6 +39,7 @@ pub struct CellDb {
     cell_cache: quick_cache::sync::Cache<UInt256, Cell>,
     /// Loader for cells loaded from DB (StoredCell)
     stored_loader: OnceLock<CellLoader>,
+    verified_loader: OnceLock<CellLoader>,
     /// Loader for cells being stored (StoringCell)
     storing_loader: OnceLock<CellLoader>,
     #[cfg(feature = "telemetry")]
@@ -69,6 +70,7 @@ impl CellDb {
             storing_cells_bytes: AtomicU64::new(0),
             cell_cache: quick_cache::sync::Cache::new(config.cells_lru_cache_capacity),
             stored_loader: OnceLock::new(),
+            verified_loader: OnceLock::new(),
             storing_loader: OnceLock::new(),
             #[cfg(feature = "telemetry")]
             telemetry,
@@ -263,6 +265,47 @@ impl CellDb {
         } else {
             0
         }
+    }
+
+    /// Loads a pinned local state one cell at a time. Each reached cell is
+    /// checked against its content-addressed key before returning its data.
+    pub(crate) fn load_verified(self: &Arc<Self>, key: &UInt256) -> Result<Cell> {
+        let loader = self.verified_loader.get_or_init(|| {
+            let db = Arc::downgrade(self);
+            Arc::new(move |key| {
+                db.upgrade().ok_or_else(|| error!("BocDb is dropped"))?.load_verified(key)
+            })
+        });
+        let cf = self.cells_cf()?;
+        let read = |key: &UInt256| {
+            let raw = self
+                .db
+                .get_pinned_cf(&cf, key.as_slice())?
+                .ok_or_else(|| error!("Missing stored cell {key:x}"))?;
+            crate::types::validate_stored_cell_layout(&raw)?;
+            deserialize_stored_cell(key, &raw, loader)
+        };
+        let cell = read(key)?;
+        // The stored decoder imports hashes from the key and value. Compute
+        // the hash with authenticated reference metadata, without recursively
+        // materializing child subgraphs. The loader verifies a child on use.
+        let refs = (0..cell.references_count())
+            .map(|i| {
+                let hash = cell.reference_repr_hash(i)?;
+                let child = read(&hash)?;
+                if child.repr_hash() != &hash
+                    || child.repr_depth() != cell.reference_repr_depth(i)?
+                {
+                    fail!("Stored cell reference mismatch for {key:x}");
+                }
+                Ok(child)
+            })
+            .collect::<Result<smallvec::SmallVec<[_; 4]>>>()?;
+        let verified = Cell::with_data_and_refs(cell.raw_data()?, false, &refs, None, None)?;
+        if verified.repr_hash() != key {
+            fail!("Stored cell hash mismatch for {key:x}");
+        }
+        Ok(cell)
     }
 
     /// Complete detached graph. No returned Cell retains a database loader.

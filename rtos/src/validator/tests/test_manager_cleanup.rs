@@ -161,8 +161,12 @@ impl EngineOperations for CleanupEngine {
     async fn maintain_validator_cleanup_floor(&self) -> Result<()> {
         Ok(())
     }
-    fn validator_cleanup_floor(&self) -> Option<(BlockIdExt, Arc<ShardStateStuff>)> {
-        self.floor.lock().unwrap().clone()
+    fn validator_cleanup_floor(
+        &self,
+    ) -> Option<(BlockIdExt, crate::shard_states_keeper::PinnedShardStateGuard)> {
+        self.floor.lock().unwrap().clone().map(|(id, state)| {
+            (id, crate::shard_states_keeper::PinnedShardStateGuard::from_owned_test_state(state))
+        })
     }
     fn load_validator_cleanup_page(&self, after: &str, max_keys: usize) -> Result<Page> {
         self.page_reads.fetch_add(1, Ordering::Relaxed);

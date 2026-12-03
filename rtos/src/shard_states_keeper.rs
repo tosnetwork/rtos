@@ -83,6 +83,10 @@ impl PinnedShardStateGuard {
     pub(crate) fn state_arc(&self) -> Arc<ShardStateStuff> {
         self.state.clone()
     }
+    #[cfg(test)]
+    pub(crate) fn from_owned_test_state(state: Arc<ShardStateStuff>) -> Self {
+        Self { state, gc_resolver: None }
+    }
     pub fn state(&self) -> &ShardStateStuff {
         &self.state
     }
@@ -268,18 +272,14 @@ impl ShardStatesKeeper {
         resolver: &Arc<AllowStateGcSmartResolver>,
         id: &BlockIdExt,
     ) -> Result<PinnedShardStateGuard> {
-        let budget = crate::history_read_budget::HistoryReadBudget::new(Default::default());
-        budget.detached_read(|| {
-            let (state, mut lease) =
-                db.load_shard_state_bounded(id, budget.as_ref(), |saved_at| {
-                    if !resolver.pin_state(id, saved_at, UnixTime::now())? {
-                        fail!(StorageError::StateIsAllowedToGc(id.clone()));
-                    }
-                    Ok(StateReadLease { id: id.clone(), resolver: resolver.clone(), active: true })
-                })?;
-            lease.active = false;
-            Ok(PinnedShardStateGuard { state, gc_resolver: Some(resolver.clone()) })
-        })
+        let (state, mut lease) = db.load_shard_state_for_gc_floor(id, |saved_at| {
+            if !resolver.pin_state(id, saved_at, UnixTime::now())? {
+                fail!(StorageError::StateIsAllowedToGc(id.clone()));
+            }
+            Ok(StateReadLease { id: id.clone(), resolver: resolver.clone(), active: true })
+        })?;
+        lease.active = false;
+        Ok(PinnedShardStateGuard { state, gc_resolver: Some(resolver.clone()) })
     }
 
     fn restore_cleanup_floor(
@@ -335,9 +335,9 @@ impl ShardStatesKeeper {
     }
 
     /// The current cleanup floor and its pinned state, if one is in custody.
-    pub(crate) fn cleanup_floor(&self) -> Option<(BlockIdExt, Arc<ShardStateStuff>)> {
+    pub(crate) fn cleanup_floor(&self) -> Option<(BlockIdExt, PinnedShardStateGuard)> {
         match &*self.cleanup_floor.lock() {
-            CleanupFloor::Pinned(id, guard) => Some((id.clone(), guard.state_arc())),
+            CleanupFloor::Pinned(id, guard) => Some((id.clone(), guard.clone())),
             CleanupFloor::Unset | CleanupFloor::Uncertain { .. } => None,
         }
     }

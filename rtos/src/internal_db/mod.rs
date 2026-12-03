@@ -1761,6 +1761,30 @@ impl InternalDb {
         Ok((state, lease))
     }
 
+    pub(crate) fn load_shard_state_for_gc_floor<T>(
+        &self,
+        id: &BlockIdExt,
+        pin: impl FnOnce(u64) -> Result<T>,
+    ) -> Result<(Arc<ShardStateStuff>, T)> {
+        let (root, lease) = match &self.state_db {
+            StateDb::Dynamic(db) => db.get_pinned_local(id, pin)?,
+            StateDb::Archive(db) => db.get_pinned_local(id, pin)?,
+        };
+        // Zerostates have their state hash in the full block ID itself. For
+        // later blocks the state index was populated at authenticated apply.
+        if id.seq_no() == 0 && root.repr_hash() != id.root_hash() {
+            fail!("GC floor zerostate hash mismatch for {id}");
+        }
+        let state = ShardStateStuff::from_root_cell(
+            id.clone(),
+            root,
+            #[cfg(feature = "telemetry")]
+            &self.telemetry,
+            &self.allocated,
+        )?;
+        Ok((state, lease))
+    }
+
     pub fn load_shard_state_dynamic(&self, id: &BlockIdExt) -> Result<Arc<ShardStateStuff>> {
         let _tc = time_checker!(|| format!("load_shard_state_dynamic {}", id), 30);
 

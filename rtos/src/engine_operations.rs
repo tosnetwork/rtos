@@ -720,7 +720,7 @@ impl EngineOperations for Engine {
         crate::validator::validator_cleanup_gc::maintain_cleanup_floor(self).await
     }
 
-    fn validator_cleanup_floor(&self) -> Option<(BlockIdExt, Arc<ShardStateStuff>)> {
+    fn validator_cleanup_floor(&self) -> Option<(BlockIdExt, PinnedShardStateGuard)> {
         self.shard_states_keeper().cleanup_floor()
     }
 

@@ -31,7 +31,7 @@ async fn floor_child() -> Result<()> {
     keeper.adopt_cleanup_floor(&id, guard, keeper.cleanup_floor_epoch())?;
     let (floor, state) = keeper.cleanup_floor().expect("acknowledged floor not pinned");
     assert_eq!(floor, id);
-    assert_eq!(state.block_id(), &id);
+    assert_eq!(state.state().block_id(), &id);
     let bytes = db.load_validator_state_key_bounded(GC_FLOOR_KEY, 256)?.unwrap();
     assert_eq!(bytes, encode_checkpoint(&id));
     let omitted =

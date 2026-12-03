@@ -496,7 +496,7 @@ fn validator_ack(engine: &TestEngine) {
     let (id, state) =
         keeper.cleanup_floor().expect("cold cleanup floor must be physically re-pinned");
     assert_eq!(id, checkpoint());
-    assert_eq!(state.block_id(), &checkpoint());
+    assert_eq!(state.state().block_id(), &checkpoint());
     assert!(keeper.begin_truncation(41).is_err());
     drop(keeper.begin_truncation(42).unwrap());
     stopper.set_stop();
