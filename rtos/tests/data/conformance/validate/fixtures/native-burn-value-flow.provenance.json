@@ -1,0 +1,140 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "profile": "Isolated native TOS network, global ID 130223. ConfigParam 5 specifies fee burning of one third and the configured masterchain blackhole.",
+  "archives": {
+    "archive.00000.0_8000000000000000.pack": "c7a112c44b7040b6be9912d42f4641ec71e52eb56ed54238a031cc5ec2771f06",
+    "archive.00000.pack": "cdf1865676abe99ac25634b9914a349339981edea5da335efe91a292d68cb4da",
+    "zerostate.boc": "016866b23a7b9aeb80c247fee194f9789d3b5faf505b9ae934b03e5464321897",
+    "basestate0.boc": "c929d71a3f3b0298469576fda4b0e4079a8838fdf70e8118f58ebbbe1f05763c"
+  },
+  "scope": "Local fee rounding, imported shard fee rounding after excluding block creation rewards, and an ordinary wallet transfer destroyed on delivery to the configured masterchain blackhole.",
+  "cases": [
+    {
+      "fixture_id": "local-fee-rounding",
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 1,
+        "root_hash": "9EDAEF33641B4EA734B31FA7D3A969EE08DE7E4D891A8C26BB473BC0E70A3815",
+        "file_hash": "DC978D0B507DE20B8D0D01DE2CDBCDEFD93102E95DB3D29A7A41F79865BA3135"
+      },
+      "value_flow": {
+        "from_prev_blk": "5000000000000000000",
+        "to_next_blk": "5000000001469999900",
+        "imported": "0",
+        "exported": "230000000",
+        "fees_collected": "1700000067",
+        "fees_imported": "0",
+        "recovered": "1700000000",
+        "created": "1700000000",
+        "minted": "0",
+        "burned": "33",
+        "local_fee_base": "100",
+        "imported_created": "0",
+        "local_fee_burn": "33",
+        "imported_fee_burn": "0",
+        "blackhole_burn": "0"
+      },
+      "note": "The first masterchain block burns floor(100/3) nanotomis of local fees."
+    },
+    {
+      "fixture_id": "separate-imported-fee-rounding",
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 5,
+        "root_hash": "6447A62ADBB8B2C8B704E1EDF707733F4C9D62F3F4AC70E82F1739AFAA690383",
+        "file_hash": "F89961BCD1EA68A9413B1D3E7477A69C1C4EE60F06FBA26A6CAD5EE10F35F1BD"
+      },
+      "value_flow": {
+        "from_prev_blk": "5000000010569999635",
+        "to_next_blk": "5000000015500000336",
+        "imported": "230000000",
+        "exported": "0",
+        "fees_collected": "4700000734",
+        "fees_imported": "3000001000",
+        "recovered": "4700000801",
+        "created": "1700000000",
+        "minted": "0",
+        "burned": "366",
+        "local_fee_base": "100",
+        "imported_created": "3000000000",
+        "local_fee_burn": "33",
+        "imported_fee_burn": "333",
+        "blackhole_burn": "0"
+      },
+      "note": "The masterchain burns local and imported fees separately, excluding the shard's block creation reward from the imported burn base."
+    },
+    {
+      "fixture_id": "masterchain-blackhole-delivery",
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 10,
+        "root_hash": "9FCB9D44EA7370B007B2827E40852C40835978A48337851F84D3D9F56339C550",
+        "file_hash": "529CC4417EFA849FBC68DA226618767D67092FAAEF481A6FA30EE6703C0A2B17"
+      },
+      "value_flow": {
+        "blackhole_delivery_hash": "C56BCB21DDC0E1FB09A095743B3720A5C57494D2B2E65E614CDB584F04C4728F",
+        "from_prev_blk": "5000000033300000403",
+        "to_next_blk": "5000000039000022093",
+        "imported": "100000067",
+        "exported": "0",
+        "fees_collected": "5700021735",
+        "fees_imported": "4000032534",
+        "recovered": "5700021690",
+        "created": "1700000000",
+        "minted": "0",
+        "burned": "100010866",
+        "local_fee_base": "67",
+        "imported_created": "4000000000",
+        "local_fee_burn": "22",
+        "imported_fee_burn": "10844",
+        "blackhole_burn": "100000000"
+      },
+      "note": "The masterchain receives the same internal message and burns its entire value in addition to separately rounded local and imported fees.",
+      "message_hash": "C56BCB21DDC0E1FB09A095743B3720A5C57494D2B2E65E614CDB584F04C4728F"
+    },
+    {
+      "fixture_id": "workchain-export",
+      "block": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 21,
+        "root_hash": "F120C08B88BA103C30EC8FFB43074CEFDAAA3858D331476C7A3AECB76908D93D",
+        "file_hash": "D20A38C51BEB0C470137FC32BD8B10B2C1EA9FB69A7D10A82193D57FDCE5439D"
+      },
+      "value_flow": {
+        "blackhole_export_hash": "C56BCB21DDC0E1FB09A095743B3720A5C57494D2B2E65E614CDB584F04C4728F",
+        "from_prev_blk": "1999999000",
+        "to_next_blk": "1899966399",
+        "imported": "0",
+        "exported": "100000067",
+        "fees_collected": "1000032534",
+        "fees_imported": "0",
+        "recovered": "0",
+        "created": "1000000000",
+        "minted": "0",
+        "burned": "0",
+        "local_fee_base": "32534",
+        "imported_created": "0",
+        "local_fee_burn": "0",
+        "imported_fee_burn": "0",
+        "blackhole_burn": "0"
+      },
+      "note": "The wallet exports the ordinary transfer to the configured masterchain blackhole. The workchain transaction fees are not burned.",
+      "masterchain_anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 10,
+        "root_hash": "9FCB9D44EA7370B007B2827E40852C40835978A48337851F84D3D9F56339C550",
+        "file_hash": "529CC4417EFA849FBC68DA226618767D67092FAAEF481A6FA30EE6703C0A2B17"
+      },
+      "message_hash": "C56BCB21DDC0E1FB09A095743B3720A5C57494D2B2E65E614CDB584F04C4728F"
+    }
+  ],
+  "limitations": [
+    "The archive exporter reconstructs ConsensusExtraData.gen_utime_ms from header seconds.",
+    "The offline validator skips shard-top signatures when shard-top descriptions reconstructed from the archive are needed. The recorded block bytes and predecessor state proofs come from the isolated native archive."
+  ]
+}
