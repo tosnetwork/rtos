@@ -1174,10 +1174,10 @@ pub trait TransactionExecutor {
             fail!("Bounce flag not set")
         }
         // create bounced message and swap src and dst addresses
-        int_header.dst = int_header.src()?.clone();
-        if int_header.dst.rewrite_pfx().is_some() {
-            fail!("Bounced message with rewritten source address is not allowed");
-        }
+        int_header.dst =
+            check_rewrite_dest_addr(int_header.src()?, self.config()).map_err(|reason| {
+                error!("Invalid destination address in a bounced message: {reason:?}")
+            })?;
         int_header.set_src(my_addr.clone());
         // create header for new bounced message and swap src and dst addresses
         int_header.ihr_disabled = true;

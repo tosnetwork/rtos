@@ -274,6 +274,27 @@ mod tests {
     }
 
     #[test]
+    fn bounce_destination_policy_matches_reference() {
+        let blobs: Value = serde_json::from_str(include_str!(
+            "../src/tests/data/conformance/txn/fixtures/bounce-destination-policy.blobs.json"
+        ))
+        .unwrap();
+        for line in include_str!(
+            "../src/tests/data/conformance/txn/fixtures/bounce-destination-policy.jsonl"
+        )
+        .lines()
+        {
+            let row: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(
+                run_txn(&resolve(row["context"].clone(), &blobs)).unwrap(),
+                row["effects"],
+                "{}",
+                row["metadata"]["fixture_id"]
+            );
+        }
+    }
+
+    #[test]
     fn seeded_storage_matches_reference_for_existing_and_new_accounts() {
         let blobs: Value = serde_json::from_str(include_str!(
             "../src/tests/data/conformance/txn/fixtures/seeded-storage-usage.blobs.json"
