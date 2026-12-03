@@ -1,0 +1,324 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "global_id": 362791761,
+  "profile": {
+    "deployment_cp11_critical": [
+      4,
+      7,
+      3,
+      5,
+      5000000,
+      20000000,
+      2,
+      1000
+    ],
+    "deployment_cp11_ordinary": [
+      2,
+      6,
+      2,
+      5,
+      1000000,
+      10000000,
+      1,
+      500
+    ],
+    "initial_validator_term_seconds": 600,
+    "elected_term_seconds": 300,
+    "elector_open_before_seconds": 240,
+    "scope": "The native four-validator Stage-A pool/Elector governance fixture uses unchanged deployment CP11. Only the local election schedule is accelerated."
+  },
+  "old_cp5": "4a7efb91b2d7006f4426820ee15042fab527da54de62845ed42224e56bca77bd",
+  "new_cp5": "2d284c94791bff3ad5362f90419a041ff4cc9fb0806cd252aaa6eb5e3084a86a",
+  "original_proposal_hash": "393b956b95b5b99e0ba94cd70e819fd78c0625648f34eed476d54b2f8d8ef90c",
+  "original_ballots": [
+    [
+      "7D3758EB1AB58C48D92DC46DAD8179301B8872BD2F4C2D1B8311BDAA549845DB",
+      "39E789047871F06DFED04C9414087C48C7DA61F4D33A8AA57C9B79F29AB319B6",
+      "D849EAA7DA0C2FE7EEA1E7F45571E34045667EE4225E47D8554FEB871FBD4966",
+      "FF8CC85BF25EACEEF54A924A7A827D2AA3D2B1A401DB0ED5C6080D70FA0BB156"
+    ],
+    [
+      "ABF52E4F02D0C50309B83C138D89F97A6971E05EFFDF952813510833B39A23F9",
+      "477CC30E09FAF0BE606A29C0161285A2F0F174106D462B7460172C83FA3023FA",
+      "A5CDE2E3D23A3BBF5B23060AC9954F9917C3D424D2646ECEF5A19EDD241CDF5A",
+      "1207965965CA6827DFAED95B20883985704E663A26C910DDE1A771864B375D83"
+    ],
+    [
+      "5F7F0A7BA781779C3D7F63D4A214645441004F4A09F1586799E4EA7E6BC21101",
+      "9AC8398A5CCC94EF4E42692BFDC81303F14493CF8BDDAE0D919E22C73B501D11",
+      "E5559439029116BBEAAEA6C90CB0FD0DF63E68DA179C842FCB039609D2075C3F",
+      "4C740B4BC03DA35545D7D3A61F6BCD45DF25711710966A43063050D51D1B2D92"
+    ]
+  ],
+  "receipt_sha256": "9c8dc98539150fcdc4d73b9438de00c6ea33c5558a5a5551edd940843bb567bf",
+  "first_fee_bearing_successor": 118,
+  "exact_ordinary_payment": {
+    "send": {
+      "hash": "1b87af535c195a6d9b9706c74940c7fdbb3d22d3bd2241e53264bec887c51ea7",
+      "lt": 292000001,
+      "archive_seqno": 118,
+      "total_fees_nano": 0,
+      "boc_sha256": "bb70e0d184eb13c1c58afe61d48a74bb4b045a0b6b3de7deb93342cbf706ad6c"
+    },
+    "receive": {
+      "hash": "9073b8b8b41ac8250f0235a3f527bbec6596cdb1048bc4a70278d0ceba6accb7",
+      "lt": 292000003,
+      "archive_seqno": 118,
+      "total_fees_nano": 1958,
+      "boc_sha256": "c1a35fd524026f043d031f31a32651e702aa68d7e6b072e68dd38b67807a904d"
+    },
+    "message_root": "40d443a124372950674738ef219514c15ef46bb5aa9dbfeea4151057ed2e11d0",
+    "message_boc_sha256": "a6fb72f29cb306964ce2db1d9f884c7193b360d48ef4f0fb35862d503326ba11",
+    "amount_nano": 10000000,
+    "burn_seqno": 118,
+    "burned_nano": 979,
+    "fee_base_nano": 1958,
+    "masterchain_created_nano": 39496630,
+    "imported_shard_created_nano": 23233312
+  },
+  "independent_finality": {
+    "node1_verified_from_genesis": 122,
+    "full_verification_sha256": "fcc2563ab02f12022e9693c2f4bb5ed05bfb8cb0b3e22bfda4ed85af32bb1670",
+    "independently_authenticated_successor": {
+      "workchain": -1,
+      "shard": "8000000000000000",
+      "seqno": 117,
+      "root_hash": "E79BAA877857E6CC99CCD86DBAC55280FD624054769D4AEBF2364BD74DBE9AA7",
+      "file_hash": "F60140AE884118328404051B94245BB67F47A5AE6E9DCE4AB6E109CD1A073C48"
+    },
+    "successor_previous_key_proof_verified": true,
+    "activation_proof_copies": {
+      "node1": {
+        "count": 116,
+        "activation_proof": "CB37C80479532CC977C3B49FD2CBA0F4F55C86F3F30E037FE187C06B3D40663F",
+        "signers": 3
+      },
+      "node2-first": {
+        "count": 116,
+        "activation_proof": "F6A0F53C190192EDBDBD7792DFEBA7AE0EB68355B7EE8F80AA23EBCFA2D1B4EC",
+        "signers": 3
+      },
+      "node2-last": {
+        "count": 116,
+        "activation_proof": "F6A0F53C190192EDBDBD7792DFEBA7AE0EB68355B7EE8F80AA23EBCFA2D1B4EC",
+        "signers": 3
+      },
+      "node3": {
+        "count": 116,
+        "activation_proof": "F6A0F53C190192EDBDBD7792DFEBA7AE0EB68355B7EE8F80AA23EBCFA2D1B4EC",
+        "signers": 3
+      },
+      "node4": {
+        "count": 116,
+        "activation_proof": "F6A0F53C190192EDBDBD7792DFEBA7AE0EB68355B7EE8F80AA23EBCFA2D1B4EC",
+        "signers": 3
+      }
+    }
+  },
+  "scope": "Original archived proof bytes and available node-session finalize observations are recorded independently. Candidate replay does not independently verify masterchain final certificates.",
+  "cases": [
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 16,
+        "root_hash": "B30BF5A6667FDA14DA3A6BF9F9CEE55DBC2CB7E9DC49F1106F599CFA2D617831",
+        "file_hash": "60E62230C5C6AC19A16BE8B9A4790B0EB84C4033FB2D756008E915EF0B635588"
+      },
+      "skip_shard_signatures": true,
+      "native_finalize_certificate_observed": false,
+      "native_block_accepted_observed": true,
+      "original_proof_sha256": "726346edfcd9f4acaa5059937fa40a91d625b495740e85ff1eacc780a8ce47b8",
+      "vote_tx": "FF8CC85BF25EACEEF54A924A7A827D2AA3D2B1A401DB0ED5C6080D70FA0BB156",
+      "vote_lt": 39000003,
+      "governing_set": "f7f6c19131e27c62ba8bdb082cfbd5f52a888d7119ce9b49e69ecd326183ab22",
+      "pending_state_after": {
+        "proposal_hash": "393B956B95B5B99E0BA94CD70E819FD78C0625648F34EED476D54B2F8D8EF90C",
+        "param": 5,
+        "expiry": 1801301075,
+        "critical": 1,
+        "set": "F7F6C19131E27C62BA8BDB082CFBD5F52A888D7119CE9B49E69ECD326183AB22",
+        "weight_remaining": -17,
+        "rounds_remaining": 7,
+        "wins": 1,
+        "losses": 0
+      },
+      "parent_state": "9A2D46A46BAF7E396B50F739A4CEA4367743B19E45D9845CAFAD738FFB74DDD3",
+      "resulting_state": "8C9E0D33459BC956549F16FA8C8832134D2A6F9C5983F8CA0D2D39E5BE63C85C",
+      "changed_config_params": {},
+      "independent_finality": {
+        "signers": 3,
+        "signed_weight": 51
+      }
+    },
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 83,
+        "root_hash": "4D238A2367FEAF72A58260E5DD73BA1F9ED9ED4E800D85127D736EBC4BF48296",
+        "file_hash": "4137DB94C80B156E384F3C7AE62AA0CEEC6A8960C64BA382F801759352C8D0D3"
+      },
+      "skip_shard_signatures": true,
+      "native_finalize_certificate_observed": true,
+      "native_block_accepted_observed": true,
+      "original_proof_sha256": "85975726062f5eeb4d13ab024912d14ee9daa3cfa878ee7f31da2a21399c20b7",
+      "vote_tx": "1207965965CA6827DFAED95B20883985704E663A26C910DDE1A771864B375D83",
+      "vote_lt": 208000003,
+      "governing_set": "b1915f674842a2ba3f72693f123fc588dec64bf7fed2313399784b6200340848",
+      "pending_state_after": {
+        "proposal_hash": "393B956B95B5B99E0BA94CD70E819FD78C0625648F34EED476D54B2F8D8EF90C",
+        "param": 5,
+        "expiry": 1801301075,
+        "critical": 1,
+        "set": "B1915F674842A2BA3F72693F123FC588DEC64BF7FED2313399784B6200340848",
+        "weight_remaining": -288230376151711744,
+        "rounds_remaining": 6,
+        "wins": 2,
+        "losses": 0
+      },
+      "parent_state": "6D97C848BB33C52E00F1135B0D847C613523A01BF00893E36DD31C09788B4C8F",
+      "resulting_state": "01575D505F6230E8305ED92196A0115511C96F33A8B2532DACEA18B0B704A164",
+      "changed_config_params": {},
+      "independent_finality": {
+        "signers": 3,
+        "signed_weight": 864691128455135232
+      }
+    },
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 115,
+        "root_hash": "8CB38AF49A578F27231BA955BBC3A99769EB9711F5F153D8143CC89EE15DCE7C",
+        "file_hash": "4D76459D1B54BB5C1480EF74253D15A0FAD3B386319F72D1EAFFCDF29B02B465"
+      },
+      "skip_shard_signatures": true,
+      "native_finalize_certificate_observed": true,
+      "native_block_accepted_observed": true,
+      "original_proof_sha256": "51a0069daaa53816d5af5cd7cf731d5fe8db78cbaa90d30764e28822a110d8f5",
+      "parent_state": "8EA8508A6C43E7672D865D24642DBFAF096178BE73323DBAD4369B02EEEE02D6",
+      "resulting_state": "D7830C66639320BFF931620654CF76DCCFA119C2F2C7D29C1249DF8DA5D29C6D",
+      "changed_config_params": {},
+      "value_flow": {
+        "burn_num": "0",
+        "burn_denom": "1",
+        "previous_global_currency_1": "0",
+        "next_global_currency_1": "0",
+        "transition": "ordinary",
+        "from_prev_blk": "186410696186602",
+        "to_next_blk": "186410696186602",
+        "imported": "0",
+        "exported": "0",
+        "fees_collected": "85963254",
+        "fees_imported": "46466624",
+        "recovered": "0",
+        "created": "39496630",
+        "minted": "0",
+        "burned": "0",
+        "local_fee_base": "0",
+        "imported_created": "46466624",
+        "local_fee_burn": "0",
+        "imported_fee_burn": "0",
+        "blackhole_burn": "0"
+      },
+      "independent_finality": {
+        "signers": 3,
+        "signed_weight": 864691128455135232
+      }
+    },
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 116,
+        "root_hash": "1B29A7187D9401CE2B81B623723467AE063BBC98F3A6AB8C4A476F7A6153905C",
+        "file_hash": "809E40067AD709C1BF87AFEC62709A089B175C8F93D5C64FBEC8001A5648F0D8"
+      },
+      "skip_shard_signatures": true,
+      "native_finalize_certificate_observed": true,
+      "native_block_accepted_observed": false,
+      "original_proof_sha256": "cb37c80479532cc977c3b49fd2cba0f4f55c86f3f30e037fe187c06b3d40663f",
+      "vote_tx": "4C740B4BC03DA35545D7D3A61F6BCD45DF25711710966A43063050D51D1B2D92",
+      "vote_lt": 290000003,
+      "governing_set": "29ed5874963fa6ac548863b7623655e0f2342f590269189c5dc14d4034b08a7c",
+      "pending_state_after": null,
+      "parent_state": "D7830C66639320BFF931620654CF76DCCFA119C2F2C7D29C1249DF8DA5D29C6D",
+      "resulting_state": "C5AE661CC720C9054B696F32E98373DD3AB3883B4ED27B53C6EFC5BB42CEC301",
+      "changed_config_params": {
+        "5": {
+          "before": "4A7EFB91B2D7006F4426820EE15042FAB527DA54DE62845ED42224E56BCA77BD",
+          "after": "2D284C94791BFF3AD5362F90419A041FF4CC9FB0806CD252AAA6EB5E3084A86A"
+        }
+      },
+      "value_flow": {
+        "burn_num": "0",
+        "burn_denom": "1",
+        "previous_global_currency_1": "0",
+        "next_global_currency_1": "0",
+        "transition": "ordinary",
+        "from_prev_blk": "186410696186602",
+        "to_next_blk": "186410695756289",
+        "imported": "0",
+        "exported": "0",
+        "fees_collected": "156093503",
+        "fees_imported": "116166560",
+        "recovered": "0",
+        "created": "39496630",
+        "minted": "0",
+        "burned": "0",
+        "local_fee_base": "430313",
+        "imported_created": "116166560",
+        "local_fee_burn": "0",
+        "imported_fee_burn": "0",
+        "blackhole_burn": "0"
+      },
+      "independent_finality": {
+        "signers": 3,
+        "signed_weight": 864691128455135232
+      }
+    },
+    {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 118,
+        "root_hash": "A930BC1E5103E69F902499998D52D9F81F1BEEC52DCCBFB6A16F57CB2C777A38",
+        "file_hash": "CE42E7D493C58740D11017D841252D8F00A72AC351D7A9F83B1546BC6483C9CD"
+      },
+      "skip_shard_signatures": true,
+      "native_finalize_certificate_observed": true,
+      "native_block_accepted_observed": true,
+      "original_proof_sha256": "13468fa2ee35001fb9c64a3944cf63ceb6b84a97dd51eb42fdd8576c0bd2e898",
+      "parent_state": "A349845E8D18CAC6F6E0EE5760999A2FFB11787AD93E770A6EF14DE59DDE7758",
+      "resulting_state": "BF3AAAFF1BE3ABBF9797EFBDAEDB2A86835EC1A0B1E6AB494673FB08B8D6FF76",
+      "changed_config_params": {},
+      "value_flow": {
+        "burn_num": "1",
+        "burn_denom": "2",
+        "previous_global_currency_1": "0",
+        "next_global_currency_1": "0",
+        "transition": "ordinary",
+        "from_prev_blk": "186410695756289",
+        "to_next_blk": "186410695754331",
+        "imported": "0",
+        "exported": "0",
+        "fees_collected": "62730921",
+        "fees_imported": "23233312",
+        "recovered": "0",
+        "created": "39496630",
+        "minted": "0",
+        "burned": "979",
+        "local_fee_base": "1958",
+        "imported_created": "23233312",
+        "local_fee_burn": "979",
+        "imported_fee_burn": "0",
+        "blackhole_burn": "0"
+      },
+      "independent_finality": {
+        "signers": 3,
+        "signed_weight": 864691128455135232
+      }
+    }
+  ]
+}
