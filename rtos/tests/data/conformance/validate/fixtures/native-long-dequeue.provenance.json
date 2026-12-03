@@ -1,0 +1,393 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "configuration": {
+    "network": "isolated native TOS",
+    "global_id": 130225,
+    "config_param_8_version": 16,
+    "capabilities": "0x1ce",
+    "short_dequeue": false
+  },
+  "scope": "Native ordinary cross-workchain route with source and relay long dequeues. Both dequeues have exact ancestry under their finalized masterchain anchors and native shard acceptance observations. The native session log does not carry separate printed final vote events for the two dequeue shard proposals.",
+  "message_hash": "2183b4e2cb074d5446fc5e50bdbaa21f78a41035df3e22b6455c4c4f10d29a85",
+  "cases": [
+    {
+      "role": "dequeue",
+      "tags": [
+        [
+          "out",
+          12
+        ]
+      ],
+      "id": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 49,
+        "root_hash": "87455B9D3278237B63D52028DE0340F2E94939A2A9F6329E87DA0B736102311D",
+        "file_hash": "5EA1E140F9FDFA798A22F8855AB6ABF13ECFC6F7F74F8F5EF57F6FC532CFE650"
+      },
+      "governing_master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 21,
+        "root_hash": "CEF0B17BAD69CFB4C927803C4F4FF3AD13693929C7BF88AFC5C2E277B650D669",
+        "file_hash": "2DE2F76139BA334C6C2AB5BC4E351CDEBA8C48CE49DC51A5E55167D436543AD5"
+      },
+      "anchor": {
+        "master": {
+          "workchain": -1,
+          "shard": "8000000000000000",
+          "seqno": 25,
+          "root_hash": "EC943151F56EFF9DCDBDCE01F6636EC6E478E9497323E6AC590B36B8AC59306F",
+          "file_hash": "65142FC94B53D4B2CC49994D8ABD5D6DD2AC0907A6B987C3D8AFA694B38F7938"
+        },
+        "exact_shard_ancestry_from_top": [
+          {
+            "workchain": 0,
+            "shard": "8000000000000000",
+            "seqno": 49,
+            "root_hash": "87455B9D3278237B63D52028DE0340F2E94939A2A9F6329E87DA0B736102311D",
+            "file_hash": "5EA1E140F9FDFA798A22F8855AB6ABF13ECFC6F7F74F8F5EF57F6FC532CFE650"
+          }
+        ]
+      },
+      "fixture_id": "wc0-49-long-dequeue",
+      "queue_and_state": {
+        "message_hash": "2183B4E2CB074D5446FC5E50BDBAA21F78A41035DF3E22B6455C4C4F10D29A85",
+        "envelope_hash": "D35D04610B8ACAD7F2D05B90F4E480DB68F723B58703CF179417216A6F27ED5C",
+        "queue_key": "0000000171BEE56BC860C1872183B4E2CB074D5446FC5E50BDBAA21F78A41035DF3E22B6455C4C4F10D29A85",
+        "enqueued_lt": "32000002",
+        "import_block_lt": "41000001",
+        "old_state": "7852FA44FF943581720A4C1FFE63B14F8953EDECFB7D93930AF523347C1D8963",
+        "new_state": "0677A7B8330ABDC43C28A07B55E202F6E884AA5B291AC3781295F01644C02536"
+      },
+      "native_finality": {
+        "role": "dequeue",
+        "workchain_block": {
+          "block": {
+            "workchain": 0,
+            "shard": "8000000000000000",
+            "seqno": 49,
+            "root_hash": "87455B9D3278237B63D52028DE0340F2E94939A2A9F6329E87DA0B736102311D",
+            "file_hash": "5EA1E140F9FDFA798A22F8855AB6ABF13ECFC6F7F74F8F5EF57F6FC532CFE650"
+          },
+          "candidate_received": {
+            "@type": "consensus.stats.timestampedEvent",
+            "ts": 1796294509.468143,
+            "event": {
+              "@type": "consensus.stats.candidateReceived",
+              "id": {
+                "@type": "consensus.candidateId",
+                "slot": 146,
+                "hash": "ExO9h65sX8x6bDtNswUObWuAHOtc5hLYJ/6R0hDc+0Y="
+              },
+              "parent": {
+                "@type": "consensus.candidateParent",
+                "id": {
+                  "@type": "consensus.candidateId",
+                  "slot": 145,
+                  "hash": "/FBjSgx5tJ3RCF+833ozYVGP9hL8t2VMei0+PqhaP0Q="
+                }
+              },
+              "block": {
+                "@type": "consensus.stats.block",
+                "id": {
+                  "@type": "tosNode.blockIdExt",
+                  "workchain": 0,
+                  "shard": "-9223372036854775808",
+                  "seqno": 49,
+                  "root_hash": "h0VbnTJ4I3tj1SAo3gNA8ulJOaKp9jKeh9oLc2ECMR0=",
+                  "file_hash": "XqHhQPn9+nmKIviFWrar8T7Pxvf3T49e9X9vxTLP5lA="
+                }
+              },
+              "is_collator": true
+            }
+          },
+          "final_cert": [],
+          "accepted": [
+            {
+              "@type": "consensus.stats.timestampedEvent",
+              "ts": 1796294523.603442,
+              "event": {
+                "@type": "consensus.stats.blockAccepted",
+                "id": {
+                  "@type": "consensus.candidateId",
+                  "slot": 146,
+                  "hash": "ExO9h65sX8x6bDtNswUObWuAHOtc5hLYJ/6R0hDc+0Y="
+                }
+              }
+            }
+          ]
+        },
+        "masterchain_block": {
+          "block": {
+            "workchain": -1,
+            "shard": "8000000000000000",
+            "seqno": 25,
+            "root_hash": "EC943151F56EFF9DCDBDCE01F6636EC6E478E9497323E6AC590B36B8AC59306F",
+            "file_hash": "65142FC94B53D4B2CC49994D8ABD5D6DD2AC0907A6B987C3D8AFA694B38F7938"
+          },
+          "candidate_received": {
+            "@type": "consensus.stats.timestampedEvent",
+            "ts": 1796294526.159651,
+            "event": {
+              "@type": "consensus.stats.candidateReceived",
+              "id": {
+                "@type": "consensus.candidateId",
+                "slot": 178,
+                "hash": "uF/k3JDF8uDKb+QzeStZkUSeUPxv6g/wdHf1kFTgekE="
+              },
+              "parent": {
+                "@type": "consensus.candidateParent",
+                "id": {
+                  "@type": "consensus.candidateId",
+                  "slot": 177,
+                  "hash": "e0jQw2Ym8EApwjUHarthtfhrTMhNLEFRt6nD7x+xQ7E="
+                }
+              },
+              "block": {
+                "@type": "consensus.stats.block",
+                "id": {
+                  "@type": "tosNode.blockIdExt",
+                  "workchain": -1,
+                  "shard": "-9223372036854775808",
+                  "seqno": 25,
+                  "root_hash": "7JQxUfVu/53Nvc4B9mNuxuR46UlzI+asWQs2uKxZMG8=",
+                  "file_hash": "ZRQvyUtT1LLMSZlNir1dbdKsCQemuYfD2K+mlLOPeTg="
+                }
+              },
+              "is_collator": true
+            }
+          },
+          "final_cert": [
+            {
+              "@type": "consensus.stats.timestampedEvent",
+              "ts": 1796294528.98148,
+              "event": {
+                "@type": "consensus.simplex.stats.certObserved",
+                "vote": {
+                  "@type": "consensus.simplex.finalizeVote",
+                  "id": {
+                    "@type": "consensus.candidateId",
+                    "slot": 178,
+                    "hash": "uF/k3JDF8uDKb+QzeStZkUSeUPxv6g/wdHf1kFTgekE="
+                  }
+                }
+              }
+            }
+          ],
+          "accepted": [
+            {
+              "@type": "consensus.stats.timestampedEvent",
+              "ts": 1796294533.780584,
+              "event": {
+                "@type": "consensus.stats.blockAccepted",
+                "id": {
+                  "@type": "consensus.candidateId",
+                  "slot": 178,
+                  "hash": "uF/k3JDF8uDKb+QzeStZkUSeUPxv6g/wdHf1kFTgekE="
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "role": "dequeue",
+      "tags": [
+        [
+          "out",
+          12
+        ]
+      ],
+      "id": {
+        "workchain": 1,
+        "shard": "4000000000000000",
+        "seqno": 60,
+        "root_hash": "A9E7365FD4476CDB3D954686CD4A66A5E5878809E4B462CABC7E29492038C03F",
+        "file_hash": "E55C411387A93401EDE2C9631C03314F715567CE19B8B873C7859978BD8CAC0C"
+      },
+      "governing_master_ref": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 29,
+        "root_hash": "F09BB55D776657AABA3E211AE210544C3CC70A0D892EEA2487D61A6685565FC3",
+        "file_hash": "3B378CACC4D74F7C99FB78E383E3EC3914F02AF180ED06B55E604EF611D22B72"
+      },
+      "anchor": {
+        "master": {
+          "workchain": -1,
+          "shard": "8000000000000000",
+          "seqno": 32,
+          "root_hash": "8C438415FCB1A8F35B437085EC01AF3CDE1E5A0672AB2AC8F8284D64DA4190E6",
+          "file_hash": "DFFC92FC88C6400D8EA23FC5E67BD2DCFEDF922701FA22A6D15CF2F48362DD42"
+        },
+        "exact_shard_ancestry_from_top": [
+          {
+            "workchain": 1,
+            "shard": "4000000000000000",
+            "seqno": 61,
+            "root_hash": "A62442DFCB7AB274097B82AE9904986F0F4F36AED25A713A70419322DCA217D0",
+            "file_hash": "334EF2462BAEF0AD1A88ADB4E80828656F4FB2CEC7B39DA28CD1E0B44F6B8A81"
+          },
+          {
+            "workchain": 1,
+            "shard": "4000000000000000",
+            "seqno": 60,
+            "root_hash": "A9E7365FD4476CDB3D954686CD4A66A5E5878809E4B462CABC7E29492038C03F",
+            "file_hash": "E55C411387A93401EDE2C9631C03314F715567CE19B8B873C7859978BD8CAC0C"
+          }
+        ]
+      },
+      "fixture_id": "wc1-60-long-dequeue",
+      "queue_and_state": {
+        "message_hash": "2183B4E2CB074D5446FC5E50BDBAA21F78A41035DF3E22B6455C4C4F10D29A85",
+        "envelope_hash": "E8AA62AAAF043A262EC4E63D180E6412C0D9B8C475BFF0359E7B06E0B3E09D93",
+        "queue_key": "0000000181BEE56BC860C1872183B4E2CB074D5446FC5E50BDBAA21F78A41035DF3E22B6455C4C4F10D29A85",
+        "enqueued_lt": "39000000",
+        "import_block_lt": "58000001",
+        "old_state": "7D6C0A74478157C47F3A5ED22B588DA81AD2A7FAC62246B0E55ADB6A88BD98D4",
+        "new_state": "8EF2425E4BCCDBD6EB58BD2F5BC84F7E31A421B669B9506E6AE70BE43C5E092B"
+      },
+      "native_finality": {
+        "role": "dequeue",
+        "workchain_block": {
+          "block": {
+            "workchain": 1,
+            "shard": "4000000000000000",
+            "seqno": 60,
+            "root_hash": "A9E7365FD4476CDB3D954686CD4A66A5E5878809E4B462CABC7E29492038C03F",
+            "file_hash": "E55C411387A93401EDE2C9631C03314F715567CE19B8B873C7859978BD8CAC0C"
+          },
+          "candidate_received": {
+            "@type": "consensus.stats.timestampedEvent",
+            "ts": 1796294562.190889,
+            "event": {
+              "@type": "consensus.stats.candidateReceived",
+              "id": {
+                "@type": "consensus.candidateId",
+                "slot": 154,
+                "hash": "7myaLt/Y+Mni97aHAkLGrrAmz0ovzIa3VRCPTFJ1z/o="
+              },
+              "parent": {
+                "@type": "consensus.candidateParent",
+                "id": {
+                  "@type": "consensus.candidateId",
+                  "slot": 153,
+                  "hash": "7XT9YswcAVRAURp3G1Ul67M9uqt8HxDeFwHjQ9iFkaA="
+                }
+              },
+              "block": {
+                "@type": "consensus.stats.block",
+                "id": {
+                  "@type": "tosNode.blockIdExt",
+                  "workchain": 1,
+                  "shard": "4611686018427387904",
+                  "seqno": 60,
+                  "root_hash": "qec2X9RHbNs9lUaGzUpmpeWHiAnktGLKvH4pSSA4wD8=",
+                  "file_hash": "5VxBE4epNAHt4sljHAMxT3FVZ84ZuLhzx4WZeL2MrAw="
+                }
+              },
+              "is_collator": true
+            }
+          },
+          "final_cert": [],
+          "accepted": [
+            {
+              "@type": "consensus.stats.timestampedEvent",
+              "ts": 1796294572.550945,
+              "event": {
+                "@type": "consensus.stats.blockAccepted",
+                "id": {
+                  "@type": "consensus.candidateId",
+                  "slot": 154,
+                  "hash": "7myaLt/Y+Mni97aHAkLGrrAmz0ovzIa3VRCPTFJ1z/o="
+                }
+              }
+            }
+          ]
+        },
+        "masterchain_block": {
+          "block": {
+            "workchain": -1,
+            "shard": "8000000000000000",
+            "seqno": 32,
+            "root_hash": "8C438415FCB1A8F35B437085EC01AF3CDE1E5A0672AB2AC8F8284D64DA4190E6",
+            "file_hash": "DFFC92FC88C6400D8EA23FC5E67BD2DCFEDF922701FA22A6D15CF2F48362DD42"
+          },
+          "candidate_received": {
+            "@type": "consensus.stats.timestampedEvent",
+            "ts": 1796294578.833906,
+            "event": {
+              "@type": "consensus.stats.candidateReceived",
+              "id": {
+                "@type": "consensus.candidateId",
+                "slot": 240,
+                "hash": "8xzmmJ4lOKY2u7vlIzVFxFGe7+D4AAOB6cyi44sVy6s="
+              },
+              "parent": {
+                "@type": "consensus.candidateParent",
+                "id": {
+                  "@type": "consensus.candidateId",
+                  "slot": 238,
+                  "hash": "RDChW4CZnOI7X2T+V58U1W4WsuND6dvTiXn+1wxZq1w="
+                }
+              },
+              "block": {
+                "@type": "consensus.stats.block",
+                "id": {
+                  "@type": "tosNode.blockIdExt",
+                  "workchain": -1,
+                  "shard": "-9223372036854775808",
+                  "seqno": 32,
+                  "root_hash": "jEOEFfyxqPNbQ3CF7AGvPN4eWgZyqyrI+ChNZNpBkOY=",
+                  "file_hash": "3/yS/IjGQA2Ooj/F5nvS3P7fkicB+iKm0Vzy9INi3UI="
+                }
+              },
+              "is_collator": true
+            }
+          },
+          "final_cert": [
+            {
+              "@type": "consensus.stats.timestampedEvent",
+              "ts": 1796294580.41935,
+              "event": {
+                "@type": "consensus.simplex.stats.certObserved",
+                "vote": {
+                  "@type": "consensus.simplex.finalizeVote",
+                  "id": {
+                    "@type": "consensus.candidateId",
+                    "slot": 240,
+                    "hash": "8xzmmJ4lOKY2u7vlIzVFxFGe7+D4AAOB6cyi44sVy6s="
+                  }
+                }
+              }
+            }
+          ],
+          "accepted": [
+            {
+              "@type": "consensus.stats.timestampedEvent",
+              "ts": 1796294584.378476,
+              "event": {
+                "@type": "consensus.stats.blockAccepted",
+                "id": {
+                  "@type": "consensus.candidateId",
+                  "slot": 240,
+                  "hash": "8xzmmJ4lOKY2u7vlIzVFxFGe7+D4AAOB6cyi44sVy6s="
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "evidence": "/datax/rtos-conformance/2026-12-03-native-long-dequeue",
+  "source_sha256": {
+    "finalized-route.json": "375917fe8f360d8eb6ec0f5a13e6128fc4b6683a99e0c824379cabb001fa58af",
+    "finality-certificates.json": "2ca45cd24d7e179efd8724b1119628e341614f0f8efda2e824e837836f6a76b4",
+    "wc0-dequeue-state-update.log": "d2620770635250023d56ebb1ef4ee04a11843fb55c14db23bc5e63f53bd14503",
+    "wc1-dequeue-state-update.log": "2ad756b276d0d592398a718991b8187b0f07901798a51aacc550e7a90782d6d5",
+    "replay-provenance.sha256": "1b65571d8cb56fd5a96310ad585788e270e0d2a79992763d505eea1ced55571e"
+  }
+}
