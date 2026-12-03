@@ -166,6 +166,7 @@ bitflags::bitflags! {
         const ACCOUNT = 1 << 0;
         const LT = 1 << 1;
         const HASH = 1 << 2;
+        const METADATA = 1 << 8;
     }
 }
 
@@ -2152,7 +2153,7 @@ impl LiteServerQuerySubscriber {
     async fn list_block_transactions_internal(
         engine: &Arc<dyn EngineOperations>,
         id: BlockIdExt,
-        mode: ListBlockTransactionsMode,
+        request_mode: i32,
         count: i32,
         after: Option<TransactionId3>,
         ext: bool,
@@ -2168,6 +2169,7 @@ impl LiteServerQuerySubscriber {
             let extra = block.read_extra()?;
             let acc_blocks = extra.read_account_blocks()?;
 
+            let mode = ListBlockTransactionsMode::from_bits_truncate(request_mode);
             let reverse = mode.contains(ListBlockTransactionsMode::REVERSE_ORDER);
             let forward = !reverse;
             let need = count as usize;
@@ -2236,22 +2238,6 @@ impl LiteServerQuerySubscriber {
                 Vec::new()
             };
 
-            let ids: Vec<TransactionId> = result_txs
-                .iter()
-                .map(|(account, lt, cell)| {
-                    let flags = TransactionIdMode::ACCOUNT
-                        | TransactionIdMode::LT
-                        | TransactionIdMode::HASH;
-                    TransactionId {
-                        mode: flags.bits(),
-                        account: Some(account.clone()),
-                        lt: Some(*lt as i64),
-                        hash: Some(cell.repr_hash().clone()),
-                        metadata: None,
-                    }
-                })
-                .collect();
-
             if ext {
                 let tx_roots: Vec<Cell> = result_txs.iter().map(|(_, _, c)| c.clone()).collect();
                 let tx_boc = write_boc_multi(tx_roots)?;
@@ -2265,6 +2251,26 @@ impl LiteServerQuerySubscriber {
                 .into_boxed()
                 .into_tl_object())
             } else {
+                // The reference server echoes the request mode, with the metadata bit
+                // set only when it can return inbound message metadata. This handler
+                // does not load that metadata.
+                let flags = TransactionIdMode::from_bits_retain(
+                    request_mode & !TransactionIdMode::METADATA.bits(),
+                );
+                let ids = result_txs
+                    .iter()
+                    .map(|(account, lt, cell)| TransactionId {
+                        mode: flags.bits(),
+                        account: flags
+                            .contains(TransactionIdMode::ACCOUNT)
+                            .then(|| account.clone()),
+                        lt: flags.contains(TransactionIdMode::LT).then_some(*lt as i64),
+                        hash: flags
+                            .contains(TransactionIdMode::HASH)
+                            .then(|| cell.repr_hash().clone()),
+                        metadata: None,
+                    })
+                    .collect();
                 Ok(BlockTransactions {
                     id,
                     req_count: count,
@@ -2286,7 +2292,6 @@ impl LiteServerQuerySubscriber {
         count: i32,
         after: Option<TransactionId3>,
     ) -> Result<BlockTransactions> {
-        let mode = ListBlockTransactionsMode::from_bits_truncate(mode);
         let tl =
             Self::list_block_transactions_internal(engine, id, mode, count, after, false).await?;
         let enum_obj =
@@ -2304,7 +2309,6 @@ impl LiteServerQuerySubscriber {
         count: i32,
         after: Option<TransactionId3>,
     ) -> Result<BlockTransactionsExt> {
-        let mode = ListBlockTransactionsMode::from_bits_truncate(mode);
         let tl =
             Self::list_block_transactions_internal(engine, id, mode, count, after, true).await?;
         let enum_obj =

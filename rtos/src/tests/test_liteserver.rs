@@ -3040,23 +3040,38 @@ async fn test_list_block_transactions_single_tx() -> Result<()> {
     let acc = UInt256::from([0x11; 32]);
     let (data, block_id) = build_block_with_txs(shard, 201, &[(acc.clone(), 100)])?;
     engine.add_mock_block_with_handle(block_id.clone(), data).await?;
-    let engine = Arc::new(engine);
+    let engine: Arc<dyn EngineOperations> = Arc::new(engine);
+    let mut tx =
+        Transaction::with_address_and_status(acc.clone().into(), AccountStatus::AccStateActive);
+    tx.set_logical_time(100);
+    let tx_hash = tx.serialize()?.repr_hash().clone();
 
-    let result = LiteServerQuerySubscriber::list_block_transactions(
-        &(engine.clone() as Arc<dyn EngineOperations>),
-        block_id.clone(),
-        0,
-        100,
-        None,
-    )
-    .await?;
+    // These modes exercise all fields, a subset, and absent inbound metadata.
+    for (request_mode, response_mode) in [(39, 39), (7, 7), (4, 4), (0, 0), (0x122, 0x22)] {
+        let result = LiteServerQuerySubscriber::list_block_transactions(
+            &engine,
+            block_id.clone(),
+            request_mode,
+            100,
+            None,
+        )
+        .await?;
 
-    assert_eq!(result.ids.len(), 1);
-    assert_eq!(result.incomplete, false.into());
-    let tid = &result.ids[0];
-    assert_eq!(tid.account.as_ref().unwrap(), &acc);
-    assert_eq!(tid.lt.unwrap(), 100);
-    assert!(tid.hash.is_some());
+        assert_eq!(result.ids.len(), 1);
+        assert_eq!(result.incomplete, false.into());
+        assert_eq!(result.proof.is_empty(), request_mode & 0x20 == 0);
+        let wire_bytes = serialize_boxed(&result.into_boxed())?;
+        let decoded = rtos_api::deserialize_boxed(wire_bytes)?
+            .downcast::<BlockTxEnum>()
+            .map_err(|_| error!("unexpected TL-object type"))?;
+        let BlockTxEnum::LiteServer_BlockTransactions(decoded) = decoded;
+        let tid = &decoded.ids[0];
+        assert_eq!(tid.mode, response_mode);
+        assert_eq!(tid.account.as_ref(), (response_mode & 1 != 0).then_some(&acc));
+        assert_eq!(tid.lt, (response_mode & 2 != 0).then_some(100));
+        assert_eq!(tid.hash.as_ref(), (response_mode & 4 != 0).then_some(&tx_hash));
+        assert_eq!(tid.metadata, None);
+    }
     Ok(())
 }
 
@@ -3129,7 +3144,7 @@ async fn test_list_block_transactions_multiple_txs_per_account() -> Result<()> {
     let result = LiteServerQuerySubscriber::list_block_transactions(
         &(engine.clone() as Arc<dyn EngineOperations>),
         block_id.clone(),
-        0,
+        (TransactionIdMode::ACCOUNT | TransactionIdMode::LT).bits(),
         100,
         None,
     )
