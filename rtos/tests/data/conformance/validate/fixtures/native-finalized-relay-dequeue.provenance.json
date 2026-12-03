@@ -1,0 +1,198 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "profile": "Isolated one-validator native TOS, global ID 130224, two active workchains",
+  "scope": "One ordinary cross-workchain relay-side short dequeue, with exact mainchain ancestry and delivery-state binding.",
+  "case": {
+    "fixture_id": "wc1-60-relay-short-dequeue",
+    "role": "dequeue",
+    "tags": [
+      [
+        "out",
+        13
+      ]
+    ],
+    "id": {
+      "workchain": 1,
+      "shard": "4000000000000000",
+      "seqno": 60,
+      "root_hash": "794FA1330B11B52C11BF838EF38D91A1A9DD0463236AAFCDA1307AC2CC6E2057",
+      "file_hash": "2A398B9C4B620B1768AF34A2DE5CC591A7C2BB1B85DC02A3CB353CBF07008309"
+    },
+    "governing_master_ref": {
+      "workchain": -1,
+      "shard": "8000000000000000",
+      "seqno": 30,
+      "root_hash": "921F1038E0E07D17B43DF787AA00945489247B0A7F3124AA55328C5C2E3ECD42",
+      "file_hash": "F74F2D30B96C924D058E416DD4DCBE4CE31A97895C572F15669BE5B0A3542966"
+    },
+    "anchor": {
+      "master": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 33,
+        "root_hash": "177A35013B0B214B73E7820D1BB46D742E829640741B6B8FE959545F0BB8FF3C",
+        "file_hash": "3D63B6E50FE0FCF947887F8B5C08435AC7F580B92DB2EC4E5E71F07B1FD88CCF"
+      },
+      "exact_shard_ancestry_from_top": [
+        {
+          "workchain": 1,
+          "shard": "4000000000000000",
+          "seqno": 60,
+          "root_hash": "794FA1330B11B52C11BF838EF38D91A1A9DD0463236AAFCDA1307AC2CC6E2057",
+          "file_hash": "2A398B9C4B620B1768AF34A2DE5CC591A7C2BB1B85DC02A3CB353CBF07008309"
+        }
+      ]
+    },
+    "workchain_finality": {
+      "slot": 141,
+      "candidate_hash_base64": "BoDbk8NaXL8VdoBCPIGQBefMn1ji/Or5F0M79pK9NJQ=",
+      "accepted_ts": 1796293399.717736
+    },
+    "mainchain_finality": {
+      "slot": 216,
+      "candidate_hash_base64": "QdhMg3yRKP0x+4AoBYke8NV7Ko5jeoTq67DrZawwyIo=",
+      "accepted_ts": 1796293404.563644
+    },
+    "proved_queue_change": {
+      "message_hash": "78415f70568455155256d4016689308777975e7a2e3f8a69a1f8b92414303bf5",
+      "envelope_hash": "249507c3d781e5fdbf3ce3f2af6b1f0fe696edd852e9c5a6caf8d44b77830f3d",
+      "next_workchain": "1",
+      "next_prefix": "81bee56bc860c187",
+      "enqueued_lt": "41000000",
+      "import_block_lt": "54000002",
+      "old_state": "f2fd14e43d07fbded4b50f47853e5076fb396e31e11dfae25ba44484994be8ca",
+      "new_state": "a3f08b3c3fc4ee990dca470f0d9dfe34897f7ec6f8d9cba8313a421d8f48e572"
+    },
+    "delivery_binding": {
+      "dequeue": {
+        "workchain": 1,
+        "shard": "4000000000000000",
+        "seqno": 60,
+        "root_hash": "794FA1330B11B52C11BF838EF38D91A1A9DD0463236AAFCDA1307AC2CC6E2057",
+        "file_hash": "2A398B9C4B620B1768AF34A2DE5CC591A7C2BB1B85DC02A3CB353CBF07008309"
+      },
+      "governing_master": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 30,
+        "root_hash": "921F1038E0E07D17B43DF787AA00945489247B0A7F3124AA55328C5C2E3ECD42",
+        "file_hash": "F74F2D30B96C924D058E416DD4DCBE4CE31A97895C572F15669BE5B0A3542966"
+      },
+      "already_processed_neighbor_top": {
+        "workchain": 1,
+        "shard": "c000000000000000",
+        "seqno": 51,
+        "root_hash": "5A9EEB6F5AD3FBB85D0749667C5813939100323D6FD57CAAEC53913AF5642C85",
+        "file_hash": "3A3ED220C851BE851E71D32FFB7D179EAEED5F46381564249BF6BDE2ABC7ADA3"
+      },
+      "neighbor_start_lt": 54000000,
+      "neighbor_end_lt": 54000002,
+      "recorded_import_block_lt": 54000002
+    }
+  },
+  "message_hash": "78415f70568455155256d4016689308777975e7a2e3f8a69a1f8b92414303bf5",
+  "trace": [
+    {
+      "role": "source",
+      "id": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 32,
+        "root_hash": "BE97AB71AE6F4E8A9F40C4A54CDC9F44083190F54897ECEFB23742BE437E18C7",
+        "file_hash": "AA4455FDFE57DF744441A51E775C67641BC11B9BC2A02EDEE681923D56841940"
+      },
+      "anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 18,
+        "root_hash": "7C4A423F0C18B9AE7FA173CAD8CF218554E07EB9D74C2935795517384712AF1B",
+        "file_hash": "E63B8710634720E21225B87B0206A9017DB367ECEF8133E0CC123A1E6E369083"
+      }
+    },
+    {
+      "role": "dequeue",
+      "id": {
+        "workchain": 0,
+        "shard": "8000000000000000",
+        "seqno": 54,
+        "root_hash": "C080BD3FC5467C62614C298D98558B5ED2AC71CD41A88E8576A0F11B07E8AE03",
+        "file_hash": "7615D4B612C3A89B567C22C1BBDFED1024AD3A4B6CA46B3939080BA242FC124C"
+      },
+      "anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 29,
+        "root_hash": "579ECA0FC8D1C4336C13A9B67CC28B2C08471DF1F23B355D2155BA536F8C78B8",
+        "file_hash": "6DAB88D60BF532172031D6954BD4D2C038678F6F510F01C030FC9E2EDC05579D"
+      }
+    },
+    {
+      "role": "relay",
+      "id": {
+        "workchain": 1,
+        "shard": "4000000000000000",
+        "seqno": 38,
+        "root_hash": "D0D12004E902EE9AC07962D9F268056487B3C8A377B3A2B77EEADF7058381E61",
+        "file_hash": "6C1A36B6F5AFD023E7E3074F750291549841696964415D5BD8C46B508D32E79F"
+      },
+      "anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 24,
+        "root_hash": "FEA1862CCA6B47BED50CF1267742BF5A8F9036EE0A804A4BE3CED903E9E78B66",
+        "file_hash": "7E277C1349493412D1E5D6D0412395B4CFF9E31B3D567D1ABB5FF7DCC4490769"
+      }
+    },
+    {
+      "role": "delivery",
+      "id": {
+        "workchain": 1,
+        "shard": "c000000000000000",
+        "seqno": 51,
+        "root_hash": "5A9EEB6F5AD3FBB85D0749667C5813939100323D6FD57CAAEC53913AF5642C85",
+        "file_hash": "3A3ED220C851BE851E71D32FFB7D179EAEED5F46381564249BF6BDE2ABC7ADA3"
+      },
+      "anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 30,
+        "root_hash": "921F1038E0E07D17B43DF787AA00945489247B0A7F3124AA55328C5C2E3ECD42",
+        "file_hash": "F74F2D30B96C924D058E416DD4DCBE4CE31A97895C572F15669BE5B0A3542966"
+      }
+    },
+    {
+      "role": "dequeue",
+      "id": {
+        "workchain": 1,
+        "shard": "4000000000000000",
+        "seqno": 60,
+        "root_hash": "794FA1330B11B52C11BF838EF38D91A1A9DD0463236AAFCDA1307AC2CC6E2057",
+        "file_hash": "2A398B9C4B620B1768AF34A2DE5CC591A7C2BB1B85DC02A3CB353CBF07008309"
+      },
+      "anchor": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 33,
+        "root_hash": "177A35013B0B214B73E7820D1BB46D742E829640741B6B8FE959545F0BB8FF3C",
+        "file_hash": "3D63B6E50FE0FCF947887F8B5C08435AC7F580B92DB2EC4E5E71F07B1FD88CCF"
+      }
+    }
+  ],
+  "evidence_root": "/datax/rtos-conformance/2026-12-03-relay-dequeue-anchor",
+  "source_hashes": {
+    "run_control.py": "d96b0b4906bfa5f03600cacff11650aa0b8ba45f7324b54d49a851971a5c608b",
+    "inspect-live-anchor.py": "08c6d37af5081c17a61600999222db4fcdddf67403b738f46cae78321bdd110d",
+    "command.txt": "b3a041413a9977b58d1d095639bf9b7d175dd03db040766aadbe26504cf322ef",
+    "fresh-network-exit.json": "d24219f6de94b955cf36d25bd2aca88e2d35eef45b9317b7083f55ec8fe9653c",
+    "live-relay-anchor.json": "41d165bc8e9f0c38ed68522d2310f0f4ad8f1047e0a1db33db961ac4dbca3498",
+    "finalized-route.json": "fc47575f79abd038ec5d4ed3d1738e92f8eed169702ba5c7407b9e0c34dec199",
+    "finality-certificates.json": "627b200df7071409722225f4c8c209bda26d019ea206c15495862b544f9ca541",
+    "route-contexts.jsonl": "5490a64f1bd4b5722e1673711196126e29b9478c319d403fe268cbd762918d4d",
+    "cpp.jsonl": "17caa61790388907ac43e4dcc6fda42949d613c8f6cf28269edc9cf1d8242e0b",
+    "rust.jsonl": "17caa61790388907ac43e4dcc6fda42949d613c8f6cf28269edc9cf1d8242e0b",
+    "master-ancestry-from-anchor.jsonl": "5f76922ec02f0fda32436bd24bdc640b48add25d92119c946c0b6fe6845a1629",
+    "wc1-native-parent-state.jsonl": "28c94fef5ea4d848fe8333a4e12ea40c12ed26ca9f1b90b1ce2ba8c6aaf0dfd8",
+    "wc1-dequeue-state-update.log": "34cd2bc5605e21be6b7575ac07d15ff91233287e6869fbbcda4a2b526bf4362e",
+    "import-lt-neighbor-binding.json": "c77e0f52dd4af81beadf6fad374ef5aedbd315ecd1f3eba1b77f473e6a73623e"
+  }
+}
