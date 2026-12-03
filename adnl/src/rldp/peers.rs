@@ -151,6 +151,10 @@ impl PeerTable {
         self.native_enabled.store(true, Ordering::Release);
     }
     #[cfg(test)]
+    pub(super) fn connection_count_for_tests(&self) -> usize {
+        self.state.lock().unwrap().v2.len()
+    }
+    #[cfg(test)]
     pub(super) fn evict_for_test(&self, route: &AdnlPeers) -> Arc<RldpPeer> {
         let peer = self
             .state
