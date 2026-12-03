@@ -1,0 +1,171 @@
+{
+  "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+  "scope": "Epoch-5 native election-close install and immediate controls.",
+  "source_summary": "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/summary.json",
+  "archive_inputs": "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/verified-archive-inputs.json",
+  "evidence_sha256": {
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/verified-archive-inputs.json": "9b00beffdcf382681878d905d06f0841fb41f5e82fbc98b22bc6f96489c50e10",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/pinned-rel02-contexts.jsonl": "6eace2db6a37bdb6ea0f6c1dbfd6f387a9c511ed4a07c0cb8e7e1c2b25a32bb8",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/pinned-rel02-state-delta.jsonl": "bf8ed4bb3970087926ae281a5139f68dc2374aa61bc29dcff82e71b1c35d77f5",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/restored-state-delta.jsonl": "e10bcd911f5fcdf4028934129e923a7493c866affb4c5ead040126401759ae33",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/pinned-rel02-cpp.jsonl": "d3088ca63ef1050f8aa33606d19cd405156019f240972922d0a5b64e44e71f53",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/pinned-rel02-rust.jsonl": "d3088ca63ef1050f8aa33606d19cd405156019f240972922d0a5b64e44e71f53",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/restored-cpp.jsonl": "d3088ca63ef1050f8aa33606d19cd405156019f240972922d0a5b64e44e71f53",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/restored-rust.jsonl": "d3088ca63ef1050f8aa33606d19cd405156019f240972922d0a5b64e44e71f53",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/state-trace.jsonl": "ead0ecdd17adc95a347fa968d17bebc3c25865529715779cc2a717b5e398e68b",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/original-archive/metadata.json": "db4ff84b148f7cc4d77289bb0766501afdc43685034203e68ef94da67596901a",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/historical-positive/raw.json": "2e69e7df4e8d50361aef972fe4ec128727f40b95f7dc4b311f364833839d87a6",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/historical-positive/boundary-verified.json": "5b0cc2a3d87de6f24af34cd9b7ff1ec6c09cdcbd9f50f989ad72b71195230893",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/elector-installation/state-trace.jsonl": "fc8cfadc9f76155d843e81a62cbbfd13e4bab5dec478da87e849fc70471b7171",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/elector-installation/rtos-state-delta.jsonl": "093d46c9b39a726dc888e7aa83b75c34e71297b51a59374c13c582bde8e134a8",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/elector-installation/origin-message-with-set.json": "4e935f293fe7705cd70c134872ce9ac9902769be3bf642f1d714b20717dae4c7",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/elector-installation/cpp.jsonl": "b455bbc8d8c469a71445bfc04eb5705a66881d2fbfaacac0c88fc5966e3b4879",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/elector-installation/rust.jsonl": "b455bbc8d8c469a71445bfc04eb5705a66881d2fbfaacac0c88fc5966e3b4879",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/elector-installation/candidate-contexts.jsonl": "8f5be20d8b651ff81333610fb0948e0b1d06ff87040cc4e79184d0eccb999faa",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/check-elector-source.cpp": "7fffd1c3b0c53bfd86d86afd35794a62d9e727a6b85011a5600f1edb33383e62",
+    "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/check-elector-source": "a49dadf0c9ea47d6b618c938fc25f300415635ebd51648800788e2e90a5658d0"
+  },
+  "cases": {
+    "mc-228171": {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 228171,
+        "root_hash": "06C5B078320E2227B613B0109FC01B3CFE926946862BFB54F67949C222722156",
+        "file_hash": "8CA7DC8027AED85FFFC74BCE1827BB0D7F02BEFAAB84218F9FCF0F8FD4A42CF2"
+      },
+      "state_root": "DF2D8BFEFB1C22147B2F7D55DD60769A42E4748FF902F718C504DF4F12F18515",
+      "parent_state_root": "945BA32D0CC56664CD28F476DA4E8B40AEA1F4010E6AA7E3A5ED2756A8AD6A09",
+      "key_block": false,
+      "key_config_delta": {},
+      "shard_signature_bypass": true,
+      "original_archive": {
+        "block": {
+          "native_pack": "/datax/epoch5-archive/node-a-genesis-packages/arch0002/archive.228100.pack",
+          "native_pack_sha256": "e3aae8057898963beb910ef84270755faa755cc4422ee14647861a4526162ce1",
+          "offset": 980284,
+          "size": 5010,
+          "sha256": "8ca7dc8027aed85fffc74bce1827bb0d7f02befaab84218f9fcf0f8fd4a42cf2",
+          "file": "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/original-archive/mc-228171-block.boc"
+        },
+        "proof": {
+          "native_pack": "/datax/epoch5-archive/node-a-genesis-packages/arch0002/archive.228100.pack",
+          "native_pack_sha256": "e3aae8057898963beb910ef84270755faa755cc4422ee14647861a4526162ce1",
+          "offset": 985466,
+          "size": 8539,
+          "sha256": "5b32eb63013ddd05b7ccfbfa6d7bf44684390147938b3a66c306fccd2d5f2d39",
+          "file": "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/original-archive/mc-228171-proof.boc"
+        }
+      }
+    },
+    "mc-228172": {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 228172,
+        "root_hash": "4B436A2D631BFEAF464D536C07CCA9B4D64C8587473C08AFB6F9147328531E63",
+        "file_hash": "B3023FCBB47557263FE70450FA02FB88211867356BEFE853E9384349D514AC1C"
+      },
+      "state_root": "3B2986B9908B2159ED0D04857F98F11409570F2B1B5ECC89C7F22CE27D1E4C4D",
+      "parent_state_root": "DF2D8BFEFB1C22147B2F7D55DD60769A42E4748FF902F718C504DF4F12F18515",
+      "key_block": true,
+      "key_config_delta": {
+        "36": {
+          "before": null,
+          "after": "A7B6826700C87705DA2420B3F2F3091535789A04A49F56DD89770D86D6449FFF"
+        }
+      },
+      "shard_signature_bypass": true,
+      "original_archive": {
+        "block": {
+          "native_pack": "/datax/epoch5-archive/node-a-genesis-packages/arch0002/archive.228172.pack",
+          "native_pack_sha256": "bef384ced903725bee18a1212698ca5d6a5f68e11d24d69d3c9a73a5e1a9b086",
+          "offset": 176,
+          "size": 17950,
+          "sha256": "b3023fcbb47557263fe70450fa02fb88211867356befe853e9384349d514ac1c",
+          "file": "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/original-archive/mc-228172-block.boc"
+        },
+        "proof": {
+          "native_pack": "/datax/epoch5-archive/node-a-genesis-packages/arch0002/archive.228172.pack",
+          "native_pack_sha256": "bef384ced903725bee18a1212698ca5d6a5f68e11d24d69d3c9a73a5e1a9b086",
+          "offset": 18298,
+          "size": 16099,
+          "sha256": "405521e18bd19a4f45dc4b65e23aa74f6e37106b0251f40eab07bfc1e9091727",
+          "file": "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/original-archive/mc-228172-proof.boc"
+        }
+      }
+    },
+    "mc-228173": {
+      "block": {
+        "workchain": -1,
+        "shard": "8000000000000000",
+        "seqno": 228173,
+        "root_hash": "76F74B103207AE347964AEFADD4896D1D2C055DE00148067A500EC0CE66A34C8",
+        "file_hash": "628CA2B991819BE33A57D9FF6D28534B5E1DDE94A1F18DB35EA83E13B3EB584D"
+      },
+      "state_root": "DD8ED94310177019EAFB0DAA4E7D2A86CA7901C5F58CC0AC36D1F90BCEC785C8",
+      "parent_state_root": "3B2986B9908B2159ED0D04857F98F11409570F2B1B5ECC89C7F22CE27D1E4C4D",
+      "key_block": false,
+      "key_config_delta": {},
+      "shard_signature_bypass": false,
+      "original_archive": {
+        "block": {
+          "native_pack": "/datax/epoch5-archive/node-a-genesis-packages/arch0002/archive.228172.pack",
+          "native_pack_sha256": "bef384ced903725bee18a1212698ca5d6a5f68e11d24d69d3c9a73a5e1a9b086",
+          "offset": 34569,
+          "size": 4880,
+          "sha256": "628ca2b991819be33a57d9ff6d28534b5e1dde94a1f18db35ea83e13b3eb584d",
+          "file": "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/original-archive/mc-228173-block.boc"
+        },
+        "proof": {
+          "native_pack": "/datax/epoch5-archive/node-a-genesis-packages/arch0002/archive.228172.pack",
+          "native_pack_sha256": "bef384ced903725bee18a1212698ca5d6a5f68e11d24d69d3c9a73a5e1a9b086",
+          "offset": 39621,
+          "size": 8492,
+          "sha256": "11227c946f603f1885dfecc89a4b6e0444d9d55afd7eecb6653a627eebc3bb91",
+          "file": "/datax/rtos-conformance/2026-12-03-cp15-elected-handover/original-archive/mc-228173-proof.boc"
+        }
+      }
+    }
+  },
+  "cp15": [
+    7200,
+    3600,
+    900,
+    3600
+  ],
+  "configured_election_window": [
+    1792929600,
+    1792932300
+  ],
+  "resulting_term": [
+    1792933200,
+    1792940400
+  ],
+  "elector_installation": {
+    "seqno": 228172,
+    "elector_tx_lt": 230039000001,
+    "elector_tx_hash": "AC441ED19451A4D0CA68C1E5BE30699465A4A93904F849158C14C8CF361F3560",
+    "elector": "3333333333333333333333333333333333333333333333333333333333333333",
+    "config": "5555555555555555555555555555555555555555555555555555555555555555",
+    "config_tx_lt": 230039000003,
+    "config_tx_hash": "745FC6569B3C1A8CD27A4C4F7BFBC1FA29B03C836A1D3886A90E691F012FB00B",
+    "message_hash": "4D8F971D96DA29C3CEB0CE9A6F98FC4F8D69EE9F832A61E27BA28C0350564DC9",
+    "opcode": 1314280276,
+    "query_id": 1792933200,
+    "validator_set_hash": "A7B6826700C87705DA2420B3F2F3091535789A04A49F56DD89770D86D6449FFF"
+  },
+  "existing_handover_evidence": {
+    "key_block": 230378,
+    "first_incoming": 230379,
+    "set_old": "22CCC8DF27801C6DCC8293728C40C7D91A127CD3A3EE1DF9116D5372A33DC47D",
+    "set_new": "A7B6826700C87705DA2420B3F2F3091535789A04A49F56DD89770D86D6449FFF",
+    "same_member_ids": true,
+    "state_roots": {
+      "230378": "0D02C4506D3F4C11D52A66DC8B6C04127D528158D21A23B9FC40D29A989812CF",
+      "230379": "CE59EA46E0FBC0A2B7EF2C8F986F195FD6356AC0C498BEA6B99E335650F686F6"
+    }
+  },
+  "coverage": "The three installation blocks are new to both maintained validate fixture trees. The related MC230378/230379 handover stays in the existing pinned rel02-chain family.",
+  "trust": "The installation chain, parent state, and outputs match the historical genesis archive. Candidate replay uses archived header seconds and bypasses unavailable shard-top signatures where noted. Eight historical certificates for the later handover were checked separately against four agreeing archive-matching views. The original proof entries are preserved without a finality assertion for the installation candidates."
+}
