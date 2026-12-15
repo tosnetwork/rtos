@@ -7,7 +7,14 @@ use super::{
 };
 use crate::stack::StackItem;
 use rtos_block::{fail, ExceptionCode, Status};
-use rtos_pq_crypto::{falcon512, lms_fee, slhdsa128s};
+use rtos_pq_crypto::{falcon512, lms_fee, mldsa65, mldsa87, slhdsa128s, VerifyError};
+
+const SLH_REDUCED_PRICE_MIN_VERSION: i32 = 17;
+const MLDSA_65_AND_87_MIN_VERSION: i32 = 17;
+const SUITE_MLDSA65: u8 = 5;
+const SUITE_MLDSA87: u8 = 6;
+
+type MldsaVerify = fn(&[u8], &[u8], &[u8], &[u8]) -> Result<bool, VerifyError>;
 
 pub(super) fn execute_pq_suite(engine: &mut Engine) -> Status {
     if engine.block_version() < PQ_SUITE_MIN_VERSION {
@@ -62,7 +69,9 @@ pub(super) fn execute_pq_suite(engine: &mut Engine) -> Status {
         }
         3 => {
             engine.register_slh_attempt()?;
-            engine.try_use_gas(4_500)?;
+            let base_gas =
+                if engine.block_version() >= SLH_REDUCED_PRICE_MIN_VERSION { 2_500 } else { 4_500 };
+            engine.try_use_gas(base_gas)?;
             let key = read_bytes_priced(engine, key, slhdsa128s::PUBLIC_KEY_BYTES, 0)?;
             let signature = read_bytes_priced(engine, signature, slhdsa128s::SIGNATURE_BYTES, 0)?;
             let context = read_bytes_priced(engine, context, slhdsa128s::MAX_CONTEXT_BYTES, 0)?;
@@ -98,6 +107,38 @@ pub(super) fn execute_pq_suite(engine: &mut Engine) -> Status {
                 lms_fee::Outcome::Malformed => {
                     fail!(ExceptionCode::CellUnderflow, "malformed LMS input")
                 }
+            }
+        }
+        SUITE_MLDSA65 | SUITE_MLDSA87 => {
+            if engine.block_version() < MLDSA_65_AND_87_MIN_VERSION {
+                fail!(ExceptionCode::RangeCheckError, "unknown PQ suite");
+            }
+            let (base_gas, key_bytes, signature_bytes, verify) = if suite == SUITE_MLDSA65 {
+                (
+                    8_000,
+                    mldsa65::PUBLIC_KEY_BYTES,
+                    mldsa65::SIGNATURE_BYTES,
+                    mldsa65::verify as MldsaVerify,
+                )
+            } else {
+                (
+                    12_000,
+                    mldsa87::PUBLIC_KEY_BYTES,
+                    mldsa87::SIGNATURE_BYTES,
+                    mldsa87::verify as MldsaVerify,
+                )
+            };
+            engine.try_use_gas(base_gas)?;
+            let key = read_bytes_priced(engine, key, key_bytes, 0)?;
+            let signature = read_bytes_priced(engine, signature, signature_bytes, 0)?;
+            let context = read_bytes_priced(engine, context, rtos_pq_crypto::MAX_CONTEXT_BYTES, 0)?;
+            let message = read_bytes_priced(engine, message, rtos_pq_crypto::MAX_MESSAGE_BYTES, 1)?;
+            match verify(&message, &context, &signature, &key) {
+                Ok(valid) => valid,
+                Err(VerifyError::Backend(_)) => {
+                    fail!(ExceptionCode::FatalError, "ML-DSA verifier backend failure");
+                }
+                Err(_) => fail!(ExceptionCode::CellUnderflow, "malformed ML-DSA input"),
             }
         }
         _ => fail!(ExceptionCode::RangeCheckError, "unknown PQ suite"),
