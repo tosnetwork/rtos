@@ -142,15 +142,15 @@ fn receive_error(record: &Shared, error: anyhow::Error) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(v: &Value) -> Result<Value> {
+pub(super) fn run(v: &Value, ordinary_broadcast_quic: bool) -> Result<Value> {
     LOG_INIT.get_or_init(|| {
         log::set_logger(&LOGGER).expect("net adapter logger");
         log::set_max_level(log::LevelFilter::Warn);
     });
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(run_async(v))
+    runtime.block_on(run_async(v, ordinary_broadcast_quic))
 }
-async fn run_async(v: &Value) -> Result<Value> {
+async fn run_async(v: &Value, ordinary_broadcast_quic: bool) -> Result<Value> {
     let now: i32 = v["now"].as_i64().context("unix time required")?.try_into()?;
     ensure!(now > 0, "positive unix time required");
     ensure!(
@@ -227,6 +227,9 @@ async fn run_async(v: &Value) -> Result<Value> {
             record.clone(),
             keys.iter().map(|key| *key.id().data()).collect(),
         )))?;
+        if ordinary_broadcast_quic {
+            node.use_quic_for_ordinary_broadcasts()?;
+        }
         let peers = keys
             .iter()
             .filter(|peer| peer.id() != key.id())
