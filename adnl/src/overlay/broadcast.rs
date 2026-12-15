@@ -150,6 +150,7 @@ pub(crate) struct BroadcastSendContext<'a> {
 pub(crate) enum BroadcastSendMethod {
     Fast,
     Safe,
+    OrdinaryQuic,
     TwostepUnreliable,
     TwostepReliable,
 }
@@ -159,6 +160,7 @@ impl Display for BroadcastSendMethod {
         let msg = match self {
             Self::Fast => "datagram ADNL",
             Self::Safe => "stream ADNL",
+            Self::OrdinaryQuic => "ordinary QUIC stream",
             Self::TwostepUnreliable => "two-step sender (datagram)",
             Self::TwostepReliable => "two-step sender (reliable)",
         };

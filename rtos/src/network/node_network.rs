@@ -270,6 +270,7 @@ impl NodeNetwork {
                 None,
             );
             overlay.set_quic(quic.clone())?;
+            overlay.use_quic_for_ordinary_broadcasts()?;
             Some(quic)
         };
 
