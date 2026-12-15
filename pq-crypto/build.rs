@@ -6,14 +6,17 @@ fn main() {
     let native = root.join("native");
     let backend = native.join("mldsa-native/mldsa");
     println!("cargo:rerun-if-changed=native");
-    cc::Build::new()
-        .std("c90")
-        .include(&native)
-        .include(&backend)
-        .define("MLD_CONFIG_FILE", Some("\"mldsa44-config.h\""))
-        .file(backend.join("mldsa_native.c"))
-        .file(native.join("abi_check.c"))
-        .compile("rtos_mldsa44_verify");
+    for parameter_set in [44, 65, 87] {
+        let config = format!("\"mldsa{parameter_set}-config.h\"");
+        cc::Build::new()
+            .std("c90")
+            .include(&native)
+            .include(&backend)
+            .define("MLD_CONFIG_FILE", Some(config.as_str()))
+            .file(backend.join("mldsa_native.c"))
+            .file(native.join("abi_check.c"))
+            .compile(&format!("rtos_mldsa{parameter_set}_verify"));
+    }
     let falcon = native.join("falcon-reference");
     cc::Build::new()
         .std("c99")

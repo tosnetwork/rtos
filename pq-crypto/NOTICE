@@ -5,6 +5,9 @@ The interface and verification configuration adapt crypto/pq/mldsa44.cpp and
 mldsa44-config.h from tosnetwork/tos at
 8f083dc06bff16705710a01de15eb3123d5d696b. On 2026-10-10, RTOS implemented the
 Rust FFI boundary and changed the configuration's native symbol namespace.
+The ML-DSA-65 and ML-DSA-87 verification configurations adapt the corresponding
+crypto/pq configuration headers at 986e63dd6f82210b776c0365c2ff234a0962db96.
+They use the same portable vendored subtree and distinct RTOS symbol namespaces.
 
 native/mldsa-native contains an unmodified copy of that revision's vendored
 mldsa compilation subtree and license files. Its declared upstream version is
