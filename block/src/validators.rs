@@ -138,10 +138,13 @@ that the C++ side rejects; it has been removed so both implementations accept
 exactly the same constructors.
 */
 
-/// The one consensus signature suite admitted at genesis. Mirrors `PQAlgorithmId` in
-/// crypto/pq/pq-consensus.h.
+/// The consensus signature suite admitted at genesis.
 pub const MLDSA44_ALGORITHM_ID: u16 = 1;
 pub const MLDSA44_PUBLIC_KEY_BYTES: usize = 1312;
+pub const MLDSA65_ALGORITHM_ID: u16 = 5;
+pub const MLDSA65_PUBLIC_KEY_BYTES: usize = 1952;
+pub const MLDSA87_ALGORITHM_ID: u16 = 6;
+pub const MLDSA87_PUBLIC_KEY_BYTES: usize = 2592;
 
 /// Frozen domain for the consensus key identity. Must stay byte-identical to
 /// `key_id_domain` in crypto/pq/pq-consensus.h, since both derive the same identity.
@@ -157,13 +160,16 @@ pub fn derive_consensus_key_id(algorithm_id: u16, public_key: &[u8]) -> UInt256 
     UInt256::from(sha256_digest(&preimage))
 }
 
-/// Admitted-suite derivation, matching C++ derive_key_id. The raw commitment
-/// above remains available for decoding and diagnosing unadmitted descriptors.
+/// Derive the commitment for a known suite and its exact public-key width.
+/// Validator admission is checked by the caller against the active policy.
 pub fn try_derive_consensus_key_id(algorithm_id: u16, public_key: &[u8]) -> Option<UInt256> {
-    if algorithm_id != MLDSA44_ALGORITHM_ID || public_key.len() != MLDSA44_PUBLIC_KEY_BYTES {
-        return None;
-    }
-    Some(derive_consensus_key_id(algorithm_id, public_key))
+    let expected = match algorithm_id {
+        MLDSA44_ALGORITHM_ID => MLDSA44_PUBLIC_KEY_BYTES,
+        MLDSA65_ALGORITHM_ID => MLDSA65_PUBLIC_KEY_BYTES,
+        MLDSA87_ALGORITHM_ID => MLDSA87_PUBLIC_KEY_BYTES,
+        _ => return None,
+    };
+    (public_key.len() == expected).then(|| derive_consensus_key_id(algorithm_id, public_key))
 }
 
 /// The post-quantum consensus key a validator currently holds.
