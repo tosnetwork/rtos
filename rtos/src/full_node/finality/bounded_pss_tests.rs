@@ -104,25 +104,24 @@ async fn bounded_pss_real_peer_exact_parts_and_missing_tail() {
     }
 }
 
-// The real provider emits one response. The requester must stop reading at
-// its QUIC wire ceiling and return a typed limit error to the budget owner.
-fn assert_wire_limit(
+// Each scoped reply records the received query followed by the injected
+// answer. A second request would add another receipt after that pair.
+fn assert_response_limit(
     pair: &Pair,
     observation_start: usize,
     offset: Option<i64>,
     size: usize,
-    wire_limit: usize,
+    limit: usize,
     error: &anyhow::Error,
 ) {
     let observations = pair.provider.overlays_router().unwrap().test_pss_observations();
     assert_eq!(
         &observations[observation_start..],
-        &[(pair.master.id().clone(), offset, Some(size))],
+        &[(pair.master.id().clone(), offset, None), (pair.master.id().clone(), offset, Some(size)),],
         "a budgeted request must use one stream"
     );
-    let rejection =
-        error.downcast_ref::<adnl::ResponseLimitExceeded>().expect("typed outer QUIC limit");
-    assert_eq!((rejection.limit, rejection.actual), (wire_limit, wire_limit + 1));
+    let rejection = error.downcast_ref::<adnl::ResponseLimitExceeded>().expect("typed QUIC limit");
+    assert_eq!((rejection.limit, rejection.actual), (limit, limit + 1));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -154,19 +153,13 @@ async fn bounded_pss_real_peer_rejects_wire_size_and_signed_length() {
         inject(&pair, None, vec![0x71; 13]);
         let decoded =
             client.check_persistent_state_bounded(&id, pair.master.id(), 64).await.unwrap_err();
-        let rejection =
-            decoded.downcast_ref::<adnl::ResponseLimitExceeded>().expect("typed inner QUIC limit");
-        assert_eq!((rejection.limit, rejection.actual), (12, 13));
-        assert_eq!(
-            pair.provider.overlays_router().unwrap().test_pss_observations().len(),
-            observations + 1,
-        );
+        assert_response_limit(&pair, observations, None, 13, 12, &decoded);
 
         let observations = pair.provider.overlays_router().unwrap().test_pss_observations().len();
         inject(&pair, None, vec![0x71; 129]);
         let oversized =
             client.check_persistent_state_bounded(&id, pair.master.id(), 64).await.unwrap_err();
-        assert_wire_limit(&pair, observations, None, 129, 128, &oversized);
+        assert_response_limit(&pair, observations, None, 129, 128, &oversized);
         // A normal response after refusal must still traverse the same peer.
         size(&pair, 64);
         let (_, total) = client
@@ -225,7 +218,7 @@ async fn bounded_pss_real_peer_rejects_wire_size_and_signed_length() {
             )
             .await
             .unwrap_err();
-        assert_wire_limit(&pair, observations, Some(0), wire_limit + 1, wire_limit, &error);
+        assert_response_limit(&pair, observations, Some(0), wire_limit + 1, wire_limit, &error);
         inject(&pair, Some(0), vec![0x72; 64]);
         let restored = client
             .download_persistent_state_part_bounded(
