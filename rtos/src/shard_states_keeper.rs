@@ -929,28 +929,26 @@ impl ShardStatesKeeper {
         let keeper = self.clone();
         let id = id.clone();
         let expected_root = expected_root.clone();
-        let (replayed, storage) = tokio::task::spawn_blocking(
-            move || -> Result<(Result<Cell>, AsyncCellsStorageAdapter)> {
-                let mut file = keeper.db.load_shard_state_persistent_obj(&id)?;
-                let spool = keeper.db.create_persistent_state_spool()?;
-                let db = Arc::downgrade(&keeper.db);
-                let loader = Arc::new(move |hash: &UInt256| {
-                    db.upgrade().ok_or_else(|| error!("State database is closed"))?.load_cell(hash)
-                });
-                let verified = pss_spool::VerifiedPssSpool::read(
-                    &mut file,
-                    spool,
-                    cells_index,
-                    loader,
-                    &expected_root,
-                    &|| keeper.stopper.check_stop(),
-                )
-                .map_err(|error| error!("Persistent state {id}: {error}"))?;
-                let storage = keeper.db.create_fast_cell_storage(Vec::new())?;
-                let replayed = verified.replay(&storage, &|| keeper.check_stop());
-                Ok((replayed, storage))
-            },
-        )
+        let (replayed, storage) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut file = keeper.db.load_shard_state_persistent_obj(&id)?;
+            let spool = keeper.db.create_persistent_state_spool()?;
+            let db = Arc::downgrade(&keeper.db);
+            let loader = Arc::new(move |hash: &UInt256| {
+                db.upgrade().ok_or_else(|| error!("State database is closed"))?.load_cell(hash)
+            });
+            let verified = pss_spool::VerifiedPssSpool::read(
+                &mut file,
+                spool,
+                cells_index,
+                loader,
+                &expected_root,
+                &|| keeper.stopper.check_stop(),
+            )
+            .map_err(|error| error!("Persistent state {id}: {error}"))?;
+            let storage = keeper.db.create_fast_cell_storage(Vec::new())?;
+            let replayed = verified.replay(&storage, &|| keeper.check_stop());
+            Ok((replayed, storage))
+        })
         .await??;
         // Join the writer even when replay or shutdown interrupted the import.
         storage.finish().await?;
