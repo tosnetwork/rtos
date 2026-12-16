@@ -1,0 +1,210 @@
+use super::*;
+
+pub(super) const CHUNK_SIZE: i32 = 1 << 21;
+const PROBE_TIMEOUT_MS: u64 = 3000;
+const SLICE_TIMEOUT: Duration = Duration::from_secs(15);
+const SPECULATIVE_LIMIT: usize = 64 << 20;
+
+struct ArchiveProvider<P> {
+    peer: P,
+    archive_id: i64,
+}
+
+fn select_providers<P>(
+    (primary, backup): (Result<Option<ArchiveProvider<P>>>, Result<Option<ArchiveProvider<P>>>),
+    allow_slice_fallback: bool,
+) -> Result<Option<(ArchiveProvider<P>, Option<ArchiveProvider<P>>)>> {
+    match (primary, backup) {
+        (Ok(Some(primary)), Ok(backup)) if allow_slice_fallback => Ok(Some((primary, backup))),
+        (Ok(Some(provider)), _) | (_, Ok(Some(provider))) => Ok(Some((provider, None))),
+        (Ok(None), Ok(None)) => Ok(None),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
+}
+
+async fn download_from_providers<
+    P: Clone + Send,
+    Slice: std::future::Future<Output = Result<Vec<u8>>> + Send,
+>(
+    mut provider: ArchiveProvider<P>,
+    mut backup: Option<ArchiveProvider<P>>,
+    speculative: bool,
+    stopped: impl Fn() -> bool,
+    mut read_slice: impl FnMut(P, i64, i64) -> Slice,
+) -> Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    loop {
+        if stopped() {
+            return Ok(None);
+        }
+        let offset = i64::try_from(bytes.len())?;
+        let slice = match read_slice(provider.peer.clone(), provider.archive_id, offset).await {
+            Ok(slice) => slice,
+            Err(error) => {
+                if let Some(next) = backup.take() {
+                    provider = next;
+                    continue;
+                }
+                return Err(error);
+            }
+        };
+        // A successful first response fixes the provider for the whole package.
+        backup = None;
+        let length = slice.len();
+        if speculative && (length > CHUNK_SIZE as usize || length > SPECULATIVE_LIMIT - bytes.len())
+        {
+            fail!("Archive prefetch size limit exceeded");
+        }
+        bytes.extend_from_slice(&slice);
+        if length < CHUNK_SIZE as usize {
+            return Ok(Some(bytes));
+        }
+    }
+}
+
+impl FullNodeOverlayClient {
+    pub(super) async fn download_planned_archive(
+        &self,
+        request: &adnl::common::TaggedTlObject,
+        window: usize,
+        speculative: bool,
+        masterchain: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        let timeout = match (speculative, masterchain) {
+            (true, true) => 30,
+            (true, false) => 15,
+            (false, _) => 3600,
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+        let neighbours = self.client.neighbours();
+        let (primary, _) = self.client.choose_peer(Some(&self.active_peers)).await?;
+        let backup = if speculative && masterchain && window >= 3 && neighbours.count() >= 3 {
+            None
+        } else {
+            neighbours.get_peers_iter().find(|peer| peer.id() != primary.id())
+        };
+        let probe = async |peer: Arc<Neighbour>| match self
+            .client
+            .send_adnl_query_to_peer::<ArchiveInfo>(&peer, request, Some(PROBE_TIMEOUT_MS))
+            .await?
+        {
+            Some(ArchiveInfo::TonNode_ArchiveInfo(info)) => {
+                Ok(Some(ArchiveProvider { peer, archive_id: info.id }))
+            }
+            Some(ArchiveInfo::TonNode_ArchiveNotFound) => Ok(None),
+            None => Err(error!("No archive metadata from {peer}")),
+        };
+        let probes = futures::join!(probe(primary), async {
+            match backup {
+                Some(peer) => probe(peer).await,
+                None => Ok(None),
+            }
+        });
+        let Some((provider, backup)) = select_providers(probes, speculative && masterchain)? else {
+            return Ok(None);
+        };
+        download_from_providers(
+            provider,
+            backup,
+            speculative,
+            || self.engine.check_stop(),
+            |peer, archive_id, offset| async move {
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    fail!("Archive request deadline expired");
+                }
+                let request = TaggedObject {
+                    object: GetArchiveSlice { archive_id, offset, max_size: CHUNK_SIZE },
+                    #[cfg(feature = "telemetry")]
+                    tag: GetArchiveSlice::constructor_const(),
+                };
+                let result = async {
+                    let slice_deadline = deadline.min(now + SLICE_TIMEOUT);
+                    Ok(tokio::time::timeout_at(
+                        slice_deadline,
+                        self.client.send_rldp_query_raw(&request, &peer, 0, true),
+                    )
+                    .await??)
+                }
+                .await;
+                if result.is_err() {
+                    self.active_peers.remove(peer.id());
+                }
+                result
+            },
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider(peer: u8, archive_id: i64) -> ArchiveProvider<u8> {
+        ArchiveProvider { peer, archive_id }
+    }
+
+    #[test]
+    fn paired_metadata_distinguishes_absence_from_no_reply() {
+        assert!(select_providers::<u8>((Ok(None), Ok(None)), true).unwrap().is_none());
+        assert!(select_providers::<u8>((Ok(None), Err(error!("timeout"))), true).is_err());
+        let (selected, backup) =
+            select_providers((Ok(None), Ok(Some(provider(2, 912)))), false).unwrap().unwrap();
+        assert_eq!((selected.peer, selected.archive_id), (2, 912));
+        assert!(backup.is_none());
+        let (selected, backup) =
+            select_providers((Ok(Some(provider(1, 101))), Ok(Some(provider(2, 912)))), false)
+                .unwrap()
+                .unwrap();
+        assert_eq!((selected.peer, selected.archive_id), (1, 101));
+        assert!(backup.is_none());
+    }
+
+    #[tokio::test]
+    async fn speculative_first_slice_can_use_the_backups_own_id() {
+        let mut requests = Vec::new();
+        let result = download_from_providers(
+            provider(1, 101),
+            Some(provider(2, 912)),
+            true,
+            || false,
+            |peer, id, offset| {
+                requests.push((peer, id, offset));
+                async move {
+                    if peer == 1 {
+                        fail!("primary unavailable");
+                    }
+                    Ok(vec![42])
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(requests, [(1, 101, 0), (2, 912, 0)]);
+        assert_eq!(result, Some(vec![42]));
+    }
+
+    #[tokio::test]
+    async fn a_package_never_switches_peer_after_the_first_slice() {
+        let mut requests = Vec::new();
+        let result = download_from_providers(
+            provider(1, 101),
+            Some(provider(2, 101)),
+            true,
+            || false,
+            |peer, id, offset| {
+                requests.push((peer, id, offset));
+                async move {
+                    if offset > 0 {
+                        fail!("second slice unavailable");
+                    }
+                    Ok(vec![42; CHUNK_SIZE as usize])
+                }
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(requests, [(1, 101, 0), (1, 101, i64::from(CHUNK_SIZE))]);
+    }
+}

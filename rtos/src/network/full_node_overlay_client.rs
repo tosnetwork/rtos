@@ -72,6 +72,8 @@ impl HistoryNetworkDecode {
 
 use storage::types::PersistentStatePartId;
 
+mod archive;
+
 /// Terminal rejection by the scoped BOC decoder (including malformed input and
 /// depth limits). The original decoder error remains in the error chain; this
 /// context deliberately does not invent an actual size or match error strings.
@@ -1532,7 +1534,18 @@ impl FullNodeOverlayClient {
         mc_seq_no: u32,
         shard: &ShardIdent,
     ) -> Result<Option<Vec<u8>>> {
-        const CHUNK_SIZE: i32 = 1 << 21;
+        self.download_scheduled_archive(mc_seq_no, shard, 1, false).await
+    }
+
+    pub(crate) async fn download_scheduled_archive(
+        &self,
+        mc_seq_no: u32,
+        shard: &ShardIdent,
+        window: usize,
+        speculative: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        use archive::CHUNK_SIZE;
+
         const MAX_ATTEMPTS: usize = 10;
         // tonNode.getArchiveInfo masterchain_seqno:int
         //     = tonNode.ArchiveInfo;
@@ -1555,6 +1568,13 @@ impl FullNodeOverlayClient {
             .into_tl_object()
         }
         .into();
+        let masterchain = shard.is_masterchain();
+        if window > 1
+            && (masterchain
+                || (shard.workchain_id() == rtos_block::BASE_WORKCHAIN_ID && shard.is_full()))
+        {
+            return self.download_planned_archive(&object, window, speculative, masterchain).await;
+        }
         let (archive_info, peer) = self
             .client
             .send_adnl_query(&object, None, Some(Self::TIMEOUT_PREPARE), Some(&self.active_peers))

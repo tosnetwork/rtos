@@ -1439,6 +1439,16 @@ pub trait EngineOperations: Sync + Send {
         unimplemented!()
     }
 
+    async fn download_scheduled_archive(
+        &self,
+        shard: Option<ShardIdent>,
+        masterchain_seqno: u32,
+        _window: usize,
+        _speculative: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        self.download_archive(shard, masterchain_seqno).await
+    }
+
     #[cfg(feature = "telemetry")]
     fn full_node_telemetry(&self) -> &FullNodeTelemetry {
         unimplemented!()
