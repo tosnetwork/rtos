@@ -47,9 +47,7 @@ mod tests {
     fn masterchain_sync_freshness_boundary() {
         let generated = 1_800_000_000;
         let check = |generated, now| {
-            classify(1, 1, || Ok::<_, ()>((generated, now)), || 0, || false)
-                .unwrap()
-                .is_synced()
+            classify(1, 1, || Ok::<_, ()>((generated, now)), || 0, || false).unwrap().is_synced()
         };
         for (age, fresh) in [(79, true), (80, false), (81, false)] {
             assert_eq!(check(generated, generated + age), fresh, "age {age}");
