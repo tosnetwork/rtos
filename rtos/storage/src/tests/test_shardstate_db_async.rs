@@ -222,9 +222,11 @@ async fn state_owner_drains_queued_puts_before_reopen() -> Result<()> {
     )?;
     let pause =
         Arc::new(StateDurabilityPause { entered: Default::default(), release: Default::default() });
-    let root = Cell::default();
-    states.put(&BlockIdExt::default(), root.clone(), Some(pause.clone())).await?;
+    states.put(&BlockIdExt::default(), Cell::default(), Some(pause.clone())).await?;
     pause.entered.notified().await;
+    let mut builder = rtos_block::BuilderData::new();
+    builder.append_bit_one()?;
+    let root = builder.into_cell()?;
     let queued =
         BlockIdExt::with_params(ShardIdent::masterchain(), 1, [1; 32].into(), [2; 32].into());
     states.put(&queued, root.clone(), None).await?;
