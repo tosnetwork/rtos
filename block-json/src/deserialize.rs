@@ -258,12 +258,36 @@ impl<'m, 'a> PathMap<'m, 'a> {
                 .ok_or_else(|| error!("{name}_dec must be a decimal string"))?
                 .parse()?);
         }
+        Self::parse_unsigned_num64(name, value)
+    }
+    fn parse_unsigned_num64(name: &str, value: &Value) -> Result<u64> {
+        if let Some(number) = value.as_u64() {
+            return Ok(number);
+        }
         let text = value.as_str().ok_or_else(|| error!("{name} must be an unsigned integer"))?;
         Ok(if let Some(hex) = text.strip_prefix("0x") {
             u64::from_str_radix(hex, 16)?
         } else {
             text.parse()?
         })
+    }
+    fn get_consistent_unsigned_num64(&self, name: &'a str) -> Result<u64> {
+        let value = self.get_item(name)?;
+        let Some(decimal) = self.map.get(&format!("{name}_dec")) else {
+            return Self::parse_unsigned_num64(name, value);
+        };
+        let number = decimal
+            .as_str()
+            .ok_or_else(|| error!("{name}_dec must be a decimal string"))?
+            .parse::<u64>()?;
+        // Standard output pairs a sortable hexadecimal string with the decimal value.
+        if value.as_str() == Some(&crate::serialize::u64_to_string(number))
+            || Self::parse_unsigned_num64(name, value).is_ok_and(|primary| primary == number)
+        {
+            Ok(number)
+        } else {
+            fail!("{name} must encode the same unsigned integer as {name}_dec")
+        }
     }
     pub fn get_bool(&self, name: &'a str) -> Result<bool> {
         self.get_item(name)?
@@ -1057,13 +1081,13 @@ impl StateParser {
 
         self.parse_parameter(config, 49, |p| {
             Ok(ConfigParamEnum::ConfigParam49(PqConsensusPolicy {
-                suites: u8::try_from(p.get_unsigned_num64("suites")?)?,
+                suites: u8::try_from(p.get_consistent_unsigned_num64("suites")?)?,
             }))
         })?;
         self.parse_parameter(config, 50, |p| {
             Ok(ConfigParamEnum::ConfigParam50(PqConsensusRetirement {
-                sequence: p.get_unsigned_num64("sequence")?,
-                suites: u8::try_from(p.get_unsigned_num64("suites")?)?,
+                sequence: p.get_consistent_unsigned_num64("sequence")?,
+                suites: u8::try_from(p.get_consistent_unsigned_num64("suites")?)?,
                 acknowledged: p.get_bool("acknowledged")?,
             }))
         })?;

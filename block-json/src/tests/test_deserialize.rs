@@ -120,6 +120,22 @@ fn consensus_suite_policy_and_retirement_json_roundtrip() {
         bad[parameter][field] = invalid;
         assert!(parse_config_with_mandatory_params(bad.as_object().unwrap(), &[49, 50]).is_err());
     }
+    for (parameter, field, primary, decimal) in [
+        ("p49", "suites", serde_json::json!(-1), "7"),
+        ("p49", "suites", serde_json::json!(false), "7"),
+        ("p50", "suites", serde_json::json!(256), "1"),
+        ("p50", "sequence", serde_json::json!(1), "15"),
+        ("p50", "sequence", serde_json::json!(-1), "15"),
+        ("p50", "sequence", serde_json::json!("18446744073709551616"), "15"),
+    ] {
+        let mut bad = input.clone();
+        bad[parameter][field] = primary;
+        bad[parameter][format!("{field}_dec")] = decimal.into();
+        assert!(
+            parse_config_with_mandatory_params(bad.as_object().unwrap(), &[49, 50]).is_err(),
+            "{bad}"
+        );
+    }
 }
 use std::fmt::Debug;
 
