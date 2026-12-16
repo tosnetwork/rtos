@@ -102,14 +102,20 @@ impl FullNodeOverlayClient {
         let ArchiveInfo::TonNode_ArchiveInfo(info) = info else {
             return Ok(None);
         };
-        self.download_archive_slices(
-            ArchiveProvider { peer, archive_id: info.id },
-            None,
-            false,
-            Some(workspace),
-            deadline,
-        )
-        .await
+        let peer_id = peer.id().clone();
+        let result = self
+            .download_archive_slices(
+                ArchiveProvider { peer, archive_id: info.id },
+                None,
+                false,
+                Some(workspace),
+                deadline,
+            )
+            .await;
+        if matches!(&result, Ok(Some(_))) {
+            self.active_peers.remove(&peer_id);
+        }
+        result
     }
 
     pub(super) async fn download_planned_archive(
