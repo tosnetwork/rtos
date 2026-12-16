@@ -137,6 +137,59 @@ fn consensus_suite_policy_and_retirement_json_roundtrip() {
         );
     }
 }
+#[test]
+fn consensus_json_companions_distinguish_sortable_and_decimal_strings() {
+    let input = serde_json::json!({
+        "p49": {"suites": 7},
+        "p50": {"sequence": 16, "suites": 7, "acknowledged": true}
+    });
+    let original =
+        parse_config_with_mandatory_params(input.as_object().unwrap(), &[49, 50]).unwrap();
+    let mut output = Map::new();
+    serialize_config(&mut output, &original, SerializationMode::Standart).unwrap();
+    let mut standard = output.remove("config").unwrap();
+    assert_eq!(standard["p50"]["sequence"], "110");
+    assert_eq!(standard["p50"]["sequence_dec"], "16");
+    standard["p50"]["sequence_dec"] = "110".into();
+    assert!(parse_config_with_mandatory_params(standard.as_object().unwrap(), &[49, 50]).is_err());
+
+    for (primary, companion, expected) in [
+        (serde_json::json!("110"), None, 110),
+        (serde_json::json!(110), Some("110"), 110),
+        (serde_json::json!("0x6e"), Some("110"), 110),
+        (serde_json::json!("110"), Some("16"), 16),
+    ] {
+        let mut candidate = input.clone();
+        candidate["p50"]["sequence"] = primary;
+        if let Some(companion) = companion {
+            candidate["p50"]["sequence_dec"] = companion.into();
+        }
+        let config =
+            parse_config_with_mandatory_params(candidate.as_object().unwrap(), &[49, 50]).unwrap();
+        assert_eq!(
+            config.config(50).unwrap(),
+            Some(ConfigParamEnum::ConfigParam50(PqConsensusRetirement {
+                sequence: expected,
+                suites: 7,
+                acknowledged: true,
+            })),
+        );
+    }
+
+    for form in [serde_json::json!("07"), serde_json::json!("0x7"), serde_json::json!(7)] {
+        let mut candidate = input.clone();
+        for parameter in ["p49", "p50"] {
+            candidate[parameter]["suites"] = form.clone();
+            candidate[parameter]["suites_dec"] = "7".into();
+        }
+        let config =
+            parse_config_with_mandatory_params(candidate.as_object().unwrap(), &[49, 50]).unwrap();
+        for id in [49, 50] {
+            assert_eq!(config.config(id).unwrap(), original.config(id).unwrap());
+        }
+    }
+}
+
 use std::fmt::Debug;
 
 include!("./test_common.rs");

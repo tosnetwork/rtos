@@ -280,10 +280,14 @@ impl<'m, 'a> PathMap<'m, 'a> {
             .as_str()
             .ok_or_else(|| error!("{name}_dec must be a decimal string"))?
             .parse::<u64>()?;
-        // Standard output pairs a sortable hexadecimal string with the decimal value.
-        if value.as_str() == Some(&crate::serialize::u64_to_string(number))
-            || Self::parse_unsigned_num64(name, value).is_ok_and(|primary| primary == number)
-        {
+        // With a companion, bare text uses the Standard sortable hexadecimal format.
+        let matches = match value.as_str() {
+            Some(text) if !text.starts_with("0x") => {
+                text == crate::serialize::u64_to_string(number)
+            }
+            _ => Self::parse_unsigned_num64(name, value).is_ok_and(|primary| primary == number),
+        };
+        if matches {
             Ok(number)
         } else {
             fail!("{name} must encode the same unsigned integer as {name}_dec")
