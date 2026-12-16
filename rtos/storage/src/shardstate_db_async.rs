@@ -184,23 +184,39 @@ pub enum Job {
 pub trait Callback: Sync + Send {
     /// Invoked only on successful apply; failures are retried, stop skips it.
     async fn invoke(&self, job: Job);
+
+    fn fail(&self, reason: String) {
+        log::error!(target: TARGET, "State completion failed: {reason}");
+    }
 }
 
-pub struct SsNotificationCallback(tokio::sync::Notify);
+pub struct SsNotificationCallback {
+    done: tokio::sync::Notify,
+    failure: std::sync::Mutex<Option<String>>,
+}
 
 #[async_trait::async_trait]
 impl Callback for SsNotificationCallback {
     async fn invoke(&self, _job: Job) {
-        self.0.notify_one();
+        self.done.notify_one();
+    }
+
+    fn fail(&self, reason: String) {
+        *self.failure.lock().unwrap() = Some(reason);
+        self.done.notify_one();
     }
 }
 
 impl SsNotificationCallback {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self(tokio::sync::Notify::new()))
+        Arc::new(Self { done: tokio::sync::Notify::new(), failure: Default::default() })
     }
-    pub async fn wait(&self) {
-        self.0.notified().await;
+    pub async fn wait(&self) -> Result<()> {
+        self.done.notified().await;
+        if let Some(reason) = self.failure.lock().unwrap().as_ref() {
+            fail!("State completion failed: {reason}");
+        }
+        Ok(())
     }
 }
 
@@ -621,12 +637,14 @@ impl ShardStateDb {
                                     callback.wait(),
                                 )
                                 .await;
-                                if let Err(tokio::time::error::Elapsed { .. }) = result {
-                                    if check_and_stop(&self.stop) {
+                                match result {
+                                    Ok(Ok(())) => break,
+                                    Ok(Err(error)) => {
+                                        log::error!(target: TARGET, "ShardStateDb GC: {error}");
                                         return;
                                     }
-                                } else {
-                                    break;
+                                    Err(_) if check_and_stop(&self.stop) => return,
+                                    Err(_) => {}
                                 }
                             }
 

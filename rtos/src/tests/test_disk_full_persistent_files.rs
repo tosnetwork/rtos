@@ -212,7 +212,8 @@ async fn exercise(mode: &str, inodes: bool) {
             .unwrap();
         tokio::time::timeout(TIMEOUT, callback.wait())
             .await
-            .expect("real dynamic state callback timed out");
+            .expect("real dynamic state callback timed out")
+            .expect("real dynamic state save failed");
         engine.db.sync_publication_state().await.unwrap();
     }
     engine.db.sync_publication_metadata(&target).await.unwrap();

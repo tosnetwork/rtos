@@ -380,7 +380,7 @@ async fn test_store_ss_persistent_impl() -> Result<()> {
     let cb = SsNotificationCallback::new();
     db.store_shard_state_dynamic(&block_handle, &ss, Some(wait.clone()), Some(cb.clone()), false)
         .await?;
-    cb.wait().await;
+    cb.wait().await?;
     db.store_shard_state_persistent_part(
         &block_handle,
         &PersistentStatePartId::WholeState(ss.block_id().clone()),
@@ -799,7 +799,7 @@ async fn test_store_ss_lite_impl(path: &str) -> Result<()> {
     let (ss1, _) = db
         .store_shard_state_dynamic(&block_handle, &ss1, Some(wait.clone()), Some(cb.clone()), false)
         .await?;
-    cb.wait().await;
+    cb.wait().await?;
     let ss2 = db.load_shard_state_dynamic(block.id())?;
     assert!(are_shard_states_equal(&ss1, &ss2));
     wait.wait().await;

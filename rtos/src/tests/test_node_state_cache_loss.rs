@@ -77,7 +77,7 @@ pub(crate) async fn prepare_dynamic(root: &Path, fixture: &Fixture) -> Result<()
         )?;
         let callback = SsNotificationCallback::new();
         db.store_shard_state_dynamic(&handle, &state, None, Some(callback.clone()), true).await?;
-        tokio::time::timeout(Duration::from_secs(30), callback.wait()).await?;
+        tokio::time::timeout(Duration::from_secs(30), callback.wait()).await??;
         if id.seq_no > 0 {
             let prev = fixture.id(id.seq_no - 1, !id.is_masterchain());
             db.store_block_prev1(&handle, &prev, None)?;
@@ -167,7 +167,7 @@ async fn state_child() -> Result<()> {
     let (_, queued) =
         db.store_shard_state_dynamic(&handle, &state, None, Some(callback.clone()), true).await?;
     assert!(queued);
-    tokio::time::timeout(Duration::from_secs(30), callback.wait()).await?;
+    tokio::time::timeout(Duration::from_secs(30), callback.wait()).await??;
     // Completion of put alone is not the publication durability contract.
     let sync = db.sync_publication_state().await;
     if unconfirmed {

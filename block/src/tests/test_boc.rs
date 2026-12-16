@@ -21,16 +21,22 @@ use std::{
 struct CellsHMStorage {
     cells: HashMap<u32, Cell>,
     loader: CellLoader,
+    file_cells: Option<usize>,
 }
 impl CellsHMStorage {
     pub fn new() -> Self {
         Self {
             cells: HashMap::new(),
             loader: Arc::new(|_hash| fail!("Empty loader cannot load any cell")),
+            file_cells: None,
         }
     }
 }
 impl CellsTempStorage for CellsHMStorage {
+    fn prepare_file_cells(&mut self, count: usize) -> Result<()> {
+        self.file_cells = Some(count);
+        Ok(())
+    }
     fn load_hash_and_depth(&self, index: u32) -> Result<(UInt256, u16)> {
         let cell = self.cells.get(&index).ok_or_else(|| error!("Cell #{} was not found", index))?;
         Ok((cell.repr_hash().clone(), cell.repr_depth()))
@@ -1218,6 +1224,7 @@ fn file_storage_reader_matches_real_bocs_with_bounded_reads() -> Result<()> {
         assert_eq!(actual.roots, expected.roots, "{name}");
         assert_eq!(actual.header.roots_indexes, expected.header.roots_indexes);
         assert_eq!(actual.header.cells_count, expected.header.cells_count);
+        assert_eq!(storage.file_cells, Some(actual.header.cells_count));
         assert_eq!(file.stream_position()?, bytes.len() as u64);
         assert!(file.largest_read <= FILE_BOC_READ_WINDOW, "{name}: peak read size");
         assert!(file.reads < actual.header.cells_count, "{name}: {} reads", file.reads);
@@ -1235,6 +1242,7 @@ fn file_storage_reader_rejects_bad_structure_and_crc_before_writing() -> Result<
             .err()
             .expect("malformed BOC must fail");
         assert!(error.to_string().contains(message), "{error:#}");
+        assert_eq!(storage.file_cells, None, "malformed BOC prepared the storage index");
         assert!(storage.cells.is_empty(), "malformed BOC wrote cells");
     }
 
