@@ -1,11 +1,14 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! Offline public-test keys for the local CI network. Never use these seeds
 //! outside disposable test networks. Uses the same identities as interop fixtures.
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use rtos::{network::node_network::NodeNetwork, pq_consensus_config::PqConsensusConfig};
-use rtos_block::{base64_encode, error, Ed25519KeyOption, UInt256, ZeroizingBytes};
-use rtos_pq_consensus::{ConfiguredKey, ConsensusKeyStore};
-use std::{fs, io::Write, path::PathBuf};
+use rtos_block::{
+    base64_encode, error, Ed25519KeyOption, UInt256, ZeroizingBytes, MLDSA44_ALGORITHM_ID,
+    MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID,
+};
+use rtos_pq_consensus::{write_consensus_key_seed, ConfiguredKey};
+use std::{fs, path::PathBuf};
 
 #[derive(Parser)]
 struct Args {
@@ -17,6 +20,25 @@ struct Args {
     custody: PathBuf,
     #[arg(long)]
     descriptor: PathBuf,
+    #[arg(long, value_enum, default_value = "mldsa44")]
+    suite: Suite,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Suite {
+    Mldsa44,
+    Mldsa65,
+    Mldsa87,
+}
+
+impl Suite {
+    fn algorithm_id(self) -> u16 {
+        match self {
+            Self::Mldsa44 => MLDSA44_ALGORITHM_ID,
+            Self::Mldsa65 => MLDSA65_ALGORITHM_ID,
+            Self::Mldsa87 => MLDSA87_ALGORITHM_ID,
+        }
+    }
 }
 
 fn public_seed(label: &str, member: u8) -> UInt256 {
@@ -28,8 +50,6 @@ fn main() -> anyhow::Result<()> {
     let mut node: serde_json::Value = serde_json::from_slice(&fs::read(&args.config)?)?;
     let validator_id = public_seed("id", args.member);
     let seed = public_seed("seed", args.member);
-    let store = ConsensusKeyStore::from_seed(seed.as_slice(), 0)?;
-    let key = store.consensus_key();
     let (transport_json, transport) =
         Ed25519KeyOption::<ZeroizingBytes>::from_private_key_with_json(
             public_seed("transport", args.member).as_slice(),
@@ -46,16 +66,7 @@ fn main() -> anyhow::Result<()> {
         fs::set_permissions(&args.custody, fs::Permissions::from_mode(0o700))?;
     }
     let key_file = args.custody.canonicalize()?.join("public-test-seed");
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&key_file)?;
-    file.write_all(seed.as_slice())?;
-    file.sync_all()?;
+    let key = write_consensus_key_seed(&key_file, args.suite.algorithm_id(), seed.as_array())?;
     let config = PqConsensusConfig {
         validator_id: validator_id.clone(),
         keys: vec![ConfiguredKey { key_file, valid_from: 0, expire_at: 0 }],

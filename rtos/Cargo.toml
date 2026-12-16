@@ -111,6 +111,9 @@ rtos_api = { path = '../tl/rtos_api' }
 rtos_pq_consensus = { path = "../pq-consensus" }
 validator_session = { path = 'validator-session' }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs", "process"] }
+
 [target.'cfg(not(windows))'.dependencies]
 tikv-jemallocator = { version = "0.6", optional = true, features = ["override_allocator_on_supported_platforms"] }
 tikv-jemalloc-ctl = { version = "0.6", optional = true, features = ["stats"] }

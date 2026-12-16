@@ -228,11 +228,12 @@ impl AuthenticatedSessionRuntime {
         let local_role = membership.role(&local_adnl)?;
         let pq_context =
             if committee.iter().any(|v| matches!(v.key, rtos_block::ValidatorKey::Pq(_))) {
-                Some(PqSessionContext::from_authenticated_session_members(
+                Some(PqSessionContext::from_authenticated_session_members_with_policy(
                     identity.session_id.clone(),
                     coordinates.shard.clone(),
                     coordinates.catchain_seqno,
                     committee.clone(),
+                    config.consensus_signature_policy_mask()?,
                 )?)
             } else {
                 None

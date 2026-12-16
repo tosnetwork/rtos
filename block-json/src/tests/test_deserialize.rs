@@ -76,6 +76,120 @@ fn auth_policy_json_rejects_overflow_negative_and_unknown_retirement_bits() {
         assert!(parse_config_with_mandatory_params(bad.as_object().unwrap(), &[48]).is_err());
     }
 }
+
+#[test]
+fn consensus_suite_policy_and_retirement_json_roundtrip() {
+    let mut config = ConfigParams::default();
+    let policy = ConfigParamEnum::ConfigParam49(PqConsensusPolicy { suites: 7 });
+    let retirement = ConfigParamEnum::ConfigParam50(PqConsensusRetirement {
+        sequence: u64::MAX,
+        suites: 1,
+        acknowledged: true,
+    });
+    config.set_config(policy.clone()).unwrap();
+    config.set_config(retirement.clone()).unwrap();
+    for mode in [SerializationMode::Standart, SerializationMode::QServer, SerializationMode::Debug]
+    {
+        let mut output = Map::new();
+        serialize_config(&mut output, &config, mode).unwrap();
+        assert!(!output.contains_key("unknown_config"));
+        let input = output["config"].as_object().unwrap();
+        let parsed = parse_config_with_mandatory_params(input, &[49, 50]).unwrap();
+        assert_eq!(parsed.config(49).unwrap(), Some(policy.clone()));
+        assert_eq!(parsed.config(50).unwrap(), Some(retirement.clone()));
+    }
+    let single: Value =
+        serde_json::from_str(&serialize_config_param(&config, 49).unwrap()).unwrap();
+    assert_eq!(
+        parse_config_with_mandatory_params(single.as_object().unwrap(), &[49])
+            .unwrap()
+            .config(49)
+            .unwrap(),
+        Some(policy)
+    );
+    let input = serde_json::json!({"p49":{"suites":7},
+        "p50":{"sequence":1,"suites":1,"acknowledged":true}});
+    for (parameter, field, invalid) in [
+        ("p49", "suites", serde_json::json!(256)),
+        ("p50", "suites", serde_json::json!(-1)),
+        ("p50", "sequence", serde_json::json!(-1)),
+        ("p50", "sequence", serde_json::json!("18446744073709551616")),
+        ("p50", "acknowledged", serde_json::json!(1)),
+    ] {
+        let mut bad = input.clone();
+        bad[parameter][field] = invalid;
+        assert!(parse_config_with_mandatory_params(bad.as_object().unwrap(), &[49, 50]).is_err());
+    }
+    for (parameter, field, primary, decimal) in [
+        ("p49", "suites", serde_json::json!(-1), "7"),
+        ("p49", "suites", serde_json::json!(false), "7"),
+        ("p50", "suites", serde_json::json!(256), "1"),
+        ("p50", "sequence", serde_json::json!(1), "15"),
+        ("p50", "sequence", serde_json::json!(-1), "15"),
+        ("p50", "sequence", serde_json::json!("18446744073709551616"), "15"),
+    ] {
+        let mut bad = input.clone();
+        bad[parameter][field] = primary;
+        bad[parameter][format!("{field}_dec")] = decimal.into();
+        assert!(
+            parse_config_with_mandatory_params(bad.as_object().unwrap(), &[49, 50]).is_err(),
+            "{bad}"
+        );
+    }
+}
+#[test]
+fn consensus_json_companions_distinguish_sortable_and_decimal_strings() {
+    let input = serde_json::json!({
+        "p49": {"suites": 7},
+        "p50": {"sequence": 16, "suites": 7, "acknowledged": true}
+    });
+    let original =
+        parse_config_with_mandatory_params(input.as_object().unwrap(), &[49, 50]).unwrap();
+    let mut output = Map::new();
+    serialize_config(&mut output, &original, SerializationMode::Standart).unwrap();
+    let mut standard = output.remove("config").unwrap();
+    assert_eq!(standard["p50"]["sequence"], "110");
+    assert_eq!(standard["p50"]["sequence_dec"], "16");
+    standard["p50"]["sequence_dec"] = "110".into();
+    assert!(parse_config_with_mandatory_params(standard.as_object().unwrap(), &[49, 50]).is_err());
+
+    for (primary, companion, expected) in [
+        (serde_json::json!("110"), None, 110),
+        (serde_json::json!(110), Some("110"), 110),
+        (serde_json::json!("0x6e"), Some("110"), 110),
+        (serde_json::json!("110"), Some("16"), 16),
+    ] {
+        let mut candidate = input.clone();
+        candidate["p50"]["sequence"] = primary;
+        if let Some(companion) = companion {
+            candidate["p50"]["sequence_dec"] = companion.into();
+        }
+        let config =
+            parse_config_with_mandatory_params(candidate.as_object().unwrap(), &[49, 50]).unwrap();
+        assert_eq!(
+            config.config(50).unwrap(),
+            Some(ConfigParamEnum::ConfigParam50(PqConsensusRetirement {
+                sequence: expected,
+                suites: 7,
+                acknowledged: true,
+            })),
+        );
+    }
+
+    for form in [serde_json::json!("07"), serde_json::json!("0x7"), serde_json::json!(7)] {
+        let mut candidate = input.clone();
+        for parameter in ["p49", "p50"] {
+            candidate[parameter]["suites"] = form.clone();
+            candidate[parameter]["suites_dec"] = "7".into();
+        }
+        let config =
+            parse_config_with_mandatory_params(candidate.as_object().unwrap(), &[49, 50]).unwrap();
+        for id in [49, 50] {
+            assert_eq!(config.config(id).unwrap(), original.config(id).unwrap());
+        }
+    }
+}
+
 use std::fmt::Debug;
 
 include!("./test_common.rs");

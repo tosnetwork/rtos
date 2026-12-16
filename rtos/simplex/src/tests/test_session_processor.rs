@@ -10495,6 +10495,181 @@ fn test_stop_is_idempotent_and_does_not_double_increment_errors() {
 }
 
 #[test]
+fn mixed_suite_runtime_verifies_live_certificate_and_callback() -> rtos_block::Result<()> {
+    use crate::{certificate::Certificate, session_description::SessionDescription};
+    use consensus_common::session_runtime::{AuthenticatedSessionRuntime, SessionNetworkPin};
+    use rtos_api::{
+        session_identity::SessionCoordinates,
+        ton::consensus::simplex::{
+            certificate::Certificate as TlCertificate, votesignature::VoteSignature,
+            votesignatureset::VoteSignatureSet,
+        },
+        IntoBoxed,
+    };
+    use rtos_block::*;
+
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("data/mixed-live-finality.json"))?;
+    let local = Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[0x50; 32])?;
+    let suites = [MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID];
+    let validators: Vec<_> = suites
+        .iter()
+        .enumerate()
+        .map(|(index, &algorithm_id)| {
+            let public_key = hex::decode(fixture["keys"][index].as_str().unwrap()).unwrap();
+            ValidatorDescr::with_pq_params(
+                UInt256::from([index as u8 + 1; 32]),
+                PqConsensusKey {
+                    key_id: derive_consensus_key_id(algorithm_id, &public_key),
+                    algorithm_id,
+                    public_key,
+                },
+                1,
+                if index == 0 {
+                    (*local.id().data()).into()
+                } else {
+                    [index as u8 + 10; 32].into()
+                },
+            )
+        })
+        .collect();
+    let shard = ShardIdent::masterchain();
+    let pin = SessionNetworkPin {
+        global_id: -239,
+        zerostate: BlockIdExt::with_params(shard.clone(), 0, [21; 32].into(), [22; 32].into()),
+    };
+    let coordinates = SessionCoordinates {
+        shard: &shard,
+        catchain_seqno: 7,
+        vertical_seqno: 0,
+        last_key_block_seqno: 10,
+        new_catchain_ids: false,
+    };
+    let mut config = ConfigParams::default();
+    config.set_config(ConfigParamEnum::ConfigParam8(ConfigParam8 {
+        global_version: GlobalVersion { version: 17, capabilities: 0 },
+    }))?;
+    config.set_config(ConfigParamEnum::ConfigParam28(CatchainConfig::default()))?;
+    config.set_config(ConfigParamEnum::ConfigParam29(ConsensusConfig {
+        round_candidates: 1,
+        max_block_bytes: 4 << 20,
+        max_collated_bytes: 4 << 20,
+        ..Default::default()
+    }))?;
+    config.set_config(ConfigParamEnum::ConfigParam30(NewConsensusConfigAll {
+        mc: Some(SimplexConfig::default()),
+        shard: None,
+    }))?;
+    config.set_config(ConfigParamEnum::ConfigParam34(ConfigParam34 {
+        cur_validators: ValidatorSet::new(0, 100_000, 3, validators.clone())?,
+    }))?;
+    config.set_config(ConfigParamEnum::ConfigParam49(PqConsensusPolicy { suites: 5 }))?;
+    let build_runtime = |config: &ConfigParams| {
+        AuthenticatedSessionRuntime::from_authenticated_config(
+            pin.clone(),
+            config,
+            coordinates,
+            validators.clone(),
+            local.id().clone(),
+        )
+    };
+    assert!(build_runtime(&config).unwrap_err().to_string().contains("disabled consensus suite"));
+    config.set_config(ConfigParamEnum::ConfigParam49(PqConsensusPolicy { suites: 7 }))?;
+    let runtime = build_runtime(&config)?;
+    let nodes = runtime
+        .committee()
+        .iter()
+        .map(crate::SimplexSessionNode::from_descriptor)
+        .collect::<Result<Vec<_>>>()?;
+    let options = crate::SessionOptions {
+        protocol: runtime.protocol(),
+        proto_version: runtime.carrier_version(),
+        wire_profile: runtime.wire_profile(),
+        slots_per_leader_window: runtime.slots_per_leader_window(),
+        ..Default::default()
+    };
+    let description = Arc::new(
+        SessionDescription::new_with_runtime(
+            &options,
+            runtime.session_id().clone(),
+            1,
+            &nodes,
+            local,
+            &shard,
+            std::time::SystemTime::now(),
+            None,
+            Some(&runtime),
+        )?
+        .bind_pq_session(runtime.catchain_seqno())?,
+    );
+    let candidate_row =
+        crate::pq_fixture::row("ordinary", "candidate", 0, crate::pq_fixture::CONTEXT);
+    let candidate = crate::pq_fixture::bytes(&candidate_row, "candidate");
+    let candidate_id = rtos_api::ton::consensus::candidateid::CandidateId {
+        slot: 99,
+        hash: UInt256::calc_file_hash(&candidate),
+    }
+    .into_boxed();
+    let vote = rtos_api::ton::consensus::simplex::unsignedvote::FinalizeVote { id: candidate_id }
+        .into_boxed();
+    // The fixture uses C++ native signatures derived from public test seeds.
+    assert_eq!(hex::encode(runtime.session_id().as_slice()), fixture["session"].as_str().unwrap());
+    let signatures: Vec<Vec<u8>> = fixture["signatures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| hex::decode(value.as_str().unwrap()).unwrap())
+        .collect();
+    let certificate = TlCertificate {
+        vote,
+        signatures: VoteSignatureSet {
+            votes: signatures
+                .iter()
+                .enumerate()
+                .map(|(index, signature)| {
+                    VoteSignature { who: index as i32, signature: signature.clone() }.into_boxed()
+                })
+                .collect(),
+        }
+        .into_boxed(),
+    }
+    .into_boxed();
+    Certificate::<Vote>::from_tl(&certificate, &description, runtime.session_id())?;
+    let live = TestFixture::new(2);
+    let controller = crate::consensus_controller::ConsensusController::new(
+        live.processor.callbacks.clone(),
+        description.clone(),
+        live.processor.telemetry.clone(),
+        None,
+        None,
+        None,
+        41,
+        None,
+    );
+    let signatures: Vec<_> = signatures
+        .iter()
+        .enumerate()
+        .map(|(index, signature)| {
+            (
+                description.get_source_public_key_hash(ValidatorIndex::new(index as u32)).clone(),
+                consensus_common::ConsensusCommonFactory::create_block_payload(signature.clone()),
+            )
+        })
+        .collect();
+    let consensus_common::SessionFinality::Carrier(BlockSignaturesVariant::SimplexPq(carrier)) =
+        controller.build_finality_for_test(&signatures, SlotIndex::new(99), candidate, true)?
+    else {
+        panic!("expected a mixed PQ carrier from the live callback")
+    };
+    assert_eq!(carrier.sig_weight, 3);
+    assert_eq!(
+        carrier.signatures.iter().map(|signature| signature.algorithm_id).collect::<Vec<_>>(),
+        suites
+    );
+    Ok(())
+}
+
+#[test]
 fn pq_live_controller_retains_full_signatures_and_role() {
     use crate::pq_fixture as f;
     let fixture = TestFixture::new(2);

@@ -5,14 +5,20 @@
 //! enforces replay, equivocation and publication rules before using one.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod backend;
 mod custody;
 mod key_file;
+#[cfg(unix)]
+mod key_file_lock;
 mod membership;
 mod schedule;
 mod store;
 
 pub use custody::{HeldKey, PqConsensusCustody};
-pub use key_file::{load_consensus_key, KeyFileError};
+pub use key_file::{
+    generate_consensus_key_file, import_consensus_key_file, load_consensus_key,
+    write_consensus_key_seed, KeyFileError,
+};
 pub use membership::{
     local_consensus_descriptor, local_consensus_member, node_validator_membership,
     pq_signer_for_set, PqSetSigner,
@@ -30,6 +36,7 @@ pub use store::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Error {
     SeedLength(usize),
+    UnsupportedAlgorithm(u16),
     Randomness,
     Backend(i32),
     MessageTooLong,
@@ -49,6 +56,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SeedLength(n) => write!(f, "consensus seed must have 32 bytes, received {n}"),
+            Self::UnsupportedAlgorithm(id) => write!(f, "unsupported consensus suite {id}"),
             Self::Randomness => f.write_str("OS randomness unavailable"),
             Self::Backend(code) => write!(f, "consensus signing backend failed ({code})"),
             Self::MessageTooLong => f.write_str("consensus preimage exceeds the protocol limit"),

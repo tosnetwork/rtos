@@ -1,7 +1,7 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
-use crate::Error;
+use crate::{backend::SecretKey, Error};
 use rtos_block::{derive_consensus_key_id, PqConsensusKey, MLDSA44_ALGORITHM_ID};
-use rtos_pq_crypto::{MAX_MESSAGE_BYTES, PUBLIC_KEY_BYTES, SIGNATURE_BYTES, SIMPLEX_CONTEXT};
+use rtos_pq_crypto::{MAX_MESSAGE_BYTES, SIMPLEX_CONTEXT};
 use std::{
     collections::BTreeSet,
     sync::{
@@ -13,23 +13,8 @@ use std::{
 use zeroize::Zeroizing;
 
 pub const SEED_BYTES: usize = 32;
-const SECRET_BYTES: usize = 2560;
 pub const CONFIG_VOTE_CONTEXT: &[u8] = b"TOS-VALIDATOR-CONFIG-VOTE-v1";
 pub const ELECTION_CONTEXT: &[u8] = b"TOS-VALIDATOR-ELECTION-v1";
-
-extern "C" {
-    fn rtos_pq_consensus_native_keypair_internal(pk: *mut u8, sk: *mut u8, seed: *const u8) -> i32;
-    fn rtos_pq_consensus_native_signature_internal(
-        sig: *mut u8,
-        message: *const u8,
-        message_len: usize,
-        prefix: *const u8,
-        prefix_len: usize,
-        randomness: *const u8,
-        secret: *const u8,
-        external_mu: i32,
-    ) -> i32;
-}
 
 fn retired_keys() -> &'static Mutex<BTreeSet<[u8; 32]>> {
     static KEYS: OnceLock<Mutex<BTreeSet<[u8; 32]>>> = OnceLock::new();
@@ -50,43 +35,37 @@ fn retire(key_id: [u8; 32]) {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConsensusSignature {
     pub algorithm_id: u16,
-    pub bytes: [u8; SIGNATURE_BYTES],
+    pub bytes: Vec<u8>,
 }
 
 /// Secret material cannot be cloned, formatted, serialized or exported. Share
 /// an immutable Arc instead. The deadline is fixed before a store can be shared.
 pub struct ConsensusKeyStore {
     key: PqConsensusKey,
-    secret: Box<Zeroizing<[u8; SECRET_BYTES]>>,
+    secret: SecretKey,
     expire_at: u32,
     signatures_produced: AtomicU64,
     refused_after_expiry: AtomicU64,
+    #[cfg(unix)]
+    key_file_lock: Option<std::sync::Arc<std::fs::File>>,
 }
 
 impl ConsensusKeyStore {
     /// The caller retains responsibility for wiping its own seed buffer.
     pub fn from_seed(seed: &[u8], expire_at: u32) -> Result<Self, Error> {
-        if seed.len() != SEED_BYTES {
-            return Err(Error::SeedLength(seed.len()));
-        }
-        let mut public = [0; PUBLIC_KEY_BYTES];
-        let mut secret = Box::new(Zeroizing::new([0; SECRET_BYTES]));
-        // SAFETY: all buffers have the pinned ABI widths, remain live for the
-        // synchronous call, and do not alias. Native code retains no pointers.
-        let code = unsafe {
-            rtos_pq_consensus_native_keypair_internal(
-                public.as_mut_ptr(),
-                secret.as_mut_ptr(),
-                seed.as_ptr(),
-            )
-        };
-        if code != 0 {
-            return Err(Error::Backend(code));
-        }
+        Self::from_seed_for_suite(MLDSA44_ALGORITHM_ID, seed, expire_at)
+    }
+    pub fn from_seed_for_suite(
+        algorithm_id: u16,
+        seed: &[u8],
+        expire_at: u32,
+    ) -> Result<Self, Error> {
+        let seed = seed.try_into().map_err(|_| Error::SeedLength(seed.len()))?;
+        let (public_key, secret) = SecretKey::derive(algorithm_id, seed)?;
         let key = PqConsensusKey {
-            algorithm_id: MLDSA44_ALGORITHM_ID,
-            key_id: derive_consensus_key_id(MLDSA44_ALGORITHM_ID, &public),
-            public_key: public.to_vec(),
+            algorithm_id,
+            key_id: derive_consensus_key_id(algorithm_id, &public_key),
+            public_key,
         };
         if consensus_key_retired(key.key_id.as_array()) {
             return Err(Error::Retired);
@@ -97,12 +76,22 @@ impl ConsensusKeyStore {
             expire_at,
             signatures_produced: AtomicU64::new(0),
             refused_after_expiry: AtomicU64::new(0),
+            #[cfg(unix)]
+            key_file_lock: None,
         })
     }
+    #[cfg(unix)]
+    pub(super) fn with_file_lock(mut self, lock: std::sync::Arc<std::fs::File>) -> Self {
+        self.key_file_lock = Some(lock);
+        self
+    }
     pub fn generate(expire_at: u32) -> Result<Self, Error> {
+        Self::generate_for_suite(MLDSA44_ALGORITHM_ID, expire_at)
+    }
+    pub fn generate_for_suite(algorithm_id: u16, expire_at: u32) -> Result<Self, Error> {
         let mut seed = Zeroizing::new([0; SEED_BYTES]);
         getrandom::getrandom(seed.as_mut()).map_err(|_| Error::Randomness)?;
-        Self::from_seed(seed.as_ref(), expire_at)
+        Self::from_seed_for_suite(algorithm_id, seed.as_ref(), expire_at)
     }
     pub fn consensus_key(&self) -> &PqConsensusKey {
         &self.key
@@ -156,7 +145,7 @@ impl ConsensusKeyStore {
         &self,
         message: &[u8],
         clock: impl Fn() -> Option<u64>,
-        backend: impl FnOnce(&[u8], &[u8], &[u8; SECRET_BYTES]) -> Result<[u8; SIGNATURE_BYTES], Error>,
+        backend: impl FnOnce(&[u8], &[u8], &SecretKey) -> Result<Vec<u8>, Error>,
     ) -> Result<ConsensusSignature, Error> {
         let signature = self.sign_within_deadline(message, SIMPLEX_CONTEXT, clock, backend)?;
         self.signatures_produced.fetch_add(1, Ordering::Relaxed);
@@ -175,7 +164,7 @@ impl ConsensusKeyStore {
         message: &[u8],
         context: &[u8],
         clock: impl Fn() -> Option<u64>,
-        backend: impl FnOnce(&[u8], &[u8], &[u8; SECRET_BYTES]) -> Result<[u8; SIGNATURE_BYTES], Error>,
+        backend: impl FnOnce(&[u8], &[u8], &SecretKey) -> Result<Vec<u8>, Error>,
     ) -> Result<ConsensusSignature, Error> {
         let refuse = || {
             if self.expired_with_clock(&clock) {
@@ -191,7 +180,7 @@ impl ConsensusKeyStore {
         }
         let signature = backend(message, context, &self.secret)?;
         refuse()?;
-        Ok(ConsensusSignature { algorithm_id: MLDSA44_ALGORITHM_ID, bytes: signature })
+        Ok(ConsensusSignature { algorithm_id: self.key.algorithm_id, bytes: signature })
     }
 }
 fn system_clock() -> Option<u64> {
@@ -201,9 +190,11 @@ fn system_clock() -> Option<u64> {
 pub(crate) fn native_sign(
     message: &[u8],
     context: &[u8],
-    secret: &[u8; SECRET_BYTES],
-) -> Result<[u8; SIGNATURE_BYTES], Error> {
-    native_sign_with(message, context, secret, os_random, native_signature)
+    secret: &SecretKey,
+) -> Result<Vec<u8>, Error> {
+    native_sign_with(message, context, secret, os_random, |out, msg, prefix, random, key| {
+        key.sign(out, msg, prefix, random)
+    })
 }
 
 fn os_random(bytes: &mut [u8]) -> Result<(), Error> {
@@ -213,16 +204,10 @@ fn os_random(bytes: &mut [u8]) -> Result<(), Error> {
 fn native_sign_with(
     message: &[u8],
     context: &[u8],
-    secret: &[u8; SECRET_BYTES],
+    secret: &SecretKey,
     random_source: impl FnOnce(&mut [u8]) -> Result<(), Error>,
-    backend: impl FnOnce(
-        &mut [u8; SIGNATURE_BYTES],
-        &[u8],
-        &[u8],
-        &[u8; 32],
-        &[u8; SECRET_BYTES],
-    ) -> i32,
-) -> Result<[u8; SIGNATURE_BYTES], Error> {
+    backend: impl FnOnce(&mut [u8], &[u8], &[u8], &[u8; 32], &SecretKey) -> i32,
+) -> Result<Vec<u8>, Error> {
     // Production fixes both callbacks above. No runtime provider or public RNG
     // override exists; failure tests execute this exact production sequence.
     assert!(matches!(context, SIMPLEX_CONTEXT | CONFIG_VOTE_CONTEXT | ELECTION_CONTEXT));
@@ -231,37 +216,12 @@ fn native_sign_with(
     prefix.extend_from_slice(context);
     let mut random = Zeroizing::new([0; 32]);
     random_source(random.as_mut())?;
-    let mut signature = [0; SIGNATURE_BYTES];
+    let mut signature = vec![0; secret.signature_bytes];
     let code = backend(&mut signature, message, &prefix, &random, secret);
     if code != 0 {
         return Err(Error::Backend(code));
     }
     Ok(signature)
-}
-
-fn native_signature(
-    signature: &mut [u8; SIGNATURE_BYTES],
-    message: &[u8],
-    prefix: &[u8],
-    random: &[u8; 32],
-    secret: &[u8; SECRET_BYTES],
-) -> i32 {
-    let empty = 0;
-    let message_ptr = if message.is_empty() { &empty } else { message.as_ptr() };
-    // SAFETY: fixed-size output, secret and randomness match the C ABI; input
-    // slice lengths are exact, no buffers alias, and no pointer escapes the call.
-    unsafe {
-        rtos_pq_consensus_native_signature_internal(
-            signature.as_mut_ptr(),
-            message_ptr,
-            message.len(),
-            prefix.as_ptr(),
-            prefix.len(),
-            random.as_ptr(),
-            secret.as_ptr(),
-            0,
-        )
-    }
 }
 
 #[cfg(test)]

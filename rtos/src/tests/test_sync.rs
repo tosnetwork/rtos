@@ -601,5 +601,51 @@ async fn test_sync() -> Result<()> {
 
     let mc_handle = cold_boot(engine.clone(), 0).await?;
     engine.save_shard_client_mc_block_id(mc_handle.id())?;
-    start_sync(Arc::clone(&engine) as Arc<dyn EngineOperations>, Some(&Checker), Some(5)).await
+    start_sync(Arc::clone(&engine) as Arc<dyn EngineOperations>, Some(&Checker), Some(5), 0).await
+}
+
+#[test]
+fn archive_prefetch_requires_opt_in_and_an_unsplit_lookahead_request() -> Result<()> {
+    use crate::config::TonNodeConfig;
+
+    let default: TonNodeConfig =
+        serde_json::from_value(serde_json::json!({ "sync_by_archives": true }))?;
+    let configured: TonNodeConfig =
+        serde_json::from_value(serde_json::json!({ "archive_prefetch": 2 }))?;
+    let invalid: TonNodeConfig =
+        serde_json::from_value(serde_json::json!({ "archive_prefetch": 5 }))?;
+    let default_width = default.archive_prefetch()?;
+    let width = configured.archive_prefetch()?;
+    assert_eq!(default_width, 0);
+    assert_eq!(width, 2);
+    assert!(invalid.archive_prefetch().is_err());
+
+    let whole = ShardIdent::with_tagged_prefix(BASE_WORKCHAIN_ID, 1 << 63)?;
+    let split = ShardIdent::with_tagged_prefix(BASE_WORKCHAIN_ID, 1 << 62)?;
+    assert!(!archive_is_speculative(None, default_width, true));
+    assert!(!archive_is_speculative(None, 1, true));
+    assert!(archive_is_speculative(None, width, true));
+    assert!(archive_is_speculative(Some(&whole), width, true));
+    assert!(!archive_is_speculative(Some(&split), width, true));
+    assert!(!archive_is_speculative(Some(&whole), width, false));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn test_read_package_from_native_archive_workspace() -> Result<()> {
+    let db = tempfile::tempdir()?;
+    let workspace = crate::archive_workspace::ArchiveWorkspace::start(db.path(), true)?.unwrap();
+    let fixture = tokio::fs::read("src/tests/static/archive.1459995.pack").await?;
+    let expected = read_package(&fixture).await?;
+    let mut archive = ArchiveDownload::memory(Vec::new());
+    for slice in fixture.chunks(2 << 20) {
+        archive = archive.append(slice.to_vec(), Some(&workspace)).await?;
+    }
+    let maps = read_archive_data(archive).await?;
+    assert_eq!(maps.mc_blocks_ids, expected.mc_blocks_ids);
+    assert!(maps.blocks.keys().eq(expected.blocks.keys()));
+    assert_eq!(maps.blocks.len(), 155);
+    assert!(maps.blocks.values().all(|entry| entry.block.is_some() && entry.proof.is_some()));
+    Ok(())
 }

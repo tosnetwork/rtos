@@ -1,6 +1,9 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use rtos_block::{UInt256, ValidatorDescr};
+use rtos_block::{
+    consensus_signature_bytes, UInt256, ValidatorDescr, MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID,
+    MLDSA87_ALGORITHM_ID,
+};
 use rtos_pq_crypto::{verify, MAX_MESSAGE_BYTES};
 use std::{cell::Cell, sync::Arc};
 
@@ -48,7 +51,20 @@ fn keygen_matches_fixed_reference_public_kat_and_openssl_seed() {
 
 #[test]
 fn real_randomized_signatures_bind_each_consensus_surface() {
-    let key = ConsensusKeyStore::generate(0).unwrap();
+    for (algorithm, verify) in [
+        (MLDSA44_ALGORITHM_ID, verify as fn(&[u8], &[u8], &[u8], &[u8]) -> _),
+        (MLDSA65_ALGORITHM_ID, rtos_pq_crypto::mldsa65::verify),
+        (MLDSA87_ALGORITHM_ID, rtos_pq_crypto::mldsa87::verify),
+    ] {
+        let key = ConsensusKeyStore::generate_for_suite(algorithm, 0).unwrap();
+        verify_randomized_signatures(key, verify);
+    }
+}
+
+fn verify_randomized_signatures(
+    key: ConsensusKeyStore,
+    verify: impl Fn(&[u8], &[u8], &[u8], &[u8]) -> Result<bool, rtos_pq_crypto::VerifyError>,
+) {
     let message = b"public consensus preimage";
     let signatures = [
         key.sign_consensus(message).unwrap(),
@@ -79,7 +95,12 @@ fn real_randomized_signatures_bind_each_consensus_surface() {
             ),
             Ok(false)
         );
-        let mut changed = signature.bytes;
+        assert_eq!(signature.algorithm_id, key.consensus_key().algorithm_id);
+        assert_eq!(
+            signature.bytes.len(),
+            consensus_signature_bytes(signature.algorithm_id).unwrap()
+        );
+        let mut changed = signature.bytes.clone();
         changed[0] ^= 1;
         assert_eq!(
             verify(message, contexts[i], &changed, &key.consensus_key().public_key),
@@ -103,31 +124,36 @@ fn real_randomized_signatures_bind_each_consensus_surface() {
 
 #[test]
 fn deadline_crossed_inside_real_signing_discards_signature_and_retires_reload() {
-    let key = store(81, 100);
-    let calls = Cell::new(0);
-    let clock = || {
-        let before = calls.get();
-        calls.set(before + 1);
-        Some(if before == 0 { 99 } else { 100 })
-    };
-    assert_eq!(
-        key.sign_within_deadline(
-            b"cross expiry",
-            SIMPLEX_CONTEXT,
-            clock,
-            crate::store::native_sign
-        ),
-        Err(Error::Expired)
-    );
-    assert_eq!(calls.get(), 2);
-    assert!(key.retired());
-    assert!(key.expired_at(1), "clock rollback must not revive a store");
-    assert!(
-        matches!(ConsensusKeyStore::from_seed(&[81; 32], 0), Err(Error::Retired)),
-        "reloading without an expiry cannot revive an identity"
-    );
-    assert_eq!(key.signatures_refused_after_expiry(), 1);
-    assert_eq!(key.consensus_signatures_produced(), 0);
+    for suite in [MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID] {
+        let key = ConsensusKeyStore::from_seed_for_suite(suite, &[81; 32], 100).unwrap();
+        let calls = Cell::new(0);
+        let clock = || {
+            let before = calls.get();
+            calls.set(before + 1);
+            Some(if before == 0 { 99 } else { 100 })
+        };
+        assert_eq!(
+            key.sign_within_deadline(
+                b"cross expiry",
+                SIMPLEX_CONTEXT,
+                clock,
+                crate::store::native_sign
+            ),
+            Err(Error::Expired)
+        );
+        assert_eq!(calls.get(), 2);
+        assert!(key.retired());
+        assert!(key.expired_at(1), "clock rollback must not revive a store");
+        assert!(
+            matches!(
+                ConsensusKeyStore::from_seed_for_suite(suite, &[81; 32], 0),
+                Err(Error::Retired)
+            ),
+            "reloading without an expiry cannot revive an identity"
+        );
+        assert_eq!(key.signatures_refused_after_expiry(), 1);
+        assert_eq!(key.consensus_signatures_produced(), 0);
+    }
 }
 
 #[test]
@@ -272,6 +298,40 @@ mod files {
         fs::write(path, [byte; 32]).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn seed_file_lock_lives_until_the_last_signer_drops() {
+        use std::os::fd::AsRawFd;
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("consensus.seed");
+        let alias = dir.path().join("alias.seed");
+        seed(&path, 107);
+        fs::hard_link(&path, &alias).unwrap();
+        let contender = fs::File::open(&path).unwrap();
+        let try_lock = || {
+            // SAFETY: the descriptor stays live throughout each call.
+            unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }
+        };
+        assert_eq!(try_lock(), 0);
+        assert!(matches!(
+            load_consensus_key(&path, 0),
+            Err(Error::KeyFile(KeyFileError::AlreadyLocked))
+        ));
+        assert_eq!(unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_UN) }, 0);
+
+        let first = load_consensus_key(&path, 0).unwrap();
+        let second = load_consensus_key(&alias, 0).unwrap();
+        assert_eq!(first.consensus_key(), second.consensus_key());
+        assert_eq!(try_lock(), -1);
+        assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock);
+        drop(first);
+        assert_eq!(try_lock(), -1);
+        drop(second);
+        assert_eq!(try_lock(), 0);
+    }
+
     #[test]
     fn protected_seed_refuses_links_fifo_directory_permissions_and_lengths() {
         let dir = tempfile::tempdir().unwrap();
@@ -321,6 +381,60 @@ mod files {
             ));
         }
     }
+    #[test]
+    fn exact_reference_seed_files_roundtrip_for_all_suites() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let seed = [105u8; 32];
+        for (algorithm, header) in [
+            (MLDSA44_ALGORITHM_ID, b"".as_slice()),
+            (MLDSA65_ALGORITHM_ID, b"TOSPQ\x02\x05\x00"),
+            (MLDSA87_ALGORITHM_ID, b"TOSPQ\x02\x06\x00"),
+        ] {
+            let encoded = [header, &seed].concat();
+            let path = dir.path().join(algorithm.to_string());
+            let imported = import_consensus_key_file(&path, &encoded).unwrap();
+            let expected = ConsensusKeyStore::from_seed_for_suite(algorithm, &seed, 0).unwrap();
+            assert_eq!(&imported, expected.consensus_key());
+            assert_eq!(fs::read(&path).unwrap(), encoded);
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(load_consensus_key(&path, 0).unwrap().consensus_key(), &imported);
+            assert!(matches!(
+                import_consensus_key_file(&path, &encoded),
+                Err(Error::KeyFile(KeyFileError::AlreadyExists))
+            ));
+            assert_eq!(fs::read(&path).unwrap(), encoded);
+            let generated = dir.path().join(format!("generated-{algorithm}"));
+            let generated_key = generate_consensus_key_file(&generated, algorithm).unwrap();
+            let generated_file = fs::read(&generated).unwrap();
+            assert_eq!(generated_file.len(), encoded.len());
+            assert!(generated_file.starts_with(header));
+            assert_ne!(generated_key.key_id, imported.key_id);
+            assert_eq!(load_consensus_key(&generated, 0).unwrap().consensus_key(), &generated_key);
+        }
+
+        for header in [b"TOSPQ\x02\x01\x00", b"TOSPQ\x01\x05\x00", b"TOSPQ\x02\x06\x01"] {
+            let encoded = [header.as_slice(), &seed].concat();
+            let path = dir.path().join("malformed");
+            assert!(matches!(
+                import_consensus_key_file(&path, &encoded),
+                Err(Error::KeyFile(KeyFileError::WrongSize))
+            ));
+            assert!(!path.exists());
+            fs::write(&path, encoded).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(matches!(
+                load_consensus_key(&path, 0),
+                Err(Error::KeyFile(KeyFileError::WrongSize))
+            ));
+            fs::remove_file(path).unwrap();
+        }
+        assert!(matches!(
+            generate_consensus_key_file(dir.path().join("unknown"), 2),
+            Err(Error::UnsupportedAlgorithm(2))
+        ));
+    }
+
     #[test]
     fn protected_seed_rejects_actual_wrong_owner() {
         use std::os::unix::fs::MetadataExt;

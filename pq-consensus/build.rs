@@ -6,12 +6,15 @@ fn main() {
     let backend = root.join("../pq-crypto/native/mldsa-native/mldsa");
     println!("cargo:rerun-if-changed=native");
     println!("cargo:rerun-if-changed={}", backend.display());
-    cc::Build::new()
-        .std("c90")
-        .include(&native)
-        .include(&backend)
-        .define("MLD_CONFIG_FILE", Some("\"consensus-signer-config.h\""))
-        .file(backend.join("mldsa_native.c"))
-        .file(native.join("abi_check.c"))
-        .compile("rtos_pq_consensus_signer");
+    for suite in ["", "65", "87"] {
+        let config = format!("\"consensus-signer{suite}-config.h\"");
+        cc::Build::new()
+            .std("c90")
+            .include(&native)
+            .include(&backend)
+            .define("MLD_CONFIG_FILE", config.as_str())
+            .file(backend.join("mldsa_native.c"))
+            .file(native.join("abi_check.c"))
+            .compile(&format!("rtos_pq_consensus{suite}_signer"));
+    }
 }

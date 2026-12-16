@@ -1402,8 +1402,30 @@ impl EngineOperations for Engine {
         shard: Option<ShardIdent>,
         masterchain_seqno: u32,
     ) -> Result<Option<Vec<u8>>> {
-        let shard = shard.unwrap_or_else(|| ShardIdent::masterchain());
+        let shard = shard.unwrap_or_else(ShardIdent::masterchain);
         self.overlay_client(&shard).await?.download_archive(masterchain_seqno, &shard).await
+    }
+
+    async fn download_scheduled_archive(
+        &self,
+        shard: Option<ShardIdent>,
+        masterchain_seqno: u32,
+        window: usize,
+        speculative: bool,
+    ) -> Result<Option<crate::engine_traits::ArchiveDownload>> {
+        let shard = shard.unwrap_or_else(ShardIdent::masterchain);
+        let workspace = self.archive_workspace();
+        let window = if workspace.is_some() { window } else { 0 };
+        self.overlay_client(&shard)
+            .await?
+            .download_scheduled_archive(
+                masterchain_seqno,
+                &shard,
+                window,
+                speculative,
+                workspace.as_ref(),
+            )
+            .await
     }
 
     async fn ensure_publication_acceptance_durable(
