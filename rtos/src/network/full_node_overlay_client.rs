@@ -16,7 +16,9 @@ use crate::{
     network::{
         check_block_candidate_data, check_sync_for_listen_bcasts,
         decompress_and_check_candidate_data, decompress_block_broadcast,
-        decompress_block_broadcast_v2, neighbours::Neighbour, overlay_client::OverlayClient,
+        decompress_block_broadcast_v2,
+        neighbours::{Neighbour, NextBlocksReply},
+        overlay_client::OverlayClient,
         MAX_COMPRESSED_SIZE,
     },
     shard_state::ShardStateStuff,
@@ -32,15 +34,16 @@ use rtos_api::{
     ton::{
         rpc::ton_node::{
             DownloadBlockFull, DownloadBlockProof, DownloadBlockProofLink, DownloadKeyBlockProof,
-            DownloadKeyBlockProofLink, DownloadNextBlockFull, DownloadPersistentStateSliceV2,
-            DownloadZeroState, GetArchiveInfo, GetArchiveSlice, GetNextBlockDescription,
-            GetNextKeyBlockIds, GetPersistentStateSizeV2, GetShardArchiveInfo, PrepareBlock,
-            PrepareBlockProof, PrepareKeyBlockProof, PreparePersistentState, PrepareZeroState,
+            DownloadKeyBlockProofLink, DownloadNextBlockFull, DownloadNextBlocksFull,
+            DownloadPersistentStateSliceV2, DownloadZeroState, GetArchiveInfo, GetArchiveSlice,
+            GetNextBlockDescription, GetNextKeyBlockIds, GetPersistentStateSizeV2,
+            GetShardArchiveInfo, PrepareBlock, PrepareBlockProof, PrepareKeyBlockProof,
+            PreparePersistentState, PrepareZeroState,
         },
         ton_node::{
             persistentstateidv2::PersistentStateIdV2, shardid::ShardId, ArchiveInfo,
-            BlockDescription, Broadcast, DataFull, KeyBlocks, PersistentStateSize, Prepared,
-            PreparedProof, PreparedState,
+            BlockDescription, Broadcast, DataFull, KeyBlocks, NextBlocksFull, PersistentStateSize,
+            Prepared, PreparedProof, PreparedState,
         },
     },
     AnyBoxedSerialize, BoxedSerialize,
@@ -233,7 +236,21 @@ fn decode_bounded_pair(
 const FULL_BLOCK_ARTIFACT_BYTES: usize = 4 << 20;
 const FULL_BLOCK_RESPONSE_BYTES: usize = 2 * FULL_BLOCK_ARTIFACT_BYTES + 128;
 const NEXT_BLOCK_TIMEOUT_MS: u64 = 5_000;
+const NEXT_BLOCK_BATCH_COUNT: i32 = 10;
 const EXACT_BLOCK_TIMEOUT_MS: u64 = 15_000;
+
+fn decode_next_blocks_batch(profile: rtos_api::WireProfile, raw: &[u8]) -> Result<Vec<DataFull>> {
+    // A boxed NextBlocksFull starts with the constructor and bare vector count.
+    // Cap that count before the general TL decoder can allocate its entries.
+    let count = raw.get(4..8).ok_or_else(|| error!("Missing nextBlocksFull count"))?;
+    let count = i32::from_le_bytes(count.try_into()?);
+    if !(0..=NEXT_BLOCK_BATCH_COUNT).contains(&count) {
+        fail!("Invalid nextBlocksFull count {count}");
+    }
+    let reply: NextBlocksFull =
+        profile.deserialize_value_bounded(raw, FULL_BLOCK_RESPONSE_BYTES)?;
+    Ok(reply.only().blocks)
+}
 
 pub(crate) fn verify_startup_successor(
     reply: DataFull,
@@ -586,6 +603,25 @@ pub struct FullNodeOverlayClient {
     exit_gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
 
+/// An ordinary masterchain response, decoded one block at a time by its owner.
+pub struct NativeNextBlocks {
+    client: Arc<FullNodeOverlayClient>,
+    peer: Arc<Neighbour>,
+    pub(crate) entries: Vec<DataFull>,
+}
+
+impl NativeNextBlocks {
+    pub(crate) fn decode(&self, entry: DataFull) -> Result<(BlockStuff, BlockProofStuff)> {
+        let result = FullNodeOverlayClient::decode_next_block(entry, self.peer.id(), true);
+        if result.is_ok() {
+            self.client.active_peers.insert(self.peer.id().clone()).ok();
+        } else {
+            self.client.active_peers.remove(self.peer.id());
+        }
+        result
+    }
+}
+
 impl FullNodeOverlayClient {
     const TIMEOUT_PREPARE: u64 = 6000; // Milliseconds
 
@@ -651,6 +687,16 @@ impl FullNodeOverlayClient {
         peer: &Arc<KeyId>,
         timeout_ms: u64,
     ) -> Result<DataFull> {
+        let raw = self.query_block_response_over_native_quic(request, peer, timeout_ms).await?;
+        self.client.network_context().stack.overlay.wire_profile().deserialize_value(&raw)
+    }
+
+    async fn query_block_response_over_native_quic(
+        &self,
+        request: rtos_api::TLObject,
+        peer: &Arc<KeyId>,
+        timeout_ms: u64,
+    ) -> Result<Vec<u8>> {
         let overlay = &self.client.network_context().stack.overlay;
         let raw = tokio::time::timeout(
             std::time::Duration::from_millis(timeout_ms),
@@ -665,7 +711,7 @@ impl FullNodeOverlayClient {
         .await??
         .ok_or_else(|| error!("No full block reply from {peer}"))?;
         NetworkDownloadLimits::check_bytes(raw.len(), FULL_BLOCK_RESPONSE_BYTES)?;
-        overlay.wire_profile().deserialize_value(&raw)
+        Ok(raw)
     }
 
     pub fn overlay_client(&self) -> &Arc<OverlayClient> {
@@ -1516,6 +1562,71 @@ impl FullNodeOverlayClient {
     }
 
     // tonNode.downloadNextBlockFull prev_block:tonNode.blockIdExt = tonNode.DataFull;
+    pub(crate) async fn download_native_next_masterchain(
+        self: &Arc<Self>,
+        prev_id: &BlockIdExt,
+    ) -> Result<Option<NativeNextBlocks>> {
+        let profile = self.client.network_context().stack.overlay.wire_profile();
+        if profile != rtos_api::WireProfile::T0 {
+            return Ok(None);
+        }
+        let (peer, _) = self.client.choose_peer(Some(&self.active_peers)).await?;
+        let batch = peer.requests_next_blocks_batch();
+        log::debug!(
+            "Requesting native masterchain successors from {}, batch={batch}, prev={prev_id}",
+            peer.id(),
+        );
+        let request = if batch {
+            DownloadNextBlocksFull {
+                prev_block: prev_id.clone(),
+                max_blocks: NEXT_BLOCK_BATCH_COUNT,
+            }
+            .into_tl_object()
+        } else {
+            DownloadNextBlockFull { prev_block: prev_id.clone() }.into_tl_object()
+        };
+        let wire = self
+            .query_block_response_over_native_quic(request, peer.id(), NEXT_BLOCK_TIMEOUT_MS)
+            .await;
+        let (result, reply) = match wire {
+            Err(error) => (Err(error), NextBlocksReply::None),
+            Ok(raw) => {
+                let result = if batch {
+                    decode_next_blocks_batch(profile, &raw)
+                } else {
+                    profile.deserialize_value::<DataFull>(&raw).map(|entry| match entry {
+                        DataFull::TonNode_DataFullEmpty => Vec::new(),
+                        entry => vec![entry],
+                    })
+                };
+                let reply = if result.is_ok() {
+                    NextBlocksReply::Answered
+                } else {
+                    NextBlocksReply::Malformed
+                };
+                (result, reply)
+            }
+        };
+        peer.note_next_blocks_reply(batch, reply);
+        self.client.neighbours().record_quic_query(&peer, result.is_ok());
+        let entries = result.inspect_err(|_| {
+            self.active_peers.remove(peer.id());
+        })?;
+        if entries.iter().any(|entry| matches!(entry, DataFull::TonNode_DataFullEmpty)) {
+            self.active_peers.remove(peer.id());
+            fail!("Unexpected empty entry in nextBlocksFull from {}", peer.id());
+        }
+        if entries.is_empty() {
+            fail!("No next masterchain blocks from {} after {}", peer.id(), prev_id);
+        }
+        log::debug!(
+            "Received native masterchain successors from {}, batch={batch}, prev={prev_id}, count={}",
+            peer.id(),
+            entries.len(),
+        );
+        Ok(Some(NativeNextBlocks { client: self.clone(), peer, entries }))
+    }
+
     pub async fn download_next_block_full(
         &self,
         prev_id: &BlockIdExt,
@@ -1574,47 +1685,7 @@ impl FullNodeOverlayClient {
         if matches!(data_full, DataFull::TonNode_DataFullEmpty) {
             return Err(error!("Got DataFullEmpty from {}", peer.id()));
         }
-        let deserialized: Result<(BlockStuff, BlockProofStuff)> =
-            tokio::task::block_in_place(|| {
-                let (block_data, proof_data, id, is_link) = match data_full {
-                    DataFull::TonNode_DataFull(data_full) => {
-                        (data_full.block, data_full.proof, data_full.id, data_full.is_link.into())
-                    }
-                    DataFull::TonNode_DataFullCompressed(data_full) => {
-                        let decompressed = lz4_decompress(
-                            &data_full.compressed,
-                            Lz4DecompressMode::WithMaxSize(MAX_COMPRESSED_SIZE as i32),
-                        )?;
-                        let mut roots = read_boc(&decompressed)?.roots;
-                        if roots.len() != 2 {
-                            fail!("DataFullCompressed contains {} roots instead of 2", roots.len());
-                        }
-                        let proof_data = write_boc(&roots.remove(0))?;
-                        // Block's boc here must be serialized absolutely
-                        // the same way as in collator, because of file hash concept.
-                        let mut block_data = Vec::new();
-                        BocWriter::with_flags(roots, BocFlags::all())?.write(&mut block_data)?;
-                        (block_data, proof_data, data_full.id, data_full.is_link.into())
-                    }
-                    DataFull::TonNode_DataFullEmpty => unreachable!(),
-                };
-                if native_quic && is_link {
-                    fail!(
-                        "{} does not have a full proof for next masterchain block {}",
-                        peer.id(),
-                        id
-                    );
-                }
-                let proof =
-                    BlockProofStuff::deserialize(&id, proof_data, is_link).map_err(|e| {
-                        error!("Failed to deserialize block proof from peer {}: {:?}", peer.id(), e)
-                    })?;
-                let block = BlockStuff::deserialize_block_checked(id, Arc::new(block_data))
-                    .map_err(|e| {
-                        error!("Failed to deserialize block from peer {}: {:?}", peer.id(), e)
-                    })?;
-                Ok((block, proof))
-            });
+        let deserialized = Self::decode_next_block(data_full, peer.id(), native_quic);
         match deserialized {
             Ok(pair) => {
                 if !was_active {
@@ -1627,6 +1698,46 @@ impl FullNodeOverlayClient {
                 Err(e)
             }
         }
+    }
+
+    fn decode_next_block(
+        data_full: DataFull,
+        peer: &KeyId,
+        native_quic: bool,
+    ) -> Result<(BlockStuff, BlockProofStuff)> {
+        tokio::task::block_in_place(|| {
+            let (block_data, proof_data, id, is_link) = match data_full {
+                DataFull::TonNode_DataFull(data_full) => {
+                    (data_full.block, data_full.proof, data_full.id, data_full.is_link.into())
+                }
+                DataFull::TonNode_DataFullCompressed(data_full) => {
+                    let decompressed = lz4_decompress(
+                        &data_full.compressed,
+                        Lz4DecompressMode::WithMaxSize(MAX_COMPRESSED_SIZE as i32),
+                    )?;
+                    let mut roots = read_boc(&decompressed)?.roots;
+                    if roots.len() != 2 {
+                        fail!("DataFullCompressed contains {} roots instead of 2", roots.len());
+                    }
+                    let proof_data = write_boc(&roots.remove(0))?;
+                    // Block's boc here must be serialized absolutely
+                    // the same way as in collator, because of file hash concept.
+                    let mut block_data = Vec::new();
+                    BocWriter::with_flags(roots, BocFlags::all())?.write(&mut block_data)?;
+                    (block_data, proof_data, data_full.id, data_full.is_link.into())
+                }
+                DataFull::TonNode_DataFullEmpty => unreachable!(),
+            };
+            if native_quic && is_link {
+                fail!("{} does not have a full proof for next masterchain block {}", peer, id);
+            }
+            let proof = BlockProofStuff::deserialize(&id, proof_data, is_link).map_err(|e| {
+                error!("Failed to deserialize block proof from peer {}: {:?}", peer, e)
+            })?;
+            let block = BlockStuff::deserialize_block_checked(id, Arc::new(block_data))
+                .map_err(|e| error!("Failed to deserialize block from peer {}: {:?}", peer, e))?;
+            Ok((block, proof))
+        })
     }
 
     pub async fn download_archive(

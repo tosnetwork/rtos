@@ -608,3 +608,79 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
     .await;
     finish(nodes, outcome).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_next_masterchain_batch_downloads_consecutive_full_proofs() {
+    let shard = ShardIdent::masterchain();
+    let fixtures = [
+        (
+            3_082_181,
+            include_bytes!("../../tests/static/test_master_block_proof/key_block__3082181")
+                .as_slice(),
+            include_bytes!("../../tests/static/test_master_block_proof/key_proof__3082181")
+                .as_slice(),
+        ),
+        (
+            3_082_182,
+            include_bytes!("../../tests/static/test_master_block_proof/block__3082182").as_slice(),
+            include_bytes!("../../tests/static/test_master_block_proof/proof__3082182").as_slice(),
+        ),
+        (
+            3_082_183,
+            include_bytes!("../../tests/static/test_master_block_proof/block__3082183").as_slice(),
+            include_bytes!("../../tests/static/test_master_block_proof/proof__3082183").as_slice(),
+        ),
+    ];
+    let ids: Vec<_> = fixtures
+        .iter()
+        .map(|(seqno, block, _)| {
+            BlockIdExt::with_params(
+                shard.clone(),
+                *seqno,
+                rtos_block::read_single_root_boc(block).unwrap().repr_hash().clone(),
+                rtos_block::UInt256::calc_file_hash(block),
+            )
+        })
+        .collect();
+    let chain = fixtures
+        .iter()
+        .enumerate()
+        .map(|(i, (_, block, proof))| {
+            (
+                ids[i].clone(),
+                StoredBlock {
+                    data: block.to_vec(),
+                    proof: proof.to_vec(),
+                    has_data: true,
+                    has_proof: true,
+                    next: ids.get(i + 1).cloned(),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let from =
+        wire_node("wire_batch_requester", 4660, &shard, Arc::new(MemoryBlocks::new(vec![]))).await;
+    let to =
+        wire_node("wire_batch_provider", 4661, &shard, Arc::new(MemoryBlocks::new(chain))).await;
+    connect(&from, &to);
+    let nodes = vec![from, to];
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let mut batch =
+            nodes[0].full.download_native_next_masterchain(&ids[0]).await.unwrap().unwrap();
+        let mut prev = &ids[0];
+        let entries = std::mem::take(&mut batch.entries);
+        assert_eq!(entries.len(), 2);
+        for (entry, expected) in entries.into_iter().zip(&ids[1..]) {
+            let (block, proof) = batch.decode(entry).unwrap();
+            assert_eq!(block.id(), expected);
+            assert_eq!(proof.id(), expected);
+            assert!(!proof.is_link());
+            assert_eq!(&block.construct_prev_id().unwrap().0, prev);
+            prev = expected;
+        }
+    })
+    .catch_unwind()
+    .await;
+    finish(nodes, outcome).await;
+}
