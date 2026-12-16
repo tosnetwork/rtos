@@ -1582,6 +1582,9 @@ impl FullNodeOverlayClient {
                 .download_planned_archive(&object, window, speculative, masterchain, workspace)
                 .await;
         }
+        if let Some(workspace) = workspace {
+            return self.download_workspace_archive(&object, workspace).await;
+        }
         let (archive_info, peer) = self
             .client
             .send_adnl_query(&object, None, Some(Self::TIMEOUT_PREPARE), Some(&self.active_peers))
@@ -1607,10 +1610,7 @@ impl FullNodeOverlayClient {
             match self.client.send_rldp_query_raw(&slice, &peer, peer_attempt, true).await {
                 Ok(block_bytes) => {
                     let actual_size = block_bytes.len() as i32;
-                    result = result.append(block_bytes, workspace).await?;
-                    if workspace.is_some() && self.engine.check_stop() {
-                        break Ok(None);
-                    }
+                    result = result.append(block_bytes, None).await?;
                     if actual_size < CHUNK_SIZE {
                         self.active_peers.remove(peer.id());
                         break Ok(Some(result));
