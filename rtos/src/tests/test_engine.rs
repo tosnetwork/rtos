@@ -17,6 +17,17 @@ use crate::{
 use rtos_block::Result;
 use std::{fs::remove_dir_all, sync::Arc, time::Duration};
 
+#[test]
+fn masterchain_sync_freshness_boundary() {
+    let gen_utime = 1_800_000_000;
+    for (age, fresh) in [(79, true), (80, false), (81, false)] {
+        assert_eq!(Engine::masterchain_is_fresh(gen_utime, gen_utime + age), fresh, "age {age}");
+    }
+    assert!(Engine::masterchain_is_fresh(gen_utime, gen_utime - 1));
+    assert!(Engine::masterchain_is_fresh(u32::MAX - 79, u32::MAX));
+    assert!(!Engine::masterchain_is_fresh(u32::MAX - 80, u32::MAX));
+}
+
 fn start_node(
     rt: &tokio::runtime::Runtime,
     stopper: Arc<Stopper>,
