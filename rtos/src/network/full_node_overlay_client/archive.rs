@@ -3,6 +3,7 @@ use super::*;
 pub(super) const CHUNK_SIZE: i32 = 1 << 21;
 const PROBE_TIMEOUT_MS: u64 = 3000;
 const SLICE_TIMEOUT: Duration = Duration::from_secs(15);
+const DEMAND_TIMEOUT: Duration = Duration::from_secs(3600);
 const SPECULATIVE_LIMIT: usize = 64 << 20;
 
 fn archive_slice_limits() -> adnl::QueryResponseLimits {
@@ -85,6 +86,38 @@ async fn download_from_providers<
 }
 
 impl FullNodeOverlayClient {
+    pub(super) async fn download_workspace_archive(
+        &self,
+        request: &adnl::common::TaggedTlObject,
+        workspace: &Arc<ArchiveWorkspace>,
+    ) -> Result<Option<ArchiveDownload>> {
+        if self.engine.check_stop() {
+            return Ok(None);
+        }
+        let deadline = tokio::time::Instant::now() + DEMAND_TIMEOUT;
+        let (info, peer) = self
+            .client
+            .send_adnl_query(request, None, Some(PROBE_TIMEOUT_MS), Some(&self.active_peers))
+            .await?;
+        let ArchiveInfo::TonNode_ArchiveInfo(info) = info else {
+            return Ok(None);
+        };
+        let peer_id = peer.id().clone();
+        let result = self
+            .download_archive_slices(
+                ArchiveProvider { peer, archive_id: info.id },
+                None,
+                false,
+                Some(workspace),
+                deadline,
+            )
+            .await;
+        if matches!(&result, Ok(Some(_))) {
+            self.active_peers.remove(&peer_id);
+        }
+        result
+    }
+
     pub(super) async fn download_planned_archive(
         &self,
         request: &adnl::common::TaggedTlObject,
@@ -97,11 +130,11 @@ impl FullNodeOverlayClient {
             return Ok(None);
         }
         let timeout = match (speculative, masterchain) {
-            (true, true) => 30,
-            (true, false) => 15,
-            (false, _) => 3600,
+            (true, true) => Duration::from_secs(30),
+            (true, false) => SLICE_TIMEOUT,
+            (false, _) => DEMAND_TIMEOUT,
         };
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+        let deadline = tokio::time::Instant::now() + timeout;
         let neighbours = self.client.neighbours();
         let (primary, _) = self.client.choose_peer(Some(&self.active_peers)).await?;
         if self.engine.check_stop() {
@@ -135,6 +168,17 @@ impl FullNodeOverlayClient {
         let Some((provider, backup)) = select_providers(probes, speculative && masterchain)? else {
             return Ok(None);
         };
+        self.download_archive_slices(provider, backup, speculative, workspace, deadline).await
+    }
+
+    async fn download_archive_slices(
+        &self,
+        provider: ArchiveProvider<Arc<Neighbour>>,
+        backup: Option<ArchiveProvider<Arc<Neighbour>>>,
+        speculative: bool,
+        workspace: Option<&Arc<ArchiveWorkspace>>,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<ArchiveDownload>> {
         download_from_providers(
             provider,
             backup,
