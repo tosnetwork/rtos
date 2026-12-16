@@ -1287,13 +1287,16 @@ pub fn parse_block_proof(map: &Map<String, Value>, block_file_hash: UInt256) -> 
                     .get_item("algorithm_id")?
                     .as_u64()
                     .ok_or_else(|| error!("algorithm_id must be an unsigned integer"))?;
+                let algorithm_id = u16::try_from(algorithm)?;
+                let signature_bytes = consensus_signature_bytes(algorithm_id)
+                    .ok_or_else(|| error!("unsupported PQ signature algorithm"))?;
                 let encoded = item.get_str("signature")?;
-                if encoded.len() != rtos_block::PQ_SIGNATURE_BYTES * 2 {
+                if encoded.len() != signature_bytes * 2 {
                     fail!("PQ signature length mismatch");
                 }
                 pairs.push(rtos_block::PqBlockSignaturePair {
                     validator_id: item.get_uint256("validator_id")?,
-                    algorithm_id: u16::try_from(algorithm)?,
+                    algorithm_id,
                     signature: hex::decode(encoded)?,
                 });
             }
