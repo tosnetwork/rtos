@@ -272,7 +272,7 @@ async fn archive_drain_read_permit_cannot_authorize_a_foreign_stopped_database()
     stop(foreign.clone()).await;
     let ops: Arc<dyn EngineOperations> = owner.clone();
     let result = std::panic::AssertUnwindSafe(async {
-        let task = spawn_archive_task(&ops, "archive foreign read boundary", async move {
+        let task = spawn_archive_task(&ops, "archive foreign read boundary", None, async move {
             let error =
                 foreign_keeper.load_state(&zero).await.err().ok_or_else(|| {
                     error!("Archive admission authorized another stopped database")
@@ -654,13 +654,13 @@ async fn archive_drain_aggregate_cancel_does_not_ack_buffered_error() {
     let release = Arc::new(Semaphore::new(0));
     let _release = ReleaseOnDrop(release.clone());
     let path = dir.path().to_path_buf();
-    let first = spawn_archive_task(&ops, "buffered archive error", async move {
+    let first = spawn_archive_task(&ops, "buffered archive error", None, async move {
         // A real filesystem error reaches the same retained result path.
         tokio::fs::read(path).await?;
         Ok(())
     })
     .unwrap();
-    let second = spawn_archive_task(&ops, "held archive sibling", {
+    let second = spawn_archive_task(&ops, "held archive sibling", None, {
         let release = release.clone();
         async move {
             release.acquire().await.unwrap().forget();
