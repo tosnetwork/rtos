@@ -41,6 +41,17 @@ pub(super) async fn wire_node_with(
     engine: Arc<MemoryBlocks>,
     limits: FullNodeRateLimits,
 ) -> WireNode {
+    wire_node_with_consumer(tag, port, shard, engine, limits, None).await
+}
+
+async fn wire_node_with_consumer(
+    tag: &str,
+    port: u16,
+    shard: &ShardIdent,
+    engine: Arc<MemoryBlocks>,
+    limits: FullNodeRateLimits,
+    consumer: Option<Arc<dyn Subscriber>>,
+) -> WireNode {
     let network = crate::test_helper::create_network(None, Some(tag), &format!("127.0.0.1:{port}"))
         .await
         .unwrap();
@@ -72,7 +83,9 @@ pub(super) async fn wire_node_with(
     ));
     let full =
         FullNodeOverlayClient::new(engine.clone(), client.clone(), shard.clone(), tasks).unwrap();
-    client.add_consumer(ShardQueryConsumer::new(service.clone(), &full).unwrap()).unwrap();
+    let consumer =
+        consumer.unwrap_or_else(|| ShardQueryConsumer::new(service.clone(), &full).unwrap());
+    client.add_consumer(consumer).unwrap();
     let key = context.stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY).unwrap().id().clone();
     WireNode { network, client, full, service, engine, key, overlay_id }
 }
@@ -708,6 +721,7 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
         let reply_id = match reply {
             DataFull::TonNode_DataFull(value) => value.id,
             DataFull::TonNode_DataFullCompressed(value) => value.id,
+            DataFull::TonNode_DataFullCompressedV2(value) => value.id,
             DataFull::TonNode_DataFullEmpty => panic!("Existing successor returned empty"),
         };
         assert_eq!(reply_id, successor);
@@ -1031,10 +1045,11 @@ async fn native_next_masterchain_batch_fixture(malformed_suffix: bool, port: u16
             assert!(nodes[0].full.test_active_peers().is_empty());
             return;
         }
+        let engine: Arc<dyn EngineOperations> = nodes[0].engine.clone();
         let mut prev = &ids[0];
         let entries = std::mem::take(&mut batch.entries);
         for (entry, expected) in entries.into_iter().zip(&ids[1..]) {
-            let (block, proof) = batch.decode(entry).unwrap();
+            let (block, proof) = batch.decode(&engine, entry, prev).await.unwrap();
             assert_eq!(block.id(), expected);
             assert_eq!(proof.id(), expected);
             assert!(!proof.is_link());
@@ -1099,6 +1114,204 @@ impl EngineOperations for BatchApplyFixture {
         assert_eq!(mc_seq_no, handle.id().seq_no());
         assert!(!pre_apply);
         self.applied.lock().unwrap().push(handle.id().clone());
+        Ok(())
+    }
+}
+
+/// The native responses and the original predecessor state are generated from
+/// retained Epoch-5 archives. The state BOC is too large for the test source tree.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires RTOS_NATIVE_V2_FIXTURES and RTOS_NATIVE_V2_PREDECESSOR"]
+async fn native_next_masterchain_v2_uses_the_just_applied_state() {
+    let dir = std::path::PathBuf::from(std::env::var_os("RTOS_NATIVE_V2_FIXTURES").unwrap());
+    let initial = std::fs::read(std::env::var_os("RTOS_NATIVE_V2_PREDECESSOR").unwrap()).unwrap();
+    let profile = rtos_api::WireProfile::T0;
+    let mut ids = Vec::new();
+    let mut entries = Vec::new();
+    let mut expected_roots = Vec::new();
+    for seq in [564911, 564912] {
+        let fixture = dir.join(format!("mc{seq}"));
+        let wire = std::fs::read(fixture.join("algorithm-2.tl")).unwrap();
+        let reply: rtos_api::ton::ton_node::DataFull = profile.deserialize_value(&wire).unwrap();
+        assert_eq!(profile.serialize(&reply).unwrap(), wire);
+        let rtos_api::ton::ton_node::DataFull::TonNode_DataFullCompressedV2(value) = &reply else {
+            panic!("C++ vector is not DataFullCompressedV2");
+        };
+        ids.push(value.id.clone());
+        entries.push(reply);
+        let state = std::fs::read(fixture.join("applied-state.boc")).unwrap();
+        let root = rtos_block::read_single_root_boc(&state).unwrap();
+        expected_roots.push(root.repr_hash().clone());
+    }
+    let entry = match &entries[0] {
+        rtos_api::ton::ton_node::DataFull::TonNode_DataFullCompressedV2(value) => value,
+        _ => unreachable!(),
+    };
+    let proof =
+        crate::block_proof::BlockProofStuff::deserialize(&entry.id, entry.proof.clone(), false)
+            .unwrap();
+    let previous = crate::block::construct_and_check_prev_stuff(
+        &proof.virtualize_block().unwrap().1,
+        &entry.id,
+        false,
+    )
+    .unwrap()
+    .1
+    .prev
+    .remove(0);
+    assert_eq!(previous.seq_no(), 564910);
+    let shard = ShardIdent::masterchain();
+    let from =
+        wire_node("wire_v2_batch_requester", 4666, &shard, Arc::new(MemoryBlocks::new(vec![])))
+            .await;
+    let to = wire_node_with_consumer(
+        "wire_v2_batch_provider",
+        4667,
+        &shard,
+        Arc::new(MemoryBlocks::new(vec![])),
+        FullNodeRateLimits::default(),
+        Some(Arc::new(V2BatchProvider { previous: previous.clone(), entries })),
+    )
+    .await;
+    connect(&from, &to);
+    let nodes = vec![from, to];
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let context = nodes[0].network.context().clone();
+        let initial = crate::shard_state::ShardStateStuff::deserialize_state(
+            previous.clone(),
+            &initial,
+            #[cfg(feature = "telemetry")]
+            &context.engine_telemetry,
+            &context.engine_allocated,
+        )
+        .unwrap();
+        let engine = Arc::new(V2BatchEngine {
+            blocks: MemoryBlocks::new(
+                ids.iter()
+                    .cloned()
+                    .map(|id| {
+                        (id, StoredBlock { has_data: true, has_proof: true, ..Default::default() })
+                    })
+                    .collect(),
+            ),
+            context,
+            state: std::sync::Mutex::new(initial),
+            decoded_from: std::sync::Mutex::new(Vec::new()),
+            applied_roots: std::sync::Mutex::new(Vec::new()),
+        });
+        let batch =
+            nodes[0].full.download_native_next_masterchain(&previous).await.unwrap().unwrap();
+        assert_eq!(batch.entries.len(), 2);
+        let applied = crate::full_node::shard_client::apply_native_masterchain_batch(
+            &(engine.clone() as Arc<dyn EngineOperations>),
+            &previous,
+            batch,
+        )
+        .await
+        .unwrap();
+        assert_eq!(applied, ids[1]);
+        assert_eq!(*engine.decoded_from.lock().unwrap(), [previous, ids[0].clone()]);
+        assert_eq!(*engine.applied_roots.lock().unwrap(), expected_roots);
+    })
+    .catch_unwind()
+    .await;
+    finish(nodes, outcome).await;
+}
+
+struct V2BatchProvider {
+    previous: BlockIdExt,
+    entries: Vec<rtos_api::ton::ton_node::DataFull>,
+}
+
+#[async_trait::async_trait]
+impl Subscriber for V2BatchProvider {
+    async fn try_consume_query(&self, query: TLObject, _: &AdnlPeers) -> Result<QueryResult> {
+        let request = match query.downcast::<DownloadNextBlocksFull>() {
+            Ok(request) => request,
+            Err(query) => return Ok(QueryResult::Rejected(query)),
+        };
+        assert_eq!(request.prev_block, self.previous);
+        QueryResult::consume(
+            rtos_api::ton::ton_node::nextblocksfull::NextBlocksFull {
+                blocks: self.entries.clone(),
+            },
+            #[cfg(feature = "telemetry")]
+            None,
+        )
+    }
+}
+
+struct V2BatchEngine {
+    blocks: MemoryBlocks,
+    context: Arc<crate::network::node_network::NetworkContext>,
+    state: std::sync::Mutex<Arc<crate::shard_state::ShardStateStuff>>,
+    decoded_from: std::sync::Mutex<Vec<BlockIdExt>>,
+    applied_roots: std::sync::Mutex<Vec<rtos_block::UInt256>>,
+}
+
+#[async_trait::async_trait]
+impl EngineOperations for V2BatchEngine {
+    fn check_stop(&self) -> bool {
+        false
+    }
+
+    fn load_shard_client_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
+        Ok(None)
+    }
+
+    fn load_block_handle(&self, id: &BlockIdExt) -> Result<Option<Arc<BlockHandle>>> {
+        self.blocks.load_block_handle(id)
+    }
+
+    async fn load_and_pin_state(
+        &self,
+        id: &BlockIdExt,
+    ) -> Result<crate::shard_states_keeper::PinnedShardStateGuard> {
+        let state = self.state.lock().unwrap().clone();
+        assert_eq!(state.block_id(), id);
+        self.decoded_from.lock().unwrap().push(id.clone());
+        Ok(crate::shard_states_keeper::PinnedShardStateGuard::from_owned_test_state(state))
+    }
+
+    async fn wait_state(
+        self: Arc<Self>,
+        id: &BlockIdExt,
+        _: Option<u64>,
+        _: bool,
+    ) -> Result<Arc<crate::shard_state::ShardStateStuff>> {
+        let state = self.state.lock().unwrap().clone();
+        assert_eq!(state.block_id(), id);
+        Ok(state)
+    }
+
+    async fn check_masterchain_proof(
+        &self,
+        proof: &crate::block_proof::BlockProofStuff,
+    ) -> Result<()> {
+        let state = self.state.lock().unwrap().clone();
+        proof.check_with_master_state(&state)
+    }
+
+    async fn apply_block(
+        self: Arc<Self>,
+        handle: &Arc<BlockHandle>,
+        block: &crate::block::BlockStuff,
+        mc_seq_no: u32,
+        pre_apply: bool,
+    ) -> Result<()> {
+        assert_eq!(handle.id(), block.id());
+        assert_eq!(mc_seq_no, block.id().seq_no());
+        assert!(!pre_apply);
+        let mut state = self.state.lock().unwrap();
+        let (root, _) = block.block()?.read_state_update()?.apply_for(state.root_cell())?;
+        self.applied_roots.lock().unwrap().push(root.repr_hash().clone());
+        *state = crate::shard_state::ShardStateStuff::from_root_cell(
+            block.id().clone(),
+            root,
+            #[cfg(feature = "telemetry")]
+            &self.context.engine_telemetry,
+            &self.context.engine_allocated,
+        )?;
         Ok(())
     }
 }

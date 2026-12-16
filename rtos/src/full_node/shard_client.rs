@@ -198,7 +198,7 @@ pub(crate) async fn apply_native_masterchain_batch(
                 }
             }
         }
-        let result = match batch.decode(entry) {
+        let result = match batch.decode(engine, entry, &accepted).await {
             Ok((block, proof)) => apply_next_master_block(engine, &accepted, block, proof).await,
             Err(error) => Err(error),
         };
