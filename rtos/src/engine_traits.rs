@@ -967,6 +967,31 @@ pub trait EngineOperations: Sync + Send {
         self.apply_persistent_state_part(id, expected_root, Arc::new(bytes), cells_index).await
     }
 
+    async fn apply_downloaded_split_persistent_state(
+        &self,
+        handle: &Arc<BlockHandle>,
+        root_hash: &UInt256,
+        parts: &[(PersistentStatePartId, UInt256)],
+        header_boc: Arc<Vec<u8>>,
+        mut cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        let mut roots = Vec::with_capacity(parts.len());
+        for (id, expected_root) in parts {
+            if id.block_id() != handle.id() {
+                return Err(error!(
+                    "Persistent state part {id} does not belong to {}",
+                    handle.id()
+                ));
+            }
+            let root;
+            (root, cells_index) =
+                self.apply_downloaded_persistent_state_part(id, expected_root, cells_index).await?;
+            roots.push(root.repr_hash().clone());
+        }
+        self.apply_persistent_state_header(handle, root_hash, &roots, header_boc).await?;
+        Ok(cells_index)
+    }
+
     async fn apply_persistent_state_header(
         &self,
         handle: &Arc<BlockHandle>,
