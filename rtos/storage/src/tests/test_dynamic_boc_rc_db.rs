@@ -275,34 +275,43 @@ async fn test_async_cells_storage_adapter() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_async_cells_storage_adapter_reports_failed_commit() -> Result<()> {
+async fn test_async_cells_storage_adapter_reports_worker_failure() -> Result<()> {
+    use rtos_block::CellsTempStorage;
+
     let temp = tempfile::tempdir()?;
-    let path = temp.path().to_str().unwrap();
-    let open = |access| -> Result<_> {
-        let db = RocksDb::new(path, "cell-storage-adapter", None, access)?;
-        Ok(Arc::new(DynamicBocDb::with_db(
-            db,
-            "cells",
-            "counters",
-            &CellsDbConfig::default(),
-            #[cfg(feature = "telemetry")]
-            Arc::new(StorageTelemetry::default()),
-            Arc::new(StorageAlloc::default()),
-        )?))
-    };
-    drop(open(AccessType::ReadWrite)?);
-    let db = open(AccessType::ReadOnly)?;
-    let cell = Cell::default();
-    let data = rtos_block::write_boc(&cell)?;
+    let db = RocksDb::new(
+        temp.path().to_str().unwrap(),
+        "cell-storage-adapter",
+        None,
+        AccessType::ReadWrite,
+    )?;
+    let boc_db = Arc::new(DynamicBocDb::with_db(
+        db,
+        "cells",
+        "counters",
+        &CellsDbConfig::default(),
+        #[cfg(feature = "telemetry")]
+        Arc::new(StorageTelemetry::default()),
+        Arc::new(StorageAlloc::default()),
+    )?);
+
+    let db = boc_db.clone();
     let adapter = tokio::task::spawn_blocking(move || -> Result<_> {
         let mut adapter = AsyncCellsStorageAdapter::new(db, vec![Default::default(); 1])?;
-        let root = BocReader::new().read_to_storage(&data, &mut adapter)?.withdraw_single_root()?;
-        assert_eq!(root.repr_hash(), cell.repr_hash());
+        let parent = get_test_tree_of_cells();
+        assert!(parent.references_count() > 0);
+        // Queue the parent without its children. The worker refuses this
+        // ordering before writing its batch.
+        adapter.store_cell(0, &parent)?;
         Ok(adapter)
     })
     .await??;
 
-    let error = adapter.finish().await.expect_err("RocksDB refused the cell write");
-    assert!(error.to_string().to_ascii_lowercase().contains("read only"), "{error:#}");
+    let error = adapter.finish().await.expect_err("the worker rejected an unsaved reference");
+    assert!(
+        error.to_string().contains("supports only cells with all references already saved"),
+        "{error:#}"
+    );
+    assert_eq!(boc_db.count(), 0);
     Ok(())
 }
