@@ -1265,13 +1265,13 @@ impl FullNodeOverlayClient {
             profile.deserialize_value_bounded(&response, limits.response_bytes)?;
         if native_quic {
             let is_link = match &data_full {
-                DataFull::TonNode_DataFull(value) => value.is_link.into(),
-                DataFull::TonNode_DataFullCompressed(value) => value.is_link.into(),
+                DataFull::TonNode_DataFull(value) => &value.is_link,
+                DataFull::TonNode_DataFullCompressed(value) => &value.is_link,
                 DataFull::TonNode_DataFullEmpty => {
                     fail!("{} does not have block {} yet", peer.id(), id);
                 }
             };
-            if is_link && id.shard().is_masterchain() {
+            if matches!(is_link, rtos_api::ton::Bool::BoolTrue) && id.shard().is_masterchain() {
                 self.active_peers.remove(peer.id());
                 fail!("{} does not have a full proof for masterchain block {}", peer.id(), id);
             }
