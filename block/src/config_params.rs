@@ -513,7 +513,8 @@ pub enum GlobalCapabilities {
     CapResolveMerkleCell      = 0x0000_0200_0000,
 }
 
-pub const SUPPORTED_VERSION: u32 = 16;
+/// The software version reported by the validator. Active rules are selected by ConfigParam 8.
+pub const SUPPORTED_VERSION: u32 = 17;
 pub const LT_ALIGN: u64 = 1_000_000;
 
 impl ConfigParams {
