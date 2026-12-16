@@ -15,7 +15,7 @@ use crate::{
     engine::Engine,
     engine_traits::EngineOperations,
     error::NodeError,
-    network::{BlockBroadcastV2, NetworkSignatureSet},
+    network::{full_node_overlay_client::NativeNextBlocks, BlockBroadcastV2, NetworkSignatureSet},
     shard_state::ShardStateStuff,
     validating_utils::{build_checked_data, fmt_block_id_short},
     validator::validator_utils::{calc_subset_for_masterchain, calc_subset_for_workchain_standard},
@@ -116,15 +116,12 @@ async fn load_master_blocks_cycle(
         if engine.check_stop() {
             break Ok(());
         }
-        if let Some(shard_client) = engine.load_shard_client_mc_block_id()? {
-            if shard_client.seq_no() < last_got_block_id.seq_no()
-                && last_got_block_id.seq_no() - shard_client.seq_no() > MC_MAX_SUPERIORITY
-            {
-                log::info!(
-                    "load_next_master_block (block {last_got_block_id}): waiting for shard client ({shard_client})");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                continue;
-            }
+        if masterchain_ahead_of_shards(engine.as_ref(), &last_got_block_id)? {
+            log::info!(
+                "load_next_master_block (block {last_got_block_id}): waiting for shard client"
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
         }
         last_got_block_id = match load_next_master_block(&engine, &last_got_block_id).await {
             Ok(id) => {
@@ -139,6 +136,12 @@ async fn load_master_blocks_cycle(
             }
         };
     }
+}
+
+fn masterchain_ahead_of_shards(engine: &dyn EngineOperations, last: &BlockIdExt) -> Result<bool> {
+    Ok(engine.load_shard_client_mc_block_id()?.is_some_and(|shard_client| {
+        last.seq_no().saturating_sub(shard_client.seq_no()) > MC_MAX_SUPERIORITY
+    }))
 }
 
 async fn load_next_master_block(
@@ -166,10 +169,61 @@ async fn load_next_master_block(
         fail!("Cannot load handle for prev block {}", prev_id)
     };
 
+    if let Some(batch) = engine.download_native_next_masterchain(prev_id).await? {
+        return apply_native_masterchain_batch(engine, prev_id, batch).await;
+    }
+
     log::debug!("load_next_master_block: downloading next block... prev: {}", prev_id);
     let (block, proof) = engine.download_next_block(prev_id).await?;
+    apply_next_master_block(engine, prev_id, block, proof).await
+}
+
+pub(crate) async fn apply_native_masterchain_batch(
+    engine: &Arc<dyn EngineOperations>,
+    prev_id: &BlockIdExt,
+    mut batch: NativeNextBlocks,
+) -> Result<BlockIdExt> {
+    let mut accepted = prev_id.clone();
+    for entry in std::mem::take(&mut batch.entries) {
+        if &accepted != prev_id {
+            if engine.check_stop() {
+                break;
+            }
+            match masterchain_ahead_of_shards(engine.as_ref(), &accepted) {
+                Ok(false) => {}
+                Ok(true) => break,
+                Err(error) => {
+                    log::warn!("Stopping masterchain batch at {accepted}: {error:#}");
+                    break;
+                }
+            }
+        }
+        let result = match batch.decode(entry) {
+            Ok((block, proof)) => apply_next_master_block(engine, &accepted, block, proof).await,
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(next) => accepted = next,
+            Err(error) if &accepted == prev_id => return Err(error),
+            Err(error) => {
+                log::warn!("Partial masterchain batch after {prev_id}, applied through {accepted}: {error:#}");
+                break;
+            }
+        }
+    }
+    Ok(accepted)
+}
+
+async fn apply_next_master_block(
+    engine: &Arc<dyn EngineOperations>,
+    prev_id: &BlockIdExt,
+    block: BlockStuff,
+    proof: BlockProofStuff,
+) -> Result<BlockIdExt> {
     log::debug!("load_next_master_block: downloaded next block {}, prev: {}", block.id(), prev_id);
-    if Some(block.id().seq_no) != prev_id.seq_no.checked_add(1) {
+    if !block.id().shard().is_masterchain_ext()
+        || Some(block.id().seq_no) != prev_id.seq_no.checked_add(1)
+    {
         fail!("Invalid next master block got: {}, prev: {}", block.id(), prev_id);
     }
 
