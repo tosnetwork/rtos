@@ -4,6 +4,7 @@
 //! "<section> <key> <value>"; no expected value in this file is hand-written.
 use super::*;
 use rtos_api::WireProfile;
+use rtos_block::UInt256;
 
 pub(super) fn cpp_lines(file: &'static str) -> impl Iterator<Item = (&'static str, &'static str)> {
     file.lines().filter_map(|line| {
