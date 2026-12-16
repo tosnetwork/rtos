@@ -46,6 +46,8 @@ pub struct ConsensusKeyStore {
     expire_at: u32,
     signatures_produced: AtomicU64,
     refused_after_expiry: AtomicU64,
+    #[cfg(unix)]
+    key_file_lock: Option<std::sync::Arc<std::fs::File>>,
 }
 
 impl ConsensusKeyStore {
@@ -74,7 +76,14 @@ impl ConsensusKeyStore {
             expire_at,
             signatures_produced: AtomicU64::new(0),
             refused_after_expiry: AtomicU64::new(0),
+            #[cfg(unix)]
+            key_file_lock: None,
         })
+    }
+    #[cfg(unix)]
+    pub(super) fn with_file_lock(mut self, lock: std::sync::Arc<std::fs::File>) -> Self {
+        self.key_file_lock = Some(lock);
+        self
     }
     pub fn generate(expire_at: u32) -> Result<Self, Error> {
         Self::generate_for_suite(MLDSA44_ALGORITHM_ID, expire_at)

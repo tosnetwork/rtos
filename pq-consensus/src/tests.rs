@@ -298,6 +298,40 @@ mod files {
         fs::write(path, [byte; 32]).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn seed_file_lock_lives_until_the_last_signer_drops() {
+        use std::os::fd::AsRawFd;
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("consensus.seed");
+        let alias = dir.path().join("alias.seed");
+        seed(&path, 107);
+        fs::hard_link(&path, &alias).unwrap();
+        let contender = fs::File::open(&path).unwrap();
+        let try_lock = || {
+            // SAFETY: the descriptor stays live throughout each call.
+            unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }
+        };
+        assert_eq!(try_lock(), 0);
+        assert!(matches!(
+            load_consensus_key(&path, 0),
+            Err(Error::KeyFile(KeyFileError::AlreadyLocked))
+        ));
+        assert_eq!(unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_UN) }, 0);
+
+        let first = load_consensus_key(&path, 0).unwrap();
+        let second = load_consensus_key(&alias, 0).unwrap();
+        assert_eq!(first.consensus_key(), second.consensus_key());
+        assert_eq!(try_lock(), -1);
+        assert_eq!(std::io::Error::last_os_error().kind(), std::io::ErrorKind::WouldBlock);
+        drop(first);
+        assert_eq!(try_lock(), -1);
+        drop(second);
+        assert_eq!(try_lock(), 0);
+    }
+
     #[test]
     fn protected_seed_refuses_links_fifo_directory_permissions_and_lengths() {
         let dir = tempfile::tempdir().unwrap();
