@@ -600,21 +600,21 @@ impl FullNodeOverlaysRouter {
         let period = std::time::Duration::from_secs(60);
         let mut refresh = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         loop {
-            tokio::select! {
-                _ = refresh.tick() => {},
-                _ = self.network.transport_config_changed() => {},
-                Ok(()) = changes.changed() => {
-                    let key = changes.borrow_and_update().clone();
-                    if let Some((id, min_split)) = key {
-                        if let Err(error) = self.update_public_overlays(&id, min_split).await {
-                            log::warn!("Native key peek overlay update: {error}");
-                        }
-                    }
-                    continue;
+            let refresh_fast_sync = tokio::select! {
+                _ = refresh.tick() => true,
+                _ = self.network.transport_config_changed() => true,
+                Ok(()) = changes.changed() => false,
+            };
+            let key = changes.borrow_and_update().clone();
+            if let Some((id, min_split)) = key {
+                if let Err(error) = self.update_public_overlays(&id, min_split).await {
+                    log::warn!("Native key peek overlay update: {error}");
                 }
             }
-            if let Err(error) = self.refresh_fast_sync_from_applied_state().await {
-                log::warn!("Fast-sync transport refresh: {error}");
+            if refresh_fast_sync {
+                if let Err(error) = self.refresh_fast_sync_from_applied_state().await {
+                    log::warn!("Fast-sync transport refresh: {error}");
+                }
             }
         }
     }
