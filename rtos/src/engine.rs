@@ -187,6 +187,7 @@ pub struct Engine {
     last_applied_mc_block_utime: AtomicU32,
     last_known_mc_block_seqno: AtomicU32,
     last_known_keyblock_seqno: AtomicU32,
+    startup_catchup_ended: AtomicBool,
     will_validate: AtomicBool,
     sync_status: AtomicU32,
     monitor_min_split: Arc<AtomicU8>,
@@ -1048,6 +1049,7 @@ impl Engine {
                     last_applied_mc_block_utime: AtomicU32::new(0),
                     last_known_mc_block_seqno: AtomicU32::new(0),
                     last_known_keyblock_seqno: AtomicU32::new(0),
+                    startup_catchup_ended: AtomicBool::new(false),
                     will_validate: AtomicBool::new(false),
                     sync_status: AtomicU32::new(0),
                     monitor_min_split,
@@ -2636,6 +2638,10 @@ impl Engine {
     }
 
     pub(crate) async fn check_sync(&self) -> Result<bool> {
+        Ok(self.startup_sync_reason()?.is_synced())
+    }
+
+    pub(crate) fn startup_sync_reason(&self) -> Result<startup_sync::SyncReason> {
         let last_applied_mc_id = if let Some(id) = self.load_last_applied_mc_block_id()? {
             id
         } else {
@@ -2646,19 +2652,27 @@ impl Engine {
         } else {
             fail!("INTERNAL ERROR: No shard client MC block set after boot");
         };
-        let reason = startup_sync::classify(
-            last_applied_mc_id.seq_no(),
-            shard_client_mc_id.seq_no(),
-            || -> Result<(u32, u32)> {
-                let handle = self.load_block_handle(&last_applied_mc_id)?.ok_or_else(|| {
-                    error!("Cannot load handle for last masterchain block {}", last_applied_mc_id)
-                })?;
-                Ok((handle.gen_utime(), self.now()))
-            },
-            || self.last_known_keyblock_seqno.load(Ordering::Relaxed),
-            || self.is_validator(),
-        )?;
-        Ok(reason.is_synced())
+        let applied_time = || -> Result<(u32, u32)> {
+            let handle = self.load_block_handle(&last_applied_mc_id)?.ok_or_else(|| {
+                error!("Cannot load handle for last masterchain block {}", last_applied_mc_id)
+            })?;
+            Ok((handle.gen_utime(), self.now()))
+        };
+        let known_key = || self.last_known_keyblock_seqno.load(Ordering::Relaxed);
+        let member = || self.is_validator();
+        let masterchain = last_applied_mc_id.seq_no();
+        let shard_client = shard_client_mc_id.seq_no();
+        if self.startup_catchup_ended.load(Ordering::Acquire) {
+            startup_sync::classify_after_catchup(
+                masterchain,
+                shard_client,
+                applied_time,
+                known_key,
+                member,
+            )
+        } else {
+            startup_sync::classify(masterchain, shard_client, applied_time, known_key, member)
+        }
     }
 
     pub fn load_pss_keeper_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
@@ -3401,6 +3415,28 @@ pub async fn run(
             // Retained source authentication and durable takeover above remain
             // prerequisites; no recovery worker receives signing authority.
             let gate = engine.finality_recovery_registry().defer_recovery_admission()?;
+            let catchup_exit = if sync_by_archives {
+                startup_sync::catchup::run(&engine, archive_prefetch).await?
+            } else {
+                None
+            };
+            let follows_blocks = if let Some(exit) = catchup_exit {
+                engine.startup_catchup_ended.store(true, Ordering::Release);
+                boot_info.last_applied_mc_block = engine
+                    .load_last_applied_mc_block_id()?
+                    .ok_or_else(|| error!("Missing masterchain cursor after startup catch-up"))?
+                    .as_ref()
+                    .clone();
+                boot_info.shard_client_mc_block = engine
+                    .load_shard_client_mc_block_id()?
+                    .ok_or_else(|| error!("Missing shard-client cursor after startup catch-up"))?
+                    .as_ref()
+                    .clone();
+                log::info!("startup catch-up ended: {exit:?}");
+                startup_sync::catchup::follows_blocks_after_exit(&engine).await?
+            } else {
+                false
+            };
             start_validator_manager_with_startup_gate(
                 Arc::clone(&engine) as Arc<dyn EngineOperations>,
                 validator_runtime,
@@ -3410,7 +3446,7 @@ pub async fn run(
             engine.ensure_retired_session_recovery().await?;
 
             // Sync by archives
-            if sync_by_archives && !engine.check_sync().await? {
+            if sync_by_archives && !follows_blocks && !engine.check_sync().await? {
                 engine.set_sync_status(Engine::SYNC_STATUS_SYNC_ARCHIVES);
                 struct Checker;
                 #[async_trait::async_trait]

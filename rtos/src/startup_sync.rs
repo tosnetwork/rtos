@@ -1,7 +1,9 @@
 // Copyright (C) 2026 TOS Blockchain Teams
 // SPDX-License-Identifier: GPL-3.0-only
 
+pub(crate) mod catchup;
 pub(crate) mod catchup_policy;
+pub(crate) mod discovery;
 
 const MAX_SHARD_CLIENT_LAG: u32 = 16;
 

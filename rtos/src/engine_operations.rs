@@ -1422,6 +1422,7 @@ impl EngineOperations for Engine {
         masterchain_seqno: u32,
         window: usize,
         speculative: bool,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Option<crate::engine_traits::ArchiveDownload>> {
         let shard = shard.unwrap_or_else(ShardIdent::masterchain);
         let workspace = self.archive_workspace();
@@ -1434,6 +1435,7 @@ impl EngineOperations for Engine {
                 window,
                 speculative,
                 workspace.as_ref(),
+                deadline,
             )
             .await
     }

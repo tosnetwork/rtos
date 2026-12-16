@@ -16,7 +16,7 @@ use crate::{
     engine_traits::{ArchiveDownload, EngineOperations},
 };
 use adnl::common::Wait;
-use rtos_block::{error, fail, BlockIdExt, Result, ShardIdent, BASE_WORKCHAIN_ID};
+use rtos_block::{error, fail, BlockIdExt, Result, ShardIdent, UInt256, BASE_WORKCHAIN_ID};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::{Debug, Display, Formatter},
@@ -113,9 +113,79 @@ struct SyncContext {
     downloads: usize,
     engine: Arc<dyn EngineOperations>,
     wait: Arc<WaitBlockWithResult>,
+    attempt_deadline: Option<tokio::time::Instant>,
+}
+
+impl SyncContext {
+    fn ensure_attempt_open(&self) -> Result<()> {
+        ensure_archive_attempt_open(self.attempt_deadline)
+    }
+}
+
+fn ensure_archive_attempt_open(deadline: Option<tokio::time::Instant>) -> Result<()> {
+    if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+        fail!("Startup archive import attempt deadline passed");
+    }
+    Ok(())
 }
 
 type WaitBlockWithResult = Wait<(u32, Result<(ArchiveContext, usize)>)>;
+
+/// Import one front archive during stale-validator startup. The caller owns this
+/// operation until the accepted writes and their shard applies have settled.
+pub(crate) async fn import_startup_archive_attempt(
+    engine: Arc<dyn EngineOperations>,
+    archive_prefetch: usize,
+    deadline: tokio::time::Instant,
+) -> Result<()> {
+    ensure_archive_attempt_open(Some(deadline))?;
+    let master = engine
+        .load_last_applied_mc_block_id()?
+        .ok_or_else(|| error!("No applied masterchain cursor for startup archive import"))?;
+    let shard_client = engine
+        .load_shard_client_mc_block_id()?
+        .ok_or_else(|| error!("No shard-client cursor for startup archive import"))?;
+    let frontier = if master.seq_no() <= shard_client.seq_no() { master } else { shard_client };
+    let next = frontier
+        .seq_no()
+        .checked_add(1)
+        .ok_or_else(|| error!("Startup archive cursor is at the end of the masterchain range"))?;
+    let shards_count = 1 << engine.get_monitor_min_split();
+    let (wait, _) = Wait::new();
+    let mut context = SyncContext {
+        concurrency: 1,
+        archive_prefetch,
+        downloads: shards_count + 1,
+        engine,
+        wait,
+        attempt_deadline: Some(deadline),
+    };
+    let mut archive = ArchiveContext {
+        absent_shards: HashMap::new(),
+        loaded_shards: HashMap::new(),
+        master: None,
+        need_shards: true,
+        shards_count,
+    };
+    loop {
+        context.ensure_attempt_open()?;
+        let (downloaded, update) = download_archives(&context, next, archive, false).await?;
+        context.downloads -= update;
+        archive = downloaded;
+        if archive.master.is_none() {
+            fail!("No masterchain archive for startup cursor {next}");
+        }
+        if !archive.has_retryable_shards() {
+            break;
+        }
+    }
+
+    import_mc_blocks(&mut context, &frontier, &archive).await?;
+    if import_shard_blocks(&mut context, next, archive).await?.is_some() {
+        fail!("Startup archive import did not complete the shard-client frontier");
+    }
+    Ok(())
+}
 
 pub(crate) async fn start_sync(
     engine: Arc<dyn EngineOperations>,
@@ -340,8 +410,14 @@ pub(crate) async fn start_sync(
     );
 
     let mut queue: Vec<(u32, ArchiveStatus)> = Vec::new();
-    let mut sync_context =
-        SyncContext { concurrency: 1, archive_prefetch, downloads: 0, engine, wait };
+    let mut sync_context = SyncContext {
+        concurrency: 1,
+        archive_prefetch,
+        downloads: 0,
+        engine,
+        wait,
+        attempt_deadline: None,
+    };
 
     'check: while !sync_context.engine.check_sync().await? {
         if is_stopped(&check_stop_sync, &sync_context.engine).await {
@@ -559,11 +635,18 @@ async fn download_archive(
     log::info!(target: TARGET, "Requesting {} for MC seq_no = {}", msg, mc_seq_no);
     let speculative =
         archive_is_speculative(shard.as_ref(), sync_context.archive_prefetch, speculative);
-    match sync_context
+    sync_context.ensure_attempt_open()?;
+    let downloaded = sync_context
         .engine
-        .download_scheduled_archive(shard, mc_seq_no, sync_context.archive_prefetch, speculative)
-        .await
-    {
+        .download_scheduled_archive(
+            shard,
+            mc_seq_no,
+            sync_context.archive_prefetch,
+            speculative,
+            sync_context.attempt_deadline,
+        )
+        .await;
+    match downloaded {
         Ok(Some(data)) => {
             log::info!(
                 target: TARGET,
@@ -643,9 +726,18 @@ async fn download_archives(
         return Ok((archive_context, 0));
     }
 
-    let results = futures::future::try_join_all(tasks).await?;
+    let results = if sync_context.attempt_deadline.is_some() {
+        // A failed join must not detach sibling downloads from this attempt.
+        futures::future::join_all(tasks)
+            .await
+            .into_iter()
+            .collect::<std::result::Result<Vec<_>, _>>()?
+    } else {
+        futures::future::try_join_all(tasks).await?
+    };
     for (shard, result) in results {
         let Ok(Some(data)) = result else { continue };
+        sync_context.ensure_attempt_open()?;
         let msg = get_archive_title(&shard);
         log::info!(target: TARGET, "Reading {msg} for MC seq_no = {mc_seq_no}");
         let maps = match read_archive_data(data).await {
@@ -734,6 +826,7 @@ async fn import_mc_blocks(
                 id.seq_no()
             );
         }
+        sync_context.ensure_attempt_open()?;
         log::debug!(target: TARGET, "Importing MC block: {id}");
         last_mc_block_id = id;
         if let Some(handle) = sync_context.engine.load_block_handle(last_mc_block_id)? {
@@ -747,7 +840,14 @@ async fn import_mc_blocks(
         let Some(entry) = maps.blocks.get(last_mc_block_id) else {
             fail!("Inconsistent blocks map: block {} is missing", last_mc_block_id.seq_no());
         };
-        save_block_owned(&sync_context.engine, last_mc_block_id, entry, true).await?;
+        save_block_owned(
+            &sync_context.engine,
+            last_mc_block_id,
+            entry,
+            true,
+            sync_context.attempt_deadline,
+        )
+        .await?;
     }
 
     log::debug!(target: TARGET, "Last applied MC seq_no = {}", last_mc_block_id.seq_no());
@@ -766,7 +866,15 @@ async fn import_shard_blocks(
         for (_, shard) in archive_context.loaded_shards.iter_mut() {
             for (id, entry) in shard.blocks.iter() {
                 if !id.is_masterchain() {
-                    save_block(&sync_context.engine, id, entry).await?;
+                    sync_context.ensure_attempt_open()?;
+                    save_block_owned(
+                        &sync_context.engine,
+                        id,
+                        entry,
+                        false,
+                        sync_context.attempt_deadline,
+                    )
+                    .await?;
                 }
             }
             maps.blocks.append(&mut shard.blocks);
@@ -774,7 +882,15 @@ async fn import_shard_blocks(
     } else {
         for (id, entry) in maps.blocks.iter() {
             if !id.is_masterchain() {
-                save_block(&sync_context.engine, id, entry).await?;
+                sync_context.ensure_attempt_open()?;
+                save_block_owned(
+                    &sync_context.engine,
+                    id,
+                    entry,
+                    false,
+                    sync_context.attempt_deadline,
+                )
+                .await?;
             }
         }
     }
@@ -795,6 +911,7 @@ async fn import_shard_blocks(
             );
             continue;
         }
+        sync_context.ensure_attempt_open()?;
         log::debug!(target: TARGET, "Importing shardchain blocks for MC block: {mc_block_id}...");
         let mc_handle = sync_context
             .engine
@@ -810,11 +927,13 @@ async fn import_shard_blocks(
             let engine = sync_context.engine.clone();
             let mc_handle = mc_handle.clone();
             let maps = maps.clone();
+            let deadline = sync_context.attempt_deadline;
             total_blocks += 1;
             bad_shards.insert(id.shard().clone());
             let task = spawn_archive_task(&engine.clone(), "archive shard import", async move {
                 #[cfg(test)]
                 archive_drain_tests::hold(&engine, 3).await?;
+                ensure_archive_attempt_open(deadline)?;
                 log::debug!(
                     target: TARGET,
                     "Importing shardchain block: {id} for MC block: {}...",
@@ -827,7 +946,11 @@ async fn import_shard_blocks(
                     }
                     if id.seq_no() == 0 {
                         log::info!(target: TARGET, "Downloading zerostate: {id}...");
-                        boot::download_zerostate(engine.as_ref(), &id).await?;
+                        if let Some(deadline) = deadline {
+                            import_startup_shard_zerostate(engine.as_ref(), &id, deadline).await?;
+                        } else {
+                            boot::download_zerostate(engine.as_ref(), &id).await?;
+                        }
                         return Ok(id);
                     }
                     log::debug!(target: TARGET, "Applying shardchain block: {id}...");
@@ -845,9 +968,13 @@ async fn import_shard_blocks(
                         }
                     };
                     if let Some(block) = block {
+                        ensure_archive_attempt_open(deadline)?;
                         engine.apply_block(&handle, &block, mc_handle.id().seq_no(), false).await?;
                         return Ok(id);
                     }
+                }
+                if deadline.is_some() {
+                    fail!("No data/proof for shard block {id} in startup archive");
                 }
                 log::warn!(
                     target: TARGET,
@@ -861,13 +988,29 @@ async fn import_shard_blocks(
             tasks.push(task)
         }
 
-        for res in futures::future::try_join_all(tasks).await?.into_iter() {
+        let settled = if sync_context.attempt_deadline.is_some() {
+            futures::future::join_all(tasks).await
+        } else {
+            futures::future::try_join_all(tasks).await?.into_iter().map(Ok).collect()
+        };
+        let mut first_join_error = None;
+        for res in settled {
+            let res = match res {
+                Ok(res) => res,
+                Err(error) => {
+                    first_join_error.get_or_insert(error);
+                    continue;
+                }
+            };
             match res.observe() {
                 Ok(id) => {
                     bad_shards.remove(id.shard());
                 }
                 Err(e) => log::error!(target: TARGET, "Cannot import archive: {e}"),
             }
+        }
+        if let Some(error) = first_join_error {
+            return Err(error);
         }
         if !bad_shards.is_empty() {
             for shard in bad_shards {
@@ -909,6 +1052,26 @@ async fn import_shard_blocks(
         sync_context.downloads + delta, sync_context.downloads,
     );
     Ok(None)
+}
+
+async fn import_startup_shard_zerostate(
+    engine: &dyn EngineOperations,
+    id: &BlockIdExt,
+    deadline: tokio::time::Instant,
+) -> Result<()> {
+    if id.is_masterchain() {
+        fail!("Unexpected masterchain zero state in startup shard archive");
+    }
+    ensure_archive_attempt_open(Some(deadline))?;
+    let (state, bytes) = tokio::time::timeout_at(deadline, engine.download_zerostate(id)).await??;
+    state.verify_zerostate(id)?;
+    if UInt256::calc_file_hash(&bytes) != id.file_hash {
+        fail!("Downloaded shard zero state differs from the pinned file hash");
+    }
+    ensure_archive_attempt_open(Some(deadline))?;
+    let (_, handle) = engine.store_zerostate(state, &bytes).await?;
+    engine.set_applied(&handle, 0).await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -987,14 +1150,6 @@ async fn read_archive_entries<R: tokio::io::AsyncRead + Send + Unpin>(
     Ok(maps)
 }
 
-async fn save_block(
-    engine: &Arc<dyn EngineOperations>,
-    block_id: &BlockIdExt,
-    entry: &BlocksEntry,
-) -> Result<(Arc<BlockHandle>, Arc<BlockStuff>, Arc<BlockProofStuff>)> {
-    save_block_owned(engine, block_id, entry, false).await
-}
-
 // Authentication is cancellation-safe and performs no writes. Once admitted, the
 // Engine owns the complete block/proof write and (for MC) normal apply operation.
 // Cancelling its observer must not strand a partially stored authenticated block.
@@ -1003,6 +1158,7 @@ async fn save_block_owned(
     block_id: &BlockIdExt,
     entry: &BlocksEntry,
     apply_mc: bool,
+    deadline: Option<tokio::time::Instant>,
 ) -> Result<(Arc<BlockHandle>, Arc<BlockStuff>, Arc<BlockProofStuff>)> {
     log::trace!(target: TARGET, "save_block: id = {}", block_id);
     let block = if let Some(ref block) = entry.block {
@@ -1019,6 +1175,7 @@ async fn save_block_owned(
     crate::block_proof::check_block_proof_pair(engine.as_ref(), block_id, &block, &proof).await?;
     #[cfg(test)]
     archive_drain_tests::hold(engine, 0).await?;
+    ensure_archive_attempt_open(deadline)?;
     let worker_engine = engine.clone();
     let block_id = block_id.clone();
     spawn_archive_task(engine, "authenticated archive block", async move {
@@ -1111,7 +1268,14 @@ pub(crate) async fn save_test_block(
     block: Arc<BlockStuff>,
     proof: Arc<BlockProofStuff>,
 ) -> Result<()> {
-    save_block(engine, id, &BlocksEntry { block: Some(block), proof: Some(proof) }).await?;
+    save_block_owned(
+        engine,
+        id,
+        &BlocksEntry { block: Some(block), proof: Some(proof) },
+        false,
+        None,
+    )
+    .await?;
     Ok(())
 }
 

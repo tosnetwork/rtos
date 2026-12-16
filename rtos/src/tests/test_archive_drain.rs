@@ -175,8 +175,17 @@ async fn maps(dir: &Path) -> BlockMaps {
 }
 async fn import_first(
     engine: Arc<dyn EngineOperations>,
+    maps: BlockMaps,
+    previous: BlockIdExt,
+) -> Result<()> {
+    import_first_before(engine, maps, previous, None).await
+}
+
+async fn import_first_before(
+    engine: Arc<dyn EngineOperations>,
     mut maps: BlockMaps,
     previous: BlockIdExt,
+    attempt_deadline: Option<tokio::time::Instant>,
 ) -> Result<()> {
     // Enter the production archive MC loop with one authenticated successor.
     maps.mc_blocks_ids = Arc::new(
@@ -187,8 +196,14 @@ async fn import_first(
             .collect(),
     );
     let (wait, _) = Wait::new();
-    let mut context =
-        SyncContext { concurrency: 1, archive_prefetch: 0, downloads: 1, engine, wait };
+    let mut context = SyncContext {
+        concurrency: 1,
+        archive_prefetch: 0,
+        downloads: 1,
+        engine,
+        wait,
+        attempt_deadline,
+    };
     let archive = ArchiveContext {
         absent_shards: Default::default(),
         loaded_shards: Default::default(),
@@ -502,8 +517,14 @@ async fn shard_archive(dir: &Path) -> ArchiveContext {
 }
 async fn import_shards(engine: Arc<dyn EngineOperations>, archive: ArchiveContext) -> Result<()> {
     let (wait, _) = Wait::new();
-    let mut context =
-        SyncContext { concurrency: 1, archive_prefetch: 0, downloads: 1, engine, wait };
+    let mut context = SyncContext {
+        concurrency: 1,
+        archive_prefetch: 0,
+        downloads: 1,
+        engine,
+        wait,
+        attempt_deadline: None,
+    };
     assert!(import_shard_blocks(&mut context, 1, archive).await?.is_none());
     Ok(())
 }
@@ -674,4 +695,40 @@ async fn archive_drain_aggregate_cancel_does_not_ack_buffered_error() {
         "{error:#}"
     );
     assert!(error.to_string().contains("Is a directory"), "{error:#}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn startup_attempt_deadline_awaits_admitted_storage() {
+    for admitted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        let engine = prepare(dir.path(), &fixture, false).await;
+        let ops: Arc<dyn EngineOperations> = engine.clone();
+        let gate = Arc::new(Gate {
+            stage: u8::from(admitted),
+            entered: Notify::new(),
+            release: Semaphore::new(0),
+        });
+        let _registration = install(&ops, &gate);
+        let maps = maps(dir.path()).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let genesis = fixture.id(0, false);
+        let worker =
+            tokio::spawn(import_first_before(ops.clone(), maps, genesis.clone(), Some(deadline)));
+        tokio::time::timeout(Duration::from_secs(4), gate.entered.notified()).await.unwrap();
+        tokio::time::sleep_until(deadline).await;
+        assert!(!worker.is_finished());
+        assert_eq!(engine.load_last_applied_mc_block_id().unwrap().unwrap().as_ref(), &genesis);
+        gate.release.add_permits(1);
+        let result = worker.await.unwrap();
+        if admitted {
+            result.unwrap();
+            assert_applied(&engine, &fixture).await;
+        } else {
+            assert!(result.unwrap_err().to_string().contains("attempt deadline passed"));
+            assert!(engine.load_block_handle(&fixture.id(1, false)).unwrap().is_none());
+        }
+        assert_eq!(engine.load_shard_client_mc_block_id().unwrap().unwrap().as_ref(), &genesis);
+        stop(engine.clone()).await;
+    }
 }

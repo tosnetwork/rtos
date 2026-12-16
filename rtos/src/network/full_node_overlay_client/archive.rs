@@ -86,34 +86,52 @@ async fn download_from_providers<
 }
 
 impl FullNodeOverlayClient {
-    pub(super) async fn download_workspace_archive(
+    pub(super) async fn download_demand_archive(
         &self,
         request: &adnl::common::TaggedTlObject,
-        workspace: &Arc<ArchiveWorkspace>,
+        workspace: Option<&Arc<ArchiveWorkspace>>,
+        attempt_deadline: Option<tokio::time::Instant>,
     ) -> Result<Option<ArchiveDownload>> {
         if self.engine.check_stop() {
             return Ok(None);
         }
-        let deadline = tokio::time::Instant::now() + DEMAND_TIMEOUT;
-        let (info, peer) = self
-            .client
-            .send_adnl_query(request, None, Some(PROBE_TIMEOUT_MS), Some(&self.active_peers))
-            .await?;
+        let now = tokio::time::Instant::now();
+        let deadline = attempt_deadline
+            .map_or(now + DEMAND_TIMEOUT, |attempt| attempt.min(now + DEMAND_TIMEOUT));
+        if deadline <= now {
+            fail!("Archive request deadline expired");
+        }
+        let metadata = self.client.send_adnl_query(
+            request,
+            None,
+            Some(PROBE_TIMEOUT_MS),
+            Some(&self.active_peers),
+        );
+        let (info, peer) = if attempt_deadline.is_some() {
+            tokio::time::timeout_at(deadline, metadata).await??
+        } else {
+            metadata.await?
+        };
         let ArchiveInfo::TonNode_ArchiveInfo(info) = info else {
             return Ok(None);
         };
         let peer_id = peer.id().clone();
+        // The per-slice network wait is bounded inside this call. Await an
+        // already started workspace append, including when its deadline passes.
         let result = self
             .download_archive_slices(
                 ArchiveProvider { peer, archive_id: info.id },
                 None,
                 false,
-                Some(workspace),
+                workspace,
                 deadline,
             )
             .await;
         if matches!(&result, Ok(Some(_))) {
             self.active_peers.remove(&peer_id);
+        }
+        if attempt_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+            fail!("Archive request deadline expired");
         }
         result
     }
