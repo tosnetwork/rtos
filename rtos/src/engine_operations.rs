@@ -894,6 +894,13 @@ impl EngineOperations for Engine {
         self.download_next_block_worker(prev_id, None).await
     }
 
+    async fn download_native_next_masterchain(
+        &self,
+        prev_id: &BlockIdExt,
+    ) -> Result<Option<crate::network::full_node_overlay_client::NativeNextBlocks>> {
+        self.overlay_client(prev_id.shard()).await?.download_native_next_masterchain(prev_id).await
+    }
+
     async fn apply_persistent_state(
         &self,
         handle: &Arc<BlockHandle>,
