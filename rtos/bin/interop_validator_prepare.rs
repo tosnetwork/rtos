@@ -14,14 +14,11 @@ use rtos::{
     network::node_network::NodeNetwork,
 };
 use rtos_block::{
-    error, fail, read_single_root_boc, Deserializable, Ed25519KeyOption, ShardIdent,
-    ShardStateUnsplit, UInt256, ZeroizingBytes,
+    error, fail, read_single_root_boc, Deserializable, Ed25519KeyOption, PqConsensusKey,
+    ShardIdent, ShardStateUnsplit, UInt256, ZeroizingBytes,
 };
-use std::{
-    fs::{self, OpenOptions},
-    io::Write,
-    path::PathBuf,
-};
+use rtos_pq_consensus::{write_consensus_key_seed, ConsensusKeyStore};
+use std::{fs, path::PathBuf};
 
 #[derive(Parser)]
 struct Args {
@@ -77,6 +74,17 @@ mod expiry_tests {
 
 fn public_seed(label: &str, member: u8) -> UInt256 {
     UInt256::calc_file_hash(format!("n6-validator-{label}-{member}").as_bytes())
+}
+
+fn local_key(runtime: &AuthenticatedSessionRuntime) -> anyhow::Result<&PqConsensusKey> {
+    let LocalRole::Validator(index) = runtime.local_role() else {
+        fail!("Prepared session admits this member as observer");
+    };
+    runtime
+        .committee()
+        .get(index as usize)
+        .and_then(|member| member.pq_key())
+        .ok_or_else(|| error!("A scheduled committee lacks the local consensus key"))
 }
 
 fn create_private_directory(path: &std::path::Path) -> anyhow::Result<()> {
@@ -193,8 +201,25 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     }
-    if !runtimes.iter().any(|(_, runtime)| runtime.shard().is_masterchain()) {
-        fail!("Public test member is absent from the explicitly scheduled masterchain committees");
+    let initial_key = runtimes
+        .iter()
+        .find(|(_, runtime)| runtime.shard().is_masterchain())
+        .map(|(_, runtime)| local_key(runtime))
+        .transpose()?
+        .ok_or_else(|| {
+            error!(
+                "Public test member is absent from the explicitly scheduled masterchain committees"
+            )
+        })?;
+    let seed = public_seed("seed", args.member);
+    let generated_key =
+        ConsensusKeyStore::from_seed_for_suite(initial_key.algorithm_id, seed.as_slice(), 0)?
+            .consensus_key()
+            .clone();
+    for (_, runtime) in &runtimes {
+        if local_key(runtime)? != &generated_key {
+            fail!("A scheduled committee records another consensus key for this member");
+        }
     }
     // Bind the fresh database before creating any session namespaces. Hold the
     // same production network lock throughout offline provisioning.
@@ -202,16 +227,7 @@ async fn main() -> anyhow::Result<()> {
     let custody = root.join("consensus-keys");
     create_private_directory(&custody)?;
     let key_file = custody.join("public-test-seed");
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&key_file)?;
-    file.write_all(public_seed("seed", args.member).as_slice())?;
-    file.sync_all()?;
+    write_consensus_key_seed(&key_file, generated_key.algorithm_id, seed.as_array())?;
     // The node loads exactly this binding into custody at startup; refuse to
     // write one it would refuse.
     let pq_consensus = rtos::pq_consensus_config::PqConsensusConfig {
@@ -234,16 +250,11 @@ async fn main() -> anyhow::Result<()> {
         .get(&key_file)
         .copied()
         .ok_or_else(|| error!("The prepared consensus key was not loaded"))?;
+    if &key_id != generated_key.key_id.as_array() {
+        fail!("Loaded consensus key differs from the scheduled member");
+    }
     let mut sessions = Vec::new();
     for (phase, runtime) in runtimes {
-        let LocalRole::Validator(index) = runtime.local_role() else {
-            fail!("Prepared session admits this member as observer");
-        };
-        if runtime.committee()[index as usize].pq_key().map(|key| *key.key_id.as_array())
-            != Some(key_id)
-        {
-            fail!("A scheduled committee records another consensus key for this member");
-        }
         let namespace = PathBuf::from(
             runtime.runtime_directory(
                 root.join("node_db/catchains")
@@ -292,6 +303,7 @@ async fn main() -> anyhow::Result<()> {
             "local_adnl":hex::encode(transport.id().data()),"zerostate":zero.to_string(),
             "sessions":sessions,"signer_expire_at":expire_at,
             "consensus_key_file":key_file,"consensus_key_id":hex::encode(key_id),
+            "consensus_key_algorithm":generated_key.algorithm_id,
             "active_voting_qualified":false
         }))?,
     )?;

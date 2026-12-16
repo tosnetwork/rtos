@@ -2,6 +2,7 @@
 
 PREVIOUS_CPP_REVISION = "881240331ee48a291b96d73f8b8b93bae005ace0"
 ACTIVE_CPP_REVISION = "ae2f4f74cfd86293900e36b982a892ad5f9debe4"
+V17_CPP_REVISION = "5e1418b62a5663e28269bf7139fba97f408789d2"
 PREVIOUS_ACTIVE_CPP_REVISION = "7e61bf80e2f6cd1f07c2eb6dd4e9a3bcf034b885"
 HISTORICAL_CPP_REVISIONS = frozenset(
     {
@@ -21,6 +22,7 @@ def require_cpp_baseline(revision, profile=None):
     expected = ACTIVE_CPP_REVISION if profile is None else profile["cpp_revision"]
     if revision != expected or expected not in HISTORICAL_CPP_REVISIONS | {
         ACTIVE_CPP_REVISION,
+        V17_CPP_REVISION,
     }:
         raise ValueError("C++ snapshot must match the explicitly pinned baseline")
 
@@ -28,6 +30,7 @@ def require_cpp_baseline(revision, profile=None):
 def configure_auth_namespace(config, profile):
     if profile["cpp_revision"] not in {
         ACTIVE_CPP_REVISION,
+        V17_CPP_REVISION,
         PREVIOUS_CPP_REVISION,
         PREVIOUS_ACTIVE_CPP_REVISION,
         "ed8e0a80bdafede324d97b041fa4174e0a5dce33",

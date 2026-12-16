@@ -18,7 +18,11 @@ import urllib.request
 from pathlib import Path
 
 from binary_identity import require_rust_revision
-from cpp_baseline import configure_auth_namespace, require_cpp_baseline
+from cpp_baseline import (
+    V17_CPP_REVISION,
+    configure_auth_namespace,
+    require_cpp_baseline,
+)
 from quorum_profile import (
     check_committee_weights,
     install_matrix_weights,
@@ -462,6 +466,12 @@ async def run(args, root, snapshot, artifacts):
         network.config.shard_validators = profile["shard_validators"]
         network.config.global_id = profile["global_id"]
         network.config.global_version = profile["global_version"]
+        suites = profile.get("validator_consensus_algorithms")
+        if suites is not None:
+            suite_bits = {1: 1, 5: 4, 6: 2}
+            network.config.pq_consensus_suites = sum(
+                {suite_bits[suite] for suite in suites}
+            )
         network.config.genesis_time = profile["genesis_time"]
         network.config.genesis_wallet_seed = hashlib.sha256(
             profile["genesis_wallet_seed_label"].encode()
@@ -487,9 +497,11 @@ async def run(args, root, snapshot, artifacts):
                 )
             )
             node = network.create_full_node(validator_key=transport)
+            suite_option = {} if suites is None else {"algorithm_id": suites[i]}
             node.make_initial_pq_validator(
                 hashlib.sha256(f"n6-validator-id-{i}".encode()).digest(),
                 hashlib.sha256(f"n6-validator-seed-{i}".encode()).digest(),
+                **suite_option,
             )
             node.announce_to(dht)
             members.append(node)
@@ -1204,10 +1216,10 @@ def require_history_scope(args, member_count):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", type=Path, required=True)
-    parser.add_argument("--rust-node", type=Path, required=True)
-    parser.add_argument("--validator-preparer", type=Path, required=True)
-    parser.add_argument("--block-checker", type=Path, required=True)
-    parser.add_argument("--rust-revision", required=True)
+    parser.add_argument("--rust-node", type=Path)
+    parser.add_argument("--validator-preparer", type=Path)
+    parser.add_argument("--block-checker", type=Path)
+    parser.add_argument("--rust-revision")
     parser.add_argument("--cpp-count", type=int, choices=range(7), required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--base-port", type=int, default=55700)
@@ -1244,12 +1256,32 @@ def main():
     )
     args = parser.parse_args()
     args.snapshot = args.snapshot.resolve()
-    for name in ["rust_node", "validator_preparer", "block_checker"]:
-        setattr(args, name, getattr(args, name).resolve())
+    rust_programs = ("rust_node", "validator_preparer", "block_checker")
+    if not args.prepare_genesis_only and (
+        args.rust_revision is None
+        or any(getattr(args, name) is None for name in rust_programs)
+    ):
+        parser.error(
+            "A live run requires the Rust revision, node, validator preparer and block checker"
+        )
+    for name in rust_programs:
+        if (path := getattr(args, name)) is not None:
+            setattr(args, name, path.resolve())
     manifest = json.loads((args.snapshot / "manifest.json").read_text())
     args.genesis_profile = args.genesis_profile.resolve()
     profile = json.loads(args.genesis_profile.read_text())
     member_count = matrix_committee_size(profile, args.cpp_count)
+    suites = profile.get("validator_consensus_algorithms")
+    if suites is not None and (
+        profile["cpp_revision"] != V17_CPP_REVISION
+        or profile["global_version"] != 17
+        or not isinstance(suites, list)
+        or len(suites) != member_count
+        or any(type(suite) is not int or suite not in (1, 5, 6) for suite in suites)
+    ):
+        parser.error(
+            "The v17 profile requires one supported consensus suite ID per validator"
+        )
     if (args.deploy_workchain_account or args.deploy_roundtrip) and (
         member_count != 4
         or args.cpp_count < 1
@@ -1266,15 +1298,15 @@ def main():
     matrix_weights(profile, args.cpp_count)
     matrix_threshold_plan(profile, args.cpp_count)
     if (
-        member_count != 4
+        (member_count != 4 or suites is not None)
         and not args.prepare_genesis_only
         and not (args.verify_certificates and args.verify_workchain)
     ):
         raise SystemExit(
-            "Full active three/six matrix requires certificates and workchain state checks"
+            "The active matrix requires certificates and workchain state checks for this profile"
         )
     if (
-        member_count != 4
+        (member_count != 4 or suites is not None)
         and not args.prepare_genesis_only
         and any(
             profile.get(key) is None
@@ -1290,7 +1322,10 @@ def main():
     ):
         raise SystemExit("Frozen Genesis profile does not match this baseline")
     require_cpp_baseline(manifest["cpp_source_commit"], profile)
-    require_rust_revision(args.rust_node, args.rust_revision)
+    if args.rust_node is not None:
+        if args.rust_revision is None:
+            parser.error("--rust-node requires --rust-revision")
+        require_rust_revision(args.rust_node, args.rust_revision)
     artifacts = {
         str(path): digest(path)
         for path in [
@@ -1300,6 +1335,7 @@ def main():
             Path(__file__).with_name("cpp_baseline.py"),
             Path(__file__).with_name("binary_identity.py"),
         ]
+        if path is not None
     }
     if args.deploy_roundtrip:
         helper = Path(__file__).with_name("roundtrip_fixture.py")
