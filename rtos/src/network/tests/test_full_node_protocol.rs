@@ -208,11 +208,12 @@ impl MemoryBlocks {
 
 #[async_trait::async_trait]
 impl EngineOperations for MemoryBlocks {
-    async fn key_block_provider_view(&self) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
+    async fn key_block_provider_state(&self) -> Result<Arc<ShardStateStuff>> {
         self.key_provider_state
             .lock()
             .unwrap()
-            .clone()
+            .as_ref()
+            .map(|(_, state)| state.clone())
             .ok_or_else(|| error!("Key blocks not ready"))
     }
 
