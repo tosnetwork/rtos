@@ -40,6 +40,7 @@ const SHARD_RETRIES: u8 = 10;
 // drain ownership for one database, not block/source authentication authority.
 tokio::task_local! {
     static ARCHIVE_READ_OWNER: Option<Arc<crate::internal_db::InternalDb>>;
+    static STARTUP_APPLY_DEADLINE: Option<tokio::time::Instant>;
 }
 
 pub(crate) struct ArchiveReadPermit {
@@ -58,13 +59,20 @@ pub(crate) fn archive_read_permit() -> Option<ArchiveReadPermit> {
         .flatten()
 }
 
-// Parent apply uses joined child tasks to bound the native stack. Transfer
-// only the originating archive read capability across that task boundary.
+pub(crate) fn startup_apply_deadline() -> Option<tokio::time::Instant> {
+    STARTUP_APPLY_DEADLINE.try_with(|deadline| *deadline).ok().flatten()
+}
+
+// Carry the archive read permit and the startup network deadline to joined
+// parent tasks. The permit remains tied to the original database.
 pub(crate) async fn scope_archive_read<T>(
     permit: Option<ArchiveReadPermit>,
+    deadline: Option<tokio::time::Instant>,
     future: impl std::future::Future<Output = T>,
 ) -> T {
-    ARCHIVE_READ_OWNER.scope(permit.map(|permit| permit.db), future).await
+    ARCHIVE_READ_OWNER
+        .scope(permit.map(|permit| permit.db), STARTUP_APPLY_DEADLINE.scope(deadline, future))
+        .await
 }
 
 #[async_trait::async_trait]
@@ -930,61 +938,69 @@ async fn import_shard_blocks(
             let deadline = sync_context.attempt_deadline;
             total_blocks += 1;
             bad_shards.insert(id.shard().clone());
-            let task = spawn_archive_task(&engine.clone(), "archive shard import", async move {
-                #[cfg(test)]
-                archive_drain_tests::hold(&engine, 3).await?;
-                ensure_archive_attempt_open(deadline)?;
-                log::debug!(
-                    target: TARGET,
-                    "Importing shardchain block: {id} for MC block: {}...",
-                    mc_handle.id()
-                );
-                if let Some(handle) = engine.load_block_handle(&id)? {
-                    if handle.is_applied() {
-                        log::debug!(target: TARGET, "Skipped already applied block: {id}");
-                        return Ok(id);
-                    }
-                    if id.seq_no() == 0 {
-                        log::info!(target: TARGET, "Downloading zerostate: {id}...");
-                        if let Some(deadline) = deadline {
-                            import_startup_shard_zerostate(engine.as_ref(), &id, deadline).await?;
-                        } else {
-                            boot::download_zerostate(engine.as_ref(), &id).await?;
+            let task = spawn_archive_task(
+                &engine.clone(),
+                "archive shard import",
+                deadline,
+                async move {
+                    #[cfg(test)]
+                    archive_drain_tests::hold(&engine, 3).await?;
+                    ensure_archive_attempt_open(deadline)?;
+                    log::debug!(
+                        target: TARGET,
+                        "Importing shardchain block: {id} for MC block: {}...",
+                        mc_handle.id()
+                    );
+                    if let Some(handle) = engine.load_block_handle(&id)? {
+                        if handle.is_applied() {
+                            log::debug!(target: TARGET, "Skipped already applied block: {id}");
+                            return Ok(id);
                         }
-                        return Ok(id);
-                    }
-                    log::debug!(target: TARGET, "Applying shardchain block: {id}...");
-                    let block = match maps.blocks.get(&id) {
-                        Some(entry) => match entry.block {
-                            Some(ref block) => Some(block.as_ref().clone()),
-                            None => engine.load_block(&handle).await.ok(),
-                        },
-                        None => {
-                            log::warn!(
-                                target: TARGET,
-                                "Shard block is not found in the package: {id}"
-                            );
-                            engine.load_block(&handle).await.ok()
+                        if id.seq_no() == 0 {
+                            log::info!(target: TARGET, "Downloading zerostate: {id}...");
+                            if let Some(deadline) = deadline {
+                                import_startup_shard_zerostate(engine.as_ref(), &id, deadline)
+                                    .await?;
+                            } else {
+                                boot::download_zerostate(engine.as_ref(), &id).await?;
+                            }
+                            return Ok(id);
                         }
-                    };
-                    if let Some(block) = block {
-                        ensure_archive_attempt_open(deadline)?;
-                        engine.apply_block(&handle, &block, mc_handle.id().seq_no(), false).await?;
-                        return Ok(id);
+                        log::debug!(target: TARGET, "Applying shardchain block: {id}...");
+                        let block = match maps.blocks.get(&id) {
+                            Some(entry) => match entry.block {
+                                Some(ref block) => Some(block.as_ref().clone()),
+                                None => engine.load_block(&handle).await.ok(),
+                            },
+                            None => {
+                                log::warn!(
+                                    target: TARGET,
+                                    "Shard block is not found in the package: {id}"
+                                );
+                                engine.load_block(&handle).await.ok()
+                            }
+                        };
+                        if let Some(block) = block {
+                            ensure_archive_attempt_open(deadline)?;
+                            engine
+                                .apply_block(&handle, &block, mc_handle.id().seq_no(), false)
+                                .await?;
+                            return Ok(id);
+                        }
                     }
-                }
-                if deadline.is_some() {
-                    fail!("No data/proof for shard block {id} in startup archive");
-                }
-                log::warn!(
-                    target: TARGET,
-                    "Shard block {id} is not found either in the package or among \
-                    unapplied blocks. Will try to download it directly"
-                );
-                absent_blocks.fetch_add(1, Ordering::Relaxed);
-                engine.download_and_apply_block(&id, mc_handle.id().seq_no(), false).await?;
-                Ok(id)
-            })?;
+                    if deadline.is_some() {
+                        fail!("No data/proof for shard block {id} in startup archive");
+                    }
+                    log::warn!(
+                        target: TARGET,
+                        "Shard block {id} is not found either in the package or among \
+                        unapplied blocks. Will try to download it directly"
+                    );
+                    absent_blocks.fetch_add(1, Ordering::Relaxed);
+                    engine.download_and_apply_block(&id, mc_handle.id().seq_no(), false).await?;
+                    Ok(id)
+                },
+            )?;
             tasks.push(task)
         }
 
@@ -1178,7 +1194,7 @@ async fn save_block_owned(
     ensure_archive_attempt_open(deadline)?;
     let worker_engine = engine.clone();
     let block_id = block_id.clone();
-    spawn_archive_task(engine, "authenticated archive block", async move {
+    spawn_archive_task(engine, "authenticated archive block", deadline, async move {
         let engine = worker_engine.clone();
         let handle = engine.store_block(&block).await?.to_non_created().ok_or_else(|| {
             error!("INTERNAL ERROR: mismatch in block {} store result during sync", block_id)
@@ -1221,6 +1237,7 @@ impl<T> ArchiveTaskResult<T> {
 fn spawn_archive_task<T: Send + 'static>(
     engine: &Arc<dyn EngineOperations>,
     name: &'static str,
+    deadline: Option<tokio::time::Instant>,
     future: impl std::future::Future<Output = Result<T>> + Send + 'static,
 ) -> Result<impl std::future::Future<Output = Result<ArchiveTaskResult<T>>> + Send + 'static> {
     let (sent, received) = tokio::sync::oneshot::channel();
@@ -1236,7 +1253,8 @@ fn spawn_archive_task<T: Send + 'static>(
             tokio::spawn(async move {
                 // The registration factory runs only after service admission.
                 // Capture the matching permit before any blocking-read hop.
-                let result = ARCHIVE_READ_OWNER.scope(read_owner, future).await;
+                let permit = read_owner.map(|db| ArchiveReadPermit { db });
+                let result = scope_archive_read(permit, deadline, future).await;
                 let failure = result.as_ref().err().map(|error| format!("{error:#}"));
                 let _ = sent.send(result);
                 if observed.await.is_err() {

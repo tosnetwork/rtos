@@ -1922,7 +1922,21 @@ impl Engine {
                 let (attempts, timeout) =
                     if pre_apply { (Some(10), Some((50, 15, 500))) } else { (None, None) };
 
-                self.download_block_with_policy(id, attempts, timeout).await?
+                if let Some(deadline) = crate::sync::startup_apply_deadline() {
+                    if tokio::time::Instant::now() >= deadline {
+                        fail!("Startup archive parent download deadline passed");
+                    }
+                    // Bound the network operation separately from its later stores.
+                    Some(
+                        tokio::time::timeout_at(
+                            deadline,
+                            self.download_block_worker(id, attempts, timeout),
+                        )
+                        .await??,
+                    )
+                } else {
+                    self.download_block_with_policy(id, attempts, timeout).await?
+                }
             };
 
             if let Some((block, proof)) = block_n_proof {
@@ -1931,6 +1945,11 @@ impl Engine {
                 let now = std::time::Instant::now();
                 crate::block_proof::check_block_proof_pair(self.as_ref(), id, &block, &proof)
                     .await?;
+                if crate::sync::startup_apply_deadline()
+                    .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+                {
+                    fail!("Startup archive parent admission deadline passed");
+                }
                 let handle = self.store_block(&block).await?;
                 let handle =
                     if let Some(handle) = handle.to_non_created() { handle } else { continue };

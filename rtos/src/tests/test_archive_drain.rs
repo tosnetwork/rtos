@@ -732,3 +732,20 @@ async fn startup_attempt_deadline_awaits_admitted_storage() {
         stop(engine.clone()).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn startup_parent_apply_respects_expired_download_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let engine = prepare(dir.path(), &fixture, false).await;
+    let block = fixture.id(1, false);
+    let result = scope_archive_read(
+        None,
+        Some(tokio::time::Instant::now()),
+        engine.clone().download_and_apply_block_worker(&block, 1, false, 1),
+    )
+    .await;
+    assert!(result.unwrap_err().to_string().contains("parent download deadline passed"));
+    assert!(engine.load_block_handle(&block).unwrap().is_none());
+    stop(engine.clone()).await;
+}

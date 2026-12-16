@@ -65,7 +65,8 @@ async fn check_prev_blocks(
         let engine = engine.clone();
         let id = id.clone();
         let read_permit = crate::sync::archive_read_permit();
-        tasks.spawn(crate::sync::scope_archive_read(read_permit, async move {
+        let deadline = crate::sync::startup_apply_deadline();
+        tasks.spawn(crate::sync::scope_archive_read(read_permit, deadline, async move {
             let result = engine
                 .download_and_apply_block_internal(&id, mc_seq_no, pre_apply, recursion_depth + 1)
                 .await;
