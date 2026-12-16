@@ -1015,9 +1015,10 @@ async fn governance_votes_bind_the_original_cp34_and_current_key() {
         rpc::engine::validator::{CreateComplaintVote, CreateProposalVote},
     };
     use rtos_block::{
-        pq_bytes::unpack_pq_bytes, read_single_root_boc, BuilderData, ConfigParam35, ConfigParam8,
-        ConfigParamEnum, ConfigParams, GlobalVersion, IBitstring, PqConsensusPolicy, Serializable,
-        SliceData, ValidatorDescr, ValidatorSet, MLDSA65_ALGORITHM_ID,
+        consensus_suite_bit, pq_bytes::unpack_pq_bytes, read_single_root_boc, BuilderData,
+        ConfigParam35, ConfigParam8, ConfigParamEnum, ConfigParams, GlobalVersion, IBitstring,
+        PqConsensusPolicy, Serializable, SliceData, ValidatorDescr, ValidatorSet,
+        MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID,
     };
     use rtos_pq_consensus::{
         ConsensusKeyStore, PqConsensusCustody, CONFIG_VOTE_CONTEXT, ELECTION_CONTEXT,
@@ -1073,7 +1074,9 @@ async fn governance_votes_bind_the_original_cp34_and_current_key() {
             global_version: GlobalVersion { version: 17, capabilities: 0 },
         }))
         .unwrap();
-    config.set_config(ConfigParamEnum::ConfigParam49(PqConsensusPolicy { suites: 3 })).unwrap();
+    let suites =
+        consensus_suite_bit(MLDSA44_ALGORITHM_ID) | consensus_suite_bit(MLDSA65_ALGORITHM_ID);
+    config.set_config(ConfigParamEnum::ConfigParam49(PqConsensusPolicy { suites })).unwrap();
     // Use the original inline-dictionary ValidatorSet constructor. Serializing
     // the decoded set would instead produce the extended constructor.
     let canonical_set = cp34.serialize().unwrap();
@@ -1096,6 +1099,23 @@ async fn governance_votes_bind_the_original_cp34_and_current_key() {
     let other_set = config.raw_config_cell(35).unwrap().unwrap().repr_hash().clone();
     assert_ne!(other_set, set_id);
     assert_ne!(canonical_hash, set_id);
+    // Exercise the production admission check on the original dictionary, at
+    // an unchanged policy boundary where no retirement accounts are needed.
+    config.validate_consensus_signature_transition(&config, None).unwrap();
+    assert_eq!(config.raw_config_cell(34).unwrap().unwrap().repr_hash(), &set_id);
+    let mut without_current_suite = config.clone();
+    without_current_suite
+        .set_config(ConfigParamEnum::ConfigParam49(PqConsensusPolicy {
+            suites: consensus_suite_bit(MLDSA44_ALGORITHM_ID)
+                | consensus_suite_bit(MLDSA87_ALGORITHM_ID),
+        }))
+        .unwrap();
+    let denial = without_current_suite
+        .validate_consensus_signature_transition(&without_current_suite, None)
+        .unwrap_err();
+    assert!(denial
+        .to_string()
+        .contains("ConfigParam 34 has a disallowed consensus signature suite"));
     let active = custody_state(
         -239,
         crate::test_helper::GenMasterStateParams { config, ..Default::default() },
