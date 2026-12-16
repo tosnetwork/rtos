@@ -551,8 +551,8 @@ impl EngineOperations for Engine {
         }
     }
 
-    async fn key_block_provider_view(&self) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
-        Engine::key_block_provider_view(self).await
+    async fn key_block_provider_state(&self) -> Result<Arc<ShardStateStuff>> {
+        Engine::key_block_provider_state(self).await
     }
 
     async fn native_key_peek(&self) -> Result<Option<(BlockIdExt, Option<u8>)>> {

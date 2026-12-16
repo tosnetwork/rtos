@@ -2096,7 +2096,7 @@ impl Engine {
         use crate::block_proof::BootstrapAuthority;
 
         let started = std::time::Instant::now();
-        let (anchor, _) = self.key_block_provider_view().await?;
+        let anchor = self.native_key_peek_anchor().await?;
         let overlay_started = std::time::Instant::now();
         let client = self.overlay_client(&ShardIdent::masterchain()).await?;
         log::debug!(
@@ -2176,9 +2176,7 @@ impl Engine {
         Ok(Some((id, min_split)))
     }
 
-    pub(crate) async fn key_block_provider_view(
-        &self,
-    ) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
+    async fn native_key_peek_anchor(&self) -> Result<BlockIdExt> {
         let (mut known_key, applied_id) = {
             let publication = self.mc_head_publication.lock().await;
             let known_key = publication.clone().ok_or_else(|| error!("Key blocks not ready"))?;
@@ -2191,7 +2189,21 @@ impl Engine {
         // An archive replay can republish an already-applied cursor. Use that
         // state's authenticated key reference, never the MC cursor's height.
         Self::advance_key_block_tip(&mut known_key, &state.last_keyblock_id()?)?;
-        Ok((known_key, state))
+        Ok(known_key)
+    }
+
+    /// Serving GetNextKeyBlocks uses the applied masterchain snapshot. The
+    /// independently verified discovery frontier only drives outbound peeks.
+    pub(crate) async fn key_block_provider_state(&self) -> Result<Arc<ShardStateStuff>> {
+        let applied_id = {
+            let publication = self.mc_head_publication.lock().await;
+            if publication.is_none() {
+                fail!("Key blocks not ready");
+            }
+            self.load_last_applied_mc_block_id()?
+                .ok_or_else(|| error!("No applied masterchain state for key blocks"))?
+        };
+        self.load_state(&applied_id).await
     }
 
     /// AUTH admission of a masterchain block about to be adopted; the caller holds
