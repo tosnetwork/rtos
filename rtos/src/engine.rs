@@ -2634,6 +2634,10 @@ impl Engine {
         .await
     }
 
+    fn masterchain_is_fresh(gen_utime: u32, now: u32) -> bool {
+        u64::from(gen_utime) + 80 > u64::from(now)
+    }
+
     pub(crate) async fn check_sync(&self) -> Result<bool> {
         let last_applied_mc_id = if let Some(id) = self.load_last_applied_mc_block_id()? {
             id
@@ -2652,7 +2656,7 @@ impl Engine {
         let last_mc_handle = self.load_block_handle(&last_applied_mc_id)?.ok_or_else(|| {
             error!("Cannot load handle for last masterchain block {}", last_applied_mc_id)
         })?;
-        if last_mc_handle.gen_utime() + 600 > self.now() {
+        if Self::masterchain_is_fresh(last_mc_handle.gen_utime(), self.now()) {
             return Ok(true);
         }
 
