@@ -1408,20 +1408,20 @@ async fn test_monitor_history_authenticates_before_storage_and_resumes() {
     let (mut engine, data) = monitor_fixture();
     let mut history = None;
     engine.proofs[2] = bootstrap_fixture_proof(&data["cases"][2], true, true);
-    assert!(advance_monitor_history(&engine, &mut history).await.is_err());
+    assert!(advance_monitor_history(&engine, &mut history, true).await.is_err());
     assert_eq!(history.as_ref().unwrap().id(), engine.proofs[1].id());
     assert_eq!(*engine.stored.lock(), vec![engine.proofs[1].id().clone()]);
     assert!(engine.published.lock().is_empty());
     engine.proofs[2] = bootstrap_fixture_proof(&data["cases"][2], true, false);
-    advance_monitor_history(&engine, &mut history).await.unwrap();
+    advance_monitor_history(&engine, &mut history, true).await.unwrap();
     assert_eq!(history.as_ref().unwrap().id(), engine.proofs[2].id());
     assert_eq!(history.as_ref().unwrap().anchor(), &engine.pin);
     assert_eq!(engine.stored.lock().len(), 2);
-    advance_monitor_history(&engine, &mut history).await.unwrap();
+    advance_monitor_history(&engine, &mut history, true).await.unwrap();
     assert_eq!(engine.stored.lock().len(), 2);
     assert_eq!(*engine.published.lock(), vec![engine.proofs[2].id().clone()]);
     engine.pin.file_hash = rtos_block::UInt256::from([77; 32]);
-    assert!(advance_monitor_history(&engine, &mut history).await.is_err());
+    assert!(advance_monitor_history(&engine, &mut history, true).await.is_err());
     assert!(history.is_none(), "Changed pin must discard previous authority");
     assert_eq!(engine.stored.lock().len(), 2);
 }
@@ -1448,7 +1448,7 @@ async fn test_monitor_history_rejects_untrusted_successors_before_storage() {
             _ => unreachable!(),
         }
         let mut history = None;
-        let result = advance_monitor_history(&engine, &mut history).await;
+        let result = advance_monitor_history(&engine, &mut history, true).await;
         assert!(result.is_err(), "monitor mutation {mutation} accepted");
         assert!(engine.stored.lock().is_empty(), "monitor mutation {mutation} reached storage");
         assert_eq!(history.as_ref().unwrap().id(), &engine.pin);
@@ -1488,13 +1488,13 @@ async fn test_monitor_history_starts_from_complete_zerostate_pin() {
         .collect();
     engine.advertised = engine.proofs.iter().map(|p| p.id().clone()).collect();
     let mut history = None;
-    advance_monitor_history(&engine, &mut history).await.unwrap();
+    advance_monitor_history(&engine, &mut history, true).await.unwrap();
     assert_eq!(history.as_ref().unwrap().id(), engine.proofs[1].id());
     assert_eq!(history.as_ref().unwrap().anchor(), &engine.pin);
     assert_eq!(engine.stored.lock().len(), 2);
     assert_eq!(*engine.published.lock(), vec![engine.proofs[1].id().clone()]);
     engine.pin.file_hash = UInt256::from([88; 32]);
-    assert!(advance_monitor_history(&engine, &mut history).await.is_err());
+    assert!(advance_monitor_history(&engine, &mut history, true).await.is_err());
     assert!(history.is_none());
     assert_eq!(engine.stored.lock().len(), 2);
 }
@@ -1507,9 +1507,13 @@ async fn test_monitor_history_rejects_foreign_cached_authority() {
     );
     engine.pin.file_hash = rtos_block::UInt256::from([99; 32]);
     engine.advertised.clear();
-    assert!(crate::network::full_node_overlays::advance_monitor_history(&engine, &mut history)
-        .await
-        .is_err());
+    assert!(crate::network::full_node_overlays::advance_monitor_history(
+        &engine,
+        &mut history,
+        true
+    )
+    .await
+    .is_err());
     assert!(history.is_none());
     assert!(engine.stored.lock().is_empty());
 }

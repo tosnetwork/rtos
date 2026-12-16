@@ -585,6 +585,10 @@ pub trait EngineOperations: Sync + Send {
 
     /// Publish a key block only after authenticating its full proof against
     /// the previously admitted authority.
+    async fn native_key_peek(&self) -> Result<Option<(BlockIdExt, Option<u8>)>> {
+        Ok(None)
+    }
+
     async fn publish_verified_key_block(&self, _id: &BlockIdExt) -> Result<()> {
         Ok(())
     }
