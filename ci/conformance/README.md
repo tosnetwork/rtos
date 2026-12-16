@@ -1,7 +1,7 @@
 # Shared conformance target
 
-The formal conformance reference is pinned by `REFERENCE` to clean TOS
-`ae2f4f74cfd86293900e36b982a892ad5f9debe4`. Use the maintained entry point to
+The shared vector suite is pinned by `VECTOR_REFERENCE` to clean TOS
+`5e1418b62a5663e28269bf7139fba97f408789d2`. Use the maintained entry point to
 build all 11 adapters and execute the shared vectors plus local regressions:
 
 ```sh
@@ -60,10 +60,9 @@ generation revision and are rechecked with the clean current C++ CLI. Use the
 shared `regenerate` command on the fixture and retain updated build/filler
 provenance when refreshing it.
 
-The shared pin and active interop baseline both use TOS ae2f4f74.
-Three native fixtures record the pin and their tests require it to equal
-`REFERENCE`, so moving the pin means regenerating or re-verifying them with
-the pinned clean C++ build: `collator_size_limits_reference.py` writes
+The native runtime capture pin and active interop profile use TOS `ae2f4f74`.
+Advance `REFERENCE` after qualifying these fixtures against the new clean C++
+build. `collator_size_limits_reference.py` writes
 `rtos/src/tests/data/collator-size-limits-migrations.json`,
 `generate_gc_history_fixture.py` writes `signed.json` for
 `rtos/src/full_node/finality/testdata/native-gc-history.json`, and
@@ -557,9 +556,11 @@ and `RTOS_CFG_CORPUS_OUT` pointing outside Git, then use
 retained storage. The script checks the clean reference commit against `REFERENCE`
 and never uses Rust effects to fill expectations.
 
-The suite source and frozen vectors are pinned by `REFERENCE` to a TOS commit.
-Each fixture retains its own reference-build provenance. Running frozen vectors
-is distinct from regenerating them against a newer C++ baseline.
+The shared runner and official vectors come from `VECTOR_REFERENCE`. Local
+fixtures retain their recorded reference-build provenance. The net adapter uses
+the current ordinary QUIC broadcast route by default. For a replay against the
+older ADNL behavior, pass `net --legacy-ordinary-broadcast-adnl` directly to
+`net_conformance`.
 
 Build with the repository's pinned Rust toolchain:
 
@@ -567,7 +568,7 @@ Build with the repository's pinned Rust toolchain:
 cargo build -p rtos_vm --example conformance --locked
 ```
 
-Given a clean TOS checkout at `REFERENCE`, run its runner directly:
+Given a clean TOS checkout at `VECTOR_REFERENCE`, run its runner directly:
 
 ```sh
 python3 "$TOS_REFERENCE/test/conformance/runner/conformance.py" run \
