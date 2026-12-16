@@ -9,7 +9,7 @@
  */
 use rtos_block::{error, fail, Result, ShardIdent};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -116,6 +116,7 @@ pub fn scan_packages(archives_path: &Path) -> Result<Vec<PackageFile>> {
 /// Group packages by archive_id: each group has one MC package and zero or more shard packages.
 pub fn group_by_archive_id(packages: Vec<PackageFile>) -> Result<Vec<PackageGroup>> {
     let mut map: BTreeMap<u32, (Option<PackageFile>, Vec<PackageFile>)> = BTreeMap::new();
+    let mut shard_packages = HashSet::new();
 
     for pkg in packages {
         let entry = map.entry(pkg.archive_id).or_insert_with(|| (None, Vec::new()));
@@ -125,6 +126,13 @@ pub fn group_by_archive_id(packages: Vec<PackageFile>) -> Result<Vec<PackageGrou
             }
             entry.0 = Some(pkg);
         } else {
+            if !shard_packages.insert((pkg.archive_id, pkg.shard.clone())) {
+                fail!(
+                    "Duplicate shard package for archive_id {} and shard {}",
+                    pkg.archive_id,
+                    pkg.shard
+                );
+            }
             entry.1.push(pkg);
         }
     }
@@ -170,6 +178,21 @@ mod tests {
             let parsed = parse_pack_filename(name)?.unwrap();
             assert_eq!(parsed, (id, ShardIdent::from_str(canonical_shard)?));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn test_reject_duplicate_native_and_canonical_shard_packages() -> Result<()> {
+        let mut packages = Vec::new();
+        for filename in [
+            "archive.00012.pack",
+            "archive.00012.0_8000000000000000.pack",
+            "archive.00012.0:8000000000000000.pack",
+        ] {
+            let (archive_id, shard) = parse_pack_filename(filename)?.unwrap();
+            packages.push(PackageFile { path: filename.into(), archive_id, shard });
+        }
+        assert!(group_by_archive_id(packages).is_err());
         Ok(())
     }
 
