@@ -842,11 +842,29 @@ impl ShardStatesKeeper {
         persistent_state: Option<&[u8]>,
         force: bool,
     ) -> Result<(Arc<ShardStateStuff>, bool)> {
+        self.store_state_with_wait(
+            handle,
+            state,
+            persistent_state,
+            persistent_state.is_some(),
+            force,
+        )
+        .await
+    }
+
+    async fn store_state_with_wait(
+        self: &Arc<Self>,
+        handle: &Arc<BlockHandle>,
+        state: Arc<ShardStateStuff>,
+        persistent_state: Option<&[u8]>,
+        wait_for_storage: bool,
+        force: bool,
+    ) -> Result<(Arc<ShardStateStuff>, bool)> {
         if handle.id() != state.block_id() {
             fail!("BlockIdExt and ShardStateStuff block_id mismatch");
         }
 
-        let (cb1, cb2) = if persistent_state.is_some() || self.states_cache_mode.is_disabled() {
+        let (cb1, cb2) = if wait_for_storage || self.states_cache_mode.is_disabled() {
             let cb = SsNotificationCallback::new();
             (Some(cb.clone() as Arc<dyn storage::shardstate_db_async::Callback>), Some(cb))
         } else {
@@ -893,6 +911,71 @@ impl ShardStatesKeeper {
 
         self.notify_state_ready(state.clone())?;
         Ok((state, saved))
+    }
+
+    pub async fn read_downloaded_state(
+        self: &Arc<Self>,
+        id: &PersistentStatePartId,
+        expected_root: &UInt256,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<(Cell, Vec<(UInt256, u16)>)> {
+        let keeper = self.clone();
+        let id = id.clone();
+        let expected_root = expected_root.clone();
+        let (parsed, storage) = tokio::task::spawn_blocking(
+            move || -> Result<(Result<Cell>, AsyncCellsStorageAdapter)> {
+                let mut file = keeper.db.load_shard_state_persistent_obj(&id)?;
+                let mut storage = keeper.db.create_fast_cell_storage(cells_index)?;
+                let parsed = (|| {
+                    let root = BocReader::new()
+                        .set_abort(&|| keeper.stopper.check_stop())
+                        .read_to_storage_from_reader(&mut file, &mut storage)?
+                        .withdraw_single_root()?;
+                    if root.repr_hash() != &expected_root {
+                        fail!(
+                            "Persistent state {} root {:x} differs from {:x}",
+                            id,
+                            root.repr_hash(),
+                            expected_root
+                        );
+                    }
+                    Ok(root)
+                })();
+                Ok((parsed, storage))
+            },
+        )
+        .await??;
+        // Join the cell writer even if parsing or root authentication failed.
+        let cells_index = storage.finish().await?;
+        Ok((parsed?, cells_index))
+    }
+
+    pub async fn store_downloaded_state(
+        self: &Arc<Self>,
+        handle: &Arc<BlockHandle>,
+        expected_root: &UInt256,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        if handle.has_state() && handle.has_persistent_state() {
+            self.load_state(handle.id()).await?.verify_state_root(handle.id(), expected_root)?;
+            return Ok(cells_index);
+        }
+
+        let id = PersistentStatePartId::WholeState(handle.id().clone());
+        let (state_root, cells_index) =
+            self.read_downloaded_state(&id, expected_root, cells_index).await?;
+        let state = ShardStateStuff::from_root_cell(
+            handle.id().clone(),
+            state_root,
+            #[cfg(feature = "telemetry")]
+            &self.telemetry,
+            &self.allocated,
+        )?;
+
+        // The downloaded BOC is already on disk. Boot marks its persistent
+        // state flag after the initial masterchain state has been admitted.
+        self.store_state_with_wait(handle, state, None, true, false).await?;
+        Ok(cells_index)
     }
 
     // Returns root cell, cells index to reuse.
