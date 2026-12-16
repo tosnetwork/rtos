@@ -576,6 +576,9 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
         assert_eq!(downloaded.id(), &successor);
         assert_eq!(proof.id(), &successor);
         assert!(!proof.is_link());
+        let (downloaded, proof) = from.full.download_block_full(&successor, true).await.unwrap();
+        assert_eq!(downloaded.id(), &successor);
+        assert_eq!(proof.id(), &successor);
         assert!(matches!(
             from.full.query_next_block_full_over_quic(&successor, &to.key, 5_000).await.unwrap(),
             DataFull::TonNode_DataFullEmpty

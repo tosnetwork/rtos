@@ -228,11 +228,12 @@ fn decode_bounded_pair(
     }
 }
 
-// TOS startup-probe.cpp and download-next-blocks.cpp use FullNode's block and
-// proof limits plus 128 bytes for DataFull, with the QUIC envelope charged separately.
-const STARTUP_SUCCESSOR_ARTIFACT_BYTES: usize = 4 << 20;
-const NEXT_BLOCK_RESPONSE_BYTES: usize = 2 * STARTUP_SUCCESSOR_ARTIFACT_BYTES + 128;
+// Native full-block queries use the block and proof limits plus 128 bytes
+// for DataFull, with the QUIC envelope charged separately.
+const FULL_BLOCK_ARTIFACT_BYTES: usize = 4 << 20;
+const FULL_BLOCK_RESPONSE_BYTES: usize = 2 * FULL_BLOCK_ARTIFACT_BYTES + 128;
 const NEXT_BLOCK_TIMEOUT_MS: u64 = 5_000;
+const EXACT_BLOCK_TIMEOUT_MS: u64 = 15_000;
 
 pub(crate) fn verify_startup_successor(
     reply: DataFull,
@@ -252,11 +253,11 @@ pub(crate) fn verify_startup_successor(
     }
     let budget = HistoryReadBudget::new(Default::default());
     let limits = NetworkDownloadLimits {
-        wire_bytes: NEXT_BLOCK_RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
-        response_bytes: NEXT_BLOCK_RESPONSE_BYTES,
+        wire_bytes: FULL_BLOCK_RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
+        response_bytes: FULL_BLOCK_RESPONSE_BYTES,
         expanded_bytes: MAX_COMPRESSED_SIZE,
-        block_bytes: STARTUP_SUCCESSOR_ARTIFACT_BYTES,
-        proof_bytes: STARTUP_SUCCESSOR_ARTIFACT_BYTES,
+        block_bytes: FULL_BLOCK_ARTIFACT_BYTES,
+        proof_bytes: FULL_BLOCK_ARTIFACT_BYTES,
         boc_cells: budget.limits().cells,
         boc_depth: budget.limits().depth,
     };
@@ -640,22 +641,30 @@ impl FullNodeOverlayClient {
         peer: &Arc<KeyId>,
         timeout_ms: u64,
     ) -> Result<DataFull> {
-        let request =
-            DownloadNextBlockFull { prev_block: predecessor.clone() }.into_tl_object().into();
+        let request = DownloadNextBlockFull { prev_block: predecessor.clone() }.into_tl_object();
+        self.query_block_over_native_quic(request, peer, timeout_ms).await
+    }
+
+    async fn query_block_over_native_quic(
+        &self,
+        request: rtos_api::TLObject,
+        peer: &Arc<KeyId>,
+        timeout_ms: u64,
+    ) -> Result<DataFull> {
         let overlay = &self.client.network_context().stack.overlay;
         let raw = tokio::time::timeout(
             std::time::Duration::from_millis(timeout_ms),
             overlay.query_via_quic_bounded(
                 peer,
-                &request,
+                &request.into(),
                 &KeyId::from_data(*self.client.id().data()),
                 Some(timeout_ms),
-                NEXT_BLOCK_RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
+                FULL_BLOCK_RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
             ),
         )
         .await??
-        .ok_or_else(|| error!("No next block reply from {peer}"))?;
-        NetworkDownloadLimits::check_bytes(raw.len(), NEXT_BLOCK_RESPONSE_BYTES)?;
+        .ok_or_else(|| error!("No full block reply from {peer}"))?;
+        NetworkDownloadLimits::check_bytes(raw.len(), FULL_BLOCK_RESPONSE_BYTES)?;
         overlay.wire_profile().deserialize_value(&raw)
     }
 
@@ -1039,7 +1048,9 @@ impl FullNodeOverlayClient {
         id: &BlockIdExt,
         fan_out_prepare: bool,
     ) -> Result<(BlockStuff, BlockProofStuff)> {
-        let (peer, was_active) = if fan_out_prepare {
+        let native_quic =
+            self.client.network_context().stack.overlay.wire_profile() == rtos_api::WireProfile::T0;
+        let (peer, was_active) = if fan_out_prepare && !native_quic {
             // Probe FAN_OUT_PEERS in parallel with PrepareBlock; pick the
             // first peer that says it has the block, then RLDP from it.
             // The fan-out helper deliberately does not insert the winner into
@@ -1057,27 +1068,25 @@ impl FullNodeOverlayClient {
                 .await?;
             (peer, false)
         } else {
-            // Skip the prepare round-trip: pick a neighbour and RLDP directly.
             self.client.choose_peer(Some(&self.active_peers)).await?
         };
-        log::debug!(
-            "download_block_full: sending RLDP to peer {}, id: {}, fan_out={fan_out_prepare}",
-            peer.id(),
-            id
-        );
-        let result = self
-            .client
-            .send_rldp_query_typed(
-                &TaggedObject {
-                    object: DownloadBlockFull { block: id.clone() },
-                    #[cfg(feature = "telemetry")]
-                    tag: DownloadBlockFull::constructor_const(),
-                },
-                &peer,
-                0,
-                true,
+        log::debug!("download_block_full: querying peer {}, id: {}", peer.id(), id);
+        let request = DownloadBlockFull { block: id.clone() };
+        let result = if native_quic {
+            self.query_block_over_native_quic(
+                request.into_tl_object(),
+                peer.id(),
+                EXACT_BLOCK_TIMEOUT_MS,
             )
-            .await;
+            .await
+        } else {
+            let request = TaggedObject {
+                object: request,
+                #[cfg(feature = "telemetry")]
+                tag: DownloadBlockFull::constructor_const(),
+            };
+            self.client.send_rldp_query_typed(&request, &peer, 0, true).await
+        };
         log::debug!(
             "download_block_full: got {}, peer {}, id: {}",
             if result.is_ok() { "OK" } else { "ERR" },
