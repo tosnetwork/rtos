@@ -69,6 +69,30 @@ async fn test_read_package() -> Result<()> {
         assert!(entry.block.is_some());
         assert!(entry.proof.is_some());
     }
+
+    #[cfg(target_os = "linux")]
+    {
+        let db = tempfile::tempdir()?;
+        let workspace = crate::archive_workspace::ArchiveWorkspace::start(db.path(), true)?
+            .expect("enabled Linux archive workspace");
+        let (first, second) = data.split_at(data.len() / 2);
+        let package = ArchiveDownload::memory(Vec::new())
+            .append(first.to_vec(), Some(&workspace))
+            .await?
+            .append(second.to_vec(), Some(&workspace))
+            .await?;
+        let file_maps = read_archive_data(package).await?;
+        assert!(maps.blocks.keys().eq(file_maps.blocks.keys()));
+    }
+
+    let mut partial_tail = data;
+    let clean_len = partial_tail.len();
+    // Any nonempty prefix of an entry header at the end is corruption.
+    for tail_len in 1..8 {
+        partial_tail.resize(clean_len + tail_len, 0);
+        let package = ArchiveDownload::memory(partial_tail.clone());
+        assert!(read_archive_data(package).await.is_err(), "tail length {tail_len}");
+    }
     Ok(())
 }
 
