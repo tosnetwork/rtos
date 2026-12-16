@@ -1279,8 +1279,8 @@ impl ShardStatesKeeper {
             // update gc resolver
             let new_min_id = Self::get_min_processed_mc_id(engine)?;
             if min_id < new_min_id.seq_no() {
-                min_id = new_min_id.seq_no();
                 let advanced = self.cache_resolver.advance(&new_min_id, engine.deref()).await?;
+                min_id = new_min_id.seq_no();
                 if advanced {
                     // clear cache
                     let mut total = 0;
