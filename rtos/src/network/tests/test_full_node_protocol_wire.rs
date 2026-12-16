@@ -531,7 +531,7 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
         BlockIdExt::with_params(
             shard.clone(),
             seqno,
-            rtos_block::read_single_root_boc(boc).unwrap().repr_hash(),
+            rtos_block::read_single_root_boc(boc).unwrap().repr_hash().clone(),
             rtos_block::UInt256::calc_file_hash(boc),
         )
     };
