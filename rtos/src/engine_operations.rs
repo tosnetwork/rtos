@@ -1379,6 +1379,10 @@ impl EngineOperations for Engine {
         });
     }
 
+    async fn persist_downloaded_state(&self, handle: &Arc<BlockHandle>) -> Result<()> {
+        self.db().store_persistent_state_flag(handle).await
+    }
+
     async fn set_applied(&self, handle: &Arc<BlockHandle>, mc_seq_no: u32) -> Result<bool> {
         if handle.is_applied() {
             return Ok(false);

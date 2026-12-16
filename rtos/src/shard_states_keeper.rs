@@ -876,12 +876,18 @@ impl ShardStatesKeeper {
         if let (true, Some(cb)) = (saving, cb2) {
             let now = Instant::now();
             log::debug!("store_state {}: waiting for callback...", handle.id());
-            while tokio::time::timeout(Duration::from_secs(1), cb.wait()).await.is_err() {
-                log::warn!(
-                    "store_state {}: yet waiting for a callback: TIME {}ms",
-                    handle.id(),
-                    now.elapsed().as_millis()
-                );
+            loop {
+                match tokio::time::timeout(Duration::from_secs(1), cb.wait()).await {
+                    Ok(result) => break result?,
+                    Err(_) if self.stopper.check_stop() => {
+                        fail!("Stopped while saving state for {}", handle.id());
+                    }
+                    Err(_) => log::warn!(
+                        "store_state {}: yet waiting for a callback: TIME {}ms",
+                        handle.id(),
+                        now.elapsed().as_millis()
+                    ),
+                }
             }
             let millis = now.elapsed().as_millis();
             if millis > 100 {
