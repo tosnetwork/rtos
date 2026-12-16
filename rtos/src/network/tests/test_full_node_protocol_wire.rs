@@ -916,3 +916,189 @@ async fn native_quic_key_block_request_preserves_typed_error() {
     .await;
     finish(nodes, outcome).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_next_masterchain_batch_downloads_consecutive_full_proofs() {
+    native_next_masterchain_batch_fixture(false, 4662).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_next_masterchain_batch_keeps_the_applied_prefix_of_a_bad_suffix() {
+    native_next_masterchain_batch_fixture(true, 4664).await;
+}
+
+async fn native_next_masterchain_batch_fixture(malformed_suffix: bool, port: u16) {
+    let shard = ShardIdent::masterchain();
+    let fixtures = [
+        (
+            3_082_181,
+            include_bytes!("../../tests/static/test_master_block_proof/key_block__3082181")
+                .as_slice(),
+            include_bytes!("../../tests/static/test_master_block_proof/key_proof__3082181")
+                .as_slice(),
+        ),
+        (
+            3_082_182,
+            include_bytes!("../../tests/static/test_master_block_proof/block__3082182").as_slice(),
+            include_bytes!("../../tests/static/test_master_block_proof/proof__3082182").as_slice(),
+        ),
+        (
+            3_082_183,
+            include_bytes!("../../tests/static/test_master_block_proof/block__3082183").as_slice(),
+            include_bytes!("../../tests/static/test_master_block_proof/proof__3082183").as_slice(),
+        ),
+    ];
+    let ids: Vec<_> = fixtures
+        .iter()
+        .map(|(seqno, block, _)| {
+            BlockIdExt::with_params(
+                shard.clone(),
+                *seqno,
+                rtos_block::read_single_root_boc(block).unwrap().repr_hash().clone(),
+                rtos_block::UInt256::calc_file_hash(block),
+            )
+        })
+        .collect();
+    let chain = fixtures
+        .iter()
+        .enumerate()
+        .map(|(i, (_, block, proof))| {
+            (
+                ids[i].clone(),
+                StoredBlock {
+                    data: block.to_vec(),
+                    proof: if malformed_suffix && i == 2 {
+                        fixtures[1].2.to_vec()
+                    } else {
+                        proof.to_vec()
+                    },
+                    has_data: true,
+                    has_proof: true,
+                    next: ids.get(i + 1).cloned(),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let from = wire_node(
+        &format!("wire_batch_requester_{port}"),
+        port,
+        &shard,
+        Arc::new(MemoryBlocks::new(vec![])),
+    )
+    .await;
+    let to = wire_node(
+        &format!("wire_batch_provider_{port}"),
+        port + 1,
+        &shard,
+        Arc::new(MemoryBlocks::new(chain)),
+    )
+    .await;
+    connect(&from, &to);
+    let nodes = vec![from, to];
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let mut batch =
+            nodes[0].full.download_native_next_masterchain(&ids[0]).await.unwrap().unwrap();
+        assert_eq!(batch.entries.len(), 2);
+        if malformed_suffix {
+            let mut predecessor = rtos_block::ShardStateUnsplit::with_ident(shard.clone());
+            predecessor.set_seq_no(ids[0].seq_no());
+            let context = nodes[0].network.context();
+            let engine = Arc::new(BatchApplyFixture {
+                state: crate::shard_state::ShardStateStuff::from_state(
+                    ids[0].clone(),
+                    predecessor,
+                    #[cfg(feature = "telemetry")]
+                    &context.engine_telemetry,
+                    &context.engine_allocated,
+                )
+                .unwrap(),
+                blocks: MemoryBlocks::new(vec![(
+                    ids[1].clone(),
+                    StoredBlock { has_data: true, has_proof: true, ..Default::default() },
+                )]),
+                applied: Default::default(),
+            });
+            let applied = crate::full_node::shard_client::apply_native_masterchain_batch(
+                &(engine.clone() as Arc<dyn EngineOperations>),
+                &ids[0],
+                batch,
+            )
+            .await
+            .unwrap();
+            assert_eq!(applied, ids[1]);
+            assert_eq!(*engine.applied.lock().unwrap(), vec![ids[1].clone()]);
+            assert!(nodes[0].full.test_active_peers().is_empty());
+            return;
+        }
+        let mut prev = &ids[0];
+        let entries = std::mem::take(&mut batch.entries);
+        for (entry, expected) in entries.into_iter().zip(&ids[1..]) {
+            let (block, proof) = batch.decode(entry).unwrap();
+            assert_eq!(block.id(), expected);
+            assert_eq!(proof.id(), expected);
+            assert!(!proof.is_link());
+            assert_eq!(&block.construct_prev_id().unwrap().0, prev);
+            prev = expected;
+        }
+    })
+    .catch_unwind()
+    .await;
+    finish(nodes, outcome).await;
+}
+
+struct BatchApplyFixture {
+    state: Arc<crate::shard_state::ShardStateStuff>,
+    blocks: MemoryBlocks,
+    applied: std::sync::Mutex<Vec<BlockIdExt>>,
+}
+
+#[async_trait::async_trait]
+impl EngineOperations for BatchApplyFixture {
+    fn check_stop(&self) -> bool {
+        false
+    }
+
+    fn load_shard_client_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
+        Ok(None)
+    }
+
+    fn load_block_handle(&self, id: &BlockIdExt) -> Result<Option<Arc<BlockHandle>>> {
+        self.blocks.load_block_handle(id)
+    }
+
+    async fn wait_state(
+        self: Arc<Self>,
+        id: &BlockIdExt,
+        _: Option<u64>,
+        _: bool,
+    ) -> Result<Arc<crate::shard_state::ShardStateStuff>> {
+        assert_eq!(id, self.state.block_id());
+        Ok(self.state.clone())
+    }
+
+    async fn check_masterchain_proof(
+        &self,
+        proof: &crate::block_proof::BlockProofStuff,
+    ) -> Result<()> {
+        assert!(!proof.is_link());
+        // These paired fixtures predate the current validator-set commitment.
+        // The isolated native replay exercises signature checking and real application.
+        proof.virtualize_block()?;
+        Ok(())
+    }
+
+    async fn apply_block(
+        self: Arc<Self>,
+        handle: &Arc<BlockHandle>,
+        block: &crate::block::BlockStuff,
+        mc_seq_no: u32,
+        pre_apply: bool,
+    ) -> Result<()> {
+        assert_eq!(handle.id(), block.id());
+        assert_eq!(mc_seq_no, handle.id().seq_no());
+        assert!(!pre_apply);
+        self.applied.lock().unwrap().push(handle.id().clone());
+        Ok(())
+    }
+}
