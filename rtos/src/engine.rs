@@ -2101,16 +2101,16 @@ impl Engine {
         };
         let client = self.overlay_client(&ShardIdent::masterchain()).await?;
         let (ids, peer) = client.native_key_peek_ids(&anchor).await?;
-        for id in ids {
+        let Some(candidate) = ids.last() else {
+            return Ok(None);
+        };
+        for id in &ids {
             if !id.shard().is_masterchain_ext() || id.seq_no() <= authority.id().seq_no() {
                 fail!("Native key peek does not extend {}", authority.id());
             }
-            let proof = client.native_key_peek_proof(&id, &peer).await?;
-            authority = authority.advance_key_block(&id, proof.clone())?;
-            self.store_block_proof(&id, None, &proof).await?;
-        }
-        if authority.id() == &anchor {
-            return Ok(None);
+            let proof = client.native_key_peek_proof(id, &peer).await?;
+            authority = authority.advance_key_block(id, proof.clone())?;
+            self.store_block_proof(id, None, &proof).await?;
         }
         let mut publication = self.mc_head_publication.lock().await;
         let Some(known) = publication.as_mut() else {
@@ -2118,10 +2118,12 @@ impl Engine {
         };
         let applied_key = self.load_last_applied_mc_state().await?.last_keyblock_id()?;
         Self::advance_key_block_tip(known, &applied_key)?;
-        if *known != anchor {
+        // Applying a key while the request is in flight can move the frontier
+        // into this verified batch. Publish only a strict advance on that chain.
+        if known.seq_no() >= candidate.seq_no() || (*known != anchor && !ids.contains(known)) {
             return Ok(None);
         }
-        Self::advance_key_block_tip(known, authority.id())?;
+        Self::advance_key_block_tip(known, candidate)?;
         let id = known.clone();
         drop(publication);
         let min_split = authority
