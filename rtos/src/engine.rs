@@ -188,6 +188,8 @@ pub struct Engine {
     last_known_mc_block_seqno: AtomicU32,
     last_known_keyblock_seqno: AtomicU32,
     startup_catchup_ended: AtomicBool,
+    startup_archive_validator_hold: AtomicBool,
+    startup_archive_lite_hold: AtomicBool,
     will_validate: AtomicBool,
     sync_status: AtomicU32,
     monitor_min_split: Arc<AtomicU8>,
@@ -1050,6 +1052,8 @@ impl Engine {
                     last_known_mc_block_seqno: AtomicU32::new(0),
                     last_known_keyblock_seqno: AtomicU32::new(0),
                     startup_catchup_ended: AtomicBool::new(false),
+                    startup_archive_validator_hold: AtomicBool::new(false),
+                    startup_archive_lite_hold: AtomicBool::new(false),
                     will_validate: AtomicBool::new(false),
                     sync_status: AtomicU32::new(0),
                     monitor_min_split,
@@ -1677,6 +1681,58 @@ impl Engine {
 
     pub fn update_last_known_keyblock_seqno(&self, seqno: u32) -> bool {
         self.last_known_keyblock_seqno.fetch_max(seqno, Ordering::SeqCst) < seqno
+    }
+
+    pub(crate) fn startup_validator_groups_permitted(&self, masterchain: &BlockIdExt) -> bool {
+        if !self.startup_archive_validator_hold.load(Ordering::Acquire) {
+            return true;
+        }
+        if masterchain.seq_no() < self.last_known_keyblock_seqno.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.startup_archive_validator_hold.swap(false, Ordering::AcqRel) {
+            log::warn!(
+                "validator groups not held after the archive stall: masterchain {masterchain} \
+                 is not behind the last known key block"
+            );
+        }
+        true
+    }
+
+    pub(crate) fn startup_lite_queries_permitted(&self) -> Result<bool> {
+        if !self.startup_archive_lite_hold.load(Ordering::Acquire) {
+            return Ok(true);
+        }
+        if self.startup_sync_reason()? != startup_sync::SyncReason::Fresh {
+            return Ok(false);
+        }
+        self.startup_archive_lite_hold.store(false, Ordering::Release);
+        Ok(true)
+    }
+
+    fn record_startup_archive_stall(
+        &self,
+        stall: startup_sync::legacy_archive::ArchiveStall,
+        masterchain: &BlockIdExt,
+        shard_client: &BlockIdExt,
+    ) {
+        self.startup_archive_lite_hold.store(true, Ordering::Release);
+        let known_keyblock = self.last_known_keyblock_seqno.load(Ordering::Acquire);
+        if masterchain.seq_no() < known_keyblock {
+            self.startup_archive_validator_hold.store(true, Ordering::Release);
+        }
+        log::warn!(
+            "startup archive import stopped: {} consecutive attempts in {}s made no progress; \
+             masterchain {masterchain}, shard client {}. Continuing on the next-block path",
+            stall.attempts,
+            stall.duration.as_secs(),
+            shard_client.seq_no(),
+        );
+        if masterchain.seq_no() < known_keyblock {
+            log::warn!(
+                "validator groups held until the masterchain reaches the last known key block {known_keyblock}"
+            );
+        }
     }
 
     pub fn test_bundles_config(&self) -> &CollatorTestBundlesGeneralConfig {
@@ -3497,17 +3553,16 @@ pub async fn run(
             // Sync by archives
             if sync_by_archives && !follows_blocks && !engine.startup_prestart_synced()? {
                 engine.set_sync_status(Engine::SYNC_STATUS_SYNC_ARCHIVES);
-                struct Checker;
+                struct Checker<'a>(&'a Engine);
                 #[async_trait::async_trait]
-                impl crate::sync::StopSyncChecker for Checker {
-                    async fn check(&self, engine: &Arc<dyn EngineOperations>) -> bool {
-                        engine.check_sync().await.unwrap_or(false)
+                impl crate::sync::StopSyncChecker for Checker<'_> {
+                    async fn check(&self, _engine: &Arc<dyn EngineOperations>) -> bool {
+                        self.0.startup_prestart_synced().unwrap_or(false)
                     }
                 }
-                crate::sync::start_sync(
+                let stall = crate::sync::start_legacy_archive_sync(
                     Arc::clone(&engine) as Arc<dyn EngineOperations>,
-                    Some(&Checker),
-                    None,
+                    &Checker(engine.as_ref()),
                     archive_prefetch,
                 )
                 .await?;
@@ -3521,6 +3576,13 @@ pub async fn run(
                     .ok_or_else(|| error!("INTERNAL ERROR: No shard client MC block after sync"))?
                     .deref()
                     .clone();
+                if let Some(stall) = stall {
+                    engine.record_startup_archive_stall(
+                        stall,
+                        &boot_info.last_applied_mc_block,
+                        &boot_info.shard_client_mc_block,
+                    );
+                }
             }
 
             // top shard blocks

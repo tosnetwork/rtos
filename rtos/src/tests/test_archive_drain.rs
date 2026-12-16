@@ -203,6 +203,7 @@ async fn import_first_before(
         engine,
         wait,
         attempt_deadline,
+        legacy_startup: false,
     };
     let archive = ArchiveContext {
         absent_shards: Default::default(),
@@ -524,6 +525,7 @@ async fn import_shards(engine: Arc<dyn EngineOperations>, archive: ArchiveContex
         engine,
         wait,
         attempt_deadline: None,
+        legacy_startup: false,
     };
     assert!(import_shard_blocks(&mut context, 1, archive).await?.is_none());
     Ok(())

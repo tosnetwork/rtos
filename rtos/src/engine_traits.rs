@@ -274,6 +274,14 @@ pub trait EngineOperations: Sync + Send {
         false
     }
 
+    fn startup_validator_groups_permitted(&self, _masterchain: &BlockIdExt) -> bool {
+        true
+    }
+
+    fn startup_lite_queries_permitted(&self) -> Result<bool> {
+        Ok(true)
+    }
+
     fn need_monitor(&self, shard: &ShardIdent) -> Result<bool> {
         Ok(true)
     }
