@@ -880,6 +880,10 @@ async fn download_archives(
             Err(error) if shard.is_none() && sync_context.attempt_deadline.is_some() => {
                 return Err(error);
             }
+            Err(error) if sync_context.attempt_deadline.is_some() => {
+                log::warn!(target: TARGET, "Startup archive request failed: {error}");
+                continue;
+            }
             _ => continue,
         };
         sync_context.ensure_attempt_open()?;

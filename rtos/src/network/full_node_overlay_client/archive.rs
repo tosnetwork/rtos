@@ -166,7 +166,10 @@ impl FullNodeOverlayClient {
                 self.client.choose_peer(Some(&self.active_peers)),
             )
             .await??;
-            self.probe_archive_provider(peer, request, deadline).await?
+            let peer_id = peer.id().clone();
+            self.probe_archive_provider(peer, request, deadline).await.inspect_err(|_| {
+                self.active_peers.remove(&peer_id);
+            })?
         } else {
             let metadata = self.client.send_adnl_query(
                 request,
