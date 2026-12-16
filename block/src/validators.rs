@@ -322,11 +322,8 @@ impl ValidatorDescr {
         }
     }
 
-    /// Everything a descriptor must satisfy before it can take part in consensus.
-    ///
-    /// The node applies the same rules when it decodes a validator set, and a set that
-    /// one implementation accepts while the other refuses is a split waiting to happen,
-    /// so these are checked here rather than left to whichever caller remembers.
+    /// Validate consensus key material and membership fields independently of the
+    /// governing configuration. The active suite policy is checked by the consumer.
     pub fn validate_consensus(&self) -> Result<()> {
         // A member with no stake cannot be part of a quorum.
         if self.weight == 0 {
@@ -335,15 +332,11 @@ impl ValidatorDescr {
         match &self.key {
             ValidatorKey::Ed25519(_) => Ok(()),
             ValidatorKey::Pq(key) => {
-                if key.algorithm_id != MLDSA44_ALGORITHM_ID {
-                    fail!("validator descriptor names an unadmitted consensus algorithm")
-                }
-                if key.public_key.len() != MLDSA44_PUBLIC_KEY_BYTES {
-                    fail!("post-quantum consensus key has the wrong length")
-                }
-                // The declared key identity must be the one this key derives, otherwise a
-                // descriptor could claim an identity its key does not back.
-                if derive_consensus_key_id(key.algorithm_id, &key.public_key) != key.key_id {
+                let Some(key_id) = try_derive_consensus_key_id(key.algorithm_id, &key.public_key)
+                else {
+                    fail!("unknown consensus suite or wrong public-key length");
+                };
+                if key_id != key.key_id {
                     fail!("declared key identity is not the one the public key derives")
                 }
                 if self.validator_id.is_zero() {
@@ -512,6 +505,8 @@ pub struct ValidatorSet {
     total_weight: u64,
     cc_seqno: u32,             // is never used
     list: Vec<ValidatorDescr>, //ValidatorDescriptions,
+    pq_suite_mask: u8,
+    has_classical_validators: bool,
 }
 
 #[derive(Eq, PartialEq, Debug)]
@@ -537,6 +532,10 @@ impl Ord for IncludedValidatorWeight {
 
 /// Validate identities and weights before constructing a governing set or subset.
 pub fn validate_validator_list(list: &[ValidatorDescr]) -> Result<u64> {
+    validate_validator_membership(list).map(|(weight, _, _)| weight)
+}
+
+fn validate_validator_membership(list: &[ValidatorDescr]) -> Result<(u64, u8, bool)> {
     if list.is_empty() || list.len() > u16::MAX as usize {
         fail!("invalid validator count");
     }
@@ -544,8 +543,14 @@ pub fn validate_validator_list(list: &[ValidatorDescr]) -> Result<u64> {
     let mut key_ids = std::collections::HashSet::new();
     let mut addresses = std::collections::HashSet::new();
     let mut total = 0;
+    let mut suites = 0;
+    let mut has_classical = false;
     for validator in list {
         validator.validate_consensus()?;
+        match &validator.key {
+            ValidatorKey::Ed25519(_) => has_classical = true,
+            ValidatorKey::Pq(key) => suites |= crate::consensus_suite_bit(key.algorithm_id),
+        }
         if !identities.insert(validator.validator_id()?) {
             fail!("duplicate validator identity");
         }
@@ -559,7 +564,7 @@ pub fn validate_validator_list(list: &[ValidatorDescr]) -> Result<u64> {
         }
         total = crate::checked_add_validator_weight(total, validator.weight)?;
     }
-    Ok(total)
+    Ok((total, suites, has_classical))
 }
 
 impl ValidatorSet {
@@ -569,7 +574,8 @@ impl ValidatorSet {
         main: u16,
         mut list: Vec<ValidatorDescr>,
     ) -> Result<Self> {
-        let total_weight = validate_validator_list(&list)?;
+        let (total_weight, pq_suite_mask, has_classical_validators) =
+            validate_validator_membership(&list)?;
         let mut prefix = 0;
         for descr in &mut list {
             descr.prev_weight_sum = prefix;
@@ -583,6 +589,8 @@ impl ValidatorSet {
             total_weight,
             cc_seqno: 0,
             list,
+            pq_suite_mask,
+            has_classical_validators,
         })
     }
 
@@ -632,6 +640,10 @@ impl ValidatorSet {
 
     pub fn list(&self) -> &[ValidatorDescr] {
         &self.list
+    }
+
+    pub(crate) fn consensus_suite_summary(&self) -> (u8, bool) {
+        (self.pq_suite_mask, self.has_classical_validators)
     }
 
     pub fn validator_by_pub_key(&self, pub_key: &[u8; 32]) -> Option<&ValidatorDescr> {
@@ -850,7 +862,8 @@ impl Deserializable for ValidatorSet {
             total_weight = crate::checked_add_validator_weight(total_weight, val.weight)?;
             self.list.push(val);
         }
-        validate_validator_list(&self.list)?;
+        (_, self.pq_suite_mask, self.has_classical_validators) =
+            validate_validator_membership(&self.list)?;
         if tag == VALIDATOR_SET_TAG {
             self.total_weight = total_weight;
         } else if self.total_weight != total_weight {

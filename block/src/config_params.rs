@@ -685,6 +685,10 @@ impl ConfigParams {
             }
             present.insert(index);
         }
+        if let Err(error) = self.validate_consensus_signature_config() {
+            log::warn!(target: "block", "invalid consensus signature configuration: {error}");
+            return false;
+        }
         for index in MANDATORY_CONFIG_PARAMS {
             if !present.contains(&index) {
                 log::error!(target: "block", "mandatory configuration parameter #{index} is missing");
@@ -795,6 +799,8 @@ pub enum ConfigParamEnum {
     ConfigParam45(PrecompiledContractsList),
     ConfigParam47(ValidatorControllerPolicy),
     ConfigParam48(crate::AuthPolicy),
+    ConfigParam49(crate::PqConsensusPolicy),
+    ConfigParam50(crate::PqConsensusRetirement),
     ConfigParam71(OracleBridgeParams), // Ethereum bridge
     ConfigParam72(OracleBridgeParams), // Binance Smart Chain bridge
     ConfigParam73(OracleBridgeParams), // Polygon bridge
@@ -863,6 +869,8 @@ impl ConfigParamEnum {
             45 => read_config!(ConfigParam45, PrecompiledContractsList,     cell),
             47 => read_config!(ConfigParam47, ValidatorControllerPolicy,    cell),
             48 => return Ok(ConfigParamEnum::ConfigParam48(crate::AuthPolicy::construct_from_cell(cell)?)),
+            49 => Ok(ConfigParamEnum::ConfigParam49(crate::PqConsensusPolicy::construct_from_full_cell(cell)?)),
+            50 => Ok(ConfigParamEnum::ConfigParam50(crate::PqConsensusRetirement::construct_from_full_cell(cell)?)),
             71 => read_config!(ConfigParam71, OracleBridgeParams,           cell),
             72 => read_config!(ConfigParam72, OracleBridgeParams,           cell),
             73 => read_config!(ConfigParam73, OracleBridgeParams,           cell),
@@ -926,6 +934,8 @@ impl ConfigParamEnum {
             ConfigParamEnum::ConfigParam45(ref c) => serialize(builder, c, 45),
             ConfigParamEnum::ConfigParam47(ref c) => serialize(builder, c, 47),
             ConfigParamEnum::ConfigParam48(ref c) => serialize(builder, c, 48),
+            ConfigParamEnum::ConfigParam49(ref c) => serialize(builder, c, 49),
+            ConfigParamEnum::ConfigParam50(ref c) => serialize(builder, c, 50),
             ConfigParamEnum::ConfigParam71(ref c) => serialize(builder, c, 71),
             ConfigParamEnum::ConfigParam72(ref c) => serialize(builder, c, 72),
             ConfigParamEnum::ConfigParam73(ref c) => serialize(builder, c, 73),

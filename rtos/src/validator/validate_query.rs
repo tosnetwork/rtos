@@ -6644,6 +6644,7 @@ impl ValidateQuery {
             )
         }
         prev_config.validate_auth_policy_transition(next_config)?;
+        prev_config.validate_consensus_signature_transition(next_config, Some(accounts))?;
         prev_config.validate_workchain_execution_transition(next_config)?;
         if next_config.important_config_parameters_changed(prev_config, false)? {
             // same as the check in Collator::create_mc_state_extra()

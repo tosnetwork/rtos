@@ -1,7 +1,9 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 // Included in validators: private fields remain private outside the parser.
-use crate::config_read_budget::{self as cb, ConfigReadBudget};
-use crate::HashmapType;
+use crate::{
+    config_read_budget::{self as cb, ConfigReadBudget},
+    HashmapType,
+};
 
 impl ValidatorDescr {
     fn charge_classical_identity(&self, budget: &dyn ConfigReadBudget) -> Result<()> {
@@ -149,6 +151,8 @@ impl ValidatorSet {
         check_validator_dictionary_total(&validators, total.as_u16())?;
         let mut list = cb::vector::<ValidatorDescr>(budget, total.as_usize())?;
         let mut total_weight = 0;
+        let mut pq_suite_mask = 0;
+        let mut has_classical_validators = false;
         for i in 0..total.as_u16() {
             cb::lookup(budget, 16)?;
             let mut raw = validators
@@ -156,6 +160,12 @@ impl ValidatorSet {
                 .get(i.write_to_bitstring()?)?
                 .ok_or_else(|| crate::error!("Missing validator index {}", i))?;
             let mut val = ValidatorDescr::construct_bounded(&mut raw, budget)?;
+            match &val.key {
+                ValidatorKey::Ed25519(_) => has_classical_validators = true,
+                ValidatorKey::Pq(key) => {
+                    pq_suite_mask |= crate::consensus_suite_bit(key.algorithm_id)
+                }
+            }
             val.prev_weight_sum = total_weight;
             total_weight = crate::checked_add_validator_weight(total_weight, val.weight)?;
             list.push(val);
@@ -167,7 +177,17 @@ impl ValidatorSet {
         if main > total || main < Number16::new(1)? {
             fail!("Invalid validator main count");
         }
-        Ok(Self { utime_since, utime_until, total, main, total_weight, cc_seqno: 0, list })
+        Ok(Self {
+            utime_since,
+            utime_until,
+            total,
+            main,
+            total_weight,
+            cc_seqno: 0,
+            list,
+            pq_suite_mask,
+            has_classical_validators,
+        })
     }
 
     pub fn calc_subset_bounded(

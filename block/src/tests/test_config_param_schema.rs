@@ -156,6 +156,17 @@ fn config_param_schema_matches_reference_verdicts() {
             (columns[0], (columns[1], columns[2]))
         })
         .collect();
+    let consensus = include_str!("data/config-param-schema-consensus.tsv");
+    assert!(consensus.starts_with("# reference_commit=986e63dd6f82210b776c0365c2ff234a0962db96 "));
+    let mut consensus: BTreeMap<_, _> = consensus
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|line| {
+            let columns: Vec<_> = line.split('\t').collect();
+            assert_eq!(columns.len(), 3);
+            (columns[0], (columns[1], columns[2]))
+        })
+        .collect();
     for line in lines {
         let f: Vec<_> = line.split('\t').collect();
         assert_eq!(f.len(), 9, "{line}");
@@ -172,6 +183,11 @@ fn config_param_schema_matches_reference_verdicts() {
         let reference = if case.kind == 'p' && matches!(case.index, 43 | 47) {
             let (fingerprint, verdict) =
                 refreshed.remove(case.id.as_str()).expect("missing refreshed verdict");
+            assert_eq!(fingerprint, f[7], "refreshed fingerprint {}", case.id);
+            verdict
+        } else if case.kind == 'c' && case.id.ends_with("-p34-pq-garbage-key") {
+            let (fingerprint, verdict) =
+                consensus.remove(case.id.as_str()).expect("missing consensus-policy verdict");
             assert_eq!(fingerprint, f[7], "refreshed fingerprint {}", case.id);
             verdict
         } else {
@@ -191,6 +207,7 @@ fn config_param_schema_matches_reference_verdicts() {
     assert!(counts.values().sum::<usize>() > 1000);
     assert!(mismatches.is_empty(), "{} mismatches: {:#?}", mismatches.len(), mismatches);
     assert!(refreshed.is_empty(), "unused refreshed verdicts");
+    assert!(consensus.is_empty(), "unused consensus-policy verdicts");
 }
 
 /// Export existing corpus inputs only; expectations are filled by the C++ CLI.
@@ -221,6 +238,32 @@ fn export_existing_schema_43_47_contexts() {
         ));
     }
     std::fs::write(format!("{out}/schema-43-47-contexts.tsv"), contexts).unwrap();
+}
+
+/// Export the original whole-config inputs affected by semantic validator-set admission.
+#[test]
+#[ignore]
+fn export_existing_consensus_config_contexts() {
+    let out = std::env::var("RTOS_CFG_CORPUS_OUT").expect("RTOS_CFG_CORPUS_OUT");
+    let tree = read_single_root_boc(decompress(CORPUS_BOC)).unwrap();
+    let mut roots = Vec::new();
+    index_leaves(&tree, INDEX_DEPTH, &mut roots);
+    let text = String::from_utf8(decompress(CORPUS_TSV)).unwrap();
+    let mut contexts = String::new();
+    for line in text.lines().filter(|line| !line.starts_with('#')) {
+        let f: Vec<_> = line.split('\t').collect();
+        if f[1] != "c" || !f[0].ends_with("-p34-pq-garbage-key") {
+            continue;
+        }
+        assert_eq!(f[6], "-");
+        let cell = root_ref(&roots, f[5]).unwrap();
+        let boc = crate::base64_encode(crate::write_boc(&storable(&cell)).unwrap());
+        contexts.push_str(&format!(
+            "{}\t{}\t{{\"type\":\"config\",\"boc\":\"{}\",\"proof_child\":{},\"address\":\"{}\",\"relax\":{}}}\n",
+            f[0], f[7], boc, cell.level() != 0, f[4], f[3] == "1"
+        ));
+    }
+    std::fs::write(format!("{out}/consensus-config-contexts.tsv"), contexts).unwrap();
 }
 
 #[test]

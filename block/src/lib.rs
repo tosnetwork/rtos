@@ -108,6 +108,8 @@ pub use miscellaneous::*;
 pub mod signature;
 pub use signature::*;
 
+mod pq_consensus_policy;
+pub use pq_consensus_policy::{consensus_suite_bit, PqConsensusPolicy, PqConsensusRetirement};
 pub mod config_params;
 pub mod workchain_execution;
 pub use config_params::*;

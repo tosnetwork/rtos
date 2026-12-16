@@ -4302,8 +4302,12 @@ impl Collator {
         }
         collator_data.update_min_mc_seqno(min_ref_mc_seqno);
         let (mc_state_extra, master_ref) = if self.shard.is_masterchain() {
-            let (extra, min_seqno) =
-                self.create_mc_state_extra(prev_data, collator_data, new_config_opt)?;
+            let (extra, min_seqno) = self.create_mc_state_extra(
+                prev_data,
+                collator_data,
+                new_config_opt,
+                &new_accounts,
+            )?;
             collator_data.update_min_mc_seqno(min_seqno);
             (Some(extra), None)
         } else {
@@ -4682,6 +4686,7 @@ impl Collator {
         prev_data: &PrevData,
         collator_data: &mut CollatorData,
         new_config_opt: Option<ConfigParams>,
+        new_accounts: &ShardAccounts,
     ) -> Result<(McStateExtra, u32)> {
         log::trace!("{}: create_mc_state_extra", self.collated_block_descr);
         CHECK!(!self.after_merge);
@@ -4699,6 +4704,7 @@ impl Collator {
                 );
             }
             old_config.validate_auth_policy_transition(&new_config)?;
+            old_config.validate_consensus_signature_transition(&new_config, Some(new_accounts))?;
             old_config.validate_workchain_execution_transition(&new_config)?;
             let is_key_block =
                 new_config.important_config_parameters_changed(state_extra.config(), false)?;
