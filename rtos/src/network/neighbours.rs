@@ -139,9 +139,7 @@ impl Neighbour {
     }
 
     pub fn query_success(&self, roundtrip: u64, is_rldp: bool) {
-        let _ = self
-            .unreliability
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| Some(old.saturating_sub(1)));
+        self.record_query_outcome(true);
         if is_rldp {
             self.update_roundtrip_rldp(roundtrip)
         } else {
@@ -150,15 +148,21 @@ impl Neighbour {
     }
 
     pub fn query_failed(&self, roundtrip: u64, is_rldp: bool) {
-        let _ = self
-            .unreliability
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| Some(old.saturating_add(1)));
-        let labels = [("neighbour", self.id.to_string())];
-        metrics::counter!("rtos_node_network_neighbour_failures_total", &labels).increment(1);
+        self.record_query_outcome(false);
         if is_rldp {
             self.update_roundtrip_rldp(roundtrip)
         } else {
             self.update_roundtrip_adnl(roundtrip)
+        }
+    }
+
+    fn record_query_outcome(&self, success: bool) {
+        let _ = self.unreliability.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+            Some(if success { old.saturating_sub(1) } else { old.saturating_add(1) })
+        });
+        if !success {
+            let labels = [("neighbour", self.id.to_string())];
+            metrics::counter!("rtos_node_network_neighbour_failures_total", &labels).increment(1);
         }
     }
 
@@ -491,24 +495,42 @@ impl Neighbours {
         roundtrip: u64,
         update_flag: u8,
     ) {
-        if (update_flag & UPDATE_FLAG_SUCCESS) != 0 {
+        let success = (update_flag & UPDATE_FLAG_SUCCESS) != 0;
+        if success {
             neighbour.query_success(roundtrip, (update_flag & UPDATE_FLAG_IS_RLDP) != 0);
         } else {
             neighbour.query_failed(roundtrip, (update_flag & UPDATE_FLAG_IS_RLDP) != 0);
         }
         if (update_flag & UPDATE_FLAG_IS_REGISTER) != 0 {
-            neighbour.all_attempts.fetch_add(1, Ordering::Relaxed);
-            if (update_flag & UPDATE_FLAG_IS_REG_IN_COMMON_STAT) != 0 {
-                self.all_attempts.fetch_add(1, Ordering::Relaxed);
-            }
-            if (update_flag & UPDATE_FLAG_SUCCESS) == 0 {
-                neighbour.fail_attempts.fetch_add(1, Ordering::Relaxed);
-                if (update_flag & UPDATE_FLAG_IS_REG_IN_COMMON_STAT) != 0 {
-                    self.fail_attempts.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        };
+            self.register_query_attempt(
+                neighbour,
+                success,
+                (update_flag & UPDATE_FLAG_IS_REG_IN_COMMON_STAT) != 0,
+            );
+        }
         log::trace!("Update stats for neighbour {} for overlay {}", neighbour, self.overlay_id);
+    }
+
+    pub(crate) fn record_quic_query(&self, neighbour: &Neighbour, success: bool) {
+        // QUIC shares the reliability score, while ADNL and RLDP have their
+        // own roundtrip estimates. Count failures as the typed RLDP path does.
+        neighbour.record_query_outcome(success);
+        if !success {
+            self.register_query_attempt(neighbour, false, true);
+        }
+    }
+
+    fn register_query_attempt(&self, neighbour: &Neighbour, success: bool, common: bool) {
+        neighbour.all_attempts.fetch_add(1, Ordering::Relaxed);
+        if common {
+            self.all_attempts.fetch_add(1, Ordering::Relaxed);
+        }
+        if !success {
+            neighbour.fail_attempts.fetch_add(1, Ordering::Relaxed);
+            if common {
+                self.fail_attempts.fetch_add(1, Ordering::Relaxed);
+            }
+        }
     }
 
     pub fn got_neighbour_capabilities(
