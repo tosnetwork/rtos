@@ -58,7 +58,11 @@ async fn probe(
     }
     let result = timeout_at(
         query_deadline,
-        client.query_startup_successor(&predecessor, &peer, (time_left.as_millis() as u64).max(1)),
+        client.query_next_block_full_over_quic(
+            &predecessor,
+            &peer,
+            (time_left.as_millis() as u64).max(1),
+        ),
     )
     .await;
     let reply = match result {
