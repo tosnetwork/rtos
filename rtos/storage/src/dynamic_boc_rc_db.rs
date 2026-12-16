@@ -945,7 +945,7 @@ pub struct AsyncCellsStorageAdapter {
     // TODO: consider using datatype which allown to store data in chunks, not single piece of memory
     cache: Arc<lockfree::map::Map<u32, Cell>>,
     sender: tokio::sync::mpsc::Sender<(u32, Cell)>,
-    worker: tokio::task::JoinHandle<()>,
+    worker: tokio::task::JoinHandle<Result<()>>,
 }
 
 impl AsyncCellsStorageAdapter {
@@ -955,91 +955,84 @@ impl AsyncCellsStorageAdapter {
         let cache_ = cache.clone();
         let boc_db_clone = boc_db.clone();
 
-        let worker = tokio::task::spawn(async move {
-            let r = tokio::task::spawn_blocking(move || -> Result<()> {
-                let cells_cf = boc_db_clone.cell_db.cells_cf()?;
-                let counters_cf = boc_db_clone.counters_cf()?;
-                let mut visited = fnv::FnvHashMap::<UInt256, VisitedCell>::default();
+        let worker = tokio::task::spawn_blocking(move || -> Result<()> {
+            let cells_cf = boc_db_clone.cell_db.cells_cf()?;
+            let counters_cf = boc_db_clone.counters_cf()?;
+            let mut visited = fnv::FnvHashMap::<UInt256, VisitedCell>::default();
 
-                let max_len = 100_000;
-                let mut indexes = Vec::with_capacity(max_len);
-                let commit = |visited: &mut fnv::FnvHashMap<UInt256, VisitedCell>| -> Result<()> {
-                    let mut transaction = rocksdb::WriteBatch::default();
-                    for (id, vc) in visited.iter() {
-                        match vc {
-                            VisitedCell::New { cell, inc } => {
-                                let data = serialize_stored_cell(cell)?;
-                                transaction.put_cf(&cells_cf, id.as_slice(), &data);
+            let max_len = 100_000;
+            let mut indexes = Vec::with_capacity(max_len);
+            let commit = |visited: &mut fnv::FnvHashMap<UInt256, VisitedCell>| -> Result<()> {
+                let mut transaction = rocksdb::WriteBatch::default();
+                for (id, vc) in visited.iter() {
+                    match vc {
+                        VisitedCell::New { cell, inc } => {
+                            let data = serialize_stored_cell(cell)?;
+                            transaction.put_cf(&cells_cf, id.as_slice(), &data);
+                            transaction.merge_cf(&counters_cf, id.as_slice(), inc.to_le_bytes());
+                        }
+                        VisitedCell::Inc { inc } => {
+                            if *inc > 0 {
                                 transaction.merge_cf(
                                     &counters_cf,
                                     id.as_slice(),
                                     inc.to_le_bytes(),
                                 );
                             }
-                            VisitedCell::Inc { inc } => {
-                                if *inc > 0 {
-                                    transaction.merge_cf(
-                                        &counters_cf,
-                                        id.as_slice(),
-                                        inc.to_le_bytes(),
-                                    );
-                                }
-                            }
-                            VisitedCell::Updated { .. } => {
-                                log::error!(
-                                    target: TARGET,
-                                    "AsyncCellsStorageAdapter::commit  unexpected Updated variant for {:x}",
-                                    id,
-                                );
-                            }
+                        }
+                        VisitedCell::Updated { .. } => {
+                            log::error!(
+                                target: TARGET,
+                                "AsyncCellsStorageAdapter::commit  unexpected Updated variant for {:x}",
+                                id,
+                            );
                         }
                     }
-                    boc_db_clone.cell_db.db().write(transaction)?;
-                    // Counter cache flush is done only after the DB commit succeeds.
-                    for (id, vc) in visited.iter() {
-                        match vc {
-                            VisitedCell::New { inc, .. } => {
-                                boc_db_clone.set_cached_counter(id, *inc);
-                            }
-                            VisitedCell::Inc { inc } if *inc > 0 => {
-                                if let Some(atomic) = boc_db_clone.cell_counter_cache.get(id) {
-                                    let _ = atomic.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                }
+                boc_db_clone.cell_db.db().write(transaction)?;
+                // Counter cache flush is done only after the DB commit succeeds.
+                for (id, vc) in visited.iter() {
+                    match vc {
+                        VisitedCell::New { inc, .. } => {
+                            boc_db_clone.set_cached_counter(id, *inc);
+                        }
+                        VisitedCell::Inc { inc } if *inc > 0 => {
+                            if let Some(atomic) = boc_db_clone.cell_counter_cache.get(id) {
+                                let _ = atomic.fetch_update(
+                                    Ordering::Relaxed,
+                                    Ordering::Relaxed,
+                                    |v| {
                                         if v == UNKNOWN_COUNTER {
                                             None
                                         } else {
                                             v.checked_add(*inc)
                                         }
-                                    });
-                                }
+                                    },
+                                );
                             }
-                            _ => {}
                         }
+                        _ => {}
                     }
-                    visited.clear();
-                    Ok(())
-                };
-                while let Some((cell_index, cell)) = receiver.blocking_recv() {
-                    if visited.len() >= max_len {
-                        commit(&mut visited)?;
-                        while let Some(i) = indexes.pop() {
-                            cache_.remove(&i);
-                        }
-                    }
-                    let rh = cell.repr_hash().clone();
-                    boc_db_clone.save_one_cell(cell, &mut visited, &rh)?;
-                    indexes.push(cell_index);
                 }
-                commit(&mut visited)?;
-                while let Some(i) = indexes.pop() {
-                    cache_.remove(&i);
-                }
+                visited.clear();
                 Ok(())
-            })
-            .await;
-
-            if let Err(e) = r {
-                log::error!("AsyncCellsStorageAdapter worker: {:?}", e);
+            };
+            while let Some((cell_index, cell)) = receiver.blocking_recv() {
+                if visited.len() >= max_len {
+                    commit(&mut visited)?;
+                    while let Some(i) = indexes.pop() {
+                        cache_.remove(&i);
+                    }
+                }
+                let rh = cell.repr_hash().clone();
+                boc_db_clone.save_one_cell(cell, &mut visited, &rh)?;
+                indexes.push(cell_index);
             }
+            commit(&mut visited)?;
+            while let Some(i) = indexes.pop() {
+                cache_.remove(&i);
+            }
+            Ok(())
         });
 
         Ok(Self { boc_db, index, cache, sender, worker })
@@ -1047,7 +1040,7 @@ impl AsyncCellsStorageAdapter {
 
     pub async fn finish(self) -> Result<Vec<(UInt256, u16)>> {
         drop(self.sender);
-        self.worker.await?;
+        self.worker.await??;
         Ok(self.index)
     }
 }
