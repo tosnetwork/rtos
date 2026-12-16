@@ -647,7 +647,7 @@ impl FullNodeOverlayClient {
             .query_via_quic_bounded(
                 peer,
                 &request,
-                &Arc::new(self.client.id().clone()),
+                &KeyId::from_data(*self.client.id().data()),
                 Some(timeout_ms),
                 STARTUP_SUCCESSOR_RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
             )
