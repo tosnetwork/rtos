@@ -1710,6 +1710,14 @@ impl Engine {
         Ok(true)
     }
 
+    pub(crate) fn recheck_lite_queries_after_archive_stall(&self) {
+        if let Err(error) = self.startup_lite_queries_permitted() {
+            log::warn!(
+                "Cannot refresh LiteServer readiness after startup archive stall: {error:#}"
+            );
+        }
+    }
+
     fn record_startup_archive_stall(
         &self,
         stall: startup_sync::legacy_archive::ArchiveStall,

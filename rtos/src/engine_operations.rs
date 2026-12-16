@@ -558,7 +558,9 @@ impl EngineOperations for Engine {
             metrics::gauge!("rtos_node_engine_timediff_seconds").set(diff as f64);
             metrics::gauge!("rtos_node_engine_last_mc_block_utime").set(handle.gen_utime() as f64);
         }
-        self.db().save_full_node_state(LAST_APPLIED_MC_BLOCK, id)
+        self.db().save_full_node_state(LAST_APPLIED_MC_BLOCK, id)?;
+        self.recheck_lite_queries_after_archive_stall();
+        Ok(())
     }
 
     fn load_shard_client_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
@@ -571,7 +573,9 @@ impl EngineOperations for Engine {
             let diff = self.now() as i64 - handle.gen_utime() as i64;
             metrics::gauge!("rtos_node_engine_shards_timediff_seconds").set(diff as f64);
         }
-        self.db().save_full_node_state(SHARD_CLIENT_MC_BLOCK, id)
+        self.db().save_full_node_state(SHARD_CLIENT_MC_BLOCK, id)?;
+        self.recheck_lite_queries_after_archive_stall();
+        Ok(())
     }
 
     fn load_last_rotation_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {

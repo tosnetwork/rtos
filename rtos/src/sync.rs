@@ -250,6 +250,11 @@ async fn run_archive_sync(
         let Some(progress) = progress else {
             return Ok(None);
         };
+        // Legacy failures wait before the next attempt. Sample the two cursors
+        // and the monotonic floor once, after that delay and before scheduling.
+        if retry_delay {
+            tokio::time::sleep(RETRY_DELAY).await;
+        }
         let (masterchain, shard_client) = cursors(engine.as_ref())?;
         let stall = progress.finished(
             masterchain.seq_no(),
@@ -266,9 +271,6 @@ async fn run_archive_sync(
                     Some(stall)
                 },
             );
-        }
-        if retry_delay {
-            tokio::time::sleep(RETRY_DELAY).await;
         }
         Ok(None)
     }
@@ -1477,8 +1479,9 @@ mod legacy_archive_tests {
             _masterchain_seqno: u32,
         ) -> Result<Option<Vec<u8>>> {
             if shard.is_none() {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                tokio::time::sleep(Duration::from_secs(20)).await;
+                let attempt = self.0.fetch_add(1, Ordering::Relaxed);
+                let duration = if attempt == 2 { 15 } else { 20 };
+                tokio::time::sleep(Duration::from_secs(duration)).await;
             }
             Ok(None)
         }
@@ -1513,7 +1516,9 @@ mod legacy_archive_tests {
         .await??
         .expect("archive stall must release the startup owner");
         assert_eq!(stalled.attempts, 3);
-        assert_eq!(stalled.duration, Duration::from_secs(64));
+        // The third reply comes at 59s. The retry delay should cross
+        // the floor and release startup without issuing a fourth request.
+        assert_eq!(stalled.duration, Duration::from_secs(61));
         assert_eq!(engine.0.load(Ordering::Relaxed), 3);
         Ok(())
     }
