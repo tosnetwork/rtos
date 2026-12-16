@@ -144,9 +144,10 @@ pub struct Engine {
     // advancement and post-apply publication of one block complete before the
     // next block is admitted, so the published head is the admitted predecessor
     // and never moves backwards.
-    // The provider's verified key frontier shares the applied MC publication lock.
-    // None means boot has not admitted a state to serve.
-    mc_head_publication: tokio::sync::Mutex<Option<BlockIdExt>>,
+    mc_head_publication: tokio::sync::Mutex<()>,
+    // Writers hold mc_head_publication. Outbound peeks clone this full ID
+    // while the next block is still being archived.
+    known_key_frontier: std::sync::RwLock<Option<BlockIdExt>>,
     /// The consensus-key custody loaded before anything else started. Shared,
     /// as one instance, with the validator manager and every group.
     pq_custody: Option<Arc<crate::pq_consensus_config::PqCustodyShared>>,
@@ -983,7 +984,8 @@ impl Engine {
                     parent_apply_test_gate: std::sync::Mutex::new(None),
                     #[cfg(test)]
                     mc_publication_test_gate: std::sync::Mutex::new(None),
-                    mc_head_publication: tokio::sync::Mutex::new(None),
+                    mc_head_publication: tokio::sync::Mutex::new(()),
+                    known_key_frontier: std::sync::RwLock::new(None),
                     #[cfg(test)]
                     overlay_init_test_gate: std::sync::Mutex::new(None),
                     pq_custody,
@@ -2066,28 +2068,48 @@ impl Engine {
         Ok(())
     }
 
-    fn record_applied_key_block(frontier: &mut Option<BlockIdExt>, block: &BlockStuff) {
-        if let Some(known_key) = frontier {
-            let result = block.is_key_block().and_then(|is_key| {
-                if is_key {
-                    Self::advance_key_block_tip(known_key, block.id())?;
+    fn read_known_key_frontier(&self) -> Result<Option<BlockIdExt>> {
+        Ok(self
+            .known_key_frontier
+            .read()
+            .map_err(|_| error!("Known key frontier poisoned"))?
+            .clone())
+    }
+
+    fn write_known_key_frontier(&self, id: BlockIdExt) -> Result<()> {
+        *self.known_key_frontier.write().map_err(|_| error!("Known key frontier poisoned"))? =
+            Some(id);
+        Ok(())
+    }
+
+    fn record_applied_key_block(&self, block: &BlockStuff) {
+        let result = (|| {
+            if block.is_key_block()? {
+                if let Some(mut known) = self.read_known_key_frontier()? {
+                    Self::advance_key_block_tip(&mut known, block.id())?;
+                    self.write_known_key_frontier(known)?;
                 }
-                Ok(())
-            });
-            if let Err(error) = result {
-                log::error!("Can't publish applied key block {}: {error}", block.id());
             }
+            Ok::<_, anyhow::Error>(())
+        })();
+        if let Err(error) = result {
+            log::error!("Can't publish applied key block {}: {error}", block.id());
         }
     }
 
     pub(crate) async fn publish_verified_key_block(&self, id: &BlockIdExt) -> Result<()> {
-        let mut publication = self.mc_head_publication.lock().await;
-        if let Some(known_key) = publication.as_mut() {
+        self.refresh_known_key_frontier(Some(id)).await
+    }
+
+    async fn refresh_known_key_frontier(&self, verified: Option<&BlockIdExt>) -> Result<()> {
+        let _publication = self.mc_head_publication.lock().await;
+        if let Some(mut known) = self.read_known_key_frontier()? {
             let applied_key = self.load_last_applied_mc_state().await?.last_keyblock_id()?;
-            let mut next = known_key.clone();
-            Self::advance_key_block_tip(&mut next, &applied_key)?;
-            Self::advance_key_block_tip(&mut next, id)?;
-            *known_key = next;
+            Self::advance_key_block_tip(&mut known, &applied_key)?;
+            if let Some(id) = verified {
+                Self::advance_key_block_tip(&mut known, id)?;
+            }
+            self.write_known_key_frontier(known)?;
         }
         Ok(())
     }
@@ -2152,19 +2174,21 @@ impl Engine {
                 UInt256::calc_file_hash(proof.data()).to_hex_string(),
             );
         }
-        let mut publication = self.mc_head_publication.lock().await;
-        let Some(known) = publication.as_mut() else {
+        let publication = self.mc_head_publication.lock().await;
+        let Some(mut known) = self.read_known_key_frontier()? else {
             return Ok(None);
         };
         let applied_key = self.load_last_applied_mc_state().await?.last_keyblock_id()?;
-        Self::advance_key_block_tip(known, &applied_key)?;
+        Self::advance_key_block_tip(&mut known, &applied_key)?;
         // Applying a key while the request is in flight can move the frontier
         // into this verified batch. Publish only a strict advance on that chain.
-        if known.seq_no() >= candidate.seq_no() || (*known != anchor && !ids.contains(known)) {
+        if known.seq_no() >= candidate.seq_no() || (known != anchor && !ids.contains(&known)) {
+            self.write_known_key_frontier(known)?;
             return Ok(None);
         }
-        Self::advance_key_block_tip(known, candidate)?;
+        Self::advance_key_block_tip(&mut known, candidate)?;
         let id = known.clone();
+        self.write_known_key_frontier(known)?;
         drop(publication);
         log::debug!(target: "native_key_peek", "Published verified key {id} from anchor {anchor}");
         let min_split = authority
@@ -2177,27 +2201,15 @@ impl Engine {
     }
 
     async fn native_key_peek_anchor(&self) -> Result<BlockIdExt> {
-        let (mut known_key, applied_id) = {
-            let publication = self.mc_head_publication.lock().await;
-            let known_key = publication.clone().ok_or_else(|| error!("Key blocks not ready"))?;
-            let applied_id = self
-                .load_last_applied_mc_block_id()?
-                .ok_or_else(|| error!("No applied masterchain state for key blocks"))?;
-            (known_key, applied_id)
-        };
-        let state = self.load_state(&applied_id).await?;
-        // An archive replay can republish an already-applied cursor. Use that
-        // state's authenticated key reference, never the MC cursor's height.
-        Self::advance_key_block_tip(&mut known_key, &state.last_keyblock_id()?)?;
-        Ok(known_key)
+        self.read_known_key_frontier()?.ok_or_else(|| error!("Key blocks not ready"))
     }
 
     /// Serving GetNextKeyBlocks uses the applied masterchain snapshot. The
     /// independently verified discovery frontier only drives outbound peeks.
     pub(crate) async fn key_block_provider_state(&self) -> Result<Arc<ShardStateStuff>> {
         let applied_id = {
-            let publication = self.mc_head_publication.lock().await;
-            if publication.is_none() {
+            let _publication = self.mc_head_publication.lock().await;
+            if self.read_known_key_frontier()?.is_none() {
                 fail!("Key blocks not ready");
             }
             self.load_last_applied_mc_block_id()?
@@ -2281,7 +2293,7 @@ impl Engine {
         log::debug!("After applying block... {}", block.id());
         // The crafted block is adopted like any next masterchain block: admitted
         // against the (truncated) published head before anything is marked.
-        let mut publication = self.mc_head_publication.lock().await;
+        let _publication = self.mc_head_publication.lock().await;
         if handle.is_applied() {
             return Ok(());
         }
@@ -2299,7 +2311,7 @@ impl Engine {
 
         let first_time_applied = self.set_applied(handle, block.id().seq_no).await?;
         if advances_head {
-            Self::record_applied_key_block(&mut publication, block);
+            self.record_applied_key_block(block);
         }
 
         if let Err(e) = self.mc_block_post_apply(block, gen_utime, first_time_applied).await {
@@ -2365,7 +2377,7 @@ impl Engine {
         // The stored state (and its next link) may remain after a refusal, as in
         // the reference; nothing below runs for a refused masterchain block.
         let mut advances_head = false;
-        let mut publication = if id.shard().is_masterchain() && !pre_apply {
+        let _publication = if id.shard().is_masterchain() && !pre_apply {
             #[cfg(test)]
             self.hold_mc_admission_for_test(id).await;
             let publication = self.mc_head_publication.lock().await;
@@ -2412,8 +2424,8 @@ impl Engine {
                 if advances_head {
                     if let Err(e) = self.save_last_applied_mc_block_id(block.id()) {
                         log::error!("Can't save last applied mc block {}: {}", block.id(), e);
-                    } else if let Some(frontier) = publication.as_deref_mut() {
-                        Self::record_applied_key_block(frontier, block);
+                    } else {
+                        self.record_applied_key_block(block);
                     }
                     #[cfg(test)]
                     self.record_mc_head_for_test(block.id());
@@ -3550,7 +3562,10 @@ async fn boot(
 
     let state = engine.load_last_applied_mc_state().await?;
     let key_block = state.last_keyblock_id()?;
-    *engine.mc_head_publication.lock().await = Some(key_block.clone());
+    {
+        let _publication = engine.mc_head_publication.lock().await;
+        engine.write_known_key_frontier(key_block.clone())?;
+    }
     engine.update_public_overlays(&key_block, state.config_params()?).await?;
 
     engine.set_sync_status(Engine::SYNC_STATUS_FINISH_BOOT);
@@ -3784,6 +3799,12 @@ pub async fn run(
 
             overlays_router.special_update_fastsync_overlays().await?;
             engine.enable_publication_worker().await?;
+
+            // Archive startup can advance the cursor over an already-applied
+            // block without going through the ordinary publication worker.
+            if let Err(error) = engine.refresh_known_key_frontier(None).await {
+                log::warn!("Cannot refresh the known key after archive startup: {error:#}");
+            }
 
             // blocks download clients
             let join_shards = start_shards_client(engine.clone(), boot_info.shard_client_mc_block)?;

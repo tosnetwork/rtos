@@ -385,11 +385,19 @@ async fn auth_admission_live_application() -> Result<()> {
         // Publication order: block 6 is held after it is marked applied and
         // before its head is published, while block 7 proceeds. Block 7 must
         // neither be adopted nor publish its head before block 6 publishes.
+        let previous_key = network.engine.native_key_peek_anchor().await?;
         let (entered, release) = PublicationGate::arm(&network.publication_gate.publication, 6);
         let held = network.apply(6);
         tokio::time::timeout(Duration::from_secs(10), entered).await??;
         assert!(network.is_applied(&six)?);
         assert_eq!(network.head()?, five);
+        let key = tokio::time::timeout(
+            Duration::from_millis(100),
+            network.engine.native_key_peek_anchor(),
+        )
+        .await;
+        assert!(key.is_ok(), "outbound key snapshot waited for masterchain publication");
+        assert_eq!(key??, previous_key);
         let next = network.apply(7);
         tokio::time::sleep(Duration::from_millis(500)).await;
         let seven = network.id(7).await;
