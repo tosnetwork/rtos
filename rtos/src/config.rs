@@ -571,6 +571,9 @@ pub struct TonNodeConfig {
     states_cache_mode: ShardStatesCacheMode,
     #[serde(default)]
     sync_by_archives: bool,
+    /// Width of the native-compatible archive provider plan. Defaults to zero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    archive_prefetch: Option<u8>,
     #[serde(default)]
     accelerated_consensus_disabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1082,6 +1085,13 @@ impl TonNodeConfig {
     }
     pub fn sync_by_archives(&self) -> bool {
         self.sync_by_archives
+    }
+    pub(crate) fn archive_prefetch(&self) -> Result<usize> {
+        let width = self.archive_prefetch.unwrap_or_default();
+        if width > 4 {
+            fail!("archive_prefetch must be between 0 and 4");
+        }
+        Ok(usize::from(width))
     }
     pub fn cells_db_config(&self) -> &CellsDbConfig {
         &self.cells_db_config

@@ -187,7 +187,8 @@ async fn import_first(
             .collect(),
     );
     let (wait, _) = Wait::new();
-    let mut context = SyncContext { concurrency: 1, downloads: 1, engine, wait };
+    let mut context =
+        SyncContext { concurrency: 1, archive_prefetch: 0, downloads: 1, engine, wait };
     let archive = ArchiveContext {
         absent_shards: Default::default(),
         loaded_shards: Default::default(),
@@ -501,7 +502,8 @@ async fn shard_archive(dir: &Path) -> ArchiveContext {
 }
 async fn import_shards(engine: Arc<dyn EngineOperations>, archive: ArchiveContext) -> Result<()> {
     let (wait, _) = Wait::new();
-    let mut context = SyncContext { concurrency: 1, downloads: 1, engine, wait };
+    let mut context =
+        SyncContext { concurrency: 1, archive_prefetch: 0, downloads: 1, engine, wait };
     assert!(import_shard_blocks(&mut context, 1, archive).await?.is_none());
     Ok(())
 }
