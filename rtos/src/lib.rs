@@ -41,6 +41,7 @@ pub mod rng;
 pub mod rpc_server;
 pub mod shard_state;
 pub mod shard_states_keeper;
+mod startup_sync;
 pub mod sync;
 pub mod types;
 pub mod validating_utils;
