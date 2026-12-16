@@ -1,7 +1,8 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
+use crate::schedule::{select_stake_key_with_context, StakeSelectionError};
 use crate::{
-    load_consensus_key, plan_key_load, select_stake_key, validate_schedule, ConfiguredKey,
-    ConsensusKeyStore, Error, KeyWindow,
+    load_consensus_key, plan_key_load, validate_schedule, ConfiguredKey, ConsensusKeyStore, Error,
+    KeyWindow,
 };
 use rtos_block::{UInt256, ValidatorDescr, ValidatorKey};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -154,6 +155,31 @@ impl PqConsensusCustody {
         now: u32,
         requested: Option<&[u8; 32]>,
     ) -> Result<Arc<ConsensusKeyStore>, Error> {
+        self.select_stake_store_with_context(validator, election_date, now, requested)
+            .map_err(|error| error.kind)
+    }
+
+    pub fn select_stake_store_for_authorization(
+        &self,
+        validator: &UInt256,
+        election_date: u32,
+        now: u32,
+        requested: Option<&[u8; 32]>,
+    ) -> Result<Arc<ConsensusKeyStore>, String> {
+        if !self.held.get(validator).is_some_and(|keys| !keys.is_empty()) {
+            return Err("no post-quantum consensus key is custodied for this validator".into());
+        }
+        self.select_stake_store_with_context(validator, election_date, now, requested)
+            .map_err(|error| error.message)
+    }
+
+    fn select_stake_store_with_context(
+        &self,
+        validator: &UInt256,
+        election_date: u32,
+        now: u32,
+        requested: Option<&[u8; 32]>,
+    ) -> Result<Arc<ConsensusKeyStore>, StakeSelectionError> {
         // Observe every held deadline at this one caller-supplied time, latching
         // retirement even if another window is the scheduled choice.
         if let Some(keys) = self.held.get(validator) {
@@ -162,15 +188,23 @@ impl PqConsensusCustody {
             }
         }
         let windows = self.windows(validator);
-        let selected = select_stake_key(&windows, election_date, now, requested)?;
-        let id = windows[selected].key_id.ok_or(Error::UnavailableScheduledKey)?;
-        let held = self
-            .held
-            .get(validator)
-            .and_then(|keys| keys.get(&id))
-            .ok_or(Error::UnavailableScheduledKey)?;
+        let selected = select_stake_key_with_context(&windows, election_date, now, requested)?;
+        let held = windows[selected]
+            .key_id
+            .and_then(|id| self.held.get(validator)?.get(&id))
+            .ok_or_else(|| StakeSelectionError {
+                kind: Error::UnavailableScheduledKey,
+                message: format!(
+                    "the consensus key scheduled for election date {election_date} expired and is not loaded"
+                ),
+            })?;
         if held.store.expired_at(u64::from(now)) {
-            return Err(Error::Expired);
+            return Err(StakeSelectionError {
+                kind: Error::Expired,
+                message: format!(
+                    "the consensus key scheduled for election date {election_date} has expired"
+                ),
+            });
         }
         Ok(held.store.clone())
     }

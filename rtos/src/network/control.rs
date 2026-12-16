@@ -1292,6 +1292,9 @@ impl ControlQuerySubscriber {
         let DataSource::Engine(engine) = &self.data_source else {
             return control_error(ERROR_CODE_NOTREADY, "not started");
         };
+        if !engine.is_boot_complete() {
+            return control_error(ERROR_CODE_NOTREADY, "not started");
+        }
         if requested_key.as_ref().is_some_and(UInt256::is_zero) {
             return control_error(
                 ERROR_CODE_PROTOVIOLATION,
@@ -1321,7 +1324,7 @@ impl ControlQuerySubscriber {
         let now = engine.pq_custody_now();
         let store = custody.read(|custody| {
             (!custody.is_empty()).then(|| {
-                custody.select_stake_store(
+                custody.select_stake_store_for_authorization(
                     validator_id,
                     election_date,
                     now,

@@ -268,6 +268,11 @@ pub trait EngineOperations: Sync + Send {
         unimplemented!()
     }
 
+    /// Boot authenticated and published the initial applied masterchain state.
+    fn is_boot_complete(&self) -> bool {
+        false
+    }
+
     fn need_monitor(&self, shard: &ShardIdent) -> Result<bool> {
         Ok(true)
     }

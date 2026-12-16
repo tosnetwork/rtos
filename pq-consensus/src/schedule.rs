@@ -92,21 +92,70 @@ pub fn select_stake_key(
     now: u32,
     requested: Option<&[u8; 32]>,
 ) -> Result<usize, Error> {
+    let index = select_stake_key_with_context(keys, election_date, now, requested)
+        .map_err(|error| error.kind)?;
+    keys[index].key_id.ok_or(Error::UnavailableScheduledKey)?;
+    Ok(index)
+}
+
+pub(crate) struct StakeSelectionError {
+    pub(crate) kind: Error,
+    pub(crate) message: String,
+}
+impl From<Error> for StakeSelectionError {
+    fn from(kind: Error) -> Self {
+        Self { message: kind.to_string(), kind }
+    }
+}
+
+pub(crate) fn select_stake_key_with_context(
+    keys: &[KeyWindow],
+    election_date: u32,
+    now: u32,
+    requested: Option<&[u8; 32]>,
+) -> Result<usize, StakeSelectionError> {
     validate_schedule(keys)?;
     let (index, chosen) = keys
         .iter()
         .enumerate()
         .filter(|(_, key)| key.valid_from <= election_date)
         .max_by_key(|(_, key)| key.valid_from)
-        .ok_or(Error::NoScheduledKey)?;
-    if requested.is_some() && requested != chosen.key_id.as_ref() {
-        return Err(Error::UnexpectedScheduledKey);
-    }
-    if chosen.key_id.is_none()
-        || chosen.expired(now)
-        || (chosen.expire_at != 0 && chosen.expire_at <= election_date)
+        .ok_or_else(|| StakeSelectionError {
+            kind: Error::NoScheduledKey,
+            message: format!("no consensus key is valid for election date {election_date}"),
+        })?;
+    let name = || {
+        chosen.key_id.map_or_else(
+            || "(expired and not loaded)".into(),
+            |id| rtos_block::UInt256::with_array(id).as_hex_string(),
+        )
+    };
+    if let Some(requested) =
+        requested.filter(|requested| Some(*requested) != chosen.key_id.as_ref())
     {
-        return Err(Error::UnavailableScheduledKey);
+        let requested = rtos_block::UInt256::with_array(*requested).as_hex_string();
+        return Err(StakeSelectionError {
+            kind: Error::UnexpectedScheduledKey,
+            message: format!(
+                "the schedule assigns election date {election_date} to consensus key {}, not to {requested}",
+                name(),
+            ),
+        });
     }
-    Ok(index)
+
+    let expire_at = chosen.expire_at;
+    let refusal = if chosen.expired(now) {
+        format!("consensus key {} expired at {expire_at}", name())
+    } else if expire_at != 0 && expire_at <= election_date {
+        format!(
+            "consensus key {} expires at {expire_at}, before election date {election_date}",
+            name()
+        )
+    } else {
+        return Ok(index);
+    };
+    Err(StakeSelectionError {
+        kind: Error::UnavailableScheduledKey,
+        message: format!("{refusal}; it is the key scheduled for election date {election_date}"),
+    })
 }
