@@ -184,20 +184,17 @@ The original bounded MC4 result demonstrated required Rust voting participation.
 The preparer now includes enabled workchains whose first shard descriptor is
 not yet in Genesis, and explicitly provisions current and immediate-successor
 sessions of the initial set. It refuses a separate next validator set; this is
-not live key rotation. The node advertises global-version support through 16,
-matching the active fixture and the pinned native ae2f4f74 ceiling (16), defined
-in `common/global-version.h`. Above-ceiling configuration behavior and full
-later-version node qualification remain separate checks. As in the native
-collator and Rust validation path, unknown capability bits or an above-ceiling
-version produce an upgrade diagnostic while collation continues; the advertised
-ceiling stays16. The optional block `gen_software` stamp is diagnostic rather
-than a separate minimum-version admission rule, matching native validation.
+not live key rotation. RTOS advertises software version 17, matching TOS
+`5e1418b6` in `common/global-version.h`. The historical native pin `ae2f4f74`
+advertised version 16. Unknown capability bits or an above-ceiling version
+produce an upgrade diagnostic while collation continues. The optional block
+`gen_software` stamp remains diagnostic under native validation.
 Both collation and validation construct transaction execution rules from the
 same authenticated chain configuration (version and capabilities), including
 versions below the local software ceiling. The software stamp does not select
 transaction execution rules.
-`above-ceiling-v17-template.json` is an explicit reference-parity
-admission probe for the matrix adapter, not a claim of version17 feature support.
+`above-ceiling-v17-template.json` exercises admission against the historical
+native `ae2f4f74` version-16 ceiling. Its test scope is admission behavior.
 Use it as `scenarios.py run matrix4-cpp2 --profile-template <template>` with the
 usual explicit binaries/snapshot/output; the adapter first runs native control,
 creates fresh Genesis and requires every declared MC/WC creator and full states.
