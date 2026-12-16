@@ -961,20 +961,18 @@ impl FullNodeOverlayClient {
         limits: adnl::QueryResponseLimits,
     ) -> Result<Vec<u8>> {
         let overlay = &self.client.network_context().stack.overlay;
-        let proof = tokio::time::timeout(
+        tokio::time::timeout(
             std::time::Duration::from_millis(timeout_ms),
             overlay.query_via_quic_bounded_once(
                 peer,
                 &request.into(),
                 &KeyId::from_data(*self.client.id().data()),
                 Some(timeout_ms),
-                limits.wire_bytes,
+                limits,
             ),
         )
         .await??
-        .ok_or_else(|| error!("No proof reply from {peer}"))?;
-        NetworkDownloadLimits::check_bytes(proof.len(), limits.decoded_bytes)?;
-        Ok(proof)
+        .ok_or_else(|| error!("No proof reply from {peer}"))
     }
 
     async fn download_proof_bytes(
