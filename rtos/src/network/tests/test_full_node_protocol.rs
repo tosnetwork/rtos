@@ -687,7 +687,7 @@ fn key_block_answers_follow_the_reference_requester() {
         let answer = WireProfile::T0
             .deserialize_value::<KeyBlocks>(&hex_bytes(cpp_value(CPP_TL, key)))
             .unwrap();
-        match next_key_block_ids(answer, 8) {
+        match next_key_block_ids(answer) {
             Ok(blocks) => {
                 assert!(ok, "{key} must be refused");
                 assert_eq!(blocks.len(), 1);
@@ -701,10 +701,25 @@ fn key_block_answers_follow_the_reference_requester() {
             .deserialize_value::<KeyBlocks>(&hex_bytes(cpp_value(CPP_TL, "keyBlocks.10")))
             .unwrap()
     };
-    assert!(next_key_block_ids(answer(), 0).is_err());
+    // The native requester queues every ID for proof retrieval, including
+    // replies longer than the native provider's usual eight-ID limit.
+    let mut many = answer().only();
+    many.blocks = (0..9)
+        .map(|offset| {
+            let mut id = many.blocks[0].clone();
+            id.seq_no += offset;
+            id
+        })
+        .collect();
+    let expected = many.blocks.clone();
+    let profile = WireProfile::T0;
+    let wire = profile.serialize(&many.into_boxed()).unwrap();
+    let decoded = profile.deserialize_value::<KeyBlocks>(&wire).unwrap();
+    assert_eq!(next_key_block_ids(decoded).unwrap(), expected);
+
     let mut empty = answer().only();
     empty.blocks.clear();
-    assert!(next_key_block_ids(empty.into_boxed(), 0).unwrap().is_empty());
+    assert!(next_key_block_ids(empty.into_boxed()).unwrap().is_empty());
 }
 
 // ------------------------------------------------------------ A3-12 admission
