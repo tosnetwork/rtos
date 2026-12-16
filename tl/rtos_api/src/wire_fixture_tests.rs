@@ -863,3 +863,21 @@ fn fixed_reference_target_codec_bidirectional() {
         }
     }
 }
+
+#[test]
+fn quic_envelope_honors_payload_budget() {
+    use crate::ton::quic::{answer::Answer, Response};
+
+    let expected = vec![0x5a; 13];
+    let answer = Answer { data: expected.clone() }.into_boxed();
+    let envelope = crate::serialize_boxed(&answer).unwrap();
+    let error = crate::deserialize_quic_envelope_bounded(&envelope, 12).unwrap_err();
+    let limit = error.downcast_ref::<crate::DecodeLimitExceeded>().unwrap();
+    assert_eq!((limit.limit, limit.actual), (12, 13));
+    let decoded = crate::deserialize_quic_envelope_bounded(&envelope, 13)
+        .unwrap()
+        .downcast::<Response>()
+        .unwrap();
+    assert_eq!(decoded.only().data, expected);
+    assert!(crate::deserialize_quic_envelope_bounded(&envelope[..envelope.len() - 2], 13).is_err());
+}

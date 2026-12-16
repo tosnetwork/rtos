@@ -2688,7 +2688,10 @@ impl OverlayNode {
             query,
             overlay_id,
             timeout_ms,
-            rtos_api::MAX_QUIC_ENVELOPE_BYTES,
+            crate::rldp::QueryResponseLimits {
+                wire_bytes: rtos_api::MAX_QUIC_ENVELOPE_BYTES,
+                decoded_bytes: rtos_api::MAX_QUIC_ENVELOPE_BYTES,
+            },
             true,
             |raw| match self.wire_profile {
                 rtos_api::WireProfile::Legacy => deserialize_boxed(&raw),
@@ -2713,7 +2716,10 @@ impl OverlayNode {
             query,
             overlay_id,
             timeout_ms,
-            answer_wire_limit,
+            crate::rldp::QueryResponseLimits {
+                wire_bytes: answer_wire_limit,
+                decoded_bytes: answer_wire_limit,
+            },
             true,
             Ok,
         )
@@ -2727,18 +2733,10 @@ impl OverlayNode {
         query: &TaggedTlObject,
         overlay_id: &Arc<OverlayShortId>,
         timeout_ms: Option<u64>,
-        answer_wire_limit: usize,
+        limits: crate::rldp::QueryResponseLimits,
     ) -> Result<Option<Vec<u8>>> {
-        self.query_via_quic_with_decoder(
-            dst,
-            query,
-            overlay_id,
-            timeout_ms,
-            answer_wire_limit,
-            false,
-            Ok,
-        )
-        .await
+        self.query_via_quic_with_decoder(dst, query, overlay_id, timeout_ms, limits, false, Ok)
+            .await
     }
 
     async fn query_via_quic_with_decoder<T>(
@@ -2747,7 +2745,7 @@ impl OverlayNode {
         query: &TaggedTlObject,
         overlay_id: &Arc<OverlayShortId>,
         timeout_ms: Option<u64>,
-        answer_wire_limit: usize,
+        limits: crate::rldp::QueryResponseLimits,
         retry_stream: bool,
         decode: impl FnOnce(Vec<u8>) -> Result<T>,
     ) -> Result<Option<T>> {
@@ -2773,7 +2771,7 @@ impl OverlayNode {
             biased;
             _ = overlay.tasks.cancelled() => fail!("Overlay retired during QUIC query"),
             result = quic.query_with_answer_limit_and_retry(
-                data, Some(&self.adnl), &peers, timeout_ms, answer_wire_limit, retry_stream,
+                data, Some(&self.adnl), &peers, timeout_ms, limits, retry_stream,
             ) => result?,
         };
         response.map(decode).transpose()

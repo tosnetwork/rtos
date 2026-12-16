@@ -629,7 +629,11 @@ pub const MAX_QUIC_ENVELOPE_BYTES: usize = (16 << 20) + 4096;
 /// The extracted payload must subsequently use the ordinary TL decoder, whose
 /// per-field 16 MiB bound is unchanged. Trailing envelope bytes are rejected.
 pub fn deserialize_quic_envelope(bytes: impl AsRef<[u8]>) -> Result<TLObject> {
-    let bytes = bytes.as_ref();
+    deserialize_quic_envelope_bounded(bytes.as_ref(), MAX_QUIC_ENVELOPE_BYTES)
+}
+
+/// Check the caller's payload budget before allocating the envelope's byte field.
+pub fn deserialize_quic_envelope_bounded(bytes: &[u8], payload_limit: usize) -> Result<TLObject> {
     if bytes.len() > MAX_QUIC_ENVELOPE_BYTES || bytes.len() < 4 {
         fail!("Invalid QUIC envelope byte length");
     }
@@ -641,8 +645,9 @@ pub fn deserialize_quic_envelope(bytes: impl AsRef<[u8]>) -> Result<TLObject> {
         fail!("Unsupported QUIC envelope constructor");
     }
     let mut reader = bytes;
-    let mut de = Deserializer::new(&mut reader);
+    let mut de = Deserializer::new(&mut reader).with_input_len(bytes.len());
     de.bytes_limit = MAX_QUIC_ENVELOPE_BYTES;
+    let mut de = de.with_bytes_budget(payload_limit);
     let object = de.read_boxed()?;
     if de.pos != bytes.len() {
         fail!("Trailing bytes after QUIC envelope");
