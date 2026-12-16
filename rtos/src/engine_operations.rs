@@ -937,23 +937,33 @@ impl EngineOperations for Engine {
         let overlay = self.overlay_client(id.block_id().shard()).await?;
 
         let total_attempts = attempts.unwrap_or(1);
+        let profile = overlay.overlay_client().network_context().stack.overlay.wire_profile();
+        let check_stop = || {
+            if self.check_stop() {
+                fail!("Persistent state downloading was stopped")
+            }
+            Ok(())
+        };
         for attempt in 1..=total_attempts {
             let mut dest_file = self.db().shard_state_persistent_write_obj(&id)?;
-            match crate::full_node::state_helper::download_pss_part(
+            let download = crate::full_node::state_helper::download_pss_part(
                 &id,
                 master_id,
                 &mut dest_file,
                 overlay.deref(),
                 attempts,
-                &|| {
-                    if self.check_stop() {
-                        fail!("Persistent state downloading was stopped")
-                    }
-                    Ok(())
-                },
-            )
-            .await
-            {
+                &check_stop,
+            );
+            // The native manager gives each DownloadState actor three hours,
+            // including peer selection, metadata and any slice retries.
+            let result = if profile == rtos_api::WireProfile::T0 {
+                tokio::time::timeout(std::time::Duration::from_secs(3 * 3600), download)
+                    .await
+                    .unwrap_or_else(|elapsed| Err(elapsed.into()))
+            } else {
+                download.await
+            };
+            match result {
                 Ok(r) => {
                     self.db().finalize_shard_state_persistent(&id, dest_file)?;
                     return Ok(r);
