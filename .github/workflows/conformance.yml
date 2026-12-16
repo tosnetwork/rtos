@@ -36,7 +36,7 @@ jobs:
           import os
           import pathlib
           import re
-          pin = pathlib.Path("ci/conformance/REFERENCE").read_text().strip()
+          pin = pathlib.Path("ci/conformance/VECTOR_REFERENCE").read_text().strip()
           if not re.fullmatch(r"[0-9a-f]{40}", pin):
               raise SystemExit("invalid conformance reference commit")
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:

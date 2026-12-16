@@ -179,7 +179,7 @@ def run_one(command, log):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--tos", type=Path, required=True, help="clean checkout at REFERENCE"
+        "--tos", type=Path, required=True, help="clean checkout at VECTOR_REFERENCE"
     )
     parser.add_argument(
         "--out", type=Path, required=True, help="new directory for logs and summary"
@@ -203,10 +203,10 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.jobs <= 64:
         parser.error("--jobs must be between 1 and 64")
-    pin = Path(__file__).with_name("REFERENCE").read_text().strip()
+    pin = Path(__file__).with_name("VECTOR_REFERENCE").read_text().strip()
     tos = args.tos.resolve()
     if git(tos, "rev-parse", "HEAD") != pin or git(tos, "status", "--porcelain"):
-        parser.error("--tos must be a clean checkout at the exact REFERENCE commit")
+        parser.error("--tos must be a clean checkout at the exact VECTOR_REFERENCE commit")
     selected = sorted(set(args.harness or TARGETS))
     runner = tos / "test/conformance/runner/conformance.py"
     paths = {h: [tos / "test/conformance/vectors" / h] for h in selected}
