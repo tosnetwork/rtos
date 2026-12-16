@@ -42,6 +42,14 @@ fn watch_build_identity() {
     if let Some(head) = git_path("HEAD") {
         println!("cargo:rerun-if-changed={}", head.display());
     }
+    if git_text(&["rev-parse", "--show-ref-format"]).as_deref() == Some("reftable") {
+        if let Some(common) = git_text(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        {
+            let tables = PathBuf::from(common).join("reftable/tables.list");
+            println!("cargo:rerun-if-changed={}", tables.display());
+        }
+        return;
+    }
     if let Some(reference) = git_text(&["symbolic-ref", "--quiet", "HEAD"]) {
         if let Some(mut path) = git_path(&reference) {
             // A packed ref may acquire a new loose file on the next commit.
