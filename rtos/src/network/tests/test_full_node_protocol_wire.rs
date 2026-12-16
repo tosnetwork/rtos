@@ -79,13 +79,25 @@ pub(super) async fn wire_node_with(
 
 /// Makes the two nodes overlay members and neighbours of each other.
 pub(super) fn connect(a: &WireNode, b: &WireNode) {
-    for (local, remote) in [(a, b), (b, a)] {
+    connect_with_adnl_address(a, b, None);
+}
+
+fn connect_with_adnl_address(
+    a: &WireNode,
+    b: &WireNode,
+    a_to_b_adnl: Option<&adnl::node::IpAddress>,
+) {
+    for (local, remote, alternate_adnl) in [(a, b, a_to_b_adnl), (b, a, None)] {
         let local_stack = &local.network.context().stack;
         let remote_stack = &remote.network.context().stack;
         let advertised = remote_stack.overlay.get_signed_node(&remote.overlay_id, false).unwrap();
         let key = local_stack
             .overlay
-            .add_public_peer(remote_stack.adnl.ip_address_adnl(), &advertised, &local.overlay_id)
+            .add_public_peer(
+                alternate_adnl.unwrap_or_else(|| remote_stack.adnl.ip_address_adnl()),
+                &advertised,
+                &local.overlay_id,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(&key, &remote.key);
@@ -588,6 +600,75 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
             from.full.query_next_block_full_over_quic(&successor, &to.key, 5_000).await.unwrap(),
             DataFull::TonNode_DataFullEmpty
         ));
+    })
+    .catch_unwind()
+    .await;
+    finish(nodes, outcome).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn t0_zerostate_uses_direct_quic_and_binds_the_full_id() {
+    use rtos_block::{read_single_root_boc, write_boc, Serializable, ShardStateUnsplit, UInt256};
+    use std::net::UdpSocket;
+
+    let shard = ShardIdent::masterchain();
+    let bytes =
+        write_boc(&ShardStateUnsplit::with_ident(shard.clone()).serialize().unwrap()).unwrap();
+    let root = read_single_root_boc(&bytes).unwrap();
+    let id = BlockIdExt::with_params(
+        shard.clone(),
+        0,
+        root.repr_hash().clone(),
+        UInt256::calc_file_hash(&bytes),
+    );
+    let provider_engine = Arc::new(MemoryBlocks::new(vec![(id.clone(), StoredBlock::default())]));
+    let requester =
+        wire_node("wire_zerostate_requester", 4652, &shard, Arc::new(MemoryBlocks::new(vec![])))
+            .await;
+    let provider =
+        wire_node("wire_zerostate_provider", 4653, &shard, provider_engine.clone()).await;
+    // Keep a bound address with no ADNL responder. The public overlay peer
+    // remains authenticated and its directly registered QUIC address works.
+    let idle_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let idle_address = adnl::node::IpAddress::from_versioned_string(
+        &idle_socket.local_addr().unwrap().to_string(),
+        None,
+    )
+    .unwrap();
+    connect_with_adnl_address(&requester, &provider, Some(&idle_address));
+    let nodes = vec![requester, provider];
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let requester = &nodes[0];
+        assert_eq!(
+            requester.network.context().stack.overlay.wire_profile(),
+            rtos_api::WireProfile::T0
+        );
+        let missing = tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            requester.full.download_zero_state(&id),
+        )
+        .await
+        .expect("direct T0 prepare must not wait on the unavailable ADNL endpoint")
+        .err()
+        .expect("unavailable zerostate must be rejected");
+        assert!(missing.to_string().contains("NotFoundState"), "{missing}");
+        provider_engine.serve_state(&id, bytes.clone(), "");
+        let (received, raw) = requester.full.download_zero_state(&id).await.unwrap();
+        assert_eq!(received.block_id(), &id);
+        assert_eq!(raw, bytes);
+        received.verify_zerostate(&id).unwrap();
+
+        // The original file hash must be checked before BOC admission, even
+        // when this same peer prepared the exact full zerostate ID.
+        let other = ShardStateUnsplit::with_ident(ShardIdent::full(0));
+        provider_engine.serve_state(&id, write_boc(&other.serialize().unwrap()).unwrap(), "");
+        let mismatch = requester
+            .full
+            .download_zero_state(&id)
+            .await
+            .err()
+            .expect("mismatched file hash must be rejected");
+        assert!(mismatch.to_string().contains("file hash"), "{mismatch}");
     })
     .catch_unwind()
     .await;
