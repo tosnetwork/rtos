@@ -2117,6 +2117,7 @@ impl Engine {
         };
         let client = self.overlay_client(&ShardIdent::masterchain()).await?;
         let (ids, peer) = client.native_key_peek_ids(&anchor).await?;
+        log::debug!(target: "native_key_peek", "Peer {} returned {} key IDs after {anchor}", peer.id(), ids.len());
         let Some(candidate) = ids.last() else {
             return Ok(None);
         };
@@ -2127,6 +2128,12 @@ impl Engine {
             let proof = client.native_key_peek_proof(id, &peer).await?;
             authority = authority.advance_key_block(id, proof.clone())?;
             self.store_block_proof(id, None, &proof).await?;
+            log::debug!(
+                target: "native_key_peek",
+                "Verified full key proof {id} from {} sha256 {}",
+                peer.id(),
+                UInt256::calc_file_hash(proof.data()).to_hex_string(),
+            );
         }
         let applied_now = self.load_last_applied_mc_state().await?.last_keyblock_id()?;
         let id = {
@@ -2145,6 +2152,7 @@ impl Engine {
             *known = Some(current.clone());
             current
         };
+        log::debug!(target: "native_key_peek", "Advanced known key {id} from anchor {anchor}");
         let min_split = authority
             .config()
             .and_then(|config| config.base_workchain())
