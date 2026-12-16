@@ -41,6 +41,7 @@ use crate::{
     },
     shard_state::ShardStateStuff,
     shard_states_keeper::ShardStatesKeeper,
+    startup_sync,
     types::awaiters_pool::AwaitersPool,
     validator::{
         accept_block::create_new_proof_link,
@@ -2634,42 +2635,30 @@ impl Engine {
         .await
     }
 
-    fn masterchain_is_fresh(gen_utime: u32, now: u32) -> bool {
-        u64::from(gen_utime) + 80 > u64::from(now)
-    }
-
     pub(crate) async fn check_sync(&self) -> Result<bool> {
         let last_applied_mc_id = if let Some(id) = self.load_last_applied_mc_block_id()? {
             id
         } else {
-            fail!("INTERNAL ERROR: No last applied MC block set after boot")
+            fail!("INTERNAL ERROR: No last applied MC block set after boot");
         };
         let shard_client_mc_id = if let Some(id) = self.load_shard_client_mc_block_id()? {
             id
         } else {
-            fail!("INTERNAL ERROR: No shard client MC block set after boot")
+            fail!("INTERNAL ERROR: No shard client MC block set after boot");
         };
-        if shard_client_mc_id.seq_no() + 16 < last_applied_mc_id.seq_no() {
-            return Ok(false);
-        }
-
-        let last_mc_handle = self.load_block_handle(&last_applied_mc_id)?.ok_or_else(|| {
-            error!("Cannot load handle for last masterchain block {}", last_applied_mc_id)
-        })?;
-        if Self::masterchain_is_fresh(last_mc_handle.gen_utime(), self.now()) {
-            return Ok(true);
-        }
-
-        if self.last_known_keyblock_seqno.load(Ordering::Relaxed) > last_applied_mc_id.seq_no() {
-            return Ok(false);
-        }
-
-        // experimental check. t-node doesn't have one
-        //if self.last_known_mc_block_seqno.load(Ordering::Relaxed) > last_mc_id.seq_no() + 16 {
-        //    return Ok(false);
-        //}
-
-        Ok(self.is_validator())
+        let reason = startup_sync::classify(
+            last_applied_mc_id.seq_no(),
+            shard_client_mc_id.seq_no(),
+            || -> Result<(u32, u32)> {
+                let handle = self.load_block_handle(&last_applied_mc_id)?.ok_or_else(|| {
+                    error!("Cannot load handle for last masterchain block {}", last_applied_mc_id)
+                })?;
+                Ok((handle.gen_utime(), self.now()))
+            },
+            || self.last_known_keyblock_seqno.load(Ordering::Relaxed),
+            || self.is_validator(),
+        )?;
+        Ok(reason.is_synced())
     }
 
     pub fn load_pss_keeper_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {

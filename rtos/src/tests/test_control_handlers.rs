@@ -570,7 +570,7 @@ async fn custom_overlays_change_as_in_the_reference_engine() {
     node.handler.stop_and_wait().await.unwrap();
 }
 
-struct StakeEngine {
+struct CustodyEngine {
     started: Arc<StartedEngine>,
     boot_complete: bool,
     state: Option<Arc<crate::shard_state::ShardStateStuff>>,
@@ -580,7 +580,7 @@ struct StakeEngine {
 }
 
 #[async_trait::async_trait]
-impl EngineOperations for StakeEngine {
+impl EngineOperations for CustodyEngine {
     fn engine_allocated(&self) -> &Arc<crate::engine_traits::EngineAlloc> {
         self.started.engine_allocated()
     }
@@ -609,8 +609,15 @@ impl EngineOperations for StakeEngine {
 }
 
 fn stake_state(global_id: i32) -> Arc<crate::shard_state::ShardStateStuff> {
+    custody_state(global_id, Default::default())
+}
+
+fn custody_state(
+    global_id: i32,
+    params: crate::test_helper::GenMasterStateParams,
+) -> Arc<crate::shard_state::ShardStateStuff> {
     let fixture = crate::test_helper::gen_master_state(
-        Default::default(),
+        params,
         #[cfg(feature = "telemetry")]
         None,
         None,
@@ -694,7 +701,7 @@ async fn pq_stake_authorization_binds_the_applied_state_and_custody_schedule() {
     ] {
         custody.install(validator_id.clone(), store.clone(), start, expiry).unwrap();
     }
-    let engine = Arc::new(StakeEngine {
+    let engine = Arc::new(CustodyEngine {
         started: StartedEngine::new(),
         boot_complete: true,
         state: Some(stake_state(GLOBAL_ID)),
@@ -857,7 +864,7 @@ async fn pq_stake_authorization_requires_an_applied_state_and_local_custody() {
 
     // A pre-boot engine already has a control subscriber and can have a stored
     // masterchain state. Neither should expose stake authorization before admission.
-    let pre_boot = Arc::new(StakeEngine {
+    let pre_boot = Arc::new(CustodyEngine {
         started: StartedEngine::new(),
         boot_complete: false,
         state: Some(stake_state(-239)),
@@ -886,7 +893,7 @@ async fn pq_stake_authorization_requires_an_applied_state_and_local_custody() {
         (None, "not started"),
         (Some(stake_state(-239)), "no post-quantum consensus key is custodied"),
     ] {
-        let engine = Arc::new(StakeEngine {
+        let engine = Arc::new(CustodyEngine {
             started: StartedEngine::new(),
             boot_complete: true,
             state,
@@ -921,7 +928,7 @@ async fn pq_stake_authorization_reports_the_selected_key_deadline_without_fallba
     custody.install(validator_id.clone(), older, 10, 0).unwrap();
     custody.install(validator_id.clone(), selected, 100, 300).unwrap();
     custody.record_unloaded(validator_id.clone(), 400, 500).unwrap();
-    let engine = Arc::new(StakeEngine {
+    let engine = Arc::new(CustodyEngine {
         started: StartedEngine::new(),
         boot_complete: true,
         state: Some(stake_state(-239)),
@@ -999,4 +1006,251 @@ async fn pq_stake_authorization_reports_the_selected_key_deadline_without_fallba
 
     node.server.shutdown().await;
     node.handler.stop_and_wait().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn governance_votes_bind_the_original_cp34_and_current_key() {
+    use rtos_api::ton::{
+        engine::validator::ProposalVote,
+        rpc::engine::validator::{CreateComplaintVote, CreateProposalVote},
+    };
+    use rtos_block::{
+        consensus_suite_bit, pq_bytes::unpack_pq_bytes, read_single_root_boc, BuilderData,
+        ConfigParam35, ConfigParam8, ConfigParamEnum, ConfigParams, GlobalVersion, IBitstring,
+        PqConsensusPolicy, Serializable, SliceData, ValidatorDescr, ValidatorSet,
+        MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID,
+    };
+    use rtos_pq_consensus::{
+        ConsensusKeyStore, PqConsensusCustody, CONFIG_VOTE_CONTEXT, ELECTION_CONTEXT,
+    };
+    use rtos_pq_crypto::{
+        elector::{complaint_vote_preimage, config_vote_preimage},
+        mldsa65,
+    };
+    use std::sync::atomic::Ordering;
+
+    let validator = UInt256::with_array([0xf3; 32]);
+    let adnl = UInt256::with_array([0xf4; 32]);
+    let current = Arc::new(
+        ConsensusKeyStore::from_seed_for_suite(MLDSA65_ALGORITHM_ID, &[0xc3; 32], 0).unwrap(),
+    );
+    let successor = Arc::new(ConsensusKeyStore::from_seed(&[0xc4; 32], 0).unwrap());
+    let other = ConsensusKeyStore::from_seed(&[0xc5; 32], 0).unwrap();
+    let cp34 = ValidatorSet::new(
+        1,
+        10,
+        2,
+        vec![
+            ValidatorDescr::with_pq_params(
+                UInt256::with_array([0xf2; 32]),
+                other.consensus_key().clone(),
+                1,
+                UInt256::with_array([0xf1; 32]),
+            ),
+            ValidatorDescr::with_pq_params(
+                validator.clone(),
+                current.consensus_key().clone(),
+                1,
+                adnl.clone(),
+            ),
+        ],
+    )
+    .unwrap();
+    let cp35 = ValidatorSet::new(
+        2,
+        10,
+        1,
+        vec![ValidatorDescr::with_pq_params(
+            validator.clone(),
+            successor.consensus_key().clone(),
+            1,
+            adnl,
+        )],
+    )
+    .unwrap();
+    let mut config = ConfigParams::default();
+    config
+        .set_config(ConfigParamEnum::ConfigParam8(ConfigParam8 {
+            global_version: GlobalVersion { version: 17, capabilities: 0 },
+        }))
+        .unwrap();
+    let suites =
+        consensus_suite_bit(MLDSA44_ALGORITHM_ID) | consensus_suite_bit(MLDSA65_ALGORITHM_ID);
+    config.set_config(ConfigParamEnum::ConfigParam49(PqConsensusPolicy { suites })).unwrap();
+    // Use the original inline-dictionary ValidatorSet constructor. Serializing
+    // the decoded set would instead produce the extended constructor.
+    let canonical_set = cp34.serialize().unwrap();
+    let canonical_hash = canonical_set.repr_hash().clone();
+    let dict = canonical_set.reference(0).unwrap();
+    let mut original = BuilderData::new();
+    original.append_u8(0x11).unwrap();
+    original.append_u32(1).unwrap();
+    original.append_u32(10).unwrap();
+    original.append_u16(2).unwrap();
+    original.append_u16(2).unwrap();
+    original.append_builder(&BuilderData::from_cell(&dict).unwrap()).unwrap();
+    let mut parameter = BuilderData::new();
+    parameter.checked_append_reference(original.into_cell().unwrap()).unwrap();
+    config.config_params.set_builder(34u32.write_to_bitstring().unwrap(), &parameter).unwrap();
+    config
+        .set_config(ConfigParamEnum::ConfigParam35(ConfigParam35 { cur_temp_validators: cp35 }))
+        .unwrap();
+    let set_id = config.raw_config_cell(34).unwrap().unwrap().repr_hash().clone();
+    let other_set = config.raw_config_cell(35).unwrap().unwrap().repr_hash().clone();
+    assert_ne!(other_set, set_id);
+    assert_ne!(canonical_hash, set_id);
+    // Exercise the production admission check on the original dictionary, at
+    // an unchanged policy boundary where no retirement accounts are needed.
+    config.validate_consensus_signature_transition(&config, None).unwrap();
+    assert_eq!(config.raw_config_cell(34).unwrap().unwrap().repr_hash(), &set_id);
+    let mut without_current_suite = config.clone();
+    without_current_suite
+        .set_config(ConfigParamEnum::ConfigParam49(PqConsensusPolicy {
+            suites: consensus_suite_bit(MLDSA44_ALGORITHM_ID)
+                | consensus_suite_bit(MLDSA87_ALGORITHM_ID),
+        }))
+        .unwrap();
+    let denial = without_current_suite
+        .validate_consensus_signature_transition(&without_current_suite, None)
+        .unwrap_err();
+    assert!(denial
+        .to_string()
+        .contains("ConfigParam 34 has a disallowed consensus signature suite"));
+    let active = custody_state(
+        -239,
+        crate::test_helper::GenMasterStateParams { config, ..Default::default() },
+    );
+    let mut custody = PqConsensusCustody::default();
+    custody.install(validator.clone(), successor.clone(), 2, 0).unwrap();
+    custody.install(validator.clone(), current.clone(), 1, 0).unwrap();
+    let custody =
+        Arc::new(crate::pq_consensus_config::PqCustodyShared::new(validator.clone(), custody));
+    let engine = Arc::new(CustodyEngine {
+        started: StartedEngine::new(),
+        boot_complete: true,
+        state: Some(active.clone()),
+        state_reads: Default::default(),
+        custody: Some(custody),
+        now: 3.into(),
+    });
+    let node = Node::start_with_engine(engine.clone()).await;
+    let proposal = || CreateProposalVote { vote: b"0X10203040".to_vec().into() };
+    let complaint = || CreateComplaintVote {
+        election_id: 0x89abcdefu32 as i32,
+        vote: b"270544960".to_vec().into(),
+    };
+    assert_eq!(ask(&node, 1, proposal()).await, Ok(Some((602, "not authorized".into()))));
+    assert_eq!(ask(&node, 1, complaint()).await, Ok(Some((602, "not authorized".into()))));
+    assert_eq!(engine.state_reads.load(Ordering::Relaxed), 0);
+
+    let mut expected_subject = [0; 32];
+    expected_subject[28..].copy_from_slice(&0x10203040u32.to_be_bytes());
+    let before = unix_now() as u32;
+    for election_id in [None, Some(0x89abcdef)] {
+        let response = if election_id.is_some() {
+            ask_object(&node, 2, complaint()).await.unwrap()
+        } else {
+            ask_object(&node, 2, proposal()).await.unwrap()
+        };
+        let vote = response.downcast::<ProposalVote>().unwrap().only();
+        assert_eq!(vote.perm_key, validator);
+        let bytes = vote.to_send.as_slice();
+        assert_eq!(&bytes[..4], &0xb5ee9c72u32.to_be_bytes());
+        assert_eq!(bytes[4] & 0xe0, 0x40);
+        let mut body = SliceData::load_cell(read_single_root_boc(bytes).unwrap()).unwrap();
+        let op = body.get_next_u32().unwrap();
+        assert_eq!(op, if election_id.is_some() { 0x5051636f } else { 0x5051766f });
+        let query_id = body.get_next_u64().unwrap();
+        assert_eq!(query_id as u32, 0x10203040);
+        assert!((before..=unix_now() as u32).contains(&((query_id >> 32) as u32)));
+        assert_eq!(body.get_next_u16().unwrap(), 1);
+        if let Some(election_id) = election_id {
+            assert_eq!(body.get_next_u32().unwrap(), election_id);
+        }
+        assert_eq!(body.get_next_bits(256).unwrap().as_slice(), expected_subject);
+        assert_eq!(body.remaining_bits(), 0);
+        assert_eq!(body.remaining_references(), 1);
+        let sig = unpack_pq_bytes(&body.checked_drain_reference().unwrap(), 3309).unwrap();
+        assert_eq!(sig.len(), 3309);
+        let preimage = |hash: &UInt256| {
+            if let Some(election_id) = election_id {
+                complaint_vote_preimage(
+                    -239,
+                    hash.as_array(),
+                    validator.as_array(),
+                    1,
+                    election_id,
+                    &expected_subject,
+                )
+            } else {
+                config_vote_preimage(
+                    -239,
+                    hash.as_array(),
+                    validator.as_array(),
+                    1,
+                    &expected_subject,
+                )
+            }
+        };
+        let domain = if election_id.is_some() { ELECTION_CONTEXT } else { CONFIG_VOTE_CONTEXT };
+        let key = &current.consensus_key().public_key;
+        assert!(mldsa65::verify(&preimage(&set_id), domain, &sig, key).unwrap());
+        assert!(!mldsa65::verify(&preimage(&other_set), domain, &sig, key).unwrap());
+        eprintln!(
+            "governance-witness {op} {query_id} 1 {} {} {} {} {} {} {} {}",
+            election_id.unwrap_or_default(),
+            hex::encode(expected_subject),
+            hex::encode(bytes),
+            hex::encode(&sig),
+            hex::encode(preimage(&set_id)),
+            hex::encode(key),
+            validator.as_hex_string(),
+            set_id.as_hex_string()
+        );
+    }
+    assert_eq!(engine.state_reads.load(Ordering::Relaxed), 2);
+    for (text, reason) in [
+        ("", "the hash to vote on is empty"),
+        ("42 ", "the hash to vote on is not a number"),
+        ("+1", "the hash to vote on is not a number"),
+        ("0x", "the hash to vote on is not a number"),
+        ("-1", "the hash to vote on is negative or does not fit in 256 bits"),
+        (
+            "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+            "the hash to vote on is negative or does not fit in 256 bits",
+        ),
+    ] {
+        let bad = CreateProposalVote { vote: text.as_bytes().to_vec().into() };
+        assert_eq!(ask(&node, 2, bad).await, Ok(Some((0, reason.into()))));
+    }
+    node.server.shutdown().await;
+    node.handler.stop_and_wait().await.unwrap();
+
+    let node = Node::start(false).await;
+    assert_eq!(ask(&node, 2, proposal()).await, Ok(Some((651, "not started".into()))));
+    assert_eq!(ask(&node, 2, complaint()).await, Ok(Some((651, "not started".into()))));
+    node.server.shutdown().await;
+    node.handler.stop_and_wait().await.unwrap();
+
+    let missing = UInt256::with_array([0xf0; 32]);
+    for (stable_id, available, expected) in [
+        (validator, Some(active.clone()), format!("current set: the set records consensus key {} for this validator, which this node does not hold unexpired", hex::encode_upper(current.consensus_key().key_id.as_array()))),
+        (missing, Some(active), "current set: not a validator of the set".into()),
+        (UInt256::with_array([0xef; 32]), None, "not started".into()),
+    ] {
+        let mut custody = PqConsensusCustody::default();
+        custody.install(stable_id.clone(), successor.clone(), 2, 0).unwrap();
+        let engine = CustodyEngine {
+            started: StartedEngine::new(),
+            boot_complete: true,
+            state: available,
+            state_reads: Default::default(),
+            custody: Some(Arc::new(crate::pq_consensus_config::PqCustodyShared::new(stable_id, custody))),
+            now: 3.into(),
+        };
+        let node = Node::start_with_engine(Arc::new(engine)).await;
+        assert_eq!(ask(&node, 2, complaint()).await, Ok(Some((651, format!("this node cannot vote: {expected}")))));
+        node.server.shutdown().await;
+        node.handler.stop_and_wait().await.unwrap();
+    }
 }
