@@ -570,11 +570,11 @@ async def run(args, root, snapshot, artifacts):
         await dht.run(StartOptions(threads=1, verbosity=3))
         for i, node in enumerate(members[: args.cpp_count]):
             address = f"127.0.0.1:{reserve_port(socket.SOCK_STREAM, tcp_used)}"
-            await node.run(
-                StartOptions(
-                    threads=2, verbosity=3, args=["--json-rpc-address", address]
-                )
-            )
+            node_args = ["--json-rpc-address", address]
+            if suites is not None:
+                # The isolated rehearsal starts at the frozen v17 zerostate.
+                node_args.append("--skip-key-sync")
+            await node.run(StartOptions(threads=2, verbosity=3, args=node_args))
             cpp_nodes.append(node)
             endpoint_names.append(f"cpp-{i}")
             endpoints.append("http://" + address + "/jsonRPC")
