@@ -10,7 +10,7 @@
 //! the reference engine's control port.
 
 use super::{
-    key_tests::{ask, ask_object, Node},
+    key_tests::{ask, ask_object, Node, StartedEngine},
     *,
 };
 use rtos_api::{
@@ -566,6 +566,437 @@ async fn custom_overlays_change_as_in_the_reference_engine() {
     assert_eq!(ask(&node, 15, AddCustomOverlay { overlay: overlay("ov1", 1) }).await, not_started);
     assert_eq!(ask(&node, 15, DelCustomOverlay { name: "ov1".into() }).await, not_started);
     assert_eq!(ask(&node, 15, ShowCustomOverlays::default()).await, not_started);
+    node.server.shutdown().await;
+    node.handler.stop_and_wait().await.unwrap();
+}
+
+struct StakeEngine {
+    started: Arc<StartedEngine>,
+    boot_complete: bool,
+    state: Option<Arc<crate::shard_state::ShardStateStuff>>,
+    state_reads: std::sync::atomic::AtomicUsize,
+    custody: Option<Arc<crate::pq_consensus_config::PqCustodyShared>>,
+    now: std::sync::atomic::AtomicU32,
+}
+
+#[async_trait::async_trait]
+impl EngineOperations for StakeEngine {
+    fn engine_allocated(&self) -> &Arc<crate::engine_traits::EngineAlloc> {
+        self.started.engine_allocated()
+    }
+
+    #[cfg(feature = "telemetry")]
+    fn engine_telemetry(&self) -> &Arc<crate::engine_traits::EngineTelemetry> {
+        self.started.engine_telemetry()
+    }
+
+    fn is_boot_complete(&self) -> bool {
+        self.boot_complete
+    }
+
+    async fn load_last_applied_mc_state(&self) -> Result<Arc<crate::shard_state::ShardStateStuff>> {
+        self.state_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.state.clone().ok_or_else(|| error!("no applied masterchain state"))
+    }
+
+    fn pq_consensus_custody(&self) -> Option<Arc<crate::pq_consensus_config::PqCustodyShared>> {
+        self.custody.clone()
+    }
+
+    fn pq_custody_now(&self) -> u32 {
+        self.now.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+fn stake_state(global_id: i32) -> Arc<crate::shard_state::ShardStateStuff> {
+    let fixture = crate::test_helper::gen_master_state(
+        Default::default(),
+        #[cfg(feature = "telemetry")]
+        None,
+        None,
+    );
+    let mut state = fixture.state().unwrap().clone();
+    state.set_global_id(global_id);
+    crate::shard_state::ShardStateStuff::from_state(
+        fixture.block_id().clone(),
+        state,
+        #[cfg(feature = "telemetry")]
+        &crate::collator_test_bundle::create_engine_telemetry(),
+        &crate::collator_test_bundle::create_engine_allocated(),
+    )
+    .unwrap()
+}
+
+async fn ask_stake_object<Q: rtos_api::AnyBoxedSerialize>(
+    node: &Node,
+    bits: u32,
+    query: Q,
+) -> std::result::Result<TLObject, String> {
+    use rtos_api::{ton::rpc::engine::validator::ControlQuery, AnyBoxedSerialize, WireProfile};
+
+    let mut client = node.connect(bits).await;
+    let data = WireProfile::T0.serialize(&query.into_tl_object()).unwrap();
+    let envelope = ControlQuery { data: data.into() }.into_tl_object().into();
+    let response = client
+        .query_raw(&envelope, WireProfile::Legacy)
+        .await
+        .and_then(|answer| WireProfile::T0.deserialize(&answer))
+        .map_err(|error| error.to_string());
+    if response.is_ok() {
+        client.shutdown().await.unwrap();
+    }
+    response
+}
+
+async fn ask_stake<Q: rtos_api::AnyBoxedSerialize>(
+    node: &Node,
+    bits: u32,
+    query: Q,
+) -> std::result::Result<Option<(i32, String)>, String> {
+    let answer = ask_stake_object(node, bits, query).await?;
+    Ok(answer.downcast::<rtos_api::ton::engine::validator::ControlQueryError>().ok().map(|error| {
+        let error = error.only();
+        (error.code, error.message.into_string().unwrap())
+    }))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pq_stake_authorization_binds_the_applied_state_and_custody_schedule() {
+    use rtos_api::ton::{
+        engine::validator::PqStakeAuthorization as Authorization,
+        rpc::engine::validator::{CreatePqStakeAuthorization, CreatePqStakeAuthorizationWithKey},
+    };
+    use rtos_block::{MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID};
+    use rtos_pq_consensus::{ConsensusKeyStore, PqConsensusCustody, ELECTION_CONTEXT};
+    use rtos_pq_crypto::{elector::stake_preimage, mldsa65, mldsa87, ConsensusSurface};
+    use std::sync::atomic::Ordering;
+
+    // The first tuple uses the public seed and inputs of native stake-authorisation-test.cpp.
+    const GLOBAL_ID: i32 = -239;
+    const ELECTION: u32 = 1_789_434_000;
+    const FACTOR: u32 = 0x3_0000;
+    let validator_id = UInt256::with_array([0xa1; 32]);
+    let adnl = UInt256::with_array([0xb2; 32]);
+    let seed44: [u8; 32] = std::array::from_fn(|i| (i * 7 + 1) as u8);
+    let seed65 = [0x65; 32];
+    let seed87 = [0x87; 32];
+    let first_expiry = (unix_now() as u32).max(ELECTION) + 3_600;
+    let stores = [
+        Arc::new(ConsensusKeyStore::from_seed(&seed44, first_expiry).unwrap()),
+        Arc::new(ConsensusKeyStore::from_seed_for_suite(MLDSA65_ALGORITHM_ID, &seed65, 0).unwrap()),
+        Arc::new(ConsensusKeyStore::from_seed_for_suite(MLDSA87_ALGORITHM_ID, &seed87, 0).unwrap()),
+    ];
+    let mut custody = PqConsensusCustody::default();
+    for (store, start, expiry) in [
+        (&stores[0], ELECTION - 1, first_expiry),
+        (&stores[1], ELECTION + 1, 0),
+        (&stores[2], ELECTION + 2, 0),
+    ] {
+        custody.install(validator_id.clone(), store.clone(), start, expiry).unwrap();
+    }
+    let engine = Arc::new(StakeEngine {
+        started: StartedEngine::new(),
+        boot_complete: true,
+        state: Some(stake_state(GLOBAL_ID)),
+        state_reads: Default::default(),
+        custody: Some(Arc::new(crate::pq_consensus_config::PqCustodyShared::new(
+            validator_id.clone(),
+            custody,
+        ))),
+        now: (unix_now() as u32).into(),
+    });
+    let node = Node::start_with_engine(engine.clone()).await;
+    let base = |election_date| CreatePqStakeAuthorization {
+        election_date: election_date as i32,
+        max_factor: FACTOR as i32,
+        adnl_addr: adnl.clone(),
+        src_addr: validator_id.clone(),
+    };
+    let named = |election_date, key_id| CreatePqStakeAuthorizationWithKey {
+        election_date: election_date as i32,
+        max_factor: FACTOR as i32,
+        adnl_addr: adnl.clone(),
+        src_addr: validator_id.clone(),
+        key_id,
+    };
+    assert_eq!(ask_stake(&node, 1, base(ELECTION)).await, Ok(Some((602, "not authorized".into()))),);
+    assert_eq!(
+        ask_stake(&node, 4, named(ELECTION, UInt256::ZERO)).await,
+        Ok(Some((602, "not authorized".into()))),
+    );
+    assert_eq!(
+        ask_stake(&node, 2, named(ELECTION, UInt256::ZERO)).await,
+        Ok(Some((621, "a consensus key is named by its non-zero key id".into()))),
+    );
+    assert_eq!(engine.state_reads.load(Ordering::Relaxed), 0);
+
+    for (offset, (store, (algorithm, verify))) in stores
+        .iter()
+        .zip([
+            (MLDSA44_ALGORITHM_ID, rtos_pq_crypto::verify as fn(&[u8], &[u8], &[u8], &[u8]) -> _),
+            (MLDSA65_ALGORITHM_ID, mldsa65::verify),
+            (MLDSA87_ALGORITHM_ID, mldsa87::verify),
+        ])
+        .enumerate()
+    {
+        let election = ELECTION + offset as u32;
+        let key = store.consensus_key();
+        let answer = if offset == 0 {
+            ask_stake_object(&node, 2, base(election)).await.unwrap()
+        } else {
+            ask_stake_object(&node, 2, named(election, key.key_id.clone())).await.unwrap()
+        };
+        let authorization = answer.downcast::<Authorization>().unwrap().only();
+        assert_eq!(authorization.validator_id, validator_id);
+        assert_eq!(authorization.key_id, key.key_id);
+        assert_eq!(authorization.algorithm_id, i32::from(algorithm));
+        assert_eq!(authorization.public_key.as_slice(), key.public_key);
+        let preimage =
+            stake_preimage(GLOBAL_ID, election, FACTOR, validator_id.as_array(), adnl.as_array());
+        let signature = authorization.signature.as_slice();
+        let public_key = authorization.public_key.as_slice();
+        assert!(verify(&preimage, ELECTION_CONTEXT, signature, public_key).unwrap());
+        let other_network = stake_preimage(
+            GLOBAL_ID + 1,
+            election,
+            FACTOR,
+            validator_id.as_array(),
+            adnl.as_array(),
+        );
+        assert!(!verify(&other_network, ELECTION_CONTEXT, signature, public_key).unwrap());
+        assert!(!verify(
+            &preimage,
+            ConsensusSurface::ValidatorConfigVote.context(),
+            signature,
+            public_key
+        )
+        .unwrap());
+        // Public fixture output permits cross-verification by the exact native verifier.
+        eprintln!(
+            "stake-witness {algorithm} {} {} {}",
+            hex::encode(&preimage),
+            hex::encode(public_key),
+            hex::encode(signature)
+        );
+    }
+    assert_eq!(engine.state_reads.load(Ordering::Relaxed), 3);
+
+    let wrong = named(ELECTION + 1, stores[0].consensus_key().key_id.clone());
+    assert_eq!(
+        ask_stake(&node, 2, wrong).await,
+        Ok(Some((0, format!(
+            "this node cannot authorise a stake: the schedule assigns election date {} to consensus key {}, not to {}",
+            ELECTION + 1,
+            stores[1].consensus_key().key_id.as_hex_string(),
+            stores[0].consensus_key().key_id.as_hex_string(),
+        )))),
+    );
+    assert_eq!(
+        ask_stake(&node, 2, base(ELECTION - 2)).await,
+        Ok(Some((
+            0,
+            format!(
+            "this node cannot authorise a stake: no consensus key is valid for election date {}",
+            ELECTION - 2,
+        )
+        ))),
+    );
+    assert_eq!(
+        ask_stake(
+            &node,
+            2,
+            CreatePqStakeAuthorization { adnl_addr: UInt256::ZERO, ..base(ELECTION) }
+        )
+        .await,
+        Ok(Some((0, "a validator is reachable at an address it states".into()))),
+    );
+    assert_eq!(
+        ask_stake(
+            &node,
+            2,
+            CreatePqStakeAuthorization { src_addr: UInt256::ZERO, ..base(ELECTION) }
+        )
+        .await,
+        Ok(Some((0, "a stake is sent from an account, and zero is not one".into()))),
+    );
+    assert_eq!(
+        ask_stake(
+            &node,
+            2,
+            CreatePqStakeAuthorization {
+                src_addr: UInt256::with_array([0xa2; 32]),
+                ..base(ELECTION)
+            }
+        )
+        .await,
+        Ok(Some((0, "a stake is sent from this node's validator_id account".into()))),
+    );
+    assert_eq!(
+        ask_stake(&node, 2, CreatePqStakeAuthorization { max_factor: 0xffff, ..base(ELECTION) })
+            .await,
+        Ok(Some((0, "a weight factor is at least one, which is 0x10000".into()))),
+    );
+    node.server.shutdown().await;
+    node.handler.stop_and_wait().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pq_stake_authorization_requires_an_applied_state_and_local_custody() {
+    use rtos_api::ton::rpc::engine::validator::{
+        CreatePqStakeAuthorization, CreatePqStakeAuthorizationWithKey,
+    };
+    use std::sync::atomic::Ordering;
+
+    let node = Node::start(false).await;
+    assert_eq!(
+        ask_stake(&node, 2, CreatePqStakeAuthorization::default()).await,
+        Ok(Some((651, "not started".into()))),
+    );
+    node.server.shutdown().await;
+    node.handler.stop_and_wait().await.unwrap();
+
+    // A pre-boot engine already has a control subscriber and can have a stored
+    // masterchain state. Neither should expose stake authorization before admission.
+    let pre_boot = Arc::new(StakeEngine {
+        started: StartedEngine::new(),
+        boot_complete: false,
+        state: Some(stake_state(-239)),
+        state_reads: Default::default(),
+        custody: None,
+        now: Default::default(),
+    });
+    let node = Node::start_with_engine(pre_boot.clone()).await;
+    assert_eq!(
+        ask_stake(&node, 1, CreatePqStakeAuthorizationWithKey::default()).await,
+        Ok(Some((602, "not authorized".into()))),
+    );
+    assert_eq!(
+        ask_stake(&node, 2, CreatePqStakeAuthorizationWithKey::default()).await,
+        Ok(Some((651, "not started".into()))),
+    );
+    assert_eq!(
+        ask_stake(&node, 2, CreatePqStakeAuthorization::default()).await,
+        Ok(Some((651, "not started".into()))),
+    );
+    assert_eq!(pre_boot.state_reads.load(Ordering::Relaxed), 0);
+    node.server.shutdown().await;
+    node.handler.stop_and_wait().await.unwrap();
+
+    for (state, reason) in [
+        (None, "not started"),
+        (Some(stake_state(-239)), "no post-quantum consensus key is custodied"),
+    ] {
+        let engine = Arc::new(StakeEngine {
+            started: StartedEngine::new(),
+            boot_complete: true,
+            state,
+            state_reads: Default::default(),
+            custody: None,
+            now: Default::default(),
+        });
+        let node = Node::start_with_engine(engine).await;
+        assert_eq!(
+            ask_stake(&node, 2, CreatePqStakeAuthorization::default()).await,
+            Ok(Some((651, format!("this node cannot authorise a stake: {reason}")))),
+        );
+        node.server.shutdown().await;
+        node.handler.stop_and_wait().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pq_stake_authorization_reports_the_selected_key_deadline_without_fallback() {
+    use rtos_api::ton::rpc::engine::validator::{
+        CreatePqStakeAuthorization, CreatePqStakeAuthorizationWithKey,
+    };
+    use rtos_pq_consensus::{ConsensusKeyStore, PqConsensusCustody};
+    use std::sync::atomic::Ordering;
+
+    let validator_id = UInt256::with_array([0xa3; 32]);
+    let older = Arc::new(ConsensusKeyStore::from_seed(&[0x38; 32], 0).unwrap());
+    let selected = Arc::new(ConsensusKeyStore::from_seed(&[0x39; 32], 300).unwrap());
+    let older_id = older.consensus_key().key_id.clone();
+    let selected_id = selected.consensus_key().key_id.as_hex_string();
+    let mut custody = PqConsensusCustody::default();
+    custody.install(validator_id.clone(), older, 10, 0).unwrap();
+    custody.install(validator_id.clone(), selected, 100, 300).unwrap();
+    custody.record_unloaded(validator_id.clone(), 400, 500).unwrap();
+    let engine = Arc::new(StakeEngine {
+        started: StartedEngine::new(),
+        boot_complete: true,
+        state: Some(stake_state(-239)),
+        state_reads: Default::default(),
+        custody: Some(Arc::new(crate::pq_consensus_config::PqCustodyShared::new(
+            validator_id.clone(),
+            custody,
+        ))),
+        now: 299.into(),
+    });
+    let node = Node::start_with_engine(engine.clone()).await;
+
+    let unnamed = |election_date| CreatePqStakeAuthorization {
+        election_date,
+        max_factor: 0x10000,
+        adnl_addr: UInt256::with_array([0xb4; 32]),
+        src_addr: validator_id.clone(),
+    };
+    let named = |election_date| {
+        let query = unnamed(election_date);
+        CreatePqStakeAuthorizationWithKey {
+            election_date: query.election_date,
+            max_factor: query.max_factor,
+            adnl_addr: query.adnl_addr,
+            src_addr: query.src_addr,
+            key_id: older_id.clone(),
+        }
+    };
+    let expected = |detail| Ok(Some((0, format!("this node cannot authorise a stake: {detail}"))));
+
+    assert_eq!(
+        ask_stake(&node, 2, unnamed(300)).await,
+        expected(format!(
+            "consensus key {selected_id} expires at 300, before election date 300; it is the key scheduled for election date 300"
+        )),
+    );
+    engine.now.store(300, Ordering::Relaxed);
+    assert_eq!(
+        ask_stake(&node, 2, named(150)).await,
+        expected(format!(
+            "the schedule assigns election date 150 to consensus key {selected_id}, not to {}",
+            older_id.as_hex_string(),
+        )),
+    );
+    assert_eq!(
+        ask_stake(&node, 2, unnamed(150)).await,
+        expected(format!(
+            "consensus key {selected_id} expired at 300; it is the key scheduled for election date 150"
+        )),
+    );
+    engine.now.store(299, Ordering::Relaxed);
+    assert_eq!(
+        ask_stake(&node, 2, unnamed(150)).await,
+        expected("the consensus key scheduled for election date 150 has expired".into()),
+    );
+    engine.now.store(500, Ordering::Relaxed);
+    assert_eq!(
+        ask_stake(&node, 2, named(450)).await,
+        expected(format!(
+            "the schedule assigns election date 450 to consensus key (expired and not loaded), not to {}",
+            older_id.as_hex_string(),
+        )),
+    );
+    assert_eq!(
+        ask_stake(&node, 2, unnamed(450)).await,
+        expected("consensus key (expired and not loaded) expired at 500; it is the key scheduled for election date 450".into()),
+    );
+    engine.now.store(499, Ordering::Relaxed);
+    assert_eq!(
+        ask_stake(&node, 2, unnamed(450)).await,
+        expected(
+            "the consensus key scheduled for election date 450 expired and is not loaded".into()
+        ),
+    );
+
     node.server.shutdown().await;
     node.handler.stop_and_wait().await.unwrap();
 }

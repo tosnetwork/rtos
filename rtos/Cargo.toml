@@ -109,6 +109,7 @@ secrets-vault = { path = '../secrets-vault', default-features = false, features 
 storage = { path = 'storage' }
 rtos_api = { path = '../tl/rtos_api' }
 rtos_pq_consensus = { path = "../pq-consensus" }
+rtos_pq_crypto = { path = "../pq-crypto" }
 validator_session = { path = 'validator-session' }
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -239,6 +239,16 @@ impl EngineOperations for Engine {
         self.get_sync_status()
     }
 
+    fn is_boot_complete(&self) -> bool {
+        matches!(
+            self.get_sync_status(),
+            Engine::SYNC_STATUS_FINISH_BOOT
+                | Engine::SYNC_STATUS_SYNC_ARCHIVES
+                | Engine::SYNC_STATUS_SYNC_BLOCKS
+                | Engine::SYNC_STATUS_FINISH_SYNC
+        )
+    }
+
     fn need_monitor(&self, shard: &ShardIdent) -> Result<bool> {
         self.need_monitor(shard)
     }

@@ -23,29 +23,31 @@ use adnl::{
     server::{AdnlServer, AdnlServerConfig, ClientPermissions},
 };
 use rtos_api::{
-    deserialize_boxed,
     ton::{
         engine::validator::{
             controlqueryerror::ControlQueryError, customoverlay::CustomOverlay,
             exportedprivatekeys::ExportedPrivateKeys, jsonconfig::JsonConfig, keyhash::KeyHash,
-            onestat::OneStat, signature::Signature, stats::Stats, time::Time, Success,
+            onestat::OneStat, pqstakeauthorization::PqStakeAuthorization, signature::Signature,
+            stats::Stats, time::Time, Success,
         },
         rpc::engine::validator::{
             AddAdnlId, AddCustomOverlay, AddValidatorAdnlAddress, AddValidatorPermanentKey,
-            AddValidatorTempKey, DelAdnlId, DelCustomOverlay, DelValidatorAdnlAddress,
-            DelValidatorPermanentKey, DelValidatorTempKey, ExportAllPrivateKeys, ExportPrivateKey,
-            ExportPublicKey, GenerateKeyPair, GetConfig, GetStats, GetTime, ImportPrivateKey,
+            AddValidatorTempKey, CreatePqStakeAuthorization, CreatePqStakeAuthorizationWithKey,
+            DelAdnlId, DelCustomOverlay, DelValidatorAdnlAddress, DelValidatorPermanentKey,
+            DelValidatorTempKey, ExportAllPrivateKeys, ExportPrivateKey, ExportPublicKey,
+            GenerateKeyPair, GetConfig, GetStats, GetTime, ImportPrivateKey,
             ImportShardOverlayCertificate, SetExtMessagesBroadcastDisabled, SetVerbosity,
             ShowCustomOverlays, Sign, SignShardOverlayCertificate,
         },
         PrivateKey, PublicKey,
     },
-    IntoBoxed, TLObject,
+    IntoBoxed, TLObject, WireProfile,
 };
 use rtos_block::{
     base64_encode, error, fail, sha256_digest, BlockIdExt, KeyId, KeyOption, Result, UInt256,
     ED25519_KEY_TYPE,
 };
+use rtos_pq_crypto::elector::stake_preimage;
 use secrets_vault::vault_block::get_key_option_factory;
 use std::sync::Arc;
 
@@ -61,6 +63,7 @@ const CONTROL_LITE_SLOW_QUERIES: u64 = 16;
 const CONTROL_LITE_ACCOUNT_CACHE_MB: u64 = 256;
 
 /// Reference engine error codes used in control replies.
+const ERROR_CODE_GENERIC: i32 = 0;
 const ERROR_CODE_ERROR: i32 = 602;
 const ERROR_CODE_PROTOVIOLATION: i32 = 621;
 const ERROR_CODE_NOTREADY: i32 = 651;
@@ -83,6 +86,8 @@ pub(crate) fn required_permission(query: &TLObject) -> Option<u32> {
         ImportPrivateKey => VEP_DEFAULT,
         ExportPublicKey => VEP_DEFAULT,
         Sign => VEP_UNSAFE,
+        CreatePqStakeAuthorization => VEP_MODIFY,
+        CreatePqStakeAuthorizationWithKey => VEP_MODIFY,
         AddValidatorPermanentKey => VEP_MODIFY,
         AddValidatorTempKey => VEP_MODIFY,
         AddValidatorAdnlAddress => VEP_MODIFY,
@@ -553,7 +558,7 @@ pub fn apply_verbosity(level: log::LevelFilter) -> Result<()> {
 
 /// The constructor ids of every function of the reference engine's schema,
 /// sorted; a control query naming any other constructor fails to parse.
-const REFERENCE_FUNCTIONS: [u32; 170] = [
+const REFERENCE_FUNCTIONS: [u32; 172] = [
     0x00c1a022, 0x01457726, 0x03806c81, 0x093ddd78, 0x0a7a545b, 0x0b02248f, 0x0b94a40a, 0x0bbfa683,
     0x11b7d099, 0x128333c0, 0x15807ac7, 0x15c29fb1, 0x15cd0649, 0x1621ef14, 0x1661fe60, 0x174ac8fa,
     0x1ac30a58, 0x1ae2e498, 0x1aea1a28, 0x1db3216d, 0x1faaa1bf, 0x222cbc61, 0x2335fb5a, 0x26bcbb98,
@@ -567,15 +572,15 @@ const REFERENCE_FUNCTIONS: [u32; 170] = [
     0x7578cc7d, 0x769fc0e8, 0x7949426c, 0x7a9c09d5, 0x7bd0590d, 0x7d530769, 0x7db1e7e5, 0x7def77c7,
     0x7fff7bfa, 0x8060d7f9, 0x807ae660, 0x812857f5, 0x84fd5b3e, 0x87ad0787, 0x87fd94eb, 0x8a9109da,
     0x8d336f32, 0x8d7aa279, 0x8dacb78c, 0x8f123202, 0x90745d0c, 0x91c4962a, 0x92150578, 0x92767f31,
-    0x92cd9671, 0x939fdee3, 0x93fa5a3e, 0x94271ee8, 0x94ffc3e9, 0x9aae907f, 0x9c50ff1f, 0x9d99bc2b,
-    0xa0e6e0d1, 0xa40b09fe, 0xa476bdc0, 0xa97948ed, 0xad2a7842, 0xae4b6011, 0xb083ff2a, 0xb1825e82,
-    0xb535689e, 0xb659165e, 0xb942153b, 0xbe2fbd72, 0xbe7b2522, 0xbec6c985, 0xc13d3142, 0xc4461b53,
-    0xc6f4b24e, 0xc81fde27, 0xcbeb3f18, 0xcc728048, 0xccfd8443, 0xcd5653f2, 0xcf280039, 0xd06cced8,
-    0xd1e420ca, 0xd4b8bb5f, 0xd4bcd72a, 0xd7252362, 0xd72dd1ee, 0xd7cfcf0b, 0xdacba682, 0xdb721f89,
-    0xdbb8eac6, 0xdc44a7f3, 0xde2d22c9, 0xe0d59ac5, 0xe0fd3df5, 0xe140bed1, 0xe57f583d, 0xe65241fc,
-    0xe9abff94, 0xea42f8ef, 0xea6b89b5, 0xeb25607b, 0xed8554ab, 0xee07d861, 0xf08a0f47, 0xf3acb726,
-    0xf50c1e8c, 0xf677ab10, 0xf6fd33f5, 0xf708435a, 0xf7e24955, 0xf7e28640, 0xf9c3b1c6, 0xfcd8acce,
-    0xfdbcbff1, 0xff8f0f47,
+    0x92cd9671, 0x939fdee3, 0x93fa5a3e, 0x94271ee8, 0x94ffc3e9, 0x9aae907f, 0x9b4ddb0b, 0x9c50ff1f,
+    0x9d99bc2b, 0xa0e6e0d1, 0xa40b09fe, 0xa476bdc0, 0xa97948ed, 0xad2a7842, 0xae4b6011, 0xb083ff2a,
+    0xb1825e82, 0xb535689e, 0xb659165e, 0xb942153b, 0xbe2fbd72, 0xbe7b2522, 0xbec6c985, 0xc13d3142,
+    0xc4461b53, 0xc6f4b24e, 0xc81fde27, 0xcbeb3f18, 0xcc728048, 0xccfd8443, 0xcd5653f2, 0xcf280039,
+    0xd06cced8, 0xd1e420ca, 0xd4b8bb5f, 0xd4bcd72a, 0xd7252362, 0xd72dd1ee, 0xd7cfcf0b, 0xdacba682,
+    0xdb721f89, 0xdbb8eac6, 0xdc44a7f3, 0xde2d22c9, 0xe0d59ac5, 0xe0fd3df5, 0xe140bed1, 0xe57f583d,
+    0xe65241fc, 0xe9abff94, 0xea42f8ef, 0xea6b89b5, 0xeb25607b, 0xebb6ddd4, 0xed8554ab, 0xee07d861,
+    0xf08a0f47, 0xf3acb726, 0xf50c1e8c, 0xf677ab10, 0xf6fd33f5, 0xf708435a, 0xf7e24955, 0xf7e28640,
+    0xf9c3b1c6, 0xfcd8acce, 0xfdbcbff1, 0xff8f0f47,
 ];
 
 /// The control-port framing as the reference engine reads it: a lite-server
@@ -583,11 +588,12 @@ const REFERENCE_FUNCTIONS: [u32; 170] = [
 /// function are parsed with the reference parser's rules, positions and
 /// messages, before this server decodes the function itself.
 mod frame {
-    use super::REFERENCE_FUNCTIONS;
+    use super::{WireProfile, REFERENCE_FUNCTIONS};
     use rtos_api::{
         ton::rpc::engine::validator::{
             AddAdnlId, AddCustomOverlay, AddValidatorAdnlAddress, AddValidatorPermanentKey,
-            AddValidatorTempKey, ControlQuery, DelAdnlId, DelCustomOverlay,
+            AddValidatorTempKey, ControlQuery, CreatePqStakeAuthorization,
+            CreatePqStakeAuthorizationWithKey, DelAdnlId, DelCustomOverlay,
             DelValidatorAdnlAddress, DelValidatorPermanentKey, DelValidatorTempKey,
             ExportAllPrivateKeys, ExportPrivateKey, ExportPublicKey, GenerateKeyPair, GetConfig,
             GetStats, GetTime, ImportPrivateKey, ImportShardOverlayCertificate,
@@ -658,6 +664,11 @@ mod frame {
             (DelValidatorAdnlAddress::constructor_const(), &[Int256, Int256]),
             (GetConfig::constructor_const(), &[]),
             (Sign::constructor_const(), &[Int256, Bytes]),
+            (CreatePqStakeAuthorization::constructor_const(), &[Int, Int, Int256, Int256]),
+            (
+                CreatePqStakeAuthorizationWithKey::constructor_const(),
+                &[Int, Int, Int256, Int256, Int256],
+            ),
             (ExportAllPrivateKeys::constructor_const(), &[OneOf(PUBLIC_KEY)]),
             (SetVerbosity::constructor_const(), &[Int]),
             (GetStats::constructor_const(), &[]),
@@ -837,7 +848,7 @@ mod frame {
         Lite,
         /// A function this server serves, already checked as the reference
         /// parser checks it; its bytes are to be decoded.
-        Served(&'a [u8]),
+        Served(&'a [u8], WireProfile),
         /// A function of the reference schema this server does not serve.
         Unserved,
     }
@@ -879,7 +890,14 @@ mod frame {
         inner.fields(fields);
         inner.end();
         inner.result()?;
-        Ok(Frame::Served(data))
+        let profile = if constructor == CreatePqStakeAuthorization::constructor_const()
+            || constructor == CreatePqStakeAuthorizationWithKey::constructor_const()
+        {
+            WireProfile::T0
+        } else {
+            WireProfile::Legacy
+        };
+        Ok(Frame::Served(data, profile))
     }
 }
 
@@ -1263,6 +1281,123 @@ impl ControlQuerySubscriber {
         }
     }
 
+    async fn authorize_pq_stake(
+        &self,
+        election_date: u32,
+        max_factor: u32,
+        adnl_addr: UInt256,
+        src_addr: UInt256,
+        requested_key: Option<UInt256>,
+    ) -> Result<QueryResult> {
+        let DataSource::Engine(engine) = &self.data_source else {
+            return control_error(ERROR_CODE_NOTREADY, "not started");
+        };
+        if !engine.is_boot_complete() {
+            return control_error(ERROR_CODE_NOTREADY, "not started");
+        }
+        if requested_key.as_ref().is_some_and(UInt256::is_zero) {
+            return control_error(
+                ERROR_CODE_PROTOVIOLATION,
+                "a consensus key is named by its non-zero key id",
+            );
+        }
+        let global_id = match engine
+            .load_last_applied_mc_state()
+            .await
+            .and_then(|state| Ok(state.state()?.global_id()))
+        {
+            Ok(global_id) => global_id,
+            Err(_) => {
+                return control_error(
+                    ERROR_CODE_NOTREADY,
+                    "this node cannot authorise a stake: not started",
+                )
+            }
+        };
+        let Some(custody) = engine.pq_consensus_custody() else {
+            return control_error(
+                ERROR_CODE_NOTREADY,
+                "this node cannot authorise a stake: no post-quantum consensus key is custodied",
+            );
+        };
+        let validator_id = custody.validator_id();
+        let now = engine.pq_custody_now();
+        let store = custody.read(|custody| {
+            (!custody.is_empty()).then(|| {
+                custody.select_stake_store_for_authorization(
+                    validator_id,
+                    election_date,
+                    now,
+                    requested_key.as_ref().map(UInt256::as_array),
+                )
+            })
+        });
+        let store = match store {
+            Some(Ok(store)) => store,
+            Some(Err(error)) => {
+                return control_error(
+                    ERROR_CODE_GENERIC,
+                    format!("this node cannot authorise a stake: {error}"),
+                );
+            }
+            None => {
+                return control_error(ERROR_CODE_NOTREADY, "this node cannot authorise a stake: no post-quantum consensus key is custodied");
+            }
+        };
+
+        if adnl_addr.is_zero() {
+            return control_error(
+                ERROR_CODE_GENERIC,
+                "a validator is reachable at an address it states",
+            );
+        }
+        if src_addr.is_zero() {
+            return control_error(
+                ERROR_CODE_GENERIC,
+                "a stake is sent from an account, and zero is not one",
+            );
+        }
+        if &src_addr != validator_id {
+            return control_error(
+                ERROR_CODE_GENERIC,
+                "a stake is sent from this node's validator_id account",
+            );
+        }
+        if max_factor < 0x10000 {
+            return control_error(
+                ERROR_CODE_GENERIC,
+                "a weight factor is at least one, which is 0x10000",
+            );
+        }
+
+        let preimage = stake_preimage(
+            global_id,
+            election_date,
+            max_factor,
+            src_addr.as_array(),
+            adnl_addr.as_array(),
+        );
+        let Ok(signature) = store.sign_election(&preimage) else {
+            return control_error(
+                ERROR_CODE_GENERIC,
+                "the post-quantum consensus key could not sign this stake",
+            );
+        };
+        let key = store.consensus_key();
+        QueryResult::consume_boxed(
+            PqStakeAuthorization {
+                validator_id: validator_id.clone(),
+                key_id: key.key_id.clone(),
+                algorithm_id: i32::from(signature.algorithm_id),
+                public_key: key.public_key.clone().into(),
+                signature: signature.bytes.into(),
+            }
+            .into_boxed(),
+            #[cfg(feature = "telemetry")]
+            None,
+        )
+    }
+
     /// Answers a query from a listed client, in the reference engine's order:
     /// an unserved query is refused as unsupported, then the permission bits
     /// are checked, and only then the handler runs.
@@ -1303,6 +1438,34 @@ impl ControlQuerySubscriber {
                     #[cfg(feature = "telemetry")]
                     None,
                 );
+            }
+            Err(query) => query,
+        };
+        let query = match query.downcast::<CreatePqStakeAuthorization>() {
+            Ok(query) => {
+                return self
+                    .authorize_pq_stake(
+                        query.election_date as u32,
+                        query.max_factor as u32,
+                        query.adnl_addr,
+                        query.src_addr,
+                        None,
+                    )
+                    .await;
+            }
+            Err(query) => query,
+        };
+        let query = match query.downcast::<CreatePqStakeAuthorizationWithKey>() {
+            Ok(query) => {
+                return self
+                    .authorize_pq_stake(
+                        query.election_date as u32,
+                        query.max_factor as u32,
+                        query.adnl_addr,
+                        query.src_addr,
+                        Some(query.key_id),
+                    )
+                    .await;
             }
             Err(query) => query,
         };
@@ -1543,20 +1706,20 @@ impl ControlQuerySubscriber {
         let Some(permissions) = self.permissions.get(peers.other().data()).copied() else {
             return control_error(ERROR_CODE_ERROR, "forbidden").map(Some);
         };
-        let data = match frame::read(bytes) {
+        let (data, profile) = match frame::read(bytes) {
             // The lite-server path; before the engine starts nothing answers
             // it and the connection closes, as with the reference engine.
             Ok(frame::Frame::Lite) => return Ok(None),
             Ok(frame::Frame::Unserved) => {
                 return control_error(ERROR_CODE_PROTOVIOLATION, "query not supported").map(Some)
             }
-            Ok(frame::Frame::Served(data)) => data,
+            Ok(frame::Frame::Served(data, profile)) => (data, profile),
             Err(error) => {
                 return control_error(0, format!("failed to parse validator query: {error}"))
                     .map(Some)
             }
         };
-        let query = match deserialize_boxed(data) {
+        let query = match profile.deserialize(data) {
             Ok(query) => query,
             Err(error) => {
                 return control_error(0, format!("failed to parse validator query: {error}"))
@@ -1572,6 +1735,10 @@ impl ControlQuerySubscriber {
                 #[cfg(feature = "telemetry")]
                 None,
             )?,
+        };
+        let result = match result {
+            QueryResult::Consumed(answer) => QueryResult::Consumed(answer.with_profile(profile)?),
+            other => other,
         };
         Ok(Some(result))
     }
