@@ -118,7 +118,9 @@ impl AuthenticatedSessionRuntime {
                     coordinates.shard.clone(),
                     coordinates.catchain_seqno,
                     copy,
-                    config.consensus_suite_policy_mask,
+                    config.consensus_suite_policy_mask.ok_or_else(|| {
+                        error!("Authenticated live session is missing its consensus suite policy")
+                    })?,
                     budget,
                 )?)
             } else {
