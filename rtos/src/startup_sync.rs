@@ -4,6 +4,7 @@
 pub(crate) mod catchup;
 pub(crate) mod catchup_policy;
 pub(crate) mod discovery;
+pub(crate) mod legacy_archive;
 
 const MAX_SHARD_CLIENT_LAG: u32 = 16;
 

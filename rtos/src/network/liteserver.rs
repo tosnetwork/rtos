@@ -3139,6 +3139,14 @@ impl Subscriber for LiteServerQuerySubscriber {
             }
         };
 
+        if !self.context.engine.startup_lite_queries_permitted()? {
+            let reply = make_liteserver_error(651, "node not synced".into());
+            return Ok(QueryResult::Consumed(
+                QueryAnswer::Ready(Some(Answer::Object(TaggedObject::from(reply))))
+                    .with_profile(self.wire_profile)?,
+            ));
+        }
+
         // liteServer.query data:bytes = Object;
         let data: Cow<'_, [u8]> = if let Some(data) = Self::peel_query_wrapper(&query.data)? {
             Cow::Owned(data)

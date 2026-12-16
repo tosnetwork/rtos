@@ -14,6 +14,7 @@ use crate::{
     block_proof::BlockProofStuff,
     boot,
     engine_traits::{ArchiveDownload, EngineOperations},
+    startup_sync::legacy_archive::{ArchiveStall, LegacyArchiveProgress, RETRY_DELAY},
 };
 use adnl::common::Wait;
 use rtos_block::{error, fail, BlockIdExt, Result, ShardIdent, UInt256, BASE_WORKCHAIN_ID};
@@ -25,6 +26,7 @@ use std::{
         atomic::{AtomicU32, Ordering},
         Arc,
     },
+    time::Duration,
 };
 use storage::{
     archives::{
@@ -122,11 +124,18 @@ struct SyncContext {
     engine: Arc<dyn EngineOperations>,
     wait: Arc<WaitBlockWithResult>,
     attempt_deadline: Option<tokio::time::Instant>,
+    legacy_startup: bool,
 }
 
 impl SyncContext {
     fn ensure_attempt_open(&self) -> Result<()> {
         ensure_archive_attempt_open(self.attempt_deadline)
+    }
+
+    fn apply_deadline(&self) -> Option<tokio::time::Instant> {
+        self.attempt_deadline.or_else(|| {
+            self.legacy_startup.then(|| tokio::time::Instant::now() + Duration::from_secs(600))
+        })
     }
 }
 
@@ -167,6 +176,7 @@ pub(crate) async fn import_startup_archive_attempt(
         engine,
         wait,
         attempt_deadline: Some(deadline),
+        legacy_startup: false,
     };
     let mut archive = ArchiveContext {
         absent_shards: HashMap::new(),
@@ -195,12 +205,74 @@ pub(crate) async fn import_startup_archive_attempt(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn start_sync(
     engine: Arc<dyn EngineOperations>,
     check_stop_sync: Option<&dyn StopSyncChecker>,
     max_concurrency: Option<usize>,
     archive_prefetch: usize,
 ) -> Result<()> {
+    run_archive_sync(engine, check_stop_sync, max_concurrency, archive_prefetch, false).await?;
+    Ok(())
+}
+
+pub(crate) async fn start_legacy_archive_sync(
+    engine: Arc<dyn EngineOperations>,
+    check_stop_sync: &dyn StopSyncChecker,
+    archive_prefetch: usize,
+) -> Result<Option<ArchiveStall>> {
+    run_archive_sync(engine, Some(check_stop_sync), None, archive_prefetch, true).await
+}
+
+async fn run_archive_sync(
+    engine: Arc<dyn EngineOperations>,
+    check_stop_sync: Option<&dyn StopSyncChecker>,
+    max_concurrency: Option<usize>,
+    archive_prefetch: usize,
+    startup: bool,
+) -> Result<Option<ArchiveStall>> {
+    fn cursors(engine: &dyn EngineOperations) -> Result<(Arc<BlockIdExt>, Arc<BlockIdExt>)> {
+        let masterchain = engine
+            .load_last_applied_mc_block_id()?
+            .ok_or_else(|| error!("INTERNAL ERROR: No last applied MC block in sync"))?;
+        let shard_client = engine
+            .load_shard_client_mc_block_id()?
+            .ok_or_else(|| error!("INTERNAL ERROR: No shard client MC block in sync"))?;
+        Ok((masterchain, shard_client))
+    }
+
+    async fn record_frontier_attempt(
+        progress: &mut Option<LegacyArchiveProgress>,
+        engine: &Arc<dyn EngineOperations>,
+        check_stop_sync: &Option<&dyn StopSyncChecker>,
+        retry_delay: bool,
+    ) -> Result<Option<ArchiveStall>> {
+        let Some(progress) = progress else {
+            return Ok(None);
+        };
+        let (masterchain, shard_client) = cursors(engine.as_ref())?;
+        let stall = progress.finished(
+            masterchain.seq_no(),
+            shard_client.seq_no(),
+            tokio::time::Instant::now(),
+        );
+        if let Some(stall) = stall {
+            // Native checks sync before taking the no-progress exit. A concurrent
+            // readiness or shutdown transition owns that exit instead.
+            return Ok(
+                if engine.check_sync().await? || is_stopped(check_stop_sync, engine).await {
+                    None
+                } else {
+                    Some(stall)
+                },
+            );
+        }
+        if retry_delay {
+            tokio::time::sleep(RETRY_DELAY).await;
+        }
+        Ok(None)
+    }
+
     async fn apply(
         sync_context: &mut SyncContext,
         mc_seq_no: u32,
@@ -425,24 +497,27 @@ pub(crate) async fn start_sync(
         engine,
         wait,
         attempt_deadline: None,
+        legacy_startup: startup,
+    };
+
+    let mut progress = if startup {
+        let (masterchain, shard_client) = cursors(sync_context.engine.as_ref())?;
+        Some(LegacyArchiveProgress::new(
+            masterchain.seq_no(),
+            shard_client.seq_no(),
+            tokio::time::Instant::now(),
+        ))
+    } else {
+        None
     };
 
     'check: while !sync_context.engine.check_sync().await? {
         if is_stopped(&check_stop_sync, &sync_context.engine).await {
-            return Ok(());
+            return Ok(None);
         }
 
         // Select sync block ID
-        let mc_block_id = if let Some(id) = sync_context.engine.load_last_applied_mc_block_id()? {
-            id
-        } else {
-            fail!("INTERNAL ERROR: No last applied MC block in sync")
-        };
-        let sc_block_id = if let Some(id) = sync_context.engine.load_shard_client_mc_block_id()? {
-            id
-        } else {
-            fail!("INTERNAL ERROR: No shard client MC block in sync")
-        };
+        let (mc_block_id, sc_block_id) = cursors(sync_context.engine.as_ref())?;
         let last_mc_block_id = if mc_block_id.seq_no() > sc_block_id.seq_no() {
             Arc::clone(&sc_block_id)
         } else {
@@ -465,8 +540,19 @@ pub(crate) async fn start_sync(
             }) {
                 if let (seq_no, ArchiveStatus::Downloaded(archive_context)) = queue.remove(index) {
                     let before = archive_context.calc_downloaded();
-                    match apply(&mut sync_context, seq_no, &last_mc_block_id, archive_context).await
+                    let result =
+                        apply(&mut sync_context, seq_no, &last_mc_block_id, archive_context).await;
+                    if let Some(stall) = record_frontier_attempt(
+                        &mut progress,
+                        &sync_context.engine,
+                        &check_stop_sync,
+                        !matches!(&result, Ok(None)),
+                    )
+                    .await?
                     {
+                        return Ok(Some(stall));
+                    }
+                    match result {
                         Ok(Some(archive_context)) => {
                             let delta = before - archive_context.calc_downloaded();
                             sync_context.downloads += delta;
@@ -500,7 +586,7 @@ pub(crate) async fn start_sync(
         // Otherwise download
         while !sync_context.engine.check_sync().await? {
             if is_stopped(&check_stop_sync, &sync_context.engine).await {
-                return Ok(());
+                return Ok(None);
             }
             new_downloads(&mut sync_context, &mut queue, sync_mc_seq_no).await?;
             match sync_context.wait.wait(&mut reader, false).await {
@@ -509,6 +595,21 @@ pub(crate) async fn start_sync(
                         target: TARGET,
                         "Error while downloading package seq_no {seq_no}: {e}"
                     );
+                    if seq_no <= sync_mc_seq_no {
+                        if let Some(stall) = record_frontier_attempt(
+                            &mut progress,
+                            &sync_context.engine,
+                            &check_stop_sync,
+                            true,
+                        )
+                        .await?
+                        {
+                            return Ok(Some(stall));
+                        }
+                        if is_stopped(&check_stop_sync, &sync_context.engine).await {
+                            return Ok(None);
+                        }
+                    }
                     download(&mut sync_context, seq_no, None, false)?
                 }
                 Some(Some((seq_no_recv, Ok((archive_context, update))))) => {
@@ -527,17 +628,39 @@ pub(crate) async fn start_sync(
                     let incomplete =
                         archive_context.master.is_none() || archive_context.has_retryable_shards();
                     let archive_context = if incomplete {
+                        if seq_no_recv <= sync_mc_seq_no {
+                            if let Some(stall) = record_frontier_attempt(
+                                &mut progress,
+                                &sync_context.engine,
+                                &check_stop_sync,
+                                true,
+                            )
+                            .await?
+                            {
+                                return Ok(Some(stall));
+                            }
+                        }
                         Some(archive_context)
-                    } else if seq_no_recv <= last_mc_block_id.seq_no() + 1 {
+                    } else if seq_no_recv <= sync_mc_seq_no {
                         let before = archive_context.calc_downloaded();
-                        match apply(
+                        let result = apply(
                             &mut sync_context,
                             seq_no_recv,
                             &last_mc_block_id,
                             archive_context,
                         )
-                        .await
+                        .await;
+                        if let Some(stall) = record_frontier_attempt(
+                            &mut progress,
+                            &sync_context.engine,
+                            &check_stop_sync,
+                            !matches!(&result, Ok(None)),
+                        )
+                        .await?
                         {
+                            return Ok(Some(stall));
+                        }
+                        match result {
                             Ok(Some(archive_context)) => {
                                 let delta = before - archive_context.calc_downloaded();
                                 sync_context.downloads += delta;
@@ -624,7 +747,7 @@ pub(crate) async fn start_sync(
     }
 
     log::info!(target: TARGET, "Sync complete");
-    Ok(())
+    Ok(None)
 }
 
 fn archive_is_speculative(shard: Option<&ShardIdent>, width: usize, lookahead: bool) -> bool {
@@ -644,6 +767,12 @@ async fn download_archive(
     let speculative =
         archive_is_speculative(shard.as_ref(), sync_context.archive_prefetch, speculative);
     sync_context.ensure_attempt_open()?;
+    // The planned and workspace routes already have their own native archive
+    // deadline. The width-zero legacy reader needs one explicitly.
+    let deadline = sync_context.attempt_deadline.or_else(|| {
+        (sync_context.legacy_startup && sync_context.archive_prefetch == 0)
+            .then(|| tokio::time::Instant::now() + Duration::from_secs(3600))
+    });
     let downloaded = sync_context
         .engine
         .download_scheduled_archive(
@@ -651,7 +780,7 @@ async fn download_archive(
             mc_seq_no,
             sync_context.archive_prefetch,
             speculative,
-            sync_context.attempt_deadline,
+            deadline,
         )
         .await;
     match downloaded {
@@ -853,7 +982,7 @@ async fn import_mc_blocks(
             last_mc_block_id,
             entry,
             true,
-            sync_context.attempt_deadline,
+            sync_context.apply_deadline(),
         )
         .await?;
     }
@@ -880,7 +1009,7 @@ async fn import_shard_blocks(
                         id,
                         entry,
                         false,
-                        sync_context.attempt_deadline,
+                        sync_context.apply_deadline(),
                     )
                     .await?;
                 }
@@ -896,7 +1025,7 @@ async fn import_shard_blocks(
                     id,
                     entry,
                     false,
-                    sync_context.attempt_deadline,
+                    sync_context.apply_deadline(),
                 )
                 .await?;
             }
@@ -935,7 +1064,12 @@ async fn import_shard_blocks(
             let engine = sync_context.engine.clone();
             let mc_handle = mc_handle.clone();
             let maps = maps.clone();
-            let deadline = sync_context.attempt_deadline;
+            let deadline = sync_context.apply_deadline();
+            let zerostate_deadline = sync_context.attempt_deadline.or_else(|| {
+                sync_context
+                    .legacy_startup
+                    .then(|| tokio::time::Instant::now() + Duration::from_secs(3600))
+            });
             total_blocks += 1;
             bad_shards.insert(id.shard().clone());
             let task = spawn_archive_task(
@@ -958,7 +1092,7 @@ async fn import_shard_blocks(
                         }
                         if id.seq_no() == 0 {
                             log::info!(target: TARGET, "Downloading zerostate: {id}...");
-                            if let Some(deadline) = deadline {
+                            if let Some(deadline) = zerostate_deadline {
                                 import_startup_shard_zerostate(engine.as_ref(), &id, deadline)
                                     .await?;
                             } else {
@@ -1004,11 +1138,9 @@ async fn import_shard_blocks(
             tasks.push(task)
         }
 
-        let settled = if sync_context.attempt_deadline.is_some() {
-            futures::future::join_all(tasks).await
-        } else {
-            futures::future::try_join_all(tasks).await?.into_iter().map(Ok).collect()
-        };
+        // Once archive writes are admitted, settle every sibling before
+        // reporting progress or handing the chain to normal block clients.
+        let settled = futures::future::join_all(tasks).await;
         let mut first_join_error = None;
         for res in settled {
             let res = match res {
@@ -1304,3 +1436,85 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/test_archive_drain.rs"]
 mod archive_drain_tests;
+
+#[cfg(test)]
+mod legacy_archive_tests {
+    use super::*;
+    use std::time::Duration;
+
+    struct WithoutArchives(AtomicU32);
+
+    #[async_trait::async_trait]
+    impl EngineOperations for WithoutArchives {
+        async fn check_sync(&self) -> Result<bool> {
+            Ok(false)
+        }
+
+        fn check_stop(&self) -> bool {
+            false
+        }
+
+        fn get_monitor_min_split(&self) -> u8 {
+            0
+        }
+
+        fn load_last_applied_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
+            Ok(Some(Arc::new(BlockIdExt::with_params(
+                ShardIdent::masterchain(),
+                20,
+                UInt256::default(),
+                UInt256::default(),
+            ))))
+        }
+
+        fn load_shard_client_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
+            self.load_last_applied_mc_block_id()
+        }
+
+        async fn download_archive(
+            &self,
+            shard: Option<ShardIdent>,
+            _masterchain_seqno: u32,
+        ) -> Result<Option<Vec<u8>>> {
+            if shard.is_none() {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_secs(20)).await;
+            }
+            Ok(None)
+        }
+
+        fn register_service_task(
+            &self,
+            _name: &'static str,
+            _mask: u32,
+            start: Box<dyn FnOnce() -> tokio::task::JoinHandle<()> + Send>,
+        ) -> Result<tokio::task::JoinHandle<()>> {
+            Ok(start())
+        }
+    }
+
+    struct StillStale;
+
+    #[async_trait::async_trait]
+    impl StopSyncChecker for StillStale {
+        async fn check(&self, _engine: &Arc<dyn EngineOperations>) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_legacy_archive_loop_releases_after_three_unavailable_frontier_attempts(
+    ) -> Result<()> {
+        let engine = Arc::new(WithoutArchives(AtomicU32::new(0)));
+        let stalled = tokio::time::timeout(
+            Duration::from_secs(70),
+            start_legacy_archive_sync(engine.clone(), &StillStale, 0),
+        )
+        .await??
+        .expect("archive stall must release the startup owner");
+        assert_eq!(stalled.attempts, 3);
+        assert_eq!(stalled.duration, Duration::from_secs(64));
+        assert_eq!(engine.0.load(Ordering::Relaxed), 3);
+        Ok(())
+    }
+}

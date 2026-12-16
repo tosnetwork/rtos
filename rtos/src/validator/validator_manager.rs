@@ -1664,6 +1664,11 @@ impl ValidatorManagerImpl {
                     return Ok(Some(current.clone()));
                 }
                 _ = tokio::time::sleep_until(retry_at) => {
+                    if !(self.current_sessions.is_empty() && self.future_sessions.is_empty())
+                        && !self.engine.startup_validator_groups_permitted(current.id())
+                    {
+                        return Ok(Some(current.clone()));
+                    }
                     for group in self
                         .current_sessions
                         .values()
@@ -2987,6 +2992,21 @@ impl ValidatorManagerImpl {
         self.disable_validation(DisableReason::Shutdown).await
     }
 
+    async fn pause_validator_groups_after_archive_stall(&mut self) -> Result<()> {
+        self.engine.set_will_validate(false);
+        self.engine.set_validation_status(ValidationStatus::Waiting);
+        self.sync_complete = false;
+        for (id, group) in std::mem::take(&mut self.current_sessions)
+            .into_iter()
+            .chain(std::mem::take(&mut self.future_sessions))
+        {
+            // The startup hold is transient. The same session may resume
+            // from its existing namespace once the governing key is reached.
+            self.retire_group_generation(id, group, None);
+        }
+        self.drain_retiring().await
+    }
+
     fn enable_validation(&mut self) {
         self.engine.set_will_validate(true);
         let current = self.engine.validation_status();
@@ -3051,11 +3071,16 @@ impl ValidatorManagerImpl {
         // We retain only sessions selected by the current shard iteration and swap atomically
         // at the end. Old current entries that are not selected are stopped right after swap.
         let mut new_current_sessions: HashMap<UInt256, Arc<ValidatorGroup>> = HashMap::new();
+        let mut groups_held = false;
         // Observer groups are selected after the validator groups, over the
         // same shards, as the reference node does.
         let observer_shards = new_shards.clone();
 
         for (ident, prev_blocks) in new_shards {
+            if !self.engine.startup_validator_groups_permitted(last_masterchain_block) {
+                groups_held = true;
+                break;
+            }
             let cc_seqno_from_state = if ident.is_masterchain() {
                 *master_cc_range.end()
             } else {
@@ -3332,6 +3357,10 @@ impl ValidatorManagerImpl {
                 new_current_sessions.insert(session_id.clone(), session.clone());
 
                 let session_status = session.get_status().await;
+                if !self.engine.startup_validator_groups_permitted(last_masterchain_block) {
+                    groups_held = true;
+                    break;
+                }
                 if session.try_prepare_start().await? {
                     log::trace!(
                         target: "validator_manager",
@@ -3371,7 +3400,11 @@ impl ValidatorManagerImpl {
             log::trace!(target: "validator_manager", "Session {} started (if necessary)", ident);
         }
         let old_current_count = self.current_sessions.len();
-        self.replace_current_sessions(new_current_sessions).await?;
+        if groups_held {
+            self.pause_validator_groups_after_archive_stall().await?;
+        } else {
+            self.replace_current_sessions(new_current_sessions).await?;
+        }
 
         log::trace!(
             target: "validator_manager",
@@ -3716,7 +3749,8 @@ impl ValidatorManagerImpl {
         };
         let mc_now = mc_state.state()?.gen_time();
 
-        if !observer_only {
+        if !observer_only && self.engine.startup_validator_groups_permitted(last_masterchain_block)
+        {
             self.enable_validation();
             self.update_validation_status(&mc_state, mc_state_extra).await?;
         }
@@ -3926,6 +3960,10 @@ impl ValidatorManagerImpl {
         {
             if ident.is_masterchain() {
                 mc_validators.append(&mut wc.validators.clone());
+            }
+
+            if !self.engine.startup_validator_groups_permitted(last_masterchain_block) {
+                continue;
             }
 
             // A future group exists only for a session this node is a member of,

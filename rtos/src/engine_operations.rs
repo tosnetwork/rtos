@@ -249,6 +249,14 @@ impl EngineOperations for Engine {
         )
     }
 
+    fn startup_validator_groups_permitted(&self, masterchain: &BlockIdExt) -> bool {
+        Engine::startup_validator_groups_permitted(self, masterchain)
+    }
+
+    fn startup_lite_queries_permitted(&self) -> Result<bool> {
+        Engine::startup_lite_queries_permitted(self)
+    }
+
     fn need_monitor(&self, shard: &ShardIdent) -> Result<bool> {
         self.need_monitor(shard)
     }
