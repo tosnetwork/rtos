@@ -224,9 +224,7 @@ async fn state_owner_drains_queued_puts_before_reopen() -> Result<()> {
         Arc::new(StateDurabilityPause { entered: Default::default(), release: Default::default() });
     states.put(&BlockIdExt::default(), Cell::default(), Some(pause.clone())).await?;
     pause.entered.notified().await;
-    let mut builder = rtos_block::BuilderData::new();
-    builder.append_bit_one()?;
-    let root = builder.into_cell()?;
+    let root = rtos_block::BuilderData::with_raw(vec![7], 8)?.into_cell()?;
     let queued =
         BlockIdExt::with_params(ShardIdent::masterchain(), 1, [1; 32].into(), [2; 32].into());
     states.put(&queued, root.clone(), None).await?;
@@ -240,6 +238,7 @@ async fn state_owner_drains_queued_puts_before_reopen() -> Result<()> {
     pause.release.notify_one();
     states.stop().await?;
     barrier.await?;
+    assert!(states.contains_state_record(&queued)?, "drain must commit the queued state index");
     drop(states);
     drop(db);
 
