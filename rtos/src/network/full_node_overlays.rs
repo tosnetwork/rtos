@@ -588,9 +588,15 @@ impl FullNodeOverlaysRouter {
                     false
                 }
             };
-            let jitter = rand::thread_rng().gen_range(0..100);
+            let jitter = rand::thread_rng().gen_range(0..=100);
             let delay = if advanced { 100 + jitter } else { 2_000 + jitter * 10 };
+            let sleeping = tokio::time::Instant::now();
             tokio::time::sleep(Duration::from_millis(delay)).await;
+            log::debug!(
+                target: "native_key_peek",
+                "Peek backoff: advanced={advanced} requested_ms={delay} elapsed_us={}",
+                sleeping.elapsed().as_micros(),
+            );
         }
     }
 
