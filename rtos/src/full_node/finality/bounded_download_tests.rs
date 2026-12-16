@@ -299,17 +299,8 @@ async fn bounded_download_e2e_missing_local_proof_exact_history_budget() {
         .await
         .unwrap()
         .is_none());
-        // The peer emits a real compressed RLDP answer, so one-less *decoded*
-        // proof allowance reaches our checker instead of being dropped remotely.
-        for engine in [&pair.receiver, &pair.provider] {
-            engine
-                .network()
-                .context()
-                .stack
-                .adnl
-                .set_options(adnl::node::AdnlNode::OPTION_FORCE_COMPRESSION);
-        }
-        assert!(adnl::node::DataCompression::compress_raw(&proof).unwrap().len() < proof.len() - 1);
+        // The QUIC envelope allowance lets the one-byte-over raw proof reach
+        // the decoded limit, which must stop historical fallback.
         let budget = |bytes| {
             HistoryReadBudget::new(HistoryReadLimits {
                 proof_bytes: bytes,

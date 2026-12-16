@@ -581,6 +581,30 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
         assert_eq!(downloaded.id(), &successor);
         assert_eq!(proof.id(), &successor);
         assert!(!proof.is_link());
+        let full = from.full.download_block_proof(&successor, false, false).await.unwrap();
+        assert_eq!(full.id(), &successor);
+        assert!(!full.is_link());
+        let link = to.full.download_block_proof(&successor, true, false).await.unwrap();
+        assert_eq!(link.id(), &successor);
+        assert!(link.is_link());
+        assert_eq!(full.data(), link.data());
+        let cap = crate::network::full_node_overlay_client::NetworkDownloadLimits::proof(
+            full.data().len() / 2,
+            100_000,
+            4096,
+        );
+        let too_long = from
+            .full
+            .download_block_proof_bounded(&successor, false, false, cap)
+            .await
+            .err()
+            .expect("the raw QUIC proof must exceed the wire cap");
+        let rejected = too_long.downcast_ref::<adnl::ResponseLimitExceeded>().unwrap();
+        assert_eq!(rejected.limit, cap.wire_bytes);
+        assert_eq!(rejected.actual, cap.wire_bytes + 1);
+        let unavailable =
+            to.full.download_block_proof(&successor, false, false).await.err().unwrap();
+        assert!(unavailable.to_string().contains("TonNode_PreparedProofEmpty"));
         let missing_proof = to.full.download_block_full(&successor, true).await.err().unwrap();
         assert!(missing_proof.to_string().contains("does not have a full proof"));
         assert!(to.full.test_active_peers().is_empty());
