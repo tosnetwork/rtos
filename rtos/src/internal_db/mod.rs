@@ -2050,6 +2050,10 @@ impl InternalDb {
         self.shard_state_persistent_db.get_read_object(&key)
     }
 
+    pub(crate) fn create_persistent_state_spool(&self) -> Result<std::fs::File> {
+        Ok(tempfile::tempfile_in(&self.config.db_directory)?)
+    }
+
     pub async fn load_shard_state_persistent_size(
         &self,
         id: &PersistentStatePartId,
