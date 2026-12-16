@@ -28,6 +28,7 @@ pub struct NodeDbBootstrap {
     pending: Option<crate::archives::recovery_root::RootHeader>,
     recovery_started: bool,
     recovery_complete: bool,
+    writable: bool,
     providers: Option<crate::archives::recovery_providers::RecoveryProviders>,
 }
 impl NodeDbBootstrap {
@@ -106,6 +107,12 @@ impl NodeDbBootstrap {
                 self.db.db().path().parent().expect("node DB has a parent"),
             )?;
         }
+        crate::pss_cell_import::recover(
+            &self.db,
+            CELLS_CF_NAME,
+            CELLSCOUNTERS_CF_NAME,
+            self.writable,
+        )?;
         Ok(self.db)
     }
 }
@@ -152,6 +159,7 @@ pub fn open_node_db_for_bootstrap(
         providers: None,
         recovery_started: false,
         recovery_complete: false,
+        writable,
     })
 }
 
