@@ -166,16 +166,37 @@ pub fn generate_consensus_key_file(
     algorithm: u16,
 ) -> Result<PqConsensusKey, Error> {
     use zeroize::Zeroizing;
+    consensus_seed_header(algorithm)?;
+    let mut seed = Zeroizing::new([0; SEED_BYTES]);
+    getrandom::getrandom(seed.as_mut()).map_err(|_| Error::Randomness)?;
+    write_consensus_key_seed(path, algorithm, &seed)
+}
+
+#[cfg(unix)]
+fn consensus_seed_header(algorithm: u16) -> Result<&'static [u8], Error> {
+    match algorithm {
+        MLDSA44_ALGORITHM_ID => Ok(&[]),
+        MLDSA65_ALGORITHM_ID => Ok(MLDSA65_HEADER),
+        MLDSA87_ALGORITHM_ID => Ok(MLDSA87_HEADER),
+        _ => Err(Error::UnsupportedAlgorithm(algorithm)),
+    }
+}
+
+/// Publish a caller-owned seed in the reference format without replacing a key.
+/// The caller retains responsibility for wiping its seed buffer.
+#[cfg(unix)]
+pub fn write_consensus_key_seed(
+    path: impl AsRef<Path>,
+    algorithm: u16,
+    seed: &[u8; SEED_BYTES],
+) -> Result<PqConsensusKey, Error> {
+    use zeroize::Zeroizing;
+
+    let header = consensus_seed_header(algorithm)?;
     let mut encoded = Zeroizing::new([0; TAGGED_KEY_BYTES]);
-    let header: &[u8] = match algorithm {
-        MLDSA44_ALGORITHM_ID => &[],
-        MLDSA65_ALGORITHM_ID => MLDSA65_HEADER,
-        MLDSA87_ALGORITHM_ID => MLDSA87_HEADER,
-        _ => return Err(Error::UnsupportedAlgorithm(algorithm)),
-    };
     let length = header.len() + SEED_BYTES;
     encoded[..header.len()].copy_from_slice(header);
-    getrandom::getrandom(&mut encoded[header.len()..length]).map_err(|_| Error::Randomness)?;
+    encoded[header.len()..length].copy_from_slice(seed);
     import_consensus_key_file(path, &encoded[..length])
 }
 
@@ -229,5 +250,14 @@ pub fn generate_consensus_key_file(_: impl AsRef<Path>, _: u16) -> Result<PqCons
 
 #[cfg(not(unix))]
 pub fn import_consensus_key_file(_: impl AsRef<Path>, _: &[u8]) -> Result<PqConsensusKey, Error> {
+    Err(KeyFileError::UnsupportedPlatform.into())
+}
+
+#[cfg(not(unix))]
+pub fn write_consensus_key_seed(
+    _: impl AsRef<Path>,
+    _: u16,
+    _: &[u8; crate::SEED_BYTES],
+) -> Result<PqConsensusKey, Error> {
     Err(KeyFileError::UnsupportedPlatform.into())
 }

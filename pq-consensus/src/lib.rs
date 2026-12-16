@@ -16,7 +16,8 @@ mod store;
 
 pub use custody::{HeldKey, PqConsensusCustody};
 pub use key_file::{
-    generate_consensus_key_file, import_consensus_key_file, load_consensus_key, KeyFileError,
+    generate_consensus_key_file, import_consensus_key_file, load_consensus_key,
+    write_consensus_key_seed, KeyFileError,
 };
 pub use membership::{
     local_consensus_descriptor, local_consensus_member, node_validator_membership,
