@@ -31,6 +31,58 @@ impl rtos_block::config_read_budget::ConfigReadBudget for ConfigBudget {
         Ok(())
     }
 }
+
+#[test]
+fn bounded_runtime_uses_governing_suite_policy() {
+    let (pin, mut config, mut nodes) = fixture();
+    let public_key = vec![0; MLDSA65_PUBLIC_KEY_BYTES];
+    nodes[1].key = ValidatorKey::Pq(PqConsensusKey {
+        algorithm_id: MLDSA65_ALGORITHM_ID,
+        key_id: derive_consensus_key_id(MLDSA65_ALGORITHM_ID, &public_key),
+        public_key,
+    });
+    config
+        .set_config(ConfigParamEnum::ConfigParam8(ConfigParam8 {
+            global_version: GlobalVersion { version: 17, capabilities: 0 },
+        }))
+        .unwrap();
+    config
+        .set_config(ConfigParamEnum::ConfigParam34(ConfigParam34 {
+            cur_validators: ValidatorSet::new(1, 100, 3, nodes.clone()).unwrap(),
+        }))
+        .unwrap();
+    let shard = ShardIdent::masterchain();
+    let local = nodes[0].adnl_addr().unwrap();
+    let build_bounded = |config: &ConfigParams| {
+        let budget = ConfigBudget::new(1_000_000, 32 << 20);
+        let decoded = config.runtime_session_config_bounded(true, &budget)?;
+        AuthenticatedSessionRuntime::from_decoded_config_bounded(
+            pin.clone(),
+            &decoded,
+            coords(&shard),
+            nodes.clone(),
+            local.clone(),
+            &budget,
+        )
+    };
+    assert!(build_bounded(&config).unwrap_err().to_string().contains("disabled consensus suite"));
+    config.set_config(ConfigParamEnum::ConfigParam49(PqConsensusPolicy { suites: 5 })).unwrap();
+    let ordinary = AuthenticatedSessionRuntime::from_authenticated_config(
+        pin.clone(),
+        &config,
+        coords(&shard),
+        nodes.clone(),
+        local.clone(),
+    )
+    .unwrap();
+    let bounded = build_bounded(&config).unwrap();
+    assert!(bounded.same_admission(&ordinary));
+    assert_eq!(
+        bounded.pq_context().unwrap().validator_info(),
+        ordinary.pq_context().unwrap().validator_info()
+    );
+}
+
 #[test]
 fn bounded_config_runtime_current_next_previous_and_roles_equal_ordinary() {
     let (pin, mut config, nodes) = fixture();

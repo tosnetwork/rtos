@@ -288,7 +288,12 @@ impl SessionDescription {
 
     /// Get session identifier
     pub fn bind_pq_session(mut self, catchain_seqno: u32) -> Result<Self> {
-        if !self.pq_members.is_empty() {
+        if let Some(runtime) = &self.authenticated_runtime {
+            if catchain_seqno != runtime.catchain_seqno() {
+                fail!("Simplex catchain differs from authenticated runtime");
+            }
+            self.pq_context = runtime.pq_context().cloned();
+        } else if !self.pq_members.is_empty() {
             self.pq_context =
                 Some(rtos_api::pq_finality::PqSessionContext::from_authenticated_session_members(
                     self.session_id.clone(),
