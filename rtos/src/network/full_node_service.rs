@@ -291,7 +291,7 @@ impl FullNodeOverlayService {
 
     fn key_blocks_from_state(
         start_block_id: &BlockIdExt,
-        known_key: &BlockIdExt,
+        applied_key: &BlockIdExt,
         current_key: Option<&BlockIdExt>,
         prev_blocks: &OldMcBlocksInfo,
         limit: usize,
@@ -299,9 +299,11 @@ impl FullNodeOverlayService {
         if !start_block_id.shard().is_masterchain() {
             fail!("Given block {} doesn't belong master chain", start_block_id);
         }
-        if start_block_id.seq_no() >= known_key.seq_no() {
-            if start_block_id.seq_no() == known_key.seq_no() && start_block_id != known_key {
-                fail!("Given key block {start_block_id} differs from the known key {known_key}");
+        if start_block_id.seq_no() >= applied_key.seq_no() {
+            if start_block_id.seq_no() == applied_key.seq_no() && start_block_id != applied_key {
+                fail!(
+                    "Given key block {start_block_id} differs from the applied key {applied_key}"
+                );
             }
             return Ok(Self::build_next_key_blocks_answer(Vec::new(), limit != 0, false));
         }
@@ -338,11 +340,16 @@ impl FullNodeOverlayService {
         start_block_id: &BlockIdExt,
         limit: usize,
     ) -> Result<KeyBlocks> {
-        let (known_key, state) = self.engine.key_block_provider_view().await?;
+        let state = self.engine.key_block_provider_state().await?;
+        let applied_key = if state.block_id().seq_no() == 0 {
+            state.block_id().clone()
+        } else {
+            state.last_keyblock_id()?
+        };
         let extra = state.shard_state_extra()?;
         Self::key_blocks_from_state(
             start_block_id,
-            &known_key,
+            &applied_key,
             extra.after_key_block.then_some(state.block_id()),
             &extra.prev_blocks,
             limit,

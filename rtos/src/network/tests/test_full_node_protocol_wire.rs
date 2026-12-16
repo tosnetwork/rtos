@@ -929,6 +929,23 @@ async fn native_quic_key_block_request_preserves_typed_error() {
         wrong.file_hash = rtos_block::UInt256::default();
         let error = from.full.download_next_key_blocks_ids(&wrong, 5).await.unwrap_err();
         assert!(error.to_string().contains("the answer carries the error flag"), "{error}");
+
+        // Discovery can authenticate a key without applying its state. The
+        // serving side still answers from the applied genesis, as TOS does.
+        let mut discovered = tip.clone();
+        discovered.seq_no = 2;
+        let mut intermediate = tip.clone();
+        intermediate.seq_no = 1;
+        to.engine.key_provider_state.lock().unwrap().as_mut().unwrap().0 = discovered.clone();
+        for requested in [&intermediate, &discovered] {
+            let actual = from.full.download_next_key_blocks_ids(requested, 5).await;
+            assert!(
+                actual.is_ok_and(|ids| ids.is_empty()),
+                "an anchor above the applied key must receive a successful empty reply: {requested}"
+            );
+        }
+        let error = from.full.download_next_key_blocks_ids(&wrong, 5).await.unwrap_err();
+        assert!(error.to_string().contains("the answer carries the error flag"), "{error}");
     })
     .catch_unwind()
     .await;
