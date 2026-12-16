@@ -1,5 +1,5 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
-//! Real peer/overlay/RLDP responses. Injection replaces only a scoped peer reply,
+//! Real peer and overlay responses. Injection replaces only a scoped peer reply,
 //! never the downloader, budget checker, decoder, or transport.
 use super::*;
 use crate::{
@@ -113,6 +113,31 @@ async fn bounded_download_e2e_full_proof_and_compressed_exact_limits() {
             .unwrap();
         assert_eq!(actual.data(), proof.as_slice());
         assert_eq!(count(&pair), before + 2);
+
+        let cap = limits(proof.len(), block.len());
+        let history = HistoryReadBudget::new(HistoryReadLimits::default());
+        let graph = history.reserve_network_graph().unwrap();
+        let (historical_block, historical_proof) = client
+            .download_block_full_history(pair.master.id(), false, cap, history, graph)
+            .await
+            .unwrap();
+        assert_eq!(historical_block.id(), pair.master.id());
+        assert_eq!(historical_block.data(), block.as_slice());
+        assert_eq!(historical_proof.id(), pair.master.id());
+        assert_eq!(historical_proof.data(), proof.as_slice());
+        assert_eq!(count(&pair), before + 3);
+
+        let no_work =
+            HistoryReadBudget::new(HistoryReadLimits { steps: 0, ..HistoryReadLimits::default() });
+        let graph = no_work.reserve_network_graph().unwrap();
+        let error = client
+            .download_block_full_history(pair.master.id(), false, cap, no_work, graph)
+            .await
+            .err()
+            .expect("the shared historical work budget must reject decoding");
+        assert!(crate::history_read_budget::stops_fallback(&error), "{error:#}");
+        assert_eq!(count(&pair), before + 4);
+
         let (compressed, expanded) = compressed_bytes(&pair, &block, &proof);
         inject(&pair, compressed.clone());
         let mut cap = limits(proof.len(), block.len());
@@ -139,7 +164,39 @@ async fn bounded_download_e2e_declared_wire_and_graph_rejection() {
     let outcome = std::panic::AssertUnwindSafe(async {
         let (block, proof) = artifacts(&pair).await;
         let client = pair.receiver.overlay_client(pair.master.id().shard()).await.unwrap();
+        let provider_key = pair
+            .provider
+            .network()
+            .context()
+            .stack
+            .adnl
+            .key_by_tag(NodeNetwork::TAG_OVERLAY_KEY)
+            .unwrap()
+            .id()
+            .clone();
+        let neighbour = client.overlay_client().neighbours().peer(&provider_key).unwrap();
+        client.test_mark_active(&provider_key);
+        let initial_score = neighbour.unreliability();
         let valid = full_bytes(&pair, block.clone(), proof.clone());
+        inject(&pair, valid.clone());
+        let before_wire = count(&pair);
+        let mut wire_cap = limits(proof.len(), block.len());
+        wire_cap.wire_bytes = 32;
+        let error = client
+            .download_block_full_bounded(pair.master.id(), false, wire_cap)
+            .await
+            .err()
+            .expect("the QUIC envelope exceeds the wire cap");
+        assert!(
+            error.to_string().contains("QUIC stream read response: stream too long"),
+            "{error:#}"
+        );
+        let rejection = error.downcast_ref::<adnl::ResponseLimitExceeded>().expect("typed limit");
+        assert_eq!(rejection.limit, wire_cap.wire_bytes);
+        assert_eq!(rejection.actual, wire_cap.wire_bytes + 1);
+        assert_eq!(count(&pair), before_wire + 1, "the caller owns retries");
+        assert_eq!(neighbour.unreliability(), initial_score, "local wire cap");
+        assert_eq!(client.test_active_peers(), vec![provider_key.clone()]);
         // serialize_bare() is historically named but writes a constructor.
         // The nested lowercase blockIdExt field is actually bare: use the
         // serializer operation that the generated DataFull encoder uses.
@@ -169,6 +226,20 @@ async fn bounded_download_e2e_declared_wire_and_graph_rejection() {
         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
         assert_eq!(error.to_string(), "truncated TL field");
         assert_eq!(count(&pair), before + 1);
+        assert_eq!(neighbour.unreliability(), initial_score + 1, "truncated TL");
+        assert!(client.test_active_peers().is_empty());
+
+        client.test_mark_active(&provider_key);
+        let empty = rtos_api::ton::ton_node::DataFull::TonNode_DataFullEmpty;
+        inject(&pair, WireProfile::T0.serialize(&empty).unwrap());
+        let error = client
+            .download_block_full_bounded(pair.master.id(), false, limits(proof.len(), block.len()))
+            .await
+            .err()
+            .expect("the peer does not have the block yet");
+        assert!(error.to_string().contains("does not have block"), "{error:#}");
+        assert_eq!(neighbour.unreliability(), initial_score, "typed empty reply");
+        assert_eq!(client.test_active_peers(), vec![provider_key]);
 
         // A complete field must still hit the preallocation byte budget.
         // Exercise the same decoder directly so the transport envelope cap
