@@ -1046,6 +1046,13 @@ impl AsyncCellsStorageAdapter {
 }
 
 impl CellsTempStorage for AsyncCellsStorageAdapter {
+    fn prepare_file_cells(&mut self, count: usize) -> Result<()> {
+        self.index.clear();
+        self.index.try_reserve_exact(count)?;
+        self.index.resize(count, Default::default());
+        Ok(())
+    }
+
     fn load_hash_and_depth(&self, index: u32) -> Result<(UInt256, u16)> {
         if index as usize >= self.index.len() {
             fail!("AsyncCellsStorageAdapter::load_hash_and_depth index out of bounds: {}", index);
@@ -1079,7 +1086,7 @@ impl CellsTempStorage for AsyncCellsStorageAdapter {
     }
 
     fn cleanup(&mut self) -> Result<()> {
-        self.index = vec![];
+        self.index.clear();
         // self.cache.clear();
         Ok(())
     }

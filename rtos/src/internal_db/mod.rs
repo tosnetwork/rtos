@@ -188,10 +188,9 @@ impl storage::shardstate_db_async::Callback for SsCallback {
         // flag (and the state written before it) must be durable first.
         match self.block_handle_storage.save_handle_durable(&self.handle).await {
             Ok(()) => inner.invoke(job).await,
-            Err(e) => log::error!(
-                "SsCallback: saved state flag of {} is not durable, not reporting it saved: {e}",
-                self.handle.id()
-            ),
+            Err(e) => {
+                inner.fail(format!("Saved state flag of {} is not durable: {e}", self.handle.id()))
+            }
         }
     }
 }
@@ -2001,6 +2000,14 @@ impl InternalDb {
             }
         }
         Ok(())
+    }
+
+    pub(crate) async fn store_persistent_state_flag(
+        &self,
+        handle: &Arc<BlockHandle>,
+    ) -> Result<()> {
+        handle.set_persistent_state();
+        self.block_handle_storage.save_handle_durable(handle).await
     }
 
     pub async fn load_shard_state_persistent_slice(

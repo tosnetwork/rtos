@@ -452,7 +452,7 @@ pub(crate) async fn download_start_blocks_and_states(
         .collect();
 
     // Download states
-    let result = if pss_downloading_threads > 0 && tasks.len() > pss_downloading_threads {
+    if pss_downloading_threads > 0 && tasks.len() > pss_downloading_threads {
         log::info!(
             target: "boot",
             "downloading shardchain states with {} parallel threads (limited by node's config)",
@@ -483,14 +483,8 @@ pub(crate) async fn download_start_blocks_and_states(
     let mut cells_index = Vec::new();
     let mut part_root_hashes = vec![];
     let mut handle_index = 0;
-    for ((id, part_hash, _), (_, cells_count)) in downloads.iter().zip(&result) {
+    for (id, part_hash, _) in &downloads {
         log::info!(target: "boot", "applying state {}", id);
-
-        if !matches!(id, PersistentStatePartId::Head(_)) {
-            cells_index.try_reserve_exact(cells_count.saturating_sub(cells_index.len()))?;
-            cells_index.resize(*cells_count, (UInt256::default(), 0));
-            cells_index.fill((UInt256::default(), 0));
-        }
 
         if matches!(id, PersistentStatePartId::Part(_, _)) {
             let expected_root = part_hash
@@ -550,7 +544,7 @@ pub(crate) async fn download_start_blocks_and_states(
 
     // Mark all states as applied
     for handle in handles {
-        handle.set_persistent_state();
+        engine.persist_downloaded_state(&handle).await?;
         engine.set_applied(&handle, mc_handle.id().seq_no()).await?;
     }
 
