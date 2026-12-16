@@ -10,14 +10,18 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::network::full_node_overlay_client::FullNodeOverlayClient;
+use rtos_api::WireProfile;
 use rtos_block::{fail, BlockIdExt, BocReader, Result};
-use std::io::{Cursor, Seek, SeekFrom, Write};
+use std::{
+    io::{Cursor, Seek, SeekFrom, Write},
+    time::Duration,
+};
 use storage::types::PersistentStatePartId;
 
 /// Persistent states are downloaded in parts of this size.
 const PART_SIZE: usize = 1 << 21;
-/// Transport attempts for one slice before the download attempt ends.
-const SLICE_TRANSPORT_ATTEMPTS: u32 = 30;
+const LEGACY_SLICE_RETRIES: u32 = 30;
+const NATIVE_SLICE_TIMEOUT_RETRIES: u32 = 2;
 
 /// A downloaded chunk is complete only after every byte reaches its writer.
 /// This boundary does not claim that the destination has been synced to disk.
@@ -76,7 +80,8 @@ pub async fn download_pss_part<T: Write + Seek>(
                 .await
         }
     };
-    download_slices(id, size, dest, check_stop, fetch).await
+    let profile = overlay.overlay_client().network_context().stack.overlay.wire_profile();
+    download_slices(id, size, dest, check_stop, profile, fetch).await
 }
 
 /// Downloads the parts of a persistent state of `size` advertised bytes into
@@ -87,6 +92,7 @@ pub(crate) async fn download_slices<T, F, Fut>(
     size: usize,
     dest: &mut T,
     check_stop: &(dyn Fn() -> Result<()> + Sync + Send),
+    profile: WireProfile,
     mut fetch: F,
 ) -> Result<(usize, usize)>
 where
@@ -128,10 +134,21 @@ where
                     )
                 }
                 Err(e) => {
-                    transport_attempt = transport_attempt.saturating_add(1);
-                    if transport_attempt > SLICE_TRANSPORT_ATTEMPTS {
-                        fail!("download_pss_part {} at {}: {}", id, offset, e);
-                    }
+                    let delay = match profile {
+                        WireProfile::T0
+                            if e.is::<tokio::time::error::Elapsed>()
+                                && transport_attempt < NATIVE_SLICE_TIMEOUT_RETRIES =>
+                        {
+                            Duration::from_secs(u64::from(transport_attempt) + 1)
+                        }
+                        WireProfile::Legacy if transport_attempt < LEGACY_SLICE_RETRIES => {
+                            Duration::from_millis(100)
+                        }
+                        _ => {
+                            return Err(e.context(format!("download_pss_part {id} at {offset}")));
+                        }
+                    };
+                    transport_attempt += 1;
                     log::warn!(
                         "download_pss_part {} at {}: {}, attempt {}",
                         id,
@@ -139,7 +156,7 @@ where
                         e,
                         transport_attempt
                     );
-                    futures_timer::Delay::new(std::time::Duration::from_millis(100)).await;
+                    tokio::time::sleep(delay).await;
                 }
             }
         };
