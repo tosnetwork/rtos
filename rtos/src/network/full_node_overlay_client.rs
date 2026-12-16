@@ -1457,43 +1457,97 @@ impl FullNodeOverlayClient {
         &self,
         id: &BlockIdExt,
     ) -> Result<(Arc<ShardStateStuff>, Vec<u8>)> {
-        // Prepare
-        let (prepare, good_peer): (PreparedState, _) = self
-            .client
-            .send_adnl_query(
-                &PrepareZeroState { block: id.clone() }.into_tl_object().into(),
-                None,
-                Some(Self::TIMEOUT_PREPARE),
-                None,
+        let state_bytes = if self.client.network_context().stack.overlay.wire_profile()
+            == rtos_api::WireProfile::T0
+        {
+            tokio::time::timeout(Duration::from_secs(10), self.download_native_zerostate_bytes(id))
+                .await??
+        } else {
+            let (prepare, good_peer): (PreparedState, _) = self
+                .client
+                .send_adnl_query(
+                    &PrepareZeroState { block: id.clone() }.into_tl_object().into(),
+                    None,
+                    Some(Self::TIMEOUT_PREPARE),
+                    None,
+                )
+                .await?;
+            match prepare {
+                PreparedState::TonNode_NotFoundState => {
+                    fail!("Got `TonNode_NotFoundState` from {}", good_peer.id())
+                }
+                PreparedState::TonNode_PreparedState => {
+                    self.client
+                        .send_rldp_query_raw(
+                            &TaggedObject {
+                                object: DownloadZeroState { block: id.clone() },
+                                #[cfg(feature = "telemetry")]
+                                tag: DownloadZeroState::constructor_const(),
+                            },
+                            &good_peer,
+                            0,
+                            true,
+                        )
+                        .await?
+                }
+            }
+        };
+        let state = ShardStateStuff::deserialize_zerostate(
+            id.clone(),
+            state_bytes.as_slice(),
+            #[cfg(feature = "telemetry")]
+            &self.client.network_context().engine_telemetry,
+            &self.client.network_context().engine_allocated,
+        )?;
+        Ok((state, state_bytes))
+    }
+
+    async fn download_native_zerostate_bytes(&self, id: &BlockIdExt) -> Result<Vec<u8>> {
+        // Native DownloadState keeps the peer that prepared the zerostate,
+        // allows 1s for preparation, and 3s for the raw BOC response.
+        const PREPARE_MAX_BYTES: usize = 8 << 10;
+        const ZEROSTATE_MAX_BYTES: usize = 16 << 20;
+
+        let (peer, _) = self.client.choose_peer(None).await?;
+        let overlay = &self.client.network_context().stack.overlay;
+        let overlay_id = KeyId::from_data(*self.client.id().data());
+        let query = async |request: adnl::common::TaggedTlObject,
+                           timeout_ms: u64,
+                           payload_limit: usize|
+               -> Result<Vec<u8>> {
+            let raw = tokio::time::timeout(
+                Duration::from_millis(timeout_ms),
+                overlay.query_via_quic_bounded(
+                    peer.id(),
+                    &request,
+                    &overlay_id,
+                    Some(timeout_ms),
+                    payload_limit + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
+                ),
             )
-            .await?;
-        // Download
-        match prepare {
+            .await??
+            .ok_or_else(|| error!("No zerostate reply for {id} from {}", peer.id()))?;
+            NetworkDownloadLimits::check_bytes(raw.len(), payload_limit)?;
+            Ok(raw)
+        };
+
+        let prepared = query(
+            PrepareZeroState { block: id.clone() }.into_tl_object().into(),
+            Self::TIMEOUT_STATE_PREPARE,
+            PREPARE_MAX_BYTES,
+        )
+        .await?;
+        match overlay.wire_profile().deserialize_value::<PreparedState>(&prepared)? {
             PreparedState::TonNode_NotFoundState => {
-                fail!("Got `TonNode_NotFoundState` from {}", good_peer.id())
+                fail!("Got `TonNode_NotFoundState` from {}", peer.id())
             }
             PreparedState::TonNode_PreparedState => {
-                let state_bytes = self
-                    .client
-                    .send_rldp_query_raw(
-                        &TaggedObject {
-                            object: DownloadZeroState { block: id.clone() },
-                            #[cfg(feature = "telemetry")]
-                            tag: DownloadZeroState::constructor_const(),
-                        },
-                        &good_peer,
-                        0,
-                        true,
-                    )
-                    .await?;
-                let state = ShardStateStuff::deserialize_zerostate(
-                    id.clone(),
-                    state_bytes.as_slice(),
-                    #[cfg(feature = "telemetry")]
-                    &self.client.network_context().engine_telemetry,
-                    &self.client.network_context().engine_allocated,
-                )?;
-                Ok((state, state_bytes))
+                query(
+                    DownloadZeroState { block: id.clone() }.into_tl_object().into(),
+                    3_000,
+                    ZEROSTATE_MAX_BYTES,
+                )
+                .await
             }
         }
     }
