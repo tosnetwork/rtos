@@ -1710,6 +1710,14 @@ impl Engine {
         Ok(true)
     }
 
+    pub(crate) fn recheck_lite_queries_after_archive_stall(&self) {
+        if let Err(error) = self.startup_lite_queries_permitted() {
+            log::warn!(
+                "Cannot refresh LiteServer readiness after startup archive stall: {error:#}"
+            );
+        }
+    }
+
     fn record_startup_archive_stall(
         &self,
         stall: startup_sync::legacy_archive::ArchiveStall,
@@ -3537,7 +3545,11 @@ pub async fn run(
                     .ok_or_else(|| error!("Missing shard-client cursor after startup catch-up"))?
                     .as_ref()
                     .clone();
-                log::info!("startup catch-up ended: {exit:?}");
+                log::warn!(
+                    "startup catch-up ended: {exit:?}; masterchain {}, shard client {}",
+                    boot_info.last_applied_mc_block,
+                    boot_info.shard_client_mc_block.seq_no(),
+                );
                 startup_sync::catchup::follows_blocks_after_exit(&engine).await?
             } else {
                 false

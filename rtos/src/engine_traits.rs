@@ -274,6 +274,10 @@ pub trait EngineOperations: Sync + Send {
         false
     }
 
+    fn startup_prestart_complete(&self) -> bool {
+        false
+    }
+
     fn startup_validator_groups_permitted(&self, _masterchain: &BlockIdExt) -> bool {
         true
     }

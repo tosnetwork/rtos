@@ -42,15 +42,21 @@ pub(crate) fn assess_entry(engine: &Engine, masterchain: &BlockIdExt) -> Result<
         .ok_or_else(|| error!("Missing applied masterchain handle at startup"))?;
     let next_is_hardfork =
         handle.has_next1() && engine.hardforks().contains(&engine.load_block_next1(masterchain)?);
-    Ok(EntryInputs {
-        reason: engine.classify_sync_at(masterchain, &shard_client, false)?,
-        age_seconds: i64::from(engine.now()) - i64::from(handle.gen_utime()),
+    let reason = engine.classify_sync_at(masterchain, &shard_client, false)?;
+    let age_seconds = i64::from(engine.now()) - i64::from(handle.gen_utime());
+    let admission = EntryInputs {
+        reason,
+        age_seconds,
         holds_validator_keys: engine.has_local_validator_keys(),
         groups_empty: true,
         imports_empty: true, // The Engine has no pending operator import queue.
         next_is_hardfork,
     }
-    .evaluate())
+    .evaluate();
+    log::info!(
+        "startup catch-up decision at {masterchain}, age {age_seconds}s, sync reason: {reason:?}, decision {admission:?}"
+    );
+    Ok(admission)
 }
 
 /// Runs once after authenticated local boot, before the validator manager can
@@ -73,7 +79,7 @@ pub(crate) async fn run(
         .load_block_handle(&tip)?
         .ok_or_else(|| error!("Missing applied masterchain handle after startup replay"))?;
     let age = i64::from(engine.now()) - i64::from(handle.gen_utime());
-    log::info!("startup catch-up entered at {tip}, replayed tip age {age}s");
+    log::warn!("startup catch-up entered at {tip}, replayed tip age {age}s");
     if age < ENTRY_AGE_SECONDS {
         return Ok(Some(Exit::NotStale));
     }
@@ -85,6 +91,7 @@ async fn drive(engine: &Arc<Engine>, archive_prefetch: usize) -> Result<Exit> {
         return Ok(Exit::NoVerifiedSuccessor);
     }
     let mut accounting = ImportAccounting::default();
+    let mut last_error = None;
     loop {
         if engine.check_stop() {
             fail!("Engine stopped during startup archive catch-up");
@@ -101,22 +108,29 @@ async fn drive(engine: &Arc<Engine>, archive_prefetch: usize) -> Result<Exit> {
         )
         .await;
         let (master_after, shard_after) = cursors(engine)?;
-        log::info!(
-            "startup catch-up archive: masterchain {} -> {}, shard client {} -> {}",
-            master_before.seq_no(),
-            master_after.seq_no(),
-            shard_before.seq_no(),
-            shard_after.seq_no(),
-        );
-        if let Err(error) = result {
-            log::warn!("startup catch-up archive attempt ended: {error:#}");
+        let needs_rediscovery =
+            accounting.needs_rediscovery(shard_before.seq_no(), shard_after.seq_no());
+        if let Err(error) = &result {
+            last_error = Some(format!("{error:#}"));
         }
-        if !accounting.needs_rediscovery(shard_before.seq_no(), shard_after.seq_no()) {
+        log::info!(
+            "startup catch-up attempt {}: masterchain {} -> {}, shard client {} -> {}, outcome: {:?}",
+            accounting.attempts, master_before.seq_no(), master_after.seq_no(),
+            shard_before.seq_no(), shard_after.seq_no(), result,
+        );
+        if !needs_rediscovery {
             continue;
         }
         match accounting.after_rediscovery(verify_frontier(engine).await?) {
             AfterRediscovery::NoVerifiedSuccessor => return Ok(Exit::NoVerifiedSuccessor),
-            AfterRediscovery::Abandoned => return Ok(Exit::Abandoned),
+            AfterRediscovery::Abandoned => {
+                log::warn!(
+                    "startup catch-up abandoned after {} attempts ({} consecutive without progress); last error: {}; masterchain {master_after}, shard client {}",
+                    accounting.attempts, accounting.consecutive_failures,
+                    last_error.as_deref().unwrap_or("none"), shard_after.seq_no(),
+                );
+                return Ok(Exit::Abandoned);
+            }
             AfterRediscovery::Retry => {
                 let stop = engine.stopper()._token();
                 tokio::select! {

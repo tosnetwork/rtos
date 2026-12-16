@@ -1669,6 +1669,14 @@ impl ValidatorManagerImpl {
                     {
                         return Ok(Some(current.clone()));
                     }
+                    if !self.sync_complete
+                        && self.engine.startup_prestart_complete()
+                        && self.engine.validation_status() != ValidationStatus::Disabled
+                        && current.id().seq_no >= self.engine.get_last_fork_masterchain_seqno()
+                        && self.engine.startup_validator_groups_permitted(current.id())
+                    {
+                        return Ok(Some(current.clone()));
+                    }
                     for group in self
                         .current_sessions
                         .values()
@@ -2857,44 +2865,36 @@ impl ValidatorManagerImpl {
         mc_state_extra: &McStateExtra,
     ) -> Result<()> {
         let prev_status = self.engine.validation_status();
+        let last_masterchain_block = mc_state.block_id();
+        let later_than_hardfork =
+            self.engine.get_last_fork_masterchain_seqno() <= last_masterchain_block.seq_no;
+        let startup_complete = self.engine.startup_prestart_complete();
+        let synced = if prev_status == ValidationStatus::Waiting && !startup_complete {
+            self.engine.check_sync().await?
+        } else {
+            startup_complete
+        };
+        // A completed native startup read makes the validator manager ready
+        // even if ordinary block/shard sync has yet to close the remaining gap.
+        if synced
+            && later_than_hardfork
+            && prev_status != ValidationStatus::Disabled
+            && !self.sync_complete
+        {
+            self.sync_complete = true;
+            for (id, group) in &self.future_sessions {
+                let group = group.clone();
+                let id = id.clone();
+                group.clone().spawn_root_task(&self.rt, async move {
+                    if let Err(error) = group.pre_create_engine().await {
+                        log::error!(target: "validator_manager",
+                            "SESSION_LIFECYCLE: backfill_pre_create_failed session_id={id:x}: {error}");
+                    }
+                });
+            }
+        }
         match prev_status {
             ValidationStatus::Waiting => {
-                let last_masterchain_block = mc_state.block_id();
-                let later_than_hardfork =
-                    self.engine.get_last_fork_masterchain_seqno() <= last_masterchain_block.seq_no;
-
-                let synced = self.engine.check_sync().await?;
-                log::trace!(target: "validator_manager",
-                    "update_validation_status: Waiting check: synced={} later_than_hardfork={} \
-                     mc_seqno={}",
-                    synced, later_than_hardfork, last_masterchain_block.seq_no);
-
-                // Phase 1: mark sync complete and backfill future engines.
-                // C++ parity: sync_complete() sets started_=true and sweeps both
-                // validator_groups_ and next_validator_groups_ calling
-                // create_session() on all groups (manager.cpp sync_complete).
-                if synced && later_than_hardfork && !self.sync_complete {
-                    self.sync_complete = true;
-                    if !self.future_sessions.is_empty() {
-                        log::info!(target: "validator_manager",
-                            "SESSION_LIFECYCLE: backfill_pre_create_engine for {} future sessions \
-                             after sync_complete",
-                            self.future_sessions.len());
-                        for (id, group) in &self.future_sessions {
-                            let g = group.clone();
-                            let session_id = id.clone();
-                            g.clone().spawn_root_task(&self.rt, async move {
-                                if let Err(e) = g.pre_create_engine().await {
-                                    log::error!(target: "validator_manager",
-                                        "SESSION_LIFECYCLE: backfill_pre_create_failed \
-                                         session_id={:x}: {}",
-                                        session_id, e);
-                                }
-                            });
-                        }
-                    }
-                }
-
                 // Phase 2: transition Waiting -> Active.
                 // C++ parity: allow_validate_ is set purely from
                 // rotated_all_shards() || seqno==0 plus the fork check
@@ -3728,7 +3728,8 @@ impl ValidatorManagerImpl {
                 self.engine.set_will_validate(false);
                 self.engine.set_validation_status(ValidationStatus::Disabled);
                 if !self.sync_complete {
-                    self.sync_complete = self.engine.check_sync().await?;
+                    self.sync_complete =
+                        self.engine.startup_prestart_complete() || self.engine.check_sync().await?;
                 }
             } else {
                 log::info!(target: "validator_manager",

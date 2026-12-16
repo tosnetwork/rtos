@@ -63,12 +63,14 @@ pub(crate) enum AfterRediscovery {
 
 #[derive(Default)]
 pub(crate) struct ImportAccounting {
-    consecutive_failures: u32,
+    pub(crate) attempts: u32,
+    pub(crate) consecutive_failures: u32,
 }
 
 impl ImportAccounting {
     /// Only durable shard-client progress resets the consecutive failure budget.
     pub(crate) fn needs_rediscovery(&mut self, shard_before: u32, shard_after: u32) -> bool {
+        self.attempts = self.attempts.saturating_add(1);
         if shard_after > shard_before {
             self.consecutive_failures = 0;
             false
