@@ -481,9 +481,19 @@ fn advertised_state_sizes_are_validated() {
     use crate::network::full_node_overlay_client::checked_state_size;
     // The reference requester refuses a zero size after a prepared state.
     assert!(cpp_value(CPP_DST, "whole_zero").starts_with("error"));
-    assert!(checked_state_size(0).is_err());
-    assert!(checked_state_size(-1).is_err());
-    assert_eq!(checked_state_size(5).unwrap(), 5);
+    use rtos_api::WireProfile::{Legacy, T0};
+    for profile in [Legacy, T0] {
+        assert!(checked_state_size(0, profile).is_err());
+        assert!(checked_state_size(-1, profile).is_err());
+        assert_eq!(checked_state_size(5, profile).unwrap(), 5);
+    }
+    if let Ok(limit) = usize::try_from(16_u64 << 30) {
+        assert_eq!(checked_state_size(limit as i64, T0).unwrap(), limit);
+        let error = checked_state_size(limit as i64 + 1, T0).unwrap_err();
+        let rejection = error.downcast_ref::<adnl::ResponseLimitExceeded>().unwrap();
+        assert_eq!((rejection.limit, rejection.actual), (limit, limit + 1));
+        assert_eq!(checked_state_size(limit as i64 + 1, Legacy).unwrap(), limit + 1);
+    }
 }
 
 // ------------------------------------------------------------ A3-12, A3-14

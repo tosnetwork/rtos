@@ -100,12 +100,19 @@ pub(crate) fn next_key_block_ids(answer: KeyBlocks) -> Result<Vec<BlockIdExt>> {
     Ok(answer.blocks)
 }
 
-/// An advertised persistent-state size: positive and addressable.
-pub(crate) fn checked_state_size(size: i64) -> Result<usize> {
+/// Check a peer's advertised persistent-state size before reserving slices.
+pub(crate) fn checked_state_size(size: i64, profile: rtos_api::WireProfile) -> Result<usize> {
+    // Default native DownloadState single-file budget, in bytes.
+    const NATIVE_FILE_LIMIT: u64 = 16 << 30;
     if size <= 0 {
         fail!("Advertised persistent state size {size} is not positive");
     }
-    Ok(usize::try_from(size)?)
+    let size = usize::try_from(size)?;
+    if profile == rtos_api::WireProfile::T0 {
+        let limit = usize::try_from(NATIVE_FILE_LIMIT).unwrap_or(usize::MAX);
+        NetworkDownloadLimits::check_bytes(size, limit)?;
+    }
+    Ok(size)
 }
 
 fn checked_pss_slice(
@@ -1404,7 +1411,7 @@ impl FullNodeOverlayClient {
         };
         match answer {
             Some(PersistentStateSize::TonNode_PersistentStateSize(size)) => {
-                Ok(Some((peer, checked_state_size(size.size)?)))
+                Ok(Some((peer, checked_state_size(size.size, profile)?)))
             }
             Some(PersistentStateSize::TonNode_PersistentStateSizeNotFound) if !whole => Ok(None),
             Some(PersistentStateSize::TonNode_PersistentStateSizeNotFound) => {
