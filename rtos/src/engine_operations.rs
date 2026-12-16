@@ -1412,11 +1412,19 @@ impl EngineOperations for Engine {
         masterchain_seqno: u32,
         window: usize,
         speculative: bool,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Result<Option<crate::engine_traits::ArchiveDownload>> {
         let shard = shard.unwrap_or_else(ShardIdent::masterchain);
+        let workspace = self.archive_workspace();
+        let window = if workspace.is_some() { window } else { 0 };
         self.overlay_client(&shard)
             .await?
-            .download_scheduled_archive(masterchain_seqno, &shard, window, speculative)
+            .download_scheduled_archive(
+                masterchain_seqno,
+                &shard,
+                window,
+                speculative,
+                workspace.as_ref(),
+            )
             .await
     }
 

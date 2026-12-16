@@ -8,6 +8,7 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::{
+    archive_workspace::{ArchiveDownload, ArchiveWorkspace},
     block::BlockStuff,
     block_proof::BlockProofStuff,
     engine_traits::EngineOperations,
@@ -1534,7 +1535,10 @@ impl FullNodeOverlayClient {
         mc_seq_no: u32,
         shard: &ShardIdent,
     ) -> Result<Option<Vec<u8>>> {
-        self.download_scheduled_archive(mc_seq_no, shard, 1, false).await
+        self.download_scheduled_archive(mc_seq_no, shard, 0, false, None)
+            .await?
+            .map(ArchiveDownload::into_memory)
+            .transpose()
     }
 
     pub(crate) async fn download_scheduled_archive(
@@ -1543,7 +1547,8 @@ impl FullNodeOverlayClient {
         shard: &ShardIdent,
         window: usize,
         speculative: bool,
-    ) -> Result<Option<Vec<u8>>> {
+        workspace: Option<&Arc<ArchiveWorkspace>>,
+    ) -> Result<Option<ArchiveDownload>> {
         use archive::CHUNK_SIZE;
 
         const MAX_ATTEMPTS: usize = 10;
@@ -1573,7 +1578,9 @@ impl FullNodeOverlayClient {
             && (masterchain
                 || (shard.workchain_id() == rtos_block::BASE_WORKCHAIN_ID && shard.is_full()))
         {
-            return self.download_planned_archive(&object, window, speculative, masterchain).await;
+            return self
+                .download_planned_archive(&object, window, speculative, masterchain, workspace)
+                .await;
         }
         let (archive_info, peer) = self
             .client
@@ -1584,7 +1591,7 @@ impl FullNodeOverlayClient {
             ArchiveInfo::TonNode_ArchiveNotFound => return Ok(None),
             ArchiveInfo::TonNode_ArchiveInfo(info) => info,
         };
-        let mut result = Vec::new();
+        let mut result = ArchiveDownload::memory(Vec::new());
         let mut slice = TaggedObject {
             object: GetArchiveSlice { archive_id: info.id, offset: 0, max_size: CHUNK_SIZE },
             #[cfg(feature = "telemetry")]
@@ -1598,9 +1605,12 @@ impl FullNodeOverlayClient {
                 break Ok(None);
             }
             match self.client.send_rldp_query_raw(&slice, &peer, peer_attempt, true).await {
-                Ok(mut block_bytes) => {
+                Ok(block_bytes) => {
                     let actual_size = block_bytes.len() as i32;
-                    result.append(&mut block_bytes);
+                    result = result.append(block_bytes, workspace).await?;
+                    if workspace.is_some() && self.engine.check_stop() {
+                        break Ok(None);
+                    }
                     if actual_size < CHUNK_SIZE {
                         self.active_peers.remove(peer.id());
                         break Ok(Some(result));

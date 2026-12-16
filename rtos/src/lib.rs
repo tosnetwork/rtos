@@ -9,6 +9,7 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 pub mod archive_import;
+mod archive_workspace;
 pub(crate) mod auth_admission;
 pub mod block;
 pub mod block_proof;
