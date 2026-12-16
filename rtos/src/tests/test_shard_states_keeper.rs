@@ -1247,6 +1247,48 @@ async fn test_state_gc_collects_zero_before_floor_in_store_order() -> Result<()>
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_rejected_persistent_boc_keeps_live_cell_db_clean() -> Result<()> {
+    use std::io::Write;
+
+    let dir = tempfile::tempdir()?;
+    let engine = TestEngine::new_db_dir(dir.path().to_str().unwrap(), None).await?;
+    let keeper = floor_keeper(engine.db.clone(), Arc::new(Stopper::new()))?;
+    let bytes = include_bytes!("../../../block/src/tests/data/shard_state.boc");
+    let parsed = BocReader::new().read(bytes)?;
+    let root = parsed.roots[0].repr_hash().clone();
+    let index = vec![Default::default(); parsed.header.cells_count];
+    let id = PersistentStatePartId::WholeState(BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        1,
+        UInt256::default(),
+        UInt256::calc_file_hash(bytes),
+    ));
+    let result: Result<_> = async {
+        let mut file = engine.db.shard_state_persistent_write_obj(&id)?;
+        file.write_all(bytes)?;
+        engine.db.finalize_shard_state_persistent(&id, file)?;
+        assert!(engine.db.load_cell(&root).is_err(), "fixture root already exists");
+
+        let error = keeper
+            .read_downloaded_state(&id, &UInt256::default(), index.clone())
+            .await
+            .err()
+            .expect("wrong state root must fail");
+        assert!(error.to_string().contains("differs"), "{error:#}");
+        let rejected_root_was_written = engine.db.load_cell(&root).is_ok();
+
+        let (accepted, _) = keeper.read_downloaded_state(&id, &root, index).await?;
+        assert_eq!(accepted.repr_hash(), &root);
+        assert_eq!(engine.db.load_cell(&root)?.repr_hash(), &root);
+        Ok(rejected_root_was_written)
+    }
+    .await;
+    engine.db.stop_storage().await?;
+    assert!(!result?, "the rejected BOC wrote its root into the live cells DB");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_zero_file_reader_rejects_identity_and_budget_mismatches() -> Result<()> {
     use crate::history_read_budget::{HistoryBudgetExceeded, HistoryReadBudget, HistoryReadLimits};
     use std::io::Write;
