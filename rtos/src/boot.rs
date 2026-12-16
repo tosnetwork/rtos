@@ -476,45 +476,21 @@ pub(crate) async fn download_start_blocks_and_states(
             .await
             .map_err(|err| error!("Error while downloading shard state: {}", err))?
     };
-    let mut largest_state_len = 0;
-    let mut largest_cells_count = 0;
-    for (bytes, cells) in &result {
-        largest_state_len = std::cmp::max(largest_state_len, *bytes);
-        largest_cells_count = std::cmp::max(largest_cells_count, *cells);
-    }
     log::info!(target: "boot", "all shardchain states were succesfully downloaded");
 
-    // Parse all states and save to cells db
-    let mut boc_buffer = Arc::new(Vec::with_capacity(largest_state_len));
-    let mut cells_index = Vec::with_capacity(largest_cells_count);
+    // Whole states and split parts can stay on disk during import. Only the
+    // split header needs a contiguous buffer for Merkle proof reconstruction.
+    let mut cells_index = Vec::new();
     let mut part_root_hashes = vec![];
     let mut handle_index = 0;
     for ((id, part_hash, _), (_, cells_count)) in downloads.iter().zip(&result) {
-        let mut attempts = 10;
-        let b = loop {
-            if let Some(b) = Arc::get_mut(&mut boc_buffer) {
-                break b;
-            } else if attempts == 0 {
-                fail!(
-                    "INTERNAL ERROR: can't get mut ref for states buffer, refs count: {}",
-                    Arc::strong_count(&boc_buffer)
-                );
-            }
-            log::warn!(
-                "Can't get mut ref for states buffer, refs count: {}",
-                Arc::strong_count(&boc_buffer)
-            );
-            attempts -= 1;
-            tokio::time::sleep(Duration::from_millis(1000)).await;
-        };
-        b.truncate(0);
-        log::info!(target: "boot", "loading state data {}", id);
-        engine.load_persistent_state_to(&id, b).await?;
-
         log::info!(target: "boot", "applying state {}", id);
 
-        cells_index.resize(*cells_count, (UInt256::default(), 0));
-        cells_index.fill((UInt256::default(), 0));
+        if !matches!(id, PersistentStatePartId::Head(_)) {
+            cells_index.try_reserve_exact(cells_count.saturating_sub(cells_index.len()))?;
+            cells_index.resize(*cells_count, (UInt256::default(), 0));
+            cells_index.fill((UInt256::default(), 0));
+        }
 
         if matches!(id, PersistentStatePartId::Part(_, _)) {
             let expected_root = part_hash
@@ -522,7 +498,7 @@ pub(crate) async fn download_start_blocks_and_states(
                 .ok_or_else(|| error!("No authenticated part root for {}", id))?;
             let root;
             (root, cells_index) = engine
-                .apply_persistent_state_part(id, expected_root, boc_buffer.clone(), cells_index)
+                .apply_downloaded_persistent_state_part(id, expected_root, cells_index)
                 .await?;
             part_root_hashes.push(root.repr_hash().clone());
         } else {
@@ -550,20 +526,21 @@ pub(crate) async fn download_start_blocks_and_states(
 
             if matches!(id, PersistentStatePartId::WholeState(_)) {
                 cells_index = engine
-                    .apply_persistent_state(&handle, &state_hash, boc_buffer.clone(), cells_index)
-                    .await?
-                    .1;
+                    .apply_downloaded_persistent_state(handle, &state_hash, cells_index)
+                    .await?;
             } else {
+                let mut header_boc = Vec::new();
+                engine.load_persistent_state_to(id, &mut header_boc).await?;
                 engine
                     .apply_persistent_state_header(
-                        &handle,
+                        handle,
                         &state_hash,
                         &part_root_hashes,
-                        boc_buffer.clone(),
+                        Arc::new(header_boc),
                     )
                     .await?;
                 part_root_hashes.clear();
-            };
+            }
         };
     }
 
