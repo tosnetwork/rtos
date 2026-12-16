@@ -513,6 +513,17 @@ async fn wire_empty_answers_are_not_peer_faults() {
         }
         assert_eq!(b.full.test_active_peers(), vec![a.key.clone()], "the peer keeps its place");
         assert!(neighbour.unreliability() <= before, "an empty answer is not a failure");
+
+        let before_invalid = neighbour.unreliability();
+        let before_rldp_roundtrip = neighbour.roundtrip_rldp();
+        a.service.test_bounded_reply(b.key.clone(), unknown.clone(), true, vec![0; 4]);
+        assert!(b.full.download_block_full(&unknown, false).await.is_err());
+        assert!(b.full.test_active_peers().is_empty());
+        assert_eq!(neighbour.unreliability(), before_invalid + 1);
+        assert_eq!(neighbour.roundtrip_rldp(), before_rldp_roundtrip);
+
+        assert!(b.full.download_next_block_full(&last, false).await.is_err());
+        assert_eq!(neighbour.unreliability(), before_invalid, "a typed empty reply is successful");
     })
     .catch_unwind()
     .await;

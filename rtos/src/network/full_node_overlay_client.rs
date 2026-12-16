@@ -1087,6 +1087,9 @@ impl FullNodeOverlayClient {
             };
             self.client.send_rldp_query_typed(&request, &peer, 0, true).await
         };
+        if native_quic {
+            self.client.neighbours().record_quic_query(&peer, result.is_ok());
+        }
         log::debug!(
             "download_block_full: got {}, peer {}, id: {}",
             if result.is_ok() { "OK" } else { "ERR" },
@@ -1554,6 +1557,9 @@ impl FullNodeOverlayClient {
             };
             self.client.send_rldp_query_typed(&request, &peer, 0, true).await
         };
+        if native_quic {
+            self.client.neighbours().record_quic_query(&peer, result.is_ok());
+        }
         log::debug!(
             "download_next_block_full: got {}, peer {}, prev: {}",
             if result.is_ok() { "OK" } else { "ERR" },
