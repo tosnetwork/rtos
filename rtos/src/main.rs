@@ -40,6 +40,7 @@ mod rpc_server;
 mod served_masterchain;
 mod shard_state;
 mod shard_states_keeper;
+mod startup_sync;
 mod sync;
 mod types;
 mod validating_utils;
