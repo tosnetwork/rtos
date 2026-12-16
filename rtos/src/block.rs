@@ -504,7 +504,7 @@ pub fn construct_and_check_prev_stuff(
         }
     };
 
-    if id.seq_no() != prev_seqno + 1 {
+    if prev_seqno.checked_add(1) != Some(id.seq_no()) {
         fail!(
             "new block has invalid seqno (not equal to one plus maximum of seqnos of its ancestors)"
         );
