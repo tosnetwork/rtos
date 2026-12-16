@@ -201,8 +201,10 @@ impl Request {
     async fn snapshot(&self, id: &BlockIdExt) -> Result<Option<Arc<ShardStateStuff>>> {
         self.budget.step()?;
         self.budget.metadata(140)?;
-        // Raw transport and decoded probe buffers may coexist.
-        rtos_block::merkle_apply_budget::MerkleApplyBudget::workspace(self.budget.as_ref(), 140)?;
+        // QUIC read_to_end can hold the received chunks and the assembled
+        // 128-byte wire frame together. Its 12-byte decoded body fits in
+        // the same peak once the chunks have been released.
+        rtos_block::merkle_apply_budget::MerkleApplyBudget::workspace(self.budget.as_ref(), 256)?;
         let client = self.engine.overlay_client(id.shard()).await?;
         let part = PersistentStatePartId::WholeState(id.clone());
         let Some((peer, length)) = client
@@ -227,14 +229,14 @@ impl Request {
         while bytes.len() < length {
             self.budget.step()?;
             let maximum = PART.min(length - bytes.len());
-            // Transport owns its response allocation alongside the assembly.
+            let limits = adnl::QueryResponseLimits::from_payload_limit(maximum);
+            // Budget the received chunks and their coalesced frame alongside
+            // the state assembly. Envelope decoding keeps only one body.
             rtos_block::merkle_apply_budget::MerkleApplyBudget::workspace(
                 self.budget.as_ref(),
-                maximum
+                limits
+                    .wire_bytes
                     .checked_mul(2)
-                    .and_then(|bytes| {
-                        bytes.checked_add(adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE)
-                    })
                     .ok_or_else(|| error!("Historical transport workspace overflow"))?,
             )?;
             let chunk = client
@@ -245,7 +247,7 @@ impl Request {
                     maximum,
                     &peer,
                     0,
-                    adnl::QueryResponseLimits::from_payload_limit(maximum),
+                    limits,
                 )
                 .await?;
             if chunk.len() != maximum {

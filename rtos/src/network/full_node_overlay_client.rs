@@ -676,20 +676,21 @@ impl FullNodeOverlayClient {
         limits: adnl::QueryResponseLimits,
     ) -> Result<Vec<u8>> {
         let overlay = &self.client.network_context().stack.overlay;
-        let raw = tokio::time::timeout(
+        tokio::time::timeout(
             std::time::Duration::from_millis(timeout_ms),
             overlay.query_via_quic_bounded_once(
                 peer,
                 &request.into(),
                 &KeyId::from_data(*self.client.id().data()),
                 Some(timeout_ms),
-                limits.wire_bytes.min(rtos_api::MAX_QUIC_ENVELOPE_BYTES),
+                adnl::QueryResponseLimits {
+                    wire_bytes: limits.wire_bytes.min(rtos_api::MAX_QUIC_ENVELOPE_BYTES),
+                    decoded_bytes: limits.decoded_bytes,
+                },
             ),
         )
         .await??
-        .ok_or_else(|| error!("No full block reply from {peer}"))?;
-        NetworkDownloadLimits::check_bytes(raw.len(), limits.decoded_bytes)?;
-        Ok(raw)
+        .ok_or_else(|| error!("No full block reply from {peer}"))
     }
 
     pub fn overlay_client(&self) -> &Arc<OverlayClient> {
@@ -1399,20 +1400,18 @@ impl FullNodeOverlayClient {
         limits: adnl::QueryResponseLimits,
     ) -> Result<Vec<u8>> {
         let overlay = &self.client.network_context().stack.overlay;
-        let raw = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_millis(timeout_ms),
             overlay.query_via_quic_bounded_once(
                 peer.id(),
                 request,
                 &KeyId::from_data(*self.client.id().data()),
                 Some(timeout_ms),
-                limits.wire_bytes,
+                limits,
             ),
         )
         .await??
-        .ok_or_else(|| error!("No persistent-state reply from {}", peer.id()))?;
-        NetworkDownloadLimits::check_bytes(raw.len(), limits.decoded_bytes)?;
-        Ok(raw)
+        .ok_or_else(|| error!("No persistent-state reply from {}", peer.id()))
     }
 
     async fn prepare_persistent_state(
