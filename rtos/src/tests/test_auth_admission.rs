@@ -92,6 +92,32 @@ impl Engine {
     }
 }
 
+#[test]
+fn verified_key_frontier_preserves_full_identity() -> Result<()> {
+    let genesis = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        0,
+        UInt256::from([1; 32]),
+        UInt256::from([2; 32]),
+    );
+    let mut known = genesis.clone();
+    let mut tip = genesis.clone();
+    tip.seq_no = 7;
+    Engine::advance_key_block_tip(&mut known, &tip)?;
+    Engine::advance_key_block_tip(&mut known, &genesis)?;
+    Engine::advance_key_block_tip(&mut known, &tip)?;
+
+    let mut conflict = tip.clone();
+    conflict.file_hash = UInt256::from([3; 32]);
+    assert!(Engine::advance_key_block_tip(&mut known, &conflict).is_err());
+    let mut shard = tip.clone();
+    shard.seq_no += 1;
+    shard.shard_id = ShardIdent::with_workchain_id(0)?;
+    assert!(Engine::advance_key_block_tip(&mut known, &shard).is_err());
+    assert_eq!(known, tip);
+    Ok(())
+}
+
 const NETWORK: [u8; 32] = [9; 32];
 
 fn policy(sequence: u64, retired: u16, deadline: u32, network: [u8; 32]) -> AuthPolicy {
