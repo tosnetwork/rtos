@@ -1494,7 +1494,7 @@ async fn test_monitor_history_rejects_foreign_cached_authority() {
     );
     engine.pin.file_hash = rtos_block::UInt256::from([99; 32]);
     engine.advertised.clear();
-    assert!(crate::network::full_node_overlays::advance_monitor_history(&engine, &mut history)
+    assert!(crate::network::full_node_overlays::advance_monitor_history(&engine, &mut history,)
         .await
         .is_err());
     assert!(history.is_none());

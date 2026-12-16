@@ -154,6 +154,7 @@ pub struct FullNodeOverlaysRouter {
     last_known_keyblock_id: tokio::sync::Mutex<Option<BlockIdExt>>,
     actual_monitor_min_split: AtomicU8,
     monitor_min_split_worker_started: AtomicBool,
+    native_key_peek_ready: tokio_util::sync::CancellationToken,
     fast_sync_peer_resolver: tokio::sync::Mutex<Option<tokio_util::sync::CancellationToken>>,
     shard_certificates: Arc<ShardOverlayCertificates>,
     certificate_refresh_started: AtomicBool,
@@ -251,6 +252,7 @@ impl FullNodeOverlaysRouter {
             last_known_keyblock_id: tokio::sync::Mutex::new(None),
             actual_monitor_min_split,
             monitor_min_split_worker_started: AtomicBool::new(false),
+            native_key_peek_ready: tokio_util::sync::CancellationToken::new(),
             fast_sync_peer_resolver: tokio::sync::Mutex::new(None),
             shard_certificates: Arc::new(ShardOverlayCertificates::new()),
             certificate_refresh_started: AtomicBool::new(false),
@@ -504,29 +506,23 @@ impl FullNodeOverlaysRouter {
         }
     }
 
-    // The worker periodically checks for new key blocks (if node is not in sync)
-    // and updates monitor min split accordingly. It is so important to know the actual
-    // monitor_min_split, otherwise the node may send queries to not existing overlays.
+    pub(crate) fn enable_native_key_peek(&self) {
+        if self.network.context().stack.overlay.wire_profile() == rtos_api::WireProfile::T0 {
+            self.native_key_peek_ready.cancel();
+        }
+    }
+
+    // Before client startup, stale nodes can still learn which shard overlays exist.
+    // At T0 prestart completion this same owner switches to native key discovery.
     fn start_monitor_min_split_worker(
         self: Arc<Self>,
         last_known_keyblock_id: BlockIdExt,
         last_known_monitor_min_split: u8,
     ) {
+        use std::time::Duration;
+
         if self.monitor_min_split_worker_started.fetch_or(true, Ordering::Relaxed) {
             return;
-        }
-
-        async fn try_update(
-            router: &Arc<FullNodeOverlaysRouter>,
-            history: &mut Option<BootstrapAuthority>,
-        ) -> Result<()> {
-            let result = advance_monitor_history(router.engine.as_ref(), history).await;
-            if let Some(authority) = history {
-                // Read config from its proof, without trusting new bytes.
-                let min_split = authority.config()?.base_workchain()?.monitor_min_split();
-                router.update_public_overlays(authority.id(), min_split).await?;
-            }
-            result
         }
 
         let tasks = self.tasks.clone();
@@ -536,24 +532,96 @@ impl FullNodeOverlaysRouter {
                 last_known_keyblock_id, last_known_monitor_min_split
             );
             let mut history = None;
-            loop {
-                tokio::select! {
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {},
-                    _ = self.network.transport_config_changed() => {},
-                }
-                if let Err(error) = self.refresh_fast_sync_from_applied_state().await {
-                    log::warn!("Fast-sync transport refresh: {error}");
-                }
-                if self.engine.check_sync().await.unwrap_or(false) {
-                    log::trace!("Monitor min split worker: node is in sync - skipping iteration");
-                } else {
-                    log::trace!("Monitor min split worker: attempt to get newer key blocks...");
-                    if let Err(e) = try_update(&self, &mut history).await {
-                        log::warn!("Monitor min split worker: {}", e);
+            let stale_monitor = async {
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(60)) => {},
+                        _ = self.network.transport_config_changed() => {},
+                    }
+                    if let Err(error) = self.refresh_fast_sync_from_applied_state().await {
+                        log::warn!("Fast-sync transport refresh: {error}");
+                    }
+                    if self.engine.check_sync().await.unwrap_or(false) {
+                        continue;
+                    }
+                    let result =
+                        advance_monitor_history(self.engine.as_ref(), &mut history).await;
+                    if let Some(authority) = &history {
+                        if let Err(error) = self.update_key_overlay(authority).await {
+                            log::warn!("Monitor min split overlay update: {error}");
+                        }
+                    }
+                    if let Err(error) = result {
+                        log::warn!("Monitor min split worker: {error}");
                     }
                 }
+            };
+            tokio::select! {
+                biased;
+                _ = self.native_key_peek_ready.cancelled() => {},
+                _ = stale_monitor => {},
             }
+            let (updates, changes) = tokio::sync::watch::channel(None);
+            tokio::join!(self.native_key_peek_loop(updates), self.refresh_native_overlays(changes));
         });
+    }
+
+    async fn native_key_peek_loop(
+        &self,
+        updates: tokio::sync::watch::Sender<Option<(BlockIdExt, u8)>>,
+    ) {
+        use rand::Rng;
+        use std::time::Duration;
+
+        loop {
+            let advanced = match self.engine.native_key_peek().await {
+                Ok(Some((id, min_split))) => {
+                    if let Some(min_split) = min_split {
+                        updates.send_replace(Some((id, min_split)));
+                    }
+                    true
+                }
+                Ok(None) => false,
+                Err(error) => {
+                    log::debug!("Native key peek: {error}");
+                    false
+                }
+            };
+            let jitter = rand::thread_rng().gen_range(0..100);
+            let delay = if advanced { 100 + jitter } else { 2_000 + jitter * 10 };
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+    }
+
+    async fn refresh_native_overlays(
+        self: &Arc<Self>,
+        mut changes: tokio::sync::watch::Receiver<Option<(BlockIdExt, u8)>>,
+    ) {
+        let period = std::time::Duration::from_secs(60);
+        let mut refresh = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        loop {
+            tokio::select! {
+                _ = refresh.tick() => {},
+                _ = self.network.transport_config_changed() => {},
+                Ok(()) = changes.changed() => {
+                    let key = changes.borrow_and_update().clone();
+                    if let Some((id, min_split)) = key {
+                        if let Err(error) = self.update_public_overlays(&id, min_split).await {
+                            log::warn!("Native key peek overlay update: {error}");
+                        }
+                    }
+                    continue;
+                }
+            }
+            if let Err(error) = self.refresh_fast_sync_from_applied_state().await {
+                log::warn!("Fast-sync transport refresh: {error}");
+            }
+        }
+    }
+
+    async fn update_key_overlay(self: &Arc<Self>, authority: &BootstrapAuthority) -> Result<()> {
+        let min_split = authority.config()?.base_workchain()?.monitor_min_split();
+        self.update_public_overlays(authority.id(), min_split).await
     }
 
     pub(crate) async fn update_public_overlays(

@@ -555,6 +555,10 @@ impl EngineOperations for Engine {
         Engine::key_block_provider_view(self).await
     }
 
+    async fn native_key_peek(&self) -> Result<Option<(BlockIdExt, Option<u8>)>> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), self.run_native_key_peek()).await?
+    }
+
     fn served_masterchain_cache(&self) -> Option<&crate::served_masterchain::ServedMasterchain> {
         Some(&self.served_masterchain)
     }
