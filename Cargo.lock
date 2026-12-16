@@ -4407,6 +4407,7 @@ dependencies = [
  "rtos_pq_consensus",
  "rtos_pq_crypto",
  "rtos_vm",
+ "rustix",
  "secrets-vault",
  "serde",
  "serde_cbor",

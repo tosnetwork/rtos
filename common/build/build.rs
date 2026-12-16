@@ -39,8 +39,27 @@ fn watch_build_identity() {
     for variable in ["GIT_BRANCH", "GIT_COMMIT", "GIT_COMMIT_DATE"] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
-    if let Some(head) = git_path("HEAD") {
+    let head = git_path("HEAD");
+    if let Some(head) = &head {
         println!("cargo:rerun-if-changed={}", head.display());
+    }
+    if git_text(&["rev-parse", "--show-ref-format"]).as_deref() == Some("reftable") {
+        // A linked worktree keeps its own HEAD in a separate reftable.
+        let head_tables = head
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|dir| dir.join("reftable/tables.list"));
+        if let Some(tables) = &head_tables {
+            println!("cargo:rerun-if-changed={}", tables.display());
+        }
+        if let Some(common) = git_text(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        {
+            let tables = PathBuf::from(common).join("reftable/tables.list");
+            if head_tables.as_ref() != Some(&tables) {
+                println!("cargo:rerun-if-changed={}", tables.display());
+            }
+        }
+        return;
     }
     if let Some(reference) = git_text(&["symbolic-ref", "--quiet", "HEAD"]) {
         if let Some(mut path) = git_path(&reference) {

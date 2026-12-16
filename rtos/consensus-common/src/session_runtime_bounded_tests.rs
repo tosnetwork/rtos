@@ -233,22 +233,41 @@ fn recovery_admission_canonicalizes_only_cached_committee_prefixes() {
     raw[1].prev_weight_sum = 0;
     let canonical = ValidatorSet::new(1, 100, 2, raw.clone()).unwrap();
     assert_ne!(raw, canonical.list());
-    let create = |committee| AuthenticatedSessionRuntime::from_authenticated_config(
-        pin.clone(), &config, coords(&shard), committee, local.clone()).unwrap();
+    let create = |committee| {
+        AuthenticatedSessionRuntime::from_authenticated_config(
+            pin.clone(),
+            &config,
+            coords(&shard),
+            committee,
+            local.clone(),
+        )
+        .unwrap()
+    };
     let live = create(canonical.list().to_vec());
     let recovered = create(raw.clone());
     assert!(live.same_admission(&recovered));
     assert_eq!(recovered.committee(), canonical.list());
     assert_eq!(recovered.committee()[0].prev_weight_sum, 0);
     assert_eq!(recovered.committee()[1].prev_weight_sum, 17);
-    let identity = derive_session_from_config(pin.global_id, &config, coords(&shard), &raw).unwrap();
+    let identity =
+        derive_session_from_config(pin.global_id, &config, coords(&shard), &raw).unwrap();
     assert_eq!(recovered.session_id(), &identity.session_id);
     let budget = ConfigBudget::new(1_000_000, 32 << 20);
     let decoded = config.session_config_bounded(true, &budget).unwrap();
     let bounded = AuthenticatedSessionRuntime::from_decoded_config_bounded(
-        pin.clone(), &decoded, coords(&shard), raw.clone(), local.clone(), &budget).unwrap();
+        pin.clone(),
+        &decoded,
+        coords(&shard),
+        raw.clone(),
+        local.clone(),
+        &budget,
+    )
+    .unwrap();
     assert!(live.same_admission(&bounded));
-    assert_eq!(live.pq_context().unwrap().validator_info(), bounded.pq_context().unwrap().validator_info());
+    assert_eq!(
+        live.pq_context().unwrap().validator_info(),
+        bounded.pq_context().unwrap().validator_info()
+    );
     let mut changed = raw.clone();
     changed[1].weight += 1;
     assert!(!live.same_admission(&create(changed)));

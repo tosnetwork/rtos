@@ -15,7 +15,6 @@ use rtos_block::{
     accrued_storage_fee, fail, AccountId, BurningConfig, Coins, ConfigParam18, ConfigParamEnum,
     ConfigParams, FundamentalSmcAddresses, GasLimitsPrices, GlobalCapabilities, Mask,
     MsgAddressInt, MsgForwardPrices, Result, SizeLimitsConfig, StorageInfo, StoragePrices, UInt256,
-    SUPPORTED_VERSION,
 };
 
 pub(crate) trait DefaultConfig {
@@ -124,8 +123,35 @@ impl DefaultConfig for GasLimitsPrices {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rtos_block::{base64_decode, read_single_root_boc, ConfigParam31};
+    use rtos_block::{
+        base64_decode, read_single_root_boc, ConfigParam31, ConfigParam8, GlobalVersion,
+        SUPPORTED_VERSION,
+    };
     use serde_json::Value;
+
+    #[test]
+    fn software_version_is_independent_of_execution_config() -> Result<()> {
+        assert_eq!(SUPPORTED_VERSION, 17);
+        assert_eq!(BlockchainConfig::default().global_version(), 16);
+
+        let row: Value = serde_json::from_str(
+            include_str!("tests/data/conformance/txn/fixtures/storage-hash-version-boundary.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )?;
+        let raw_config = base64_decode(row["context"]["config"].as_str().unwrap())?;
+        let mut config = ConfigParams::with_root(read_single_root_boc(raw_config)?)?;
+        for version in [16, 17] {
+            let global_version = GlobalVersion { version, capabilities: config.capabilities() };
+            config.set_config(ConfigParamEnum::ConfigParam8(ConfigParam8 { global_version }))?;
+            assert_eq!(
+                BlockchainConfig::with_config(config.clone())?.global_version(),
+                version as i32
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn optional_fundamental_contracts_keep_config_account_special() -> Result<()> {
@@ -209,7 +235,8 @@ impl Default for BlockchainConfig {
             special_contracts: Self::get_default_special_contracts(),
             limits: Default::default(),
             raw_config: Self::get_defult_raw_config(),
-            global_version: SUPPORTED_VERSION as i32,
+            // Standalone execution keeps the current network defaults until CP8 is supplied.
+            global_version: 16,
             capabilities,
             deferring_enabled: capabilities.bit(GlobalCapabilities::CapDeferMessages as u64),
         }

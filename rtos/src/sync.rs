@@ -13,7 +13,7 @@ use crate::{
     block::{BlockIdExtExtention, BlockStuff},
     block_proof::BlockProofStuff,
     boot,
-    engine_traits::EngineOperations,
+    engine_traits::{ArchiveDownload, EngineOperations},
 };
 use adnl::common::Wait;
 use rtos_block::{error, fail, BlockIdExt, Result, ShardIdent, BASE_WORKCHAIN_ID};
@@ -109,6 +109,7 @@ struct BlockMaps {
 #[derive(Clone)]
 struct SyncContext {
     concurrency: usize,
+    archive_prefetch: usize,
     downloads: usize,
     engine: Arc<dyn EngineOperations>,
     wait: Arc<WaitBlockWithResult>,
@@ -120,6 +121,7 @@ pub(crate) async fn start_sync(
     engine: Arc<dyn EngineOperations>,
     check_stop_sync: Option<&dyn StopSyncChecker>,
     max_concurrency: Option<usize>,
+    archive_prefetch: usize,
 ) -> Result<()> {
     async fn apply(
         sync_context: &mut SyncContext,
@@ -140,6 +142,7 @@ pub(crate) async fn start_sync(
         sync_context: &mut SyncContext,
         mc_seq_no: u32,
         archive_context: Option<ArchiveContext>,
+        speculative: bool,
     ) -> Result<()> {
         sync_context.wait.request();
         let archive_context = archive_context.unwrap_or_else(|| {
@@ -163,7 +166,8 @@ pub(crate) async fn start_sync(
             sync_context.engine.clone().as_ref(),
             "archive download batch",
             async move {
-                let res = download_archives(&sync_context, mc_seq_no, archive_context).await;
+                let res =
+                    download_archives(&sync_context, mc_seq_no, archive_context, speculative).await;
                 sync_context.wait.respond(Some((mc_seq_no, res)));
             },
         )?;
@@ -270,7 +274,7 @@ pub(crate) async fn start_sync(
         // Gap-close: nothing in queue moves us past sync_mc_seq_no.
         if !queue.iter().any(|(s, _)| *s <= sync_mc_seq_no) {
             queue.push((sync_mc_seq_no, ArchiveStatus::Downloading));
-            download(sync_context, sync_mc_seq_no, None)?;
+            download(sync_context, sync_mc_seq_no, None, false)?;
         }
         // Prefetch above the max queued entry to avoid overlapping with existing.
         let mut next =
@@ -281,7 +285,7 @@ pub(crate) async fn start_sync(
                 break;
             }
             queue.push((next, ArchiveStatus::Downloading));
-            download(sync_context, next, None)?;
+            download(sync_context, next, None, true)?;
             next += ARCHIVE_PACKAGE_SIZE;
         }
         log::info!(
@@ -305,7 +309,7 @@ pub(crate) async fn start_sync(
                 what
             ),
         };
-        download(sync_context, *seq_no, Some(archive_context))?;
+        download(sync_context, *seq_no, Some(archive_context), false)?;
         Ok(())
     }
 
@@ -336,7 +340,8 @@ pub(crate) async fn start_sync(
     );
 
     let mut queue: Vec<(u32, ArchiveStatus)> = Vec::new();
-    let mut sync_context = SyncContext { concurrency: 1, downloads: 0, engine, wait };
+    let mut sync_context =
+        SyncContext { concurrency: 1, archive_prefetch, downloads: 0, engine, wait };
 
     'check: while !sync_context.engine.check_sync().await? {
         if is_stopped(&check_stop_sync, &sync_context.engine).await {
@@ -420,7 +425,7 @@ pub(crate) async fn start_sync(
                         target: TARGET,
                         "Error while downloading package seq_no {seq_no}: {e}"
                     );
-                    download(&mut sync_context, seq_no, None)?
+                    download(&mut sync_context, seq_no, None, false)?
                 }
                 Some(Some((seq_no_recv, Ok((archive_context, update))))) => {
                     let Some(index) = queue.iter().position(|(seq_no_send, status)| match status {
@@ -469,7 +474,7 @@ pub(crate) async fn start_sync(
                                     target: TARGET,
                                     "Cannot apply downloaded package for MC seq_no = {seq_no_recv}: {e}"
                                 );
-                                download(&mut sync_context, seq_no_recv, None)?;
+                                download(&mut sync_context, seq_no_recv, None, false)?;
                                 None
                             }
                         }
@@ -538,14 +543,27 @@ pub(crate) async fn start_sync(
     Ok(())
 }
 
+fn archive_is_speculative(shard: Option<&ShardIdent>, width: usize, lookahead: bool) -> bool {
+    width > 1
+        && lookahead
+        && shard.is_none_or(|shard| shard.workchain_id() == BASE_WORKCHAIN_ID && shard.is_full())
+}
+
 async fn download_archive(
     sync_context: &SyncContext,
     shard: Option<ShardIdent>,
     mc_seq_no: u32,
-) -> Result<Option<Vec<u8>>> {
+    speculative: bool,
+) -> Result<Option<ArchiveDownload>> {
     let msg = get_archive_title(&shard);
     log::info!(target: TARGET, "Requesting {} for MC seq_no = {}", msg, mc_seq_no);
-    match sync_context.engine.download_archive(shard, mc_seq_no).await {
+    let speculative =
+        archive_is_speculative(shard.as_ref(), sync_context.archive_prefetch, speculative);
+    match sync_context
+        .engine
+        .download_scheduled_archive(shard, mc_seq_no, sync_context.archive_prefetch, speculative)
+        .await
+    {
         Ok(Some(data)) => {
             log::info!(
                 target: TARGET,
@@ -566,6 +584,7 @@ async fn download_archives(
     sync_context: &SyncContext,
     mc_seq_no: u32,
     mut archive_context: ArchiveContext,
+    speculative: bool,
 ) -> Result<(ArchiveContext, usize)> {
     let before = archive_context.calc_downloaded();
     let mut tasks = Vec::new();
@@ -574,7 +593,7 @@ async fn download_archives(
         let task = crate::types::service_tasks::spawn_owned(
             context.engine.clone().as_ref(),
             "master archive download",
-            async move { (None, download_archive(&context, None, mc_seq_no).await) },
+            async move { (None, download_archive(&context, None, mc_seq_no, speculative).await) },
         )?;
         tasks.push(task);
     }
@@ -600,7 +619,7 @@ async fn download_archives(
                 "shard archive download",
                 async move {
                     let shard = Some(shard);
-                    (shard.clone(), download_archive(&context, shard, mc_seq_no).await)
+                    (shard.clone(), download_archive(&context, shard, mc_seq_no, speculative).await)
                 },
             )?;
             tasks.push(task);
@@ -629,7 +648,7 @@ async fn download_archives(
         let Ok(Some(data)) = result else { continue };
         let msg = get_archive_title(&shard);
         log::info!(target: TARGET, "Reading {msg} for MC seq_no = {mc_seq_no}");
-        let maps = match read_package(&data).await {
+        let maps = match read_archive_data(data).await {
             Ok(maps) => maps,
             Err(e) => {
                 log::warn!(
@@ -892,7 +911,18 @@ async fn import_shard_blocks(
     Ok(None)
 }
 
+#[cfg(test)]
 async fn read_package(data: &[u8]) -> Result<BlockMaps> {
+    read_archive_entries(data).await
+}
+
+async fn read_archive_data(mut data: ArchiveDownload) -> Result<BlockMaps> {
+    read_archive_entries(data.reader().await?).await
+}
+
+async fn read_archive_entries<R: tokio::io::AsyncRead + Send + Unpin>(
+    data: R,
+) -> Result<BlockMaps> {
     let mut reader = read_package_from(data).await?;
     let mut blocks = BTreeMap::new();
     let mut mc_blocks_ids = BTreeMap::new();

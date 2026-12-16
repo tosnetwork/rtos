@@ -147,6 +147,7 @@ pub struct Engine {
     /// The consensus-key custody loaded before anything else started. Shared,
     /// as one instance, with the validator manager and every group.
     pq_custody: Option<Arc<crate::pq_consensus_config::PqCustodyShared>>,
+    archive_workspace: std::sync::Mutex<Option<Arc<crate::archive_workspace::ArchiveWorkspace>>>,
     db: Arc<InternalDb>,
     candidate_db: CandidateDbPool,
     network: Arc<NodeNetwork>,
@@ -767,6 +768,7 @@ impl Engine {
             account_state_cache_bytes: Arc::new(AtomicU64::new(0)),
         });
 
+        let archive_prefetch = general_config.archive_prefetch()?;
         let archives_life_time_hours = general_config.gc_archives_life_time_hours();
         let state_ttl = general_config.state_ttl();
         let enable_shard_state_persistent_gc = general_config.enable_shard_state_persistent_gc();
@@ -959,6 +961,14 @@ impl Engine {
                 let now = UnixTime::now() as u32;
                 let (ext_messages_pool, applied_blocks_rx) =
                     MessagesPool::new(now, external_messages_maximum_queue_length);
+                let archive_workspace = crate::archive_workspace::ArchiveWorkspace::start(
+                    std::path::Path::new(db.db_root_dir()?),
+                    archive_prefetch != 0,
+                )
+                .unwrap_or_else(|err| {
+                    log::warn!("Private archive workspace unavailable: {err}");
+                    None
+                });
                 let candidate_db = CandidateDbPool::with_path(db.db_root_dir()?);
                 let engine = Arc::new(Engine {
                     served_masterchain: Default::default(),
@@ -971,6 +981,7 @@ impl Engine {
                     #[cfg(test)]
                     overlay_init_test_gate: std::sync::Mutex::new(None),
                     pq_custody,
+                    archive_workspace: std::sync::Mutex::new(archive_workspace),
                     db,
                     candidate_db,
                     block_applying_awaiters: AwaitersPool::new(
@@ -1417,6 +1428,10 @@ impl Engine {
         if let Err(error) = self.service_tasks.wait().await {
             self.stopper.report_service_failure(0, format!("service ownership: {error}"));
         }
+        // Archive transfers have joined. Any remaining package or blocking
+        // writer retains the directory lock until its own cleanup finishes.
+        let archive_workspace = self.archive_workspace.lock().unwrap().take();
+        drop(archive_workspace);
         // Publication acceptance may write shard state. Its actor and every
         // admitted blocking WAL operation must finish before state DB shutdown.
         log::info!(target: "engine_shutdown", "Joining publication worker");
@@ -1459,6 +1474,12 @@ impl Engine {
 
     pub fn stopper(&self) -> &Stopper {
         &self.stopper
+    }
+
+    pub(crate) fn archive_workspace(
+        &self,
+    ) -> Option<Arc<crate::archive_workspace::ArchiveWorkspace>> {
+        self.archive_workspace.lock().unwrap().clone()
     }
 
     pub fn db(&self) -> &Arc<InternalDb> {
@@ -3287,7 +3308,10 @@ pub async fn run(
 
     // Create engine
     let truncate_db = flags.truncate_db;
+    let archive_prefetch = node_config.archive_prefetch()?;
     let engine = Engine::new(node_config, flags, stopper.clone()).await?;
+    // Mirror native demand-only fallback when the private session cannot start.
+    let archive_prefetch = if engine.archive_workspace().is_some() { archive_prefetch } else { 0 };
     let mut startup_guard = EngineShutdownGuard(Some(engine.clone()));
     let engine_ret = engine.clone();
     let zerostate_path = zerostate_path.map(str::to_owned);
@@ -3406,6 +3430,7 @@ pub async fn run(
                     Arc::clone(&engine) as Arc<dyn EngineOperations>,
                     Some(&Checker),
                     None,
+                    archive_prefetch,
                 )
                 .await?;
                 boot_info.last_applied_mc_block = engine
