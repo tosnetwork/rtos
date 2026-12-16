@@ -113,11 +113,12 @@ impl AuthenticatedSessionRuntime {
                 for v in &committee {
                     copy.push(v.clone_bounded(budget)?);
                 }
-                Some(PqSessionContext::from_authenticated_session_members_bounded(
+                Some(PqSessionContext::from_authenticated_session_members_bounded_with_policy(
                     identity.session_id.clone(),
                     coordinates.shard.clone(),
                     coordinates.catchain_seqno,
                     copy,
+                    config.consensus_suite_policy_mask,
                     budget,
                 )?)
             } else {

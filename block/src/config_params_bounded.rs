@@ -10,6 +10,7 @@ pub struct DecodedSessionConfig {
     pub catchain: CatchainConfig,
     pub consensus: ConsensusConfig,
     pub selected: SelectedSimplexConfig,
+    pub consensus_suite_policy_mask: u8,
 }
 impl ConfigParams {
     pub fn config_cell_bounded(
@@ -177,6 +178,7 @@ impl ConfigParams {
             catchain,
             consensus,
             selected,
+            consensus_suite_policy_mask: self.consensus_signature_policy_mask_bounded(budget)?,
         })
     }
 }

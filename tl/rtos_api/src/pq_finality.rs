@@ -73,26 +73,36 @@ fn verify_signature(
     if signature.algorithm_id != key.algorithm_id {
         fail!("PQ signature algorithm does not match the governing signer key");
     }
+    verify_simplex_signature(key, message, &signature.signature)
+}
+
+/// Verify a Simplex signature under an already authenticated validator key.
+/// Suite admission remains the caller's responsibility.
+pub fn verify_simplex_signature(
+    key: &PqConsensusKey,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<()> {
     let valid = match key.algorithm_id {
         MLDSA44_ALGORITHM_ID => {
-            rtos_pq_crypto::verify_simplex(message, &signature.signature, &key.public_key)?
+            rtos_pq_crypto::verify_simplex(message, signature, &key.public_key)?
         }
         MLDSA65_ALGORITHM_ID => rtos_pq_crypto::mldsa65::verify(
             message,
             rtos_pq_crypto::SIMPLEX_CONTEXT,
-            &signature.signature,
+            signature,
             &key.public_key,
         )?,
         MLDSA87_ALGORITHM_ID => rtos_pq_crypto::mldsa87::verify(
             message,
             rtos_pq_crypto::SIMPLEX_CONTEXT,
-            &signature.signature,
+            signature,
             &key.public_key,
         )?,
         _ => fail!("PQ governing signer key has an unsupported algorithm"),
     };
     if !valid {
-        fail!("PQ invalid final signature from {}", signature.validator_id);
+        fail!("invalid PQ Simplex signature");
     }
     Ok(())
 }
@@ -156,10 +166,25 @@ impl PqSessionContext {
         catchain_seqno: u32,
         validators: Vec<ValidatorDescr>,
     ) -> Result<Self> {
+        Self::from_authenticated_session_members_with_policy(
+            session_id,
+            shard,
+            catchain_seqno,
+            validators,
+            consensus_suite_bit(MLDSA44_ALGORITHM_ID),
+        )
+    }
+    /// Bind a snapshot using the suite policy from its authenticated governing configuration.
+    pub fn from_authenticated_session_members_with_policy(
+        session_id: UInt256,
+        shard: rtos_block::ShardIdent,
+        catchain_seqno: u32,
+        validators: Vec<ValidatorDescr>,
+        policy_mask: u8,
+    ) -> Result<Self> {
         rtos_block::validate_validator_list(&validators)?;
-        let live_suite = consensus_suite_bit(MLDSA44_ALGORITHM_ID);
         for validator in &validators {
-            check_governing_member(validator, live_suite)?;
+            check_governing_member(validator, policy_mask)?;
         }
         let subset_hash =
             rtos_block::ValidatorSet::calc_subset_hash_short(&validators, catchain_seqno)?;
@@ -173,12 +198,29 @@ impl PqSessionContext {
         validators: Vec<ValidatorDescr>,
         budget: &dyn rtos_block::config_read_budget::ConfigReadBudget,
     ) -> Result<Self> {
+        Self::from_authenticated_session_members_bounded_with_policy(
+            session_id,
+            shard,
+            catchain_seqno,
+            validators,
+            consensus_suite_bit(MLDSA44_ALGORITHM_ID),
+            budget,
+        )
+    }
+    /// Metered construction using the policy of the same authenticated governing state.
+    pub fn from_authenticated_session_members_bounded_with_policy(
+        session_id: UInt256,
+        shard: rtos_block::ShardIdent,
+        catchain_seqno: u32,
+        validators: Vec<ValidatorDescr>,
+        policy_mask: u8,
+        budget: &dyn ConfigReadBudget,
+    ) -> Result<Self> {
         let total_weight =
             rtos_block::validators::validate_validator_list_bounded(&validators, budget)?;
-        let live_suite = consensus_suite_bit(MLDSA44_ALGORITHM_ID);
         for validator in &validators {
             budget.step()?;
-            check_governing_member(validator, live_suite)?;
+            check_governing_member(validator, policy_mask)?;
         }
         budget.workspace(12 + validators.len() * 104)?;
         rtos_block::config_read_budget::steps(budget, validators.len())?;
@@ -330,7 +372,7 @@ impl PqVerificationContext {
     ) -> Result<Self> {
         let decoded =
             config.governing_session_config_bounded(block_id.shard().is_masterchain(), budget)?;
-        let policy_mask = config.consensus_signature_policy_mask_bounded(budget)?;
+        let policy_mask = decoded.consensus_suite_policy_mask;
         cb::lookup(budget, 32)?;
         match config.config(19)? {
             Some(ConfigParamEnum::ConfigParam19(id)) if id == global_id as u32 => {}
