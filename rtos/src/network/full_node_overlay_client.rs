@@ -241,6 +241,11 @@ const FULL_BLOCK_ARTIFACT_BYTES: usize = 4 << 20;
 const FULL_BLOCK_RESPONSE_BYTES: usize = 2 * FULL_BLOCK_ARTIFACT_BYTES + 128;
 const NEXT_BLOCK_TIMEOUT_MS: u64 = 5_000;
 const EXACT_BLOCK_TIMEOUT_MS: u64 = 15_000;
+const PROOF_PREPARE_TIMEOUT_MS: u64 = 1_000;
+const PROOF_DOWNLOAD_TIMEOUT_MS: u64 = 3_000;
+// PreparedProof has three fieldless constructors.
+const PROOF_PREPARE_RESPONSE_BYTES: usize = std::mem::size_of::<u32>();
+const PROOF_DOWNLOAD_BYTES: usize = 4 << 20;
 
 pub(crate) fn verify_startup_successor(
     reply: DataFull,
@@ -943,41 +948,110 @@ impl FullNodeOverlayClient {
         is_link: bool,
         key_block: bool,
     ) -> Result<BlockProofStuff> {
-        // Prepare
-        let request = if key_block {
-            PrepareKeyBlockProof { block: block_id.clone(), allow_partial: is_link.into() }
+        let (proof, is_link) =
+            self.download_proof_bytes(block_id, is_link, key_block, None).await?;
+        BlockProofStuff::deserialize(block_id, proof, is_link)
+    }
+
+    async fn query_proof_bytes_over_native_quic(
+        &self,
+        request: rtos_api::TLObject,
+        peer: &Arc<KeyId>,
+        timeout_ms: u64,
+        limits: adnl::QueryResponseLimits,
+    ) -> Result<Vec<u8>> {
+        let overlay = &self.client.network_context().stack.overlay;
+        let proof = tokio::time::timeout(
+            std::time::Duration::from_millis(timeout_ms),
+            overlay.query_via_quic_bounded_once(
+                peer,
+                &request.into(),
+                &KeyId::from_data(*self.client.id().data()),
+                Some(timeout_ms),
+                limits.wire_bytes,
+            ),
+        )
+        .await??
+        .ok_or_else(|| error!("No proof reply from {peer}"))?;
+        NetworkDownloadLimits::check_bytes(proof.len(), limits.decoded_bytes)?;
+        Ok(proof)
+    }
+
+    async fn download_proof_bytes(
+        &self,
+        block_id: &BlockIdExt,
+        allow_partial: bool,
+        key_block: bool,
+        transport: Option<adnl::QueryResponseLimits>,
+    ) -> Result<(Vec<u8>, bool)> {
+        let profile = self.client.network_context().stack.overlay.wire_profile();
+        let native_quic = profile == rtos_api::WireProfile::T0;
+        let prepare = if key_block {
+            PrepareKeyBlockProof { block: block_id.clone(), allow_partial: allow_partial.into() }
                 .into_tl_object()
         } else {
-            PrepareBlockProof { block: block_id.clone(), allow_partial: is_link.into() }
+            PrepareBlockProof { block: block_id.clone(), allow_partial: allow_partial.into() }
                 .into_tl_object()
-        }
-        .into();
-        let (prepare, good_peer): (PreparedProof, _) =
-            self.client.send_adnl_query(&request, None, Some(Self::TIMEOUT_PREPARE), None).await?;
-        // Download
-        let (request, is_link) = match prepare {
+        };
+        let (prepared, peer): (PreparedProof, _) = if native_quic {
+            let (peer, _) = self.client.choose_peer(None).await?;
+            let response = self
+                .query_proof_bytes_over_native_quic(
+                    prepare,
+                    peer.id(),
+                    PROOF_PREPARE_TIMEOUT_MS,
+                    adnl::QueryResponseLimits::from_payload_limit(PROOF_PREPARE_RESPONSE_BYTES),
+                )
+                .await?;
+            (profile.deserialize_value(&response)?, peer)
+        } else {
+            self.client
+                .send_adnl_query(&prepare.into(), None, Some(Self::TIMEOUT_PREPARE), None)
+                .await?
+        };
+        let is_link = match prepared {
             PreparedProof::TonNode_PreparedProofEmpty => {
-                fail!("Got `TonNode_PreparedProofEmpty` from {}", good_peer.id())
+                fail!("Got `TonNode_PreparedProofEmpty` from {}", peer.id())
             }
-            PreparedProof::TonNode_PreparedProof => {
-                let request = if key_block {
-                    DownloadKeyBlockProof { block: block_id.clone() }.into_tl_object()
-                } else {
-                    DownloadBlockProof { block: block_id.clone() }.into_tl_object()
-                };
-                (request, false)
-            }
+            PreparedProof::TonNode_PreparedProof => false,
             PreparedProof::TonNode_PreparedProofLink => {
-                let request = if key_block {
-                    DownloadKeyBlockProofLink { block: block_id.clone() }.into_tl_object()
-                } else {
-                    DownloadBlockProofLink { block: block_id.clone() }.into_tl_object()
-                };
-                (request, true)
+                if native_quic && !allow_partial {
+                    fail!(
+                        "{} replied with a proof link when a full proof was requested",
+                        peer.id()
+                    );
+                }
+                true
             }
         };
-        let proof = self.client.send_rldp_query_raw(&request.into(), &good_peer, 0, true).await?;
-        BlockProofStuff::deserialize(block_id, proof, is_link)
+        let request = match (key_block, is_link) {
+            (false, false) => DownloadBlockProof { block: block_id.clone() }.into_tl_object(),
+            (false, true) => DownloadBlockProofLink { block: block_id.clone() }.into_tl_object(),
+            (true, false) => DownloadKeyBlockProof { block: block_id.clone() }.into_tl_object(),
+            (true, true) => DownloadKeyBlockProofLink { block: block_id.clone() }.into_tl_object(),
+        };
+        let proof = if native_quic {
+            let native = adnl::QueryResponseLimits::from_payload_limit(PROOF_DOWNLOAD_BYTES);
+            let limits = match transport {
+                Some(limits) => adnl::QueryResponseLimits {
+                    wire_bytes: limits.wire_bytes.min(native.wire_bytes),
+                    decoded_bytes: limits.decoded_bytes.min(native.decoded_bytes),
+                },
+                None => native,
+            };
+            self.query_proof_bytes_over_native_quic(
+                request,
+                peer.id(),
+                PROOF_DOWNLOAD_TIMEOUT_MS,
+                limits,
+            )
+            .await?
+        } else if let Some(limits) = transport {
+            self.client.send_rldp_query_raw_bounded(&request.into(), &peer, 0, true, limits).await?
+        } else {
+            self.client.send_rldp_query_raw(&request.into(), &peer, 0, true).await?
+        };
+        Ok((proof, is_link))
     }
 
     pub async fn download_block_proof_bounded(
@@ -1016,43 +1090,8 @@ impl FullNodeOverlayClient {
         mut history: Option<HistoryNetworkDecode>,
     ) -> Result<BlockProofStuff> {
         let transport = limits.transport()?;
-        // Prepare
-        let request = if key_block {
-            PrepareKeyBlockProof { block: block_id.clone(), allow_partial: is_link.into() }
-                .into_tl_object()
-        } else {
-            PrepareBlockProof { block: block_id.clone(), allow_partial: is_link.into() }
-                .into_tl_object()
-        }
-        .into();
-        let (prepare, good_peer): (PreparedProof, _) =
-            self.client.send_adnl_query(&request, None, Some(Self::TIMEOUT_PREPARE), None).await?;
-        // Download
-        let (request, is_link) = match prepare {
-            PreparedProof::TonNode_PreparedProofEmpty => {
-                fail!("Got `TonNode_PreparedProofEmpty` from {}", good_peer.id())
-            }
-            PreparedProof::TonNode_PreparedProof => {
-                let request = if key_block {
-                    DownloadKeyBlockProof { block: block_id.clone() }.into_tl_object()
-                } else {
-                    DownloadBlockProof { block: block_id.clone() }.into_tl_object()
-                };
-                (request, false)
-            }
-            PreparedProof::TonNode_PreparedProofLink => {
-                let request = if key_block {
-                    DownloadKeyBlockProofLink { block: block_id.clone() }.into_tl_object()
-                } else {
-                    DownloadBlockProofLink { block: block_id.clone() }.into_tl_object()
-                };
-                (request, true)
-            }
-        };
-        let proof = self
-            .client
-            .send_rldp_query_raw_bounded(&request.into(), &good_peer, 0, true, transport)
-            .await?;
+        let (proof, is_link) =
+            self.download_proof_bytes(block_id, is_link, key_block, Some(transport)).await?;
         NetworkDownloadLimits::check_bytes(proof.len(), limits.proof_bytes)?;
         if let Some(history) = history.as_mut() {
             let root = history.parse(&[&proof])?.remove(0).withdraw_single_root()?;
