@@ -3604,11 +3604,12 @@ pub async fn run(
             engine.enable_publication_worker().await?;
 
             // blocks download clients
-            engine.set_sync_status(Engine::SYNC_STATUS_SYNC_BLOCKS);
-            Engine::check_finish_sync(Arc::clone(&engine))?;
             let join_shards = start_shards_client(engine.clone(), boot_info.shard_client_mc_block)?;
             let join_master =
                 start_masterchain_client(engine.clone(), boot_info.last_applied_mc_block)?;
+            // SYNC_BLOCKS also releases the validator manager's startup readiness gate.
+            engine.set_sync_status(Engine::SYNC_STATUS_SYNC_BLOCKS);
+            Engine::check_finish_sync(Arc::clone(&engine))?;
             Ok((join_shards, join_master))
         },
     )?
