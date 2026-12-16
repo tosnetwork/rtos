@@ -550,13 +550,14 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
             },
         ),
     ];
-    let from = wire_node(
-        "wire_startup_probe_from",
-        4650,
-        &shard,
-        Arc::new(MemoryBlocks::new(chain.clone())),
-    )
-    .await;
+    let mut link_only = chain.clone();
+    let entry = &mut link_only[1].1;
+    entry.link = std::mem::take(&mut entry.proof);
+    entry.has_proof = false;
+    entry.has_link = true;
+    let from =
+        wire_node("wire_startup_probe_from", 4650, &shard, Arc::new(MemoryBlocks::new(link_only)))
+            .await;
     let to =
         wire_node("wire_startup_probe_to", 4651, &shard, Arc::new(MemoryBlocks::new(chain))).await;
     connect(&from, &to);
@@ -579,6 +580,10 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
         let (downloaded, proof) = from.full.download_block_full(&successor, true).await.unwrap();
         assert_eq!(downloaded.id(), &successor);
         assert_eq!(proof.id(), &successor);
+        assert!(!proof.is_link());
+        let missing_proof = to.full.download_block_full(&successor, true).await.err().unwrap();
+        assert!(missing_proof.to_string().contains("does not have a full proof"));
+        assert!(to.full.test_active_peers().is_empty());
         assert!(matches!(
             from.full.query_next_block_full_over_quic(&successor, &to.key, 5_000).await.unwrap(),
             DataFull::TonNode_DataFullEmpty
