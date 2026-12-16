@@ -208,14 +208,17 @@ async fn state_owner_immediate_stop_joins_unpolled_worker_and_reopens_db() -> Re
 
 #[tokio::test(flavor = "multi_thread")]
 async fn state_owner_drains_queued_puts_before_reopen() -> Result<()> {
+    use crate::db::node::{open_node_db, CELLSCOUNTERS_CF_NAME, CELLS_CF_NAME};
+
     let dir = tempfile::tempdir()?;
-    let db = RocksDb::new(dir.path(), "db", None, AccessType::ReadWrite)?;
+    let config = CellsDbConfig::default();
+    let db = open_node_db(dir.path(), &config, AccessType::ReadWrite)?;
     let states = ShardStateDb::new(
         db.clone(),
         "states",
-        "cells",
-        "counters",
-        CellsDbConfig::default(),
+        CELLS_CF_NAME,
+        CELLSCOUNTERS_CF_NAME,
+        config.clone(),
         #[cfg(feature = "telemetry")]
         Arc::new(StorageTelemetry::default()),
         Arc::new(StorageAlloc::default()),
@@ -239,16 +242,23 @@ async fn state_owner_drains_queued_puts_before_reopen() -> Result<()> {
     states.stop().await?;
     barrier.await?;
     assert!(states.contains_state_record(&queued)?, "drain must commit the queued state index");
+    assert_eq!(states.get(&queued)?.repr_hash(), root.repr_hash());
     drop(states);
     drop(db);
 
-    let db = RocksDb::new(dir.path(), "db", None, AccessType::ReadWrite)?;
+    let read_only = open_node_db(dir.path(), &config, AccessType::ReadOnly)?;
+    let state_table = read_only.clone().table::<BlockIdExt>("states", false)?;
+    assert!(state_table.contains(&queued)?, "queued state index must survive database close");
+    drop(state_table);
+    drop(read_only);
+
+    let db = open_node_db(dir.path(), &config, AccessType::ReadWrite)?;
     let reopened = ShardStateDb::new(
         db,
         "states",
-        "cells",
-        "counters",
-        CellsDbConfig::default(),
+        CELLS_CF_NAME,
+        CELLSCOUNTERS_CF_NAME,
+        config,
         #[cfg(feature = "telemetry")]
         Arc::new(StorageTelemetry::default()),
         Arc::new(StorageAlloc::default()),
