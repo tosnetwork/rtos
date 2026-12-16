@@ -178,6 +178,9 @@ async fn bounded_download_e2e_declared_wire_and_graph_rejection() {
             error.to_string().contains("QUIC stream read response: stream too long"),
             "{error:#}"
         );
+        let rejection = error.downcast_ref::<adnl::ResponseLimitExceeded>().expect("typed limit");
+        assert_eq!(rejection.limit, wire_cap.wire_bytes);
+        assert_eq!(rejection.actual, wire_cap.wire_bytes + 1);
         assert_eq!(count(&pair), before_wire + 1, "the caller owns retries");
         // serialize_bare() is historically named but writes a constructor.
         // The nested lowercase blockIdExt field is actually bare: use the
