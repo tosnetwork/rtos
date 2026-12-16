@@ -602,6 +602,7 @@ impl ShardStateDb {
                             ))
                             .is_err()
                         {
+                            self.in_queue.fetch_sub(1, Ordering::Relaxed);
                             log::error!(
                                 target: TARGET,
                                 "Can't send state to delete from db, id {}",
@@ -749,6 +750,9 @@ impl ShardStateDb {
                 failures.push(error.to_string());
             }
         }
+        if let Some(error) = self.write_failure.borrow().as_ref() {
+            failures.push(format!("State writer: {error}"));
+        }
         self.stop.store(Self::MASK_STOPPED, Ordering::Relaxed);
         if failures.is_empty() {
             Ok(())
@@ -887,6 +891,9 @@ impl ShardStateDb {
         );
         let mut attempt = 0usize;
         loop {
+            if self.stop.load(Ordering::Relaxed) & Self::MASK_STOPPED != 0 {
+                fail!("Stopped");
+            }
             let in_queue = self.in_queue.load(Ordering::Relaxed);
             if in_queue >= self.config.states_db_queue_len {
                 if attempt % 10 == 0 {
@@ -898,10 +905,6 @@ impl ShardStateDb {
                 }
                 tokio::time::sleep(Duration::from_millis(Self::PUT_QUEUE_POLL_INTERVAL_MS)).await;
                 attempt += 1;
-
-                if self.stop.load(Ordering::Relaxed) & Self::MASK_STOPPED != 0 {
-                    fail!("Stopped");
-                }
             } else {
                 break;
             }
@@ -912,6 +915,7 @@ impl ShardStateDb {
         self.storer
             .send(StateCommand::Work(Job::PutState(state_root, id.clone()), callback))
             .map_err(|_| {
+                self.in_queue.fetch_sub(1, Ordering::Relaxed);
                 error!("Can't send state to put into db, id {}, root {:x}", id, root_id)
             })?;
 
@@ -1069,22 +1073,19 @@ impl ShardStateDb {
     ) {
         self.stop.fetch_or(Self::MASK_WORKER, Ordering::Relaxed);
 
-        let check_stop = || {
-            if self.stop.load(Ordering::Relaxed) & Self::MASK_STOPPED != 0 {
-                self.stop.fetch_and(!ShardStateDb::MASK_WORKER, Ordering::Relaxed);
-                true
-            } else {
-                false
-            }
-        };
+        let stopping = || self.stop.load(Ordering::Relaxed) & Self::MASK_STOPPED != 0;
 
-        loop {
-            if check_stop() {
-                return;
+        'commands: loop {
+            if stopping() {
+                // Close admission at the receiver, then finish every command
+                // that was accepted before the close.
+                receiver.close();
             }
-            if let Ok(Some(command)) =
-                tokio::time::timeout(Duration::from_millis(500), receiver.recv()).await
-            {
+            let next = tokio::time::timeout(Duration::from_millis(500), receiver.recv()).await;
+            if matches!(&next, Ok(None)) {
+                break;
+            }
+            if let Ok(Some(command)) = next {
                 let (mut job, callback) = match command {
                     StateCommand::BoundedPut { id, root, limits, budget, reply, observer } => {
                         self.in_queue.fetch_sub(1, Ordering::Relaxed);
@@ -1187,8 +1188,8 @@ impl ShardStateDb {
                             match self.clone().put_internal(id, cell.clone()) {
                                 Err(e) => {
                                     self.write_failure.send_replace(Some(e.to_string()));
-                                    if check_stop() {
-                                        return;
+                                    if stopping() {
+                                        break 'commands;
                                     }
                                     log::error!(
                                         target: TARGET, "CRITICAL! ShardStateDb::put_internal  {}", e
@@ -1204,8 +1205,8 @@ impl ShardStateDb {
                         Job::DeleteState(id) => {
                             if let Err(e) = self.clone().delete_internal(id) {
                                 self.write_failure.send_replace(Some(e.to_string()));
-                                if check_stop() {
-                                    return;
+                                if stopping() {
+                                    break 'commands;
                                 }
                                 log::error!(
                                     target: TARGET, "CRITICAL! ShardStateDb::delete_internal  {}", e
@@ -1222,6 +1223,7 @@ impl ShardStateDb {
                 }
             }
         }
+        self.stop.fetch_and(!Self::MASK_WORKER, Ordering::Relaxed);
     }
 
     fn put_internal(self: Arc<Self>, id: &BlockIdExt, state_root: Cell) -> Result<Cell> {
@@ -1245,16 +1247,8 @@ impl ShardStateDb {
         }
 
         let ss_db = self.clone();
-        let saved_root = tokio::task::block_in_place(|| {
-            let check_stop = || {
-                if ss_db.stop.load(Ordering::Relaxed) & Self::MASK_STOPPED != 0 {
-                    fail!("Stopped")
-                } else {
-                    Ok(())
-                }
-            };
-            ss_db.dynamic_boc_db.save_boc(state_root, &check_stop)
-        })?;
+        let saved_root =
+            tokio::task::block_in_place(|| ss_db.dynamic_boc_db.save_boc(state_root, &|| Ok(())))?;
 
         #[cfg(test)]
         {
@@ -1318,14 +1312,7 @@ impl ShardStateDb {
         let shardstate_db = self.shardstate_db.clone();
         let id_for_batch = id.clone();
         tokio::task::block_in_place(|| {
-            let check_stop = || {
-                if ss_db.stop.load(Ordering::Relaxed) & Self::MASK_STOPPED != 0 {
-                    fail!("Stopped")
-                } else {
-                    Ok(())
-                }
-            };
-            ss_db.dynamic_boc_db.delete_boc(&db_entry.cell_id, &check_stop, |batch| {
+            ss_db.dynamic_boc_db.delete_boc(&db_entry.cell_id, &|| Ok(()), |batch| {
                 shardstate_db.add_delete_to_batch(batch, &id_for_batch)?;
                 if let Some(seq) = ss_db.order.seq_of(&id_for_batch) {
                     ss_db.order_db.add_raw_to_batch(batch, &InsertionOrder::seq_key(seq), None)?;

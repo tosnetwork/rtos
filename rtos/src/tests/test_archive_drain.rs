@@ -175,8 +175,17 @@ async fn maps(dir: &Path) -> BlockMaps {
 }
 async fn import_first(
     engine: Arc<dyn EngineOperations>,
+    maps: BlockMaps,
+    previous: BlockIdExt,
+) -> Result<()> {
+    import_first_before(engine, maps, previous, None).await
+}
+
+async fn import_first_before(
+    engine: Arc<dyn EngineOperations>,
     mut maps: BlockMaps,
     previous: BlockIdExt,
+    attempt_deadline: Option<tokio::time::Instant>,
 ) -> Result<()> {
     // Enter the production archive MC loop with one authenticated successor.
     maps.mc_blocks_ids = Arc::new(
@@ -187,8 +196,15 @@ async fn import_first(
             .collect(),
     );
     let (wait, _) = Wait::new();
-    let mut context =
-        SyncContext { concurrency: 1, archive_prefetch: 0, downloads: 1, engine, wait };
+    let mut context = SyncContext {
+        concurrency: 1,
+        archive_prefetch: 0,
+        downloads: 1,
+        engine,
+        wait,
+        attempt_deadline,
+        legacy_startup: false,
+    };
     let archive = ArchiveContext {
         absent_shards: Default::default(),
         loaded_shards: Default::default(),
@@ -257,7 +273,7 @@ async fn archive_drain_read_permit_cannot_authorize_a_foreign_stopped_database()
     stop(foreign.clone()).await;
     let ops: Arc<dyn EngineOperations> = owner.clone();
     let result = std::panic::AssertUnwindSafe(async {
-        let task = spawn_archive_task(&ops, "archive foreign read boundary", async move {
+        let task = spawn_archive_task(&ops, "archive foreign read boundary", None, async move {
             let error =
                 foreign_keeper.load_state(&zero).await.err().ok_or_else(|| {
                     error!("Archive admission authorized another stopped database")
@@ -502,8 +518,15 @@ async fn shard_archive(dir: &Path) -> ArchiveContext {
 }
 async fn import_shards(engine: Arc<dyn EngineOperations>, archive: ArchiveContext) -> Result<()> {
     let (wait, _) = Wait::new();
-    let mut context =
-        SyncContext { concurrency: 1, archive_prefetch: 0, downloads: 1, engine, wait };
+    let mut context = SyncContext {
+        concurrency: 1,
+        archive_prefetch: 0,
+        downloads: 1,
+        engine,
+        wait,
+        attempt_deadline: None,
+        legacy_startup: false,
+    };
     assert!(import_shard_blocks(&mut context, 1, archive).await?.is_none());
     Ok(())
 }
@@ -633,13 +656,13 @@ async fn archive_drain_aggregate_cancel_does_not_ack_buffered_error() {
     let release = Arc::new(Semaphore::new(0));
     let _release = ReleaseOnDrop(release.clone());
     let path = dir.path().to_path_buf();
-    let first = spawn_archive_task(&ops, "buffered archive error", async move {
+    let first = spawn_archive_task(&ops, "buffered archive error", None, async move {
         // A real filesystem error reaches the same retained result path.
         tokio::fs::read(path).await?;
         Ok(())
     })
     .unwrap();
-    let second = spawn_archive_task(&ops, "held archive sibling", {
+    let second = spawn_archive_task(&ops, "held archive sibling", None, {
         let release = release.clone();
         async move {
             release.acquire().await.unwrap().forget();
@@ -674,4 +697,75 @@ async fn archive_drain_aggregate_cancel_does_not_ack_buffered_error() {
         "{error:#}"
     );
     assert!(error.to_string().contains("Is a directory"), "{error:#}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn startup_attempt_deadline_awaits_admitted_storage() {
+    for admitted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        let engine = prepare(dir.path(), &fixture, false).await;
+        let ops: Arc<dyn EngineOperations> = engine.clone();
+        let gate = Arc::new(Gate {
+            stage: u8::from(admitted),
+            entered: Notify::new(),
+            release: Semaphore::new(0),
+        });
+        let _registration = install(&ops, &gate);
+        let maps = maps(dir.path()).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let genesis = fixture.id(0, false);
+        let worker =
+            tokio::spawn(import_first_before(ops.clone(), maps, genesis.clone(), Some(deadline)));
+        tokio::time::timeout(Duration::from_secs(4), gate.entered.notified()).await.unwrap();
+        tokio::time::sleep_until(deadline).await;
+        assert!(!worker.is_finished());
+        assert_eq!(engine.load_last_applied_mc_block_id().unwrap().unwrap().as_ref(), &genesis);
+        gate.release.add_permits(1);
+        let result = worker.await.unwrap();
+        if admitted {
+            result.unwrap();
+            assert_applied(&engine, &fixture).await;
+        } else {
+            assert!(result.unwrap_err().to_string().contains("attempt deadline passed"));
+            assert!(engine.load_block_handle(&fixture.id(1, false)).unwrap().is_none());
+        }
+        assert_eq!(engine.load_shard_client_mc_block_id().unwrap().unwrap().as_ref(), &genesis);
+        stop(engine.clone()).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn startup_parent_apply_respects_expired_download_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let engine = prepare(dir.path(), &fixture, false).await;
+    let block = fixture.id(1, false);
+    let result = scope_archive_read(
+        None,
+        Some(tokio::time::Instant::now()),
+        engine.clone().download_and_apply_block_worker(&block, 1, false, 1),
+    )
+    .await;
+    assert!(result.unwrap_err().to_string().contains("parent download deadline passed"));
+    assert!(engine.load_block_handle(&block).unwrap().is_none());
+    stop(engine.clone()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn startup_replay_fresh_tip_exits_before_peer_discovery() {
+    use crate::startup_sync::catchup::{run, Exit};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let engine = prepare(dir.path(), &fixture, false).await;
+    let genesis = fixture.id(0, false);
+    let generated = engine.load_block_handle(&genesis).unwrap().unwrap().gen_utime();
+    engine.set_test_chain_time(Some(generated + 299));
+    // The earlier persisted tip admitted catch-up, but the local replay tip
+    // is already younger than the entry threshold before discovery starts.
+    assert!(matches!(run(&engine, 0, Some(Ok(()))).await.unwrap(), Some(Exit::NotStale)));
+    assert_eq!(engine.load_last_applied_mc_block_id().unwrap().unwrap().as_ref(), &genesis);
+    assert_eq!(engine.load_shard_client_mc_block_id().unwrap().unwrap().as_ref(), &genesis);
+    stop(engine.clone()).await;
 }

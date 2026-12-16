@@ -187,6 +187,9 @@ pub struct Engine {
     last_applied_mc_block_utime: AtomicU32,
     last_known_mc_block_seqno: AtomicU32,
     last_known_keyblock_seqno: AtomicU32,
+    startup_catchup_ended: AtomicBool,
+    startup_archive_validator_hold: AtomicBool,
+    startup_archive_lite_hold: AtomicBool,
     will_validate: AtomicBool,
     sync_status: AtomicU32,
     monitor_min_split: Arc<AtomicU8>,
@@ -1048,6 +1051,9 @@ impl Engine {
                     last_applied_mc_block_utime: AtomicU32::new(0),
                     last_known_mc_block_seqno: AtomicU32::new(0),
                     last_known_keyblock_seqno: AtomicU32::new(0),
+                    startup_catchup_ended: AtomicBool::new(false),
+                    startup_archive_validator_hold: AtomicBool::new(false),
+                    startup_archive_lite_hold: AtomicBool::new(false),
                     will_validate: AtomicBool::new(false),
                     sync_status: AtomicU32::new(0),
                     monitor_min_split,
@@ -1677,6 +1683,66 @@ impl Engine {
         self.last_known_keyblock_seqno.fetch_max(seqno, Ordering::SeqCst) < seqno
     }
 
+    pub(crate) fn startup_validator_groups_permitted(&self, masterchain: &BlockIdExt) -> bool {
+        if !self.startup_archive_validator_hold.load(Ordering::Acquire) {
+            return true;
+        }
+        if masterchain.seq_no() < self.last_known_keyblock_seqno.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.startup_archive_validator_hold.swap(false, Ordering::AcqRel) {
+            log::warn!(
+                "validator groups not held after the archive stall: masterchain {masterchain} \
+                 is not behind the last known key block"
+            );
+        }
+        true
+    }
+
+    pub(crate) fn startup_lite_queries_permitted(&self) -> Result<bool> {
+        if !self.startup_archive_lite_hold.load(Ordering::Acquire) {
+            return Ok(true);
+        }
+        if self.startup_sync_reason()? != startup_sync::SyncReason::Fresh {
+            return Ok(false);
+        }
+        self.startup_archive_lite_hold.store(false, Ordering::Release);
+        Ok(true)
+    }
+
+    pub(crate) fn recheck_lite_queries_after_archive_stall(&self) {
+        if let Err(error) = self.startup_lite_queries_permitted() {
+            log::warn!(
+                "Cannot refresh LiteServer readiness after startup archive stall: {error:#}"
+            );
+        }
+    }
+
+    fn record_startup_archive_stall(
+        &self,
+        stall: startup_sync::legacy_archive::ArchiveStall,
+        masterchain: &BlockIdExt,
+        shard_client: &BlockIdExt,
+    ) {
+        self.startup_archive_lite_hold.store(true, Ordering::Release);
+        let known_keyblock = self.last_known_keyblock_seqno.load(Ordering::Acquire);
+        if masterchain.seq_no() < known_keyblock {
+            self.startup_archive_validator_hold.store(true, Ordering::Release);
+        }
+        log::warn!(
+            "startup archive import stopped: {} consecutive attempts in {}s made no progress; \
+             masterchain {masterchain}, shard client {}. Continuing on the next-block path",
+            stall.attempts,
+            stall.duration.as_secs(),
+            shard_client.seq_no(),
+        );
+        if masterchain.seq_no() < known_keyblock {
+            log::warn!(
+                "validator groups held until the masterchain reaches the last known key block {known_keyblock}"
+            );
+        }
+    }
+
     pub fn test_bundles_config(&self) -> &CollatorTestBundlesGeneralConfig {
         &self.test_bundles_config
     }
@@ -1920,7 +1986,21 @@ impl Engine {
                 let (attempts, timeout) =
                     if pre_apply { (Some(10), Some((50, 15, 500))) } else { (None, None) };
 
-                self.download_block_with_policy(id, attempts, timeout).await?
+                if let Some(deadline) = crate::sync::startup_apply_deadline() {
+                    if tokio::time::Instant::now() >= deadline {
+                        fail!("Startup archive parent download deadline passed");
+                    }
+                    // Bound the network operation separately from its later stores.
+                    Some(
+                        tokio::time::timeout_at(
+                            deadline,
+                            self.download_block_worker(id, attempts, timeout),
+                        )
+                        .await??,
+                    )
+                } else {
+                    self.download_block_with_policy(id, attempts, timeout).await?
+                }
             };
 
             if let Some((block, proof)) = block_n_proof {
@@ -1929,6 +2009,11 @@ impl Engine {
                 let now = std::time::Instant::now();
                 crate::block_proof::check_block_proof_pair(self.as_ref(), id, &block, &proof)
                     .await?;
+                if crate::sync::startup_apply_deadline()
+                    .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+                {
+                    fail!("Startup archive parent admission deadline passed");
+                }
                 let handle = self.store_block(&block).await?;
                 let handle =
                     if let Some(handle) = handle.to_non_created() { handle } else { continue };
@@ -2636,6 +2721,18 @@ impl Engine {
     }
 
     pub(crate) async fn check_sync(&self) -> Result<bool> {
+        Ok(self.classify_sync(false)?.is_synced())
+    }
+
+    pub(crate) fn startup_prestart_synced(&self) -> Result<bool> {
+        Ok(self.startup_sync_reason()?.is_synced())
+    }
+
+    pub(crate) fn startup_sync_reason(&self) -> Result<startup_sync::SyncReason> {
+        self.classify_sync(self.startup_catchup_ended.load(Ordering::Acquire))
+    }
+
+    fn classify_sync(&self, catchup_ended: bool) -> Result<startup_sync::SyncReason> {
         let last_applied_mc_id = if let Some(id) = self.load_last_applied_mc_block_id()? {
             id
         } else {
@@ -2646,19 +2743,36 @@ impl Engine {
         } else {
             fail!("INTERNAL ERROR: No shard client MC block set after boot");
         };
-        let reason = startup_sync::classify(
-            last_applied_mc_id.seq_no(),
-            shard_client_mc_id.seq_no(),
-            || -> Result<(u32, u32)> {
-                let handle = self.load_block_handle(&last_applied_mc_id)?.ok_or_else(|| {
-                    error!("Cannot load handle for last masterchain block {}", last_applied_mc_id)
-                })?;
-                Ok((handle.gen_utime(), self.now()))
-            },
-            || self.last_known_keyblock_seqno.load(Ordering::Relaxed),
-            || self.is_validator(),
-        )?;
-        Ok(reason.is_synced())
+        self.classify_sync_at(&last_applied_mc_id, &shard_client_mc_id, catchup_ended)
+    }
+
+    pub(crate) fn classify_sync_at(
+        &self,
+        last_applied_mc_id: &BlockIdExt,
+        shard_client_mc_id: &BlockIdExt,
+        catchup_ended: bool,
+    ) -> Result<startup_sync::SyncReason> {
+        let applied_time = || -> Result<(u32, u32)> {
+            let handle = self.load_block_handle(last_applied_mc_id)?.ok_or_else(|| {
+                error!("Cannot load handle for last masterchain block {}", last_applied_mc_id)
+            })?;
+            Ok((handle.gen_utime(), self.now()))
+        };
+        let known_key = || self.last_known_keyblock_seqno.load(Ordering::Relaxed);
+        let member = || self.is_validator();
+        let masterchain = last_applied_mc_id.seq_no();
+        let shard_client = shard_client_mc_id.seq_no();
+        if catchup_ended {
+            startup_sync::classify_after_catchup(
+                masterchain,
+                shard_client,
+                applied_time,
+                known_key,
+                member,
+            )
+        } else {
+            startup_sync::classify(masterchain, shard_client, applied_time, known_key, member)
+        }
     }
 
     pub fn load_pss_keeper_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
@@ -3169,6 +3283,7 @@ pub(crate) async fn load_zero_state(engine: &Arc<Engine>, path: &str) -> Result<
 }
 
 struct BootInfo {
+    startup_admission: Option<startup_sync::catchup::Admission>,
     archives_gc_block: BlockIdExt,
     last_applied_mc_block: BlockIdExt,
     shard_client_mc_block: BlockIdExt,
@@ -3180,6 +3295,7 @@ async fn boot(
     zerostate_path: Option<&str>,
     hardfork_path: impl AsRef<Path>,
     pss_downloading_threads: usize,
+    catchup_enabled: bool,
 ) -> Result<BootInfo> {
     log::info!("Booting...");
     engine.set_sync_status(Engine::SYNC_STATUS_START_BOOT);
@@ -3188,16 +3304,20 @@ async fn boot(
         load_zero_state(engine, zerostate_path).await?;
     }
 
-    let (last_applied_mc_block, cold) = match engine.load_last_applied_mc_block_id() {
+    let (last_applied_mc_block, cold, startup_admission) = match engine
+        .load_last_applied_mc_block_id()
+    {
         Ok(Some(id)) => {
-            let id =
-                crate::boot::warm_boot(engine.clone(), id.clone(), hardfork_path).await.map_err(
+            let (id, admission) =
+                crate::boot::warm_boot_with_startup_entry(
+                    engine.clone(), id, hardfork_path, catchup_enabled,
+                ).await.map_err(
                     |e| error!("Warm boot failed: {e}. Preserve the database and inspect recovery proofs and the configured trust anchor"),
                 )?;
             // The state the node restarts from is admitted before any service,
             // overlay or keeper uses it; a refusal stops the node.
             crate::boot::admit_restored_state(engine.as_ref(), &id).await?;
-            (id, false)
+            (id, false, admission)
         }
         _ => {
             engine.acquire_stop(Engine::MASK_SERVICE_BOOT);
@@ -3207,7 +3327,7 @@ async fn boot(
             boot::admit_initial_state(engine.load_state(&id).await?.as_ref())?;
             engine.save_last_applied_mc_block_id(&id)?;
 
-            (id, true)
+            (id, true, None)
         }
     };
     establish_gc_floor(engine, &last_applied_mc_block, cold)?;
@@ -3260,6 +3380,7 @@ async fn boot(
     // engine.db().db().create_checkpoint("/node/after_boot")?; // For debug
 
     let ret = BootInfo {
+        startup_admission,
         archives_gc_block,
         last_applied_mc_block,
         shard_client_mc_block,
@@ -3373,9 +3494,14 @@ pub async fn run(
             overlays_router.update_custom_overlays(Some(&custom_overlays_config)).await?;
 
             // Boot
-            let mut boot_info =
-                boot(&engine, zerostate_path.as_deref(), configs_dir, pss_downloading_threads)
-                    .await?;
+            let mut boot_info = boot(
+                &engine,
+                zerostate_path.as_deref(),
+                configs_dir,
+                pss_downloading_threads,
+                sync_by_archives,
+            )
+            .await?;
 
             engine.initialize_queue_manager().await?;
 
@@ -3401,6 +3527,33 @@ pub async fn run(
             // Retained source authentication and durable takeover above remain
             // prerequisites; no recovery worker receives signing authority.
             let gate = engine.finality_recovery_registry().defer_recovery_admission()?;
+            let catchup_exit = if sync_by_archives {
+                startup_sync::catchup::run(&engine, archive_prefetch, boot_info.startup_admission)
+                    .await?
+            } else {
+                None
+            };
+            let follows_blocks = if let Some(exit) = catchup_exit {
+                engine.startup_catchup_ended.store(true, Ordering::Release);
+                boot_info.last_applied_mc_block = engine
+                    .load_last_applied_mc_block_id()?
+                    .ok_or_else(|| error!("Missing masterchain cursor after startup catch-up"))?
+                    .as_ref()
+                    .clone();
+                boot_info.shard_client_mc_block = engine
+                    .load_shard_client_mc_block_id()?
+                    .ok_or_else(|| error!("Missing shard-client cursor after startup catch-up"))?
+                    .as_ref()
+                    .clone();
+                log::warn!(
+                    "startup catch-up ended: {exit:?}; masterchain {}, shard client {}",
+                    boot_info.last_applied_mc_block,
+                    boot_info.shard_client_mc_block.seq_no(),
+                );
+                startup_sync::catchup::follows_blocks_after_exit(&engine).await?
+            } else {
+                false
+            };
             start_validator_manager_with_startup_gate(
                 Arc::clone(&engine) as Arc<dyn EngineOperations>,
                 validator_runtime,
@@ -3410,19 +3563,18 @@ pub async fn run(
             engine.ensure_retired_session_recovery().await?;
 
             // Sync by archives
-            if sync_by_archives && !engine.check_sync().await? {
+            if sync_by_archives && !follows_blocks && !engine.startup_prestart_synced()? {
                 engine.set_sync_status(Engine::SYNC_STATUS_SYNC_ARCHIVES);
-                struct Checker;
+                struct Checker<'a>(&'a Engine);
                 #[async_trait::async_trait]
-                impl crate::sync::StopSyncChecker for Checker {
-                    async fn check(&self, engine: &Arc<dyn EngineOperations>) -> bool {
-                        engine.check_sync().await.unwrap_or(false)
+                impl crate::sync::StopSyncChecker for Checker<'_> {
+                    async fn check(&self, _engine: &Arc<dyn EngineOperations>) -> bool {
+                        self.0.startup_prestart_synced().unwrap_or(false)
                     }
                 }
-                crate::sync::start_sync(
+                let stall = crate::sync::start_legacy_archive_sync(
                     Arc::clone(&engine) as Arc<dyn EngineOperations>,
-                    Some(&Checker),
-                    None,
+                    &Checker(engine.as_ref()),
                     archive_prefetch,
                 )
                 .await?;
@@ -3436,6 +3588,13 @@ pub async fn run(
                     .ok_or_else(|| error!("INTERNAL ERROR: No shard client MC block after sync"))?
                     .deref()
                     .clone();
+                if let Some(stall) = stall {
+                    engine.record_startup_archive_stall(
+                        stall,
+                        &boot_info.last_applied_mc_block,
+                        &boot_info.shard_client_mc_block,
+                    );
+                }
             }
 
             // top shard blocks
@@ -3445,11 +3604,12 @@ pub async fn run(
             engine.enable_publication_worker().await?;
 
             // blocks download clients
-            engine.set_sync_status(Engine::SYNC_STATUS_SYNC_BLOCKS);
-            Engine::check_finish_sync(Arc::clone(&engine))?;
             let join_shards = start_shards_client(engine.clone(), boot_info.shard_client_mc_block)?;
             let join_master =
                 start_masterchain_client(engine.clone(), boot_info.last_applied_mc_block)?;
+            // SYNC_BLOCKS also releases the validator manager's startup readiness gate.
+            engine.set_sync_status(Engine::SYNC_STATUS_SYNC_BLOCKS);
+            Engine::check_finish_sync(Arc::clone(&engine))?;
             Ok((join_shards, join_master))
         },
     )?

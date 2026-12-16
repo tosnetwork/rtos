@@ -174,7 +174,7 @@ async fn publication_durability_state_failure_cannot_ack_a_barrier() -> Result<(
     store.put(&BlockIdExt::default(), Cell::default(), None).await?;
     assert!(tokio::time::timeout(Duration::from_secs(5), store.sync_pending()).await?.is_err());
     assert!(store.sync_pending().await.is_err());
-    store.stop().await.unwrap();
+    assert!(store.stop().await.is_err());
     drop(store);
     drop(db);
     destroy_rocks_db(path.to_str().expect("UTF-8 temporary test path"), "db").await?;
@@ -203,6 +203,68 @@ async fn state_owner_immediate_stop_joins_unpolled_worker_and_reopens_db() -> Re
     drop(db);
     let reopened = RocksDb::new(dir.path(), "db", None, AccessType::ReadWrite)?;
     drop(reopened);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn state_owner_drains_queued_puts_before_reopen() -> Result<()> {
+    use crate::db::node::{open_node_db, CELLSCOUNTERS_CF_NAME, CELLS_CF_NAME};
+
+    let dir = tempfile::tempdir()?;
+    let config = CellsDbConfig::default();
+    let db = open_node_db(dir.path(), &config, AccessType::ReadWrite)?;
+    let states = ShardStateDb::new(
+        db.clone(),
+        "states",
+        CELLS_CF_NAME,
+        CELLSCOUNTERS_CF_NAME,
+        config.clone(),
+        #[cfg(feature = "telemetry")]
+        Arc::new(StorageTelemetry::default()),
+        Arc::new(StorageAlloc::default()),
+    )?;
+    let pause =
+        Arc::new(StateDurabilityPause { entered: Default::default(), release: Default::default() });
+    states.put(&BlockIdExt::default(), Cell::default(), Some(pause.clone())).await?;
+    pause.entered.notified().await;
+    let root = rtos_block::BuilderData::with_raw(vec![7], 8)?.into_cell()?;
+    let queued =
+        BlockIdExt::with_params(ShardIdent::masterchain(), 1, [1; 32].into(), [2; 32].into());
+    states.put(&queued, root.clone(), None).await?;
+    let mut barrier = Box::pin(states.sync_pending());
+    assert!(futures::poll!(&mut barrier).is_pending());
+
+    let mut stopping = Box::pin(states.stop());
+    assert!(futures::poll!(&mut stopping).is_pending());
+    drop(stopping);
+    assert!(states.put(&queued, root.clone(), None).await.is_err());
+    pause.release.notify_one();
+    states.stop().await?;
+    barrier.await?;
+    assert!(states.contains_state_record(&queued)?, "drain must commit the queued state index");
+    assert_eq!(states.get(&queued)?.repr_hash(), root.repr_hash());
+    drop(states);
+    drop(db);
+
+    let read_only = open_node_db(dir.path(), &config, AccessType::ReadOnly)?;
+    let state_table = read_only.clone().table::<BlockIdExt>("states", false)?;
+    assert!(state_table.contains(&queued)?, "queued state index must survive database close");
+    drop(state_table);
+    drop(read_only);
+
+    let db = open_node_db(dir.path(), &config, AccessType::ReadWrite)?;
+    let reopened = ShardStateDb::new(
+        db,
+        "states",
+        CELLS_CF_NAME,
+        CELLSCOUNTERS_CF_NAME,
+        config,
+        #[cfg(feature = "telemetry")]
+        Arc::new(StorageTelemetry::default()),
+        Arc::new(StorageAlloc::default()),
+    )?;
+    assert_eq!(reopened.get(&queued)?.repr_hash(), root.repr_hash());
+    reopened.stop().await?;
     Ok(())
 }
 

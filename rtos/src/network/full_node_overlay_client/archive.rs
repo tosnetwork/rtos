@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) const CHUNK_SIZE: i32 = 1 << 21;
 const PROBE_TIMEOUT_MS: u64 = 3000;
+const METADATA_WIRE_LIMIT: usize = (8 << 10) + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE;
 const SLICE_TIMEOUT: Duration = Duration::from_secs(15);
 const DEMAND_TIMEOUT: Duration = Duration::from_secs(3600);
 const SPECULATIVE_LIMIT: usize = 64 << 20;
@@ -86,34 +87,120 @@ async fn download_from_providers<
 }
 
 impl FullNodeOverlayClient {
-    pub(super) async fn download_workspace_archive(
+    pub(super) fn uses_native_archive_transport(&self) -> bool {
+        self.client.network_context().stack.overlay.wire_profile() == rtos_api::WireProfile::T0
+    }
+
+    async fn query_archive_via_quic(
+        &self,
+        peer: &Neighbour,
+        request: &adnl::common::TaggedTlObject,
+        deadline: tokio::time::Instant,
+        wire_limit: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            fail!("Archive request deadline expired");
+        }
+        let timeout_ms = ((deadline - now).as_millis() as u64).max(1);
+        let overlay = &self.client.network_context().stack.overlay;
+        Ok(tokio::time::timeout_at(
+            deadline,
+            overlay.query_via_quic_bounded(
+                peer.id(),
+                request,
+                &KeyId::from_data(*self.client.id().data()),
+                Some(timeout_ms),
+                wire_limit,
+            ),
+        )
+        .await??)
+    }
+
+    async fn probe_archive_provider(
+        &self,
+        peer: Arc<Neighbour>,
+        request: &adnl::common::TaggedTlObject,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<ArchiveProvider<Arc<Neighbour>>>> {
+        let reply = if self.uses_native_archive_transport() {
+            let probe_deadline =
+                deadline.min(tokio::time::Instant::now() + Duration::from_millis(PROBE_TIMEOUT_MS));
+            let raw = self
+                .query_archive_via_quic(&peer, request, probe_deadline, METADATA_WIRE_LIMIT)
+                .await?;
+            let overlay = &self.client.network_context().stack.overlay;
+            raw.map(|raw| overlay.wire_profile().deserialize_value(&raw)).transpose()?
+        } else {
+            self.client
+                .send_adnl_query_to_peer::<ArchiveInfo>(&peer, request, Some(PROBE_TIMEOUT_MS))
+                .await?
+        };
+        match reply {
+            Some(ArchiveInfo::TonNode_ArchiveInfo(info)) => {
+                Ok(Some(ArchiveProvider { peer, archive_id: info.id }))
+            }
+            Some(ArchiveInfo::TonNode_ArchiveNotFound) => Ok(None),
+            None => Err(error!("No archive metadata from {peer}")),
+        }
+    }
+
+    pub(super) async fn download_demand_archive(
         &self,
         request: &adnl::common::TaggedTlObject,
-        workspace: &Arc<ArchiveWorkspace>,
+        workspace: Option<&Arc<ArchiveWorkspace>>,
+        attempt_deadline: Option<tokio::time::Instant>,
     ) -> Result<Option<ArchiveDownload>> {
         if self.engine.check_stop() {
             return Ok(None);
         }
-        let deadline = tokio::time::Instant::now() + DEMAND_TIMEOUT;
-        let (info, peer) = self
-            .client
-            .send_adnl_query(request, None, Some(PROBE_TIMEOUT_MS), Some(&self.active_peers))
-            .await?;
-        let ArchiveInfo::TonNode_ArchiveInfo(info) = info else {
+        let now = tokio::time::Instant::now();
+        let deadline = attempt_deadline
+            .map_or(now + DEMAND_TIMEOUT, |attempt| attempt.min(now + DEMAND_TIMEOUT));
+        if deadline <= now {
+            fail!("Archive request deadline expired");
+        }
+        let provider = if self.uses_native_archive_transport() {
+            let (peer, _) = tokio::time::timeout_at(
+                deadline,
+                self.client.choose_peer(Some(&self.active_peers)),
+            )
+            .await??;
+            let peer_id = peer.id().clone();
+            self.probe_archive_provider(peer, request, deadline).await.inspect_err(|_| {
+                self.active_peers.remove(&peer_id);
+            })?
+        } else {
+            let metadata = self.client.send_adnl_query(
+                request,
+                None,
+                Some(PROBE_TIMEOUT_MS),
+                Some(&self.active_peers),
+            );
+            let (info, peer) = if attempt_deadline.is_some() {
+                tokio::time::timeout_at(deadline, metadata).await??
+            } else {
+                metadata.await?
+            };
+            match info {
+                ArchiveInfo::TonNode_ArchiveInfo(info) => {
+                    Some(ArchiveProvider { peer, archive_id: info.id })
+                }
+                ArchiveInfo::TonNode_ArchiveNotFound => None,
+            }
+        };
+        let Some(provider) = provider else {
             return Ok(None);
         };
-        let peer_id = peer.id().clone();
-        let result = self
-            .download_archive_slices(
-                ArchiveProvider { peer, archive_id: info.id },
-                None,
-                false,
-                Some(workspace),
-                deadline,
-            )
-            .await;
+        let peer_id = provider.peer.id().clone();
+        // The per-slice network wait is bounded inside this call. Await an
+        // already started workspace append, including when its deadline passes.
+        let result = self.download_archive_slices(provider, None, false, workspace, deadline).await;
         if matches!(&result, Ok(Some(_))) {
             self.active_peers.remove(&peer_id);
+        }
+        if attempt_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+            fail!("Archive request deadline expired");
         }
         result
     }
@@ -145,23 +232,13 @@ impl FullNodeOverlayClient {
         } else {
             neighbours.get_peers_iter().find(|peer| peer.id() != primary.id())
         };
-        let probe = async |peer: Arc<Neighbour>| match self
-            .client
-            .send_adnl_query_to_peer::<ArchiveInfo>(&peer, request, Some(PROBE_TIMEOUT_MS))
-            .await?
-        {
-            Some(ArchiveInfo::TonNode_ArchiveInfo(info)) => {
-                Ok(Some(ArchiveProvider { peer, archive_id: info.id }))
-            }
-            Some(ArchiveInfo::TonNode_ArchiveNotFound) => Ok(None),
-            None => Err(error!("No archive metadata from {peer}")),
-        };
-        let probes = futures::join!(probe(primary), async {
-            match backup {
-                Some(peer) => probe(peer).await,
-                None => Ok(None),
-            }
-        });
+        let probes =
+            futures::join!(self.probe_archive_provider(primary, request, deadline), async {
+                match backup {
+                    Some(peer) => self.probe_archive_provider(peer, request, deadline).await,
+                    None => Ok(None),
+                }
+            });
         if self.engine.check_stop() {
             return Ok(None);
         }
@@ -187,21 +264,32 @@ impl FullNodeOverlayClient {
             || self.engine.check_stop(),
             |peer, archive_id, offset| async move {
                 let slice_deadline = archive_slice_deadline(tokio::time::Instant::now(), deadline)?;
-                let request = TaggedObject {
-                    object: GetArchiveSlice { archive_id, offset, max_size: CHUNK_SIZE },
-                    #[cfg(feature = "telemetry")]
-                    tag: GetArchiveSlice::constructor_const(),
-                };
+                let request = GetArchiveSlice { archive_id, offset, max_size: CHUNK_SIZE };
                 let result = async {
+                    let limits = archive_slice_limits();
+                    if self.uses_native_archive_transport() {
+                        let raw = self
+                            .query_archive_via_quic(
+                                &peer,
+                                &request.into_tl_object().into(),
+                                slice_deadline,
+                                limits.wire_bytes,
+                            )
+                            .await?
+                            .ok_or_else(|| {
+                                error!("No archive slice from {peer} at offset {offset}")
+                            })?;
+                        NetworkDownloadLimits::check_bytes(raw.len(), limits.decoded_bytes)?;
+                        return Ok(raw);
+                    }
+                    let request = TaggedObject {
+                        object: request,
+                        #[cfg(feature = "telemetry")]
+                        tag: GetArchiveSlice::constructor_const(),
+                    };
                     Ok(tokio::time::timeout_at(
                         slice_deadline,
-                        self.client.send_rldp_query_raw_bounded(
-                            &request,
-                            &peer,
-                            0,
-                            true,
-                            archive_slice_limits(),
-                        ),
+                        self.client.send_rldp_query_raw_bounded(&request, &peer, 0, true, limits),
                     )
                     .await??)
                 }

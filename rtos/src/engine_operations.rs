@@ -249,6 +249,21 @@ impl EngineOperations for Engine {
         )
     }
 
+    fn startup_prestart_complete(&self) -> bool {
+        matches!(
+            self.get_sync_status(),
+            Engine::SYNC_STATUS_SYNC_BLOCKS | Engine::SYNC_STATUS_FINISH_SYNC
+        )
+    }
+
+    fn startup_validator_groups_permitted(&self, masterchain: &BlockIdExt) -> bool {
+        Engine::startup_validator_groups_permitted(self, masterchain)
+    }
+
+    fn startup_lite_queries_permitted(&self) -> Result<bool> {
+        Engine::startup_lite_queries_permitted(self)
+    }
+
     fn need_monitor(&self, shard: &ShardIdent) -> Result<bool> {
         self.need_monitor(shard)
     }
@@ -550,7 +565,9 @@ impl EngineOperations for Engine {
             metrics::gauge!("rtos_node_engine_timediff_seconds").set(diff as f64);
             metrics::gauge!("rtos_node_engine_last_mc_block_utime").set(handle.gen_utime() as f64);
         }
-        self.db().save_full_node_state(LAST_APPLIED_MC_BLOCK, id)
+        self.db().save_full_node_state(LAST_APPLIED_MC_BLOCK, id)?;
+        self.recheck_lite_queries_after_archive_stall();
+        Ok(())
     }
 
     fn load_shard_client_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
@@ -563,7 +580,9 @@ impl EngineOperations for Engine {
             let diff = self.now() as i64 - handle.gen_utime() as i64;
             metrics::gauge!("rtos_node_engine_shards_timediff_seconds").set(diff as f64);
         }
-        self.db().save_full_node_state(SHARD_CLIENT_MC_BLOCK, id)
+        self.db().save_full_node_state(SHARD_CLIENT_MC_BLOCK, id)?;
+        self.recheck_lite_queries_after_archive_stall();
+        Ok(())
     }
 
     fn load_last_rotation_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
@@ -1422,6 +1441,7 @@ impl EngineOperations for Engine {
         masterchain_seqno: u32,
         window: usize,
         speculative: bool,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Option<crate::engine_traits::ArchiveDownload>> {
         let shard = shard.unwrap_or_else(ShardIdent::masterchain);
         let workspace = self.archive_workspace();
@@ -1434,6 +1454,7 @@ impl EngineOperations for Engine {
                 window,
                 speculative,
                 workspace.as_ref(),
+                deadline,
             )
             .await
     }

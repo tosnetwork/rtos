@@ -1094,6 +1094,20 @@ impl BlockProofStuff {
         Ok(())
     }
 
+    /// Verify a network proof against a state already authenticated by the caller.
+    pub(crate) fn check_with_master_state_bounded(
+        &self,
+        master_state: &ShardStateStuff,
+        budget: &crate::history_read_budget::HistoryReadBudget,
+    ) -> Result<()> {
+        budget.proof(self)?;
+        if self.is_link {
+            fail!("Masterchain state verification requires a full proof");
+        }
+        let (block, info) = self.pre_check_block_proof_with_budget(Some(budget))?;
+        self.check_with_master_state_(master_state, &block, &info, Some(budget))
+    }
+
     /// Authenticate checkpoint contents against an explicitly trusted local pin.
     /// The pin itself is an out-of-band trust decision, not derived from this
     /// proof, a peer response, or a database resume cursor. This does not verify

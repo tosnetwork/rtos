@@ -2683,6 +2683,43 @@ impl OverlayNode {
         overlay_id: &Arc<OverlayShortId>,
         timeout_ms: Option<u64>,
     ) -> Result<Option<TLObject>> {
+        self.query_via_quic_with_decoder(
+            dst,
+            query,
+            overlay_id,
+            timeout_ms,
+            rtos_api::MAX_QUIC_ENVELOPE_BYTES,
+            |raw| match self.wire_profile {
+                rtos_api::WireProfile::Legacy => deserialize_boxed(&raw),
+                profile => profile.deserialize(&raw),
+            },
+        )
+        .await
+    }
+
+    /// Complete one explicit-peer QUIC query with a wire answer limit that
+    /// includes the outer QUIC answer envelope.
+    pub async fn query_via_quic_bounded(
+        &self,
+        dst: &Arc<KeyId>,
+        query: &TaggedTlObject,
+        overlay_id: &Arc<OverlayShortId>,
+        timeout_ms: Option<u64>,
+        answer_wire_limit: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        self.query_via_quic_with_decoder(dst, query, overlay_id, timeout_ms, answer_wire_limit, Ok)
+            .await
+    }
+
+    async fn query_via_quic_with_decoder<T>(
+        &self,
+        dst: &Arc<KeyId>,
+        query: &TaggedTlObject,
+        overlay_id: &Arc<OverlayShortId>,
+        timeout_ms: Option<u64>,
+        answer_wire_limit: usize,
+        decode: impl FnOnce(Vec<u8>) -> Result<T>,
+    ) -> Result<Option<T>> {
         let overlay = self.get_overlay(overlay_id, "Overlay admission")?;
         let _lease = overlay.tasks.enter()?;
         #[cfg(test)]
@@ -2704,15 +2741,11 @@ impl OverlayNode {
         let response = tokio::select! {
             biased;
             _ = overlay.tasks.cancelled() => fail!("Overlay retired during QUIC query"),
-            result = quic.query(data, Some(&self.adnl), &peers, timeout_ms) => result?,
+            result = quic.query_with_answer_limit(
+                data, Some(&self.adnl), &peers, timeout_ms, answer_wire_limit,
+            ) => result?,
         };
-        match response {
-            Some(raw) => Ok(Some(match self.wire_profile {
-                rtos_api::WireProfile::Legacy => deserialize_boxed(&raw)?,
-                profile => profile.deserialize(&raw)?,
-            })),
-            None => Ok(None),
-        }
+        response.map(decode).transpose()
     }
 
     /// Send query via RLDP

@@ -90,7 +90,7 @@ fn count(db: &Arc<RocksDb>, cell: &Cell) -> Result<Option<u32>> {
     Ok(value)
 }
 async fn close(db: Arc<RocksDb>, states: Arc<ShardStateDb>) -> Result<()> {
-    states.stop().await.unwrap();
+    let stopped = states.stop().await;
     drop(states);
     tokio::time::timeout(Duration::from_secs(10), async {
         while Arc::strong_count(&db) > 1 {
@@ -99,7 +99,7 @@ async fn close(db: Arc<RocksDb>, states: Arc<ShardStateDb>) -> Result<()> {
     })
     .await?;
     drop(db);
-    Ok(())
+    stopped
 }
 async fn delete(states: &ShardStateDb, id: &BlockIdExt) -> Result<()> {
     states.in_queue.fetch_add(1, Ordering::Relaxed);
@@ -261,8 +261,9 @@ async fn bounded_state_writer_wal_failure_poison_and_reopen_idempotency() -> Res
         .put_bounded(&first, root.clone(), LIMITS, Budget::new(usize::MAX))
         .await
         .is_err());
-    close(db, states).await?;
-    // This clean close is a retry/idempotency check, not a power-loss claim.
+    let shutdown = close(db, states).await.unwrap_err();
+    assert!(shutdown.to_string().contains("injected actual bounded writer WAL failure"));
+    // The database can reopen after the failed shutdown receipt.
     let (db, states) = open(dir.path())?;
     states.put_bounded(&first, root.clone(), LIMITS, Budget::new(usize::MAX)).await?;
     assert_eq!(write_boc(&states.get(&first)?)?, write_boc(&root)?);

@@ -518,3 +518,41 @@ async fn wire_empty_answers_are_not_peer_faults() {
     .await;
     finish(nodes, outcome).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn startup_successor_quic_keeps_explicit_empty_separate() {
+    use rtos_api::ton::ton_node::DataFull;
+
+    let shard = ShardIdent::masterchain();
+    let chain = cpp_chain("small", 1, -1, &[(3, 5)]);
+    let predecessor = chain[0].0.clone();
+    let successor = chain[1].0.clone();
+    let from = wire_node(
+        "wire_startup_probe_from",
+        4650,
+        &shard,
+        Arc::new(MemoryBlocks::new(chain.clone())),
+    )
+    .await;
+    let to =
+        wire_node("wire_startup_probe_to", 4651, &shard, Arc::new(MemoryBlocks::new(chain))).await;
+    connect(&from, &to);
+    let nodes = vec![from, to];
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let (from, to) = (&nodes[0], &nodes[1]);
+        let reply = from.full.query_startup_successor(&predecessor, &to.key, 5_000).await.unwrap();
+        let reply_id = match reply {
+            DataFull::TonNode_DataFull(value) => value.id,
+            DataFull::TonNode_DataFullCompressed(value) => value.id,
+            DataFull::TonNode_DataFullEmpty => panic!("Existing successor returned empty"),
+        };
+        assert_eq!(reply_id, successor);
+        assert!(matches!(
+            from.full.query_startup_successor(&successor, &to.key, 5_000).await.unwrap(),
+            DataFull::TonNode_DataFullEmpty
+        ));
+    })
+    .catch_unwind()
+    .await;
+    finish(nodes, outcome).await;
+}

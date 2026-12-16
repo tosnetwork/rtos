@@ -274,6 +274,18 @@ pub trait EngineOperations: Sync + Send {
         false
     }
 
+    fn startup_prestart_complete(&self) -> bool {
+        false
+    }
+
+    fn startup_validator_groups_permitted(&self, _masterchain: &BlockIdExt) -> bool {
+        true
+    }
+
+    fn startup_lite_queries_permitted(&self) -> Result<bool> {
+        Ok(true)
+    }
+
     fn need_monitor(&self, shard: &ShardIdent) -> Result<bool> {
         Ok(true)
     }
@@ -1451,8 +1463,15 @@ pub trait EngineOperations: Sync + Send {
         masterchain_seqno: u32,
         _window: usize,
         _speculative: bool,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<Option<ArchiveDownload>> {
-        Ok(self.download_archive(shard, masterchain_seqno).await?.map(ArchiveDownload::memory))
+        let download = self.download_archive(shard, masterchain_seqno);
+        let bytes = if let Some(deadline) = deadline {
+            tokio::time::timeout_at(deadline, download).await??
+        } else {
+            download.await?
+        };
+        Ok(bytes.map(ArchiveDownload::memory))
     }
 
     #[cfg(feature = "telemetry")]
