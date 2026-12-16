@@ -567,12 +567,7 @@ impl EngineOperations for Engine {
     }
 
     fn save_last_applied_mc_block_id(&self, id: &BlockIdExt) -> Result<()> {
-        self.set_last_applied_mc_seqno(id.seq_no());
-        if let Ok(Some(handle)) = self.load_block_handle(id) {
-            let diff = self.now() as i64 - handle.gen_utime() as i64;
-            metrics::gauge!("rtos_node_engine_timediff_seconds").set(diff as f64);
-            metrics::gauge!("rtos_node_engine_last_mc_block_utime").set(handle.gen_utime() as f64);
-        }
+        self.update_masterchain_head_metrics(id);
         self.db().save_full_node_state(LAST_APPLIED_MC_BLOCK, id)?;
         self.recheck_lite_queries_after_archive_stall();
         Ok(())
@@ -583,11 +578,7 @@ impl EngineOperations for Engine {
     }
 
     fn save_shard_client_mc_block_id(&self, id: &BlockIdExt) -> Result<()> {
-        metrics::gauge!("rtos_node_engine_shards_mc_seqno").set(id.seq_no() as f64);
-        if let Ok(Some(handle)) = self.load_block_handle(id) {
-            let diff = self.now() as i64 - handle.gen_utime() as i64;
-            metrics::gauge!("rtos_node_engine_shards_timediff_seconds").set(diff as f64);
-        }
+        self.update_shard_client_head_metrics(id);
         self.db().save_full_node_state(SHARD_CLIENT_MC_BLOCK, id)?;
         self.recheck_lite_queries_after_archive_stall();
         Ok(())

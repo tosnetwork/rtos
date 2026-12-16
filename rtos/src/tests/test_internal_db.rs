@@ -91,6 +91,43 @@ async fn clean_up(may_fail: bool, test_name: &str) {
     }
 }
 
+#[tokio::test]
+async fn cold_bootstrap_checkpoint_persists_all_cursors_across_reopen() -> Result<()> {
+    use crate::internal_db::{
+        ARCHIVES_GC_BLOCK, LAST_APPLIED_MC_BLOCK, PSS_KEEPER_MC_BLOCK, SHARD_CLIENT_MC_BLOCK,
+    };
+    const NAME: &str = "cold_bootstrap_checkpoint_persists_all_cursors_across_reopen";
+    let keys =
+        [LAST_APPLIED_MC_BLOCK, SHARD_CLIENT_MC_BLOCK, PSS_KEEPER_MC_BLOCK, ARCHIVES_GC_BLOCK];
+    let checkpoint = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        42,
+        UInt256::from([2; 32]),
+        UInt256::from([3; 32]),
+    );
+    clean_up(true, NAME).await;
+    {
+        let db = create_db(NAME, 0).await?;
+        db.save_full_node_state(SHARD_CLIENT_MC_BLOCK, &BlockIdExt::default())?;
+        db.sync_node_state().await?;
+        assert!(db.load_full_node_state(LAST_APPLIED_MC_BLOCK)?.is_none());
+        db.commit_cold_bootstrap_checkpoint(&checkpoint)?;
+        for key in keys {
+            assert_eq!(db.load_full_node_state(key)?.as_deref(), Some(&checkpoint));
+        }
+        stop_db(&db).await;
+    }
+    {
+        let db = create_db(NAME, 0).await?;
+        for key in keys {
+            assert_eq!(db.load_full_node_state(key)?.as_deref(), Some(&checkpoint));
+        }
+        stop_db(&db).await;
+    }
+    clean_up(false, NAME).await;
+    Ok(())
+}
+
 fn prepare_block() -> Result<BlockStuff> {
     BlockStuff::read_block_from_file(
         "src/tests/static/F2BC2888EAE466FC172140A90949EDBC7091D81CCB4194A225C56C0F1D095097.boc",
