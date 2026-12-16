@@ -28,7 +28,7 @@ use std::{
 };
 use storage::{
     archives::{
-        package::read_package_from, package_entry_id::PackageEntryId, ARCHIVE_PACKAGE_SIZE,
+        package::read_package_from_with_len, package_entry_id::PackageEntryId, ARCHIVE_PACKAGE_SIZE,
     },
     block_handle_db::BlockHandle,
 };
@@ -913,17 +913,19 @@ async fn import_shard_blocks(
 
 #[cfg(test)]
 async fn read_package(data: &[u8]) -> Result<BlockMaps> {
-    read_archive_entries(data).await
+    read_archive_entries(data, data.len()).await
 }
 
 async fn read_archive_data(mut data: ArchiveDownload) -> Result<BlockMaps> {
-    read_archive_entries(data.reader().await?).await
+    let package_len = data.len();
+    read_archive_entries(data.reader().await?, package_len).await
 }
 
 async fn read_archive_entries<R: tokio::io::AsyncRead + Send + Unpin>(
     data: R,
+    package_len: usize,
 ) -> Result<BlockMaps> {
-    let mut reader = read_package_from(data).await?;
+    let mut reader = read_package_from_with_len(data, package_len).await?;
     let mut blocks = BTreeMap::new();
     let mut mc_blocks_ids = BTreeMap::new();
 
