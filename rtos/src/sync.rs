@@ -109,6 +109,7 @@ struct BlockMaps {
 #[derive(Clone)]
 struct SyncContext {
     concurrency: usize,
+    archive_prefetch: usize,
     downloads: usize,
     engine: Arc<dyn EngineOperations>,
     wait: Arc<WaitBlockWithResult>,
@@ -120,6 +121,7 @@ pub(crate) async fn start_sync(
     engine: Arc<dyn EngineOperations>,
     check_stop_sync: Option<&dyn StopSyncChecker>,
     max_concurrency: Option<usize>,
+    archive_prefetch: usize,
 ) -> Result<()> {
     async fn apply(
         sync_context: &mut SyncContext,
@@ -338,7 +340,8 @@ pub(crate) async fn start_sync(
     );
 
     let mut queue: Vec<(u32, ArchiveStatus)> = Vec::new();
-    let mut sync_context = SyncContext { concurrency: 1, downloads: 0, engine, wait };
+    let mut sync_context =
+        SyncContext { concurrency: 1, archive_prefetch, downloads: 0, engine, wait };
 
     'check: while !sync_context.engine.check_sync().await? {
         if is_stopped(&check_stop_sync, &sync_context.engine).await {
@@ -540,6 +543,12 @@ pub(crate) async fn start_sync(
     Ok(())
 }
 
+fn archive_is_speculative(shard: Option<&ShardIdent>, width: usize, lookahead: bool) -> bool {
+    width > 1
+        && lookahead
+        && shard.is_none_or(|shard| shard.workchain_id() == BASE_WORKCHAIN_ID && shard.is_full())
+}
+
 async fn download_archive(
     sync_context: &SyncContext,
     shard: Option<ShardIdent>,
@@ -548,9 +557,11 @@ async fn download_archive(
 ) -> Result<Option<Vec<u8>>> {
     let msg = get_archive_title(&shard);
     log::info!(target: TARGET, "Requesting {} for MC seq_no = {}", msg, mc_seq_no);
+    let speculative =
+        archive_is_speculative(shard.as_ref(), sync_context.archive_prefetch, speculative);
     match sync_context
         .engine
-        .download_scheduled_archive(shard, mc_seq_no, sync_context.concurrency, speculative)
+        .download_scheduled_archive(shard, mc_seq_no, sync_context.archive_prefetch, speculative)
         .await
     {
         Ok(Some(data)) => {
@@ -608,7 +619,7 @@ async fn download_archives(
                 "shard archive download",
                 async move {
                     let shard = Some(shard);
-                    (shard.clone(), download_archive(&context, shard, mc_seq_no, false).await)
+                    (shard.clone(), download_archive(&context, shard, mc_seq_no, speculative).await)
                 },
             )?;
             tasks.push(task);

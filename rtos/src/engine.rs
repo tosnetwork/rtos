@@ -3282,6 +3282,7 @@ pub async fn run(
     );
     let configs_dir = node_config.build_config_path("");
     let sync_by_archives = node_config.sync_by_archives();
+    let archive_prefetch = node_config.archive_prefetch()?;
     let custom_overlays_config = node_config.custom_overlays_config().to_vec();
     let pss_downloading_threads = node_config.pss_downloading_threads();
 
@@ -3406,6 +3407,7 @@ pub async fn run(
                     Arc::clone(&engine) as Arc<dyn EngineOperations>,
                     Some(&Checker),
                     None,
+                    archive_prefetch,
                 )
                 .await?;
                 boot_info.last_applied_mc_block = engine

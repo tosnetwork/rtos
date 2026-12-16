@@ -5,6 +5,20 @@ const PROBE_TIMEOUT_MS: u64 = 3000;
 const SLICE_TIMEOUT: Duration = Duration::from_secs(15);
 const SPECULATIVE_LIMIT: usize = 64 << 20;
 
+fn archive_slice_limits() -> adnl::QueryResponseLimits {
+    adnl::QueryResponseLimits::from_payload_limit(CHUNK_SIZE as usize)
+}
+
+fn archive_slice_deadline(
+    now: tokio::time::Instant,
+    deadline: tokio::time::Instant,
+) -> Result<tokio::time::Instant> {
+    if now >= deadline {
+        fail!("Archive request deadline expired");
+    }
+    Ok(deadline.min(now + SLICE_TIMEOUT))
+}
+
 struct ArchiveProvider<P> {
     peer: P,
     archive_id: i64,
@@ -38,7 +52,11 @@ async fn download_from_providers<
             return Ok(None);
         }
         let offset = i64::try_from(bytes.len())?;
-        let slice = match read_slice(provider.peer.clone(), provider.archive_id, offset).await {
+        let response = read_slice(provider.peer.clone(), provider.archive_id, offset).await;
+        if stopped() {
+            return Ok(None);
+        }
+        let slice = match response {
             Ok(slice) => slice,
             Err(error) => {
                 if let Some(next) = backup.take() {
@@ -70,6 +88,9 @@ impl FullNodeOverlayClient {
         speculative: bool,
         masterchain: bool,
     ) -> Result<Option<Vec<u8>>> {
+        if self.engine.check_stop() {
+            return Ok(None);
+        }
         let timeout = match (speculative, masterchain) {
             (true, true) => 30,
             (true, false) => 15,
@@ -78,6 +99,9 @@ impl FullNodeOverlayClient {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
         let neighbours = self.client.neighbours();
         let (primary, _) = self.client.choose_peer(Some(&self.active_peers)).await?;
+        if self.engine.check_stop() {
+            return Ok(None);
+        }
         let backup = if speculative && masterchain && window >= 3 && neighbours.count() >= 3 {
             None
         } else {
@@ -100,6 +124,9 @@ impl FullNodeOverlayClient {
                 None => Ok(None),
             }
         });
+        if self.engine.check_stop() {
+            return Ok(None);
+        }
         let Some((provider, backup)) = select_providers(probes, speculative && masterchain)? else {
             return Ok(None);
         };
@@ -109,20 +136,22 @@ impl FullNodeOverlayClient {
             speculative,
             || self.engine.check_stop(),
             |peer, archive_id, offset| async move {
-                let now = tokio::time::Instant::now();
-                if now >= deadline {
-                    fail!("Archive request deadline expired");
-                }
+                let slice_deadline = archive_slice_deadline(tokio::time::Instant::now(), deadline)?;
                 let request = TaggedObject {
                     object: GetArchiveSlice { archive_id, offset, max_size: CHUNK_SIZE },
                     #[cfg(feature = "telemetry")]
                     tag: GetArchiveSlice::constructor_const(),
                 };
                 let result = async {
-                    let slice_deadline = deadline.min(now + SLICE_TIMEOUT);
                     Ok(tokio::time::timeout_at(
                         slice_deadline,
-                        self.client.send_rldp_query_raw(&request, &peer, 0, true),
+                        self.client.send_rldp_query_raw_bounded(
+                            &request,
+                            &peer,
+                            0,
+                            true,
+                            archive_slice_limits(),
+                        ),
                     )
                     .await??)
                 }
@@ -159,6 +188,44 @@ mod tests {
                 .unwrap();
         assert_eq!((selected.peer, selected.archive_id), (1, 101));
         assert!(backup.is_none());
+    }
+
+    #[test]
+    fn slices_use_native_wire_and_deadline_bounds() -> Result<()> {
+        let limits = archive_slice_limits();
+        limits.validate()?;
+        assert_eq!(limits.wire_bytes, (2 << 20) + 1024);
+        assert_eq!(limits.decoded_bytes, 2 << 20);
+
+        let now = tokio::time::Instant::now();
+        assert!(archive_slice_deadline(now, now).is_err());
+        assert_eq!(
+            archive_slice_deadline(now, now + Duration::from_secs(1))?,
+            now + Duration::from_secs(1)
+        );
+        assert_eq!(
+            archive_slice_deadline(now, now + Duration::from_secs(30))?,
+            now + Duration::from_secs(15)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shutdown_discards_the_last_slice() {
+        let stopped = std::cell::Cell::new(false);
+        let package = download_from_providers(
+            provider(1, 101),
+            None,
+            false,
+            || stopped.get(),
+            |_, _, _| {
+                stopped.set(true);
+                async { Ok(vec![42]) }
+            },
+        )
+        .await
+        .unwrap();
+        assert!(package.is_none());
     }
 
     #[tokio::test]
