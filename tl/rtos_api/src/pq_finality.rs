@@ -124,10 +124,15 @@ pub struct PqVerificationContext {
     validators: Vec<ValidatorDescr>,
 }
 
-fn check_governing_member(member: &ValidatorDescr, policy_mask: u8) -> Result<()> {
+fn pq_proof_member(member: &ValidatorDescr) -> Result<&PqConsensusKey> {
     let ValidatorKey::Pq(key) = &member.key else {
         fail!("PQ finality requires an entirely PQ governing subset");
     };
+    Ok(key)
+}
+
+fn check_governing_member(member: &ValidatorDescr, policy_mask: u8) -> Result<()> {
+    let key = pq_proof_member(member)?;
     if policy_mask & consensus_suite_bit(key.algorithm_id) == 0 {
         fail!("PQ governing subset uses a disabled consensus suite");
     }
@@ -317,8 +322,9 @@ impl PqVerificationContext {
         )
     }
 
-    /// Same governing inputs as the ordinary path; unused previous/next sets
-    /// are not decoded. The caller retains ownership of this cumulative budget.
+    /// The proof uses the suites in the authenticated governing subset, which
+    /// can be disclosed without CP49. Full configuration validation applies
+    /// suite admission before committing the set. The caller owns the budget.
     pub fn from_governing_config_bounded(
         global_id: i32,
         config: &ConfigParams,
@@ -330,7 +336,6 @@ impl PqVerificationContext {
     ) -> Result<Self> {
         let decoded =
             config.governing_session_config_bounded(block_id.shard().is_masterchain(), budget)?;
-        let policy_mask = config.consensus_signature_policy_mask_bounded(budget)?;
         cb::lookup(budget, 32)?;
         match config.config(19)? {
             Some(ConfigParamEnum::ConfigParam19(id)) if id == global_id as u32 => {}
@@ -346,7 +351,7 @@ impl PqVerificationContext {
         )?;
         for validator in &validators {
             budget.step()?;
-            check_governing_member(validator, policy_mask)?;
+            pq_proof_member(validator)?;
         }
         let identity = crate::session_identity::derive_session_from_decoded_bounded(
             global_id,
@@ -414,9 +419,10 @@ impl PqVerificationContext {
             block_id.shard().workchain_id(),
             catchain_seqno,
         )?;
-        let policy_mask = config.consensus_signature_policy_mask()?;
+        // A governing key-block proof retains the authenticated validator subset.
+        // Its descriptors provide the signature suites even when CP49 is pruned.
         for validator in &validators {
-            check_governing_member(validator, policy_mask)?;
+            pq_proof_member(validator)?;
         }
         let identity = derive_session_from_config(
             global_id,
