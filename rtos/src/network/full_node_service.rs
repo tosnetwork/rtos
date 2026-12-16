@@ -306,7 +306,10 @@ impl FullNodeOverlayService {
             return Ok(Self::build_next_key_blocks_answer(Vec::new(), limit != 0, false));
         }
         if start_block_id.seq_no() != 0 && current_key != Some(start_block_id) {
-            prev_blocks.check_key_block(start_block_id, Some(true))?;
+            let previous = prev_blocks.get_prev_key_block(start_block_id.seq_no())?;
+            if previous.map(|key| key.master_block_id().1).as_ref() != Some(start_block_id) {
+                fail!("Given block {start_block_id} is not an applied key block");
+            }
         }
 
         let mut ids = Vec::new();
