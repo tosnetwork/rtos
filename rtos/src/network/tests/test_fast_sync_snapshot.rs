@@ -116,6 +116,7 @@ impl Fixture {
             last_known_keyblock_id: tokio::sync::Mutex::new(None),
             actual_monitor_min_split: AtomicU8::new(0),
             monitor_min_split_worker_started: AtomicBool::new(false),
+            native_key_peek_ready: tokio_util::sync::CancellationToken::new(),
             fast_sync_peer_resolver: tokio::sync::Mutex::new(None),
             shard_certificates: Arc::new(
                 crate::network::shard_overlay_certificates::ShardOverlayCertificates::new(),
