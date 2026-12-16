@@ -524,9 +524,32 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
     use rtos_api::ton::ton_node::DataFull;
 
     let shard = ShardIdent::masterchain();
-    let chain = cpp_chain("small", 1, -1, &[(3, 5)]);
-    let predecessor = chain[0].0.clone();
-    let successor = chain[1].0.clone();
+    let zero = include_bytes!("../../startup_sync/testdata/zerostate.boc");
+    let block = include_bytes!("../../startup_sync/testdata/mc1-block.boc");
+    let proof = include_bytes!("../../startup_sync/testdata/mc1-proof.boc");
+    let block_id = |seqno, boc: &[u8]| {
+        BlockIdExt::with_params(
+            shard.clone(),
+            seqno,
+            rtos_block::read_single_root_boc(boc).unwrap().repr_hash(),
+            rtos_block::UInt256::calc_file_hash(boc),
+        )
+    };
+    let predecessor = block_id(0, zero);
+    let successor = block_id(1, block);
+    let chain = vec![
+        (predecessor.clone(), StoredBlock { next: Some(successor.clone()), ..Default::default() }),
+        (
+            successor.clone(),
+            StoredBlock {
+                data: block.to_vec(),
+                proof: proof.to_vec(),
+                has_data: true,
+                has_proof: true,
+                ..Default::default()
+            },
+        ),
+    ];
     let from = wire_node(
         "wire_startup_probe_from",
         4650,
@@ -540,15 +563,21 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
     let nodes = vec![from, to];
     let outcome = std::panic::AssertUnwindSafe(async {
         let (from, to) = (&nodes[0], &nodes[1]);
-        let reply = from.full.query_startup_successor(&predecessor, &to.key, 5_000).await.unwrap();
+        let reply =
+            from.full.query_next_block_full_over_quic(&predecessor, &to.key, 5_000).await.unwrap();
         let reply_id = match reply {
             DataFull::TonNode_DataFull(value) => value.id,
             DataFull::TonNode_DataFullCompressed(value) => value.id,
             DataFull::TonNode_DataFullEmpty => panic!("Existing successor returned empty"),
         };
         assert_eq!(reply_id, successor);
+        let (downloaded, proof) =
+            from.full.download_next_block_full(&predecessor, true).await.unwrap();
+        assert_eq!(downloaded.id(), &successor);
+        assert_eq!(proof.id(), &successor);
+        assert!(!proof.is_link());
         assert!(matches!(
-            from.full.query_startup_successor(&successor, &to.key, 5_000).await.unwrap(),
+            from.full.query_next_block_full_over_quic(&successor, &to.key, 5_000).await.unwrap(),
             DataFull::TonNode_DataFullEmpty
         ));
     })

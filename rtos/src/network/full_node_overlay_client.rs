@@ -228,10 +228,11 @@ fn decode_bounded_pair(
     }
 }
 
-// TOS startup-probe.cpp: FullNode's block and proof limits plus 128 bytes
-// for the boxed DataFull payload. The QUIC answer envelope is charged separately.
+// TOS startup-probe.cpp and download-next-blocks.cpp use FullNode's block and
+// proof limits plus 128 bytes for DataFull, with the QUIC envelope charged separately.
 const STARTUP_SUCCESSOR_ARTIFACT_BYTES: usize = 4 << 20;
-const STARTUP_SUCCESSOR_RESPONSE_BYTES: usize = 2 * STARTUP_SUCCESSOR_ARTIFACT_BYTES + 128;
+const NEXT_BLOCK_RESPONSE_BYTES: usize = 2 * STARTUP_SUCCESSOR_ARTIFACT_BYTES + 128;
+const NEXT_BLOCK_TIMEOUT_MS: u64 = 5_000;
 
 pub(crate) fn verify_startup_successor(
     reply: DataFull,
@@ -251,9 +252,8 @@ pub(crate) fn verify_startup_successor(
     }
     let budget = HistoryReadBudget::new(Default::default());
     let limits = NetworkDownloadLimits {
-        wire_bytes: STARTUP_SUCCESSOR_RESPONSE_BYTES
-            + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
-        response_bytes: STARTUP_SUCCESSOR_RESPONSE_BYTES,
+        wire_bytes: NEXT_BLOCK_RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
+        response_bytes: NEXT_BLOCK_RESPONSE_BYTES,
         expanded_bytes: MAX_COMPRESSED_SIZE,
         block_bytes: STARTUP_SUCCESSOR_ARTIFACT_BYTES,
         proof_bytes: STARTUP_SUCCESSOR_ARTIFACT_BYTES,
@@ -634,7 +634,7 @@ impl FullNodeOverlayClient {
         gate
     }
 
-    pub(crate) async fn query_startup_successor(
+    pub(crate) async fn query_next_block_full_over_quic(
         &self,
         predecessor: &BlockIdExt,
         peer: &Arc<KeyId>,
@@ -649,11 +649,11 @@ impl FullNodeOverlayClient {
                 &request,
                 &KeyId::from_data(*self.client.id().data()),
                 Some(timeout_ms),
-                STARTUP_SUCCESSOR_RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
+                NEXT_BLOCK_RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
             )
             .await?
-            .ok_or_else(|| error!("No startup successor reply from {peer}"))?;
-        NetworkDownloadLimits::check_bytes(raw.len(), STARTUP_SUCCESSOR_RESPONSE_BYTES)?;
+            .ok_or_else(|| error!("No next block reply from {peer}"))?;
+        NetworkDownloadLimits::check_bytes(raw.len(), NEXT_BLOCK_RESPONSE_BYTES)?;
         overlay.wire_profile().deserialize_value(&raw)
     }
 
@@ -1504,7 +1504,9 @@ impl FullNodeOverlayClient {
         prev_id: &BlockIdExt,
         fan_out_prepare: bool,
     ) -> Result<(BlockStuff, BlockProofStuff)> {
-        let (peer, was_active) = if fan_out_prepare {
+        let native_quic =
+            self.client.network_context().stack.overlay.wire_profile() == rtos_api::WireProfile::T0;
+        let (peer, was_active) = if fan_out_prepare && !native_quic {
             // Fan-out a cheap GetNextBlockDescription probe to find a peer that
             // already knows the next block, then RLDP-download from that peer.
             // The fan-out helper does not promote the winner — that happens
@@ -1527,17 +1529,17 @@ impl FullNodeOverlayClient {
         } else {
             self.client.choose_peer(Some(&self.active_peers)).await?
         };
-        log::debug!(
-            "download_next_block_full: sending RLDP to peer {}, prev: {}",
-            peer.id(),
-            prev_id
-        );
-        let request = TaggedObject {
-            object: DownloadNextBlockFull { prev_block: prev_id.clone() },
-            #[cfg(feature = "telemetry")]
-            tag: DownloadNextBlockFull::constructor_const(),
+        log::debug!("download_next_block_full: querying peer {}, prev: {}", peer.id(), prev_id);
+        let result = if native_quic {
+            self.query_next_block_full_over_quic(prev_id, peer.id(), NEXT_BLOCK_TIMEOUT_MS).await
+        } else {
+            let request = TaggedObject {
+                object: DownloadNextBlockFull { prev_block: prev_id.clone() },
+                #[cfg(feature = "telemetry")]
+                tag: DownloadNextBlockFull::constructor_const(),
+            };
+            self.client.send_rldp_query_typed(&request, &peer, 0, true).await
         };
-        let result = self.client.send_rldp_query_typed(&request, &peer, 0, true).await;
         log::debug!(
             "download_next_block_full: got {}, peer {}, prev: {}",
             if result.is_ok() { "OK" } else { "ERR" },
