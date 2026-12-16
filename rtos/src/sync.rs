@@ -175,7 +175,7 @@ pub(crate) async fn import_startup_archive_attempt(
         if archive.master.is_none() {
             fail!("No masterchain archive for startup cursor {next}");
         }
-        if !archive.has_retryable_shards() {
+        if !archive.need_shards || !archive.has_retryable_shards() {
             break;
         }
     }
