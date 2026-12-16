@@ -584,6 +584,10 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
         let missing_proof = to.full.download_block_full(&successor, true).await.err().unwrap();
         assert!(missing_proof.to_string().contains("does not have a full proof"));
         assert!(to.full.test_active_peers().is_empty());
+        let missing_successor_proof =
+            to.full.download_next_block_full(&predecessor, true).await.err().unwrap();
+        assert!(missing_successor_proof.to_string().contains("does not have a full proof"));
+        assert!(to.full.test_active_peers().is_empty());
         assert!(matches!(
             from.full.query_next_block_full_over_quic(&successor, &to.key, 5_000).await.unwrap(),
             DataFull::TonNode_DataFullEmpty
