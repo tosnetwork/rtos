@@ -10,9 +10,10 @@ use crate::{
 use rtos_block::{
     checked_validator_weight_sum,
     config_read_budget::{self as cb, ConfigReadBudget},
-    error, fail, has_quorum, BlockIdExt, BlockSignaturesSimplexPq, ConfigParamEnum, ConfigParams,
-    PqBlockSignaturePair, PqBlockValidatorWeight, PqConsensusKey, Result, Serializable, UInt256,
-    ValidatorDescr, ValidatorKey, MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID,
+    consensus_suite_bit, error, fail, has_quorum, BlockIdExt, BlockSignaturesSimplexPq,
+    ConfigParamEnum, ConfigParams, PqBlockSignaturePair, PqBlockValidatorWeight, PqConsensusKey,
+    Result, Serializable, UInt256, ValidatorDescr, ValidatorKey, MLDSA44_ALGORITHM_ID,
+    MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID,
 };
 use std::{collections::HashMap, io::Cursor};
 
@@ -121,6 +122,16 @@ pub struct PqVerificationContext {
     subset_hash: u32,
     total_weight: u64,
     validators: Vec<ValidatorDescr>,
+}
+
+fn check_governing_member(member: &ValidatorDescr, policy_mask: u8) -> Result<()> {
+    let ValidatorKey::Pq(key) = &member.key else {
+        fail!("PQ finality requires an entirely PQ governing subset");
+    };
+    if policy_mask & consensus_suite_bit(key.algorithm_id) == 0 {
+        fail!("PQ governing subset uses a disabled consensus suite");
+    }
+    Ok(())
 }
 
 /// Immutable membership and session identity supplied by the authenticated session
@@ -317,6 +328,7 @@ impl PqVerificationContext {
     ) -> Result<Self> {
         let decoded =
             config.governing_session_config_bounded(block_id.shard().is_masterchain(), budget)?;
+        let policy_mask = config.consensus_signature_policy_mask_bounded(budget)?;
         cb::lookup(budget, 32)?;
         match config.config(19)? {
             Some(ConfigParamEnum::ConfigParam19(id)) if id == global_id as u32 => {}
@@ -332,9 +344,7 @@ impl PqVerificationContext {
         )?;
         for validator in &validators {
             budget.step()?;
-            if !matches!(validator.key, ValidatorKey::Pq(_)) {
-                fail!("PQ finality requires an entirely PQ governing subset");
-            }
+            check_governing_member(validator, policy_mask)?;
         }
         let identity = crate::session_identity::derive_session_from_decoded_bounded(
             global_id,
@@ -402,8 +412,9 @@ impl PqVerificationContext {
             block_id.shard().workchain_id(),
             catchain_seqno,
         )?;
-        if validators.iter().any(|v| !matches!(v.key, ValidatorKey::Pq(_))) {
-            fail!("PQ finality requires an entirely PQ governing subset");
+        let policy_mask = config.consensus_signature_policy_mask()?;
+        for validator in &validators {
+            check_governing_member(validator, policy_mask)?;
         }
         let identity = derive_session_from_config(
             global_id,
