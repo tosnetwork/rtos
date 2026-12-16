@@ -696,7 +696,7 @@ fn key_block_answers_follow_the_reference_requester() {
         let answer = WireProfile::T0
             .deserialize_value::<KeyBlocks>(&hex_bytes(cpp_value(CPP_TL, key)))
             .unwrap();
-        match next_key_block_ids(answer) {
+        match next_key_block_ids(answer, 8) {
             Ok(blocks) => {
                 assert!(ok, "{key} must be refused");
                 assert_eq!(blocks.len(), 1);
@@ -704,6 +704,16 @@ fn key_block_answers_follow_the_reference_requester() {
             Err(_) => assert!(!ok, "{key} must be accepted"),
         }
     }
+
+    let answer = || {
+        WireProfile::T0
+            .deserialize_value::<KeyBlocks>(&hex_bytes(cpp_value(CPP_TL, "keyBlocks.10")))
+            .unwrap()
+    };
+    assert!(next_key_block_ids(answer(), 0).is_err());
+    let mut empty = answer().only();
+    empty.blocks.clear();
+    assert!(next_key_block_ids(empty.into_boxed(), 0).unwrap().is_empty());
 }
 
 // ------------------------------------------------------------ A3-12 admission

@@ -92,10 +92,16 @@ impl std::error::Error for BoundedBocDecodeRejected {}
 /// The key blocks of a getNextKeyBlockIds answer. An answer with the error
 /// flag is "not ready" as a whole and its block list is discarded; the
 /// incomplete flag only says that the list is short.
-pub(crate) fn next_key_block_ids(answer: KeyBlocks) -> Result<Vec<BlockIdExt>> {
+pub(crate) fn next_key_block_ids(answer: KeyBlocks, limit: usize) -> Result<Vec<BlockIdExt>> {
     let answer = answer.only();
     if answer.error.into() {
         fail!("the answer carries the error flag");
+    }
+    if answer.blocks.len() > limit {
+        fail!(
+            "the answer contains {} key blocks, exceeding the requested limit {limit}",
+            answer.blocks.len()
+        );
     }
     Ok(answer.blocks)
 }
@@ -1715,9 +1721,32 @@ impl FullNodeOverlayClient {
     ) -> Result<Vec<BlockIdExt>> {
         let request =
             GetNextKeyBlockIds { block: block_id.clone(), max_size }.into_tl_object().into();
-        let (ids, peer): (KeyBlocks, _) =
-            self.client.send_adnl_query(&request, None, None, None).await?;
-        next_key_block_ids(ids)
+        let overlay = &self.client.network_context().stack.overlay;
+        let (ids, peer, limit) = if overlay.wire_profile() == rtos_api::WireProfile::T0 {
+            // Native caps this public-overlay query at one second and an 8 KiB
+            // response. Its provider interprets the request count as unsigned.
+            const TIMEOUT_MS: u64 = 1_000;
+            const RESPONSE_BYTES: usize = 8 << 10;
+            let (peer, _) = self.client.choose_peer(None).await?;
+            let raw = tokio::time::timeout(
+                std::time::Duration::from_millis(TIMEOUT_MS),
+                overlay.query_via_quic_bounded(
+                    peer.id(),
+                    &request,
+                    &KeyId::from_data(*self.client.id().data()),
+                    Some(TIMEOUT_MS),
+                    RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
+                ),
+            )
+            .await??
+            .ok_or_else(|| error!("No getNextKeyBlockIds reply from {}", peer.id()))?;
+            let answer = overlay.wire_profile().deserialize_value_bounded(&raw, RESPONSE_BYTES)?;
+            (answer, peer, (max_size as u32).min(8) as usize)
+        } else {
+            let (answer, peer) = self.client.send_adnl_query(&request, None, None, None).await?;
+            (answer, peer, usize::MAX)
+        };
+        next_key_block_ids(ids, limit)
             .map_err(|e| error!("getNextKeyBlockIds for {block_id} from {}: {e}", peer.id()))
     }
 
