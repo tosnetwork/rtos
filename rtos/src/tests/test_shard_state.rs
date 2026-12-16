@@ -120,7 +120,9 @@ async fn test_zerostate_cache_is_bound_to_pinned_identity() {
         if corrupt {
             assert!(result.unwrap_err().to_string().contains("pinned root hash"));
         } else {
-            assert_eq!(result.unwrap().id(), &id);
+            let result = result.unwrap();
+            assert_eq!(result.id(), &id);
+            assert!(result.is_applied());
         }
     }
     // Even a matching root must not hide inconsistent embedded metadata from
@@ -158,5 +160,15 @@ impl crate::engine_traits::EngineOperations for ZeroCacheEngine {
     }
     async fn load_state(&self, _: &BlockIdExt) -> Result<std::sync::Arc<ShardStateStuff>> {
         Ok(self.state.clone())
+    }
+
+    async fn set_applied(
+        &self,
+        handle: &std::sync::Arc<storage::block_handle_db::BlockHandle>,
+        mc_seq_no: u32,
+    ) -> Result<bool> {
+        assert_eq!(handle.id(), self.state.block_id());
+        assert_eq!(mc_seq_no, 0);
+        Ok(handle.set_block_applied())
     }
 }

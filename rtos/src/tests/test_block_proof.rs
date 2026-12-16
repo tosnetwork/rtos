@@ -399,7 +399,26 @@ async fn test_cold_boot_checkpoint_checks_cached_contents_against_local_pin() {
         // Its cache flags must never replace validation of actual proof content.
         let meta = storage::types::BlockMeta::for_import(900, 0, 0, true, true, false);
         let handle = handles.create_handle(pin.clone(), meta, None).unwrap().unwrap();
-        let engine = CheckpointCacheEngine { pin, handle, proof };
+        let engine = CheckpointCacheEngine { pin, handle, proof, cached: true };
+        if mutation == 0 {
+            let download_handles =
+                crate::collator_test_bundle::create_block_handle_storage(None).unwrap();
+            let download_handle = download_handles
+                .create_handle(
+                    id.clone(),
+                    storage::types::BlockMeta::from_block(&block).unwrap(),
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+            let download =
+                CheckpointCacheEngine { handle: download_handle, cached: false, ..engine.clone() };
+            let (handle, zero, proof) = crate::boot::run_cold(&download).await.unwrap();
+            assert_eq!(handle.id(), &id);
+            assert!(!handle.is_applied());
+            assert!(zero.is_none());
+            assert_eq!(proof.unwrap().id(), &id);
+        }
         let result = crate::boot::run_cold(&engine).await;
         if mutation == 0 {
             let (_, zero, proof) = result.unwrap();
@@ -411,10 +430,12 @@ async fn test_cold_boot_checkpoint_checks_cached_contents_against_local_pin() {
     }
 }
 
+#[derive(Clone)]
 struct CheckpointCacheEngine {
     pin: rtos_block::BlockIdExt,
     handle: std::sync::Arc<storage::block_handle_db::BlockHandle>,
     proof: BlockProofStuff,
+    cached: bool,
 }
 #[async_trait::async_trait]
 impl crate::engine_traits::EngineOperations for CheckpointCacheEngine {
@@ -428,7 +449,7 @@ impl crate::engine_traits::EngineOperations for CheckpointCacheEngine {
         &self,
         _: &rtos_block::BlockIdExt,
     ) -> rtos_block::Result<Option<std::sync::Arc<storage::block_handle_db::BlockHandle>>> {
-        Ok(Some(self.handle.clone()))
+        Ok(self.cached.then(|| self.handle.clone()))
     }
     async fn load_block_proof(
         &self,
@@ -436,6 +457,35 @@ impl crate::engine_traits::EngineOperations for CheckpointCacheEngine {
         _: bool,
     ) -> rtos_block::Result<BlockProofStuff> {
         Ok(self.proof.clone())
+    }
+    async fn download_block_proof(
+        &self,
+        id: &rtos_block::BlockIdExt,
+        _: bool,
+        _: bool,
+    ) -> rtos_block::Result<BlockProofStuff> {
+        assert_eq!(id, self.proof.id());
+        assert!(!self.cached);
+        Ok(self.proof.clone())
+    }
+    async fn store_block_proof(
+        &self,
+        id: &rtos_block::BlockIdExt,
+        _: Option<std::sync::Arc<storage::block_handle_db::BlockHandle>>,
+        proof: &BlockProofStuff,
+    ) -> rtos_block::Result<crate::internal_db::BlockResult> {
+        assert_eq!(id, self.handle.id());
+        assert_eq!(proof.id(), id);
+        Ok(crate::internal_db::BlockResult::with_status(
+            self.handle.clone(),
+            crate::internal_db::DataStatus::Updated,
+        ))
+    }
+    fn check_stop(&self) -> bool {
+        false
+    }
+    fn save_last_applied_mc_block_id(&self, id: &rtos_block::BlockIdExt) -> rtos_block::Result<()> {
+        panic!("cold proof persisted a LastMcBlockId before state admission: {id}");
     }
 }
 

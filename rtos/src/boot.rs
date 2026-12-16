@@ -41,7 +41,6 @@ pub(crate) async fn run_cold(
             fail!("Boot zerostate differs from the configured network anchor");
         }
         let handle = download_zerostate(engine, block_id).await?;
-        engine.save_last_applied_mc_block_id(&block_id)?;
         let zero_state = engine.load_state(handle.id()).await?;
         // Before its configuration authorizes any overlay or key-block history.
         admit_initial_state(&zero_state)?;
@@ -64,6 +63,7 @@ pub(crate) async fn run_cold(
                 }
             };
             proof.check_trusted_checkpoint(block_id)?;
+            CHECK!(handle.id() == block_id);
             CHECK!(handle.is_key_block()?);
             return Ok((handle, None, Some(proof)));
         }
@@ -89,7 +89,6 @@ pub(crate) async fn run_cold(
                         .ok_or_else(|| {
                             error!("INTERNAL ERROR: Bad result in store block proof {}", block_id)
                         })?;
-                    engine.save_last_applied_mc_block_id(handle.id())?;
                     break (handle, proof);
                 }
                 Err(err) => log::warn!(
@@ -120,7 +119,6 @@ pub(crate) async fn run_cold(
                                 block_id
                             )
                         })?;
-                    engine.save_last_applied_mc_block_id(handle.id())?;
                     break (handle, proof);
                 }
                 Err(err) => log::warn!(
@@ -138,6 +136,7 @@ pub(crate) async fn run_cold(
         futures_timer::Delay::new(Duration::from_secs(1)).await;
     };
 
+    CHECK!(handle.id() == block_id);
     CHECK!(handle.is_key_block()?);
     Ok((handle, None, Some(proof)))
 }
@@ -562,8 +561,12 @@ pub(crate) async fn download_zerostate(
 ) -> Result<Arc<BlockHandle>> {
     if let Some(handle) = engine.load_block_handle(block_id)? {
         if handle.has_state() {
+            CHECK!(handle.id() == block_id);
             let state = engine.load_state(block_id).await?;
             state.verify_zerostate(block_id)?;
+            if !handle.is_applied() {
+                engine.set_applied(&handle, 0).await?;
+            }
             return Ok(handle);
         }
     }
@@ -580,8 +583,8 @@ pub(crate) async fn download_zerostate(
                 }
                 log::info!(target: "boot", "zero state {} received", block_id);
                 let (_, handle) = engine.store_zerostate(state, &state_bytes).await?;
+                CHECK!(handle.id() == block_id);
                 engine.set_applied(&handle, 0).await?;
-                engine.save_last_applied_mc_block_id(handle.id())?;
                 return Ok(handle);
             }
             Err(err) => log::warn!(target: "boot", "download_zerostate error: {}", err),
@@ -630,7 +633,6 @@ pub(crate) async fn download_and_check_key_block_proof(
                 if handle.id() != block_id {
                     fail!("Stored key-block handle identity mismatch");
                 }
-                engine.save_last_applied_mc_block_id(handle.id())?;
                 return Ok((handle, next));
             }
             Err(err) => {
