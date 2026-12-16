@@ -217,6 +217,7 @@ async fn persistent_state_slices_follow_the_reference_requester() {
             size,
             &mut dest,
             &|| Ok(()),
+            rtos_api::WireProfile::Legacy,
             |offset, max_size, _attempt| {
                 requested.lock().unwrap().push((offset as i64, max_size as i64));
                 let bytes = misbehaving_slice(case, &state, offset, max_size);
@@ -245,6 +246,7 @@ async fn persistent_state_slice_transport_failures_are_retried_then_end_the_atte
         state.len(),
         &mut dest,
         &|| Ok(()),
+        rtos_api::WireProfile::Legacy,
         |offset, max_size, attempt| {
             calls.lock().unwrap().push(attempt);
             let bytes = state[offset..offset + max_size].to_vec();
@@ -267,6 +269,7 @@ async fn persistent_state_slice_transport_failures_are_retried_then_end_the_atte
         state.len(),
         &mut dest,
         &|| Ok(()),
+        rtos_api::WireProfile::Legacy,
         |_offset, limit, _attempt| {
             *calls.lock().unwrap() += 1;
             async move { Err(adnl::ResponseLimitExceeded { limit, actual: limit + 1 }.into()) }
@@ -275,6 +278,64 @@ async fn persistent_state_slice_transport_failures_are_retried_then_end_the_atte
     .await;
     assert!(result.is_err());
     assert_eq!(*calls.lock().unwrap(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_persistent_state_retries_only_two_timeouts() {
+    use std::{future::pending, time::Duration};
+    use tokio::time::Instant;
+
+    let block = cpp_chain("small", 1, -1, &[(3, 5)])[1].0.clone();
+    let id = PersistentStatePartId::WholeState(block);
+    let state = state_bytes(100);
+    for (timeouts, other_failure) in [(2, false), (3, false), (0, true)] {
+        let requests = std::sync::Mutex::new(Vec::new());
+        let mut dest = std::io::Cursor::new(Vec::new());
+        let result = crate::full_node::state_helper::download_slices(
+            &id,
+            state.len(),
+            &mut dest,
+            &|| Ok(()),
+            rtos_api::WireProfile::T0,
+            |offset, size, attempt| {
+                assert_eq!((offset, size), (0, state.len()));
+                requests.lock().unwrap().push((attempt, Instant::now()));
+                let answer = &state;
+                async move {
+                    if other_failure {
+                        fail!("provider closed the stream");
+                    }
+                    if attempt < timeouts {
+                        let timeout = tokio::time::timeout(Duration::ZERO, pending::<()>())
+                            .await
+                            .unwrap_err();
+                        return Err(timeout.into());
+                    }
+                    Ok(answer.clone())
+                }
+            },
+        )
+        .await;
+        let requests = requests.into_inner().unwrap();
+        if other_failure {
+            assert_eq!(requests.len(), 1);
+            assert!(result.is_err());
+        } else {
+            assert_eq!(requests.iter().map(|(attempt, _)| *attempt).collect::<Vec<_>>(), [0, 1, 2]);
+            for (attempt, times) in requests.windows(2).enumerate() {
+                let gap = times[1].1 - times[0].1;
+                assert!((Duration::from_secs(attempt as u64 + 1)
+                    ..Duration::from_secs(attempt as u64 + 2))
+                    .contains(&gap));
+            }
+            assert_eq!(result.is_ok(), timeouts == 2);
+        }
+        if result.is_ok() {
+            assert_eq!(dest.into_inner(), state);
+        } else {
+            assert!(dest.into_inner().is_empty());
+        }
+    }
 }
 
 /// A whole state over native QUIC using the reference fixture's small case.
