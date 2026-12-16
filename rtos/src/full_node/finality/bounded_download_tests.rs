@@ -113,6 +113,31 @@ async fn bounded_download_e2e_full_proof_and_compressed_exact_limits() {
             .unwrap();
         assert_eq!(actual.data(), proof.as_slice());
         assert_eq!(count(&pair), before + 2);
+
+        let cap = limits(proof.len(), block.len());
+        let history = HistoryReadBudget::new(HistoryReadLimits::default());
+        let graph = history.reserve_network_graph().unwrap();
+        let (historical_block, historical_proof) = client
+            .download_block_full_history(pair.master.id(), false, cap, history, graph)
+            .await
+            .unwrap();
+        assert_eq!(historical_block.id(), pair.master.id());
+        assert_eq!(historical_block.data(), block.as_slice());
+        assert_eq!(historical_proof.id(), pair.master.id());
+        assert_eq!(historical_proof.data(), proof.as_slice());
+        assert_eq!(count(&pair), before + 3);
+
+        let no_work =
+            HistoryReadBudget::new(HistoryReadLimits { steps: 0, ..HistoryReadLimits::default() });
+        let graph = no_work.reserve_network_graph().unwrap();
+        let error = client
+            .download_block_full_history(pair.master.id(), false, cap, no_work, graph)
+            .await
+            .err()
+            .expect("the shared historical work budget must reject decoding");
+        assert!(crate::history_read_budget::stops_fallback(&error), "{error:#}");
+        assert_eq!(count(&pair), before + 4);
+
         let (compressed, expanded) = compressed_bytes(&pair, &block, &proof);
         inject(&pair, compressed.clone());
         let mut cap = limits(proof.len(), block.len());
@@ -144,11 +169,15 @@ async fn bounded_download_e2e_declared_wire_and_graph_rejection() {
         let before_wire = count(&pair);
         let mut wire_cap = limits(proof.len(), block.len());
         wire_cap.wire_bytes = 32;
-        client
+        let error = client
             .download_block_full_bounded(pair.master.id(), false, wire_cap)
             .await
             .err()
             .expect("the QUIC envelope exceeds the wire cap");
+        assert!(
+            error.to_string().contains("QUIC stream read response: stream too long"),
+            "{error:#}"
+        );
         assert_eq!(count(&pair), before_wire + 1, "the caller owns retries");
         // serialize_bare() is historically named but writes a constructor.
         // The nested lowercase blockIdExt field is actually bare: use the
