@@ -11,5 +11,5 @@
     "use_quic": true
   },
   "auth_network_tag": "76b12fa4e8d1d6b2f8738db6350c388dd28ac69fbb8458199e08a928cfc8f96a",
-  "purpose": "Reference-parity admission probe above the advertised16 ceiling; not a version17 feature qualification."
+  "purpose": "Admission parity probe for v17 on the historical ae2f4f74 native binary with a version-16 ceiling."
 }
