@@ -15,7 +15,10 @@ use crate::{
     fail, hm_label,
     pq_bytes::{pack_pq_bytes, unpack_pq_bytes},
     read_single_root_boc,
-    validators::{ValidatorBaseInfo, ValidatorDescr, MLDSA44_ALGORITHM_ID},
+    validators::{
+        ValidatorBaseInfo, ValidatorDescr, MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID,
+        MLDSA87_ALGORITHM_ID,
+    },
     BuilderData, Cell, CellType, Deserializable, Ed25519KeyOption, HashmapE, HashmapType,
     IBitstring, KeyOption, Result, Serializable, SliceData, UInt256, ZeroizingBytes,
     ED25519_PUBLIC_KEY_LENGTH, ED25519_SIGNATURE_LENGTH,
@@ -871,8 +874,29 @@ impl Deserializable for BlockSignaturesSimplex {
 
 const BLOCK_SIGNATURES_SIMPLEX_PQ_TAG: u8 = 0x13;
 pub const PQ_SIGNATURE_BYTES: usize = 2420;
+pub const PQ_SIGNATURE_MAX_BYTES: usize = 4627;
 pub const PQ_SIGNATURE_MAX_SIGNERS: u32 = 400;
-pub const PQ_SIGNATURE_BOC_MAX_BYTES: usize = 1 << 20;
+pub const PQ_SIGNATURE_BOC_MAX_BYTES: usize = 2 << 20;
+
+/// Exact signature width in a known wire suite. This does not admit the suite
+/// to a validator set.
+pub fn consensus_signature_bytes(algorithm_id: u16) -> Option<usize> {
+    match algorithm_id {
+        MLDSA44_ALGORITHM_ID => Some(PQ_SIGNATURE_BYTES),
+        MLDSA65_ALGORITHM_ID => Some(3309),
+        MLDSA87_ALGORITHM_ID => Some(PQ_SIGNATURE_MAX_BYTES),
+        _ => None,
+    }
+}
+
+fn checked_consensus_signature_bytes(algorithm_id: u16) -> Result<usize> {
+    match consensus_signature_bytes(algorithm_id) {
+        Some(size) => Ok(size),
+        None => {
+            pq_reject(PqBlockSignatureReasonCode::UnsupportedAlgorithm, "unsupported algorithm")
+        }
+    }
+}
 const PQ_CANDIDATE_MAX_BYTES: usize = 1024;
 const PQ_CANDIDATE_MAX_CHAIN: usize = 16;
 const PQ_CANDIDATE_CHUNK_BYTES: usize = 127;
@@ -954,15 +978,9 @@ pub struct PqBlockSignaturePair {
 }
 
 impl PqBlockSignaturePair {
-    /// Fixed-suite field validation, without membership or cryptographic checks.
+    /// Suite field validation, without membership or cryptographic checks.
     pub fn validate(&self) -> Result<()> {
-        if self.algorithm_id != MLDSA44_ALGORITHM_ID {
-            return pq_reject(
-                PqBlockSignatureReasonCode::UnsupportedAlgorithm,
-                "unsupported algorithm",
-            );
-        }
-        if self.signature.len() != PQ_SIGNATURE_BYTES {
+        if self.signature.len() != checked_consensus_signature_bytes(self.algorithm_id)? {
             return pq_reject(PqBlockSignatureReasonCode::SignatureLength, "signature length");
         }
         Ok(())
@@ -974,7 +992,7 @@ impl Serializable for PqBlockSignaturePair {
         self.validate()?;
         self.validator_id.write_to(cell)?;
         self.algorithm_id.write_to(cell)?;
-        cell.checked_append_reference(pack_pq_bytes(&self.signature, PQ_SIGNATURE_BYTES)?)?;
+        cell.checked_append_reference(pack_pq_bytes(&self.signature, self.signature.len())?)?;
         Ok(())
     }
 }
@@ -983,14 +1001,9 @@ impl Deserializable for PqBlockSignaturePair {
     fn read_from(&mut self, cell: &mut SliceData) -> Result<()> {
         self.validator_id.read_from(cell)?;
         self.algorithm_id.read_from(cell)?;
-        if self.algorithm_id != MLDSA44_ALGORITHM_ID {
-            return pq_reject(
-                PqBlockSignatureReasonCode::UnsupportedAlgorithm,
-                "unsupported algorithm",
-            );
-        }
+        let expected = checked_consensus_signature_bytes(self.algorithm_id)?;
         let signature_cell = cell.checked_drain_reference()?;
-        self.signature = match unpack_pq_bytes(&signature_cell, PQ_SIGNATURE_BYTES) {
+        self.signature = match unpack_pq_bytes(&signature_cell, expected) {
             Ok(value) => value,
             Err(error) if error.to_string().contains("oversize") => {
                 return pq_reject(PqBlockSignatureReasonCode::SignatureLength, error.to_string())
@@ -1002,7 +1015,7 @@ impl Deserializable for PqBlockSignaturePair {
                 )
             }
         };
-        if self.signature.len() != PQ_SIGNATURE_BYTES {
+        if self.signature.len() != expected {
             return pq_reject(PqBlockSignatureReasonCode::SignatureLength, "signature length");
         }
         Ok(())
@@ -1222,15 +1235,7 @@ impl BlockSignaturesSimplexPq {
                 );
             }
 
-            if signature.algorithm_id != MLDSA44_ALGORITHM_ID {
-                return pq_reject(
-                    PqBlockSignatureReasonCode::UnsupportedAlgorithm,
-                    "unsupported algorithm",
-                );
-            }
-            if signature.signature.len() != PQ_SIGNATURE_BYTES {
-                return pq_reject(PqBlockSignatureReasonCode::SignatureLength, "signature length");
-            }
+            signature.validate()?;
             let Some(validator) = validators
                 .iter()
                 .find(|validator| validator.validator_id == signature.validator_id)

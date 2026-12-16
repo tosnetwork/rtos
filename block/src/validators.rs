@@ -138,10 +138,22 @@ that the C++ side rejects; it has been removed so both implementations accept
 exactly the same constructors.
 */
 
-/// The one consensus signature suite admitted at genesis. Mirrors `PQAlgorithmId` in
-/// crypto/pq/pq-consensus.h.
+/// The consensus signature suite admitted at genesis.
 pub const MLDSA44_ALGORITHM_ID: u16 = 1;
 pub const MLDSA44_PUBLIC_KEY_BYTES: usize = 1312;
+pub const MLDSA65_ALGORITHM_ID: u16 = 5;
+pub const MLDSA65_PUBLIC_KEY_BYTES: usize = 1952;
+pub const MLDSA87_ALGORITHM_ID: u16 = 6;
+pub const MLDSA87_PUBLIC_KEY_BYTES: usize = 2592;
+
+pub fn consensus_public_key_bytes(algorithm_id: u16) -> Option<usize> {
+    match algorithm_id {
+        MLDSA44_ALGORITHM_ID => Some(MLDSA44_PUBLIC_KEY_BYTES),
+        MLDSA65_ALGORITHM_ID => Some(MLDSA65_PUBLIC_KEY_BYTES),
+        MLDSA87_ALGORITHM_ID => Some(MLDSA87_PUBLIC_KEY_BYTES),
+        _ => None,
+    }
+}
 
 /// Frozen domain for the consensus key identity. Must stay byte-identical to
 /// `key_id_domain` in crypto/pq/pq-consensus.h, since both derive the same identity.
@@ -157,13 +169,11 @@ pub fn derive_consensus_key_id(algorithm_id: u16, public_key: &[u8]) -> UInt256 
     UInt256::from(sha256_digest(&preimage))
 }
 
-/// Admitted-suite derivation, matching C++ derive_key_id. The raw commitment
-/// above remains available for decoding and diagnosing unadmitted descriptors.
+/// Derive the commitment for a known suite and its exact public-key width.
+/// Validator admission is checked by the caller against the active policy.
 pub fn try_derive_consensus_key_id(algorithm_id: u16, public_key: &[u8]) -> Option<UInt256> {
-    if algorithm_id != MLDSA44_ALGORITHM_ID || public_key.len() != MLDSA44_PUBLIC_KEY_BYTES {
-        return None;
-    }
-    Some(derive_consensus_key_id(algorithm_id, public_key))
+    let expected = consensus_public_key_bytes(algorithm_id)?;
+    (public_key.len() == expected).then(|| derive_consensus_key_id(algorithm_id, public_key))
 }
 
 /// The post-quantum consensus key a validator currently holds.
@@ -174,8 +184,7 @@ pub fn try_derive_consensus_key_id(algorithm_id: u16, public_key: &[u8]) -> Opti
 /// with it, which is the whole reason the two are kept apart.
 ///
 /// `key_id` must equal the frozen derivation over `algorithm_id` and `public_key`.
-/// The suite key is 1312 bytes for ML-DSA-44, far past what fits inline, so on the
-/// wire it travels through the canonical bounded-bytes cell encoding.
+/// PQ keys exceed a cell's inline space and use the canonical bounded-bytes encoding.
 #[derive(Clone, Debug, Eq, PartialEq, Default)]
 pub struct PqConsensusKey {
     pub algorithm_id: u16,
@@ -316,11 +325,8 @@ impl ValidatorDescr {
         }
     }
 
-    /// Everything a descriptor must satisfy before it can take part in consensus.
-    ///
-    /// The node applies the same rules when it decodes a validator set, and a set that
-    /// one implementation accepts while the other refuses is a split waiting to happen,
-    /// so these are checked here rather than left to whichever caller remembers.
+    /// Validate consensus key material and membership fields independently of the
+    /// governing configuration. The active suite policy is checked by the consumer.
     pub fn validate_consensus(&self) -> Result<()> {
         // A member with no stake cannot be part of a quorum.
         if self.weight == 0 {
@@ -329,15 +335,11 @@ impl ValidatorDescr {
         match &self.key {
             ValidatorKey::Ed25519(_) => Ok(()),
             ValidatorKey::Pq(key) => {
-                if key.algorithm_id != MLDSA44_ALGORITHM_ID {
-                    fail!("validator descriptor names an unadmitted consensus algorithm")
-                }
-                if key.public_key.len() != MLDSA44_PUBLIC_KEY_BYTES {
-                    fail!("post-quantum consensus key has the wrong length")
-                }
-                // The declared key identity must be the one this key derives, otherwise a
-                // descriptor could claim an identity its key does not back.
-                if derive_consensus_key_id(key.algorithm_id, &key.public_key) != key.key_id {
+                let Some(key_id) = try_derive_consensus_key_id(key.algorithm_id, &key.public_key)
+                else {
+                    fail!("unknown consensus suite or wrong public-key length");
+                };
+                if key_id != key.key_id {
                     fail!("declared key identity is not the one the public key derives")
                 }
                 if self.validator_id.is_zero() {
@@ -506,6 +508,8 @@ pub struct ValidatorSet {
     total_weight: u64,
     cc_seqno: u32,             // is never used
     list: Vec<ValidatorDescr>, //ValidatorDescriptions,
+    pq_suite_mask: u8,
+    has_classical_validators: bool,
 }
 
 #[derive(Eq, PartialEq, Debug)]
@@ -531,6 +535,10 @@ impl Ord for IncludedValidatorWeight {
 
 /// Validate identities and weights before constructing a governing set or subset.
 pub fn validate_validator_list(list: &[ValidatorDescr]) -> Result<u64> {
+    validate_validator_membership(list).map(|(weight, _, _)| weight)
+}
+
+fn validate_validator_membership(list: &[ValidatorDescr]) -> Result<(u64, u8, bool)> {
     if list.is_empty() || list.len() > u16::MAX as usize {
         fail!("invalid validator count");
     }
@@ -538,8 +546,14 @@ pub fn validate_validator_list(list: &[ValidatorDescr]) -> Result<u64> {
     let mut key_ids = std::collections::HashSet::new();
     let mut addresses = std::collections::HashSet::new();
     let mut total = 0;
+    let mut suites = 0;
+    let mut has_classical = false;
     for validator in list {
         validator.validate_consensus()?;
+        match &validator.key {
+            ValidatorKey::Ed25519(_) => has_classical = true,
+            ValidatorKey::Pq(key) => suites |= crate::consensus_suite_bit(key.algorithm_id),
+        }
         if !identities.insert(validator.validator_id()?) {
             fail!("duplicate validator identity");
         }
@@ -553,7 +567,7 @@ pub fn validate_validator_list(list: &[ValidatorDescr]) -> Result<u64> {
         }
         total = crate::checked_add_validator_weight(total, validator.weight)?;
     }
-    Ok(total)
+    Ok((total, suites, has_classical))
 }
 
 impl ValidatorSet {
@@ -563,7 +577,8 @@ impl ValidatorSet {
         main: u16,
         mut list: Vec<ValidatorDescr>,
     ) -> Result<Self> {
-        let total_weight = validate_validator_list(&list)?;
+        let (total_weight, pq_suite_mask, has_classical_validators) =
+            validate_validator_membership(&list)?;
         let mut prefix = 0;
         for descr in &mut list {
             descr.prev_weight_sum = prefix;
@@ -577,6 +592,8 @@ impl ValidatorSet {
             total_weight,
             cc_seqno: 0,
             list,
+            pq_suite_mask,
+            has_classical_validators,
         })
     }
 
@@ -626,6 +643,10 @@ impl ValidatorSet {
 
     pub fn list(&self) -> &[ValidatorDescr] {
         &self.list
+    }
+
+    pub(crate) fn consensus_suite_summary(&self) -> (u8, bool) {
+        (self.pq_suite_mask, self.has_classical_validators)
     }
 
     pub fn validator_by_pub_key(&self, pub_key: &[u8; 32]) -> Option<&ValidatorDescr> {
@@ -844,7 +865,8 @@ impl Deserializable for ValidatorSet {
             total_weight = crate::checked_add_validator_weight(total_weight, val.weight)?;
             self.list.push(val);
         }
-        validate_validator_list(&self.list)?;
+        (_, self.pq_suite_mask, self.has_classical_validators) =
+            validate_validator_membership(&self.list)?;
         if tag == VALIDATOR_SET_TAG {
             self.total_weight = total_weight;
         } else if self.total_weight != total_weight {

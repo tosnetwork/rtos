@@ -593,6 +593,7 @@ declare_counted!(
         wire_profile: rtos_api::WireProfile,
         clock: Arc<dyn BroadcastClock>,
         broadcast_transport: Option<Arc<dyn OverlayBroadcastTransport>>,
+        ordinary_broadcast_quic: bool,
         flags: u8,
         hops: Option<u8>,
         // All known peers in overlay (for private overlay - all peers except ourself)
@@ -975,6 +976,12 @@ impl Overlay {
         neighbours: &[Arc<KeyId>],
         method: &BroadcastSendMethod,
     ) -> Result<()> {
+        let method = if self.ordinary_broadcast_quic && matches!(method, BroadcastSendMethod::Fast)
+        {
+            &BroadcastSendMethod::OrdinaryQuic
+        } else {
+            method
+        };
         log::trace!(
             target: TARGET,
             "Broadcast {} part {seqno} via {method} {} bytes to overlay {}, {} neighbours",
@@ -1013,7 +1020,7 @@ impl Overlay {
                     if let Some(transport) = &self.broadcast_transport {
                         let method = match method {
                             BroadcastSendMethod::Fast => BroadcastTransportMethod::Datagram,
-                            BroadcastSendMethod::Safe => BroadcastTransportMethod::Stream,
+                            BroadcastSendMethod::Safe | BroadcastSendMethod::OrdinaryQuic => BroadcastTransportMethod::Stream,
                             BroadcastSendMethod::TwostepUnreliable => BroadcastTransportMethod::Sender { reliable: false },
                             BroadcastSendMethod::TwostepReliable => BroadcastTransportMethod::Sender { reliable: true },
                         };
@@ -1022,10 +1029,16 @@ impl Overlay {
                         );
                     }
                     Ok(match method {
+                        BroadcastSendMethod::OrdinaryQuic => {
+                            let Some(quic) = &self.quic else {
+                                fail!("QUIC sender is not set in overlay {}", self.overlay_id);
+                            };
+                            quic.message(data.object.to_vec(), Some(&self.adnl), peers).await.err()
+                        }
                         BroadcastSendMethod::Fast | BroadcastSendMethod::TwostepUnreliable => self.adnl
                             .send_custom_get_status(data, peers, AdnlSendMethod::Fast).await.err(),
                         BroadcastSendMethod::TwostepReliable => {
-                            if let Some(quic) = &self.quic {
+                            if let Some(quic) = self.quic.as_ref().filter(|_| self.overlay_type.quic_requested()) {
                                 quic.message(data.object.to_vec(), Some(&self.adnl), peers).await.err()
                             } else if let Some(rldp) = &self.rldp {
                                 rldp.message(data, peers, true, None).await.err()
@@ -1682,6 +1695,7 @@ pub struct OverlayNode {
     wire_profile: rtos_api::WireProfile,
     clock: Arc<dyn BroadcastClock>,
     broadcast_transport: OnceLock<Arc<dyn OverlayBroadcastTransport>>,
+    ordinary_broadcast_quic: OnceLock<()>,
     adnl: Arc<AdnlNode>,
     consumers: lockfree::map::Map<Arc<OverlayShortId>, ConsumerObject>,
     node_key: Arc<dyn KeyOption>,
@@ -1790,6 +1804,7 @@ impl OverlayNode {
             wire_profile,
             clock,
             broadcast_transport: OnceLock::new(),
+            ordinary_broadcast_quic: OnceLock::new(),
             adnl,
             consumers: lockfree::map::Map::new(),
             node_key,
@@ -1840,6 +1855,23 @@ impl OverlayNode {
         self.broadcast_transport
             .set(transport)
             .map_err(|_| error!("Broadcast transport is already bound"))
+    }
+
+    /// Route ordinary T0 simple and FEC broadcasts over the owned QUIC
+    /// channel. Select this before creating any overlay generation.
+    pub fn use_quic_for_ordinary_broadcasts(&self) -> Result<()> {
+        let _generation = self.generations.lock().unwrap();
+        if self.wire_profile != rtos_api::WireProfile::T0 {
+            fail!("Ordinary broadcast QUIC routing requires T0");
+        }
+        if self.overlays.iter().next().is_some() {
+            fail!("Configure ordinary broadcast QUIC before creating overlays");
+        }
+        if self.quic.get().is_none() && self.broadcast_transport.get().is_none() {
+            fail!("Configure a QUIC sender before enabling ordinary broadcast QUIC");
+        }
+        self.ordinary_broadcast_quic.get_or_init(|| ());
+        Ok(())
     }
 
     /// Add overlay data consumer
@@ -2870,10 +2902,16 @@ impl OverlayNode {
             penalty: 1,
             to_block: Self::MAX_FAIL_COUNT,
         };
-        let quic = if overlay_type.quic_requested() { self.quic.get().cloned() } else { None };
+        let ordinary_broadcast_quic = self.ordinary_broadcast_quic.get().is_some();
+        let quic = if ordinary_broadcast_quic || overlay_type.quic_requested() {
+            self.quic.get().cloned()
+        } else {
+            None
+        };
         let overlay = Overlay {
             clock: self.clock.clone(),
             broadcast_transport: self.broadcast_transport.get().cloned(),
+            ordinary_broadcast_quic,
             consumer: OnceLock::new(),
             tasks: AdnlTasks::with_runtime(
                 params.runtime.clone().unwrap_or_else(tokio::runtime::Handle::current),

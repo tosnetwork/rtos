@@ -1,7 +1,9 @@
 // Copyright 2026 TOS Blockchain Teams. SPDX-License-Identifier: GPL-3.0-only
 //! Consensus identity is distinct from the key used by the network transport.
 use crate::{PublicKey, PublicKeyHash, Result};
-use rtos_block::{fail, KeyId, PqConsensusKey, UInt256, ValidatorDescr, ValidatorKey};
+use rtos_block::{
+    fail, KeyId, PqConsensusKey, UInt256, ValidatorDescr, ValidatorKey, MLDSA44_ALGORITHM_ID,
+};
 
 #[derive(Clone, Debug)]
 pub enum ValidatorIdentity {
@@ -27,6 +29,9 @@ impl ValidatorIdentity {
         let ValidatorKey::Pq(key) = &descriptor.key else {
             fail!("PQ consensus descriptor required");
         };
+        if key.algorithm_id != MLDSA44_ALGORITHM_ID {
+            fail!("live Simplex verifier supports only ML-DSA-44");
+        }
         Ok(Self::Pq(PqValidatorIdentity {
             validator_id: KeyId::from_data(*descriptor.validator_id()?.as_array()),
             key: key.clone(),

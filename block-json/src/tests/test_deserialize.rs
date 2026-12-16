@@ -1024,6 +1024,27 @@ fn test_pq_block_proof_json_round_trip_and_no_classical_fallback() {
     let mut bad = json.clone();
     bad.insert("sig_count".into(), serde_json::json!(401));
     assert!(parse(&bad).is_err());
+
+    let Some(BlockSignaturesVariant::SimplexPq(pq)) = proof.signatures.as_mut() else {
+        unreachable!();
+    };
+    for (index, algorithm_id) in
+        [rtos_block::MLDSA65_ALGORITHM_ID, rtos_block::MLDSA87_ALGORITHM_ID].into_iter().enumerate()
+    {
+        pq.signatures.push(rtos_block::PqBlockSignaturePair {
+            validator_id: UInt256::from([0x65 + index as u8; 32]),
+            algorithm_id,
+            signature: vec![0x51; rtos_block::consensus_signature_bytes(algorithm_id).unwrap()],
+        });
+    }
+    pq.sig_count += 2;
+    let json = crate::db_serialize_block_proof("_id", &proof).unwrap();
+    let parsed = parse_block_proof(&json, proof.proof_for.file_hash.clone()).unwrap();
+    assert_eq!(parsed.signatures, proof.signatures);
+
+    let mut bad = Value::Object(json);
+    bad["signatures"][1]["algorithm_id"] = serde_json::json!(rtos_block::MLDSA87_ALGORITHM_ID);
+    assert!(parse_block_proof(bad.as_object().unwrap(), proof.proof_for.file_hash.clone()).is_err());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: LGPL-2.0-or-later
 #[path = "common/pq_finality.rs"]
 mod fixture;
-use rtos_api::pq_finality::PqVerificationContext;
+use rtos_api::pq_finality::{PqSessionContext, PqVerificationContext};
 use rtos_block::{config_read_budget::ConfigReadBudget, *};
 use std::sync::Mutex;
 const DOMAIN: &str = "TOS-CONSENSUS-SIMPLEX-v1";
@@ -54,6 +54,64 @@ fn context(config: &ConfigParams, budget: &Budget) -> Result<PqVerificationConte
         budget,
     )
 }
+#[test]
+fn live_snapshot_without_policy_keeps_genesis_suite() {
+    let config = fixture::config();
+    let proof_context = fixture::context(&config);
+    let mut members = config.validator_set().unwrap().list().to_vec();
+    let public_key = vec![0; MLDSA65_PUBLIC_KEY_BYTES];
+    members[0].key = ValidatorKey::Pq(PqConsensusKey {
+        algorithm_id: MLDSA65_ALGORITHM_ID,
+        key_id: derive_consensus_key_id(MLDSA65_ALGORITHM_ID, &public_key),
+        public_key,
+    });
+    members[0].validate_consensus().unwrap();
+    let session = proof_context.expected_session_id();
+    assert!(PqSessionContext::from_authenticated_session_members(
+        session.clone(),
+        ShardIdent::masterchain(),
+        7,
+        members.clone(),
+    )
+    .is_err());
+    assert!(PqSessionContext::from_authenticated_session_members_bounded(
+        session.clone(),
+        ShardIdent::masterchain(),
+        7,
+        members,
+        &Budget::ample(),
+    )
+    .is_err());
+}
+
+#[test]
+fn authenticated_subset_verifies_when_key_block_proof_omits_policy() {
+    let mut config = fixture::config();
+    let policy = PqConsensusPolicy { suites: 1 };
+    let policy_cell = policy.serialize().unwrap();
+    config.set_config(ConfigParamEnum::ConfigParam49(policy)).unwrap();
+    config
+        .set_config(ConfigParamEnum::ConfigParam8(ConfigParam8 {
+            global_version: GlobalVersion { version: 17, capabilities: 0 },
+        }))
+        .unwrap();
+    assert_eq!(config.consensus_signature_policy_mask().unwrap(), 1);
+    let root = config.serialize().unwrap();
+    let proof = MerkleProof::create(&root, |hash| hash != policy_cell.repr_hash()).unwrap();
+    let disclosed = proof.proof.virtualize(1);
+    assert_eq!(disclosed.repr_hash(), root.repr_hash());
+    let partial = ConfigParams::construct_from_cell(disclosed).unwrap();
+    assert!(partial.consensus_signature_policy_mask().is_err());
+
+    let carrier = fixture::signed(&[0, 1], "finalize", DOMAIN);
+    let expected = fixture::context(&config).verify_final(&carrier).unwrap().weight();
+    let ordinary = fixture::context(&partial);
+    assert_eq!(ordinary.verify_final(&carrier).unwrap().weight(), expected);
+    let budget = Budget::ample();
+    let bounded = context(&partial, &budget).unwrap();
+    assert_eq!(bounded.verify_final_bounded(&carrier, &budget).unwrap().weight(), expected);
+}
+
 #[test]
 fn pq_bounded_context_ignores_unused_malformed_previous_next_sets() {
     let mut config = fixture::config();

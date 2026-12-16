@@ -10,8 +10,10 @@ use crate::{
 use rtos_block::{
     checked_validator_weight_sum,
     config_read_budget::{self as cb, ConfigReadBudget},
-    error, fail, has_quorum, BlockIdExt, BlockSignaturesSimplexPq, ConfigParamEnum, ConfigParams,
-    PqBlockValidatorWeight, Result, Serializable, UInt256, ValidatorDescr, ValidatorKey,
+    consensus_suite_bit, error, fail, has_quorum, BlockIdExt, BlockSignaturesSimplexPq,
+    ConfigParamEnum, ConfigParams, PqBlockSignaturePair, PqBlockValidatorWeight, PqConsensusKey,
+    Result, Serializable, UInt256, ValidatorDescr, ValidatorKey, MLDSA44_ALGORITHM_ID,
+    MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID,
 };
 use std::{collections::HashMap, io::Cursor};
 
@@ -63,19 +65,49 @@ pub use explicit::{
     ExplicitFinalityBlock, ExplicitPqFinalityContext, ExplicitPqSignatureSet, FinalityRefusal,
 };
 
+fn verify_signature(
+    message: &[u8],
+    signature: &PqBlockSignaturePair,
+    key: &PqConsensusKey,
+) -> Result<()> {
+    if signature.algorithm_id != key.algorithm_id {
+        fail!("PQ signature algorithm does not match the governing signer key");
+    }
+    let valid = match key.algorithm_id {
+        MLDSA44_ALGORITHM_ID => {
+            rtos_pq_crypto::verify_simplex(message, &signature.signature, &key.public_key)?
+        }
+        MLDSA65_ALGORITHM_ID => rtos_pq_crypto::mldsa65::verify(
+            message,
+            rtos_pq_crypto::SIMPLEX_CONTEXT,
+            &signature.signature,
+            &key.public_key,
+        )?,
+        MLDSA87_ALGORITHM_ID => rtos_pq_crypto::mldsa87::verify(
+            message,
+            rtos_pq_crypto::SIMPLEX_CONTEXT,
+            &signature.signature,
+            &key.public_key,
+        )?,
+        _ => fail!("PQ governing signer key has an unsupported algorithm"),
+    };
+    if !valid {
+        fail!("PQ invalid final signature from {}", signature.validator_id);
+    }
+    Ok(())
+}
+
 // Shared by admitted on-chain finality and explicit verification contexts.
 // All signers are checked, including signatures after a sufficient quorum.
 fn verify_all_signatures(
     message: &[u8],
-    signatures: &[rtos_block::PqBlockSignaturePair],
-    members: &HashMap<UInt256, &rtos_block::PqConsensusKey>,
+    signatures: &[PqBlockSignaturePair],
+    members: &HashMap<UInt256, &PqConsensusKey>,
 ) -> Result<()> {
     for signature in signatures {
         let key =
             members.get(&signature.validator_id).ok_or_else(|| error!("PQ unknown signer"))?;
-        if !rtos_pq_crypto::verify_simplex(message, &signature.signature, &key.public_key)? {
-            fail!("PQ invalid final signature from {}", signature.validator_id);
-        }
+        verify_signature(message, signature, key)?;
     }
     Ok(())
 }
@@ -92,6 +124,21 @@ pub struct PqVerificationContext {
     validators: Vec<ValidatorDescr>,
 }
 
+fn pq_proof_member(member: &ValidatorDescr) -> Result<&PqConsensusKey> {
+    let ValidatorKey::Pq(key) = &member.key else {
+        fail!("PQ finality requires an entirely PQ governing subset");
+    };
+    Ok(key)
+}
+
+fn check_governing_member(member: &ValidatorDescr, policy_mask: u8) -> Result<()> {
+    let key = pq_proof_member(member)?;
+    if policy_mask & consensus_suite_bit(key.algorithm_id) == 0 {
+        fail!("PQ governing subset uses a disabled consensus suite");
+    }
+    Ok(())
+}
+
 /// Immutable membership and session identity supplied by the authenticated session
 /// manager. This validates consistency; it does not authenticate its caller.
 #[derive(Clone, Debug)]
@@ -106,6 +153,8 @@ pub struct PqSessionContext {
 impl PqSessionContext {
     /// `session_id` and `validators` must be the manager's authenticated, frozen
     /// governing-session snapshot, never values extracted from a peer carrier.
+    /// This live Simplex path uses the genesis suite until it receives the
+    /// signature suite policy from the governing configuration.
     pub fn from_authenticated_session_members(
         session_id: UInt256,
         shard: rtos_block::ShardIdent,
@@ -113,8 +162,9 @@ impl PqSessionContext {
         validators: Vec<ValidatorDescr>,
     ) -> Result<Self> {
         rtos_block::validate_validator_list(&validators)?;
-        if validators.iter().any(|v| !matches!(v.key, ValidatorKey::Pq(_))) {
-            fail!("PQ session requires an entirely PQ governing subset");
+        let live_suite = consensus_suite_bit(MLDSA44_ALGORITHM_ID);
+        for validator in &validators {
+            check_governing_member(validator, live_suite)?;
         }
         let subset_hash =
             rtos_block::ValidatorSet::calc_subset_hash_short(&validators, catchain_seqno)?;
@@ -130,11 +180,10 @@ impl PqSessionContext {
     ) -> Result<Self> {
         let total_weight =
             rtos_block::validators::validate_validator_list_bounded(&validators, budget)?;
-        for v in &validators {
+        let live_suite = consensus_suite_bit(MLDSA44_ALGORITHM_ID);
+        for validator in &validators {
             budget.step()?;
-            if !matches!(v.key, ValidatorKey::Pq(_)) {
-                fail!("PQ session requires an entirely PQ governing subset");
-            }
+            check_governing_member(validator, live_suite)?;
         }
         budget.workspace(12 + validators.len() * 104)?;
         rtos_block::config_read_budget::steps(budget, validators.len())?;
@@ -273,8 +322,9 @@ impl PqVerificationContext {
         )
     }
 
-    /// Same governing inputs as the ordinary path; unused previous/next sets
-    /// are not decoded. The caller retains ownership of this cumulative budget.
+    /// The proof uses the suites in the authenticated governing subset, which
+    /// can be disclosed without CP49. Full configuration validation applies
+    /// suite admission before committing the set. The caller owns the budget.
     pub fn from_governing_config_bounded(
         global_id: i32,
         config: &ConfigParams,
@@ -301,9 +351,7 @@ impl PqVerificationContext {
         )?;
         for validator in &validators {
             budget.step()?;
-            if !matches!(validator.key, ValidatorKey::Pq(_)) {
-                fail!("PQ finality requires an entirely PQ governing subset");
-            }
+            pq_proof_member(validator)?;
         }
         let identity = crate::session_identity::derive_session_from_decoded_bounded(
             global_id,
@@ -371,8 +419,10 @@ impl PqVerificationContext {
             block_id.shard().workchain_id(),
             catchain_seqno,
         )?;
-        if validators.iter().any(|v| !matches!(v.key, ValidatorKey::Pq(_))) {
-            fail!("PQ finality requires an entirely PQ governing subset");
+        // A governing key-block proof retains the authenticated validator subset.
+        // Its descriptors provide the signature suites even when CP49 is pruned.
+        for validator in &validators {
+            pq_proof_member(validator)?;
         }
         let identity = derive_session_from_config(
             global_id,
@@ -471,13 +521,11 @@ impl PqVerificationContext {
                 }
             }
             let key = found.ok_or_else(|| error!("PQ unknown signer"))?;
-            // One admission per complete fixed-parameter ML-DSA-44 verification.
+            // One admission per complete verification with the governing suite.
             // The backend borrows exact-width key/signature slices and has no
             // input-sized Rust allocations. Every supplied signer is verified.
             budget.step()?;
-            if !rtos_pq_crypto::verify_simplex(&message, &signature.signature, &key.public_key)? {
-                fail!("PQ invalid final signature from {}", signature.validator_id);
-            }
+            verify_signature(&message, signature, key)?;
         }
         if !has_quorum(weight, self.total_weight) {
             fail!("PQ insufficient verified weight: {weight} of {}", self.total_weight);

@@ -20,9 +20,10 @@ pub(crate) const PARAM_VISIT_BUDGET: u32 = 1024;
 pub(crate) const CONFIG_SHAPE_VISIT_BUDGET: u32 = 10000;
 
 /// Every parameter index the schema defines.
-pub const SCHEMA_CONFIG_PARAMS: [u32; 50] = [
+pub const SCHEMA_CONFIG_PARAMS: [u32; 52] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40, 43, 44, 45, 48, 71, 72, 73, 79, 81, 82, 83, 84,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 39, 40, 43, 44, 45, 48, 49, 50, 71, 72, 73, 79, 81, 82,
+    83, 84,
 ];
 
 #[derive(Clone, Copy)]
@@ -526,6 +527,10 @@ impl Walker {
                     && self.hashmap_e(slice, 8, Leaf::Bits(32))
                     && skip(slice, 256)
             }
+            // pq_consensus_policy_v1#a2 suites:uint8
+            49 => tag(slice, 8, 0xa2) && skip(slice, 8),
+            // pq_consensus_retirement_v1#a3 sequence:uint64 suites:uint8 acknowledged:Bool
+            50 => tag(slice, 8, 0xa3) && skip(slice, 73),
             // oracle_bridge_params#_ bridge_address:bits256 oracle_mutlisig_address:bits256
             //   oracles:(HashmapE 256 uint256) external_chain_address:bits256
             71..=73 => {

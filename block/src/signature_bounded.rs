@@ -182,15 +182,7 @@ impl BlockSignaturesSimplexPq {
         }
         for (i, signature) in self.signatures.iter().enumerate() {
             budget.step()?;
-            if signature.algorithm_id != MLDSA44_ALGORITHM_ID {
-                return pq_reject(
-                    PqBlockSignatureReasonCode::UnsupportedAlgorithm,
-                    "unsupported algorithm",
-                );
-            }
-            if signature.signature.len() != PQ_SIGNATURE_BYTES {
-                return pq_reject(PqBlockSignatureReasonCode::SignatureLength, "signature length");
-            }
+            signature.validate()?;
             for prior in &self.signatures[..i] {
                 budget.step()?;
                 if prior.validator_id == signature.validator_id {
@@ -203,13 +195,19 @@ impl BlockSignaturesSimplexPq {
         }
         self.candidate_bytes_bounded(budget)?;
         // The canonical serializer creates at most 400 leaves, 399 forks,
-        // and (20 byte-snake chunks + length root) per 2420-byte signature.
+        // and (37 byte-snake chunks + length root) per 4627-byte signature.
         // < 2^16 cells => two-byte references. Each canonical 16-bit hashmap
-        // label is <=23 bits. Leaf <=41 bytes; fork <=9; signature snake
-        // <=2506. Root <=64, candidate <=16*(127+2+2), BOC header <=17.
+        // label is <=23 bits. Leaf <=41 bytes; fork <=9. The snake uses
+        // two descriptor bytes and at most two reference bytes per chunk.
+        // The snake root uses at most eight bytes. Carrier root <=64,
+        // candidate <=16*(127+2+2), BOC header <=17.
         // Deduplication only reduces this size. Thus all structurally valid
-        // in-memory carriers satisfy the SAME 1 MiB serialized-size ceiling.
-        const MAX_CANONICAL_SIZE: usize = 400 * (2506 + 41) + 399 * 9 + 64 + 16 * 131 + 17;
+        // in-memory carriers satisfy the same 2 MiB serialized-size ceiling.
+        const SIGNATURE_SNAKE_BYTES: usize =
+            PQ_SIGNATURE_MAX_BYTES + PQ_SIGNATURE_MAX_BYTES.div_ceil(crate::PQ_BYTES_CHUNK) * 4 + 8;
+        const SIGNERS: usize = PQ_SIGNATURE_MAX_SIGNERS as usize;
+        const MAX_CANONICAL_SIZE: usize =
+            SIGNERS * (SIGNATURE_SNAKE_BYTES + 41) + (SIGNERS - 1) * 9 + 64 + 16 * 131 + 17;
         const _: () = assert!(MAX_CANONICAL_SIZE <= PQ_SIGNATURE_BOC_MAX_BYTES);
         Ok(())
     }
@@ -305,19 +303,11 @@ impl BlockSignaturesSimplexPq {
             }
             let validator_id = UInt256::construct_from(&mut value)?;
             let algorithm_id = u16::construct_from(&mut value)?;
-            if algorithm_id != MLDSA44_ALGORITHM_ID {
-                return pq_reject(
-                    PqBlockSignatureReasonCode::UnsupportedAlgorithm,
-                    "unsupported algorithm",
-                );
-            }
+            let expected = checked_consensus_signature_bytes(algorithm_id)?;
             let signature_cell = value.checked_drain_reference()?;
-            let signature = crate::pq_bytes::unpack_pq_bytes_bounded(
-                &signature_cell,
-                PQ_SIGNATURE_BYTES,
-                budget,
-            )?;
-            if signature.len() != PQ_SIGNATURE_BYTES {
+            let signature =
+                crate::pq_bytes::unpack_pq_bytes_bounded(&signature_cell, expected, budget)?;
+            if signature.len() != expected {
                 return pq_reject(PqBlockSignatureReasonCode::SignatureLength, "signature length");
             }
             if value.remaining_bits() != 0 || value.remaining_references() != 0 {

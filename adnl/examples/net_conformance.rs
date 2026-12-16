@@ -30,10 +30,10 @@ fn bytes(v: &Value, name: &str, max: usize) -> Result<Vec<u8>> {
     );
     Ok(hex::decode(s)?)
 }
-fn run(v: &Value) -> Result<Value> {
+fn run(v: &Value, ordinary_broadcast_quic: bool) -> Result<Value> {
     let op = v["op"].as_str().context("op required")?;
     if op == "overlay_broadcast" {
-        return broadcast::run(v);
+        return broadcast::run(v, ordinary_broadcast_quic);
     }
     if matches!(op, "rldp2_fec_helper" | "rldp2_budget" | "rldp2_receive" | "rldp2_send") {
         return rldp2::run(v);
@@ -116,7 +116,14 @@ fn run(v: &Value) -> Result<Value> {
     })
 }
 fn main() -> Result<()> {
-    let harness = std::env::args().nth(1).unwrap_or_default();
+    let mut args = std::env::args().skip(1);
+    let harness = args.next().unwrap_or_default();
+    let ordinary_broadcast_quic = match args.next().as_deref() {
+        None | Some("--tos-ordinary-broadcast-quic") => true,
+        Some("--legacy-ordinary-broadcast-adnl") => false,
+        Some(_) => bail!("unknown net conformance option"),
+    };
+    ensure!(args.next().is_none(), "too many net conformance options");
     if harness == "--info" {
         println!("{}", json!({"harnesses":["net"]}));
         return Ok(());
@@ -132,7 +139,7 @@ fn main() -> Result<()> {
         let result = (|| -> Result<Value> {
             ensure!(n <= 96 << 20, "context too large");
             ensure!(harness == "net", "unsupported harness");
-            run(&serde_json::from_str(&line)?)
+            run(&serde_json::from_str(&line)?, ordinary_broadcast_quic)
         })();
         let effect = result.unwrap_or_else(|e| {
             let reason = e

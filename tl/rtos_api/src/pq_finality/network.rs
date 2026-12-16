@@ -4,8 +4,8 @@
 use super::*;
 use crate::{ton, WireProfile};
 use rtos_block::{
-    BlockSignaturesSimplex, PqBlockSignaturePair, ValidatorBaseInfo, MLDSA44_ALGORITHM_ID,
-    PQ_SIGNATURE_BYTES, PQ_SIGNATURE_MAX_SIGNERS,
+    consensus_signature_bytes, BlockSignaturesSimplex, PqBlockSignaturePair, ValidatorBaseInfo,
+    PQ_SIGNATURE_MAX_SIGNERS,
 };
 use std::collections::HashSet;
 
@@ -20,6 +20,16 @@ pub struct PqNetworkSignatureSet {
 }
 
 impl PqNetworkSignatureSet {
+    fn check_signature_width(algorithm_id: u16, length: usize) -> Result<()> {
+        let Some(expected) = consensus_signature_bytes(algorithm_id) else {
+            fail!("PQ network unsupported algorithm");
+        };
+        if length != expected {
+            fail!("PQ network signature length");
+        }
+        Ok(())
+    }
+
     fn checked_pair(
         validator_id: UInt256,
         algorithm_id: i32,
@@ -27,12 +37,7 @@ impl PqNetworkSignatureSet {
     ) -> Result<PqBlockSignaturePair> {
         let algorithm_id =
             u16::try_from(algorithm_id).map_err(|_| error!("PQ network algorithm out of range"))?;
-        if algorithm_id != MLDSA44_ALGORITHM_ID {
-            fail!("PQ network unsupported algorithm");
-        }
-        if signature.len() != PQ_SIGNATURE_BYTES {
-            fail!("PQ network signature length");
-        }
+        Self::check_signature_width(algorithm_id, signature.len())?;
         Ok(PqBlockSignaturePair { validator_id, algorithm_id, signature })
     }
 
@@ -100,12 +105,7 @@ impl PqNetworkSignatureSet {
         }
         for (index, pair) in self.signatures.iter().enumerate() {
             budget.step()?;
-            if pair.algorithm_id != MLDSA44_ALGORITHM_ID {
-                fail!("PQ network unsupported algorithm");
-            }
-            if pair.signature.len() != PQ_SIGNATURE_BYTES {
-                fail!("PQ network signature length");
-            }
+            Self::check_signature_width(pair.algorithm_id, pair.signature.len())?;
             for previous in &self.signatures[..index] {
                 budget.step()?;
                 if previous.validator_id == pair.validator_id {
@@ -185,12 +185,7 @@ impl PqNetworkSignatureSet {
         }
         let mut ids = HashSet::new();
         for pair in signatures {
-            if pair.algorithm_id != MLDSA44_ALGORITHM_ID {
-                fail!("PQ network unsupported algorithm");
-            }
-            if pair.signature.len() != PQ_SIGNATURE_BYTES {
-                fail!("PQ network signature length");
-            }
+            Self::check_signature_width(pair.algorithm_id, pair.signature.len())?;
             if !ids.insert(&pair.validator_id) {
                 fail!("PQ network duplicate validator identity");
             }

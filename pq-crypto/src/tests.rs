@@ -36,13 +36,25 @@ fn malformed_inputs_never_reach_native_code() {
 fn backend_faults_are_not_mathematical_rejections() {
     for code in [-9, -8, -7, -5, -4, -3, -2, -1, 1, i32::MAX, i32::MIN] {
         assert_eq!(
-            verify_with(&[], &[], &[0; SIGNATURE_BYTES], &[0; PUBLIC_KEY_BYTES], |_, _, _, _| code),
+            verify_with::<SIGNATURE_BYTES, PUBLIC_KEY_BYTES>(
+                &[],
+                &[],
+                &[0; SIGNATURE_BYTES],
+                &[0; PUBLIC_KEY_BYTES],
+                |_, _, _, _| code
+            ),
             Err(VerifyError::Backend(code))
         );
     }
     for (code, expected) in [(0, true), (-6, false)] {
         assert_eq!(
-            verify_with(&[], &[], &[0; SIGNATURE_BYTES], &[0; PUBLIC_KEY_BYTES], |_, _, _, _| code),
+            verify_with::<SIGNATURE_BYTES, PUBLIC_KEY_BYTES>(
+                &[],
+                &[],
+                &[0; SIGNATURE_BYTES],
+                &[0; PUBLIC_KEY_BYTES],
+                |_, _, _, _| code
+            ),
             Ok(expected)
         );
     }

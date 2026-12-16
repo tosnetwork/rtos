@@ -22,6 +22,41 @@ fn peer(byte: u8) -> Arc<KeyId> {
 }
 
 #[test]
+fn pending_finality_capacity_matches_longest_parented_tl_carrier() {
+    use rtos_api::ton::{
+        consensus::{candidatehashdata, candidateid, candidateparent},
+        ton_node::pqblocksignature::PqBlockSignature,
+    };
+    use rtos_block::{UInt256, MLDSA87_ALGORITHM_ID};
+
+    let (block, _, _, _, carrier) = node_fixture("current", "finalize");
+    let mut network = PqNetworkSignatureSet::from_final_fields(&carrier).unwrap().to_node();
+    network.candidate = candidatehashdata::CandidateHashDataOrdinary {
+        block: block.id().clone(),
+        collated_file_hash: UInt256::default(),
+        parent: candidateparent::CandidateParent {
+            id: candidateid::CandidateId { slot: 1, hash: UInt256::default() }.into_boxed(),
+        }
+        .into_boxed(),
+    }
+    .into_boxed();
+    network.signatures = (0..PQ_SIGNATURE_MAX_SIGNERS)
+        .map(|index| {
+            let mut id = [0; 32];
+            id[..4].copy_from_slice(&index.to_le_bytes());
+            PqBlockSignature {
+                validator_id: id.into(),
+                algorithm_id: i32::from(MLDSA87_ALGORITHM_ID),
+                signature: vec![0; PQ_SIGNATURE_MAX_BYTES],
+            }
+        })
+        .collect();
+    let wire =
+        BlockFinalityBroadcast { id: block.id().clone(), signature_set: network.into_boxed() };
+    assert_eq!(WireProfile::T0.serialize(&wire.into_boxed()).unwrap().len(), CARRIER_BYTES);
+}
+
+#[test]
 fn pending_finality_has_exact_sender_capacity_and_expiry_bounds() {
     let (block, _, _, _, carrier) = node_fixture("current", "finalize");
     let id = block.id().clone();

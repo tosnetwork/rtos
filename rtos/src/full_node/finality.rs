@@ -8,7 +8,10 @@ use crate::{
     shard_state::ShardStateStuff,
 };
 use rtos_api::ton::ton_node::broadcast::BlockFinalityBroadcast;
-use rtos_block::{fail, BlockIdExt, KeyId, Result, ShardIdent, ValidatorBaseInfo};
+use rtos_block::{
+    fail, BlockIdExt, KeyId, Result, ShardIdent, ValidatorBaseInfo, PQ_SIGNATURE_MAX_BYTES,
+    PQ_SIGNATURE_MAX_SIGNERS,
+};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -17,12 +20,13 @@ use std::{
 
 // Boxed finality wrapper: tag + bare block ID = 84. Signature-set
 // metadata (including vector count) = 56. Each bare PQ signature is
-// 32-byte ID + i32 algorithm + 4-byte TL length + 2420 signature bytes.
+// 32-byte ID + i32 algorithm + 4-byte TL length + padded signature.
 // Longest CandidateHashData is ordinary with a boxed parent: 160 bytes.
-// T0's 984260 cache share measures an empty/no-parent candidate and drops
-// otherwise authentic 400-signer parented evidence. This local cache policy
-// admits the actual maximum; signer count, wire and quorum rules are unchanged.
-const CARRIER_BYTES: usize = 84 + 56 + 400 * (32 + 4 + 4 + 2420) + 160;
+// Use the longest supported suite with the parented frame RTOS accepts.
+const CARRIER_BYTES: usize = 84
+    + 56
+    + PQ_SIGNATURE_MAX_SIGNERS as usize * (32 + 4 + 4 + (PQ_SIGNATURE_MAX_BYTES + 3) / 4 * 4)
+    + 160;
 const MIN_CHARGE: usize = 4096;
 const RETENTION: Duration = Duration::from_secs(60);
 const SENDER_BUDGET: usize = CARRIER_BYTES * 4;

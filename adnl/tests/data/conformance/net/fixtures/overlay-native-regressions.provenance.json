@@ -15,5 +15,20 @@
     },
     "command": "python3 $TOS/test/conformance/runner/conformance.py create --reference $CPP --harness net --family overlay-native-regressions --source authored contexts.jsonl overlay-native-regressions.jsonl",
     "regeneration": "Use the pinned shared runner regenerate --reference $CPP --write on this fixture; retain new build/filler provenance when updating it. Original contexts are in each fixture."
+  },
+  "ordinary_quic_refresh": {
+    "reference_commit": "986e63dd6f82210b776c0365c2ff234a0962db96",
+    "reference_build_sha256": "825dd1c3ad08d67a2c00080d18aecdac320aa653702e02713186ad374d0b50b2",
+    "fixture_sha256": "16f2ef18f7d413396fcf970dea80f76257a99407814d6fa9c21a61acef93a211",
+    "fixture_count": 50,
+    "refreshed_effect_count": 19,
+    "changed_effects": "The native overlay sends the ordinary envelope via its owned QUIC sender. Only emitted[].via changed from adnl to sender.",
+    "filler_sources": {
+      "test/conformance/runner/conformance.py": "ee7791fc4af11a1cc76579d96a890e268e99c7d6f46890636e85c938e463d168",
+      "test/conformance/ref/harness-net.cpp": "75cbd69e82e4c4e8ea96fd9c7ea34640cc46e662a43c197c05e44ef3a34e01ba",
+      "test/conformance/ref/net-broadcast.cpp": "7728bb85f4f2d7db05ff3f1ea293fb148573ffcedbcb2e42a4426fcef85a2720"
+    },
+    "command": "python3 $TOS/test/conformance/runner/conformance.py regenerate --reference $CPP --write <staged overlay-native-regressions.jsonl>",
+    "retained_rows": "The original 31 rows with identical effects retain their initial reference metadata."
   }
 }

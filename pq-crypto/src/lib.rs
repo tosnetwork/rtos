@@ -10,6 +10,8 @@ use std::{error::Error, fmt, os::raw::c_int};
 pub mod elector;
 pub mod falcon512;
 pub mod lms_fee;
+pub mod mldsa65;
+pub mod mldsa87;
 pub mod slhdsa128s;
 
 pub const PUBLIC_KEY_BYTES: usize = 1312;
@@ -59,18 +61,18 @@ impl fmt::Display for VerifyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PublicKeyLength(n) => {
-                write!(f, "ML-DSA-44 public key length {n}, expected {PUBLIC_KEY_BYTES}")
+                write!(f, "incorrect ML-DSA public key length {n}")
             }
             Self::SignatureLength(n) => {
-                write!(f, "ML-DSA-44 signature length {n}, expected {SIGNATURE_BYTES}")
+                write!(f, "incorrect ML-DSA signature length {n}")
             }
             Self::MessageLength(n) => {
-                write!(f, "ML-DSA-44 message length {n} exceeds {MAX_MESSAGE_BYTES}")
+                write!(f, "ML-DSA message length {n} exceeds {MAX_MESSAGE_BYTES}")
             }
             Self::ContextLength(n) => {
-                write!(f, "ML-DSA-44 context length {n} exceeds {MAX_CONTEXT_BYTES}")
+                write!(f, "ML-DSA context length {n} exceeds {MAX_CONTEXT_BYTES}")
             }
-            Self::Backend(code) => write!(f, "ML-DSA-44 verification backend failed ({code})"),
+            Self::Backend(code) => write!(f, "ML-DSA verification backend failed ({code})"),
         }
     }
 }
@@ -79,12 +81,12 @@ impl Error for VerifyError {}
 
 extern "C" {
     fn rtos_mldsa44_native_verify(
-        signature: *const u8,
+        signature: *const [u8; SIGNATURE_BYTES],
         message: *const u8,
         message_len: usize,
         context: *const u8,
         context_len: usize,
-        public_key: *const u8,
+        public_key: *const [u8; PUBLIC_KEY_BYTES],
     ) -> c_int;
 }
 
@@ -98,7 +100,13 @@ pub fn verify(
     signature: &[u8],
     public_key: &[u8],
 ) -> Result<bool, VerifyError> {
-    verify_with(message, context, signature, public_key, native_verify)
+    verify_native::<SIGNATURE_BYTES, PUBLIC_KEY_BYTES>(
+        message,
+        context,
+        signature,
+        public_key,
+        rtos_mldsa44_native_verify,
+    )
 }
 
 /// Verify a Simplex consensus preimage with the frozen consensus context.
@@ -114,12 +122,12 @@ pub fn verify_simplex(
 
 // A private callback allows boundary tests to prove malformed inputs never
 // enter native code. Production always invokes the fixed native verifier.
-fn verify_with(
+fn verify_with<const SIGNATURE: usize, const PUBLIC_KEY: usize>(
     message: &[u8],
     context: &[u8],
     signature: &[u8],
     public_key: &[u8],
-    backend: impl FnOnce(&[u8], &[u8], &[u8; SIGNATURE_BYTES], &[u8; PUBLIC_KEY_BYTES]) -> c_int,
+    backend: impl FnOnce(&[u8], &[u8], &[u8; SIGNATURE], &[u8; PUBLIC_KEY]) -> c_int,
 ) -> Result<bool, VerifyError> {
     if message.len() > MAX_MESSAGE_BYTES {
         return Err(VerifyError::MessageLength(message.len()));
@@ -138,31 +146,32 @@ fn verify_with(
     }
 }
 
-fn native_verify(
+type NativeVerify<const SIGNATURE: usize, const PUBLIC_KEY: usize> = unsafe extern "C" fn(
+    signature: *const [u8; SIGNATURE],
+    message: *const u8,
+    message_len: usize,
+    context: *const u8,
+    context_len: usize,
+    public_key: *const [u8; PUBLIC_KEY],
+) -> c_int;
+
+// Each wrapper selects a fixed native symbol and the matching ABI-checked sizes.
+fn verify_native<const SIGNATURE: usize, const PUBLIC_KEY: usize>(
     message: &[u8],
     context: &[u8],
-    signature: &[u8; SIGNATURE_BYTES],
-    public_key: &[u8; PUBLIC_KEY_BYTES],
-) -> c_int {
-    // Even an empty slice points to a real byte for C implementations that
-    // perform pointer arithmetic before inspecting the zero length.
-    let empty = 0u8;
-    let message_ptr = if message.is_empty() { &empty } else { message.as_ptr() };
-    let context_ptr = if context.is_empty() { &empty } else { context.as_ptr() };
-    // SAFETY: key and signature have the C API's exact array widths. All inputs
-    // remain alive and immutable for this synchronous call; C does not retain
-    // or free them. Lengths refer to the corresponding readable slices. The
-    // backend is compiled with a fixed parameter set and no context parameter.
-    unsafe {
-        rtos_mldsa44_native_verify(
-            signature.as_ptr(),
-            message_ptr,
-            message.len(),
-            context_ptr,
-            context.len(),
-            public_key.as_ptr(),
-        )
-    }
+    signature: &[u8],
+    public_key: &[u8],
+    backend: NativeVerify<SIGNATURE, PUBLIC_KEY>,
+) -> Result<bool, VerifyError> {
+    verify_with::<SIGNATURE, PUBLIC_KEY>(message, context, signature, public_key, |m, c, s, k| {
+        // Give C a readable byte even when the corresponding slice is empty.
+        let empty = 0u8;
+        let message_ptr = if m.is_empty() { &empty } else { m.as_ptr() };
+        let context_ptr = if c.is_empty() { &empty } else { c.as_ptr() };
+        // SAFETY: checked array sizes match the selected C ABI. All buffers
+        // remain readable and immutable for the synchronous verification call.
+        unsafe { backend(s, message_ptr, m.len(), context_ptr, c.len(), k) }
+    })
 }
 
 #[cfg(test)]

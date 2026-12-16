@@ -3,9 +3,9 @@
 //! coordinates and successful numeric weights grant no chain admission token.
 use super::{build_simplex_vote_data_for_block, verify_all_signatures};
 use rtos_block::{
-    checked_add_validator_weight, checked_validator_weight_sum, derive_consensus_key_id, error,
-    fail, quorum_weight_reached, PqBlockSignaturePair, Result, UInt256, ValidatorBaseInfo,
-    ValidatorDescr, ValidatorKey, ValidatorSet, MLDSA44_PUBLIC_KEY_BYTES, PQ_SIGNATURE_MAX_SIGNERS,
+    checked_add_validator_weight, checked_validator_weight_sum, error, fail, quorum_weight_reached,
+    try_derive_consensus_key_id, PqBlockSignaturePair, Result, UInt256, ValidatorBaseInfo,
+    ValidatorDescr, ValidatorKey, ValidatorSet, PQ_SIGNATURE_MAX_SIGNERS,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -175,10 +175,9 @@ impl ExplicitPqFinalityContext {
             if key.algorithm_id != signature.algorithm_id {
                 return Err(refused("algorithm_mismatch"));
             }
-            if key.public_key.len() != MLDSA44_PUBLIC_KEY_BYTES {
-                return Err(refused("malformed_public_key"));
-            }
-            if derive_consensus_key_id(key.algorithm_id, &key.public_key) != key.key_id {
+            let derived = try_derive_consensus_key_id(key.algorithm_id, &key.public_key)
+                .ok_or_else(|| refused("malformed_public_key"))?;
+            if derived != key.key_id {
                 return Err(refused("key_id_mismatch"));
             }
             weight = checked_add_validator_weight(weight, *member_weight)

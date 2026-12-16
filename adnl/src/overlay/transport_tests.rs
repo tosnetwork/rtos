@@ -56,6 +56,99 @@ async fn node_with_clock(
     (adnl, overlay, key(seed))
 }
 
+struct QuicOverlaySubscriber(std::sync::Weak<OverlayNode>);
+
+#[async_trait::async_trait]
+impl Subscriber for QuicOverlaySubscriber {
+    async fn try_consume_custom(&self, data: &[u8], peers: &AdnlPeers) -> Result<bool> {
+        let Some(overlay) = self.0.upgrade() else {
+            return Ok(false);
+        };
+        overlay.try_consume_custom(data, peers).await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ordinary_tos_broadcasts_origin_and_relay_over_authenticated_quic() {
+    let id = OverlayShortId::from_data([190; 32]);
+    let mut nodes = Vec::new();
+    for seed in 191..=193 {
+        let (adnl, overlay, key) = node(seed).await;
+        let quic = QuicNode::new(
+            vec![Arc::new(QuicOverlaySubscriber(Arc::downgrade(&overlay)))],
+            tokio_util::sync::CancellationToken::new(),
+            tokio::runtime::Handle::current(),
+            None,
+        );
+        quic.add_key(&[seed; 32], key.id(), "127.0.0.1:0".parse().unwrap()).unwrap();
+        overlay.set_quic(quic.clone()).unwrap();
+        overlay.use_quic_for_ordinary_broadcasts().unwrap();
+        nodes.push((adnl, overlay, key, quic));
+    }
+    let routes: [&[usize]; 3] = [&[1], &[0, 2], &[1]];
+    for (index, (adnl, overlay, key, _)) in nodes.iter().enumerate() {
+        let mut neighbours = Vec::new();
+        for &neighbour in routes[index] {
+            let (remote_adnl, _, remote_key, remote_quic) = &nodes[neighbour];
+            let quic_address = remote_quic.local_addr(remote_key.id()).unwrap();
+            let quic_address =
+                IpAddress::from_versioned_string(&quic_address.to_string(), None).unwrap();
+            adnl.add_peer(key.id(), remote_adnl.ip_address_adnl(), Some(&quic_address), remote_key)
+                .unwrap();
+            neighbours.push(remote_key.id().clone());
+        }
+        overlay
+            .add_fixed_member_overlay(
+                OverlayParams::with_id_only(&id),
+                key,
+                &neighbours,
+                OverlayPrivacyRules::new(MAX_SIMPLE_BROADCAST_SIZE, 3, BTreeMap::new()),
+            )
+            .unwrap();
+    }
+    let outcome = async {
+        let mut relay = nodes[1].1.subscribe_broadcast(&id)?;
+        let mut receiver = nodes[2].1.subscribe_broadcast(&id)?;
+        for subscription in [&mut relay, &mut receiver] {
+            let _ = tokio::time::timeout(Duration::from_millis(1), subscription.recv()).await;
+        }
+        // No ADNL socket is started. The destination is reachable only from the
+        // intermediate peer, so successful delivery also exercises QUIC relay.
+        for (fec, size) in [(false, 40), (true, 1500), (false, MAX_SIMPLE_BROADCAST_SIZE as usize)]
+        {
+            let data = vec![size as u8; size];
+            let tagged = TaggedByteSlice {
+                object: &data,
+                #[cfg(feature = "telemetry")]
+                tag: 0,
+            };
+            if fec {
+                nodes[0].1.broadcast_fec(&id, &tagged, None, 0).await?;
+            } else {
+                nodes[0].1.broadcast(&id, &tagged, None, 0, AdnlSendMethod::Fast).await?;
+            }
+            for (hop, subscription) in [("relay", &mut relay), ("destination", &mut receiver)] {
+                let result = tokio::time::timeout(Duration::from_secs(4), subscription.recv())
+                    .await
+                    .map_err(|_| error!("{hop} did not receive the {size}-byte broadcast"))??
+                    .ok_or_else(|| error!("Broadcast closed"))?;
+                assert_eq!(result.data, data);
+                assert_eq!(result.recv_from, *nodes[0].2.id());
+                assert_eq!(result.packets > 1, fec);
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let result = tokio::time::timeout(Duration::from_secs(15), outcome).await;
+    for (adnl, overlay, _, quic) in nodes {
+        let generation = overlay.overlay_generation(&id).unwrap();
+        overlay.delete_private_overlay_checked(&generation).await.unwrap();
+        quic.shutdown_and_wait().await.unwrap();
+        adnl.stop_checked().await.unwrap();
+    }
+    result.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn owned_broadcast_transport_is_bound_before_generation_and_drains() {
     let (adnl, node, source) = node(201).await;
