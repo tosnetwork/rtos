@@ -148,6 +148,8 @@ pub struct PqSessionContext {
 impl PqSessionContext {
     /// `session_id` and `validators` must be the manager's authenticated, frozen
     /// governing-session snapshot, never values extracted from a peer carrier.
+    /// This live Simplex path uses the genesis suite until it receives the
+    /// signature suite policy from the governing configuration.
     pub fn from_authenticated_session_members(
         session_id: UInt256,
         shard: rtos_block::ShardIdent,
@@ -155,8 +157,9 @@ impl PqSessionContext {
         validators: Vec<ValidatorDescr>,
     ) -> Result<Self> {
         rtos_block::validate_validator_list(&validators)?;
-        if validators.iter().any(|v| !matches!(v.key, ValidatorKey::Pq(_))) {
-            fail!("PQ session requires an entirely PQ governing subset");
+        let live_suite = consensus_suite_bit(MLDSA44_ALGORITHM_ID);
+        for validator in &validators {
+            check_governing_member(validator, live_suite)?;
         }
         let subset_hash =
             rtos_block::ValidatorSet::calc_subset_hash_short(&validators, catchain_seqno)?;
@@ -172,11 +175,10 @@ impl PqSessionContext {
     ) -> Result<Self> {
         let total_weight =
             rtos_block::validators::validate_validator_list_bounded(&validators, budget)?;
-        for v in &validators {
+        let live_suite = consensus_suite_bit(MLDSA44_ALGORITHM_ID);
+        for validator in &validators {
             budget.step()?;
-            if !matches!(v.key, ValidatorKey::Pq(_)) {
-                fail!("PQ session requires an entirely PQ governing subset");
-            }
+            check_governing_member(validator, live_suite)?;
         }
         budget.workspace(12 + validators.len() * 104)?;
         rtos_block::config_read_budget::steps(budget, validators.len())?;
