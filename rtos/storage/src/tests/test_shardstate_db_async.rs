@@ -174,7 +174,7 @@ async fn publication_durability_state_failure_cannot_ack_a_barrier() -> Result<(
     store.put(&BlockIdExt::default(), Cell::default(), None).await?;
     assert!(tokio::time::timeout(Duration::from_secs(5), store.sync_pending()).await?.is_err());
     assert!(store.sync_pending().await.is_err());
-    store.stop().await.unwrap();
+    assert!(store.stop().await.is_err());
     drop(store);
     drop(db);
     destroy_rocks_db(path.to_str().expect("UTF-8 temporary test path"), "db").await?;
@@ -203,6 +203,57 @@ async fn state_owner_immediate_stop_joins_unpolled_worker_and_reopens_db() -> Re
     drop(db);
     let reopened = RocksDb::new(dir.path(), "db", None, AccessType::ReadWrite)?;
     drop(reopened);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn state_owner_drains_queued_puts_before_reopen() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = RocksDb::new(dir.path(), "db", None, AccessType::ReadWrite)?;
+    let states = ShardStateDb::new(
+        db.clone(),
+        "states",
+        "cells",
+        "counters",
+        CellsDbConfig::default(),
+        #[cfg(feature = "telemetry")]
+        Arc::new(StorageTelemetry::default()),
+        Arc::new(StorageAlloc::default()),
+    )?;
+    let pause =
+        Arc::new(StateDurabilityPause { entered: Default::default(), release: Default::default() });
+    let root = Cell::default();
+    states.put(&BlockIdExt::default(), root.clone(), Some(pause.clone())).await?;
+    pause.entered.notified().await;
+    let queued =
+        BlockIdExt::with_params(ShardIdent::masterchain(), 1, [1; 32].into(), [2; 32].into());
+    states.put(&queued, root.clone(), None).await?;
+    let mut barrier = Box::pin(states.sync_pending());
+    assert!(futures::poll!(&mut barrier).is_pending());
+
+    let mut stopping = Box::pin(states.stop());
+    assert!(futures::poll!(&mut stopping).is_pending());
+    drop(stopping);
+    assert!(states.put(&queued, root.clone(), None).await.is_err());
+    pause.release.notify_one();
+    states.stop().await?;
+    barrier.await?;
+    drop(states);
+    drop(db);
+
+    let db = RocksDb::new(dir.path(), "db", None, AccessType::ReadWrite)?;
+    let reopened = ShardStateDb::new(
+        db,
+        "states",
+        "cells",
+        "counters",
+        CellsDbConfig::default(),
+        #[cfg(feature = "telemetry")]
+        Arc::new(StorageTelemetry::default()),
+        Arc::new(StorageAlloc::default()),
+    )?;
+    assert_eq!(reopened.get(&queued)?.repr_hash(), root.repr_hash());
+    reopened.stop().await?;
     Ok(())
 }
 
