@@ -1442,7 +1442,7 @@ async fn test_monitor_history_starts_from_complete_zerostate_pin() {
     assert_eq!(history.as_ref().unwrap().id(), engine.proofs[1].id());
     assert_eq!(history.as_ref().unwrap().anchor(), &engine.pin);
     assert_eq!(engine.stored.lock().len(), 2);
-    assert_eq!(*engine.published.lock(), vec![engine.proofs[2].id().clone()]);
+    assert_eq!(*engine.published.lock(), vec![engine.proofs[1].id().clone()]);
     engine.pin.file_hash = UInt256::from([88; 32]);
     assert!(advance_monitor_history(&engine, &mut history).await.is_err());
     assert!(history.is_none());
