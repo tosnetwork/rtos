@@ -110,11 +110,9 @@ where
     while offset < size {
         check_stop()?;
         let max_size = PART_SIZE.min(size - offset);
-        // The reference gives a slice 20 s. RLDP here has no per-query
-        // deadline: its transfer timeout follows the peer's roundtrip, so a
-        // slice that outlives it is asked again from the same peer, with the
-        // allowance growing on every attempt. An answer above the requested
-        // size ends the attempt at once.
+        // T0 gives one stream the native 20 s deadline. Legacy RLDP grows
+        // its roundtrip allowance per attempt. The caller owns slice retries
+        // for both transports and ends the download on an oversized answer.
         let mut transport_attempt = 0u32;
         let next_bytes = loop {
             check_stop()?;

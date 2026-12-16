@@ -589,11 +589,11 @@ pub struct FullNodeOverlayClient {
 impl FullNodeOverlayClient {
     const TIMEOUT_PREPARE: u64 = 6000; // Milliseconds
 
-    // The bound on a persistent-state size answer over RLDP.
     const STATE_SIZE_ANSWER_BYTES: usize = 1024;
-    // Answer deadline of the ADNL persistent-state prepare and part-size
-    // queries, in milliseconds.
+    const STATE_PREPARE_ANSWER_BYTES: usize = 8 << 10;
     const TIMEOUT_STATE_PREPARE: u64 = 1_000;
+    const TIMEOUT_WHOLE_STATE_SIZE: u64 = 3_000;
+    const TIMEOUT_STATE_SLICE: u64 = 20_000;
     const FAN_OUT_PEERS: usize = 5;
 
     pub(crate) fn new(
@@ -1293,29 +1293,48 @@ impl FullNodeOverlayClient {
         }
     }
 
-    /// Asks one neighbour whether it serves a persistent state and its size:
-    /// for a whole state preparePersistentState over ADNL and then
-    /// getPersistentStateSizeV2 over RLDP, for a part getPersistentStateSizeV2
-    /// over ADNL. `None` when the neighbour does not have it.
+    /// Ask one neighbour for the size, after a separate preparation request
+    /// for whole states. The returned peer must also serve the slices.
     pub async fn check_persistent_state(
         &self,
         id: &PersistentStatePartId,
         masterchain_block_id: &BlockIdExt,
     ) -> Result<Option<(Arc<Neighbour>, usize)>> {
         let (peer, _) = self.client.choose_peer(None).await?;
-        let size = GetPersistentStateSizeV2 {
+        let whole = if let PersistentStatePartId::WholeState(block) = id {
+            if !self.prepare_persistent_state(&peer, block, masterchain_block_id).await? {
+                return Ok(None);
+            }
+            true
+        } else {
+            false
+        };
+        let request = GetPersistentStateSizeV2 {
             state: PersistentStateIdV2 {
                 block: id.block_id().clone(),
                 masterchain_block: masterchain_block_id.clone(),
                 effective_shard: id.part_prefix() as i64,
             },
         };
-        let size = if let PersistentStatePartId::WholeState(block) = id {
-            if !self.prepare_persistent_state(&peer, block, masterchain_block_id).await? {
-                return Ok(None);
-            }
+        let profile = self.client.network_context().stack.overlay.wire_profile();
+        let answer: Option<PersistentStateSize> = if profile == rtos_api::WireProfile::T0 {
+            let (timeout_ms, bytes) = if whole {
+                (Self::TIMEOUT_WHOLE_STATE_SIZE, Self::STATE_SIZE_ANSWER_BYTES)
+            } else {
+                (Self::TIMEOUT_STATE_PREPARE, Self::STATE_PREPARE_ANSWER_BYTES)
+            };
+            let raw = self
+                .query_native_persistent_state(
+                    &peer,
+                    &request.into_tl_object().into(),
+                    timeout_ms,
+                    adnl::QueryResponseLimits::from_payload_limit(bytes),
+                )
+                .await?;
+            Some(profile.deserialize_value_bounded(&raw, bytes)?)
+        } else if whole {
             let request = TaggedObject {
-                object: size,
+                object: request,
                 #[cfg(feature = "telemetry")]
                 tag: GetPersistentStateSizeV2::constructor_const(),
             };
@@ -1332,36 +1351,52 @@ impl FullNodeOverlayClient {
                     },
                 )
                 .await?;
-            // After a prepared state the size must be known.
-            match self
-                .client
-                .network_context()
-                .stack
-                .overlay
-                .wire_profile()
-                .deserialize_value(&bytes)?
-            {
-                PersistentStateSize::TonNode_PersistentStateSize(size) => size.size,
-                PersistentStateSize::TonNode_PersistentStateSizeNotFound => {
-                    fail!("{} prepared persistent state {} but has no size for it", peer.id(), id)
-                }
-            }
+            Some(profile.deserialize_value(&bytes)?)
         } else {
-            let request = size.into_tl_object().into();
-            let answer: Option<PersistentStateSize> = self
-                .client
-                .send_adnl_query_to_peer(&peer, &request, Some(Self::TIMEOUT_STATE_PREPARE))
-                .await?;
-            match answer {
-                None => fail!("No persistent state size for {} from {}", id, peer.id()),
-                Some(PersistentStateSize::TonNode_PersistentStateSizeNotFound) => return Ok(None),
-                Some(PersistentStateSize::TonNode_PersistentStateSize(size)) => size.size,
-            }
+            self.client
+                .send_adnl_query_to_peer(
+                    &peer,
+                    &request.into_tl_object().into(),
+                    Some(Self::TIMEOUT_STATE_PREPARE),
+                )
+                .await?
         };
-        Ok(Some((peer, checked_state_size(size)?)))
+        match answer {
+            Some(PersistentStateSize::TonNode_PersistentStateSize(size)) => {
+                Ok(Some((peer, checked_state_size(size.size)?)))
+            }
+            Some(PersistentStateSize::TonNode_PersistentStateSizeNotFound) if !whole => Ok(None),
+            Some(PersistentStateSize::TonNode_PersistentStateSizeNotFound) => {
+                fail!("{} prepared persistent state {} but has no size for it", peer.id(), id)
+            }
+            None => fail!("No persistent state size for {} from {}", id, peer.id()),
+        }
     }
 
-    /// preparePersistentState over ADNL to `peer`: whether it serves the state.
+    async fn query_native_persistent_state(
+        &self,
+        peer: &Arc<Neighbour>,
+        request: &adnl::common::TaggedTlObject,
+        timeout_ms: u64,
+        limits: adnl::QueryResponseLimits,
+    ) -> Result<Vec<u8>> {
+        let overlay = &self.client.network_context().stack.overlay;
+        let raw = tokio::time::timeout(
+            Duration::from_millis(timeout_ms),
+            overlay.query_via_quic_bounded_once(
+                peer.id(),
+                request,
+                &KeyId::from_data(*self.client.id().data()),
+                Some(timeout_ms),
+                limits.wire_bytes,
+            ),
+        )
+        .await??
+        .ok_or_else(|| error!("No persistent-state reply from {}", peer.id()))?;
+        NetworkDownloadLimits::check_bytes(raw.len(), limits.decoded_bytes)?;
+        Ok(raw)
+    }
+
     async fn prepare_persistent_state(
         &self,
         peer: &Arc<Neighbour>,
@@ -1374,10 +1409,22 @@ impl FullNodeOverlayClient {
         }
         .into_tl_object()
         .into();
-        let answer: Option<PreparedState> = self
-            .client
-            .send_adnl_query_to_peer(peer, &request, Some(Self::TIMEOUT_STATE_PREPARE))
-            .await?;
+        let profile = self.client.network_context().stack.overlay.wire_profile();
+        let answer: Option<PreparedState> = if profile == rtos_api::WireProfile::T0 {
+            let bytes = self
+                .query_native_persistent_state(
+                    peer,
+                    &request,
+                    Self::TIMEOUT_STATE_PREPARE,
+                    adnl::QueryResponseLimits::from_payload_limit(Self::STATE_PREPARE_ANSWER_BYTES),
+                )
+                .await?;
+            Some(profile.deserialize_value_bounded(&bytes, Self::STATE_PREPARE_ANSWER_BYTES)?)
+        } else {
+            self.client
+                .send_adnl_query_to_peer(peer, &request, Some(Self::TIMEOUT_STATE_PREPARE))
+                .await?
+        };
         match answer {
             None => fail!("No preparePersistentState answer for {} from {}", block, peer.id()),
             Some(PreparedState::TonNode_NotFoundState) => Ok(false),
@@ -1398,35 +1445,33 @@ impl FullNodeOverlayClient {
             fail!("Empty PSS budget");
         }
         let (peer, _) = self.client.choose_peer(None).await?;
-        let request = TaggedObject {
-            object: GetPersistentStateSizeV2 {
-                state: PersistentStateIdV2 {
-                    block: id.block_id().clone(),
-                    masterchain_block: masterchain_block_id.clone(),
-                    effective_shard: id.part_prefix() as i64,
-                },
+        let request = GetPersistentStateSizeV2 {
+            state: PersistentStateIdV2 {
+                block: id.block_id().clone(),
+                masterchain_block: masterchain_block_id.clone(),
+                effective_shard: id.part_prefix() as i64,
             },
-            #[cfg(feature = "telemetry")]
-            tag: GetPersistentStateSizeV2::constructor_const(),
         };
-        let bytes = self
-            .client
-            .send_rldp_query_raw_bounded(
-                &request,
+        let limits = adnl::QueryResponseLimits { wire_bytes: 128, decoded_bytes: 12 };
+        let profile = self.client.network_context().stack.overlay.wire_profile();
+        let bytes = if profile == rtos_api::WireProfile::T0 {
+            self.query_native_persistent_state(
                 &peer,
-                0,
-                true,
-                adnl::QueryResponseLimits { wire_bytes: 128, decoded_bytes: 12 },
+                &request.into_tl_object().into(),
+                Self::TIMEOUT_STATE_PREPARE,
+                limits,
             )
-            .await?;
-        let size: PersistentStateSize = self
-            .client
-            .network_context()
-            .stack
-            .overlay
-            .wire_profile()
-            .deserialize_value_bounded(&bytes, 12)?;
-        if self.client.network_context().stack.overlay.wire_profile().serialize(&size)? != bytes {
+            .await?
+        } else {
+            let request = TaggedObject {
+                object: request,
+                #[cfg(feature = "telemetry")]
+                tag: GetPersistentStateSizeV2::constructor_const(),
+            };
+            self.client.send_rldp_query_raw_bounded(&request, &peer, 0, true, limits).await?
+        };
+        let size: PersistentStateSize = profile.deserialize_value_bounded(&bytes, 12)?;
+        if profile.serialize(&size)? != bytes {
             fail!("Noncanonical PSS size response");
         }
         match size {
@@ -1462,21 +1507,32 @@ impl FullNodeOverlayClient {
         limits: adnl::QueryResponseLimits,
     ) -> Result<Vec<u8>> {
         let (offset, max_size) = checked_pss_slice(offset, max_size, limits)?;
-        let request = TaggedObject {
-            object: DownloadPersistentStateSliceV2 {
-                state: PersistentStateIdV2 {
-                    block: block_id.block_id().clone(),
-                    masterchain_block: masterchain_block_id.clone(),
-                    // The protocol encodes a shard-prefix bit pattern in `long`.
-                    effective_shard: block_id.part_prefix() as i64,
-                },
-                offset,
-                max_size,
+        let request = DownloadPersistentStateSliceV2 {
+            state: PersistentStateIdV2 {
+                block: block_id.block_id().clone(),
+                masterchain_block: masterchain_block_id.clone(),
+                // The protocol encodes a shard-prefix bit pattern in `long`.
+                effective_shard: block_id.part_prefix() as i64,
             },
-            #[cfg(feature = "telemetry")]
-            tag: DownloadPersistentStateSliceV2::constructor_const(),
+            offset,
+            max_size,
         };
-        self.client.send_rldp_query_raw_bounded(&request, peer, attempt, true, limits).await
+        if self.client.network_context().stack.overlay.wire_profile() == rtos_api::WireProfile::T0 {
+            self.query_native_persistent_state(
+                peer,
+                &request.into_tl_object().into(),
+                Self::TIMEOUT_STATE_SLICE,
+                limits,
+            )
+            .await
+        } else {
+            let request = TaggedObject {
+                object: request,
+                #[cfg(feature = "telemetry")]
+                tag: DownloadPersistentStateSliceV2::constructor_const(),
+            };
+            self.client.send_rldp_query_raw_bounded(&request, peer, attempt, true, limits).await
+        }
     }
 
     // tonNode.prepareZeroState block:tonNode.blockIdExt = tonNode.PreparedState;
