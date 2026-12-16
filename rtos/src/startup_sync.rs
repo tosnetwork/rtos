@@ -1,6 +1,10 @@
 // Copyright (C) 2026 TOS Blockchain Teams
 // SPDX-License-Identifier: GPL-3.0-only
 
+pub(crate) mod catchup_policy;
+
+const MAX_SHARD_CLIENT_LAG: u32 = 16;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SyncReason {
     ShardClientLag,
@@ -26,7 +30,42 @@ pub(crate) fn classify<E>(
     known_key_block: impl FnOnce() -> u32,
     is_validator: impl FnOnce() -> bool,
 ) -> Result<SyncReason, E> {
-    if shard_client.saturating_add(16) < masterchain {
+    classify_with_lag(
+        masterchain,
+        shard_client,
+        MAX_SHARD_CLIENT_LAG,
+        applied_time,
+        known_key_block,
+        is_validator,
+    )
+}
+
+pub(crate) fn classify_after_catchup<E>(
+    masterchain: u32,
+    shard_client: u32,
+    applied_time: impl FnOnce() -> Result<(u32, u32), E>,
+    known_key_block: impl FnOnce() -> u32,
+    is_validator: impl FnOnce() -> bool,
+) -> Result<SyncReason, E> {
+    classify_with_lag(
+        masterchain,
+        shard_client,
+        catchup_policy::POST_CATCHUP_SHARD_LAG,
+        applied_time,
+        known_key_block,
+        is_validator,
+    )
+}
+
+fn classify_with_lag<E>(
+    masterchain: u32,
+    shard_client: u32,
+    max_shard_lag: u32,
+    applied_time: impl FnOnce() -> Result<(u32, u32), E>,
+    known_key_block: impl FnOnce() -> u32,
+    is_validator: impl FnOnce() -> bool,
+) -> Result<SyncReason, E> {
+    if shard_client.saturating_add(max_shard_lag) < masterchain {
         return Ok(SyncReason::ShardClientLag);
     }
     let (generated, now) = applied_time()?;
