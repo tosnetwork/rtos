@@ -1043,6 +1043,13 @@ impl AsyncCellsStorageAdapter {
         self.worker.await??;
         Ok(self.index)
     }
+
+    /// Enqueue cells from an authenticated spool in child-first order. The
+    /// spool already holds every cell, so replay needs no parse-time cache.
+    pub fn enqueue_verified_cell(&self, index: u32, cell: Cell) -> Result<()> {
+        self.sender.blocking_send((index, cell))?;
+        Ok(())
+    }
 }
 
 impl CellsTempStorage for AsyncCellsStorageAdapter {
