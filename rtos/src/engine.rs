@@ -2657,10 +2657,18 @@ impl Engine {
     }
 
     pub(crate) async fn check_sync(&self) -> Result<bool> {
+        Ok(self.classify_sync(false)?.is_synced())
+    }
+
+    pub(crate) fn startup_prestart_synced(&self) -> Result<bool> {
         Ok(self.startup_sync_reason()?.is_synced())
     }
 
     pub(crate) fn startup_sync_reason(&self) -> Result<startup_sync::SyncReason> {
+        self.classify_sync(self.startup_catchup_ended.load(Ordering::Acquire))
+    }
+
+    fn classify_sync(&self, catchup_ended: bool) -> Result<startup_sync::SyncReason> {
         let last_applied_mc_id = if let Some(id) = self.load_last_applied_mc_block_id()? {
             id
         } else {
@@ -2681,7 +2689,7 @@ impl Engine {
         let member = || self.is_validator();
         let masterchain = last_applied_mc_id.seq_no();
         let shard_client = shard_client_mc_id.seq_no();
-        if self.startup_catchup_ended.load(Ordering::Acquire) {
+        if catchup_ended {
             startup_sync::classify_after_catchup(
                 masterchain,
                 shard_client,
@@ -3465,7 +3473,7 @@ pub async fn run(
             engine.ensure_retired_session_recovery().await?;
 
             // Sync by archives
-            if sync_by_archives && !follows_blocks && !engine.check_sync().await? {
+            if sync_by_archives && !follows_blocks && !engine.startup_prestart_synced()? {
                 engine.set_sync_status(Engine::SYNC_STATUS_SYNC_ARCHIVES);
                 struct Checker;
                 #[async_trait::async_trait]
