@@ -2313,6 +2313,20 @@ impl QuicNode {
                     Ok(Err(e)) => {
                         self.transport_errors.send_failed.inc();
                         if !retry_stream {
+                            if matches!(
+                                e.downcast_ref::<quinn::ReadToEndError>(),
+                                Some(quinn::ReadToEndError::TooLong)
+                            ) {
+                                // QUIC stops reading at the limit, so only the minimum
+                                // rejected length is known.
+                                return Err(anyhow::Error::from(
+                                    crate::rldp::ResponseLimitExceeded {
+                                        limit: answer_limit,
+                                        actual: answer_limit + 1,
+                                    },
+                                )
+                                .context("QUIC stream read response: stream too long"));
+                            }
                             return Err(e);
                         }
                         log::warn!(
@@ -2415,7 +2429,10 @@ impl QuicNode {
         )
         .await
         {
-            Ok(result) => result.map_err(|e| error!("QUIC stream read response: {e}"))?,
+            Ok(result) => result.map_err(|e| {
+                let message = format!("QUIC stream read response: {e}");
+                anyhow::Error::from(e).context(message)
+            })?,
             Err(_) => fail!(
                 "QUIC stream read response from {:?} timed out after 30s",
                 conn.remote_address()
