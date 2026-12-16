@@ -3,6 +3,7 @@
 //! fixed C++ baseline (data/fullnode-proto/out-*.txt). Each line there is
 //! "<section> <key> <value>"; no expected value in this file is hand-written.
 use super::*;
+use crate::shard_state::ShardStateStuff;
 use rtos_api::WireProfile;
 use rtos_block::UInt256;
 
@@ -140,6 +141,7 @@ pub(super) struct MemoryBlocks {
     state: std::sync::Mutex<Option<(BlockIdExt, Vec<u8>, &'static str)>>,
     // The first block stands for the last applied masterchain block.
     last_mc: Option<Arc<BlockIdExt>>,
+    pub(super) key_provider_state: std::sync::Mutex<Option<(BlockIdExt, Arc<ShardStateStuff>)>>,
     // Broadcasts the listener handed over.
     pub ext_messages: std::sync::Mutex<Vec<Vec<u8>>>,
     pub finality: std::sync::atomic::AtomicUsize,
@@ -190,6 +192,7 @@ impl MemoryBlocks {
             blocks: blocks.into_iter().collect(),
             state: Default::default(),
             last_mc,
+            key_provider_state: Default::default(),
             ext_messages: Default::default(),
             finality: Default::default(),
             #[cfg(feature = "telemetry")]
@@ -205,6 +208,14 @@ impl MemoryBlocks {
 
 #[async_trait::async_trait]
 impl EngineOperations for MemoryBlocks {
+    async fn key_block_provider_view(&self) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
+        self.key_provider_state
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| error!("Key blocks not ready"))
+    }
+
     fn load_block_handle(&self, id: &BlockIdExt) -> Result<Option<Arc<BlockHandle>>> {
         Ok(self.handles.get(id).cloned())
     }

@@ -819,18 +819,49 @@ async fn t0_zerostate_uses_direct_quic_and_binds_the_full_id() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_quic_key_block_request_preserves_typed_error() {
     let shard = ShardIdent::masterchain();
-    let chain = cpp_chain("small", 1, -1, &[(3, 5)]);
-    // The service returns the typed KeyBlocks error when the anchor is its tip.
-    let tip = chain[0].0.clone();
+    let raw = include_bytes!("../../startup_sync/testdata/zerostate.boc");
+    let root = rtos_block::read_single_root_boc(raw).unwrap();
+    let tip = BlockIdExt::with_params(
+        shard.clone(),
+        0,
+        root.repr_hash().clone(),
+        rtos_block::UInt256::calc_file_hash(raw),
+    );
     let from =
-        wire_node("wire_keys_from", 4660, &shard, Arc::new(MemoryBlocks::new(chain.clone()))).await;
-    let to = wire_node("wire_keys_to", 4661, &shard, Arc::new(MemoryBlocks::new(chain))).await;
-    connect(&from, &to);
+        wire_node("wire_keys_from", 4660, &shard, Arc::new(MemoryBlocks::new(Vec::new()))).await;
+    let to = wire_node(
+        "wire_keys_to",
+        4661,
+        &shard,
+        Arc::new(MemoryBlocks::new(vec![(tip.clone(), StoredBlock::default())])),
+    )
+    .await;
+    let idle_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let idle_adnl = adnl::node::IpAddress::from_versioned_string(
+        &idle_socket.local_addr().unwrap().to_string(),
+        None,
+    )
+    .unwrap();
+    connect_with_adnl_address(&from, &to, Some(&idle_adnl));
     let nodes = vec![from, to];
     let outcome = std::panic::AssertUnwindSafe(async {
-        let from = &nodes[0];
-        assert_eq!(from.network.context().stack.overlay.wire_profile(), rtos_api::WireProfile::T0,);
-        let error = from.full.download_next_key_blocks_ids(&tip, 5).await.unwrap_err();
+        let (from, to) = (&nodes[0], &nodes[1]);
+        assert_eq!(from.network.context().stack.overlay.wire_profile(), rtos_api::WireProfile::T0);
+        let state = crate::shard_state::ShardStateStuff::deserialize_zerostate(
+            tip.clone(),
+            raw,
+            #[cfg(feature = "telemetry")]
+            &to.network.context().engine_telemetry,
+            &to.network.context().engine_allocated,
+        )
+        .unwrap();
+        *to.engine.key_provider_state.lock().unwrap() = Some((tip.clone(), state));
+        let at_tip = from.full.download_next_key_blocks_ids(&tip, 5).await.unwrap();
+        assert!(at_tip.is_empty());
+
+        let mut wrong = tip.clone();
+        wrong.file_hash = rtos_block::UInt256::default();
+        let error = from.full.download_next_key_blocks_ids(&wrong, 5).await.unwrap_err();
         assert!(error.to_string().contains("the answer carries the error flag"), "{error}");
     })
     .catch_unwind()
