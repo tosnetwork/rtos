@@ -1763,7 +1763,12 @@ impl FullNodeOverlayClient {
             fail!("Native key discovery requires T0");
         }
         let selection_started = Instant::now();
-        let (peer, _) = self.client.choose_peer(None).await?;
+        let neighbours = self.client.neighbours();
+        // Native aborts this attempt when no peer is available. The peek
+        // scheduler supplies the only retry delay in that case.
+        let peer = neighbours
+            .choose_neighbour()?
+            .ok_or_else(|| error!("Neighbour is not found ({} in list)", neighbours.count()))?;
         let query_started = Instant::now();
         let request =
             GetNextKeyBlockIds { block: anchor.clone(), max_size: 16 }.into_tl_object().into();
