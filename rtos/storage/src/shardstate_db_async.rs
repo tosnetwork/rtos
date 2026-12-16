@@ -9,6 +9,8 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
+pub use crate::pss_cell_import::PssCellImport;
+use crate::pss_cell_import::PssWriteFailure;
 #[cfg(feature = "telemetry")]
 use crate::StorageTelemetry;
 use crate::{
@@ -28,7 +30,7 @@ use rtos_block::{
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
-        atomic::{AtomicU32, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering},
         Arc,
     },
     time::Duration,
@@ -280,7 +282,15 @@ impl Default for CellsDbConfig {
     }
 }
 
+type PssProducer = Box<dyn FnOnce(&mut PssCellImport<'_>) -> Result<Cell> + Send>;
+
 enum StateCommand {
+    ImportPss {
+        id: BlockIdExt,
+        expected_root: UInt256,
+        produce: PssProducer,
+        reply: tokio::sync::oneshot::Sender<Result<Cell>>,
+    },
     BoundedPut {
         id: BlockIdExt,
         root: Cell,
@@ -326,7 +336,10 @@ pub struct ShardStateDb {
     late_index_gate: std::sync::Mutex<Option<crate::durability::LateIndexGate>>,
     #[cfg(test)]
     ordinary_index_attempts: std::sync::atomic::AtomicUsize,
-    bounded_read_gate: std::sync::RwLock<()>,
+    bounded_read_gate: Arc<std::sync::RwLock<()>>,
+    pss_reopen: Arc<AtomicBool>,
+    #[cfg(test)]
+    pss_after_publish: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     in_queue: AtomicU32,
     stop: Arc<AtomicU8>,
     task_owners: std::sync::Mutex<StateTaskOwners>,
@@ -445,6 +458,7 @@ impl ShardStateDb {
         #[cfg(feature = "telemetry")] telemetry: Arc<StorageTelemetry>,
         allocated: Arc<StorageAlloc>,
     ) -> Result<Arc<Self>> {
+        crate::pss_cell_import::ensure_clean(&db)?;
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
 
         let dynamic_boc_db = DynamicBocDb::with_db(
@@ -470,7 +484,10 @@ impl ShardStateDb {
             order,
             dynamic_boc_db: Arc::new(dynamic_boc_db),
             storer: sender,
-            bounded_read_gate: std::sync::RwLock::new(()),
+            bounded_read_gate: Arc::default(),
+            pss_reopen: Arc::default(),
+            #[cfg(test)]
+            pss_after_publish: Default::default(),
             write_failure: tokio::sync::watch::channel(None).0,
             #[cfg(test)]
             late_index_gate: std::sync::Mutex::new(None),
@@ -895,6 +912,47 @@ impl ShardStateDb {
         receiver.await.map_err(|e| error!("Bounded state writer failed: {e}"))?
     }
 
+    /// Publish a verified streamed state under the real state-writer owner.
+    /// The producer may stage child-first batches from several verified parts.
+    /// Cancellation of the caller ends admission without leaving accepted
+    /// temporary references behind.
+    pub async fn import_verified_pss(
+        &self,
+        id: &BlockIdExt,
+        expected_root: UInt256,
+        produce: impl FnOnce(&mut PssCellImport<'_>) -> Result<Cell> + Send + 'static,
+    ) -> Result<Cell> {
+        while self.in_queue.load(Ordering::Relaxed) >= self.config.states_db_queue_len {
+            self.check_pss_admission()?;
+            tokio::time::sleep(Duration::from_millis(Self::PUT_QUEUE_POLL_INTERVAL_MS)).await;
+        }
+        self.check_pss_admission()?;
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        self.in_queue.fetch_add(1, Ordering::Relaxed);
+        self.storer
+            .send(StateCommand::ImportPss {
+                id: id.clone(),
+                expected_root,
+                produce: Box::new(produce),
+                reply,
+            })
+            .map_err(|_| {
+                self.in_queue.fetch_sub(1, Ordering::Relaxed);
+                error!("PSS state writer stopped")
+            })?;
+        receiver.await.map_err(|e| error!("PSS state writer failed: {e}"))?
+    }
+
+    fn check_pss_admission(&self) -> Result<()> {
+        if self.stop.load(Ordering::Relaxed) & Self::MASK_STOPPED != 0 {
+            fail!("State storage stopped");
+        }
+        if let Some(error) = self.write_failure.borrow().as_ref() {
+            fail!("State writer failed: {error}");
+        }
+        Ok(())
+    }
+
     pub async fn put(
         &self,
         id: &BlockIdExt,
@@ -1067,7 +1125,12 @@ impl ShardStateDb {
         &self,
         index: Vec<(UInt256, u16)>,
     ) -> Result<AsyncCellsStorageAdapter> {
-        AsyncCellsStorageAdapter::new(self.dynamic_boc_db.clone(), index)
+        AsyncCellsStorageAdapter::with_write_gate(
+            self.dynamic_boc_db.clone(),
+            index,
+            self.bounded_read_gate.clone(),
+            self.pss_reopen.clone(),
+        )
     }
 
     pub fn cells_factory(&self) -> Result<Arc<dyn CellsFactory>> {
@@ -1105,6 +1168,21 @@ impl ShardStateDb {
             }
             if let Ok(Some(command)) = next {
                 let (mut job, callback) = match command {
+                    StateCommand::ImportPss { id, expected_root, produce, reply } => {
+                        self.in_queue.fetch_sub(1, Ordering::Relaxed);
+                        let result = tokio::task::block_in_place(|| {
+                            self.import_pss_internal(&id, &expected_root, produce, &|| {
+                                stopping() || reply.is_closed()
+                            })
+                        });
+                        if let Err(error) = &result {
+                            if error.downcast_ref::<PssWriteFailure>().is_some() {
+                                self.write_failure.send_replace(Some(error.to_string()));
+                            }
+                        }
+                        let _ = reply.send(result);
+                        continue;
+                    }
                     StateCommand::BoundedPut { id, root, limits, budget, reply, observer } => {
                         self.in_queue.fetch_sub(1, Ordering::Relaxed);
                         let result = tokio::task::block_in_place(|| {
@@ -1195,6 +1273,12 @@ impl ShardStateDb {
                     }
                 };
                 let in_queue = self.in_queue.fetch_sub(1, Ordering::Relaxed) - 1;
+                if self.pss_reopen.load(Ordering::Acquire) {
+                    if let Some(callback) = callback {
+                        callback.fail("PSS cell storage requires reopen".to_owned());
+                    }
+                    continue;
+                }
                 metrics::gauge!("rtos_node_db_shardstate_queue_size").set(in_queue as f64);
                 #[cfg(feature = "telemetry")]
                 self.telemetry.shardstates_queue.update(std::cmp::max(0, in_queue) as u64);
@@ -1244,9 +1328,98 @@ impl ShardStateDb {
         self.stop.fetch_and(!Self::MASK_WORKER, Ordering::Relaxed);
     }
 
+    fn import_pss_internal(
+        &self,
+        id: &BlockIdExt,
+        expected_root: &UInt256,
+        produce: PssProducer,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Cell> {
+        let _gate =
+            self.bounded_read_gate.write().map_err(|_| error!("State write gate poisoned"))?;
+        self.check_pss_admission()?;
+        if cancelled() {
+            fail!("PSS cell import cancelled");
+        }
+
+        let mut import = PssCellImport::new(&self.dynamic_boc_db, cancelled)
+            .map_err(|error| self.pause_pss_mutation(error))?;
+        if let Some(raw) = self.shardstate_db.try_get(id)? {
+            if raw.len() != DbEntry::SIZE {
+                fail!("Malformed canonical PSS state index");
+            }
+            let entry = DbEntry::deserialize(&raw)?;
+            if &entry.block_id != id || &entry.cell_id != expected_root {
+                fail!("Conflicting canonical PSS state index for {id}");
+            }
+            import.validate_root(expected_root)?;
+            return self.dynamic_boc_db.load_cell(expected_root);
+        }
+
+        let produced =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| produce(&mut import)))
+                .map_err(|_| error!("PSS state producer panicked"))
+                .and_then(|result| result);
+        if import.requires_reopen() {
+            let error = produced.err().unwrap_or_else(|| error!("Ambiguous PSS staging commit"));
+            return Err(self.pause_pss_mutation(error).into());
+        }
+        let published = produced.and_then(|root| {
+            if root.repr_hash() != expected_root {
+                fail!("PSS state root differs from its verified block");
+            }
+            if cancelled() {
+                fail!("PSS cell import cancelled");
+            }
+            import.stage_root(root)?;
+            if cancelled() {
+                fail!("PSS cell import cancelled");
+            }
+            let entry = DbEntry::with_params(id.clone(), expected_root.clone(), UnixTime::now());
+            let seq = self.order.reserve()?;
+            import.publish(expected_root, |batch| {
+                self.shardstate_db.put_in_batch(batch, id.key(), &entry.serialize())?;
+                self.order_db.put_in_batch(batch, &InsertionOrder::seq_key(seq), &id.serialize())
+            })?;
+            self.order.insert(seq, id.clone()).map_err(PssWriteFailure)?;
+            Ok(())
+        });
+        let published = match published {
+            Err(error) if import.requires_reopen() => {
+                return Err(self.pause_pss_mutation(error).into());
+            }
+            Err(error) if error.downcast_ref::<PssWriteFailure>().is_some() => {
+                self.pss_reopen.store(true, Ordering::Release);
+                return Err(error);
+            }
+            result => result,
+        };
+        #[cfg(test)]
+        if published.is_ok() {
+            let hook = self.pss_after_publish.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+
+        // Both exits drop only temporary references. If the canonical batch
+        // took effect, its independent root reference stays.
+        import.release().map_err(|error| self.pause_pss_mutation(error))?;
+        published?;
+        self.dynamic_boc_db.load_cell(expected_root)
+    }
+
+    fn pause_pss_mutation(&self, error: rtos_block::Error) -> PssWriteFailure {
+        self.pss_reopen.store(true, Ordering::Release);
+        PssWriteFailure(error)
+    }
+
     fn put_internal(self: Arc<Self>, id: &BlockIdExt, state_root: Cell) -> Result<Cell> {
         let _gate =
             self.bounded_read_gate.write().map_err(|_| error!("State write gate poisoned"))?;
+        if self.pss_reopen.load(Ordering::Acquire) {
+            fail!("PSS cell storage requires reopen");
+        }
         let cell_id = state_root.repr_hash().clone();
 
         log::trace!(
@@ -1318,6 +1491,9 @@ impl ShardStateDb {
             .bounded_read_gate
             .write()
             .map_err(|_| rtos_block::error!("State read gate poisoned"))?;
+        if self.pss_reopen.load(Ordering::Acquire) {
+            fail!("PSS cell storage requires reopen");
+        }
         let db_entry = DbEntry::deserialize(&self.shardstate_db.get(id)?)?;
         // Eligibility may have changed after the asynchronous GC selection.
         if let Some(gc) = self.gc_resolver.get() {
@@ -1344,6 +1520,10 @@ impl ShardStateDb {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "tests/test_pss_cell_import.rs"]
+mod pss_cell_import_tests;
 
 #[cfg(test)]
 #[path = "tests/test_bounded_state_writer.rs"]
