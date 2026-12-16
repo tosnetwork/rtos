@@ -1361,3 +1361,37 @@ fn test_cpp_compat_generic_api() {
         assert_eq!(recompressed.as_slice(), *compressed, "Test file {} recompression mismatch", i);
     }
 }
+
+#[test]
+fn native_stateful_merkle_update_reconstructs_the_canonical_boc() -> Result<()> {
+    // TOS 5e1418b6, ImprovedStructureLZ4WithState. The prior state supplies
+    // one omitted ordinary branch and a pruned branch in the Merkle update.
+    let state = hex::decode("b5ee9c72e1010301000b000a10160202440102000211000222468f7f20")?;
+    let compressed = hex::decode(concat!(
+        "02000000705200000001000100a10a0488008812460288000200f04702800080008015670d00aadd",
+        "0104de61dab171d9b0ce003e15671490edf686a8899470e9815157a4db4577d4093b7b940012f0b",
+        "82892ead9f71fa38d334d76980a759a1ecf1db0c792c9c7890a89000100014433ccbb",
+    ))?;
+    let expected = hex::decode(concat!(
+        "b5ee9c72e1010a01006c000e141aacb2bcc6ccd3d80402aa010203040002bb0002cc0a8a04de61",
+        "dab171d9b0ce003e15671490edf686a8899470e9815157a4db4577d4093b7b940012f0b82892ea",
+        "d9f71fa38d334d76980a759a1ecf1db0c792c9c7890a890001000105060002dd02024408070202",
+        "44080900022200021100023300c5da81",
+    ))?;
+    let state = crate::read_single_root_boc(&state)?;
+    let wrong_state = crate::read_single_root_boc(&expected)?;
+    let roots = boc_decompress_with_state(&compressed, 1024, Some(&state))?;
+    let mut canonical = Vec::new();
+    BocWriter::with_flags(roots, BocFlags::all())?.write(&mut canonical)?;
+    assert_eq!(canonical, expected);
+    assert!(boc_decompress_with_state(&compressed, 1024, None).is_err());
+    assert!(boc_decompress_with_state(&compressed, 1024, Some(&wrong_state)).is_err());
+    for limits in [
+        BocDecompressionLimits { bytes: 111, cells: 20, depth: 8 },
+        BocDecompressionLimits { bytes: 1024, cells: 2, depth: 8 },
+        BocDecompressionLimits { bytes: 1024, cells: 20, depth: 1 },
+    ] {
+        assert!(boc_decompress_bounded(&compressed, limits, Some(&state)).is_err());
+    }
+    Ok(())
+}
