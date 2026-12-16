@@ -1244,6 +1244,28 @@ impl BlockHandleStorage {
         self.delete_state(key)
     }
 
+    /// Publishes an initialized node-state cohort in one synchronized commit.
+    /// The startup owner must first drain prerequisite handle writes and must
+    /// hold exclusive ownership of the cursor keys until this completes.
+    pub fn write_full_node_state_batch_sync(&self, states: &[(&str, &BlockIdExt)]) -> Result<()> {
+        let values: Vec<_> = states.iter().map(|(_, id)| id.serialize()).collect();
+        let writes: Vec<DirectWrite<'_>> = states
+            .iter()
+            .zip(&values)
+            .map(|((key, _), value)| {
+                (Target::FullNodeState, key.as_bytes(), Some(value.as_slice()))
+            })
+            .collect();
+        for (key, _) in states {
+            self.delete_state(key)?;
+        }
+        self.tables.write_direct(&self.serializer, &writes, true)?;
+        for (key, _) in states {
+            self.delete_state(key)?;
+        }
+        Ok(())
+    }
+
     pub fn save_validator_state(&self, key: String, id: &BlockIdExt) -> Result<()> {
         let (job, ops) = self.state_job(Target::ValidatorState, key, id)?;
         self.enqueue(job, ops, None, None, None)

@@ -2351,6 +2351,17 @@ impl InternalDb {
         self.block_handle_storage.save_full_node_state(key.to_string(), block_id)
     }
 
+    /// Publishes the initial fully admitted cold-start checkpoint. Warm
+    /// recovery uses the masterchain pointer to recognize this entire cohort.
+    pub(crate) fn commit_cold_bootstrap_checkpoint(&self, id: &BlockIdExt) -> Result<()> {
+        self.block_handle_storage.write_full_node_state_batch_sync(&[
+            (LAST_APPLIED_MC_BLOCK, id),
+            (SHARD_CLIENT_MC_BLOCK, id),
+            (PSS_KEEPER_MC_BLOCK, id),
+            (ARCHIVES_GC_BLOCK, id),
+        ])
+    }
+
     /// Saves a block-id pointer and returns after it, and every write queued
     /// before it, is durable. For pointers whose consumers must not move on
     /// before they survive a crash (shard client, init block, GC floors).
