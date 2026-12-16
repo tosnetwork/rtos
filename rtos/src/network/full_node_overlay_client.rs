@@ -1656,7 +1656,7 @@ impl FullNodeOverlayClient {
                 .download_planned_archive(&object, window, speculative, masterchain, workspace)
                 .await;
         }
-        if workspace.is_some() {
+        if workspace.is_some() || self.uses_native_archive_transport() {
             return self.download_demand_archive(&object, workspace, None).await;
         }
         let (archive_info, peer) = self

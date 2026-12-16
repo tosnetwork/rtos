@@ -875,7 +875,13 @@ async fn download_archives(
         futures::future::try_join_all(tasks).await?
     };
     for (shard, result) in results {
-        let Ok(Some(data)) = result else { continue };
+        let data = match result {
+            Ok(Some(data)) => data,
+            Err(error) if shard.is_none() && sync_context.attempt_deadline.is_some() => {
+                return Err(error);
+            }
+            _ => continue,
+        };
         sync_context.ensure_attempt_open()?;
         let msg = get_archive_title(&shard);
         log::info!(target: TARGET, "Reading {msg} for MC seq_no = {mc_seq_no}");
