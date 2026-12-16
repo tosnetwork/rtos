@@ -138,13 +138,19 @@ that the C++ side rejects; it has been removed so both implementations accept
 exactly the same constructors.
 */
 
-/// The consensus signature suite admitted at genesis.
+/// The one consensus signature suite admitted at genesis. Mirrors `PQAlgorithmId` in
+/// crypto/pq/pq-consensus.h.
 pub const MLDSA44_ALGORITHM_ID: u16 = 1;
 pub const MLDSA44_PUBLIC_KEY_BYTES: usize = 1312;
-pub const MLDSA65_ALGORITHM_ID: u16 = 5;
-pub const MLDSA65_PUBLIC_KEY_BYTES: usize = 1952;
-pub const MLDSA87_ALGORITHM_ID: u16 = 6;
-pub const MLDSA87_PUBLIC_KEY_BYTES: usize = 2592;
+
+pub fn consensus_public_key_bytes(algorithm_id: u16) -> Option<usize> {
+    match algorithm_id {
+        MLDSA44_ALGORITHM_ID => Some(MLDSA44_PUBLIC_KEY_BYTES),
+        MLDSA65_ALGORITHM_ID => Some(MLDSA65_PUBLIC_KEY_BYTES),
+        MLDSA87_ALGORITHM_ID => Some(MLDSA87_PUBLIC_KEY_BYTES),
+        _ => None,
+    }
+}
 
 /// Frozen domain for the consensus key identity. Must stay byte-identical to
 /// `key_id_domain` in crypto/pq/pq-consensus.h, since both derive the same identity.
@@ -163,12 +169,7 @@ pub fn derive_consensus_key_id(algorithm_id: u16, public_key: &[u8]) -> UInt256 
 /// Derive the commitment for a known suite and its exact public-key width.
 /// Validator admission is checked by the caller against the active policy.
 pub fn try_derive_consensus_key_id(algorithm_id: u16, public_key: &[u8]) -> Option<UInt256> {
-    let expected = match algorithm_id {
-        MLDSA44_ALGORITHM_ID => MLDSA44_PUBLIC_KEY_BYTES,
-        MLDSA65_ALGORITHM_ID => MLDSA65_PUBLIC_KEY_BYTES,
-        MLDSA87_ALGORITHM_ID => MLDSA87_PUBLIC_KEY_BYTES,
-        _ => return None,
-    };
+    let expected = consensus_public_key_bytes(algorithm_id)?;
     (public_key.len() == expected).then(|| derive_consensus_key_id(algorithm_id, public_key))
 }
 
@@ -180,8 +181,7 @@ pub fn try_derive_consensus_key_id(algorithm_id: u16, public_key: &[u8]) -> Opti
 /// with it, which is the whole reason the two are kept apart.
 ///
 /// `key_id` must equal the frozen derivation over `algorithm_id` and `public_key`.
-/// The suite key is 1312 bytes for ML-DSA-44, far past what fits inline, so on the
-/// wire it travels through the canonical bounded-bytes cell encoding.
+/// PQ keys exceed a cell's inline space and use the canonical bounded-bytes encoding.
 #[derive(Clone, Debug, Eq, PartialEq, Default)]
 pub struct PqConsensusKey {
     pub algorithm_id: u16,

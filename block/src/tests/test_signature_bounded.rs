@@ -268,10 +268,9 @@ fn bounded_proof_boc_measurement_width_shared_and_exotic_graphs() {
     assert_eq!(assert_measured_boc(&with_hashes), assert_measured_boc(&leaf));
 }
 #[test]
-fn bounded_proof_boc_measurement_one_mib_exact_and_both_sides() {
-    // Depth~13, not a deep chain. All127-byte leaves differ in their prefix,
-    // so no byte/hash dedup hides the limit. Each leaf adds135 serialized bytes.
-    let graph = unique_balanced_graph(7767, 127);
+fn bounded_proof_boc_measurement_at_carrier_limit() {
+    // Each distinct 127-byte leaf and its parent add 135 serialized bytes.
+    let graph = unique_balanced_graph(15534, 127);
     let base = assert_measured_boc(&graph);
     let padding = PQ_SIGNATURE_BOC_MAX_BYTES - base;
     assert!(padding > 0 && padding < 127);
@@ -302,33 +301,39 @@ fn bounded_proof_canonical_four_hundred_signers_without_chunk_dedup() {
     let row: Vec<_> =
         text.lines().find(|line| line.starts_with("valid-1\t")).unwrap().split('\t').collect();
     let root = read_single_root_boc(&hex::decode(row[4]).unwrap()).unwrap();
-    let mut carrier = BlockSignaturesSimplexPq::construct_bounded(root, &Budget::ample()).unwrap();
-    carrier.signatures.clear();
-    carrier.sig_count = 400;
-    carrier.sig_weight = 400;
-    for signer in 0u32..400 {
-        let mut signature = vec![0x39; PQ_SIGNATURE_BYTES];
-        for (chunk_index, chunk) in signature.chunks_mut(127).enumerate() {
-            // Even the last partial chunk is long enough for both coordinates.
-            chunk[..4].copy_from_slice(&signer.to_be_bytes());
-            chunk[4..6].copy_from_slice(&(chunk_index as u16).to_be_bytes());
+    for (algorithm, lower, upper) in [
+        (MLDSA44_ALGORITHM_ID, 1_000_000, 1_024_568),
+        (MLDSA87_ALGORITHM_ID, 1_900_000, PQ_SIGNATURE_BOC_MAX_BYTES),
+    ] {
+        let mut carrier =
+            BlockSignaturesSimplexPq::construct_bounded(root.clone(), &Budget::ample()).unwrap();
+        carrier.signatures.clear();
+        carrier.sig_count = PQ_SIGNATURE_MAX_SIGNERS;
+        carrier.sig_weight = u64::from(PQ_SIGNATURE_MAX_SIGNERS);
+        let signature_bytes = consensus_signature_bytes(algorithm).unwrap();
+        for signer in 0..PQ_SIGNATURE_MAX_SIGNERS {
+            let mut signature = vec![0x39; signature_bytes];
+            for (chunk_index, chunk) in signature.chunks_mut(127).enumerate() {
+                chunk[..4].copy_from_slice(&signer.to_be_bytes());
+                chunk[4..6].copy_from_slice(&(chunk_index as u16).to_be_bytes());
+            }
+            let mut id = [0u8; 32];
+            id[..4].copy_from_slice(&(signer + 1).to_be_bytes());
+            carrier.signatures.push(PqBlockSignaturePair {
+                validator_id: UInt256::from(id),
+                algorithm_id: algorithm,
+                signature,
+            });
         }
-        let mut id = [0u8; 32];
-        id[..4].copy_from_slice(&(signer + 1).to_be_bytes());
-        carrier.signatures.push(PqBlockSignaturePair {
-            validator_id: UInt256::from(id),
-            algorithm_id: MLDSA44_ALGORITHM_ID,
-            signature,
-        });
+        carrier.validate_structure_bounded(&Budget::ample()).unwrap();
+        let root = carrier.serialize().unwrap();
+        let actual = assert_measured_boc(&root);
+        assert!(actual > lower, "unexpected signature chunk dedup: {actual}");
+        assert!(actual <= upper, "canonical bound violated: {actual}");
+        assert_eq!(
+            BlockSignaturesSimplexPq::construct_bounded(root, &Budget::ample()).unwrap(),
+            carrier
+        );
     }
-    carrier.validate_structure_bounded(&Budget::ample()).unwrap();
-    let root = carrier.serialize().unwrap();
-    let actual = assert_measured_boc(&root);
-    assert!(actual > 1_000_000, "unexpected signature chunk dedup: {actual}");
-    assert!(actual <= 1_024_568, "canonical bound violated: {actual}");
-    assert_eq!(
-        BlockSignaturesSimplexPq::construct_bounded(root, &Budget::ample()).unwrap(),
-        carrier
-    );
     // Structural-only fixture: these bytes are not claimed to be PQ signatures.
 }

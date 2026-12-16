@@ -11,7 +11,8 @@ use rtos_block::{
     checked_validator_weight_sum,
     config_read_budget::{self as cb, ConfigReadBudget},
     error, fail, has_quorum, BlockIdExt, BlockSignaturesSimplexPq, ConfigParamEnum, ConfigParams,
-    PqBlockValidatorWeight, Result, Serializable, UInt256, ValidatorDescr, ValidatorKey,
+    PqBlockSignaturePair, PqBlockValidatorWeight, PqConsensusKey, Result, Serializable, UInt256,
+    ValidatorDescr, ValidatorKey, MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID,
 };
 use std::{collections::HashMap, io::Cursor};
 
@@ -63,19 +64,49 @@ pub use explicit::{
     ExplicitFinalityBlock, ExplicitPqFinalityContext, ExplicitPqSignatureSet, FinalityRefusal,
 };
 
+fn verify_signature(
+    message: &[u8],
+    signature: &PqBlockSignaturePair,
+    key: &PqConsensusKey,
+) -> Result<()> {
+    if signature.algorithm_id != key.algorithm_id {
+        fail!("PQ signature algorithm does not match the governing signer key");
+    }
+    let valid = match key.algorithm_id {
+        MLDSA44_ALGORITHM_ID => {
+            rtos_pq_crypto::verify_simplex(message, &signature.signature, &key.public_key)?
+        }
+        MLDSA65_ALGORITHM_ID => rtos_pq_crypto::mldsa65::verify(
+            message,
+            rtos_pq_crypto::SIMPLEX_CONTEXT,
+            &signature.signature,
+            &key.public_key,
+        )?,
+        MLDSA87_ALGORITHM_ID => rtos_pq_crypto::mldsa87::verify(
+            message,
+            rtos_pq_crypto::SIMPLEX_CONTEXT,
+            &signature.signature,
+            &key.public_key,
+        )?,
+        _ => fail!("PQ governing signer key has an unsupported algorithm"),
+    };
+    if !valid {
+        fail!("PQ invalid final signature from {}", signature.validator_id);
+    }
+    Ok(())
+}
+
 // Shared by admitted on-chain finality and explicit verification contexts.
 // All signers are checked, including signatures after a sufficient quorum.
 fn verify_all_signatures(
     message: &[u8],
-    signatures: &[rtos_block::PqBlockSignaturePair],
-    members: &HashMap<UInt256, &rtos_block::PqConsensusKey>,
+    signatures: &[PqBlockSignaturePair],
+    members: &HashMap<UInt256, &PqConsensusKey>,
 ) -> Result<()> {
     for signature in signatures {
         let key =
             members.get(&signature.validator_id).ok_or_else(|| error!("PQ unknown signer"))?;
-        if !rtos_pq_crypto::verify_simplex(message, &signature.signature, &key.public_key)? {
-            fail!("PQ invalid final signature from {}", signature.validator_id);
-        }
+        verify_signature(message, signature, key)?;
     }
     Ok(())
 }
@@ -471,13 +502,11 @@ impl PqVerificationContext {
                 }
             }
             let key = found.ok_or_else(|| error!("PQ unknown signer"))?;
-            // One admission per complete fixed-parameter ML-DSA-44 verification.
+            // One admission per complete verification with the governing suite.
             // The backend borrows exact-width key/signature slices and has no
             // input-sized Rust allocations. Every supplied signer is verified.
             budget.step()?;
-            if !rtos_pq_crypto::verify_simplex(&message, &signature.signature, &key.public_key)? {
-                fail!("PQ invalid final signature from {}", signature.validator_id);
-            }
+            verify_signature(&message, signature, key)?;
         }
         if !has_quorum(weight, self.total_weight) {
             fail!("PQ insufficient verified weight: {weight} of {}", self.total_weight);
