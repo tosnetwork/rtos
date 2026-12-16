@@ -1464,6 +1464,11 @@ pub trait EngineOperations: Sync + Send {
 
     // Boot specific operations
 
+    async fn persist_downloaded_state(&self, handle: &Arc<BlockHandle>) -> Result<()> {
+        handle.set_persistent_state();
+        Ok(())
+    }
+
     async fn set_applied(&self, handle: &Arc<BlockHandle>, mc_seq_no: u32) -> Result<bool> {
         unimplemented!()
     }

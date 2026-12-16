@@ -1344,6 +1344,9 @@ impl BocReaderResult {
 }
 
 pub trait CellsTempStorage {
+    fn prepare_file_cells(&mut self, _count: usize) -> Result<()> {
+        Ok(())
+    }
     fn load_hash_and_depth(&self, index: u32) -> Result<(UInt256, u16)>;
     fn load_cell(&self, index: u32) -> Result<Cell>;
     fn store_cell(&mut self, index: u32, cell: &Cell) -> Result<()>;
@@ -1980,6 +1983,7 @@ impl<'a> BocReader<'a> {
             self.preflight_file_cells(&mut buffered, &header)?
         };
 
+        cells_storage.prepare_file_cells(header.cells_count)?;
         let root_indices: HashSet<_> = header.roots_indexes.iter().copied().collect();
         let mut window = vec![0; FILE_BOC_READ_WINDOW];
         let mut window_start = 0;
