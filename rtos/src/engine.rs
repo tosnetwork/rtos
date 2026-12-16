@@ -148,6 +148,9 @@ pub struct Engine {
     // applied MC publication lock. Keys found by discovery are not served until
     // they are applied. None means boot has not admitted a state to serve.
     mc_head_publication: tokio::sync::Mutex<Option<BlockIdExt>>,
+    // The highest key block whose proof a native key peek has verified. It
+    // decides where the next peek starts and is never served.
+    known_key_block: parking_lot::Mutex<Option<BlockIdExt>>,
     /// The consensus-key custody loaded before anything else started. Shared,
     /// as one instance, with the validator manager and every group.
     pq_custody: Option<Arc<crate::pq_consensus_config::PqCustodyShared>>,
@@ -985,6 +988,7 @@ impl Engine {
                     #[cfg(test)]
                     mc_publication_test_gate: std::sync::Mutex::new(None),
                     mc_head_publication: tokio::sync::Mutex::new(None),
+                    known_key_block: parking_lot::Mutex::new(None),
                     #[cfg(test)]
                     overlay_init_test_gate: std::sync::Mutex::new(None),
                     pq_custody,
@@ -2079,6 +2083,70 @@ impl Engine {
                 log::error!("Can't publish applied key block {}: {error}", block.id());
             }
         }
+    }
+
+    pub(crate) async fn run_native_key_peek(&self) -> Result<Option<(BlockIdExt, Option<u8>)>> {
+        use crate::block_proof::BootstrapAuthority;
+
+        // Peeks start from the discovered key frontier, which the applied key
+        // also advances; only applied keys are served to other nodes.
+        let (applied_key, _) = self.key_block_provider_view().await?;
+        let anchor = match self.known_key_block.lock().as_ref() {
+            Some(known) if known.seq_no() > applied_key.seq_no() => known.clone(),
+            _ => applied_key.clone(),
+        };
+        let mut authority = if anchor.seq_no() == 0 {
+            BootstrapAuthority::from_zerostate(&anchor, self.load_mc_zero_state().await?)?
+        } else {
+            let mut proof = None;
+            if let Some(handle) = self.load_block_handle(&anchor)? {
+                for link in [false, true] {
+                    if let Ok(local) = self.load_block_proof(&handle, link).await {
+                        proof = Some(local);
+                        break;
+                    }
+                }
+            }
+            let proof = match proof {
+                Some(proof) => proof,
+                None => crate::retired_history::load_proof(self, &anchor, true)
+                    .await?
+                    .ok_or_else(|| error!("No local proof for known key {anchor}"))?,
+            };
+            BootstrapAuthority::from_checkpoint(&anchor, proof)?
+        };
+        let client = self.overlay_client(&ShardIdent::masterchain()).await?;
+        let (ids, peer) = client.native_key_peek_ids(&anchor).await?;
+        for id in ids {
+            if !id.shard().is_masterchain_ext() || id.seq_no() <= authority.id().seq_no() {
+                fail!("Native key peek does not extend {}", authority.id());
+            }
+            let proof = client.native_key_peek_proof(&id, &peer).await?;
+            authority = authority.advance_key_block(&id, proof.clone())?;
+            self.store_block_proof(&id, None, &proof).await?;
+        }
+        if authority.id() == &anchor {
+            return Ok(None);
+        }
+        let id = {
+            let mut known = self.known_key_block.lock();
+            let mut current = known.clone().unwrap_or_else(|| applied_key.clone());
+            Self::advance_key_block_tip(&mut current, &applied_key)?;
+            // A concurrent peek already moved the frontier past this anchor.
+            if current != anchor {
+                return Ok(None);
+            }
+            Self::advance_key_block_tip(&mut current, authority.id())?;
+            *known = Some(current.clone());
+            current
+        };
+        let min_split = authority
+            .config()
+            .and_then(|config| config.base_workchain())
+            .map(|config| config.monitor_min_split())
+            .map_err(|error| log::warn!("Native key peek config for {id}: {error}"))
+            .ok();
+        Ok(Some((id, min_split)))
     }
 
     pub(crate) async fn key_block_provider_view(
@@ -3684,6 +3752,7 @@ pub async fn run(
                 start_masterchain_client(engine.clone(), boot_info.last_applied_mc_block)?;
             // SYNC_BLOCKS also releases the validator manager's startup readiness gate.
             engine.set_sync_status(Engine::SYNC_STATUS_SYNC_BLOCKS);
+            overlays_router.enable_native_key_peek();
             Engine::check_finish_sync(Arc::clone(&engine))?;
             Ok((join_shards, join_master))
         },
