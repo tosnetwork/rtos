@@ -2117,26 +2117,31 @@ impl Engine {
         };
         let client = self.overlay_client(&ShardIdent::masterchain()).await?;
         let (ids, peer) = client.native_key_peek_ids(&anchor).await?;
-        for id in ids {
+        let Some(candidate) = ids.last() else {
+            return Ok(None);
+        };
+        for id in &ids {
             if !id.shard().is_masterchain_ext() || id.seq_no() <= authority.id().seq_no() {
                 fail!("Native key peek does not extend {}", authority.id());
             }
-            let proof = client.native_key_peek_proof(&id, &peer).await?;
-            authority = authority.advance_key_block(&id, proof.clone())?;
-            self.store_block_proof(&id, None, &proof).await?;
+            let proof = client.native_key_peek_proof(id, &peer).await?;
+            authority = authority.advance_key_block(id, proof.clone())?;
+            self.store_block_proof(id, None, &proof).await?;
         }
-        if authority.id() == &anchor {
-            return Ok(None);
-        }
+        let applied_now = self.load_last_applied_mc_state().await?.last_keyblock_id()?;
         let id = {
             let mut known = self.known_key_block.lock();
-            let mut current = known.clone().unwrap_or_else(|| applied_key.clone());
-            Self::advance_key_block_tip(&mut current, &applied_key)?;
-            // A concurrent peek already moved the frontier past this anchor.
-            if current != anchor {
+            let mut current = known.clone().unwrap_or_else(|| applied_now.clone());
+            Self::advance_key_block_tip(&mut current, &applied_now)?;
+            // Applying a key, or another peek, while the request is in flight
+            // can move the frontier into this verified batch. Advance only
+            // strictly along that chain.
+            if current.seq_no() >= candidate.seq_no()
+                || (current != anchor && !ids.contains(&current))
+            {
                 return Ok(None);
             }
-            Self::advance_key_block_tip(&mut current, authority.id())?;
+            Self::advance_key_block_tip(&mut current, candidate)?;
             *known = Some(current.clone());
             current
         };
