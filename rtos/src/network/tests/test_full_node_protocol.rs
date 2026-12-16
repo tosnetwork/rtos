@@ -731,6 +731,56 @@ fn key_block_answers_follow_the_reference_requester() {
     assert!(next_key_block_ids(empty.into_boxed()).unwrap().is_empty());
 }
 
+#[test]
+fn key_block_provider_follows_the_native_frontier_matrix() -> Result<()> {
+    let id = |seqno| {
+        BlockIdExt::with_params(
+            ShardIdent::masterchain(),
+            seqno,
+            UInt256::from_be_bytes(&[1]),
+            UInt256::from_be_bytes(&[2]),
+        )
+    };
+    let genesis = id(0);
+    let mut past = rtos_block::OldMcBlocksInfo::default();
+    past.add_fake_id(0, true)?;
+    past.add_fake_id(3, true)?;
+    past.add_fake_id(5, false)?;
+    let current = id(7);
+    let peek = id(10);
+    let cases = [
+        (&genesis, &genesis, None, 3, Vec::new(), true),
+        (&genesis, &peek, Some(&current), 3, vec![id(3), id(7)], true),
+        (&genesis, &peek, Some(&current), 2, vec![id(3), id(7)], false),
+        (&genesis, &peek, Some(&current), 0, Vec::new(), false),
+        (&current, &current, Some(&current), 1, Vec::new(), true),
+        (&current, &peek, Some(&current), 1, Vec::new(), true),
+        (&peek, &peek, Some(&current), 1, Vec::new(), true),
+        (&id(11), &peek, Some(&current), 1, Vec::new(), true),
+    ];
+    for (start, tip, applied, limit, expected, incomplete) in cases {
+        let received =
+            FullNodeOverlayService::key_blocks_from_state(start, tip, applied, &past, limit)?
+                .only();
+        assert_eq!(received.blocks, expected, "{start} against {tip} with limit {limit}");
+        assert_eq!(bool::from(received.incomplete), incomplete);
+        assert!(!bool::from(received.error));
+    }
+
+    let mut wrong_root = peek.clone();
+    wrong_root.root_hash = UInt256::from([3; 32]);
+    let mut wrong_file = peek.clone();
+    wrong_file.file_hash = UInt256::from([3; 32]);
+    for wrong in [&wrong_root, &wrong_file, &id(5), &id(8)] {
+        assert!(
+            FullNodeOverlayService::key_blocks_from_state(wrong, &peek, Some(&current), &past, 1,)
+                .is_err(),
+            "{wrong} is not the expected key block"
+        );
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------ A3-12 admission
 
 pub(super) const CPP_ADM: &str = include_str!("data/fullnode-proto/out-adm.txt");
