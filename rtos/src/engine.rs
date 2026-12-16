@@ -2079,7 +2079,7 @@ impl Engine {
         use crate::block_proof::BootstrapAuthority;
 
         let started = std::time::Instant::now();
-        let (anchor, _) = self.key_block_provider_view().await?;
+        let (anchor, _) = self.key_block_provider_view_inner(true).await?;
         let overlay_started = std::time::Instant::now();
         let client = self.overlay_client(&ShardIdent::masterchain()).await?;
         log::debug!(
@@ -2162,18 +2162,39 @@ impl Engine {
     pub(crate) async fn key_block_provider_view(
         &self,
     ) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
-        let (mut known_key, applied_id) = {
+        self.key_block_provider_view_inner(false).await
+    }
+
+    async fn key_block_provider_view_inner(
+        &self,
+        time_peek: bool,
+    ) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
+        let start = std::time::Instant::now();
+        let (mut known_key, applied_id, acquired) = {
             let publication = self.mc_head_publication.lock().await;
+            let acquired = std::time::Instant::now();
             let known_key = publication.clone().ok_or_else(|| error!("Key blocks not ready"))?;
             let applied_id = self
                 .load_last_applied_mc_block_id()?
                 .ok_or_else(|| error!("No applied masterchain state for key blocks"))?;
-            (known_key, applied_id)
+            (known_key, applied_id, acquired)
         };
+        let load_state = std::time::Instant::now();
         let state = self.load_state(&applied_id).await?;
+        let key_reference = std::time::Instant::now();
         // An archive replay can republish an already-applied cursor. Use that
         // state's authenticated key reference, never the MC cursor's height.
         Self::advance_key_block_tip(&mut known_key, &state.last_keyblock_id()?)?;
+        if time_peek {
+            log::debug!(
+                target: "native_key_peek",
+                "Snapshot parts at {applied_id}: lock_us={} last_mc_us={} state_us={} key_ref_us={}",
+                acquired.duration_since(start).as_micros(),
+                load_state.duration_since(acquired).as_micros(),
+                key_reference.duration_since(load_state).as_micros(),
+                key_reference.elapsed().as_micros(),
+            );
+        }
         Ok((known_key, state))
     }
 
@@ -2336,10 +2357,12 @@ impl Engine {
         // The stored state (and its next link) may remain after a refusal, as in
         // the reference; nothing below runs for a refused masterchain block.
         let mut advances_head = false;
+        let mut publication_started = None;
         let mut publication = if id.shard().is_masterchain() && !pre_apply {
             #[cfg(test)]
             self.hold_mc_admission_for_test(id).await;
             let publication = self.mc_head_publication.lock().await;
+            publication_started = Some(std::time::Instant::now());
             if handle.is_applied() {
                 return Ok(());
             }
@@ -2376,7 +2399,9 @@ impl Engine {
                     .update_shard_blocks(&self.load_state(block.id()).await?)
                     .await?;
 
+                let pre_apply_state = std::time::Instant::now();
                 let first_time_applied = self.set_applied(handle, block.id().seq_no()).await?;
+                let state_applied = std::time::Instant::now();
 
                 #[cfg(test)]
                 self.hold_mc_publication_for_test(block.id()).await;
@@ -2395,9 +2420,21 @@ impl Engine {
                 metrics::gauge!("rtos_node_engine_timediff_seconds").set(ago as f64);
                 metrics::gauge!("rtos_node_engine_last_mc_block_utime").set(gen_utime as f64);
 
+                let cursor_published = std::time::Instant::now();
                 match self.mc_block_post_apply(block, gen_utime, first_time_applied).await {
                     Err(e) => log::error!("Error after apply block {}: {}", block.id(), e),
                     Ok(t) => transactions = t,
+                }
+                if let Some(started) = publication_started {
+                    log::debug!(
+                        target: "native_key_peek",
+                        "MC publication hold for {id}: admission_us={} marking_us={} cursor_us={} post_apply_us={} total_us={}",
+                        pre_apply_state.duration_since(started).as_micros(),
+                        state_applied.duration_since(pre_apply_state).as_micros(),
+                        cursor_published.duration_since(state_applied).as_micros(),
+                        cursor_published.elapsed().as_micros(),
+                        started.elapsed().as_micros(),
+                    );
                 }
             }
 
