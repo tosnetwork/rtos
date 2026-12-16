@@ -4405,6 +4405,7 @@ dependencies = [
  "rtos_block_json",
  "rtos_executor",
  "rtos_pq_consensus",
+ "rtos_pq_crypto",
  "rtos_vm",
  "secrets-vault",
  "serde",

@@ -1204,6 +1204,7 @@ engine.validator.clearCollatorsList#c6f4b24e = engine.validator.Success;
 engine.validator.collatorNodeSetWhitelistEnabled#f7e24955 enabled:Bool = engine.validator.Success;
 engine.validator.collatorNodeSetWhitelistedValidator#15cd0649 adnl_id:int256 add:Bool = engine.validator.Success;
 engine.validator.createPqStakeAuthorization#ebb6ddd4 election_date:int max_factor:int adnl_addr:int256 src_addr:int256 = engine.validator.PqStakeAuthorization;
+engine.validator.createPqStakeAuthorizationWithKey#9b4ddb0b election_date:int max_factor:int adnl_addr:int256 src_addr:int256 key_id:int256 = engine.validator.PqStakeAuthorization;
 engine.validator.delCollator#e0d59ac5 adnl_id:int256 shard:tonNode.shardId = engine.validator.Success;
 engine.validator.getConfigProposal#e57f583d flags:# block:flags.0?tonNode.blockIdExt hash:int256 = engine.validator.ConfigProposalDetail;
 engine.validator.getConfigProposals#6e80ea19 flags:# block:flags.0?tonNode.blockIdExt = engine.validator.ConfigProposals;
