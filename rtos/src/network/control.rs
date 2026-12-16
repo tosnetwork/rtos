@@ -9,6 +9,8 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
+mod governance;
+
 use crate::{
     config::{KeyCommand, KeyCommandError, KeyRing, NodeConfigHandler},
     engine_traits::{EngineOperations, Stoppable},
@@ -22,6 +24,7 @@ use adnl::{
     common::{AdnlPeers, QueryAnswer, QueryResult, Subscriber},
     server::{AdnlServer, AdnlServerConfig, ClientPermissions},
 };
+use governance::VoteKind;
 use rtos_api::{
     ton::{
         engine::validator::{
@@ -32,12 +35,13 @@ use rtos_api::{
         },
         rpc::engine::validator::{
             AddAdnlId, AddCustomOverlay, AddValidatorAdnlAddress, AddValidatorPermanentKey,
-            AddValidatorTempKey, CreatePqStakeAuthorization, CreatePqStakeAuthorizationWithKey,
-            DelAdnlId, DelCustomOverlay, DelValidatorAdnlAddress, DelValidatorPermanentKey,
-            DelValidatorTempKey, ExportAllPrivateKeys, ExportPrivateKey, ExportPublicKey,
-            GenerateKeyPair, GetConfig, GetStats, GetTime, ImportPrivateKey,
-            ImportShardOverlayCertificate, SetExtMessagesBroadcastDisabled, SetVerbosity,
-            ShowCustomOverlays, Sign, SignShardOverlayCertificate,
+            AddValidatorTempKey, CreateComplaintVote, CreatePqStakeAuthorization,
+            CreatePqStakeAuthorizationWithKey, CreateProposalVote, DelAdnlId, DelCustomOverlay,
+            DelValidatorAdnlAddress, DelValidatorPermanentKey, DelValidatorTempKey,
+            ExportAllPrivateKeys, ExportPrivateKey, ExportPublicKey, GenerateKeyPair, GetConfig,
+            GetStats, GetTime, ImportPrivateKey, ImportShardOverlayCertificate,
+            SetExtMessagesBroadcastDisabled, SetVerbosity, ShowCustomOverlays, Sign,
+            SignShardOverlayCertificate,
         },
         PrivateKey, PublicKey,
     },
@@ -86,6 +90,8 @@ pub(crate) fn required_permission(query: &TLObject) -> Option<u32> {
         ImportPrivateKey => VEP_DEFAULT,
         ExportPublicKey => VEP_DEFAULT,
         Sign => VEP_UNSAFE,
+        CreateProposalVote => VEP_MODIFY,
+        CreateComplaintVote => VEP_MODIFY,
         CreatePqStakeAuthorization => VEP_MODIFY,
         CreatePqStakeAuthorizationWithKey => VEP_MODIFY,
         AddValidatorPermanentKey => VEP_MODIFY,
@@ -592,8 +598,8 @@ mod frame {
     use rtos_api::{
         ton::rpc::engine::validator::{
             AddAdnlId, AddCustomOverlay, AddValidatorAdnlAddress, AddValidatorPermanentKey,
-            AddValidatorTempKey, ControlQuery, CreatePqStakeAuthorization,
-            CreatePqStakeAuthorizationWithKey, DelAdnlId, DelCustomOverlay,
+            AddValidatorTempKey, ControlQuery, CreateComplaintVote, CreatePqStakeAuthorization,
+            CreatePqStakeAuthorizationWithKey, CreateProposalVote, DelAdnlId, DelCustomOverlay,
             DelValidatorAdnlAddress, DelValidatorPermanentKey, DelValidatorTempKey,
             ExportAllPrivateKeys, ExportPrivateKey, ExportPublicKey, GenerateKeyPair, GetConfig,
             GetStats, GetTime, ImportPrivateKey, ImportShardOverlayCertificate,
@@ -664,6 +670,8 @@ mod frame {
             (DelValidatorAdnlAddress::constructor_const(), &[Int256, Int256]),
             (GetConfig::constructor_const(), &[]),
             (Sign::constructor_const(), &[Int256, Bytes]),
+            (CreateProposalVote::constructor_const(), &[Bytes]),
+            (CreateComplaintVote::constructor_const(), &[Int, Bytes]),
             (CreatePqStakeAuthorization::constructor_const(), &[Int, Int, Int256, Int256]),
             (
                 CreatePqStakeAuthorizationWithKey::constructor_const(),
@@ -1438,6 +1446,25 @@ impl ControlQuerySubscriber {
                     #[cfg(feature = "telemetry")]
                     None,
                 );
+            }
+            Err(query) => query,
+        };
+        let query = match query.downcast::<CreateProposalVote>() {
+            Ok(query) => {
+                return self
+                    .authorize_governance_vote(VoteKind::Proposal, query.vote.as_slice())
+                    .await
+            }
+            Err(query) => query,
+        };
+        let query = match query.downcast::<CreateComplaintVote>() {
+            Ok(query) => {
+                return self
+                    .authorize_governance_vote(
+                        VoteKind::Complaint { election_id: query.election_id as u32 },
+                        query.vote.as_slice(),
+                    )
+                    .await
             }
             Err(query) => query,
         };

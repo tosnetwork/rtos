@@ -102,11 +102,14 @@ impl PackageEntry {
         Ok(Some(Self::with_data(filename, data)))
     }
 
-    #[cfg(test)]
     pub(super) async fn read_from_bounded<R: tokio::io::AsyncReadExt + Unpin>(
         reader: &mut R,
         limits: super::bounded_read::ArchiveReadLimits,
-    ) -> Result<Self> {
+        remaining: usize,
+    ) -> Result<(Self, usize)> {
+        let payload_remaining = remaining
+            .checked_sub(PKG_ENTRY_HEADER_SIZE)
+            .ok_or_else(|| error!("Truncated package entry header"))?;
         let mut header = [0; PKG_ENTRY_HEADER_SIZE];
         reader.read_exact(&mut header).await?;
         let header = PackageEntryHeader::deserialize(&header)?;
@@ -121,12 +124,17 @@ impl PackageEntry {
             u64::from(header.data_size),
             limits.data_bytes,
         )?;
+        let payload_size = super::bounded_read::check_length(
+            "entry payload",
+            u64::from(header.filename_size) + u64::from(header.data_size),
+            payload_remaining,
+        )?;
         let mut filename = vec![0; filename_size];
         reader.read_exact(&mut filename).await?;
         let filename = String::from_utf8(filename)?;
         let mut data = vec![0; data_size];
         reader.read_exact(&mut data).await?;
-        Ok(Self::with_data(filename, data))
+        Ok((Self::with_data(filename, data), PKG_ENTRY_HEADER_SIZE + payload_size))
     }
 
     /// Native counterpart of bounded decoding, used by owned blocking readers.
@@ -243,17 +251,24 @@ mod bounded_tests {
             // typed limit. No attacker-sized payload exists in this fixture.
             let header = PackageEntryHeader { filename_size, data_size }.serialize();
             let mut input = header.as_slice();
-            let error = PackageEntry::read_from_bounded(&mut input, limits).await.err().unwrap();
+            let error = PackageEntry::read_from_bounded(&mut input, limits, header.len())
+                .await
+                .err()
+                .unwrap();
             assert!(error.downcast_ref::<ArchiveReadLimitExceeded>().is_some());
             assert!(input.is_empty());
         }
         let header = PackageEntryHeader { filename_size: 1, data_size: 4 }.serialize();
         for length in 0..header.len() {
-            assert!(PackageEntry::read_from_bounded(&mut &header[..length], limits).await.is_err());
+            assert!(PackageEntry::read_from_bounded(&mut &header[..length], limits, length)
+                .await
+                .is_err());
         }
         let mut invalid = header;
         invalid[0] ^= 1;
-        assert!(PackageEntry::read_from_bounded(&mut invalid.as_slice(), limits).await.is_err());
+        assert!(PackageEntry::read_from_bounded(&mut invalid.as_slice(), limits, invalid.len())
+            .await
+            .is_err());
         Ok(())
     }
 }

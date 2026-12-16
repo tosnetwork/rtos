@@ -604,11 +604,26 @@ fn wire_read_limits() -> super::bounded_read::ArchiveReadLimits {
 
 pub struct PackageReader<R: tokio::io::AsyncReadExt + Unpin> {
     reader: tokio::io::BufReader<R>,
+    remaining: Option<usize>,
 }
 
 impl<R: tokio::io::AsyncReadExt + Unpin> PackageReader<R> {
     pub async fn next(&mut self) -> Result<Option<PackageEntry>> {
-        PackageEntry::read_from(&mut self.reader).await
+        let Some(remaining) = self.remaining.as_mut() else {
+            return PackageEntry::read_from(&mut self.reader).await;
+        };
+        if *remaining == 0 {
+            use tokio::io::AsyncBufReadExt;
+            if !self.reader.fill_buf().await?.is_empty() {
+                fail!("Package contains bytes beyond its completed length");
+            }
+            return Ok(None);
+        }
+        let (entry, consumed) =
+            PackageEntry::read_from_bounded(&mut self.reader, wire_read_limits(), *remaining)
+                .await?;
+        *remaining -= consumed;
+        Ok(Some(entry))
     }
 }
 
@@ -626,7 +641,20 @@ pub async fn read_package_from<R: tokio::io::AsyncReadExt + Unpin>(
 ) -> Result<PackageReader<R>> {
     let mut reader = tokio::io::BufReader::with_capacity(1 << 19, reader);
     read_header(&mut reader).await?;
-    Ok(PackageReader::<R> { reader })
+    Ok(PackageReader::<R> { reader, remaining: None })
+}
+
+/// Read a completed download with its exact length, including the package header.
+pub async fn read_package_from_with_len<R: tokio::io::AsyncReadExt + Unpin>(
+    reader: R,
+    package_len: usize,
+) -> Result<PackageReader<R>> {
+    let remaining = package_len
+        .checked_sub(PKG_HEADER_SIZE)
+        .ok_or_else(|| error!("Truncated package header"))?;
+    let mut package = read_package_from(reader).await?;
+    package.remaining = Some(remaining);
+    Ok(package)
 }
 
 #[cfg(test)]
@@ -739,6 +767,43 @@ pub(crate) fn sync_file_and_parents_native(
 mod bounded_tests {
     use super::*;
     use crate::archives::bounded_read::{ArchiveReadLimitExceeded, ArchiveReadLimits};
+
+    #[tokio::test]
+    async fn completed_package_checks_aggregate_entry_length_and_eof() -> Result<()> {
+        let header = 0xAE8F_DD01u32.to_le_bytes();
+        let mut empty = read_package_from_with_len(header.as_slice(), header.len()).await?;
+        assert!(empty.next().await?.is_none());
+
+        let first = PackageEntry::with_data("a".repeat(u16::MAX as usize), vec![7; 4]);
+        let last = PackageEntry::with_data("b".into(), vec![8; 2]);
+        let mut package = header.to_vec();
+        let first_size = usize::try_from(first.write_to(&mut package).await?)?;
+        let last_size = usize::try_from(last.write_to(&mut package).await?)?;
+        assert_eq!(package.len(), header.len() + first_size + last_size);
+        let mut reader = read_package_from_with_len(package.as_slice(), package.len()).await?;
+        let entry = reader.next().await?.expect("full first entry");
+        assert_eq!(entry.filename(), first.filename());
+        assert_eq!(entry.data(), first.data());
+        assert_eq!(reader.next().await?.expect("full last entry").data(), last.data());
+        assert!(reader.next().await?.is_none());
+
+        // A complete final header with an incomplete body fails the combined
+        // length check before allocating either payload field.
+        let truncated = &package[..package.len() - 1];
+        let mut reader = read_package_from_with_len(truncated, truncated.len()).await?;
+        assert!(reader.next().await?.is_some());
+        let error = reader.next().await.err().expect("truncated package rejected");
+        let limit = error.downcast_ref::<ArchiveReadLimitExceeded>().expect("entry length error");
+        assert_eq!(limit.requested, 3);
+        assert_eq!(limit.limit, 2);
+
+        let mut reader =
+            read_package_from_with_len(package.as_slice(), header.len() + first_size).await?;
+        assert!(reader.next().await?.is_some());
+        assert!(reader.next().await.is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn bounded_archive_real_package_limit_offset_and_truncation() -> Result<()> {
         let (_context_dir, view, operation) = package_fixture_context()?;
