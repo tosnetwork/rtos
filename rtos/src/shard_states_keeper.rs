@@ -1335,14 +1335,24 @@ impl ShardStatesKeeper {
                         root_hash: prev_key_block_id.root_hash,
                         file_hash: prev_key_block_id.file_hash,
                     };
-                    let prev_handle = engine.load_block_handle(&block_id)?.ok_or_else(|| {
-                        error!("Cannot load handle for ss keeper prev key block {}", block_id)
-                    })?;
-                    is_persistent_state = engine.is_persistent_state(
-                        handle.gen_utime(),
-                        prev_handle.gen_utime(),
-                        boot::PSS_PERIOD_BITS,
-                    );
+                    // A completed bootstrap snapshot is the serializer's initial
+                    // baseline. Its authenticated state can reference keys from
+                    // before the retained history, including on warm restart.
+                    let completed_floor = handle.is_applied()
+                        && handle.has_persistent_state()
+                        && self.cleanup_floor().is_some_and(|(floor, _)| {
+                            handle.id() == &floor && block_id.seq_no() < floor.seq_no()
+                        });
+                    if !completed_floor {
+                        let Some(prev_handle) = engine.load_block_handle(&block_id)? else {
+                            fail!("Cannot load handle for ss keeper prev key block {block_id}");
+                        };
+                        is_persistent_state = engine.is_persistent_state(
+                            handle.gen_utime(),
+                            prev_handle.gen_utime(),
+                            boot::PSS_PERIOD_BITS,
+                        );
+                    }
                 }
             }
 

@@ -622,6 +622,152 @@ async fn engine_owned_drain_real_service_recovery_loops_exit_before_database_shu
     stopped(open(dir.path()).await).await;
 }
 
+// Store the locally applied block and state consumed by the real keeper.
+// Model an admitted state with references to unavailable masterchain history.
+async fn seed_pss_keeper_block(
+    engine: &Arc<Engine>,
+    seqno: u32,
+    previous_key: &BlockIdExt,
+    is_key: bool,
+    has_pss: bool,
+) -> Result<Arc<BlockHandle>> {
+    use rtos_block::{
+        write_boc, BlkPrevInfo, Block, BlockExtra, BlockInfo, ExtBlkRef, HashmapAugType,
+        KeyExtBlkRef, KeyMaxLt, McStateExtra, MerkleUpdate, Serializable, ShardStateUnsplit,
+        ValueFlow,
+    };
+
+    let mut info = BlockInfo::default();
+    info.set_shard(ShardIdent::masterchain());
+    info.set_seq_no(seqno)?;
+    info.set_gen_utime(524_288 + seqno);
+    info.set_key_block(is_key);
+    info.set_prev_stuff(
+        false,
+        &BlkPrevInfo::Block {
+            prev: ExtBlkRef {
+                end_lt: 0,
+                seq_no: seqno - 1,
+                root_hash: previous_key.root_hash().clone(),
+                file_hash: previous_key.file_hash().clone(),
+            },
+        },
+    )?;
+    let block = Block::with_params(
+        0,
+        info,
+        ValueFlow::default(),
+        MerkleUpdate::default(),
+        BlockExtra::default(),
+    )?;
+    let root = block.serialize()?;
+    let bytes = write_boc(&root)?;
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        seqno,
+        root.repr_hash().clone(),
+        UInt256::calc_file_hash(&bytes),
+    );
+    let block = BlockStuff::deserialize_block_checked(id.clone(), Arc::new(bytes))?;
+    let handle = engine.store_block(&block).await?.to_any();
+
+    let mut extra = McStateExtra::default();
+    extra.after_key_block = is_key;
+    extra.prev_blocks.set(
+        &previous_key.seq_no(),
+        &KeyExtBlkRef {
+            key: true,
+            blk_ref: ExtBlkRef {
+                end_lt: 0,
+                seq_no: previous_key.seq_no(),
+                root_hash: previous_key.root_hash().clone(),
+                file_hash: previous_key.file_hash().clone(),
+            },
+        },
+        &KeyMaxLt { key: true, max_end_lt: 0 },
+    )?;
+    let mut state = ShardStateUnsplit::with_ident(ShardIdent::masterchain());
+    state.set_seq_no(seqno);
+    state.set_gen_time(handle.gen_utime());
+    state.set_min_ref_mc_seqno(seqno);
+    state.write_custom(Some(&extra))?;
+    let state = ShardStateStuff::from_state(
+        id,
+        state,
+        #[cfg(feature = "telemetry")]
+        engine.engine_telemetry(),
+        engine.engine_allocated(),
+    )?;
+    engine.shard_states_keeper().store_state(&handle, state, None, true).await?;
+    if has_pss {
+        handle.set_persistent_state();
+    }
+    engine.db().store_block_applied(&handle, None)?;
+    Ok(handle)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pss_keeper_advances_from_pinned_anchor_without_pre_anchor_key() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    config(dir.path());
+    let engine = open(dir.path()).await;
+    let mut unavailable_key = engine.zerostate_id().clone();
+    unavailable_key.seq_no = 549_382;
+    let anchor = seed_pss_keeper_block(&engine, 564_910, &unavailable_key, true, true).await?;
+    let successor = seed_pss_keeper_block(&engine, 564_911, anchor.id(), false, false).await?;
+    engine.store_block_next1(&anchor, successor.id())?;
+    let keeper = engine.shard_states_keeper();
+    keeper.seed_cleanup_floor(anchor.id(), keeper.cleanup_floor_epoch())?;
+    engine.save_pss_keeper_mc_block_id(anchor.id())?;
+    engine.save_shard_client_mc_block_id(anchor.id())?;
+    engine.save_archives_gc_mc_block_id(anchor.id())?;
+    engine.save_last_applied_mc_block_id(successor.id())?;
+    engine.db().sync_publication_state().await?;
+    stopped(engine.clone()).await;
+    drop(keeper);
+    drop(engine);
+
+    let engine = open(dir.path()).await;
+    let keeper = engine.shard_states_keeper();
+    assert_eq!(keeper.cleanup_floor().unwrap().0, *anchor.id());
+    assert_eq!(engine.load_pss_keeper_mc_block_id()?.as_deref(), Some(anchor.id()));
+    assert!(engine.load_block_handle(&unavailable_key)?.is_none());
+    keeper.clone().start_workers(engine.clone(), anchor.id().clone(), anchor.id().clone())?;
+
+    let progressed = tokio::time::timeout(Duration::from_secs(3), async {
+        while engine.load_pss_keeper_mc_block_id().unwrap().as_deref() != Some(successor.id()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    stopped(engine.clone()).await;
+    assert!(progressed.is_ok(), "PSS keeper did not leave its applied bootstrap anchor");
+    assert_eq!(keeper.worker_retry_counts[0].load(Ordering::Relaxed), 0);
+    drop(keeper);
+    drop(engine);
+
+    let reopened = open(dir.path()).await;
+    assert_eq!(reopened.load_pss_keeper_mc_block_id()?.as_deref(), Some(successor.id()));
+    let keeper = reopened.shard_states_keeper();
+    assert_eq!(keeper.cleanup_floor().unwrap().0, *anchor.id());
+
+    // Deliberately leave a key at a sequence above the retained floor unavailable.
+    unavailable_key.seq_no = 564_912;
+    let later_key =
+        seed_pss_keeper_block(&reopened, 564_913, &unavailable_key, true, false).await?;
+    reopened.save_pss_keeper_mc_block_id(later_key.id())?;
+    keeper.clone().start_workers(reopened.clone(), anchor.id().clone(), later_key.id().clone())?;
+    let retries = tokio::time::timeout(Duration::from_secs(3), async {
+        while keeper.worker_retry_counts[0].load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    stopped(reopened).await;
+    assert!(retries.is_ok(), "missing key above the retained floor was hidden");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn engine_owned_drain_service_start_panic_preserves_failure_without_hanging_mask() {
     let dir = tempfile::tempdir().unwrap();
