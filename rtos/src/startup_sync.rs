@@ -1,6 +1,8 @@
 // Copyright (C) 2026 TOS Blockchain Teams
 // SPDX-License-Identifier: GPL-3.0-only
 
+pub(crate) mod discovery;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SyncReason {
     ShardClientLag,

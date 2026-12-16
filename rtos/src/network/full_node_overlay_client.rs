@@ -228,6 +228,53 @@ fn decode_bounded_pair(
     }
 }
 
+// TOS startup-probe.cpp: FullNode's block and proof limits plus 128 bytes
+// for the boxed DataFull payload. The QUIC answer envelope is charged separately.
+const STARTUP_SUCCESSOR_ARTIFACT_BYTES: usize = 4 << 20;
+const STARTUP_SUCCESSOR_RESPONSE_BYTES: usize = 2 * STARTUP_SUCCESSOR_ARTIFACT_BYTES + 128;
+
+pub(crate) fn verify_startup_successor(
+    reply: DataFull,
+    predecessor: &ShardStateStuff,
+) -> Result<BlockIdExt> {
+    let offered = match &reply {
+        DataFull::TonNode_DataFull(value) => &value.id,
+        DataFull::TonNode_DataFullCompressed(value) => &value.id,
+        DataFull::TonNode_DataFullEmpty => fail!("Startup successor reply has no block"),
+    };
+    let previous = predecessor.block_id();
+    if !previous.shard().is_masterchain_ext()
+        || !offered.shard().is_masterchain_ext()
+        || Some(offered.seq_no()) != previous.seq_no().checked_add(1)
+    {
+        fail!("Startup successor has invalid masterchain coordinates");
+    }
+    let budget = HistoryReadBudget::new(Default::default());
+    let limits = NetworkDownloadLimits {
+        wire_bytes: STARTUP_SUCCESSOR_RESPONSE_BYTES
+            + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
+        response_bytes: STARTUP_SUCCESSOR_RESPONSE_BYTES,
+        expanded_bytes: MAX_COMPRESSED_SIZE,
+        block_bytes: STARTUP_SUCCESSOR_ARTIFACT_BYTES,
+        proof_bytes: STARTUP_SUCCESSOR_ARTIFACT_BYTES,
+        boc_cells: budget.limits().cells,
+        boc_depth: budget.limits().depth,
+    };
+    let graph = budget.reserve_network_graph()?;
+    let offered = offered.clone();
+    let (block, proof) = decode_bounded_pair(
+        &offered,
+        reply,
+        limits,
+        Some(HistoryNetworkDecode { graph: Some(graph), budget: budget.clone() }),
+    )?;
+    if block.construct_prev_id()?.0 != *previous || proof.is_link() {
+        fail!("Startup successor does not carry a full proof of the requested extension");
+    }
+    proof.check_with_master_state_bounded(predecessor, &budget)?;
+    Ok(offered)
+}
+
 fn encode_history_network_boc(
     root: &rtos_block::Cell,
     flags: BocFlags,
@@ -585,6 +632,29 @@ impl FullNodeOverlayClient {
         let gate = super::test_broadcast_faults::ConsumerGate::new();
         *self.test_consumer_gate.lock().unwrap() = Some(gate.clone());
         gate
+    }
+
+    pub(crate) async fn query_startup_successor(
+        &self,
+        predecessor: &BlockIdExt,
+        peer: &Arc<KeyId>,
+        timeout_ms: u64,
+    ) -> Result<DataFull> {
+        let request =
+            DownloadNextBlockFull { prev_block: predecessor.clone() }.into_tl_object().into();
+        let overlay = &self.client.network_context().stack.overlay;
+        let raw = overlay
+            .query_via_quic_bounded(
+                peer,
+                &request,
+                &Arc::new(self.client.id().clone()),
+                Some(timeout_ms),
+                STARTUP_SUCCESSOR_RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
+            )
+            .await?
+            .ok_or_else(|| error!("No startup successor reply from {peer}"))?;
+        NetworkDownloadLimits::check_bytes(raw.len(), STARTUP_SUCCESSOR_RESPONSE_BYTES)?;
+        overlay.wire_profile().deserialize_value(&raw)
     }
 
     pub fn overlay_client(&self) -> &Arc<OverlayClient> {
