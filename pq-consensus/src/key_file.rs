@@ -39,6 +39,9 @@ pub enum KeyFileError {
     ReadFailed,
     AlreadyExists,
     WriteFailed,
+    AlreadyLocked,
+    LockFailed,
+    UnsupportedLockFilesystem,
     UnsupportedPlatform,
 }
 impl std::fmt::Display for KeyFileError {
@@ -55,6 +58,11 @@ impl std::fmt::Display for KeyFileError {
             Self::ReadFailed => "the seed could not be read completely",
             Self::AlreadyExists => "a consensus key file already exists at this path",
             Self::WriteFailed => "could not durably publish the consensus key file",
+            Self::AlreadyLocked => "another process holds this consensus key file",
+            Self::LockFailed => "could not acquire the consensus key file lock",
+            Self::UnsupportedLockFilesystem => {
+                "the consensus key file must be on a supported local filesystem"
+            }
             Self::UnsupportedPlatform => {
                 "protected consensus key files are unavailable on this platform"
             }
@@ -126,6 +134,7 @@ pub fn load_consensus_key(
         Ok(length @ (SEED_BYTES | TAGGED_KEY_BYTES)) => length,
         _ => return Err(KeyFileError::WrongSize.into()),
     };
+    let lock = crate::key_file_lock::acquire(&file, &metadata)?;
     let mut encoded = Zeroizing::new([0; TAGGED_KEY_BYTES]);
     file.read_exact(&mut encoded[..length]).map_err(|_| KeyFileError::ReadFailed)?;
     let mut extra = Zeroizing::new([0; 1]);
@@ -141,7 +150,7 @@ pub fn load_consensus_key(
         return Err(KeyFileError::ReadFailed.into());
     }
     let (algorithm, seed) = decode_seed(&encoded[..length])?;
-    ConsensusKeyStore::from_seed_for_suite(algorithm, seed, expire_at)
+    Ok(ConsensusKeyStore::from_seed_for_suite(algorithm, seed, expire_at)?.with_file_lock(lock))
 }
 
 #[cfg(not(unix))]

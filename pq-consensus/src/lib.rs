@@ -8,6 +8,8 @@
 mod backend;
 mod custody;
 mod key_file;
+#[cfg(unix)]
+mod key_file_lock;
 mod membership;
 mod schedule;
 mod store;
