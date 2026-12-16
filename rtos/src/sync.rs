@@ -13,7 +13,7 @@ use crate::{
     block::{BlockIdExtExtention, BlockStuff},
     block_proof::BlockProofStuff,
     boot,
-    engine_traits::EngineOperations,
+    engine_traits::{ArchiveDownload, EngineOperations},
 };
 use adnl::common::Wait;
 use rtos_block::{error, fail, BlockIdExt, Result, ShardIdent, BASE_WORKCHAIN_ID};
@@ -554,7 +554,7 @@ async fn download_archive(
     shard: Option<ShardIdent>,
     mc_seq_no: u32,
     speculative: bool,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<Option<ArchiveDownload>> {
     let msg = get_archive_title(&shard);
     log::info!(target: TARGET, "Requesting {} for MC seq_no = {}", msg, mc_seq_no);
     let speculative =
@@ -648,7 +648,7 @@ async fn download_archives(
         let Ok(Some(data)) = result else { continue };
         let msg = get_archive_title(&shard);
         log::info!(target: TARGET, "Reading {msg} for MC seq_no = {mc_seq_no}");
-        let maps = match read_package(&data).await {
+        let maps = match read_archive_data(data).await {
             Ok(maps) => maps,
             Err(e) => {
                 log::warn!(
@@ -911,7 +911,18 @@ async fn import_shard_blocks(
     Ok(None)
 }
 
+#[cfg(test)]
 async fn read_package(data: &[u8]) -> Result<BlockMaps> {
+    read_archive_entries(data).await
+}
+
+async fn read_archive_data(mut data: ArchiveDownload) -> Result<BlockMaps> {
+    read_archive_entries(data.reader().await?).await
+}
+
+async fn read_archive_entries<R: tokio::io::AsyncRead + Send + Unpin>(
+    data: R,
+) -> Result<BlockMaps> {
     let mut reader = read_package_from(data).await?;
     let mut blocks = BTreeMap::new();
     let mut mc_blocks_ids = BTreeMap::new();

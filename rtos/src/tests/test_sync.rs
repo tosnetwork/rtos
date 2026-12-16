@@ -630,3 +630,22 @@ fn archive_prefetch_requires_opt_in_and_an_unsplit_lookahead_request() -> Result
     assert!(!archive_is_speculative(Some(&whole), width, false));
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn test_read_package_from_native_archive_workspace() -> Result<()> {
+    let db = tempfile::tempdir()?;
+    let workspace = crate::archive_workspace::ArchiveWorkspace::start(db.path(), true)?.unwrap();
+    let fixture = tokio::fs::read("src/tests/static/archive.1459995.pack").await?;
+    let expected = read_package(&fixture).await?;
+    let mut archive = ArchiveDownload::memory(Vec::new());
+    for slice in fixture.chunks(2 << 20) {
+        archive = archive.append(slice.to_vec(), Some(&workspace)).await?;
+    }
+    let maps = read_archive_data(archive).await?;
+    assert_eq!(maps.mc_blocks_ids, expected.mc_blocks_ids);
+    assert!(maps.blocks.keys().eq(expected.blocks.keys()));
+    assert_eq!(maps.blocks.len(), 155);
+    assert!(maps.blocks.values().all(|entry| entry.block.is_some() && entry.proof.is_some()));
+    Ok(())
+}

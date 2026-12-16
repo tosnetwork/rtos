@@ -43,10 +43,11 @@ async fn download_from_providers<
     mut provider: ArchiveProvider<P>,
     mut backup: Option<ArchiveProvider<P>>,
     speculative: bool,
+    workspace: Option<&Arc<ArchiveWorkspace>>,
     stopped: impl Fn() -> bool,
     mut read_slice: impl FnMut(P, i64, i64) -> Slice,
-) -> Result<Option<Vec<u8>>> {
-    let mut bytes = Vec::new();
+) -> Result<Option<ArchiveDownload>> {
+    let mut bytes = ArchiveDownload::memory(Vec::new());
     loop {
         if stopped() {
             return Ok(None);
@@ -73,7 +74,10 @@ async fn download_from_providers<
         {
             fail!("Archive prefetch size limit exceeded");
         }
-        bytes.extend_from_slice(&slice);
+        bytes = bytes.append(slice, workspace).await?;
+        if stopped() {
+            return Ok(None);
+        }
         if length < CHUNK_SIZE as usize {
             return Ok(Some(bytes));
         }
@@ -87,7 +91,8 @@ impl FullNodeOverlayClient {
         window: usize,
         speculative: bool,
         masterchain: bool,
-    ) -> Result<Option<Vec<u8>>> {
+        workspace: Option<&Arc<ArchiveWorkspace>>,
+    ) -> Result<Option<ArchiveDownload>> {
         if self.engine.check_stop() {
             return Ok(None);
         }
@@ -134,6 +139,7 @@ impl FullNodeOverlayClient {
             provider,
             backup,
             speculative,
+            workspace,
             || self.engine.check_stop(),
             |peer, archive_id, offset| async move {
                 let slice_deadline = archive_slice_deadline(tokio::time::Instant::now(), deadline)?;
@@ -217,6 +223,7 @@ mod tests {
             provider(1, 101),
             None,
             false,
+            None,
             || stopped.get(),
             |_, _, _| {
                 stopped.set(true);
@@ -235,6 +242,7 @@ mod tests {
             provider(1, 101),
             Some(provider(2, 912)),
             true,
+            None,
             || false,
             |peer, id, offset| {
                 requests.push((peer, id, offset));
@@ -249,16 +257,23 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(requests, [(1, 101, 0), (2, 912, 0)]);
-        assert_eq!(result, Some(vec![42]));
+        assert_eq!(result.unwrap().into_memory().unwrap(), vec![42]);
     }
 
     #[tokio::test]
     async fn a_package_never_switches_peer_after_the_first_slice() {
+        #[cfg(target_os = "linux")]
+        let db = tempfile::tempdir().unwrap();
+        #[cfg(target_os = "linux")]
+        let workspace = ArchiveWorkspace::start(db.path(), true).unwrap();
+        #[cfg(not(target_os = "linux"))]
+        let workspace = None;
         let mut requests = Vec::new();
         let result = download_from_providers(
             provider(1, 101),
             Some(provider(2, 101)),
             true,
+            workspace.as_ref(),
             || false,
             |peer, id, offset| {
                 requests.push((peer, id, offset));
@@ -273,5 +288,7 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert_eq!(requests, [(1, 101, 0), (1, 101, i64::from(CHUNK_SIZE))]);
+        #[cfg(target_os = "linux")]
+        assert_eq!(std::fs::read_dir(db.path().join("tmp/archive-download")).unwrap().count(), 0);
     }
 }

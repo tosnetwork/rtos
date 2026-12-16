@@ -9,6 +9,7 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
+pub use crate::archive_workspace::ArchiveDownload;
 use crate::{
     block::BlockStuff,
     block_proof::BlockProofStuff,
@@ -1445,8 +1446,8 @@ pub trait EngineOperations: Sync + Send {
         masterchain_seqno: u32,
         _window: usize,
         _speculative: bool,
-    ) -> Result<Option<Vec<u8>>> {
-        self.download_archive(shard, masterchain_seqno).await
+    ) -> Result<Option<ArchiveDownload>> {
+        Ok(self.download_archive(shard, masterchain_seqno).await?.map(ArchiveDownload::memory))
     }
 
     #[cfg(feature = "telemetry")]
