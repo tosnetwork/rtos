@@ -1130,6 +1130,9 @@ impl FullNodeOverlayClient {
                         return Ok(None);
                     }
                 };
+                if native_quic && id.shard().is_masterchain() && is_link {
+                    fail!("{} does not have a full proof for masterchain block {}", peer.id(), id);
+                }
                 let proof =
                     BlockProofStuff::deserialize(&id, proof_data, is_link).map_err(|e| {
                         error!("Error deserializing block proof from {}: {}", peer.id(), e)
