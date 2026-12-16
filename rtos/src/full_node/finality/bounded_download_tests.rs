@@ -1,5 +1,5 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
-//! Real peer/overlay/RLDP responses. Injection replaces only a scoped peer reply,
+//! Real peer and overlay responses. Injection replaces only a scoped peer reply,
 //! never the downloader, budget checker, decoder, or transport.
 use super::*;
 use crate::{
@@ -140,6 +140,16 @@ async fn bounded_download_e2e_declared_wire_and_graph_rejection() {
         let (block, proof) = artifacts(&pair).await;
         let client = pair.receiver.overlay_client(pair.master.id().shard()).await.unwrap();
         let valid = full_bytes(&pair, block.clone(), proof.clone());
+        inject(&pair, valid.clone());
+        let before_wire = count(&pair);
+        let mut wire_cap = limits(proof.len(), block.len());
+        wire_cap.wire_bytes = 32;
+        client
+            .download_block_full_bounded(pair.master.id(), false, wire_cap)
+            .await
+            .err()
+            .expect("the QUIC envelope exceeds the wire cap");
+        assert_eq!(count(&pair), before_wire + 1, "the caller owns retries");
         // serialize_bare() is historically named but writes a constructor.
         // The nested lowercase blockIdExt field is actually bare: use the
         // serializer operation that the generated DataFull encoder uses.

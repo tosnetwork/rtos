@@ -668,6 +668,30 @@ impl FullNodeOverlayClient {
         overlay.wire_profile().deserialize_value(&raw)
     }
 
+    async fn query_block_bytes_over_native_quic(
+        &self,
+        request: rtos_api::TLObject,
+        peer: &Arc<KeyId>,
+        timeout_ms: u64,
+        limits: adnl::QueryResponseLimits,
+    ) -> Result<Vec<u8>> {
+        let overlay = &self.client.network_context().stack.overlay;
+        let raw = tokio::time::timeout(
+            std::time::Duration::from_millis(timeout_ms),
+            overlay.query_via_quic_bounded_once(
+                peer,
+                &request.into(),
+                &KeyId::from_data(*self.client.id().data()),
+                Some(timeout_ms),
+                limits.wire_bytes.min(rtos_api::MAX_QUIC_ENVELOPE_BYTES),
+            ),
+        )
+        .await??
+        .ok_or_else(|| error!("No full block reply from {peer}"))?;
+        NetworkDownloadLimits::check_bytes(raw.len(), limits.decoded_bytes)?;
+        Ok(raw)
+    }
+
     pub fn overlay_client(&self) -> &Arc<OverlayClient> {
         &self.client
     }
@@ -1192,7 +1216,9 @@ impl FullNodeOverlayClient {
         history: Option<HistoryNetworkDecode>,
     ) -> Result<(BlockStuff, BlockProofStuff)> {
         let transport = limits.transport()?;
-        let (peer, was_active) = if fan_out_prepare {
+        let profile = self.client.network_context().stack.overlay.wire_profile();
+        let native_quic = profile == rtos_api::WireProfile::T0;
+        let (peer, was_active) = if fan_out_prepare && !native_quic {
             // Probe FAN_OUT_PEERS in parallel with PrepareBlock; pick the
             // first peer that says it has the block, then RLDP from it.
             // The fan-out helper deliberately does not insert the winner into
@@ -1210,28 +1236,25 @@ impl FullNodeOverlayClient {
                 .await?;
             (peer, false)
         } else {
-            // Skip the prepare round-trip: pick a neighbour and RLDP directly.
             self.client.choose_peer(Some(&self.active_peers)).await?
         };
-        log::debug!(
-            "download_block_full: sending RLDP to peer {}, id: {}, fan_out={fan_out_prepare}",
-            peer.id(),
-            id
-        );
-        let result = self
-            .client
-            .send_rldp_query_raw_bounded(
-                &TaggedObject {
-                    object: DownloadBlockFull { block: id.clone() },
-                    #[cfg(feature = "telemetry")]
-                    tag: DownloadBlockFull::constructor_const(),
-                },
-                &peer,
-                0,
-                true,
+        let request = DownloadBlockFull { block: id.clone() };
+        let result = if native_quic {
+            self.query_block_bytes_over_native_quic(
+                request.into_tl_object(),
+                peer.id(),
+                EXACT_BLOCK_TIMEOUT_MS,
                 transport,
             )
-            .await;
+            .await
+        } else {
+            let request = TaggedObject {
+                object: request,
+                #[cfg(feature = "telemetry")]
+                tag: DownloadBlockFull::constructor_const(),
+            };
+            self.client.send_rldp_query_raw_bounded(&request, &peer, 0, true, transport).await
+        };
         log::debug!(
             "download_block_full: got {}, peer {}, id: {}",
             if result.is_ok() { "OK" } else { "ERR" },
@@ -1241,13 +1264,21 @@ impl FullNodeOverlayClient {
         let response = result.inspect_err(|_| {
             self.active_peers.remove(peer.id());
         })?;
-        let data_full: DataFull = self
-            .client
-            .network_context()
-            .stack
-            .overlay
-            .wire_profile()
-            .deserialize_value_bounded(&response, limits.response_bytes)?;
+        let data_full: DataFull =
+            profile.deserialize_value_bounded(&response, limits.response_bytes)?;
+        if native_quic {
+            let is_link = match &data_full {
+                DataFull::TonNode_DataFull(value) => value.is_link.into(),
+                DataFull::TonNode_DataFullCompressed(value) => value.is_link.into(),
+                DataFull::TonNode_DataFullEmpty => {
+                    fail!("{} does not have block {} yet", peer.id(), id);
+                }
+            };
+            if is_link && id.shard().is_masterchain() {
+                self.active_peers.remove(peer.id());
+                fail!("{} does not have a full proof for masterchain block {}", peer.id(), id);
+            }
+        }
         let id = id.clone();
         let deserialized =
             tokio::task::block_in_place(|| decode_bounded_pair(&id, data_full, limits, history));

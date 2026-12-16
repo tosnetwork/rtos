@@ -2689,6 +2689,7 @@ impl OverlayNode {
             overlay_id,
             timeout_ms,
             rtos_api::MAX_QUIC_ENVELOPE_BYTES,
+            true,
             |raw| match self.wire_profile {
                 rtos_api::WireProfile::Legacy => deserialize_boxed(&raw),
                 profile => profile.deserialize(&raw),
@@ -2707,8 +2708,37 @@ impl OverlayNode {
         timeout_ms: Option<u64>,
         answer_wire_limit: usize,
     ) -> Result<Option<Vec<u8>>> {
-        self.query_via_quic_with_decoder(dst, query, overlay_id, timeout_ms, answer_wire_limit, Ok)
-            .await
+        self.query_via_quic_with_decoder(
+            dst,
+            query,
+            overlay_id,
+            timeout_ms,
+            answer_wire_limit,
+            true,
+            Ok,
+        )
+        .await
+    }
+
+    /// Issue one stream for a caller that owns its retry and response budgets.
+    pub async fn query_via_quic_bounded_once(
+        &self,
+        dst: &Arc<KeyId>,
+        query: &TaggedTlObject,
+        overlay_id: &Arc<OverlayShortId>,
+        timeout_ms: Option<u64>,
+        answer_wire_limit: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        self.query_via_quic_with_decoder(
+            dst,
+            query,
+            overlay_id,
+            timeout_ms,
+            answer_wire_limit,
+            false,
+            Ok,
+        )
+        .await
     }
 
     async fn query_via_quic_with_decoder<T>(
@@ -2718,6 +2748,7 @@ impl OverlayNode {
         overlay_id: &Arc<OverlayShortId>,
         timeout_ms: Option<u64>,
         answer_wire_limit: usize,
+        retry_stream: bool,
         decode: impl FnOnce(Vec<u8>) -> Result<T>,
     ) -> Result<Option<T>> {
         let overlay = self.get_overlay(overlay_id, "Overlay admission")?;
@@ -2741,8 +2772,8 @@ impl OverlayNode {
         let response = tokio::select! {
             biased;
             _ = overlay.tasks.cancelled() => fail!("Overlay retired during QUIC query"),
-            result = quic.query_with_answer_limit(
-                data, Some(&self.adnl), &peers, timeout_ms, answer_wire_limit,
+            result = quic.query_with_answer_limit_and_retry(
+                data, Some(&self.adnl), &peers, timeout_ms, answer_wire_limit, retry_stream,
             ) => result?,
         };
         response.map(decode).transpose()

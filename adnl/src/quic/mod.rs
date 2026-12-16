@@ -1155,6 +1155,19 @@ impl QuicNode {
         timeout_ms: Option<u64>,
         answer_limit: usize,
     ) -> Result<Option<Vec<u8>>> {
+        self.query_with_answer_limit_and_retry(data, adnl, peers, timeout_ms, answer_limit, true)
+            .await
+    }
+
+    pub(crate) async fn query_with_answer_limit_and_retry(
+        self: &Arc<Self>,
+        data: Vec<u8>,
+        adnl: Option<&AdnlNode>,
+        peers: &AdnlPeers,
+        timeout_ms: Option<u64>,
+        answer_limit: usize,
+        retry_stream: bool,
+    ) -> Result<Option<Vec<u8>>> {
         if answer_limit == 0 || answer_limit > Self::MAX_WIRE_MESSAGE_BYTES {
             fail!("Invalid QUIC answer byte limit");
         }
@@ -1165,13 +1178,14 @@ impl QuicNode {
         let timeout_ms = timeout_ms.unwrap_or(Self::DEFAULT_QUERY_TIMEOUT_MS);
         let wire = serialize_boxed(&QuicQuery { data: data.into() }.into_boxed())?;
         self.msg_stats.record(tag, size, addr, true, MsgKind::Query);
-        let response = match self.send_query_raw(wire, peers, timeout_ms, answer_limit).await {
-            Ok(r) => r,
-            Err(e) => {
-                self.msg_stats.record(tag, 0, addr, false, MsgKind::NoAnswer);
-                return Err(e);
-            }
-        };
+        let response =
+            match self.send_query_raw(wire, peers, timeout_ms, answer_limit, retry_stream).await {
+                Ok(r) => r,
+                Err(e) => {
+                    self.msg_stats.record(tag, 0, addr, false, MsgKind::NoAnswer);
+                    return Err(e);
+                }
+            };
         if response.is_empty() {
             self.msg_stats.record(tag, 0, addr, false, MsgKind::NoAnswer);
             return Ok(None);
@@ -2282,6 +2296,7 @@ impl QuicNode {
         peers: &AdnlPeers,
         timeout_ms: u64,
         answer_limit: usize,
+        retry_stream: bool,
     ) -> Result<Vec<u8>> {
         let addr = self.addr_by_key(peers.other())?;
         let state = self.local_key_state(peers.local())?;
@@ -2297,6 +2312,9 @@ impl QuicNode {
                     Ok(Ok(response)) => return Ok(response),
                     Ok(Err(e)) => {
                         self.transport_errors.send_failed.inc();
+                        if !retry_stream {
+                            return Err(e);
+                        }
                         log::warn!(
                             target: TARGET,
                             "QUIC query to {} failed: {e}, removing dead connection and retrying",
@@ -2305,8 +2323,11 @@ impl QuicNode {
                         Self::remove_dead_connection(&state.outbound, addr, conn);
                         self.transport_errors.dead_conn_removed.inc();
                     }
-                    Err(_) => {
+                    Err(error) => {
                         self.transport_errors.query_timeout.inc();
+                        if !retry_stream {
+                            return Err(error.into());
+                        }
                         log::warn!(
                             target: TARGET,
                             "QUIC query to {} timed out ({timeout_ms}ms), \
