@@ -936,17 +936,22 @@ impl ShardStatesKeeper {
             let loader = Arc::new(move |hash: &UInt256| {
                 db.upgrade().ok_or_else(|| error!("State database is closed"))?.load_cell(hash)
             });
-            let verified = pss_spool::VerifiedPssSpool::read(
+            let (verified, cells_index) = pss_spool::VerifiedPssSpool::read(
                 &mut file,
                 spool,
                 cells_index,
                 loader,
                 &expected_root,
                 &|| keeper.stopper.check_stop(),
+                pss_spool::MAX_SPOOL_BYTES,
             )
             .map_err(|error| error!("Persistent state {id}: {error}"))?;
             let storage = keeper.db.create_fast_cell_storage(Vec::new())?;
-            let replayed = verified.replay(&storage, &|| keeper.check_stop());
+            let replayed = verified
+                .replay(|index, cell| storage.enqueue_verified_cell(index, cell), &|| {
+                    keeper.check_stop()
+                })
+                .map(|root| (root, cells_index));
             Ok((replayed, storage))
         })
         .await??;
@@ -961,14 +966,114 @@ impl ShardStatesKeeper {
         expected_root: &UInt256,
         cells_index: Vec<(UInt256, u16)>,
     ) -> Result<Vec<(UInt256, u16)>> {
+        let id = PersistentStatePartId::WholeState(handle.id().clone());
+        self.import_downloaded_state(
+            handle,
+            expected_root,
+            vec![(id, expected_root.clone())],
+            None,
+            cells_index,
+        )
+        .await
+    }
+
+    pub async fn store_downloaded_split_state(
+        self: &Arc<Self>,
+        handle: &Arc<BlockHandle>,
+        expected_root: &UInt256,
+        parts: &[(PersistentStatePartId, UInt256)],
+        header_boc: Arc<Vec<u8>>,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        for (id, _) in parts {
+            if !matches!(id, PersistentStatePartId::Part(_, _)) || id.block_id() != handle.id() {
+                fail!("Persistent state part {id} does not belong to {}", handle.id());
+            }
+        }
+        self.import_downloaded_state(
+            handle,
+            expected_root,
+            parts.to_vec(),
+            Some(header_boc),
+            cells_index,
+        )
+        .await
+    }
+
+    async fn import_downloaded_state(
+        self: &Arc<Self>,
+        handle: &Arc<BlockHandle>,
+        expected_root: &UInt256,
+        parts: Vec<(PersistentStatePartId, UInt256)>,
+        header: Option<Arc<Vec<u8>>>,
+        mut cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
         if handle.has_state() && handle.has_persistent_state() {
             self.load_state(handle.id()).await?.verify_state_root(handle.id(), expected_root)?;
             return Ok(cells_index);
         }
+        let keeper = self.clone();
+        let block_id = handle.id().clone();
+        let expected = expected_root.clone();
+        let (spools, header, cells_index) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let stop = || keeper.stopper.check_stop();
+            let header = header
+                .map(|bytes| read_split_state_header(&block_id, &expected, &bytes, &stop))
+                .transpose()?;
+            let db = Arc::downgrade(&keeper.db);
+            let loader: rtos_block::CellLoader = Arc::new(move |hash| {
+                db.upgrade().ok_or_else(|| error!("State database is closed"))?.load_cell(hash)
+            });
+            let mut spools = Vec::with_capacity(parts.len());
+            let mut spool_budget = pss_spool::MAX_SPOOL_BYTES;
+            for (id, expected_root) in parts {
+                let mut file = keeper.db.load_shard_state_persistent_obj(&id)?;
+                let scratch = keeper.db.create_persistent_state_spool()?;
+                let staged;
+                (staged, cells_index) = pss_spool::VerifiedPssSpool::read(
+                    &mut file,
+                    scratch,
+                    cells_index,
+                    loader.clone(),
+                    &expected_root,
+                    &stop,
+                    spool_budget,
+                )
+                .map_err(|error| error!("Persistent state {id}: {error}"))?;
+                spool_budget -= staged.bytes();
+                spools.push(staged);
+            }
+            Ok((spools, header, cells_index))
+        })
+        .await??;
 
-        let id = PersistentStatePartId::WholeState(handle.id().clone());
-        let (state_root, cells_index) =
-            self.read_downloaded_state(&id, expected_root, cells_index).await?;
+        let keeper = self.clone();
+        let id = handle.id().clone();
+        let state_root = self
+            .db
+            .import_verified_pss(handle, expected_root, move |import| {
+                let mut roots = Vec::with_capacity(spools.len());
+                for spool in spools {
+                    let root = spool
+                        .replay_batches(|cells| import.stage(cells), &|| keeper.check_stop())?;
+                    roots.push(root);
+                }
+                let root = if let Some(header) = header {
+                    merge_split_pss_parts(
+                        header,
+                        roots.iter().map(|root| import.load_cell(root.repr_hash())),
+                    )?
+                } else {
+                    roots.pop().ok_or_else(|| error!("Missing whole persistent state root"))?
+                };
+                let state = ShardStateUnsplit::construct_from_cell(root.clone())?;
+                if state.shard() != id.shard() || state.seq_no() != id.seq_no() {
+                    fail!("Imported persistent state does not match {id}");
+                }
+                Ok(root)
+            })
+            .await?;
+
         let state = ShardStateStuff::from_root_cell(
             handle.id().clone(),
             state_root,
@@ -979,7 +1084,7 @@ impl ShardStatesKeeper {
 
         // The downloaded BOC is already on disk. Boot marks its persistent
         // state flag after the initial masterchain state has been admitted.
-        self.store_state_with_wait(handle, state, None, true, false).await?;
+        self.store_state(handle, state, None, false).await?;
         Ok(cells_index)
     }
 

@@ -941,6 +941,19 @@ impl EngineOperations for Engine {
         self.shard_states_keeper().read_downloaded_state(id, expected_root, cells_index).await
     }
 
+    async fn apply_downloaded_split_persistent_state(
+        &self,
+        handle: &Arc<BlockHandle>,
+        root_hash: &UInt256,
+        parts: &[(PersistentStatePartId, UInt256)],
+        header_boc: Arc<Vec<u8>>,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        self.shard_states_keeper()
+            .store_downloaded_split_state(handle, root_hash, parts, header_boc, cells_index)
+            .await
+    }
+
     async fn apply_persistent_state_header(
         &self,
         handle: &Arc<BlockHandle>,

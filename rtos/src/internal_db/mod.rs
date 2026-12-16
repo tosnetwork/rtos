@@ -1644,6 +1644,33 @@ impl InternalDb {
         }
     }
 
+    pub(crate) async fn import_verified_pss(
+        &self,
+        handle: &Arc<BlockHandle>,
+        expected_root: &UInt256,
+        produce: impl FnOnce(&mut storage::shardstate_db_async::PssCellImport<'_>) -> Result<Cell>
+            + Send
+            + 'static,
+    ) -> Result<Cell> {
+        let _lock = handle.saving_state_lock().lock().await;
+        let StateDb::Dynamic(db) = &self.state_db else {
+            fail!("Persistent state import requires the dynamic state database");
+        };
+        let root = if handle.has_saved_state() {
+            let state = self.load_shard_state_dynamic(handle.id())?;
+            state.verify_state_root(handle.id(), expected_root)?;
+            state.root_cell().clone()
+        } else {
+            db.import_verified_pss(handle.id(), expected_root.clone(), produce).await?
+        };
+        handle.set_state();
+        handle.set_state_saved();
+        // A retry must synchronize the current flags even if the last handle
+        // write failed after updating the in-memory handle.
+        self.block_handle_storage.save_handle_durable(handle).await?;
+        Ok(root)
+    }
+
     pub async fn store_shard_state_dynamic(
         &self,
         handle: &Arc<BlockHandle>,
