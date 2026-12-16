@@ -42,22 +42,38 @@ fn parse_pack_filename(filename: &str) -> Result<Option<(u32, ShardIdent)>> {
     }
     let rest = &stem[8..];
 
-    if let Some(dot_pos) = rest.find('.') {
-        // archive.NNNNN.WC:HHHHHHHHHHHHHHHH - shards
-        let id_str = &rest[..dot_pos];
-        let shard_str = &rest[dot_pos + 1..];
-
-        let archive_id: u32 =
-            id_str.parse().map_err(|_| error!("Invalid archive id in filename: {}", filename))?;
-
-        let shard = ShardIdent::from_str(shard_str)?;
-        Ok(Some((archive_id, shard)))
-    } else {
-        // archive.NNNNN — masterchain
-        let archive_id: u32 =
-            rest.parse().map_err(|_| error!("Invalid archive id in filename: {}", filename))?;
-        Ok(Some((archive_id, ShardIdent::masterchain())))
+    let (id, shard) = match rest.split_once('.') {
+        Some((id, shard)) => (id, Some(shard)),
+        None => (rest, None),
+    };
+    if !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        fail!("Invalid archive id in filename: {filename}");
     }
+    let archive_id =
+        id.parse::<u32>().map_err(|_| error!("Invalid archive id in filename: {filename}"))?;
+    let shard = match shard {
+        Some(shard) => parse_archive_shard(shard)?,
+        None => ShardIdent::masterchain(),
+    };
+    Ok(Some((archive_id, shard)))
+}
+
+fn parse_archive_shard(name: &str) -> Result<ShardIdent> {
+    // Native workchain packages use an underscore; RTOS and legacy native packages use a colon.
+    let Some((workchain, prefix)) = name.split_once('_') else {
+        return ShardIdent::from_str(name);
+    };
+    if prefix.len() != 16 || !prefix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        fail!("Invalid native archive shard: {name}");
+    }
+    let shard = ShardIdent::from_str(&format!("{workchain}:{prefix}"))?;
+    if shard.workchain_id().to_string() != workchain
+        || shard.is_masterchain()
+        || shard.shard_prefix_with_tag() == 0
+    {
+        fail!("Invalid native archive shard: {name}");
+    }
+    ShardIdent::with_tagged_prefix(shard.workchain_id(), shard.shard_prefix_with_tag())
 }
 
 /// Scan the source directory for .pack files, parse filenames, sort by archive_id.
@@ -142,6 +158,36 @@ mod tests {
         assert!(!shard.is_masterchain());
         assert_eq!(shard.workchain_id(), 0);
         assert_eq!(shard.shard_prefix_with_tag(), 0x8000000000000000);
+    }
+
+    #[test]
+    fn test_parse_native_shard_filename() -> Result<()> {
+        for (name, id, canonical_shard) in [
+            ("archive.00000.0_8000000000000000.pack", 0, "0:8000000000000000"),
+            ("archive.00012.0_8000000000000000.pack", 12, "0:8000000000000000"),
+            ("archive.00100.2_c000000000000000.pack", 100, "2:c000000000000000"),
+        ] {
+            let parsed = parse_pack_filename(name)?.unwrap();
+            assert_eq!(parsed, (id, ShardIdent::from_str(canonical_shard)?));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_reject_malformed_native_shard_filename() {
+        for name in [
+            "archive.4294967296.0_8000000000000000.pack",
+            "archive.+12.0_8000000000000000.pack",
+            "archive.00012.+0_8000000000000000.pack",
+            "archive.00012.0_800000000000000.pack",
+            "archive.00012.0_8000000000000000_extra.pack",
+            "archive.00012.0_800000000000000g.pack",
+            "archive.00012.0_0000000000000000.pack",
+            "archive.00012.0_0000000000000001.pack",
+            "archive.00012.-1_8000000000000000.pack",
+        ] {
+            assert!(parse_pack_filename(name).is_err(), "{name}");
+        }
     }
 
     #[test]
