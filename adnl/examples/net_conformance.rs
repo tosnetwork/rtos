@@ -119,8 +119,8 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let harness = args.next().unwrap_or_default();
     let ordinary_broadcast_quic = match args.next().as_deref() {
-        None => false,
-        Some("--tos-ordinary-broadcast-quic") => true,
+        None | Some("--tos-ordinary-broadcast-quic") => true,
+        Some("--legacy-ordinary-broadcast-adnl") => false,
         Some(_) => bail!("unknown net conformance option"),
     };
     ensure!(args.next().is_none(), "too many net conformance options");
