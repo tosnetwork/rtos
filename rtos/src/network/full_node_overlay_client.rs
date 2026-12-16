@@ -643,16 +643,18 @@ impl FullNodeOverlayClient {
         let request =
             DownloadNextBlockFull { prev_block: predecessor.clone() }.into_tl_object().into();
         let overlay = &self.client.network_context().stack.overlay;
-        let raw = overlay
-            .query_via_quic_bounded(
+        let raw = tokio::time::timeout(
+            std::time::Duration::from_millis(timeout_ms),
+            overlay.query_via_quic_bounded(
                 peer,
                 &request,
                 &KeyId::from_data(*self.client.id().data()),
                 Some(timeout_ms),
                 NEXT_BLOCK_RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
-            )
-            .await?
-            .ok_or_else(|| error!("No next block reply from {peer}"))?;
+            ),
+        )
+        .await??
+        .ok_or_else(|| error!("No next block reply from {peer}"))?;
         NetworkDownloadLimits::check_bytes(raw.len(), NEXT_BLOCK_RESPONSE_BYTES)?;
         overlay.wire_profile().deserialize_value(&raw)
     }
