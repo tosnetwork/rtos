@@ -679,6 +679,9 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
     };
     let predecessor = block_id(0, zero);
     let successor = block_id(1, block);
+    let key_block = include_bytes!("../../tests/static/test_master_block_proof/key_block__3082181");
+    let key_proof = include_bytes!("../../tests/static/test_master_block_proof/key_proof__3082181");
+    let key_id = block_id(3_082_181, key_block);
     let chain = vec![
         (predecessor.clone(), StoredBlock { next: Some(successor.clone()), ..Default::default() }),
         (
@@ -691,12 +694,24 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
                 ..Default::default()
             },
         ),
+        (
+            key_id.clone(),
+            StoredBlock {
+                data: key_block.to_vec(),
+                proof: key_proof.to_vec(),
+                has_data: true,
+                has_proof: true,
+                key_block: true,
+                ..Default::default()
+            },
+        ),
     ];
     let mut link_only = chain.clone();
-    let entry = &mut link_only[1].1;
-    entry.link = std::mem::take(&mut entry.proof);
-    entry.has_proof = false;
-    entry.has_link = true;
+    for (_, entry) in &mut link_only[1..] {
+        entry.link = std::mem::take(&mut entry.proof);
+        entry.has_proof = false;
+        entry.has_link = true;
+    }
     let from =
         wire_node("wire_startup_probe_from", 4650, &shard, Arc::new(MemoryBlocks::new(link_only)))
             .await;
@@ -730,6 +745,13 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
         assert_eq!(link.id(), &successor);
         assert!(link.is_link());
         assert_eq!(full.data(), link.data());
+        let key_full = from.full.download_block_proof(&key_id, false, true).await.unwrap();
+        assert_eq!(key_full.id(), &key_id);
+        assert!(!key_full.is_link());
+        let key_link = to.full.download_block_proof(&key_id, true, true).await.unwrap();
+        assert_eq!(key_link.id(), &key_id);
+        assert!(key_link.is_link());
+        assert_eq!(key_full.data(), key_link.data());
         let cap = crate::network::full_node_overlay_client::NetworkDownloadLimits::proof(
             full.data().len() / 2,
             100_000,
