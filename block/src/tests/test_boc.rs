@@ -1330,13 +1330,25 @@ fn file_storage_reader_honors_callbacks_and_validates_cached_hashes() -> Result<
     assert!(error.to_string().contains("aborted"));
     assert_eq!(storage.cells.len(), 1);
 
+    // A single ordinary root carrying a serialized hash and depth. The
+    // production writer omits top hashes, so encode the legal read form here.
+    let expected = Cell::default();
+    let mut bytes = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&[1, 1, 1, 1, 0, 36, 0]);
+    bytes.extend_from_slice(&[
+        cell::calc_d1(level_mask(&[0, 0]), true, cell::cell_type(&[0, 0]), 0),
+        0,
+    ]);
+    let hash_offset = bytes.len();
+    bytes.extend_from_slice(expected.repr_hash().as_slice());
+    bytes.extend_from_slice(&expected.repr_depth().to_be_bytes());
+    let actual = BocReader::new()
+        .read_to_storage_from_reader(&mut Cursor::new(&bytes), &mut CellsHMStorage::new())?
+        .withdraw_single_root()?;
+    assert_eq!(actual, expected);
+
     let mut storage = CellsHMStorage::new();
-    let mut bytes = BocWriter::with_flags([Cell::default()], BocFlags::TopHash)?.write_to_vec()?;
-    let mut reader = Cursor::new(&bytes);
-    BocReader::new().read_header(&mut reader)?;
-    let wire = reader.position() as usize;
-    assert!(cell::store_hashes(&bytes[wire..]));
-    bytes[wire + 2] ^= 1;
+    bytes[hash_offset] ^= 1;
     let error = BocReader::new()
         .read_to_storage_from_reader(&mut Cursor::new(bytes), &mut storage)
         .err()
