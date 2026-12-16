@@ -22,13 +22,13 @@ use crate::{
 pub use rate_limiter::QuicRateLimitConfig;
 use rate_limiter::{ConnectionRateLimiters, RateLimiter};
 use rtos_api::{
-    deserialize_quic_envelope, serialize_boxed,
+    deserialize_quic_envelope, deserialize_quic_envelope_bounded, serialize_boxed,
     ton::quic::{
         answer::Answer as QuicAnswer,
         request::{Message as QuicMessage, Query as QuicQuery},
         Request, Response as QuicResponse,
     },
-    IntoBoxed,
+    DecodeLimitExceeded, IntoBoxed,
 };
 use rtos_block::{
     ed25519_encode_private_key_to_pkcs8, error, fail, sha256_digest_slices, KeyId, Result,
@@ -1155,8 +1155,18 @@ impl QuicNode {
         timeout_ms: Option<u64>,
         answer_limit: usize,
     ) -> Result<Option<Vec<u8>>> {
-        self.query_with_answer_limit_and_retry(data, adnl, peers, timeout_ms, answer_limit, true)
-            .await
+        self.query_with_answer_limit_and_retry(
+            data,
+            adnl,
+            peers,
+            timeout_ms,
+            crate::rldp::QueryResponseLimits {
+                wire_bytes: answer_limit,
+                decoded_bytes: answer_limit,
+            },
+            true,
+        )
+        .await
     }
 
     pub(crate) async fn query_with_answer_limit_and_retry(
@@ -1165,10 +1175,10 @@ impl QuicNode {
         adnl: Option<&AdnlNode>,
         peers: &AdnlPeers,
         timeout_ms: Option<u64>,
-        answer_limit: usize,
+        limits: crate::rldp::QueryResponseLimits,
         retry_stream: bool,
     ) -> Result<Option<Vec<u8>>> {
-        if answer_limit == 0 || answer_limit > Self::MAX_WIRE_MESSAGE_BYTES {
+        if limits.wire_bytes == 0 || limits.wire_bytes > Self::MAX_WIRE_MESSAGE_BYTES {
             fail!("Invalid QUIC answer byte limit");
         }
         self.ensure_peer_registered(adnl, peers)?;
@@ -1178,24 +1188,35 @@ impl QuicNode {
         let timeout_ms = timeout_ms.unwrap_or(Self::DEFAULT_QUERY_TIMEOUT_MS);
         let wire = serialize_boxed(&QuicQuery { data: data.into() }.into_boxed())?;
         self.msg_stats.record(tag, size, addr, true, MsgKind::Query);
-        let response =
-            match self.send_query_raw(wire, peers, timeout_ms, answer_limit, retry_stream).await {
-                Ok(r) => r,
-                Err(e) => {
-                    self.msg_stats.record(tag, 0, addr, false, MsgKind::NoAnswer);
-                    return Err(e);
-                }
-            };
+        let response = match self
+            .send_query_raw(wire, peers, timeout_ms, limits.wire_bytes, retry_stream)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                self.msg_stats.record(tag, 0, addr, false, MsgKind::NoAnswer);
+                return Err(e);
+            }
+        };
         if response.is_empty() {
             self.msg_stats.record(tag, 0, addr, false, MsgKind::NoAnswer);
             return Ok(None);
         }
-        let obj = deserialize_quic_envelope(&response)
-            .map_err(|e| error!("Cannot deserialise QUIC answer: {e}"))?;
+        let obj =
+            deserialize_quic_envelope_bounded(&response, limits.decoded_bytes).map_err(|e| {
+                if let Some(rejection) = e.downcast_ref::<DecodeLimitExceeded>() {
+                    return crate::rldp::ResponseLimitExceeded {
+                        limit: rejection.limit,
+                        actual: rejection.actual,
+                    }
+                    .into();
+                }
+                e.context("Cannot deserialise QUIC answer")
+            })?;
         match obj.downcast::<QuicResponse>() {
             Ok(QuicResponse::Quic_Answer(answer)) => {
                 self.msg_stats.record(tag, answer.data.len(), addr, false, MsgKind::Answer);
-                Ok(Some(answer.data.to_vec()))
+                Ok(Some(answer.data))
             }
             Err(x) => fail!("Unexpected QUIC response type {x:?}"),
         }

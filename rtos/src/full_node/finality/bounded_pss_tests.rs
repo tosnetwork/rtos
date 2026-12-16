@@ -151,6 +151,18 @@ async fn bounded_pss_real_peer_rejects_wire_size_and_signed_length() {
             }
         }
         let observations = pair.provider.overlays_router().unwrap().test_pss_observations().len();
+        inject(&pair, None, vec![0x71; 13]);
+        let decoded =
+            client.check_persistent_state_bounded(&id, pair.master.id(), 64).await.unwrap_err();
+        let rejection =
+            decoded.downcast_ref::<adnl::ResponseLimitExceeded>().expect("typed inner QUIC limit");
+        assert_eq!((rejection.limit, rejection.actual), (12, 13));
+        assert_eq!(
+            pair.provider.overlays_router().unwrap().test_pss_observations().len(),
+            observations + 1,
+        );
+
+        let observations = pair.provider.overlays_router().unwrap().test_pss_observations().len();
         inject(&pair, None, vec![0x71; 129]);
         let oversized =
             client.check_persistent_state_bounded(&id, pair.master.id(), 64).await.unwrap_err();
