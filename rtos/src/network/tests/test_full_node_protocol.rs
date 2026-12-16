@@ -763,7 +763,9 @@ fn key_block_provider_follows_the_native_frontier_matrix() -> Result<()> {
     wrong_root.root_hash = UInt256::from([3; 32]);
     let mut wrong_file = peek.clone();
     wrong_file.file_hash = UInt256::from([3; 32]);
-    for wrong in [&wrong_root, &wrong_file, &id(5), &id(8)] {
+    let mut wrong_shard = id(3);
+    wrong_shard.shard_id = ShardIdent::with_tagged_prefix(-1, 0x4000_0000_0000_0000)?;
+    for wrong in [&wrong_root, &wrong_file, &wrong_shard, &id(5), &id(8)] {
         assert!(
             FullNodeOverlayService::key_blocks_from_state(wrong, &peek, Some(&current), &past, 1,)
                 .is_err(),
