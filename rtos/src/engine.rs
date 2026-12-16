@@ -2064,9 +2064,15 @@ impl Engine {
     pub(crate) async fn key_block_provider_view(
         &self,
     ) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
-        let publication = self.mc_head_publication.lock().await;
-        let mut known_key = publication.clone().ok_or_else(|| error!("Key blocks not ready"))?;
-        let state = self.load_last_applied_mc_state().await?;
+        let (mut known_key, applied_id) = {
+            let publication = self.mc_head_publication.lock().await;
+            let known_key = publication.clone().ok_or_else(|| error!("Key blocks not ready"))?;
+            let applied_id = self
+                .load_last_applied_mc_block_id()?
+                .ok_or_else(|| error!("No applied masterchain state for key blocks"))?;
+            (known_key, applied_id)
+        };
+        let state = self.load_state(&applied_id).await?;
         // An archive replay can republish an already-applied cursor. Use that
         // state's authenticated key reference, never the MC cursor's height.
         Self::advance_key_block_tip(&mut known_key, &state.last_keyblock_id()?)?;

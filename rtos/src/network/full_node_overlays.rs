@@ -522,11 +522,6 @@ impl FullNodeOverlaysRouter {
         ) -> Result<()> {
             let result = advance_monitor_history(router.engine.as_ref(), history).await;
             if let Some(authority) = history {
-                // Publish the authenticated prefix even when a later download
-                // fails. The verified frontier does not depend on overlay creation.
-                if authority.id() != authority.anchor() {
-                    router.engine.publish_verified_key_block(authority.id()).await?;
-                }
                 // Read config from its proof, without trusting new bytes.
                 let min_split = authority.config()?.base_workchain()?.monitor_min_split();
                 router.update_public_overlays(authority.id(), min_split).await?;
@@ -2288,6 +2283,9 @@ pub(crate) async fn advance_monitor_history(
             *history = Some(next);
             remaining -= 1;
         }
+        // Native publishes the last key only after it verifies the peer's batch.
+        // Overlay creation and later batches do not decide this frontier.
+        engine.publish_verified_key_block(history.as_ref().unwrap().id()).await?;
     }
     Ok(())
 }
