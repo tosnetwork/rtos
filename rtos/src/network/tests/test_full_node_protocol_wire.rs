@@ -805,3 +805,25 @@ async fn t0_zerostate_uses_direct_quic_and_binds_the_full_id() {
     .await;
     finish(nodes, outcome).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_quic_key_block_request_preserves_typed_error() {
+    let shard = ShardIdent::masterchain();
+    let chain = cpp_chain("small", 1, -1, &[(3, 5)]);
+    // The service returns the typed KeyBlocks error when the anchor is its tip.
+    let tip = chain[0].0.clone();
+    let from =
+        wire_node("wire_keys_from", 4660, &shard, Arc::new(MemoryBlocks::new(chain.clone()))).await;
+    let to = wire_node("wire_keys_to", 4661, &shard, Arc::new(MemoryBlocks::new(chain))).await;
+    connect(&from, &to);
+    let nodes = vec![from, to];
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let from = &nodes[0];
+        assert_eq!(from.network.context().stack.overlay.wire_profile(), rtos_api::WireProfile::T0,);
+        let error = from.full.download_next_key_blocks_ids(&tip, 5).await.unwrap_err();
+        assert!(error.to_string().contains("the answer carries the error flag"), "{error}");
+    })
+    .catch_unwind()
+    .await;
+    finish(nodes, outcome).await;
+}
