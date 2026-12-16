@@ -1404,6 +1404,14 @@ pub fn serialize_known_config_param(
             serialize_field(&mut map, "retired", c.retired);
             serialize_field(&mut map, "deadline", c.deadline);
         }
+        ConfigParamEnum::ConfigParam49(ref c) => {
+            serialize_field(&mut map, "suites", c.suites);
+        }
+        ConfigParamEnum::ConfigParam50(ref c) => {
+            serialize_u64(&mut map, "sequence", &c.sequence, mode);
+            serialize_field(&mut map, "suites", c.suites);
+            serialize_field(&mut map, "acknowledged", c.acknowledged);
+        }
         ConfigParamEnum::ConfigParam71(ref c) => {
             return Ok(Some(serialize_oracle_bridge_params(c)?));
         }

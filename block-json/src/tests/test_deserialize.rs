@@ -76,6 +76,51 @@ fn auth_policy_json_rejects_overflow_negative_and_unknown_retirement_bits() {
         assert!(parse_config_with_mandatory_params(bad.as_object().unwrap(), &[48]).is_err());
     }
 }
+
+#[test]
+fn consensus_suite_policy_and_retirement_json_roundtrip() {
+    let mut config = ConfigParams::default();
+    let policy = ConfigParamEnum::ConfigParam49(PqConsensusPolicy { suites: 7 });
+    let retirement = ConfigParamEnum::ConfigParam50(PqConsensusRetirement {
+        sequence: u64::MAX,
+        suites: 1,
+        acknowledged: true,
+    });
+    config.set_config(policy.clone()).unwrap();
+    config.set_config(retirement.clone()).unwrap();
+    for mode in [SerializationMode::Standart, SerializationMode::QServer, SerializationMode::Debug]
+    {
+        let mut output = Map::new();
+        serialize_config(&mut output, &config, mode).unwrap();
+        assert!(!output.contains_key("unknown_config"));
+        let input = output["config"].as_object().unwrap();
+        let parsed = parse_config_with_mandatory_params(input, &[49, 50]).unwrap();
+        assert_eq!(parsed.config(49).unwrap(), Some(policy.clone()));
+        assert_eq!(parsed.config(50).unwrap(), Some(retirement.clone()));
+    }
+    let single: Value =
+        serde_json::from_str(&serialize_config_param(&config, 49).unwrap()).unwrap();
+    assert_eq!(
+        parse_config_with_mandatory_params(single.as_object().unwrap(), &[49])
+            .unwrap()
+            .config(49)
+            .unwrap(),
+        Some(policy)
+    );
+    let input = serde_json::json!({"p49":{"suites":7},
+        "p50":{"sequence":1,"suites":1,"acknowledged":true}});
+    for (parameter, field, invalid) in [
+        ("p49", "suites", serde_json::json!(256)),
+        ("p50", "suites", serde_json::json!(-1)),
+        ("p50", "sequence", serde_json::json!(-1)),
+        ("p50", "sequence", serde_json::json!("18446744073709551616")),
+        ("p50", "acknowledged", serde_json::json!(1)),
+    ] {
+        let mut bad = input.clone();
+        bad[parameter][field] = invalid;
+        assert!(parse_config_with_mandatory_params(bad.as_object().unwrap(), &[49, 50]).is_err());
+    }
+}
 use std::fmt::Debug;
 
 include!("./test_common.rs");
