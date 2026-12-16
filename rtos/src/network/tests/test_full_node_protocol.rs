@@ -138,6 +138,7 @@ pub(super) struct MemoryBlocks {
     // A persistent state served for every part id of its block, and how its
     // slices misbehave: "", "oversized" or "truncated" past the first slice.
     state: std::sync::Mutex<Option<(BlockIdExt, Vec<u8>, &'static str)>>,
+    pub(super) key_state: std::sync::Mutex<Option<Arc<crate::shard_state::ShardStateStuff>>>,
     // The first block stands for the last applied masterchain block.
     last_mc: Option<Arc<BlockIdExt>>,
     // Broadcasts the listener handed over.
@@ -189,6 +190,7 @@ impl MemoryBlocks {
             handles,
             blocks: blocks.into_iter().collect(),
             state: Default::default(),
+            key_state: Default::default(),
             last_mc,
             ext_messages: Default::default(),
             finality: Default::default(),
@@ -205,6 +207,13 @@ impl MemoryBlocks {
 
 #[async_trait::async_trait]
 impl EngineOperations for MemoryBlocks {
+    async fn key_block_provider_view(
+        &self,
+    ) -> Result<(BlockIdExt, Arc<crate::shard_state::ShardStateStuff>)> {
+        let state = self.key_state.lock().unwrap().clone().ok_or_else(|| error!("No key state"))?;
+        Ok((state.block_id().clone(), state))
+    }
+
     fn load_block_handle(&self, id: &BlockIdExt) -> Result<Option<Arc<BlockHandle>>> {
         Ok(self.handles.get(id).cloned())
     }

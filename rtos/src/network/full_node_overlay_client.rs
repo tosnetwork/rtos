@@ -942,7 +942,7 @@ impl FullNodeOverlayClient {
         key_block: bool,
     ) -> Result<BlockProofStuff> {
         let (proof, is_link) =
-            self.download_proof_bytes(block_id, is_link, key_block, None).await?;
+            self.download_proof_bytes(block_id, is_link, key_block, None, None).await?;
         BlockProofStuff::deserialize(block_id, proof, is_link)
     }
 
@@ -974,9 +974,13 @@ impl FullNodeOverlayClient {
         allow_partial: bool,
         key_block: bool,
         transport: Option<adnl::QueryResponseLimits>,
+        native_peer: Option<&Arc<Neighbour>>,
     ) -> Result<(Vec<u8>, bool)> {
         let profile = self.client.network_context().stack.overlay.wire_profile();
         let native_quic = profile == rtos_api::WireProfile::T0;
+        if native_peer.is_some() && !native_quic {
+            fail!("Explicit T0 key-proof peer requires the T0 wire profile");
+        }
         let prepare = if key_block {
             PrepareKeyBlockProof { block: block_id.clone(), allow_partial: allow_partial.into() }
                 .into_tl_object()
@@ -985,7 +989,10 @@ impl FullNodeOverlayClient {
                 .into_tl_object()
         };
         let (prepared, peer): (PreparedProof, _) = if native_quic {
-            let (peer, _) = self.client.choose_peer(None).await?;
+            let peer = match native_peer {
+                Some(peer) => peer.clone(),
+                None => self.client.choose_peer(None).await?.0,
+            };
             let response = self
                 .query_proof_bytes_over_native_quic(
                     prepare,
@@ -1082,7 +1089,7 @@ impl FullNodeOverlayClient {
     ) -> Result<BlockProofStuff> {
         let transport = limits.transport()?;
         let (proof, is_link) =
-            self.download_proof_bytes(block_id, is_link, key_block, Some(transport)).await?;
+            self.download_proof_bytes(block_id, is_link, key_block, Some(transport), None).await?;
         NetworkDownloadLimits::check_bytes(proof.len(), limits.proof_bytes)?;
         if let Some(history) = history.as_mut() {
             let root = history.parse(&[&proof])?.remove(0).withdraw_single_root()?;
@@ -1686,32 +1693,65 @@ impl FullNodeOverlayClient {
     ) -> Result<Vec<BlockIdExt>> {
         let request =
             GetNextKeyBlockIds { block: block_id.clone(), max_size }.into_tl_object().into();
-        let overlay = &self.client.network_context().stack.overlay;
-        let (ids, peer) = if overlay.wire_profile() == rtos_api::WireProfile::T0 {
-            // Native caps the public-overlay query at one second and 8 KiB,
-            // then passes the received IDs to proof retrieval and validation.
-            const TIMEOUT_MS: u64 = 1_000;
-            const RESPONSE_BYTES: usize = 8 << 10;
+        let (ids, peer) = if self.client.network_context().stack.overlay.wire_profile()
+            == rtos_api::WireProfile::T0
+        {
             let (peer, _) = self.client.choose_peer(None).await?;
-            let raw = tokio::time::timeout(
-                std::time::Duration::from_millis(TIMEOUT_MS),
-                overlay.query_via_quic_bounded(
-                    peer.id(),
-                    &request,
-                    &KeyId::from_data(*self.client.id().data()),
-                    Some(TIMEOUT_MS),
-                    RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
-                ),
-            )
-            .await??
-            .ok_or_else(|| error!("No getNextKeyBlockIds reply from {}", peer.id()))?;
-            let answer = overlay.wire_profile().deserialize_value_bounded(&raw, RESPONSE_BYTES)?;
-            (answer, peer)
+            (self.native_next_key_blocks_ids(&request, &peer).await?, peer)
         } else {
             self.client.send_adnl_query(&request, None, None, None).await?
         };
         next_key_block_ids(ids)
             .map_err(|e| error!("getNextKeyBlockIds for {block_id} from {}: {e}", peer.id()))
+    }
+
+    async fn native_next_key_blocks_ids(
+        &self,
+        request: &TaggedObject<rtos_api::TLObject>,
+        peer: &Neighbour,
+    ) -> Result<KeyBlocks> {
+        const TIMEOUT_MS: u64 = 1_000;
+        const RESPONSE_BYTES: usize = 8 << 10;
+        let overlay = &self.client.network_context().stack.overlay;
+        let raw = tokio::time::timeout(
+            Duration::from_millis(TIMEOUT_MS),
+            overlay.query_via_quic_bounded(
+                peer.id(),
+                request,
+                &KeyId::from_data(*self.client.id().data()),
+                Some(TIMEOUT_MS),
+                RESPONSE_BYTES + adnl::QueryResponseLimits::ENVELOPE_ALLOWANCE,
+            ),
+        )
+        .await??
+        .ok_or_else(|| error!("No getNextKeyBlockIds reply from {}", peer.id()))?;
+        overlay.wire_profile().deserialize_value_bounded(&raw, RESPONSE_BYTES)
+    }
+
+    pub(crate) async fn native_key_peek_ids(
+        &self,
+        anchor: &BlockIdExt,
+    ) -> Result<(Vec<BlockIdExt>, Arc<Neighbour>)> {
+        if self.client.network_context().stack.overlay.wire_profile() != rtos_api::WireProfile::T0 {
+            fail!("Native key discovery requires T0");
+        }
+        let (peer, _) = self.client.choose_peer(None).await?;
+        let request =
+            GetNextKeyBlockIds { block: anchor.clone(), max_size: 16 }.into_tl_object().into();
+        let ids = next_key_block_ids(self.native_next_key_blocks_ids(&request, &peer).await?)
+            .map_err(|error| {
+                error!("getNextKeyBlockIds for {anchor} from {}: {error}", peer.id())
+            })?;
+        Ok((ids, peer))
+    }
+
+    pub(crate) async fn native_key_peek_proof(
+        &self,
+        id: &BlockIdExt,
+        peer: &Arc<Neighbour>,
+    ) -> Result<BlockProofStuff> {
+        let (proof, is_link) = self.download_proof_bytes(id, false, true, None, Some(peer)).await?;
+        BlockProofStuff::deserialize(id, proof, is_link)
     }
 
     // tonNode.downloadNextBlockFull prev_block:tonNode.blockIdExt = tonNode.DataFull;
