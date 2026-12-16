@@ -1611,19 +1611,34 @@ impl FullNodeOverlayClient {
                 #[cfg(feature = "telemetry")]
                 tag: DownloadBlockFull::constructor_const(),
             };
-            self.client.send_rldp_query_raw_bounded(&request, &peer, 0, true, transport).await
+            self.client
+                .send_rldp_query_raw_bounded(&request, &peer, 0, true, transport)
+                .await
+                .inspect_err(|_| {
+                    self.active_peers.remove(peer.id());
+                })
         };
+        let result: Result<DataFull> = result.and_then(|response| {
+            profile.deserialize_value_bounded(&response, limits.response_bytes)
+        });
+        if native_quic {
+            match &result {
+                Ok(_) => self.client.neighbours().record_quic_query(&peer, true),
+                // The caller's response budget can reject a valid peer response.
+                Err(error) if error.downcast_ref::<adnl::ResponseLimitExceeded>().is_some() => {}
+                Err(_) => {
+                    self.client.neighbours().record_quic_query(&peer, false);
+                    self.active_peers.remove(peer.id());
+                }
+            }
+        }
         log::debug!(
             "download_block_full: got {}, peer {}, id: {}",
             if result.is_ok() { "OK" } else { "ERR" },
             peer.id(),
             id
         );
-        let response = result.inspect_err(|_| {
-            self.active_peers.remove(peer.id());
-        })?;
-        let data_full: DataFull =
-            profile.deserialize_value_bounded(&response, limits.response_bytes)?;
+        let data_full = result?;
         let data_full = Self::expand_v2_response(
             &self.engine,
             data_full,
