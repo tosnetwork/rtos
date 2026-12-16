@@ -1742,13 +1742,21 @@ impl FullNodeOverlayClient {
         if self.client.network_context().stack.overlay.wire_profile() != rtos_api::WireProfile::T0 {
             fail!("Native key discovery requires T0");
         }
+        let selection_started = Instant::now();
         let (peer, _) = self.client.choose_peer(None).await?;
+        let query_started = Instant::now();
         let request =
             GetNextKeyBlockIds { block: anchor.clone(), max_size: 16 }.into_tl_object().into();
-        let ids = next_key_block_ids(self.native_next_key_blocks_ids(&request, &peer).await?)
-            .map_err(|error| {
-                error!("getNextKeyBlockIds for {anchor} from {}: {error}", peer.id())
-            })?;
+        let answer = self.native_next_key_blocks_ids(&request, &peer).await;
+        log::debug!(
+            target: "native_key_peek",
+            "Peek query for {anchor}: peer_selection_us={} query_us={}",
+            query_started.duration_since(selection_started).as_micros(),
+            query_started.elapsed().as_micros(),
+        );
+        let ids = next_key_block_ids(answer?).map_err(|error| {
+            error!("getNextKeyBlockIds for {anchor} from {}: {error}", peer.id())
+        })?;
         Ok((ids, peer))
     }
 

@@ -2095,7 +2095,24 @@ impl Engine {
     pub(crate) async fn run_native_key_peek(&self) -> Result<Option<(BlockIdExt, Option<u8>)>> {
         use crate::block_proof::BootstrapAuthority;
 
+        let started = std::time::Instant::now();
         let (anchor, _) = self.key_block_provider_view().await?;
+        let overlay_started = std::time::Instant::now();
+        let client = self.overlay_client(&ShardIdent::masterchain()).await?;
+        log::debug!(
+            target: "native_key_peek",
+            "Peek setup for {anchor}: snapshot_us={} overlay_us={}",
+            overlay_started.duration_since(started).as_micros(),
+            overlay_started.elapsed().as_micros(),
+        );
+        let (ids, peer) = client.native_key_peek_ids(&anchor).await?;
+        log::debug!(target: "native_key_peek", "Peer {} returned {} key IDs after {anchor}", peer.id(), ids.len());
+        let Some(candidate) = ids.last() else {
+            return Ok(None);
+        };
+        // An empty metadata reply needs no governing proof. A successor is
+        // authenticated only after the exact local anchor has been recovered.
+        let authority_started = std::time::Instant::now();
         let mut authority = if anchor.seq_no() == 0 {
             BootstrapAuthority::from_zerostate(&anchor, self.load_mc_zero_state().await?)?
         } else {
@@ -2116,12 +2133,11 @@ impl Engine {
             };
             BootstrapAuthority::from_checkpoint(&anchor, proof)?
         };
-        let client = self.overlay_client(&ShardIdent::masterchain()).await?;
-        let (ids, peer) = client.native_key_peek_ids(&anchor).await?;
-        log::debug!(target: "native_key_peek", "Peer {} returned {} key IDs after {anchor}", peer.id(), ids.len());
-        let Some(candidate) = ids.last() else {
-            return Ok(None);
-        };
+        log::debug!(
+            target: "native_key_peek",
+            "Loaded local authority for {anchor}: authority_us={}",
+            authority_started.elapsed().as_micros(),
+        );
         for id in &ids {
             if !id.shard().is_masterchain_ext() || id.seq_no() <= authority.id().seq_no() {
                 fail!("Native key peek does not extend {}", authority.id());
