@@ -277,7 +277,7 @@ async fn persistent_state_slice_transport_failures_are_retried_then_end_the_atte
     assert_eq!(*calls.lock().unwrap(), 1);
 }
 
-/// A whole state over the real overlay and RLDP: the reference's small case.
+/// A whole state over native QUIC using the reference fixture's small case.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wire_persistent_state_whole() {
     let case = "whole_small";
@@ -295,8 +295,15 @@ async fn wire_persistent_state_whole() {
         }
         nodes.push(wire_node(&format!("wire_pss_{i}"), 4620 + i as u16, &shard, engine).await);
     }
-    connect(&nodes[0], &nodes[1]);
-    connect(&nodes[0], &nodes[2]);
+    // Keep the provider's QUIC address usable and its advertised ADNL path idle.
+    let idle_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let idle_adnl = adnl::node::IpAddress::from_versioned_string(
+        &idle_socket.local_addr().unwrap().to_string(),
+        None,
+    )
+    .unwrap();
+    connect_with_adnl_address(&nodes[0], &nodes[1], Some(&idle_adnl));
+    connect_with_adnl_address(&nodes[0], &nodes[2], Some(&idle_adnl));
     let outcome = std::panic::AssertUnwindSafe(async {
         let nodes = &nodes;
         let id = PersistentStatePartId::WholeState(block.clone());
@@ -320,25 +327,25 @@ async fn wire_persistent_state_whole() {
         let mut expected = vec!["prepare".to_string(), "size".to_string()];
         expected.extend(cpp_slices.iter().map(|(o, s)| format!("{o}+{s}")));
         assert_eq!(served[0].service.test_pss_requests(), expected);
-        assert_eq!(
-            cpp_queries[..2],
-            ["adnl/dc44a7f3".to_string(), "rldp/00c1a022".to_string()],
-            "the reference prepares over ADNL and asks for the size over RLDP"
-        );
+        let constructors: Vec<_> =
+            cpp_queries.iter().map(|query| query.rsplit_once('/').unwrap().1).collect();
+        assert_eq!(constructors[..2], ["dc44a7f3", "00c1a022"]);
+        assert!(constructors[2..].iter().all(|constructor| *constructor == "94271ee8"));
     })
     .catch_unwind()
     .await;
     finish(nodes, outcome).await;
 }
 
-/// A part over the real overlay: the reference asks a part's size over ADNL,
-/// without a prepare query, then asks for its slices.
+/// A part uses the size and slice requests without a separate prepare query.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wire_persistent_state_part() {
     let (cpp_ok, _, cpp_queries) = cpp_download("part_3mib");
     assert!(cpp_ok);
-    assert_eq!(cpp_queries[0], "adnl/00c1a022");
-    assert!(cpp_queries[1..].iter().all(|q| q == "rldp/94271ee8"));
+    let constructors: Vec<_> =
+        cpp_queries.iter().map(|query| query.rsplit_once('/').unwrap().1).collect();
+    assert_eq!(constructors[0], "00c1a022");
+    assert!(constructors[1..].iter().all(|constructor| *constructor == "94271ee8"));
     let shard = ShardIdent::masterchain();
     let chain = cpp_chain("small", 1, -1, &[(3, 5)]);
     let block = chain[1].0.clone();
@@ -348,7 +355,13 @@ async fn wire_persistent_state_part() {
     let engine = Arc::new(MemoryBlocks::new(chain));
     engine.serve_state(&block, state_bytes(size), "");
     let b = wire_node("wire_pss_part_b", 4636, &shard, engine).await;
-    connect(&a, &b);
+    let idle_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let idle_adnl = adnl::node::IpAddress::from_versioned_string(
+        &idle_socket.local_addr().unwrap().to_string(),
+        None,
+    )
+    .unwrap();
+    connect_with_adnl_address(&a, &b, Some(&idle_adnl));
     let nodes = vec![a, b];
     let outcome = std::panic::AssertUnwindSafe(async {
         let nodes = &nodes;
