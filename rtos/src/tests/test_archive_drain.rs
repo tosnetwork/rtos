@@ -749,3 +749,21 @@ async fn startup_parent_apply_respects_expired_download_deadline() {
     assert!(engine.load_block_handle(&block).unwrap().is_none());
     stop(engine.clone()).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn startup_replay_fresh_tip_exits_before_peer_discovery() {
+    use crate::startup_sync::catchup::{run, Exit};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let engine = prepare(dir.path(), &fixture, false).await;
+    let genesis = fixture.id(0, false);
+    let generated = engine.load_block_handle(&genesis).unwrap().unwrap().gen_utime();
+    engine.set_test_chain_time(Some(generated + 299));
+    // The earlier persisted tip admitted catch-up, but the local replay tip
+    // is already younger than the entry threshold before discovery starts.
+    assert!(matches!(run(&engine, 0, Some(Ok(()))).await.unwrap(), Some(Exit::NotStale)));
+    assert_eq!(engine.load_last_applied_mc_block_id().unwrap().unwrap().as_ref(), &genesis);
+    assert_eq!(engine.load_shard_client_mc_block_id().unwrap().unwrap().as_ref(), &genesis);
+    stop(engine.clone()).await;
+}

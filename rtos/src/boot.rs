@@ -1022,6 +1022,15 @@ pub async fn warm_boot(
     block_id: Arc<BlockIdExt>,
     hardfork_path: impl AsRef<Path>,
 ) -> Result<BlockIdExt> {
+    Ok(warm_boot_with_startup_entry(engine, block_id, hardfork_path, false).await?.0)
+}
+
+pub(crate) async fn warm_boot_with_startup_entry(
+    engine: Arc<Engine>,
+    block_id: Arc<BlockIdExt>,
+    hardfork_path: impl AsRef<Path>,
+    catchup_enabled: bool,
+) -> Result<(BlockIdExt, Option<crate::startup_sync::catchup::Admission>)> {
     log::info!(target: "boot", "Warm boot");
     ensure_block_chain_for_state(&engine, &block_id).await?;
     if let Some(hardfork_id) = engine.hardforks().last() {
@@ -1033,13 +1042,36 @@ pub async fn warm_boot(
             check_hardfork(&engine, hardfork_id, &block_id, hardfork_path).await?
         {
             authenticate_recovered_state(engine.as_ref(), &block_id).await?;
-            return Ok(block_id);
+            let entry = catchup_enabled
+                .then_some(Err(crate::startup_sync::catchup_policy::EntryRefusal::HardforkNext));
+            return Ok((block_id, entry));
         }
     }
-    recover_warm_boot_position(engine.as_ref(), &block_id).await
+    let replay_base = find_warm_boot_replay_base(engine.as_ref(), &block_id)?;
+    let entry = if catchup_enabled {
+        let admission = crate::startup_sync::catchup::assess_entry(&engine, &replay_base)?;
+        if admission.is_ok() {
+            authenticate_recovered_state(engine.as_ref(), &replay_base).await?;
+            admit_restored_state(engine.as_ref(), &replay_base).await?;
+        }
+        Some(admission)
+    } else {
+        None
+    };
+    let tip = advance_warm_boot_position(engine.as_ref(), replay_base).await?;
+    Ok((tip, entry))
 }
 
+#[cfg(test)]
 pub(crate) async fn recover_warm_boot_position(
+    engine: &dyn EngineOperations,
+    start: &BlockIdExt,
+) -> Result<BlockIdExt> {
+    let replay_base = find_warm_boot_replay_base(engine, start)?;
+    advance_warm_boot_position(engine, replay_base).await
+}
+
+fn find_warm_boot_replay_base(
     engine: &dyn EngineOperations,
     start: &BlockIdExt,
 ) -> Result<BlockIdExt> {
@@ -1071,6 +1103,13 @@ pub(crate) async fn recover_warm_boot_position(
         }
         block_id = previous;
     }
+    Ok(block_id)
+}
+
+async fn advance_warm_boot_position(
+    engine: &dyn EngineOperations,
+    mut block_id: BlockIdExt,
+) -> Result<BlockIdExt> {
     // walk forward via next1 to find the most recent applied block
     // (LAST_APPLIED_MC_BLOCK pointer may lag behind actual applied state after crash)
     loop {

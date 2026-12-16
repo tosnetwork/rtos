@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{
-    catchup_policy::{active_is_synced, AfterRediscovery, EntryInputs, ImportAccounting},
+    catchup_policy::{
+        active_is_synced, AfterRediscovery, EntryInputs, EntryRefusal, ImportAccounting,
+        ENTRY_AGE_SECONDS,
+    },
     discovery::{discover_verified_successor, DiscoveryDecision},
     SyncReason,
 };
@@ -22,33 +25,58 @@ const RETRY_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Exit {
+    NotStale,
     Fresh,
     NoVerifiedSuccessor,
     Abandoned,
 }
 
-/// Runs once after authenticated local boot, before the validator manager can
-/// open a validator or observer session database.
-pub(crate) async fn run(engine: &Arc<Engine>, archive_prefetch: usize) -> Result<Option<Exit>> {
-    let (masterchain, _) = cursors(engine)?;
+pub(crate) type Admission = std::result::Result<(), EntryRefusal>;
+
+pub(crate) fn assess_entry(engine: &Engine, masterchain: &BlockIdExt) -> Result<Admission> {
+    let shard_client = engine
+        .load_shard_client_mc_block_id()?
+        .ok_or_else(|| error!("Missing shard-client cursor during startup catch-up"))?;
     let handle = engine
-        .load_block_handle(&masterchain)?
+        .load_block_handle(masterchain)?
         .ok_or_else(|| error!("Missing applied masterchain handle at startup"))?;
     let next_is_hardfork =
-        handle.has_next1() && engine.hardforks().contains(&engine.load_block_next1(&masterchain)?);
-    let input = EntryInputs {
-        reason: engine.startup_sync_reason()?,
+        handle.has_next1() && engine.hardforks().contains(&engine.load_block_next1(masterchain)?);
+    Ok(EntryInputs {
+        reason: engine.classify_sync_at(masterchain, &shard_client, false)?,
         age_seconds: i64::from(engine.now()) - i64::from(handle.gen_utime()),
         holds_validator_keys: engine.has_local_validator_keys(),
         groups_empty: true,
         imports_empty: true, // The Engine has no pending operator import queue.
         next_is_hardfork,
+    }
+    .evaluate())
+}
+
+/// Runs once after authenticated local boot, before the validator manager can
+/// open a validator or observer session database.
+pub(crate) async fn run(
+    engine: &Arc<Engine>,
+    archive_prefetch: usize,
+    warm_boot_admission: Option<Admission>,
+) -> Result<Option<Exit>> {
+    let (tip, _) = cursors(engine)?;
+    let admission = match warm_boot_admission {
+        Some(admission) => admission,
+        None => assess_entry(engine, &tip)?,
     };
-    if let Err(reason) = input.evaluate() {
+    if let Err(reason) = admission {
         log::info!("startup catch-up not entered: {reason:?}");
         return Ok(None);
     }
-    log::info!("startup catch-up entered at {masterchain}");
+    let handle = engine
+        .load_block_handle(&tip)?
+        .ok_or_else(|| error!("Missing applied masterchain handle after startup replay"))?;
+    let age = i64::from(engine.now()) - i64::from(handle.gen_utime());
+    log::info!("startup catch-up entered at {tip}, replayed tip age {age}s");
+    if age < ENTRY_AGE_SECONDS {
+        return Ok(Some(Exit::NotStale));
+    }
     drive(engine, archive_prefetch).await.map(Some)
 }
 

@@ -2679,8 +2679,17 @@ impl Engine {
         } else {
             fail!("INTERNAL ERROR: No shard client MC block set after boot");
         };
+        self.classify_sync_at(&last_applied_mc_id, &shard_client_mc_id, catchup_ended)
+    }
+
+    pub(crate) fn classify_sync_at(
+        &self,
+        last_applied_mc_id: &BlockIdExt,
+        shard_client_mc_id: &BlockIdExt,
+        catchup_ended: bool,
+    ) -> Result<startup_sync::SyncReason> {
         let applied_time = || -> Result<(u32, u32)> {
-            let handle = self.load_block_handle(&last_applied_mc_id)?.ok_or_else(|| {
+            let handle = self.load_block_handle(last_applied_mc_id)?.ok_or_else(|| {
                 error!("Cannot load handle for last masterchain block {}", last_applied_mc_id)
             })?;
             Ok((handle.gen_utime(), self.now()))
@@ -3210,6 +3219,7 @@ pub(crate) async fn load_zero_state(engine: &Arc<Engine>, path: &str) -> Result<
 }
 
 struct BootInfo {
+    startup_admission: Option<startup_sync::catchup::Admission>,
     archives_gc_block: BlockIdExt,
     last_applied_mc_block: BlockIdExt,
     shard_client_mc_block: BlockIdExt,
@@ -3221,6 +3231,7 @@ async fn boot(
     zerostate_path: Option<&str>,
     hardfork_path: impl AsRef<Path>,
     pss_downloading_threads: usize,
+    catchup_enabled: bool,
 ) -> Result<BootInfo> {
     log::info!("Booting...");
     engine.set_sync_status(Engine::SYNC_STATUS_START_BOOT);
@@ -3229,16 +3240,20 @@ async fn boot(
         load_zero_state(engine, zerostate_path).await?;
     }
 
-    let (last_applied_mc_block, cold) = match engine.load_last_applied_mc_block_id() {
+    let (last_applied_mc_block, cold, startup_admission) = match engine
+        .load_last_applied_mc_block_id()
+    {
         Ok(Some(id)) => {
-            let id =
-                crate::boot::warm_boot(engine.clone(), id.clone(), hardfork_path).await.map_err(
+            let (id, admission) =
+                crate::boot::warm_boot_with_startup_entry(
+                    engine.clone(), id, hardfork_path, catchup_enabled,
+                ).await.map_err(
                     |e| error!("Warm boot failed: {e}. Preserve the database and inspect recovery proofs and the configured trust anchor"),
                 )?;
             // The state the node restarts from is admitted before any service,
             // overlay or keeper uses it; a refusal stops the node.
             crate::boot::admit_restored_state(engine.as_ref(), &id).await?;
-            (id, false)
+            (id, false, admission)
         }
         _ => {
             engine.acquire_stop(Engine::MASK_SERVICE_BOOT);
@@ -3248,7 +3263,7 @@ async fn boot(
             boot::admit_initial_state(engine.load_state(&id).await?.as_ref())?;
             engine.save_last_applied_mc_block_id(&id)?;
 
-            (id, true)
+            (id, true, None)
         }
     };
     establish_gc_floor(engine, &last_applied_mc_block, cold)?;
@@ -3301,6 +3316,7 @@ async fn boot(
     // engine.db().db().create_checkpoint("/node/after_boot")?; // For debug
 
     let ret = BootInfo {
+        startup_admission,
         archives_gc_block,
         last_applied_mc_block,
         shard_client_mc_block,
@@ -3414,9 +3430,14 @@ pub async fn run(
             overlays_router.update_custom_overlays(Some(&custom_overlays_config)).await?;
 
             // Boot
-            let mut boot_info =
-                boot(&engine, zerostate_path.as_deref(), configs_dir, pss_downloading_threads)
-                    .await?;
+            let mut boot_info = boot(
+                &engine,
+                zerostate_path.as_deref(),
+                configs_dir,
+                pss_downloading_threads,
+                sync_by_archives,
+            )
+            .await?;
 
             engine.initialize_queue_manager().await?;
 
@@ -3443,7 +3464,8 @@ pub async fn run(
             // prerequisites; no recovery worker receives signing authority.
             let gate = engine.finality_recovery_registry().defer_recovery_admission()?;
             let catchup_exit = if sync_by_archives {
-                startup_sync::catchup::run(&engine, archive_prefetch).await?
+                startup_sync::catchup::run(&engine, archive_prefetch, boot_info.startup_admission)
+                    .await?
             } else {
                 None
             };
