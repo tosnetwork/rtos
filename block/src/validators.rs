@@ -138,10 +138,13 @@ that the C++ side rejects; it has been removed so both implementations accept
 exactly the same constructors.
 */
 
-/// The one consensus signature suite admitted at genesis. Mirrors `PQAlgorithmId` in
-/// crypto/pq/pq-consensus.h.
+/// The consensus signature suite admitted at genesis.
 pub const MLDSA44_ALGORITHM_ID: u16 = 1;
 pub const MLDSA44_PUBLIC_KEY_BYTES: usize = 1312;
+pub const MLDSA65_ALGORITHM_ID: u16 = 5;
+pub const MLDSA65_PUBLIC_KEY_BYTES: usize = 1952;
+pub const MLDSA87_ALGORITHM_ID: u16 = 6;
+pub const MLDSA87_PUBLIC_KEY_BYTES: usize = 2592;
 
 pub fn consensus_public_key_bytes(algorithm_id: u16) -> Option<usize> {
     match algorithm_id {
