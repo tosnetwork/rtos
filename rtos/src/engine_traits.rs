@@ -934,6 +934,29 @@ pub trait EngineOperations: Sync + Send {
         unimplemented!()
     }
 
+    async fn apply_downloaded_persistent_state(
+        &self,
+        handle: &Arc<BlockHandle>,
+        root_hash: &UInt256,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        let mut bytes = Vec::new();
+        let id = PersistentStatePartId::WholeState(handle.id().clone());
+        self.load_persistent_state_to(&id, &mut bytes).await?;
+        Ok(self.apply_persistent_state(handle, root_hash, Arc::new(bytes), cells_index).await?.1)
+    }
+
+    async fn apply_downloaded_persistent_state_part(
+        &self,
+        id: &PersistentStatePartId,
+        expected_root: &UInt256,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<(Cell, Vec<(UInt256, u16)>)> {
+        let mut bytes = Vec::new();
+        self.load_persistent_state_to(id, &mut bytes).await?;
+        self.apply_persistent_state_part(id, expected_root, Arc::new(bytes), cells_index).await
+    }
+
     async fn apply_persistent_state_header(
         &self,
         handle: &Arc<BlockHandle>,
