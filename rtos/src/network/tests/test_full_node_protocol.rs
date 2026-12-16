@@ -125,6 +125,7 @@ pub(super) struct StoredBlock {
     pub has_data: bool,
     pub has_proof: bool,
     pub has_link: bool,
+    pub key_block: bool,
     pub data_error: bool,
     pub next: Option<BlockIdExt>,
 }
@@ -156,7 +157,13 @@ impl MemoryBlocks {
         for (index, (id, block)) in blocks.iter().enumerate() {
             // The first block stands for a recent masterchain head, which lets
             // the listener process broadcasts.
-            let meta = if index == 0 {
+            let meta = if block.key_block {
+                use rtos_block::Deserializable;
+                let block = rtos_block::Block::construct_from_bytes(&block.data).unwrap();
+                let meta = storage::types::BlockMeta::from_block(&block).unwrap();
+                assert!(block.read_info().unwrap().key_block());
+                meta
+            } else if index == 0 {
                 storage::types::BlockMeta::with_data(0, unix_now(), 0, 0, 0)
             } else {
                 storage::types::BlockMeta::default()
@@ -318,6 +325,7 @@ pub(super) fn cpp_chain(
             has_data: true,
             has_proof: true,
             has_link: true,
+            key_block: false,
             data_error: false,
             next: None,
         };
@@ -428,6 +436,7 @@ async fn single_block_sender_matches_the_reference_sender() {
             has_data: true,
             has_proof: true,
             has_link: true,
+            key_block: false,
             data_error: false,
             next: Some(ids[1].clone()),
         };
