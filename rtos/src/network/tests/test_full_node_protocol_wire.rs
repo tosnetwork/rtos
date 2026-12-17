@@ -405,6 +405,36 @@ async fn wire_persistent_state_whole() {
             cpp_queries.iter().map(|query| query.rsplit_once('/').unwrap().1).collect();
         assert_eq!(constructors[..2], ["dc44a7f3", "00c1a022"]);
         assert!(constructors[2..].iter().all(|constructor| *constructor == "94271ee8"));
+
+        // Native size replies count their QUIC envelope against the 1024-byte
+        // post-prepare cap or the 8 KiB cap for the initial part size query.
+        let part = PersistentStatePartId::Part(block.clone(), 0x4000_0000_0000_0000);
+        for (id, cap) in [(id, 1024), (part, 8 << 10)] {
+            for node in &nodes[1..] {
+                node.service.test_pss_reply(
+                    nodes[0].key.clone(),
+                    rtos_api::ton::ton_node::persistentstateidv2::PersistentStateIdV2 {
+                        block: block.clone(),
+                        masterchain_block: block.clone(),
+                        effective_shard: id.part_prefix() as i64,
+                    },
+                    None,
+                    vec![0; cap],
+                );
+            }
+            let error = nodes[0]
+                .full
+                .check_persistent_state(&id, &block)
+                .await
+                .err()
+                .expect("oversized native size reply cannot be read");
+            let limit =
+                error.downcast_ref::<adnl::ResponseLimitExceeded>().expect("wire size limit");
+            assert_eq!((limit.limit, limit.actual), (cap, cap + 1));
+            for node in &nodes[1..] {
+                node.service.test_clear_history_replies();
+            }
+        }
     })
     .catch_unwind()
     .await;
