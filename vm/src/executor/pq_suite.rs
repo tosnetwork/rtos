@@ -9,7 +9,6 @@ use crate::stack::StackItem;
 use rtos_block::{fail, ExceptionCode, Status};
 use rtos_pq_crypto::{falcon512, lms_fee, mldsa65, mldsa87, slhdsa128s, VerifyError};
 
-const SLH_REDUCED_PRICE_MIN_VERSION: i32 = 17;
 const MLDSA_65_AND_87_MIN_VERSION: i32 = 17;
 const SUITE_MLDSA65: u8 = 5;
 const SUITE_MLDSA87: u8 = 6;
@@ -69,9 +68,7 @@ pub(super) fn execute_pq_suite(engine: &mut Engine) -> Status {
         }
         3 => {
             engine.register_slh_attempt()?;
-            let base_gas =
-                if engine.block_version() >= SLH_REDUCED_PRICE_MIN_VERSION { 2_500 } else { 4_500 };
-            engine.try_use_gas(base_gas)?;
+            engine.try_use_gas(4_500)?;
             let key = read_bytes_priced(engine, key, slhdsa128s::PUBLIC_KEY_BYTES, 0)?;
             let signature = read_bytes_priced(engine, signature, slhdsa128s::SIGNATURE_BYTES, 0)?;
             let context = read_bytes_priced(engine, context, slhdsa128s::MAX_CONTEXT_BYTES, 0)?;
