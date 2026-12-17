@@ -1354,7 +1354,7 @@ impl FullNodeOverlayClient {
                     &peer,
                     &request.into_tl_object().into(),
                     timeout_ms,
-                    adnl::QueryResponseLimits::from_payload_limit(bytes),
+                    adnl::QueryResponseLimits { wire_bytes: bytes, decoded_bytes: bytes },
                 )
                 .await?;
             Some(profile.deserialize_value_bounded(&raw, bytes)?)
@@ -1440,7 +1440,10 @@ impl FullNodeOverlayClient {
                     peer,
                     &request,
                     Self::TIMEOUT_STATE_PREPARE,
-                    adnl::QueryResponseLimits::from_payload_limit(Self::STATE_PREPARE_ANSWER_BYTES),
+                    adnl::QueryResponseLimits {
+                        wire_bytes: Self::STATE_PREPARE_ANSWER_BYTES,
+                        decoded_bytes: Self::STATE_PREPARE_ANSWER_BYTES,
+                    },
                 )
                 .await?;
             Some(profile.deserialize_value_bounded(&bytes, Self::STATE_PREPARE_ANSWER_BYTES)?)
