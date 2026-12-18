@@ -523,79 +523,120 @@ impl InternalDb {
             allocated.storage.clone(),
         ));
 
-        let last_unneeded_key_block_id =
-            block_handle_storage.load_full_node_state(LAST_UNNEEDED_KEY_BLOCK)?.unwrap_or_default();
-        let db_root_path = Arc::new(PathBuf::from(&config.db_directory));
-        let archive_domain = storage::archives::context::ArchiveDomain::new();
-        let archive_binding = db.bind_archive_domain(archive_domain)?;
-        let archive_startup = archive_binding.view()?.enter()?;
-        let db_provider: Arc<dyn ArchiveDbProvider> =
-            if let Some(ref archival_config) = config.archival_mode {
+        // The handle writer task above owns tables of the node and catchain
+        // databases. Every later constructor is fallible: on any failure join
+        // that writer before returning, so the databases and their writable
+        // provider reservations are released when this call reports failure.
+        let constructed = async {
+            let last_unneeded_key_block_id = block_handle_storage
+                .load_full_node_state(LAST_UNNEEDED_KEY_BLOCK)?
+                .unwrap_or_default();
+            let db_root_path = Arc::new(PathBuf::from(&config.db_directory));
+            let archive_domain = storage::archives::context::ArchiveDomain::new();
+            let archive_binding = db.bind_archive_domain(archive_domain)?;
+            let archive_startup = archive_binding.view()?.enter()?;
+            let db_provider: Arc<dyn ArchiveDbProvider> = if let Some(ref archival_config) =
+                config.archival_mode
+            {
                 let router = Arc::new(EpochRouter::new(archival_config, &archive_startup).await?);
                 Arc::new(EpochDbProvider::new(router))
             } else {
                 Arc::new(SingleDbProvider::new(archive_binding.clone(), db_root_path.clone()))
             };
-        let archive_manager = Arc::new(
-            ArchiveManager::with_node_data(
-                archive_binding,
-                &archive_startup,
-                db_root_path,
-                db_provider,
-                last_unneeded_key_block_id.seq_no(),
-                monitor_min_split,
-                #[cfg(feature = "telemetry")]
-                telemetry.storage.clone(),
-                allocated.storage.clone(),
-            )
-            .await?,
-        );
+            let archive_manager = Arc::new(
+                ArchiveManager::with_node_data(
+                    archive_binding,
+                    &archive_startup,
+                    db_root_path,
+                    db_provider,
+                    last_unneeded_key_block_id.seq_no(),
+                    monitor_min_split,
+                    #[cfg(feature = "telemetry")]
+                    telemetry.storage.clone(),
+                    allocated.storage.clone(),
+                )
+                .await?,
+            );
 
-        // Constructors have completed; recovery must be able to drain this
-        // admission epoch before restore starts a real archive truncation.
-        drop(archive_startup);
+            // Constructors have completed; recovery must be able to drain this
+            // admission epoch before restore starts a real archive truncation.
+            drop(archive_startup);
 
-        // Complete every fallible passive constructor before starting the
-        // self-owned dynamic state worker. A rejected archive must release the
-        // node DB without leaving a worker holding its RocksDB lock.
-        let prev1_block_db = BlockInfoDb::with_db(db.clone(), PREV1_BLOCK_DB_NAME, can_create_db)?;
-        let prev2_block_db = BlockInfoDb::with_db(db.clone(), PREV2_BLOCK_DB_NAME, can_create_db)?;
-        let next1_block_db = BlockInfoDb::with_db(db.clone(), NEXT1_BLOCK_DB_NAME, can_create_db)?;
-        let next2_block_db = BlockInfoDb::with_db(db.clone(), NEXT2_BLOCK_DB_NAME, can_create_db)?;
-        let shard_top_blocks_db =
-            ShardTopBlocksDb::with_db(db.clone(), SHARD_TOP_BLOCKS_DB_NAME, can_create_db)?;
-        let state_db = if config.archival_mode.is_some() {
-            let (archive_cells_opts, archive_cells_cache) =
-                storage::cell_db::CellDb::build_cf_options(
-                    config.cells_db_config.cells_cache_size_bytes,
-                );
-            let states_db = RocksDb::new(
-                &config.db_directory,
-                ARCHIVE_STATES_DB_NAME,
-                std::collections::HashMap::from([(
-                    ARCHIVE_CELLS_CF_NAME.to_string(),
-                    archive_cells_opts,
-                )]),
-                access_type.clone(),
-            )?;
-            states_db.register_cache(archive_cells_cache);
-            StateDb::Archive(Arc::new(ArchiveShardStateDb::new(
-                states_db,
-                ARCHIVE_SHARDSTATE_CF_NAME,
-                ARCHIVE_CELLS_CF_NAME,
-                &config.cells_db_config,
-                #[cfg(feature = "telemetry")]
-                telemetry.storage.clone(),
-                allocated.storage.clone(),
-            )?))
-        } else {
-            StateDb::Dynamic(Self::create_shard_state_dynamic_db(
-                db.clone(),
-                &config,
-                #[cfg(feature = "telemetry")]
-                telemetry.storage.clone(),
-                allocated.storage.clone(),
-            )?)
+            // Complete every fallible passive constructor before starting the
+            // self-owned dynamic state worker. A rejected archive must release the
+            // node DB without leaving a worker holding its RocksDB lock.
+            let prev1_block_db =
+                BlockInfoDb::with_db(db.clone(), PREV1_BLOCK_DB_NAME, can_create_db)?;
+            let prev2_block_db =
+                BlockInfoDb::with_db(db.clone(), PREV2_BLOCK_DB_NAME, can_create_db)?;
+            let next1_block_db =
+                BlockInfoDb::with_db(db.clone(), NEXT1_BLOCK_DB_NAME, can_create_db)?;
+            let next2_block_db =
+                BlockInfoDb::with_db(db.clone(), NEXT2_BLOCK_DB_NAME, can_create_db)?;
+            let shard_top_blocks_db =
+                ShardTopBlocksDb::with_db(db.clone(), SHARD_TOP_BLOCKS_DB_NAME, can_create_db)?;
+            let state_db = if config.archival_mode.is_some() {
+                let (archive_cells_opts, archive_cells_cache) =
+                    storage::cell_db::CellDb::build_cf_options(
+                        config.cells_db_config.cells_cache_size_bytes,
+                    );
+                let states_db = RocksDb::new(
+                    &config.db_directory,
+                    ARCHIVE_STATES_DB_NAME,
+                    std::collections::HashMap::from([(
+                        ARCHIVE_CELLS_CF_NAME.to_string(),
+                        archive_cells_opts,
+                    )]),
+                    access_type.clone(),
+                )?;
+                states_db.register_cache(archive_cells_cache);
+                StateDb::Archive(Arc::new(ArchiveShardStateDb::new(
+                    states_db,
+                    ARCHIVE_SHARDSTATE_CF_NAME,
+                    ARCHIVE_CELLS_CF_NAME,
+                    &config.cells_db_config,
+                    #[cfg(feature = "telemetry")]
+                    telemetry.storage.clone(),
+                    allocated.storage.clone(),
+                )?))
+            } else {
+                StateDb::Dynamic(Self::create_shard_state_dynamic_db(
+                    db.clone(),
+                    &config,
+                    #[cfg(feature = "telemetry")]
+                    telemetry.storage.clone(),
+                    allocated.storage.clone(),
+                )?)
+            };
+            Ok::<_, rtos_block::Error>((
+                archive_manager,
+                prev1_block_db,
+                prev2_block_db,
+                next1_block_db,
+                next2_block_db,
+                shard_top_blocks_db,
+                state_db,
+            ))
+        }
+        .await;
+        let (
+            archive_manager,
+            prev1_block_db,
+            prev2_block_db,
+            next1_block_db,
+            next2_block_db,
+            shard_top_blocks_db,
+            state_db,
+        ) = match constructed {
+            Ok(constructed) => constructed,
+            Err(error) => {
+                if let Err(shutdown) = block_handle_storage.stop_writer_and_wait().await {
+                    return Err(error!(
+                        "{error:#}; handle writer shutdown after failed construction: {shutdown:#}"
+                    ));
+                }
+                return Err(error);
+            }
         };
         // No fallible operations follow successful state-worker admission.
         let result = Self {
