@@ -600,6 +600,10 @@ pub struct TonNodeConfig {
     /// file.
     #[serde(skip)]
     state_ttl: Option<f64>,
+    /// From the `--shadow` option of this run; never written to the file. A
+    /// shadow node holds no consensus key and never signs.
+    #[serde(skip)]
+    shadow: bool,
 }
 
 pub struct TonNodeGlobalConfig(TonNodeGlobalConfigJson);
@@ -1045,6 +1049,21 @@ impl TonNodeConfig {
 
     pub fn set_state_ttl(&mut self, seconds: f64) {
         self.state_ttl = Some(seconds);
+    }
+
+    /// Whether this run is a non-signing shadow node.
+    pub fn shadow(&self) -> bool {
+        self.shadow
+    }
+
+    pub fn set_shadow(&mut self, shadow: bool) {
+        self.shadow = shadow;
+    }
+
+    /// Whether the configuration states a post-quantum consensus section; a
+    /// null section states none.
+    pub fn states_pq_consensus(&self) -> bool {
+        self.pq_consensus.as_ref().is_some_and(|section| !section.is_null())
     }
 
     pub fn enable_shard_state_persistent_gc(&self) -> bool {

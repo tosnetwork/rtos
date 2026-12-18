@@ -144,12 +144,11 @@ impl ElectionsProvider for DefaultElectionsProvider {
         parse_config_param_17(&bytes)
     }
     async fn get_next_vset(&mut self) -> anyhow::Result<Option<ValidatorSet>> {
-        match self.client.get_config_param(36).await {
-            Ok(bytes) => Ok(Some(parse_config_param_36(&bytes)?)),
-            Err(e) => {
-                tracing::trace!("get_next_vset: config param 36 not available: {e:?}");
-                Ok(None)
-            }
+        // Only a configuration proven to hold no parameter 36 has no next
+        // set; a failed or unproven answer is an error, not "no next set".
+        match self.client.get_config_param_opt(36).await? {
+            Some(bytes) => Ok(Some(parse_config_param_36(&bytes)?)),
+            None => Ok(None),
         }
     }
     async fn generate_adnl_addr(&mut self) -> anyhow::Result<Vec<u8>> {

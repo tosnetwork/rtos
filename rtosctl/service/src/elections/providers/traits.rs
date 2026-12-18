@@ -75,7 +75,9 @@ impl Account {
     }
     pub fn balance(&self) -> u64 {
         match &self.account {
-            ControlClientAccount::ShardAccountState(state) => state.balance as u64,
+            ControlClientAccount::ShardAccountState(state) => {
+                u64::try_from(state.balance).unwrap_or(u64::MAX)
+            }
             _ => 0,
         }
     }

@@ -142,6 +142,9 @@ pub trait ClientAPI: Send + Sync {
     async fn get_blockchain_config(&mut self) -> anyhow::Result<BlockchainConfigInfo>;
     async fn get_validator_config(&mut self) -> anyhow::Result<EngineValidatorConfig>;
     async fn get_config_param(&mut self, id: u32) -> anyhow::Result<Vec<u8>>;
+    /// The parameter, or `None` only when the answer proves it absent. Every
+    /// other failure is an error, never `None`.
+    async fn get_config_param_opt(&mut self, id: u32) -> anyhow::Result<Option<Vec<u8>>>;
 
     async fn sign(&mut self, rq: &SignRq) -> anyhow::Result<Vec<u8>>;
     async fn generate_key_pair(&mut self) -> anyhow::Result<Vec<u8>>;
