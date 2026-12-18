@@ -1301,6 +1301,58 @@ fn boc_with_disconnected_leaf() -> Vec<u8> {
     bytes
 }
 
+/// A generic BOC header claiming `u32::MAX` cells and one root, followed by
+/// `data` as the whole cell section.
+fn boc_claiming_max_cells(offset_size: u8, tot_cells_size: u64, data: &[u8]) -> Vec<u8> {
+    let mut bytes = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    // no index, no CRC, no cache bits, four-byte references
+    bytes.extend_from_slice(&[4, offset_size]);
+    bytes.extend_from_slice(&u32::MAX.to_be_bytes());
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(&tot_cells_size.to_be_bytes()[8 - offset_size as usize..]);
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(data);
+    bytes
+}
+
+/// Small inputs that declare a huge cell count must be refused before any
+/// per-cell table is reserved. Run with a bounded address space to see a
+/// reservation that the data could never fill.
+#[test]
+fn readers_refuse_huge_cell_counts_before_reserving_tables() -> Result<()> {
+    let cases = [
+        // The declared data size is too small for the declared cells.
+        boc_claiming_max_cells(1, 2, &[0, 0]),
+        // A declared data size large enough for them, but absent.
+        boc_claiming_max_cells(8, 1 << 40, &[0, 0]),
+        // The declared data size matches the bytes that follow it.
+        boc_claiming_max_cells(8, 2, &[0, 0]),
+        // The deprecated indexed form, whose index alone would be 16 GiB.
+        {
+            let mut bytes = BOC_INDEXED_TAG.to_be_bytes().to_vec();
+            bytes.extend_from_slice(&[4, 8]);
+            bytes.extend_from_slice(&u32::MAX.to_be_bytes());
+            bytes.extend_from_slice(&1u32.to_be_bytes());
+            bytes.extend_from_slice(&0u32.to_be_bytes());
+            bytes.extend_from_slice(&(1u64 << 40).to_be_bytes());
+            bytes.extend_from_slice(&[0, 0]);
+            bytes
+        },
+    ];
+    for bytes in cases {
+        assert!(bytes.len() < 64);
+        assert!(BocReader::new().read(&bytes).is_err());
+        let mut storage = CellsHMStorage::new();
+        assert!(BocReader::new()
+            .read_to_storage_from_reader(&mut Cursor::new(&bytes), &mut storage)
+            .is_err());
+        assert!(storage.cells.is_empty());
+        assert!(BocReader::new().stream_read(&mut Cursor::new(&bytes)).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn file_storage_reader_rejects_cells_unreachable_from_the_roots() -> Result<()> {
     let bytes = boc_with_disconnected_leaf();
