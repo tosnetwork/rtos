@@ -374,7 +374,11 @@ pub(crate) async fn download_start_blocks_and_states(
     let mc_state_hash = mc_block.block()?.read_state_update()?.new_hash;
     states_hashes.push(mc_state_hash.clone());
     handles.push(mc_handle.clone());
-    downloads.push((PersistentStatePartId::WholeState(mc_handle.id().clone()), None, None));
+    downloads.push((
+        PersistentStatePartId::WholeState(mc_handle.id().clone()),
+        None,
+        retained_state(mc_handle),
+    ));
 
     // Downloading start blocks of all shardchains
 
@@ -405,7 +409,13 @@ pub(crate) async fn download_start_blocks_and_states(
             let state_hash = block.block()?.read_state_update()?.new_hash;
             states_hashes.push(state_hash.clone());
 
-            if block_id.shard().prefix_len() >= pss_split_depth {
+            if let Some(retained) = retained_state(&handle) {
+                // As the native downloader does for a state already stored,
+                // fetch nothing: a new file would replace the authenticated
+                // one under the same key before it is checked.
+                let id = PersistentStatePartId::WholeState(handle.id().clone());
+                downloads.push((id, None, Some(retained)));
+            } else if block_id.shard().prefix_len() >= pss_split_depth {
                 let id = PersistentStatePartId::WholeState(handle.id().clone());
                 downloads.push((id, None, None));
             } else {
@@ -516,7 +526,14 @@ pub(crate) async fn download_start_blocks_and_states(
             }
             let state_hash = states_hashes.remove(0);
 
-            if matches!(id, PersistentStatePartId::WholeState(_)) {
+            if retained_state(handle).is_some() {
+                // The stored state and its file were authenticated by the
+                // import that set both flags; only its root is checked again.
+                engine
+                    .load_state(handle.id())
+                    .await?
+                    .verify_state_root(handle.id(), &state_hash)?;
+            } else if matches!(id, PersistentStatePartId::WholeState(_)) {
                 cells_index = engine
                     .apply_downloaded_persistent_state(handle, &state_hash, cells_index)
                     .await?;
@@ -550,6 +567,12 @@ pub(crate) async fn download_start_blocks_and_states(
     engine.cleanup_persistent_states().await?;
 
     Ok(())
+}
+
+/// A state that an earlier cold bootstrap imported and flagged persistent
+/// after authenticating its downloaded file. Its download is skipped.
+fn retained_state(handle: &BlockHandle) -> Option<(usize, usize)> {
+    (handle.has_state() && handle.has_persistent_state()).then_some((0, 0))
 }
 
 /// The native in-memory persistent-state parse ceiling. A split-state header

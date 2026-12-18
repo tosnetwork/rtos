@@ -10,6 +10,7 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use super::*;
+use crate::shard_state::ShardStateStuff;
 use rtos_block::{read_single_root_boc, Block, BlockIdExt, BlockProof, MerkleProof, ShardIdent};
 
 #[test]
@@ -173,6 +174,165 @@ async fn test_snapshot_boot_rejects_unchecked_block_file_and_header() {
     let mut another = block.id().clone();
     another.root_hash = UInt256::default();
     assert!(block.verify_expected_id(&another).is_err());
+}
+
+/// Blocks and states of one authenticated masterchain and workchain step.
+struct StoredSnapshotEngine {
+    blocks: std::collections::HashMap<BlockIdExt, BlockStuff>,
+    states: std::collections::HashMap<BlockIdExt, Arc<ShardStateStuff>>,
+    handles: std::collections::HashMap<BlockIdExt, Arc<BlockHandle>>,
+    downloads: std::sync::Mutex<Vec<storage::types::PersistentStatePartId>>,
+    imports: std::sync::atomic::AtomicUsize,
+    verified: std::sync::atomic::AtomicUsize,
+}
+
+impl StoredSnapshotEngine {
+    fn new() -> Result<(Self, Arc<BlockHandle>)> {
+        #[cfg(feature = "telemetry")]
+        use crate::collator_test_bundle::create_engine_telemetry;
+        use crate::collator_test_bundle::{create_block_handle_storage, create_engine_allocated};
+        let data: serde_json::Value =
+            serde_json::from_str(include_str!("static/archive-mc-wc.json"))?;
+        let storage = create_block_handle_storage(None)?;
+        let mut engine = Self {
+            blocks: Default::default(),
+            states: Default::default(),
+            handles: Default::default(),
+            downloads: Default::default(),
+            imports: Default::default(),
+            verified: Default::default(),
+        };
+        let mut mc_handle = None;
+        for (shard, block_field, state_field) in [
+            (ShardIdent::masterchain(), "block_boc", "state_boc"),
+            (
+                ShardIdent::with_tagged_prefix(0, rtos_block::SHARD_FULL)?,
+                "wc_block_boc",
+                "wc_state_boc",
+            ),
+        ] {
+            let case = &data["cases"][0];
+            let bytes = hex::decode(case[block_field].as_str().unwrap())?;
+            let root = read_single_root_boc(&bytes)?;
+            let id = BlockIdExt::with_params(
+                shard,
+                1,
+                root.repr_hash().clone(),
+                UInt256::calc_file_hash(&bytes),
+            );
+            let block = BlockStuff::deserialize_block(id.clone(), Arc::new(bytes))?;
+            block.verify_expected_id(&id)?;
+            let state = ShardStateStuff::deserialize_state(
+                id.clone(),
+                &hex::decode(case[state_field].as_str().unwrap())?,
+                #[cfg(feature = "telemetry")]
+                &create_engine_telemetry(),
+                &create_engine_allocated(),
+            )?;
+            let handle = storage
+                .create_handle(id.clone(), storage::types::BlockMeta::default(), None)?
+                .ok_or_else(|| rtos_block::error!("handle exists"))?;
+            // An earlier boot imported, authenticated and flagged this state,
+            // then stopped before it published the cold checkpoint.
+            handle.set_state();
+            handle.set_persistent_state();
+            if id.shard().is_masterchain() {
+                mc_handle = Some(handle.clone());
+            }
+            engine.blocks.insert(id.clone(), block);
+            engine.states.insert(id.clone(), state);
+            engine.handles.insert(id, handle);
+        }
+        let mc_handle = mc_handle.ok_or_else(|| rtos_block::error!("no masterchain handle"))?;
+        Ok((engine, mc_handle))
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::engine_traits::EngineOperations for StoredSnapshotEngine {
+    fn set_sync_status(&self, _: u32) {}
+    fn check_stop(&self) -> bool {
+        false
+    }
+    async fn download_block(
+        &self,
+        id: &BlockIdExt,
+        _: Option<u32>,
+    ) -> Result<(BlockStuff, crate::block_proof::BlockProofStuff)> {
+        let block = self.blocks.get(id).ok_or_else(|| rtos_block::error!("no block {id}"))?;
+        Ok((block.clone(), crate::block_proof::BlockProofStuff::default()))
+    }
+    async fn store_block(&self, block: &BlockStuff) -> Result<crate::internal_db::BlockResult> {
+        let handle = self.handles.get(block.id()).ok_or_else(|| rtos_block::error!("no handle"))?;
+        Ok(crate::internal_db::BlockResult::with_status(
+            handle.clone(),
+            crate::internal_db::DataStatus::Fetched,
+        ))
+    }
+    async fn store_block_proof(
+        &self,
+        _: &BlockIdExt,
+        handle: Option<Arc<BlockHandle>>,
+        _: &crate::block_proof::BlockProofStuff,
+    ) -> Result<crate::internal_db::BlockResult> {
+        let handle = handle.ok_or_else(|| rtos_block::error!("no handle"))?;
+        Ok(crate::internal_db::BlockResult::with_status(
+            handle,
+            crate::internal_db::DataStatus::Fetched,
+        ))
+    }
+    async fn download_persistent_state(
+        &self,
+        id: storage::types::PersistentStatePartId,
+        _: &BlockIdExt,
+        _: Option<usize>,
+    ) -> Result<(usize, usize)> {
+        // A download finalizes a new, not yet authenticated, file under the
+        // key of the state that was authenticated before.
+        self.downloads.lock().unwrap().push(id);
+        Ok((0, 0))
+    }
+    async fn apply_downloaded_persistent_state(
+        &self,
+        _: &Arc<BlockHandle>,
+        _: &UInt256,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        self.imports.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(cells_index)
+    }
+    async fn load_state(&self, id: &BlockIdExt) -> Result<Arc<ShardStateStuff>> {
+        self.verified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.states.get(id).cloned().ok_or_else(|| rtos_block::error!("no state {id}"))
+    }
+    async fn persist_downloaded_state(&self, handle: &Arc<BlockHandle>) -> Result<()> {
+        assert!(handle.has_persistent_state());
+        Ok(())
+    }
+    async fn set_applied(&self, handle: &Arc<BlockHandle>, _: u32) -> Result<bool> {
+        Ok(handle.set_block_applied())
+    }
+    async fn cleanup_persistent_states(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn test_cold_restart_keeps_the_authenticated_persistent_state_file() -> Result<()> {
+    let (engine, mc_handle) = StoredSnapshotEngine::new()?;
+    assert_eq!(engine.handles.len(), 2);
+    crate::boot::download_start_blocks_and_states(&engine, &mc_handle, 1).await?;
+    // The native downloader does not fetch a state its handle already holds.
+    // A new download would replace the authenticated file before any check.
+    assert_eq!(*engine.downloads.lock().unwrap(), Vec::new());
+    assert_eq!(engine.imports.load(std::sync::atomic::Ordering::Relaxed), 0);
+    // Each retained state is checked against its block's state hash; the
+    // masterchain state is loaded once more for admission.
+    assert_eq!(engine.verified.load(std::sync::atomic::Ordering::Relaxed), 3);
+    for handle in engine.handles.values() {
+        assert!(handle.is_applied(), "{}", handle.id());
+    }
+    Ok(())
 }
 
 /// A downloaded split-state header file of a given size on disk.
