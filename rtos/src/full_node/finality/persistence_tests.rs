@@ -263,6 +263,19 @@ async fn run_engine_recovery(network_repair: bool) {
                 .add_peer(local_key.id(), remote_adnl.ip_address_adnl(), None, &remote_key)
                 .unwrap()
                 .unwrap();
+            // Ordinary T0 block downloads use the peer's advertised QUIC route.
+            local
+                .network()
+                .context()
+                .stack
+                .quic
+                .as_ref()
+                .unwrap()
+                .add_peer_key(
+                    remote_key.id().clone(),
+                    remote.network().context().quic_address.unwrap(),
+                )
+                .unwrap();
             assert!(local
                 .overlay_client(id.shard())
                 .await
