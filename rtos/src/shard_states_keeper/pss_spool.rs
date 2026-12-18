@@ -133,7 +133,7 @@ impl VerifiedPssSpool {
         if len != identity.len {
             fail!("Persistent state spool is shorter than its verified {} bytes", identity.len);
         }
-        if inner.read(&mut [0u8])? != 0 {
+        if read_probe(&mut inner)? != 0 {
             fail!("Persistent state spool is longer than its verified {} bytes", identity.len);
         }
         if replayed.finalize() != digest {
@@ -191,6 +191,19 @@ impl Read for DigestReader {
         self.digest.update(bytes);
         self.len = self.len.saturating_add(read as u64);
         Ok(read)
+    }
+}
+
+/// Read at most one byte past the verified length. An interrupted read is
+/// retried, as `read_exact` does for the records, so a signal cannot make a
+/// valid spool look damaged.
+fn read_probe(reader: &mut impl Read) -> std::io::Result<usize> {
+    let mut byte = [0u8];
+    loop {
+        match reader.read(&mut byte) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
     }
 }
 
@@ -301,6 +314,42 @@ pub(super) fn tamper_spool_payload_in_place(
 mod tests {
     use super::*;
     use std::{io::Cursor, sync::Arc};
+
+    /// A reader that is interrupted before every successful read.
+    struct Interrupting<R> {
+        inner: R,
+        interrupt_next: bool,
+    }
+
+    impl<R: Read> Read for Interrupting<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.interrupt_next, false) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            self.interrupt_next = true;
+            self.inner.read(buf)
+        }
+    }
+
+    #[test]
+    fn pss_spool_length_probe_retries_an_interrupted_read() -> Result<()> {
+        let mut at_end =
+            Interrupting { inner: Cursor::new(Vec::<u8>::new()), interrupt_next: true };
+        assert_eq!(read_probe(&mut at_end)?, 0);
+        let mut past_end = Interrupting { inner: Cursor::new(vec![7u8]), interrupt_next: true };
+        assert_eq!(read_probe(&mut past_end)?, 1);
+        let mut failing = Interrupting { inner: FailingRead, interrupt_next: true };
+        assert!(read_probe(&mut failing).is_err());
+        Ok(())
+    }
+
+    struct FailingRead;
+
+    impl Read for FailingRead {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("disk read failed"))
+        }
+    }
 
     #[test]
     fn pss_spool_authenticates_real_boc_before_replay() -> Result<()> {
