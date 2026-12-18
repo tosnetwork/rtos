@@ -22,7 +22,7 @@ use rtos_api::{
         rpc::engine::validator::ControlQuery as TonControlQuery,
     },
 };
-use rtos_block::{BlockIdExt, Deserializable, MsgAddressInt, UInt256};
+use rtos_block::{BlockIdExt, Cell, Deserializable, MsgAddressInt, UInt256};
 use std::str::FromStr;
 
 pub trait ToFromTL {
@@ -449,22 +449,23 @@ impl ControlClientAdnl {
     async fn lite_account_state(&mut self, address: &str) -> anyhow::Result<Account> {
         let address = MsgAddressInt::from_str(address)
             .map_err(|e| anyhow::anyhow!("bad account address {address}: {e}"))?;
-        let id = self.last_masterchain_block().await?;
+        let reference = self.last_masterchain_block().await?;
+        let id = reference.clone();
         let account = ton::lite_server::accountid::AccountId {
             workchain: address.workchain_id(),
             id: UInt256::from_slice(&address.address().get_bytestring(0)),
         };
         let query = ton::rpc::lite_server::GetAccountState { id, account };
         let state: ton::lite_server::AccountState = self.lite_query(&query).await?;
-        let state = state.only();
-        account_from_lite_state(&address, &state.state, &state.proof)
+        account_from_lite_state(&address, &reference, &state.only())
     }
 
     async fn lite_config(
         &mut self,
         param: Option<u32>,
-    ) -> anyhow::Result<ton::lite_server::configinfo::ConfigInfo> {
-        let id = self.last_masterchain_block().await?;
+    ) -> anyhow::Result<(BlockIdExt, ton::lite_server::configinfo::ConfigInfo)> {
+        let reference = self.last_masterchain_block().await?;
+        let id = reference.clone();
         let info: ton::lite_server::ConfigInfo = match param {
             None => self.lite_query(&ton::rpc::lite_server::GetConfigAll { mode: 0, id }).await?,
             Some(param) => {
@@ -475,14 +476,15 @@ impl ControlClientAdnl {
                 self.lite_query(&query).await?
             }
         };
-        Ok(info.only())
+        Ok((reference, info.only()))
     }
 
     /// One configuration parameter in the JSON form the callers read, taken
-    /// from the configuration proof.
-    async fn lite_config_param(&mut self, param: u32) -> anyhow::Result<Vec<u8>> {
-        let info = self.lite_config(Some(param)).await?;
-        config_param_from_proof(&info.config_proof, param)
+    /// from the configuration proof of the requested block's state; `None`
+    /// when that proof shows the parameter is absent.
+    async fn lite_config_param(&mut self, param: u32) -> anyhow::Result<Option<Vec<u8>>> {
+        let (reference, info) = self.lite_config(Some(param)).await?;
+        config_param_from_proof(&reference, &info, param)
     }
 
     async fn lite_send_boc(&mut self, boc: &[u8]) -> anyhow::Result<()> {
@@ -492,44 +494,145 @@ impl ControlClientAdnl {
     }
 }
 
-/// An account from a lite-server account state. An empty state is an account
-/// that does not exist. The proof holds two roots, the block-to-state proof
-/// and the state-to-account proof; the shard account in the second carries
-/// the last transaction.
+/// The state root hash a block commits to, read from `state_proof`, a Merkle
+/// proof of the block's header and state update whose root must be the
+/// block's own root hash. A zerostate has no block: its root hash is the
+/// state hash and its answer carries no state proof.
+fn proven_state_hash(block: &BlockIdExt, state_proof: Option<&Cell>) -> anyhow::Result<UInt256> {
+    let Some(state_proof) = state_proof else {
+        anyhow::ensure!(block.seq_no == 0, "the answer carries no state proof for block {block}");
+        return Ok(block.root_hash.clone());
+    };
+    let proof = rtos_block::MerkleProof::construct_from_cell(state_proof.clone())?;
+    anyhow::ensure!(
+        proof.hash == block.root_hash,
+        "the state proof is not a proof of block {block}"
+    );
+    let block_header: rtos_block::Block = proof.virtualize()?;
+    Ok(block_header.read_state_update()?.new_hash)
+}
+
+/// The state a Merkle proof proves, after checking that the proof's root is
+/// `state_hash`.
+fn proven_state(
+    proof: &Cell,
+    state_hash: &UInt256,
+) -> anyhow::Result<rtos_block::ShardStateUnsplit> {
+    let proof = rtos_block::MerkleProof::construct_from_cell(proof.clone())?;
+    anyhow::ensure!(
+        &proof.hash == state_hash,
+        "the state proof is not a proof of the block's state"
+    );
+    Ok(proof.virtualize()?)
+}
+
+fn proof_roots(bytes: &[u8], what: &str) -> anyhow::Result<Vec<Cell>> {
+    anyhow::ensure!(!bytes.is_empty(), "the answer carries no {what}");
+    let roots = rtos_block::read_boc(bytes)?.roots;
+    anyhow::ensure!(roots.len() == 2, "the {what} has {} roots, not 2", roots.len());
+    Ok(roots)
+}
+
+/// An account from a lite-server account state answer for `reference`, the
+/// masterchain block the query named. Every value comes from what the proofs
+/// bind to `reference`: the shard block from the masterchain state, the
+/// account cell from the shard state. The account bytes must be exactly the
+/// proven account cell, and an empty state is an account that does not exist
+/// only when the proven state holds no account at the address. A missing,
+/// foreign or inconsistent proof is an error, never a fallback to the
+/// answer's own claims.
 fn account_from_lite_state(
     address: &MsgAddressInt,
-    state: &[u8],
-    proof: &[u8],
+    reference: &BlockIdExt,
+    answer: &ton::lite_server::accountstate::AccountState,
 ) -> anyhow::Result<Account> {
-    if state.is_empty() {
-        return Ok(Account::Nonexist);
+    anyhow::ensure!(
+        &answer.id == reference,
+        "the answer is for block {}, not the requested {reference}",
+        answer.id
+    );
+    let proof = proof_roots(&answer.proof, "account state proof")?;
+    if address.workchain_id() == rtos_block::MASTERCHAIN_ID {
+        anyhow::ensure!(
+            answer.shardblk == *reference,
+            "a masterchain account is read from the reference block itself"
+        );
+    } else {
+        let shard_proof = proof_roots(&answer.shard_proof, "shard proof")?;
+        let mc_state_hash = proven_state_hash(reference, shard_proof.first())?;
+        let mc_state = proven_state(&shard_proof[1], &mc_state_hash)?;
+        let shards =
+            mc_state.read_custom()?.context("the shard proof holds no masterchain state")?;
+        let record = shards
+            .shards()
+            .find_shard(answer.shardblk.shard())?
+            .context("the shard block is not a shard of the reference block")?;
+        anyhow::ensure!(
+            record.block_id() == &answer.shardblk,
+            "the shard block is not the reference block's top block of its shard"
+        );
+        anyhow::ensure!(
+            answer.shardblk.shard().contains_address(address)?,
+            "the shard block does not hold the account"
+        );
     }
-    let account = rtos_block::Account::construct_from_bytes(state)?;
-    let roots = rtos_block::read_boc(proof)?.roots;
-    let state_proof = roots.get(1).context("account state proof without a state proof")?;
-    let shard_state: rtos_block::ShardStateUnsplit =
-        rtos_block::MerkleProof::construct_from_cell(state_proof.clone())?.virtualize()?;
-    let shard_account = shard_state
-        .read_accounts()?
-        .account(address.address())?
-        .context("the state proof does not hold the account")?;
+    let state_hash = proven_state_hash(&answer.shardblk, proof.first())?;
+    let shard_state = proven_state(&proof[1], &state_hash)?;
+    let Some(shard_account) = shard_state.read_accounts()?.account(&address.address())? else {
+        anyhow::ensure!(
+            answer.state.is_empty(),
+            "the answer states an account the proven state does not hold"
+        );
+        return Ok(Account::Nonexist);
+    };
+    anyhow::ensure!(
+        !answer.state.is_empty(),
+        "the proven state holds the account but the answer carries no account state"
+    );
+    let account_root = rtos_block::read_single_root_boc(&answer.state)?;
+    anyhow::ensure!(
+        account_root.repr_hash() == shard_account.account_cell().repr_hash(),
+        "the account state is not the account the proof holds"
+    );
+    let account = rtos_block::Account::construct_from_cell(account_root)?;
     Ok(Account::ShardAccountState(ShardAccountState {
         status: account.status(),
         balance: account.balance().map_or(0, |val| val.coins.as_u128()),
         last_paid: account.last_paid(),
         last_trans: shard_account.last_trans_lt(),
-        data: state.to_vec(),
+        data: answer.state.to_vec(),
     }))
 }
 
-/// One configuration parameter, in the JSON form the callers read, from a
-/// configuration proof of the masterchain state.
-fn config_param_from_proof(config_proof: &[u8], param: u32) -> anyhow::Result<Vec<u8>> {
-    let state: rtos_block::ShardStateUnsplit =
-        rtos_block::MerkleProof::construct_from_bytes(config_proof)?.virtualize()?;
+/// One configuration parameter of a configuration answer for `reference`, in
+/// the JSON form the callers read, taken from the configuration proof after
+/// binding it to the reference block's state. `None` only when the proven
+/// configuration holds no such parameter.
+fn config_param_from_proof(
+    reference: &BlockIdExt,
+    info: &ton::lite_server::configinfo::ConfigInfo,
+    param: u32,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    anyhow::ensure!(
+        &info.id == reference,
+        "the answer is for block {}, not the requested {reference}",
+        info.id
+    );
+    let state_proof = if info.state_proof.is_empty() {
+        None
+    } else {
+        Some(rtos_block::read_single_root_boc(&info.state_proof)?)
+    };
+    let state_hash = proven_state_hash(reference, state_proof.as_ref())?;
+    anyhow::ensure!(!info.config_proof.is_empty(), "the answer carries no configuration proof");
+    let config_proof = rtos_block::read_single_root_boc(&info.config_proof)?;
+    let state = proven_state(&config_proof, &state_hash)?;
     let config =
         state.read_custom()?.context("the configuration proof holds no masterchain state")?.config;
-    Ok(rtos_block_json::serialize_config_param(&config, param)?.into_bytes())
+    if config.config(param)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(rtos_block_json::serialize_config_param(&config, param)?.into_bytes()))
 }
 
 #[async_trait::async_trait]
@@ -539,7 +642,7 @@ impl ClientAPI for ControlClientAdnl {
     }
 
     async fn get_blockchain_config(&mut self) -> anyhow::Result<BlockchainConfigInfo> {
-        let info = self.lite_config(None).await?;
+        let (_, info) = self.lite_config(None).await?;
         Ok(BlockchainConfigInfo { state_proof: info.state_proof, config_proof: info.config_proof })
     }
 
@@ -548,6 +651,12 @@ impl ClientAPI for ControlClientAdnl {
     }
 
     async fn get_config_param(&mut self, id: u32) -> anyhow::Result<Vec<u8>> {
+        self.lite_config_param(id)
+            .await?
+            .with_context(|| format!("the proven configuration holds no parameter {id}"))
+    }
+
+    async fn get_config_param_opt(&mut self, id: u32) -> anyhow::Result<Option<Vec<u8>>> {
         self.lite_config_param(id).await
     }
 
@@ -773,10 +882,16 @@ mod certificate_tests {
 
 #[cfg(test)]
 mod lite_answer_tests {
+    //! Lite answers built as the node's lite server builds them: a state proof
+    //! of each block's header and state update, the masterchain state proof
+    //! of the shard's top block, and the shard state proof of the account.
+    //! Every negative case changes one part a dishonest or broken node could
+    //! change and keeps the rest valid.
     use super::*;
     use rtos_block::{
-        AccountStatus, BocWriter, ConfigParam15, ConfigParamEnum, ConfigParams, CurrencyCollection,
-        McStateExtra, MerkleProof, Serializable, ShardIdent, ShardStateUnsplit, UsageTree,
+        AccountStatus, Block, BlockExtra, BlockInfo, BocWriter, ConfigParam15, ConfigParamEnum,
+        ConfigParams, CurrencyCollection, McStateExtra, MerkleProof, MerkleUpdate, Serializable,
+        ShardDescr, ShardIdent, ShardStateUnsplit, UsageTree, ValueFlow,
     };
     use std::collections::HashSet;
 
@@ -787,75 +902,198 @@ mod lite_answer_tests {
         .unwrap()
     }
 
-    /// A lite-server account answer built as the node's lite server builds it:
-    /// the account proof is the second root of the proof bag of cells.
-    fn account_answer(address: &MsgAddressInt, last_trans_lt: u64) -> (Vec<u8>, Vec<u8>) {
+    fn other_address() -> MsgAddressInt {
+        MsgAddressInt::from_str(
+            "0:2222222222222222222222222222222222222222222222222222222222222222",
+        )
+        .unwrap()
+    }
+
+    fn boc(roots: Vec<Cell>) -> Vec<u8> {
+        BocWriter::with_roots(roots).unwrap().write_to_vec().unwrap()
+    }
+
+    /// A block of `shard` committing to `state_root`, and the proof of its
+    /// header and state update.
+    fn block_over(shard: ShardIdent, seq_no: u32, state_root: &Cell) -> (BlockIdExt, Cell) {
+        let mut info = BlockInfo::default();
+        info.set_shard(shard.clone());
+        info.set_seq_no(seq_no).unwrap();
+        let update = MerkleUpdate::create(state_root, state_root).unwrap();
+        let block =
+            Block::with_params(0, info, ValueFlow::default(), update, BlockExtra::default())
+                .unwrap();
+        let root = block.serialize().unwrap();
+        let usage = UsageTree::with_params(root.clone(), true);
+        let used = Block::construct_from_cell(usage.root_cell()).unwrap();
+        used.read_info().unwrap();
+        assert_eq!(&used.read_state_update().unwrap().new_hash, state_root.repr_hash());
+        let proof = MerkleProof::create_by_usage_tree(&root, &usage).unwrap();
+        let id =
+            BlockIdExt::with_params(shard, seq_no, root.repr_hash().clone(), UInt256::default());
+        (id, proof.serialize().unwrap())
+    }
+
+    /// A proof of `root` that keeps the path `visit` reads.
+    fn state_proof(root: &Cell, visit: impl Fn(&ShardStateUnsplit)) -> Cell {
+        let usage = UsageTree::with_params(root.clone(), true);
+        let used = ShardStateUnsplit::construct_from_cell(usage.root_cell()).unwrap();
+        visit(&used);
+        MerkleProof::create_by_usage_tree(root, &usage).unwrap().serialize().unwrap()
+    }
+
+    struct AccountAnswer {
+        reference: BlockIdExt,
+        answer: ton::lite_server::accountstate::AccountState,
+        account_boc: Vec<u8>,
+    }
+
+    /// A basechain account answer for `address`, the account holding 7000
+    /// with `last_trans_lt` when `present`.
+    fn account_answer(address: &MsgAddressInt, last_trans_lt: u64, present: bool) -> AccountAnswer {
+        let shard = ShardIdent::full(0);
+        let mut state = ShardStateUnsplit::with_ident(shard.clone());
+        let held = if present { address.clone() } else { other_address() };
         let account = rtos_block::Account::with_address_and_ballance(
-            address,
+            &held,
             &CurrencyCollection::with_coins(7_000),
         );
-        let mut state = ShardStateUnsplit::with_ident(ShardIdent::full(0));
         let shard_account =
             rtos_block::ShardAccount::with_params(&account, UInt256::default(), last_trans_lt)
                 .unwrap();
-        state.insert_account(&address.address(), &shard_account).unwrap();
-        let root = state.serialize().unwrap();
-        let usage = UsageTree::with_params(root.clone(), true);
-        let used = ShardStateUnsplit::construct_from_cell(usage.root_cell()).unwrap();
-        let found = used.read_accounts().unwrap().account(&address.address()).unwrap().unwrap();
-        let account_boc = write_boc_of(&found.account_cell());
-        let proof = MerkleProof::create_by_usage_tree(&root, &usage).unwrap();
-        let block_proof = rtos_block::BuilderData::new().into_cell().unwrap();
-        let proof = BocWriter::with_roots([block_proof, proof.serialize().unwrap()])
-            .unwrap()
-            .write_to_vec()
-            .unwrap();
-        (account_boc, proof)
+        state.insert_account(&held.address(), &shard_account).unwrap();
+        let shard_root = state.serialize().unwrap();
+        let (shardblk, shard_block_proof) = block_over(shard.clone(), 5, &shard_root);
+        let account_proof = state_proof(&shard_root, |used| {
+            used.read_accounts().unwrap().account(&address.address()).unwrap();
+        });
+        let account_boc = if present { boc(vec![account.serialize().unwrap()]) } else { vec![] };
+
+        let mut extra = McStateExtra::default();
+        let descr = ShardDescr {
+            seq_no: shardblk.seq_no,
+            root_hash: shardblk.root_hash.clone(),
+            file_hash: shardblk.file_hash.clone(),
+            ..ShardDescr::default()
+        };
+        extra.add_workchain(0, &descr).unwrap();
+        let mut mc_state = ShardStateUnsplit::with_ident(ShardIdent::masterchain());
+        mc_state.write_custom(Some(&extra)).unwrap();
+        let mc_root = mc_state.serialize().unwrap();
+        let (reference, mc_block_proof) = block_over(ShardIdent::masterchain(), 9, &mc_root);
+        let shard_in_mc = state_proof(&mc_root, |used| {
+            used.read_custom().unwrap().unwrap().shards().find_shard(&shard).unwrap().unwrap();
+        });
+        AccountAnswer {
+            reference: reference.clone(),
+            answer: ton::lite_server::accountstate::AccountState {
+                id: reference,
+                shardblk,
+                shard_proof: boc(vec![mc_block_proof, shard_in_mc]),
+                proof: boc(vec![shard_block_proof, account_proof]),
+                state: account_boc.clone(),
+            },
+            account_boc,
+        }
     }
 
-    fn write_boc_of(cell: &rtos_block::Cell) -> Vec<u8> {
-        BocWriter::with_roots([cell.clone()]).unwrap().write_to_vec().unwrap()
+    fn read(fixture: &AccountAnswer) -> anyhow::Result<Account> {
+        account_from_lite_state(&address(), &fixture.reference, &fixture.answer)
     }
 
     #[test]
-    fn account_answer_reads_the_account_and_its_last_transaction() {
-        let address = address();
-        let (state, proof) = account_answer(&address, 0x1234);
-        let Account::ShardAccountState(account) =
-            account_from_lite_state(&address, &state, &proof).unwrap()
-        else {
+    fn account_answer_reads_the_proven_account_and_its_last_transaction() {
+        let fixture = account_answer(&address(), 0x1234, true);
+        let Account::ShardAccountState(account) = read(&fixture).unwrap() else {
             panic!("the account exists");
         };
         assert_eq!(account.status, AccountStatus::AccStateUninit);
         assert_eq!(account.balance, 7_000);
         assert_eq!(account.last_trans, 0x1234);
-        assert_eq!(account.data, state, "the account bag of cells is returned as received");
+        assert_eq!(account.data, fixture.account_boc, "the account is returned as received");
     }
 
     #[test]
-    fn empty_account_answer_is_an_account_that_does_not_exist() {
-        assert!(matches!(
-            account_from_lite_state(&address(), &[], &[]).unwrap(),
-            Account::Nonexist
-        ));
+    fn a_proven_absent_account_does_not_exist() {
+        let fixture = account_answer(&address(), 1, false);
+        assert!(matches!(read(&fixture).unwrap(), Account::Nonexist));
     }
 
     #[test]
-    fn account_answer_without_the_account_in_its_proof_is_refused() {
-        let (state, proof) = account_answer(&address(), 1);
-        let other = MsgAddressInt::from_str(
-            "0:2222222222222222222222222222222222222222222222222222222222222222",
-        )
-        .unwrap();
-        assert!(account_from_lite_state(&other, &state, &proof).is_err());
-        // A proof with a single root has no state proof.
-        let single = write_boc_of(&rtos_block::BuilderData::new().into_cell().unwrap());
-        let error = account_from_lite_state(&address(), &state, &single).unwrap_err();
-        assert!(error.to_string().contains("without a state proof"), "{error}");
+    fn an_empty_answer_without_a_proof_is_refused_not_taken_as_absence() {
+        let mut fixture = account_answer(&address(), 1, true);
+        fixture.answer.state.clear();
+        let error = read(&fixture).unwrap_err().to_string();
+        assert!(error.contains("carries no account state"), "{error}");
+        // The empty default a lite server returns while it postpones a big
+        // account carries no proof at all.
+        fixture.answer.proof.clear();
+        fixture.answer.shard_proof.clear();
+        let error = read(&fixture).unwrap_err().to_string();
+        assert!(error.contains("carries no"), "{error}");
     }
 
     #[test]
-    fn config_param_comes_from_the_pruned_configuration_proof() {
+    fn account_bytes_other_than_the_proven_account_are_refused() {
+        let mut fixture = account_answer(&address(), 1, true);
+        let richer = rtos_block::Account::with_address_and_ballance(
+            &address(),
+            &CurrencyCollection::with_coins(9_000_000),
+        );
+        fixture.answer.state = boc(vec![richer.serialize().unwrap()]);
+        let error = read(&fixture).unwrap_err().to_string();
+        assert!(error.contains("not the account the proof holds"), "{error}");
+        // An account claimed where the proven state holds none.
+        let mut absent = account_answer(&address(), 1, false);
+        absent.answer.state = fixture.answer.state.clone();
+        let error = read(&absent).unwrap_err().to_string();
+        assert!(error.contains("does not hold"), "{error}");
+    }
+
+    #[test]
+    fn proofs_not_bound_to_the_reference_block_are_refused() {
+        let good = account_answer(&address(), 1, true);
+        let other = account_answer(&address(), 2, true);
+        // An answer for another reference block.
+        let mut wrong_id = account_answer(&address(), 1, true);
+        wrong_id.reference = other.reference.clone();
+        assert!(read(&wrong_id).unwrap_err().to_string().contains("not the requested"));
+        // The shard-to-state proof of another state, under the right block.
+        let mut swapped = account_answer(&address(), 1, true);
+        let good_roots = rtos_block::read_boc(&good.answer.proof).unwrap().roots;
+        let other_roots = rtos_block::read_boc(&other.answer.proof).unwrap().roots;
+        swapped.answer.proof = boc(vec![good_roots[0].clone(), other_roots[1].clone()]);
+        let error = read(&swapped).unwrap_err().to_string();
+        assert!(error.contains("not a proof of the block's state"), "{error}");
+        // A shard block the reference masterchain state does not name.
+        let mut foreign = account_answer(&address(), 1, true);
+        foreign.answer.shardblk = other.answer.shardblk.clone();
+        foreign.answer.proof = other.answer.proof.clone();
+        let error = read(&foreign).unwrap_err().to_string();
+        assert!(error.contains("not the reference block's top block"), "{error}");
+        // A block-to-state proof that is not a proof of the shard block.
+        let mut header = account_answer(&address(), 1, true);
+        let header_roots = rtos_block::read_boc(&header.answer.proof).unwrap().roots;
+        let mc_roots = rtos_block::read_boc(&header.answer.shard_proof).unwrap().roots;
+        header.answer.proof = boc(vec![mc_roots[0].clone(), header_roots[1].clone()]);
+        let error = read(&header).unwrap_err().to_string();
+        assert!(error.contains("is not a proof of block"), "{error}");
+        // A missing shard proof for a basechain account.
+        let mut no_shard = account_answer(&address(), 1, true);
+        no_shard.answer.shard_proof.clear();
+        assert!(read(&no_shard).unwrap_err().to_string().contains("no shard proof"));
+        // A single-root proof has no state proof.
+        let mut single = account_answer(&address(), 1, true);
+        single.answer.proof = boc(vec![header_roots[0].clone()]);
+        assert!(read(&single).unwrap_err().to_string().contains("not 2"));
+        assert!(read(&good).is_ok());
+    }
+
+    /// A configuration answer for parameter 15 of a masterchain state, proved
+    /// as the lite server proves it.
+    fn config_answer(
+        with_param: bool,
+    ) -> (BlockIdExt, ton::lite_server::configinfo::ConfigInfo, String) {
         let mut config = ConfigParams::default();
         let param = ConfigParam15 {
             validators_elected_for: 65536,
@@ -863,29 +1101,77 @@ mod lite_answer_tests {
             elections_end_before: 8192,
             stake_held_for: 4096,
         };
-        config.set_config(ConfigParamEnum::ConfigParam15(param)).unwrap();
-        let expected = rtos_block_json::serialize_config_param(&config, 15).unwrap();
+        if with_param {
+            config.set_config(ConfigParamEnum::ConfigParam15(param)).unwrap();
+        } else {
+            config.set_config(ConfigParamEnum::ConfigParam16(Default::default())).unwrap();
+        }
+        let expected = if with_param {
+            rtos_block_json::serialize_config_param(&config, 15).unwrap()
+        } else {
+            String::new()
+        };
         let extra = McStateExtra { config, ..Default::default() };
         let mut state = ShardStateUnsplit::with_ident(ShardIdent::masterchain());
         state.write_custom(Some(&extra)).unwrap();
         let root = state.serialize().unwrap();
-        // The lite server proves the path to the parameter and its subtree.
         let usage = UsageTree::with_params(root.clone(), true);
         let used = ShardStateUnsplit::construct_from_cell(usage.root_cell()).unwrap();
         let config = used.read_custom().unwrap().unwrap().config;
         let key = rtos_block::SliceData::load_builder(15u32.write_to_new_cell().unwrap()).unwrap();
-        let leaf = config.config_params.get(key).unwrap().unwrap();
-        let subtrees: HashSet<UInt256> =
-            [leaf.cell().unwrap().repr_hash().clone()].into_iter().collect();
+        let subtrees: HashSet<UInt256> = config
+            .config_params
+            .get(key)
+            .unwrap()
+            .map(|leaf| leaf.cell().unwrap().repr_hash().clone())
+            .into_iter()
+            .collect();
         let proof = MerkleProof::create_with_subtrees(
             &root,
             |h| usage.contains(h),
             |h| subtrees.contains(h),
         )
         .unwrap();
-        let proof = proof.write_to_bytes().unwrap();
-        let answer = config_param_from_proof(&proof, 15).unwrap();
+        let (id, block_proof) = block_over(ShardIdent::masterchain(), 9, &root);
+        let info = ton::lite_server::configinfo::ConfigInfo {
+            mode: 0,
+            id: id.clone(),
+            state_proof: boc(vec![block_proof]),
+            config_proof: proof.write_to_bytes().unwrap(),
+        };
+        (id, info, expected)
+    }
+
+    #[test]
+    fn config_param_comes_from_the_proof_bound_to_the_reference_state() {
+        let (reference, info, expected) = config_answer(true);
+        let answer = config_param_from_proof(&reference, &info, 15).unwrap().unwrap();
         assert_eq!(String::from_utf8(answer).unwrap(), expected);
         assert!(expected.contains("65536"), "{expected}");
+    }
+
+    #[test]
+    fn only_a_proven_configuration_shows_a_parameter_absent() {
+        let (reference, info, _) = config_answer(false);
+        assert!(config_param_from_proof(&reference, &info, 15).unwrap().is_none());
+        // A configuration proof of another state under the reference block.
+        let (_, other, _) = config_answer(true);
+        let mut swapped = info.clone();
+        swapped.config_proof = other.config_proof.clone();
+        let error = config_param_from_proof(&reference, &swapped, 15).unwrap_err().to_string();
+        assert!(error.contains("not a proof of the block's state"), "{error}");
+        // No state proof for a block that is not a zerostate.
+        let mut unproven = info.clone();
+        unproven.state_proof.clear();
+        let error = config_param_from_proof(&reference, &unproven, 15).unwrap_err().to_string();
+        assert!(error.contains("no state proof"), "{error}");
+        // No configuration proof at all.
+        let mut empty = info.clone();
+        empty.config_proof.clear();
+        let error = config_param_from_proof(&reference, &empty, 15).unwrap_err().to_string();
+        assert!(error.contains("no configuration proof"), "{error}");
+        // An answer for another block.
+        let error = config_param_from_proof(&other.id, &info, 15).unwrap_err().to_string();
+        assert!(error.contains("not the requested"), "{error}");
     }
 }

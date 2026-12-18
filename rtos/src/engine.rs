@@ -86,6 +86,10 @@ use storage::{block_handle_db::BlockHandle, StorageAlloc};
 #[path = "tests/test_engine.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "tests/test_shadow_startup.rs"]
+mod shadow_startup_tests;
+
 struct StorageDictInfo {
     dict: Cell,
     size: u64,
@@ -800,12 +804,23 @@ impl Engine {
         // The consensus keys this host holds are loaded before the database, the
         // network or any service starts: a key that cannot be loaded, an
         // ambiguous schedule, or a binding that names no validator stops the
-        // node here instead of letting it come up as an observer.
-        let pq_custody = crate::pq_consensus_config::load_pq_consensus_from_dir(
-            &general_config.build_config_path(""),
-            crate::pq_consensus_config::pq_custody_now(),
-        )?
-        .map(|loaded| loaded.custody);
+        // node here instead of letting it come up as an observer. A shadow
+        // node refuses any configured key before a key file is opened, and
+        // runs without custody: nothing in it can select a consensus signer.
+        let pq_custody = if general_config.shadow() {
+            crate::pq_consensus_config::refuse_pq_consensus_in_shadow(
+                &general_config.build_config_path(""),
+                general_config.states_pq_consensus(),
+            )?;
+            log::warn!("shadow node: no consensus key is loaded and this node never signs");
+            None
+        } else {
+            crate::pq_consensus_config::load_pq_consensus_from_dir(
+                &general_config.build_config_path(""),
+                crate::pq_consensus_config::pq_custody_now(),
+            )?
+            .map(|loaded| loaded.custody)
+        };
 
         #[cfg(feature = "telemetry")]
         let (metrics, engine_telemetry) = Self::create_telemetry();
