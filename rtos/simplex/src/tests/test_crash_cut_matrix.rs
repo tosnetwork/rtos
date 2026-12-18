@@ -143,6 +143,12 @@ fn cut_matrix_child() -> rtos_block::Result<()> {
     match scenario.as_str() {
         "candidate" => candidate_child(&root, false),
         "candidate-post-send" => candidate_child(&root, true),
+        "vote-post-send"
+        | "vote-certificate-unsaved"
+        | "vote-certificate-saved"
+        | "vote-retired"
+        | "vote-gc-marked"
+        | "vote-gc-complete" => vote_child(&root, &scenario),
         other => Err(error!("unknown cut scenario {other}")),
     }
 }
@@ -627,6 +633,384 @@ fn candidate_cut_point_matrix_recovers_exact_bytes_and_refuses_conflicts() -> rt
     ] {
         let observed = run_candidate_cut(scenario, crash_at)?;
         eprintln!("CANDIDATE_CUT cut={cut:?} crash_at={crash_at:?} {observed:?}");
+        assert_eq!(observed, expected, "cut {cut}");
+    }
+    Ok(())
+}
+
+/*
+    ========================================================================
+    Own-vote cut points after publication (P6-03.03): the true post-send
+    cut, certificate formation and persistence (cut 6), and journal
+    retirement and session garbage collection (cut 7). Cuts 1-4 and
+    "publication requested" are covered by
+    `vote_cut_point_matrix_recovers_exact_bytes_and_refuses_conflicts`.
+    ========================================================================
+*/
+
+/// A key deadline far in the future: only the journal's test clock reaches it.
+const RETIRE_AT: u32 = 4_000_000_000;
+/// The own vote's block.
+const VOTED: u8 = 0xa1;
+/// Another block for the same slot.
+const OTHER: u8 = 0xb2;
+/// A peer's signature in the certificate; the restart does not verify it.
+const PEER_SIGNATURE: [u8; 4] = [0x5e; 4];
+/// The serialized signature set of the certificate the child formed.
+const CERTIFICATE_FORMED: &str = "certificate-formed";
+/// "1" when the child relayed the certificate, "0" when it did not.
+const CERTIFICATE_RELAYED: &str = "certificate-relayed";
+/// Own votes handed to the receiver after the journal retired.
+const SENT_AFTER_RETIREMENT: &str = "sent-after-retirement";
+
+fn vote_cut_root_harness(
+    root: &Path,
+    scenario: &str,
+    initialize: bool,
+) -> rtos_block::Result<Harness> {
+    let expire_at = if scenario == "vote-retired" { RETIRE_AT } else { 0 };
+    a142_harness_expiring(root.to_path_buf(), initialize, expire_at)
+}
+
+/// Runs the processor's pending storage continuations until none is left.
+fn drain_storage_results(processor: &mut SessionProcessor) -> rtos_block::Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        processor.process_pending_async_db_results();
+        if processor.database.pending_is_empty() {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(error!("storage continuations did not complete"));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn sent_vote_bytes(
+    receiver: &MockReceiver,
+    profile: rtos_api::WireProfile,
+) -> rtos_block::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    let mut sent = Vec::new();
+    for action in receiver.drain_actions() {
+        if let ReceiverAction::SendVote { vote } = action {
+            let signature = vote.signature.clone();
+            sent.push((profile.serialize(&vote.into_boxed())?, signature));
+        }
+    }
+    Ok(sent)
+}
+
+fn vote_child(root: &Path, scenario: &str) -> rtos_block::Result<()> {
+    let h = vote_cut_root_harness(root, scenario, true)?;
+    let (mut processor, receiver) = a142_processor(&h);
+    let post_send = scenario == "vote-post-send";
+    let _listener = if post_send {
+        let (network, listener) = handoff_receiver(&h, root)?;
+        processor.receiver = network;
+        Some(listener)
+    } else {
+        None
+    };
+    let outcome = processor.with_consensus_backend(|controller, backend| {
+        controller.broadcast_vote_after_persist(backend, vote_cut_vote(VOTED))
+    });
+    if post_send {
+        return await_network_handoff();
+    }
+    if outcome != crate::consensus_controller::VoteCastOutcome::Submitted {
+        return Err(error!("the own vote was not cast: {outcome:?}"));
+    }
+    let profile = h.description.opts().wire_profile;
+    let sent = sent_vote_bytes(&receiver, profile)?;
+    let [(bytes, signature)] = sent.as_slice() else {
+        return Err(error!("{} votes handed to the receiver, not one", sent.len()));
+    };
+    write_synced(&root.join(PUBLICATION_REQUESTED), bytes)?;
+    match scenario {
+        "vote-certificate-unsaved" | "vote-certificate-saved" => {
+            let certificate = Arc::new(crate::certificate::Certificate {
+                vote: crate::simplex_state::NotarizeVote {
+                    slot: SlotIndex::new(0),
+                    block_hash: UInt256::from([VOTED; 32]),
+                },
+                signatures: vec![
+                    crate::certificate::VoteSignature::new(
+                        ValidatorIndex::new(0),
+                        PEER_SIGNATURE.to_vec(),
+                    ),
+                    crate::certificate::VoteSignature::new(
+                        ValidatorIndex::new(1),
+                        signature.clone(),
+                    ),
+                ],
+            });
+            write_synced(
+                &root.join(CERTIFICATE_FORMED),
+                &serialize_boxed(&certificate.to_tl_vote_signature_set())?,
+            )?;
+            if scenario == "vote-certificate-unsaved" {
+                processor.database.db().fail_next_notar_cert_save_for_test();
+            }
+            processor.handle_notarization_reached(crate::simplex_state::NotarizationReachedEvent {
+                slot: SlotIndex::new(0),
+                block_hash: UInt256::from([VOTED; 32]),
+                certificate,
+            });
+            drain_storage_results(&mut processor)?;
+            let relayed = receiver
+                .drain_actions()
+                .iter()
+                .any(|action| matches!(action, ReceiverAction::SendCertificate { .. }));
+            write_synced(&root.join(CERTIFICATE_RELAYED), if relayed { b"1" } else { b"0" })?;
+        }
+        "vote-retired" => {
+            // The journal's clock passes the key deadline: the next decision
+            // retires the journal durably and is refused.
+            h.coordinator.test_time.store(u64::from(RETIRE_AT) + 1, Ordering::SeqCst);
+            // `Submitted` also covers a vote whose journal step failed; what
+            // counts is that nothing reaches the receiver.
+            processor.with_consensus_backend(|controller, backend| {
+                controller.broadcast_vote_after_persist(
+                    backend,
+                    crate::simplex_state::Vote::Finalize(crate::simplex_state::FinalizeVote {
+                        slot: SlotIndex::new(0),
+                        block_hash: UInt256::from([VOTED; 32]),
+                    }),
+                )
+            });
+            let after = sent_vote_bytes(&receiver, profile)?.len();
+            write_synced(&root.join(SENT_AFTER_RETIREMENT), after.to_string().as_bytes())?;
+        }
+        "vote-gc-marked" => {
+            // Session stop with destruction: the storage is closed and marked
+            // for removal, which happens only when its last owner drops.
+            processor.stop(true);
+        }
+        "vote-gc-complete" => {
+            processor.stop(true);
+            let database = root.join("db");
+            drop(processor);
+            drop(receiver);
+            drop(h);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while database.exists() {
+                if std::time::Instant::now() >= deadline {
+                    return Err(error!("the destroyed session database was not removed"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        other => return Err(error!("unknown vote cut scenario {other}")),
+    }
+    crash_now()
+}
+
+/// What one vote cut left behind and what the restart did with it.
+#[derive(Debug, PartialEq, Eq)]
+struct LateVoteCutOutcome {
+    /// Signatures the crashed process produced.
+    child_signatures: usize,
+    /// Whether the restarted process could open the journal at all.
+    journal_opened: bool,
+    /// Own journal records found at restart.
+    journal_records: usize,
+    /// Whether the vote reached the receiver's send interface.
+    publication_requested: bool,
+    /// Whether a production receiver handed the vote to the network.
+    network_handoff: bool,
+    /// Whether the crashed process relayed the certificate, if it formed one.
+    certificate_relayed: Option<bool>,
+    /// Whether the restart finds the certificate, byte for byte.
+    certificate_restored: bool,
+    /// Own votes recovered for local application.
+    recovered: usize,
+    /// Signatures the restarted process produced.
+    restart_signatures: usize,
+    /// Whether a conflicting notarize vote for the slot is refused.
+    conflict_refused: bool,
+}
+
+/// The journal rows of a namespace whose journal could not be opened: the
+/// header and the exact signed bytes of each record.
+fn raw_journal(root: &Path) -> rtos_block::Result<(serde_json::Value, Vec<Vec<u8>>)> {
+    let db = crate::database::SimplexDb::open(root.join("db"), "own-signing")?;
+    let rows =
+        db.storage.get_by_prefix(crate::signing_coordinator::PREFIX.to_vec(), None).wait()?;
+    db.close(None)?;
+    let mut header = serde_json::Value::Null;
+    let mut signed = Vec::new();
+    for (key, value) in rows {
+        let value: serde_json::Value = serde_json::from_slice(&value)?;
+        if key == b"RSJ1H" {
+            header = value;
+        } else if let Some(bytes) = value.get("signed").and_then(|v| v.as_array()) {
+            signed.push(
+                bytes
+                    .iter()
+                    .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
+                    .collect::<Option<Vec<u8>>>()
+                    .ok_or_else(|| error!("signed bytes are not bytes"))?,
+            );
+        }
+    }
+    Ok((header, signed))
+}
+
+fn run_late_vote_cut(scenario: &str) -> rtos_block::Result<LateVoteCutOutcome> {
+    let root = new_cut_root("rtos-late-vote-cut")?;
+    let child_signatures = run_child(&root, scenario, None)?;
+    let requested = read_optional(&root.join(PUBLICATION_REQUESTED))?;
+    let handed = read_optional(&root.join(NETWORK_HANDOFF))?;
+    let formed = read_optional(&root.join(CERTIFICATE_FORMED))?;
+    let certificate_relayed =
+        read_optional(&root.join(CERTIFICATE_RELAYED))?.map(|flag| flag == b"1");
+    let exposed: Vec<Vec<u8>> = requested.iter().chain(handed.iter()).cloned().collect();
+
+    // Restart: a different process opens the same database and journal.
+    let h = match vote_cut_root_harness(&root, scenario, false) {
+        Ok(h) => h,
+        Err(error) => {
+            // A journal that refuses to open signs nothing; what it holds is
+            // still the exact bytes that were handed out.
+            eprintln!("LATE_VOTE_CUT {scenario}: the journal refused to open: {error}");
+            let (header, signed) = raw_journal(&root)?;
+            if scenario == "vote-retired" {
+                assert_eq!(header.get("retired"), Some(&serde_json::Value::Bool(true)));
+                assert_eq!(signed, exposed, "{scenario}: the retired journal keeps the bytes");
+                assert_eq!(
+                    read_optional(&root.join(SENT_AFTER_RETIREMENT))?.as_deref(),
+                    Some(&b"0"[..]),
+                    "nothing is sent after retirement"
+                );
+            }
+            return Ok(LateVoteCutOutcome {
+                child_signatures,
+                journal_opened: false,
+                journal_records: signed.len(),
+                publication_requested: requested.is_some(),
+                network_handoff: handed.is_some(),
+                certificate_relayed,
+                certificate_restored: false,
+                recovered: 0,
+                restart_signatures: 0,
+                conflict_refused: true,
+            });
+        }
+    };
+    let journal_records = h.coordinator.record_count_for_test()?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut bootstrap = h.db.load_pq_bootstrap_cancellable(&cancel, Duration::from_millis(10))?;
+    let certificates: Vec<_> = bootstrap
+        .notar_certs
+        .iter()
+        .filter(|record| record.candidate_id.slot == SlotIndex::new(0))
+        .collect();
+    let certificate_restored = match (certificates.as_slice(), &formed) {
+        ([], _) => false,
+        ([record], Some(formed)) => {
+            assert_eq!(record.candidate_id.hash, UInt256::from([VOTED; 32]));
+            assert_eq!(&record.notar_cert_bytes.to_vec(), formed, "{scenario}: exact certificate");
+            true
+        }
+        (other, _) => panic!("{scenario}: unexpected certificates {}", other.len()),
+    };
+    h.description.recover_own_journal(&mut bootstrap)?;
+    let local = h.description.get_self_idx();
+    let recovered: Vec<Vec<u8>> =
+        bootstrap.votes.iter().filter(|r| r.node_idx == local).map(|r| r.data.clone()).collect();
+    let restart_signatures = h.signature_count();
+    if !exposed.is_empty() {
+        assert_eq!(recovered, exposed, "{scenario}: the bytes handed out are recovered");
+    }
+    let profile = h.description.opts().wire_profile;
+    if let Some(bytes) = recovered.first() {
+        let again = h.description.sign_own_vote(&vote_cut_vote(VOTED))?;
+        assert_eq!(&profile.serialize(&again.into_boxed())?, bytes, "{scenario}");
+        assert_eq!(h.signature_count(), restart_signatures, "{scenario}: no new signature");
+    }
+    let before_conflict = h.signature_count();
+    let conflict_refused = h.description.sign_own_vote(&vote_cut_vote(OTHER)).is_err();
+    if conflict_refused {
+        assert_eq!(h.signature_count(), before_conflict, "{scenario}: nothing signed");
+    }
+    Ok(LateVoteCutOutcome {
+        child_signatures,
+        journal_opened: true,
+        journal_records,
+        publication_requested: requested.is_some(),
+        network_handoff: handed.is_some(),
+        certificate_relayed,
+        certificate_restored,
+        recovered: recovered.len(),
+        restart_signatures,
+        conflict_refused,
+    })
+}
+
+/// README 7.4 cut points after publication for one own notarize vote, each in
+/// a real process that ends at the cut and a new process that recovers:
+/// 5 sent: a production receiver handed the vote to the network; the
+///   recovered bytes equal the sent ones, nothing is signed again.
+/// 6 certificate formed, its write failed: it is not relayed and not
+///   restored; the vote is recovered from its bytes.
+/// 6 certificate persisted: relayed only after its write completed, and
+///   restored byte for byte with the recovered vote.
+/// 7 journal retired (the key deadline passed): the next vote is refused and
+///   the retirement is durable, so the journal refuses to open and nothing is
+///   signed; it still holds the exact sent bytes.
+/// 7 session stopped for destruction, files not yet removed: recovered as
+///   after any crash.
+/// 7 session database removed: the journal's ownership marker remains, the
+///   journal is gone, and the open fails closed instead of signing anew.
+#[test]
+#[ignore = "spawns crash processes; run alone (see the module doc)"]
+fn late_vote_cut_point_matrix_recovers_exact_bytes_and_refuses_conflicts() -> rtos_block::Result<()>
+{
+    if env::var(ROOT_ENV).is_ok() {
+        return Ok(());
+    }
+    let recovered = |publication_requested,
+                     network_handoff,
+                     certificate_relayed,
+                     certificate_restored| LateVoteCutOutcome {
+        child_signatures: 1,
+        journal_opened: true,
+        journal_records: 1,
+        publication_requested,
+        network_handoff,
+        certificate_relayed,
+        certificate_restored,
+        recovered: 1,
+        restart_signatures: 0,
+        conflict_refused: true,
+    };
+    let refused = |journal_records| LateVoteCutOutcome {
+        child_signatures: 1,
+        journal_opened: false,
+        journal_records,
+        publication_requested: true,
+        network_handoff: false,
+        certificate_relayed: None,
+        certificate_restored: false,
+        recovered: 0,
+        restart_signatures: 0,
+        conflict_refused: true,
+    };
+    for (cut, scenario, expected) in [
+        ("5 sent", "vote-post-send", recovered(false, true, None, false)),
+        (
+            "6 certificate unsaved",
+            "vote-certificate-unsaved",
+            recovered(true, false, Some(false), false),
+        ),
+        ("6 certificate saved", "vote-certificate-saved", recovered(true, false, Some(true), true)),
+        ("7 journal retired", "vote-retired", refused(1)),
+        ("7 marked for destruction", "vote-gc-marked", recovered(true, false, None, false)),
+        ("7 database removed", "vote-gc-complete", refused(0)),
+    ] {
+        let observed = run_late_vote_cut(scenario)?;
+        eprintln!("LATE_VOTE_CUT cut={cut:?} {observed:?}");
         assert_eq!(observed, expected, "cut {cut}");
     }
     Ok(())
