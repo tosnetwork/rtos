@@ -193,7 +193,18 @@ struct Pair {
     // the Engines in `stop_all`.
     certified:
         std::sync::Mutex<Vec<Arc<crate::network::fast_sync_overlay_client::FastSyncOverlayClient>>>,
+    // Expiry of the certified recipients' membership certificate.
+    certified_until: std::sync::Mutex<Option<u64>>,
 }
+
+/// Membership lifetime of a fixture's certified FastSync recipient. Like an
+/// operator-imported certificate, it is not renewed: an expired member stops
+/// receiving FastSync effects, so it must outlive the longest fixture run.
+const CERTIFIED_RECIPIENT_VALIDITY_SECS: u64 = 12 * 3600;
+/// The longest real-Engine acceptance run, the 1025-event circulation, is
+/// bounded at eight hours.
+const LONGEST_FIXTURE_RUN_SECS: u64 = 8 * 3600;
+const _: () = assert!(CERTIFIED_RECIPIENT_VALIDITY_SECS > LONGEST_FIXTURE_RUN_SECS);
 
 async fn stop_fixture_engines(engines: Vec<Arc<Engine>>) {
     // Join every owner even if one shutdown reports an error.
@@ -333,13 +344,19 @@ impl Pair {
             .adnl
             .key_by_tag(NodeNetwork::TAG_OVERLAY_KEY)
             .unwrap();
+        let until = rtos_block::UnixTime::now()
+            .checked_add(CERTIFIED_RECIPIENT_VALIDITY_SECS)
+            .expect("fixture membership expiry");
         let certified = observer
             .overlays_router()
             .unwrap()
-            .test_certified_fast_sync_recipient(ShardIdent::MASTERCHAIN, &issuer)
+            .test_certified_fast_sync_recipient(ShardIdent::MASTERCHAIN, &issuer, until)
             .await
             .unwrap();
         self.certified.lock().unwrap().push(certified.clone());
+        let mut recorded = self.certified_until.lock().unwrap();
+        *recorded = Some(recorded.map_or(until, |earlier| earlier.min(until)));
+        drop(recorded);
         let certified_id = adnl::OverlayShortId::from_data(*certified.id().data());
         for root in [&self.provider, &self.receiver] {
             for (local, remote) in [(root, observer), (observer, root)] {
@@ -364,6 +381,17 @@ impl Pair {
             }
         }
         certified
+    }
+    /// Fails clearly, instead of as a stalled publication, when the certified
+    /// recipient's membership would expire within the next `window_secs`.
+    fn assert_certified_membership_covers(&self, window_secs: u64) {
+        let until =
+            self.certified_until.lock().unwrap().expect("fixture has a certified recipient");
+        let now = rtos_block::UnixTime::now();
+        assert!(
+            now.saturating_add(window_secs) < until,
+            "the certified recipient's membership expires at {until}, within {window_secs} s of {now}"
+        );
     }
     /// Stop the certified recipients before their observer Engine stops.
     async fn stop_certified(&self) {
@@ -660,6 +688,7 @@ impl Pair {
             master_state_root,
             applied_through: None,
             certified: Default::default(),
+            certified_until: Default::default(),
         }
     }
 

@@ -140,6 +140,8 @@ async fn circulation_with_retry_turn(events: usize, close_demand: bool, single_r
             // A long run must keep normal signed discovery advertisements fresh;
             // successful historical publication does not exempt peers from TTL.
             pair.refresh_public_advertisements().await;
+            // Every wait below, together, stays within this window.
+            pair.assert_certified_membership_covers(600);
             let (id, expected, row) =
                 chain::successor(&signer, &parent, &root, false, 0, cc, &creator);
             let block = fixture_block(&row);
