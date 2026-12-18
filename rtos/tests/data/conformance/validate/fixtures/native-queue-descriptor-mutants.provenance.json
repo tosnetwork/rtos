@@ -7,10 +7,10 @@
   "filler": {
     "command": "validate_queue_mutations FAMILY.jsonl > CONTEXTS.jsonl, ids prefixed with the source family name without its native- prefix, then the shared runner create --source authored",
     "source": "rtos/examples/validate_queue_mutations.rs",
-    "source_sha256": "cbc7435693f734e07f72266c52baef1726903a531df8dd0c3430fdb990cf884f",
-    "contexts_sha256": "19ad14e8a800c7f1d5d9cf8f09380e6ba0352ae5a8702d6f771f2c1530f4cfb9"
+    "source_sha256": "e1639a250aeb85e48a8637bc0354ac69aff08ea0595b7efde1ffd80b59a051c1",
+    "contexts_sha256": "ccf71a2fe4f1b1d1273b8325dbff8a60e041277f0b1aa71000276d0c3acac30f"
   },
-  "scope": "Every accepted candidate of twelve native families with outbound dequeue, transit or inbound delivery records, changed one descriptor at a time. Previous states, collated data and every other context field are the captured native inputs; the clean reference validator fills each effect. Dequeue changes cover removal, next-hop workchain and prefix, envelope hash, import block end_lt, and the record form the short-dequeue capability forbids in each direction.",
+  "scope": "Every accepted candidate of twelve native families with outbound dequeue, transit or inbound delivery records, changed one descriptor at a time. Previous states, collated data and every other context field are the captured native inputs; the clean reference validator fills each effect. Dequeue changes cover removal, next-hop workchain and prefix, envelope hash, import block end_lt, and the record form the short-dequeue capability forbids in each direction. Outbound new records are also pointed at another transaction of the block or at their creating transaction with now moved by one second, and restated as deferred transits whose emitted_lt is just before start_lt or equal to end_lt; the reference rejects the latter in its queue difference check, before the record's own emitted_lt check.",
   "source_families_sha256": {
     "native-cross-workchain-transit": "0cd6c745815683ea133f6480347311b83b1ed952e6866561cd2a11d7ea42e409",
     "native-finalized-short-dequeue": "6fe03731b631c486f6b4630ff17190322deba16a098407fade1e31d9316c5648",
@@ -29,8 +29,11 @@
     "finalized-short-dequeue/wc0-48-dequeue:dequeue_short_as_long": "Check failed at line 4758: !short_dequeue_records_",
     "long-dequeue/wc0-49-long-dequeue:dequeue_long_as_short": "Check failed at line 4771: short_dequeue_records_",
     "long-dequeue/wc0-49-long-dequeue:dequeue_long_import_lt_plus_one": "msg_export_deq OutMsg entry ... has been delivered in block with end_lt=41000002 while the correct value is 41000001",
-    "finalized-short-dequeue/wc0-48-dequeue:dequeue_short_import_lt_plus_one": "msg_export_deq OutMsg entry ... has been delivered in block with end_lt=37000002 while the correct value is 37000001"
+    "finalized-short-dequeue/wc0-48-dequeue:dequeue_short_import_lt_plus_one": "msg_export_deq OutMsg entry ... has been delivered in block with end_lt=37000002 while the correct value is 37000001",
+    "roundtrip-queue/mixed-enqueue-mc-2:new_transaction_not_in_block": "OutMsg corresponding to outbound message with key 55934AC36804F7AB67E402BEDBC072E2E16177A5DDD3AF10548C38C0B32804A4 contains an invalid Transaction reference (transaction not in the block's transaction list)",
+    "roundtrip-queue/mixed-enqueue-mc-2:new_transaction_other": "OutMsg corresponding to outbound message with key 55934AC36804F7AB67E402BEDBC072E2E16177A5DDD3AF10548C38C0B32804A4 refers to transaction that does not create this outbound message",
+    "cross-workchain-transit/local-source-wc0-28:new_as_deferred_transit_emitted_before_start_lt": "OutMsgDescr corresponding to enqueued message with key 0000000171BEE56BC860C187BEA5FDECAF924ED1A4CFDF983FC065DE7F583E4AB662C68289FC0ED4B4C661E4 contains a MsgEnvelope distinct from that stored in the new queue"
   },
-  "before": "The validator at 3a81453c accepted 20 of the 80 rejected candidates: all 10 import end_lt changes, all 8 short-to-long form changes and both long-to-short form changes. The other 60 matched.",
+  "before": "Against the 115 rows, the validator at 3a81453c mismatched 35. It accepted 20 rejected candidates: all 10 import end_lt changes, all 8 short-to-long and both long-to-short form changes. It reported the 15 transaction reference changes as message_invalid, where the reference reports transaction_invalid, because it rewrapped the rejection as an invalid OutMsg entry. The other 80 matched.",
   "limits": "Single-descriptor changes of captured candidates only; no requeue, merge-time dequeue or collated queue rebuild is claimed."
 }
