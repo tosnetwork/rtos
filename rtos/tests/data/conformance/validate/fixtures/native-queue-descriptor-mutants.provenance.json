@@ -1,0 +1,36 @@
+{
+  "reference_commit": "298be03e35034100f0fa155f99f80365347f639b",
+  "reference_build": {
+    "conformance-ref-cli": "576825d4b0defa2a1bbbf78c77ba836b11639e77bc8edf26a9704c45198acba6",
+    "libconformance-ref.so": "929793534ff978cc6a31322746da2e67d9efd41a721e1e4884139278bd761e02"
+  },
+  "filler": {
+    "command": "validate_queue_mutations FAMILY.jsonl > CONTEXTS.jsonl, ids prefixed with the source family name without its native- prefix, then the shared runner create --source authored",
+    "source": "rtos/examples/validate_queue_mutations.rs",
+    "source_sha256": "cbc7435693f734e07f72266c52baef1726903a531df8dd0c3430fdb990cf884f",
+    "contexts_sha256": "19ad14e8a800c7f1d5d9cf8f09380e6ba0352ae5a8702d6f771f2c1530f4cfb9"
+  },
+  "scope": "Every accepted candidate of twelve native families with outbound dequeue, transit or inbound delivery records, changed one descriptor at a time. Previous states, collated data and every other context field are the captured native inputs; the clean reference validator fills each effect. Dequeue changes cover removal, next-hop workchain and prefix, envelope hash, import block end_lt, and the record form the short-dequeue capability forbids in each direction.",
+  "source_families_sha256": {
+    "native-cross-workchain-transit": "0cd6c745815683ea133f6480347311b83b1ed952e6866561cd2a11d7ea42e409",
+    "native-finalized-short-dequeue": "6fe03731b631c486f6b4630ff17190322deba16a098407fade1e31d9316c5648",
+    "native-long-dequeue": "1ee3201fbc7e5a14aeb89f00e0d0eeb1dd0d899e9a6ba9f3f1bf0f106216628f",
+    "native-finalized-relay-dequeue": "8564b40f00cf17bb8f788450ae778360cdbe93527b238c1e2cce9d39c0cd7826",
+    "native-roundtrip-queue": "3c3264c1c7e70ffb1b304896b3eb3e872ca7517d252d41c005b7e89a168db9a7",
+    "native-roundtrip-return-drain": "58b00b5ae6ba06b5dd9a11679ccc932fe0896359ec5f77c8c63162dd4988921e",
+    "native-mixed-roundtrip": "1dc81ac9cdad01089058a71b3f375b7396d06c104a852b5734039ab636280661",
+    "native-roundtrip": "ed0fa260fb13e7354b395ce7f3501872d43286e2af21ae51143e77e79e35227b",
+    "native-shard-transitions": "189a80f4f236f8c1c893c32e0a099f2281efede50d20b800ff03bdacf8830890",
+    "native-current-workchain-candidate": "c9d989c389b5a71a32a3fd2174f2b09bdc2cc2ad2e14e9723c25ed7df6593fd4",
+    "native-minted-currency-split-child": "c7adf401650dd256ab4c86f945c7a4391a3049cc1d6d67b8af3b0f41d3dc8fdf",
+    "native-send-destination-result": "27ad771731165da18d7013c8ce330b2f35a2def2ab4d4aaf306fee347f4cc8dd"
+  },
+  "reference_first_rejections": {
+    "finalized-short-dequeue/wc0-48-dequeue:dequeue_short_as_long": "Check failed at line 4758: !short_dequeue_records_",
+    "long-dequeue/wc0-49-long-dequeue:dequeue_long_as_short": "Check failed at line 4771: short_dequeue_records_",
+    "long-dequeue/wc0-49-long-dequeue:dequeue_long_import_lt_plus_one": "msg_export_deq OutMsg entry ... has been delivered in block with end_lt=41000002 while the correct value is 41000001",
+    "finalized-short-dequeue/wc0-48-dequeue:dequeue_short_import_lt_plus_one": "msg_export_deq OutMsg entry ... has been delivered in block with end_lt=37000002 while the correct value is 37000001"
+  },
+  "before": "The validator at 3a81453c accepted 20 of the 80 rejected candidates: all 10 import end_lt changes, all 8 short-to-long form changes and both long-to-short form changes. The other 60 matched.",
+  "limits": "Single-descriptor changes of captured candidates only; no requeue, merge-time dequeue or collated queue rebuild is claimed."
+}

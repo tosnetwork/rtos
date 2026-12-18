@@ -4366,14 +4366,28 @@ impl ValidateQuery {
             }
             OutMsg::Immediate(_) => (false, false),
             OutMsg::New(_) | OutMsg::Transit(_) => (true, false), // added to OutMsgQueue
+            // The configuration selects exactly one dequeue record form; the
+            // other form is rejected before its contents are examined.
             OutMsg::Dequeue(info) => {
                 import_block_lt = info.import_block_lt;
+                if base.config_params.has_capability(GlobalCapabilities::CapShortDequeue) {
+                    reject_query!(
+                        "dequeue record with key {key:x} uses the long form \
+                        while short dequeue records are enabled"
+                    )
+                }
                 (false, true)
             }
             OutMsg::DequeueShort(info) => {
                 next_prefix.workchain_id = info.next_workchain;
                 next_prefix.prefix = info.next_addr_pfx;
                 import_block_lt = info.import_block_lt;
+                if !base.config_params.has_capability(GlobalCapabilities::CapShortDequeue) {
+                    reject_query!(
+                        "dequeue record with key {key:x} uses the short form \
+                        while short dequeue records are disabled"
+                    )
+                }
                 (false, true)
             }
             OutMsg::DequeueImmediate(_) => (false, true),
@@ -4752,14 +4766,14 @@ impl ValidateQuery {
                         by the corresponding neighbor"
                     )
                 }
+                // The record must name the end_lt of the neighbour block that
+                // processed the message; any other value is a false dequeue proof.
                 if deliver_lt != import_block_lt {
-                    log::warn!(
-                        target: "validate_query",
-                        "({}): msg_export_deq OutMsg entry with key {key:x} claims the dequeued \
+                    reject_query!(
+                        "msg_export_deq OutMsg entry with key {key:x} claims the dequeued \
                         message with next hop {next_prefix} has been delivered in block with \
-                        end_lt={import_block_lt} while the correct value is {deliver_lt}",
-                        base.next_block_descr,
-                    );
+                        end_lt={import_block_lt} while the correct value is {deliver_lt}"
+                    )
                 }
             }
             // msg_export_tr_req
@@ -4891,6 +4905,21 @@ impl ValidateQuery {
                 let manager = manager.clone();
                 Self::add_task(tasks, move || {
                     Self::check_out_msg(&base, &manager, &key, &out_msg).map_err(|err| {
+                        // The first rejection is the verdict, as in the reference
+                        // validator: a rejection raised while checking the entry
+                        // keeps its own reason, other failures are reported as an
+                        // invalid entry.
+                        if matches!(
+                            err.downcast_ref::<NodeError>(),
+                            Some(NodeError::ValidatorReject(_))
+                        ) {
+                            log::warn!(
+                                target: "validate_query",
+                                "({}): invalid OutMsg with key {key:x} {out_msg:?}",
+                                base.next_block_descr,
+                            );
+                            return err;
+                        }
                         error!(
                             "invalid OutMsg with key {key:x} in the new block {} : {err:?} {out_msg:?}",
                             base.block_id(),
