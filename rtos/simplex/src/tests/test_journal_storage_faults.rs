@@ -26,6 +26,13 @@ use std::{
 
 const ROOT_ENV: &str = "RTOS_JOURNAL_FAULT_CHILD_ROOT";
 const ARM_AFTER_OPEN_ENV: &str = "RTOS_JOURNAL_FAULT_ARM_AFTER_DB_OPEN";
+/// The runtime the child opens the journal with: the fixture session, or the
+/// same coordinates on another network or in another session.
+const RUNTIME_ENV: &str = "RTOS_JOURNAL_FAULT_RUNTIME";
+/// The votes the child asks for, in order, comma-separated.
+const VOTES_ENV: &str = "RTOS_JOURNAL_FAULT_VOTES";
+/// The network of the `network` runtime.
+const OTHER_GLOBAL_ID: i32 = -238;
 const CHILD: &str = "signing_coordinator::production_tests::storage_faults::journal_fault_child";
 const CHILD_DEADLINE: Duration = Duration::from_secs(120);
 const CUT_EXIT: i32 = 77;
@@ -45,15 +52,26 @@ fn write_synced(path: &Path, bytes: &[u8]) {
     file.sync_all().unwrap();
 }
 
+/// The runtime of the `RUNTIME_ENV` variant.
+fn runtime_variant(store: &ConsensusKeyStore, variant: &str) -> Arc<AuthenticatedSessionRuntime> {
+    match variant {
+        "network" => runtime_on_network(store, OTHER_GLOBAL_ID),
+        "session" => runtime_on(store, ShardIdent::masterchain(), 1),
+        _ => runtime(store),
+    }
+}
+
 /// Child side; does nothing unless spawned by a test below. It opens the
-/// production journal of one session and asks twice for one notarize vote,
-/// recording each outcome and its signer calls, then crashes.
+/// production journal of one session and asks for the configured votes (by
+/// default one notarize vote, twice), recording each outcome and its signer
+/// calls, then crashes.
 #[test]
 fn journal_fault_child() {
     let Ok(root) = std::env::var(ROOT_ENV) else { return };
     let root = PathBuf::from(root);
     let held = node(SEED, 0);
-    let runtime = runtime(&held.store);
+    let runtime = runtime_variant(&held.store, &std::env::var(RUNTIME_ENV).unwrap_or_default());
+    let votes = std::env::var(VOTES_ENV).unwrap_or_else(|_| "notarize,notarize".to_owned());
     let db = open_db(&root.join("ns"));
     if std::env::var(ARM_AFTER_OPEN_ENV).is_ok() {
         File::create(std::env::var("RTOS_WAL_FAIL_ARM").unwrap()).unwrap().sync_all().unwrap();
@@ -63,8 +81,9 @@ fn journal_fault_child() {
         Err(error) => report.push(format!("open err {error}")),
         Ok(coordinator) => {
             report.push("open ok".to_owned());
-            for attempt in ["first", "again"] {
-                match coordinator.vote(&vote("notarize")) {
+            for (attempt, role) in ["first", "again", "third"].into_iter().zip(votes.split(',')) {
+                let asked = if role == "conflicting" { conflicting_vote() } else { vote(role) };
+                match coordinator.vote(&asked) {
                     Ok(signed) => report.push(format!(
                         "{attempt} ok {}",
                         hex::encode(rtos_api::serialize_boxed(&signed.into_boxed()).unwrap())
@@ -139,6 +158,10 @@ struct Fault<'a> {
     /// Fault the fixture root (the database directory's parent) instead of
     /// the namespace in the directory modes.
     parent_dir: bool,
+    /// The runtime variant the child opens the journal with.
+    runtime: Option<&'a str>,
+    /// The votes the child asks for.
+    votes: Option<&'a str>,
 }
 
 /// What the child reported (nothing when it ended at a checkpoint) and the
@@ -176,6 +199,8 @@ fn run_child(f: &Fixture, fault: Fault<'_>) -> ChildRun {
         .env_remove("RTOS_SIGNING_PROBE_CUSTODY")
         .env_remove("RTOS_SIGNING_HOLD_AT")
         .env_remove(ARM_AFTER_OPEN_ENV)
+        .env_remove(RUNTIME_ENV)
+        .env_remove(VOTES_ENV)
         .env_remove("RTOS_SIGNING_ARM_AT")
         .env_remove("RTOS_SIGNING_CRASH_AT");
     if fault.arm_after_open {
@@ -186,6 +211,12 @@ fn run_child(f: &Fixture, fault: Fault<'_>) -> ChildRun {
     }
     if let Some(point) = fault.crash_at {
         child.env("RTOS_SIGNING_CRASH_AT", point);
+    }
+    if let Some(variant) = fault.runtime {
+        child.env(RUNTIME_ENV, variant);
+    }
+    if let Some(votes) = fault.votes {
+        child.env(VOTES_ENV, votes);
     }
     let stderr = f.root.join("child.stderr");
     let mut running = child
@@ -538,4 +569,160 @@ fn journal_torn_wal_tail_keeps_the_intent_or_the_exact_signed_record() {
             assert_eq!(restart.restart_signatures, 0, "cut {cut}");
         }
     }
+}
+
+/// The journal rows (key and value) and the ownership marker of the namespace.
+fn journal_state(f: &Fixture) -> (Vec<(Vec<u8>, Vec<u8>)>, Option<Vec<u8>>) {
+    let db = open_db(&f.namespace);
+    let state = (rows(&db), std::fs::read(f.namespace.join(OWNER_FILE)).ok());
+    db.close(None).unwrap();
+    state
+}
+
+/// Rewrite one journal row of the namespace in place (`None` erases it).
+fn rewrite_row(f: &Fixture, header: bool, change: impl FnOnce(Vec<u8>) -> Option<Vec<u8>>) {
+    let db = open_db(&f.namespace);
+    let (key, value) = rows(&db).into_iter().find(|(key, _)| (key == HEADER) == header).unwrap();
+    match change(value) {
+        Some(value) => db.storage.set(key, value, None).wait().unwrap(),
+        None => db.storage.erase(key, None).wait().unwrap(),
+    }
+    db.close(None).unwrap();
+}
+
+/// A complete ownership marker for the binding `variant` implies here.
+fn marker_for(f: &Fixture, variant: &str) -> Vec<u8> {
+    let held = node(SEED, 0);
+    let db = open_db(&f.namespace);
+    let binding = SigningBinding::production(&runtime_variant(&held.store, variant)).unwrap();
+    let marker = SigningCoordinator::ownership(&db, &binding).unwrap();
+    db.close(None).unwrap();
+    marker
+}
+
+/// A journal that does not belong to the restarting session, or whose header,
+/// ownership marker or records are damaged or truncated, stops that session's
+/// signing at a real restart: the new process refuses to open it, signs
+/// nothing and releases nothing, and leaves the journal and marker exactly as
+/// they were. Each case is first signed and crashed in one process, damaged,
+/// and then reopened in another.
+#[test]
+#[ignore = "spawns fault processes; run alone (see the module doc)"]
+fn restart_refuses_a_journal_of_another_network_or_session_or_a_damaged_one() {
+    if std::env::var(ROOT_ENV).is_ok() {
+        return;
+    }
+    let cases: [(&str, Option<&str>, &str); 11] = [
+        ("whole namespace of another network", Some("network"), "marker differs from its nonempty"),
+        ("whole namespace of another session", Some("session"), "marker differs from its nonempty"),
+        ("header of another network", Some("network"), "signing journal binding mismatch"),
+        ("header of another session", Some("session"), "signing journal binding mismatch"),
+        ("header binding changed", None, "signing journal binding mismatch"),
+        ("header truncated", None, "EOF while parsing"),
+        ("header missing", None, "signing journal records exist without a header"),
+        ("marker truncated", None, "marker differs from its nonempty"),
+        ("marker missing", None, "signing journal exists without its ownership marker"),
+        ("record truncated", None, "EOF while parsing"),
+        ("record trailing bytes", None, "trailing characters"),
+    ];
+    for (what, variant, reason) in cases {
+        let f = Fixture::new("refuse");
+        let signed = run_child(&f, Fault::default());
+        assert_eq!(signed.line("open"), "open ok", "{what}");
+        assert_eq!(signed.line("signatures"), "signatures 1", "{what}");
+        let first = signed.line("first").to_owned();
+        assert!(first.starts_with("first ok "), "{what}: {first}");
+        assert_eq!(signed.line("again"), first.replacen("first", "again", 1));
+        match what {
+            "header of another network" => {
+                std::fs::write(f.namespace.join(OWNER_FILE), marker_for(&f, "network")).unwrap()
+            }
+            "header of another session" => {
+                std::fs::write(f.namespace.join(OWNER_FILE), marker_for(&f, "session")).unwrap()
+            }
+            "header binding changed" => rewrite_row(&f, true, |value| {
+                let mut header: Header = decode(&value).unwrap();
+                header.binding.global_id = OTHER_GLOBAL_ID;
+                Some(encode(&header).unwrap())
+            }),
+            "header truncated" => {
+                rewrite_row(&f, true, |value| Some(value[..value.len() / 2].to_vec()))
+            }
+            "header missing" => rewrite_row(&f, true, |_| None),
+            "marker truncated" => {
+                let path = f.namespace.join(OWNER_FILE);
+                let marker = std::fs::read(&path).unwrap();
+                std::fs::write(&path, &marker[..marker.len() / 2]).unwrap();
+            }
+            "marker missing" => std::fs::remove_file(f.namespace.join(OWNER_FILE)).unwrap(),
+            "record truncated" => {
+                rewrite_row(&f, false, |value| Some(value[..value.len() - 9].to_vec()))
+            }
+            "record trailing bytes" => rewrite_row(&f, false, |mut value| {
+                value.extend_from_slice(b"{}");
+                Some(value)
+            }),
+            _ => {}
+        }
+        let before = journal_state(&f);
+        let restart = run_child(&f, Fault { runtime: variant, ..Default::default() });
+        eprintln!("JOURNAL_RESTART_REFUSAL case={what:?} report={:?}", restart.report);
+        let open = restart.line("open");
+        assert!(open.starts_with("open err") && open.contains(reason), "{what}: {open}");
+        assert_eq!(restart.line("signatures"), "signatures 0", "{what}");
+        assert!(
+            !restart
+                .report
+                .iter()
+                .any(|line| line.starts_with("first") || line.starts_with("again")),
+            "{what}: nothing is asked of a refused journal"
+        );
+        assert_eq!(journal_state(&f), before, "{what}: the refused journal is left as it was");
+    }
+}
+
+/// A journal sync that fails in a restarted process stops that session's
+/// signing in that process: the failed decision is not signed, and even the
+/// decision whose exact bytes the journal holds is no longer released. A
+/// further restart resumes from the durable journal, releasing the committed
+/// bytes without signing and refusing a conflicting decision.
+#[test]
+#[ignore = "spawns fault processes; run alone (see the module doc)"]
+fn sync_failure_after_a_restart_stops_the_session_signing() {
+    if std::env::var(ROOT_ENV).is_ok() {
+        return;
+    }
+    let f = Fixture::new("restart-sync");
+    let signed = run_child(&f, Fault::default());
+    assert_eq!(signed.line("signatures"), "signatures 1");
+    let committed = signed.line("first").trim_start_matches("first ok ").to_owned();
+    let stopped = run_child(
+        &f,
+        Fault {
+            mode: Some("wal-sync-eio"),
+            arm_after_open: true,
+            votes: Some("skip,notarize"),
+            ..Default::default()
+        },
+    );
+    eprintln!("JOURNAL_RESTART_SYNC stopped={:?} faults={:?}", stopped.report, stopped.faults());
+    assert_eq!(stopped.line("open"), "open ok");
+    assert!(stopped.line("first").starts_with("first err"), "{:?}", stopped.report);
+    assert!(
+        stopped.line("again").starts_with("again err"),
+        "committed bytes are not released after the failure: {:?}",
+        stopped.report
+    );
+    assert_eq!(stopped.line("signatures"), "signatures 0");
+    let faults = stopped.faults();
+    assert!(!faults.is_empty() && faults.iter().all(|line| line.ends_with(".log")), "{faults:?}");
+    let resumed =
+        run_child(&f, Fault { votes: Some("notarize,conflicting"), ..Default::default() });
+    eprintln!("JOURNAL_RESTART_SYNC resumed={:?}", resumed.report);
+    assert_eq!(resumed.line("open"), "open ok");
+    assert_eq!(resumed.line("first"), format!("first ok {committed}"), "the exact committed bytes");
+    assert!(resumed.line("again").starts_with("again err"), "a conflicting notarize is refused");
+    // The skip intent the failed process wrote (page cache intact) is still a
+    // durable decision; resuming it would sign once, but nothing asked for it.
+    assert_eq!(resumed.line("signatures"), "signatures 0");
 }
