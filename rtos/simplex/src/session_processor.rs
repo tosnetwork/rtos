@@ -931,6 +931,11 @@ impl SessionProcessor {
             destroy_db
         );
 
+        // No own vote is cast from here on, including one whose durability
+        // wait the drain below completes (C++ stops the consensus and pool
+        // actors, so a vote still in flight is never resumed).
+        self.consensus.request_stop();
+
         // Phase 1: drain SXMAIN pending DB-result continuations.
         let drain_elapsed = self.drain_pending_async_db_results_for_shutdown();
 
