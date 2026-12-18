@@ -17,6 +17,7 @@ pub enum ReservationError {
     Poisoned,
     Exhausted,
     InvalidPath(PathBuf),
+    TooManyEntries(PathBuf),
     Io(io::Error),
 }
 impl fmt::Display for ReservationError {
@@ -32,6 +33,11 @@ impl fmt::Display for ReservationError {
             Self::Poisoned => write!(f, "Provider reservation registry poisoned"),
             Self::Exhausted => write!(f, "Provider reservation identifiers exhausted"),
             Self::InvalidPath(p) => write!(f, "Invalid provider directory: {}", p.display()),
+            Self::TooManyEntries(p) => write!(
+                f,
+                "Provider root holds more than {ROOT_WALK_LIMIT} entries to inspect before destruction: {}",
+                p.display()
+            ),
             Self::Io(e) => fmt::Display::fmt(e, f),
         }
     }
@@ -51,6 +57,10 @@ impl From<io::Error> for ReservationError {
 }
 type Result<T> = std::result::Result<T, ReservationError>;
 
+/// Most entries inspected in a registered root before its destruction. A
+/// database root holds far fewer; a larger tree is refused, not walked.
+const ROOT_WALK_LIMIT: usize = 65_536;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Identity {
     volume: u64,
@@ -59,7 +69,12 @@ struct Identity {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Intent {
     Open,
+    /// Destruction of a path that no live provider registered as its root.
     Destroy,
+    /// Destruction of a provider root by the owner of its own registration.
+    /// The root is a separate database: an enclosing provider never owns its
+    /// files, so it may stay open while this root is destroyed.
+    DestroyRoot,
 }
 struct Entry {
     token: u64,
@@ -112,11 +127,52 @@ fn ancestor(a: &Path, b: &Path) -> bool {
 fn same_path(a: &Path, b: &Path) -> bool {
     ancestor(a, b) && ancestor(b, a)
 }
+/// Whether destroying `destroyed` with `intent` excludes a provider at `other`.
+/// Every destruction excludes the destroyed path and everything below it. A
+/// path destruction also excludes every enclosing provider: the path may be a
+/// file or directory that the enclosing provider owns. A registered root's
+/// destruction does not, since that root is a separate database.
+fn destruction_covers(destroyed: &Path, intent: Intent, other: &Path) -> bool {
+    match intent {
+        Intent::Open => false,
+        Intent::Destroy => ancestor(destroyed, other) || ancestor(other, destroyed),
+        Intent::DestroyRoot => ancestor(destroyed, other),
+    }
+}
+/// Whether a directory with this name, placed directly in a RocksDB directory,
+/// could be taken by that database for one of its own files or its WAL
+/// archive. Native names are ASCII; any other name cannot match.
+fn rocksdb_owned_name(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else { return false };
+    const EXACT: [&str; 4] = ["CURRENT", "LOCK", "IDENTITY", "archive"];
+    const PREFIXES: [&str; 4] = ["LOG", "MANIFEST-", "OPTIONS-", "METADB-"];
+    const SUFFIXES: [&str; 5] = [".log", ".sst", ".ldb", ".blob", ".dbtmp"];
+    EXACT.contains(&name)
+        || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        || SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+}
+/// The name the enclosing provider at `outer` sees for the tree that holds
+/// `inner`: the first component of `inner` below `outer`. None unless `outer`
+/// strictly encloses `inner`.
+fn name_below<'a>(outer: &Path, inner: &'a Path) -> Option<&'a std::ffi::OsStr> {
+    if !ancestor(outer, inner) || same_path(outer, inner) {
+        return None;
+    }
+    inner.components().nth(outer.components().count()).map(|part| part.as_os_str())
+}
+/// A provider nested in an open provider must not be named like a file that
+/// the enclosing database could claim as its own.
+fn misnamed_nesting(path: &Path, intent: Intent, other: &Entry) -> bool {
+    let encloses = |outer: &Path, outer_intent: Intent, inner: &Path| {
+        outer_intent != Intent::Destroy && name_below(outer, inner).is_some_and(rocksdb_owned_name)
+    };
+    encloses(&other.path, other.intent, path) || encloses(path, intent, &other.path)
+}
 fn conflicts(path: &Path, identity: Option<Identity>, intent: Intent, other: &Entry) -> bool {
     same_path(path, &other.path)
         || identity.is_some_and(|id| other.identity == Some(id))
-        || ((intent == Intent::Destroy || other.intent == Intent::Destroy)
-            && (ancestor(path, &other.path) || ancestor(&other.path, path)))
+        || destruction_covers(path, intent, &other.path)
+        || destruction_covers(&other.path, other.intent, path)
 }
 
 /// Resolve existing ancestors before reserving a possibly missing path. IO is
@@ -225,6 +281,9 @@ struct PathIntent {
 impl PathIntent {
     fn reserve(path: PathBuf, intent: Intent) -> Result<Self> {
         let mut registry = lock_registry()?;
+        if registry.entries.iter().any(|e| misnamed_nesting(&path, intent, e)) {
+            return Err(ReservationError::InvalidPath(path));
+        }
         if registry.entries.iter().any(|e| conflicts(&path, None, intent, e)) {
             return Err(ReservationError::Busy(path));
         }
@@ -382,19 +441,87 @@ impl ProviderReservation {
     }
     pub(crate) fn begin_destroy(&self) -> Result<()> {
         self.verify()?;
-        let mut registry = lock_registry()?;
-        if registry.entries.iter().any(|e| {
-            e.token != self.slot.token
-                && conflicts(&self.path, Some(self.identity), Intent::Destroy, e)
-        }) {
-            return Err(ReservationError::Busy(self.path.clone()));
+        let intent = {
+            let registry = lock_registry()?;
+            self.destroy_intent(&registry)?
+        };
+        if intent == Intent::DestroyRoot {
+            // Native destruction follows links inside the root, such as a
+            // linked WAL archive, and could unlink an enclosing provider's
+            // files through them. The bounded walk runs only after the Busy
+            // checks pass, outside the registry lock. A link created after the
+            // walk is not detected: that needs an unregistered writer inside
+            // the node's own database directory, which could delete those
+            // files directly, so it is outside the threat model. Within this
+            // process no provider opens at or below the reserved root.
+            Self::refuse_links_below(&self.path)?;
         }
+        let mut registry = lock_registry()?;
+        // The registry may have changed during the walk: check again.
+        let intent = self.destroy_intent(&registry)?;
         registry
             .entries
             .iter_mut()
             .find(|e| e.token == self.slot.token)
             .ok_or(ReservationError::Poisoned)?
-            .intent = Intent::Destroy;
+            .intent = intent;
+        Ok(())
+    }
+    /// The destruction intent of this reservation, or Busy if any other
+    /// reservation excludes it now.
+    fn destroy_intent(&self, registry: &Registry) -> Result<Intent> {
+        let current = registry
+            .entries
+            .iter()
+            .find(|e| e.token == self.slot.token)
+            .ok_or(ReservationError::Poisoned)?
+            .intent;
+        // Only a registered provider root destroys as a root; a reservation
+        // taken for path destruction keeps the stricter path rule.
+        let intent = match current {
+            Intent::Open | Intent::DestroyRoot => Intent::DestroyRoot,
+            Intent::Destroy => Intent::Destroy,
+        };
+        let others = registry.entries.iter().filter(|e| e.token != self.slot.token);
+        // `verify` pinned the canonical root and its identity; an enclosing
+        // provider must strictly enclose it.
+        let aliased = |e: &Entry| {
+            ancestor(&e.path, &self.path)
+                && (same_path(&e.path, &self.path) || e.identity == Some(self.identity))
+        };
+        let busy = |e: &Entry| {
+            (intent == Intent::DestroyRoot && aliased(e))
+                || conflicts(&self.path, Some(self.identity), intent, e)
+        };
+        if others.into_iter().any(busy) {
+            return Err(ReservationError::Busy(self.path.clone()));
+        }
+        Ok(intent)
+    }
+    /// Refuses a tree that holds any symbolic link, or more entries than
+    /// `ROOT_WALK_LIMIT`. Entries are inspected with `symlink_metadata`, so no
+    /// link is followed while checking.
+    fn refuse_links_below(root: &Path) -> Result<()> {
+        #[cfg(test)]
+        test_record_walk(root);
+        let mut visited = 0usize;
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(&directory)? {
+                visited = visited.saturating_add(1);
+                if visited > ROOT_WALK_LIMIT {
+                    return Err(ReservationError::TooManyEntries(root.to_path_buf()));
+                }
+                let path = entry?.path();
+                let kind = fs::symlink_metadata(&path)?.file_type();
+                if kind.is_symlink() {
+                    return Err(ReservationError::InvalidPath(path));
+                }
+                if kind.is_dir() {
+                    pending.push(path);
+                }
+            }
+        }
         Ok(())
     }
     /// Native destroy may already remove the directory. Never remove a new
@@ -446,4 +573,20 @@ pub(crate) fn test_pause_cleanup(path: &Path) -> Option<CleanupCompletion> {
             .expect("cleanup owner was not released");
         completion
     })
+}
+
+#[cfg(test)]
+static WALKED_ROOTS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+#[cfg(test)]
+fn test_record_walk(root: &Path) {
+    if let Ok(mut walked) = WALKED_ROOTS.get_or_init(Default::default).lock() {
+        walked.push(root.to_path_buf());
+    }
+}
+#[cfg(test)]
+pub(crate) fn test_root_was_walked(root: &Path) -> bool {
+    WALKED_ROOTS
+        .get_or_init(Default::default)
+        .lock()
+        .is_ok_and(|walked| walked.iter().any(|walked| same_path(walked, root)))
 }

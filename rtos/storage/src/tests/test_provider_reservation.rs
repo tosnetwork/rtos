@@ -11,6 +11,11 @@ fn writable(path: &Path) -> rtos_block::Result<Arc<RocksDb>> {
         AccessType::ReadWrite,
     )
 }
+fn invalid_path<T>(result: rtos_block::Result<T>) -> bool {
+    result.err().is_some_and(|error| {
+        matches!(error.downcast_ref::<ReservationError>(), Some(ReservationError::InvalidPath(_)))
+    })
+}
 fn busy<T>(result: rtos_block::Result<T>) -> bool {
     result.err().is_some_and(|error| {
         matches!(error.downcast_ref::<ReservationError>(), Some(ReservationError::Busy(_)))
@@ -126,6 +131,48 @@ fn open_parent_then_destroy_child_conflicts_before_creation() {
 }
 
 #[test]
+fn open_parent_then_destroy_registered_child_root_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let child_path = parent_path.join("child");
+    let parent = writable(&parent_path).unwrap();
+    parent.db().put(b"kept", b"value").unwrap();
+    let child = writable(&child_path).unwrap();
+    // An unregistered path below the open parent is still refused.
+    let raw = parent_path.join("raw");
+    fs::create_dir(&raw).unwrap();
+    assert!(busy(RocksDb::destroy_db(&raw)), "path destroy inside an open provider");
+    assert!(raw.exists());
+    // The child's own registration destroys it while the parent stays open.
+    let mut child = Arc::try_unwrap(child).ok().unwrap();
+    assert!(child.destroy().unwrap());
+    assert!(!child_path.exists(), "the registered child root was not destroyed");
+    assert_eq!(parent.db().get(b"kept").unwrap(), Some(b"value".to_vec()));
+    parent.db().put(b"after", b"value").unwrap();
+    parent.sync_wal().unwrap();
+    drop(parent);
+    let reopened = writable(&parent_path).unwrap();
+    assert_eq!(reopened.db().get(b"after").unwrap(), Some(b"value".to_vec()));
+}
+
+#[test]
+fn destroy_parent_is_refused_while_registered_child_is_open_or_destroying() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let child_path = parent_path.join("child");
+    let parent = writable(&parent_path).unwrap();
+    let child = ProviderReservation::open(&child_path).unwrap();
+    let mut parent = Arc::try_unwrap(parent).ok().unwrap();
+    assert!(busy(parent.destroy()), "parent destroy ignored an open child root");
+    child.begin_destroy().unwrap();
+    assert!(busy(parent.destroy()), "parent destroy ignored a destroying child root");
+    assert!(busy(RocksDb::destroy_db(&parent_path)), "path destroy ignored a child root");
+    assert!(parent_path.exists() && child_path.exists());
+    drop(child);
+    assert!(parent.destroy().unwrap());
+}
+
+#[test]
 fn destroy_child_then_open_parent_conflicts_before_creation() {
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path().join("parent");
@@ -136,6 +183,24 @@ fn destroy_child_then_open_parent_conflicts_before_creation() {
         .expect("parent Open bypassed child Destroy intent");
     assert!(matches!(error, ReservationError::Busy(_)));
     assert!(!parent.exists());
+    drop(held);
+}
+
+#[test]
+fn destroying_registered_child_root_then_open_parent_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("parent");
+    let child = parent.join("child");
+    let held = ProviderReservation::open(&child).unwrap();
+    held.begin_destroy().unwrap();
+    let opened = ProviderReservation::open(&parent).expect("parent open beside a root destroy");
+    // The destroying root still excludes itself and anything below it.
+    assert!(matches!(ProviderReservation::open(&child), Err(ReservationError::Busy(_))));
+    assert!(matches!(
+        ProviderReservation::open(&child.join("nested")),
+        Err(ReservationError::Busy(_))
+    ));
+    drop(opened);
     drop(held);
 }
 
@@ -327,4 +392,195 @@ fn bootstrap_alias_owner_detects_retargeting_and_cannot_be_used_as_strict_owner(
     let missing = dir.path().join("missing");
     assert!(ProviderReservation::inspect_existing(&missing).is_err());
     assert!(!missing.exists());
+}
+
+fn wal_files(path: &Path) -> Vec<std::ffi::OsString> {
+    let mut files: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().ends_with(".log"))
+        .collect();
+    files.sort();
+    files
+}
+
+#[cfg(unix)]
+#[test]
+fn registered_child_destroy_refuses_a_link_to_the_enclosing_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let child_path = parent_path.join("child");
+    let parent = writable(&parent_path).unwrap();
+    parent.db().put(b"kept", b"value").unwrap();
+    parent.sync_wal().unwrap();
+    let wal = wal_files(&parent_path);
+    assert!(!wal.is_empty(), "the parent has a WAL to protect");
+    let child = writable(&child_path).unwrap();
+    std::os::unix::fs::symlink(&parent_path, child_path.join("archive")).unwrap();
+    let mut child = Arc::try_unwrap(child).ok().unwrap();
+    let error = child.destroy().err().expect("a linked WAL archive was followed");
+    assert!(
+        matches!(error.downcast_ref::<ReservationError>(), Some(ReservationError::InvalidPath(_))),
+        "{error}"
+    );
+    assert_eq!(wal_files(&parent_path), wal, "the parent's WAL files were touched");
+    assert!(child_path.exists());
+    // A link deeper in the tree is refused the same way.
+    fs::remove_file(child_path.join("archive")).unwrap();
+    fs::create_dir(child_path.join("nested")).unwrap();
+    std::os::unix::fs::symlink(&parent_path, child_path.join("nested").join("link")).unwrap();
+    assert!(child.destroy().is_err(), "a nested link was followed");
+    fs::remove_file(child_path.join("nested").join("link")).unwrap();
+    fs::remove_dir(child_path.join("nested")).unwrap();
+    // The refused attempts left the child open and usable.
+    child.db().put(b"child", b"value").unwrap();
+    assert!(child.destroy().unwrap());
+    assert!(!child_path.exists());
+    assert_eq!(wal_files(&parent_path), wal);
+    assert_eq!(parent.db().get(b"kept").unwrap(), Some(b"value".to_vec()));
+}
+
+#[cfg(unix)]
+#[test]
+fn child_root_resolving_to_the_enclosing_provider_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let parent = writable(&parent_path).unwrap();
+    let alias = parent_path.join("alias");
+    std::os::unix::fs::symlink(&parent_path, &alias).unwrap();
+    assert!(busy(writable(&alias)), "a child root aliasing its parent was opened");
+    assert!(busy(RocksDb::destroy_db(&alias)), "a child root aliasing its parent was destroyed");
+    let up = parent_path.join("up");
+    std::os::unix::fs::symlink(dir.path(), &up).unwrap();
+    assert!(busy(RocksDb::destroy_db(&up)), "an ancestor of an open provider was destroyed");
+    assert!(parent_path.exists());
+    drop(parent);
+}
+
+#[test]
+fn child_named_like_a_rocksdb_file_is_refused_under_an_open_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let parent = writable(&parent_path).unwrap();
+    for name in [
+        "000123.log",
+        "000124.sst",
+        "MANIFEST-000005",
+        "CURRENT",
+        "LOCK",
+        "IDENTITY",
+        "OPTIONS-000007",
+        "LOG",
+        "LOG.old.1",
+        "METADB-000042",
+        "archive",
+    ] {
+        // Some names are the parent's own files; none may be created or opened.
+        let existed = parent_path.join(name).exists();
+        assert!(
+            invalid_path(writable(&parent_path.join(name))),
+            "{name} was opened under a provider"
+        );
+        assert_eq!(parent_path.join(name).exists(), existed, "{name} was created");
+        if existed {
+            assert!(invalid_path(RocksDb::destroy_db(parent_path.join(name))), "{name} destroyed");
+            continue;
+        }
+        let nested = parent_path.join(name).join("inner");
+        assert!(invalid_path(writable(&nested)), "{name}/inner was opened under a provider");
+        fs::create_dir(parent_path.join(name)).unwrap();
+        assert!(invalid_path(RocksDb::destroy_db(parent_path.join(name))), "{name} destroyed");
+    }
+    // The real per-session names never match and stay usable.
+    let session = parent_path.join(format!("candidates{}", "a1".repeat(32)));
+    let child = writable(&session).unwrap();
+    let mut child = Arc::try_unwrap(child).ok().unwrap();
+    assert!(child.destroy().unwrap());
+    drop(parent);
+    // Without an open enclosing provider the name is not a hazard.
+    let alone = dir.path().join("000999.log");
+    drop(writable(&alone).unwrap());
+}
+
+#[test]
+fn enclosing_provider_cannot_open_over_a_misnamed_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let child = writable(&parent_path.join("000123.log")).unwrap();
+    let error = writable(&parent_path).err().expect("parent opened over a misnamed child");
+    assert!(
+        matches!(error.downcast_ref::<ReservationError>(), Some(ReservationError::InvalidPath(_))),
+        "{error}"
+    );
+    drop(child);
+}
+
+#[test]
+fn failed_native_destroy_keeps_the_root_reserved_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let child_path = parent_path.join("child");
+    let parent = writable(&parent_path).unwrap();
+    let child = writable(&child_path).unwrap();
+    child.db().put(b"child", b"value").unwrap();
+    let mut child = Arc::try_unwrap(child).ok().unwrap();
+    RocksDb::test_fail_next_destroy(&child_path).unwrap();
+    let error = child.destroy().err().expect("the injected failure was not reported");
+    assert!(error.to_string().contains("Injected native destroy failure"), "{error}");
+    // The handle is closed, but the root stays reserved for destruction.
+    assert!(busy(writable(&child_path)), "a failed destroy let the root reopen");
+    assert!(busy(writable(&child_path.join("nested"))), "a failed destroy let a nested open in");
+    assert!(child_path.exists());
+    // The retry reaches native destruction and releases the root.
+    assert!(child.destroy().unwrap());
+    assert!(!child_path.exists());
+    assert!(child.destroy().is_err(), "a destroyed handle has no reservation left");
+    drop(writable(&child_path).unwrap());
+    drop(parent);
+}
+
+#[test]
+fn busy_registered_root_destroy_returns_without_walking_its_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let child_path = parent_path.join("child");
+    let parent = writable(&parent_path).unwrap();
+    let nested = writable(&child_path.join("nested")).unwrap();
+    // The walk recorder keys on the canonical root; the temp dir may sit
+    // under a symlink, so both assertions must use the same canonical path.
+    let canonical_parent = fs::canonicalize(&parent_path).unwrap();
+    let mut parent = Arc::try_unwrap(parent).ok().unwrap();
+    assert!(busy(parent.destroy()), "parent destroy ignored an open nested provider");
+    assert!(!test_root_was_walked(&canonical_parent), "a Busy destroy walked the tree");
+    drop(nested);
+    assert!(parent.destroy().unwrap());
+    assert!(test_root_was_walked(&canonical_parent));
+}
+
+#[test]
+fn oversized_registered_root_is_refused_without_an_unbounded_walk() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let child_path = parent_path.join("child");
+    let parent = writable(&parent_path).unwrap();
+    let child = writable(&child_path).unwrap();
+    let bulk = child_path.join("bulk");
+    fs::create_dir(&bulk).unwrap();
+    for index in 0..=ROOT_WALK_LIMIT {
+        fs::File::create(bulk.join(index.to_string())).unwrap();
+    }
+    let mut child = Arc::try_unwrap(child).ok().unwrap();
+    let error = child.destroy().err().expect("an oversized root was walked to the end");
+    assert!(
+        matches!(
+            error.downcast_ref::<ReservationError>(),
+            Some(ReservationError::TooManyEntries(_))
+        ),
+        "{error}"
+    );
+    // Refused before the handle closed: the child is still open and usable.
+    child.db().put(b"child", b"value").unwrap();
+    fs::remove_dir_all(&bulk).unwrap();
+    assert!(child.destroy().unwrap());
+    drop(parent);
 }
