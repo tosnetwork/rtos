@@ -204,8 +204,24 @@ async fn key_peek_publication_ends_at_the_deadline() -> Result<()> {
     .map_err(|_| error!("applied-state read outlived twice its budget"))?;
     assert_eq!(result?, None);
 
-    // Released in time, the prefix is committed.
+    // A free lock is granted even when the deadline has already passed; the
+    // prefix must still not be committed.
     drop(held);
+    let committed_late = std::sync::atomic::AtomicBool::new(false);
+    let result = Engine::commit_key_peek_within(
+        tokio::time::Instant::now(),
+        &lock,
+        async { Ok(key_id(10, 1)) },
+        |_, _| {
+            committed_late.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(()))
+        },
+    )
+    .await?;
+    assert_eq!(result, None);
+    assert!(!committed_late.load(std::sync::atomic::Ordering::SeqCst));
+
+    // Released in time, the prefix is committed.
     let result = Engine::commit_key_peek_within(
         tokio::time::Instant::now() + budget,
         &lock,
