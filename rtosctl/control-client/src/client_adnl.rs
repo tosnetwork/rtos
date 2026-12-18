@@ -523,7 +523,7 @@ fn proven_state(
         &proof.hash == state_hash,
         "the state proof is not a proof of the block's state"
     );
-    Ok(proof.virtualize()?)
+    proof.virtualize()
 }
 
 fn proof_roots(bytes: &[u8], what: &str) -> anyhow::Result<Vec<Cell>> {
@@ -578,7 +578,7 @@ fn account_from_lite_state(
     }
     let state_hash = proven_state_hash(&answer.shardblk, proof.first())?;
     let shard_state = proven_state(&proof[1], &state_hash)?;
-    let Some(shard_account) = shard_state.read_accounts()?.account(&address.address())? else {
+    let Some(shard_account) = shard_state.read_accounts()?.account(address.address())? else {
         anyhow::ensure!(
             answer.state.is_empty(),
             "the answer states an account the proven state does not hold"
@@ -961,11 +961,11 @@ mod lite_answer_tests {
         let shard_account =
             rtos_block::ShardAccount::with_params(&account, UInt256::default(), last_trans_lt)
                 .unwrap();
-        state.insert_account(&held.address(), &shard_account).unwrap();
+        state.insert_account(held.address(), &shard_account).unwrap();
         let shard_root = state.serialize().unwrap();
         let (shardblk, shard_block_proof) = block_over(shard.clone(), 5, &shard_root);
         let account_proof = state_proof(&shard_root, |used| {
-            used.read_accounts().unwrap().account(&address.address()).unwrap();
+            used.read_accounts().unwrap().account(address.address()).unwrap();
         });
         let account_boc = if present { boc(vec![account.serialize().unwrap()]) } else { vec![] };
 
