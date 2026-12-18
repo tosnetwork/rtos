@@ -579,7 +579,7 @@ pub trait EngineOperations: Sync + Send {
     async fn load_last_applied_mc_state(&self) -> Result<Arc<ShardStateStuff>> {
         unimplemented!()
     }
-    async fn key_block_provider_view(&self) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
+    async fn key_block_provider_state(&self) -> Result<Arc<ShardStateStuff>> {
         rtos_block::fail!("Key blocks not ready")
     }
 
@@ -823,6 +823,12 @@ pub trait EngineOperations: Sync + Send {
         prev_id: &BlockIdExt,
     ) -> Result<(BlockStuff, BlockProofStuff)> {
         unimplemented!()
+    }
+    async fn download_native_next_masterchain(
+        &self,
+        _prev_id: &BlockIdExt,
+    ) -> Result<Option<crate::network::full_node_overlay_client::NativeNextBlocks>> {
+        Ok(None)
     }
     async fn download_next_key_blocks_ids(&self, block_id: &BlockIdExt) -> Result<Vec<BlockIdExt>> {
         unimplemented!()

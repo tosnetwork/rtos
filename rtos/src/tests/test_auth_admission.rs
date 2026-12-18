@@ -134,11 +134,10 @@ fn key_id(seq_no: u32, hash: u8) -> BlockIdExt {
 #[test]
 fn applied_key_between_peek_verification_and_commit_wins() -> Result<()> {
     let (a, b, b_conflict, c) = (key_id(10, 1), key_id(20, 3), key_id(20, 5), key_id(30, 7));
-    let mut publication = Some(a.clone());
     let mut frontier = Some(a.clone());
     let applied_at_verification = a.clone();
 
-    Engine::record_applied_key(&mut publication, &mut frontier, &b_conflict)?;
+    Engine::record_applied_key(&mut frontier, &b_conflict)?;
     let committed = Engine::commit_key_peek(
         &mut frontier,
         &applied_at_verification,
@@ -147,24 +146,20 @@ fn applied_key_between_peek_verification_and_commit_wins() -> Result<()> {
     )?;
     assert_eq!(committed, None, "a batch that skips the applied key must not count");
     assert_eq!(frontier, Some(b_conflict.clone()));
-    assert_eq!(publication, Some(b_conflict.clone()));
 
     // An applied key at or below the known key leaves it in place, and a
     // newer one replaces a key found by a peek, as in the native manager.
     let mut frontier = Some(c.clone());
-    let mut publication = Some(a.clone());
-    Engine::record_applied_key(&mut publication, &mut frontier, &b)?;
+    Engine::record_applied_key(&mut frontier, &b)?;
     assert_eq!(frontier, Some(c.clone()));
-    assert_eq!(publication, Some(b.clone()));
     let d = key_id(40, 9);
-    Engine::record_applied_key(&mut publication, &mut frontier, &d)?;
+    Engine::record_applied_key(&mut frontier, &d)?;
     assert_eq!(frontier, Some(d));
 
     // A batch that does extend the current known key still counts when the
     // applied key moved into it meanwhile.
     let mut frontier = Some(a.clone());
-    let mut publication = Some(a.clone());
-    Engine::record_applied_key(&mut publication, &mut frontier, &b)?;
+    Engine::record_applied_key(&mut frontier, &b)?;
     let committed = Engine::commit_key_peek(&mut frontier, &a, &a, &[b.clone(), c.clone()])?;
     assert_eq!(committed, Some(c.clone()));
     assert_eq!(frontier, Some(c));
@@ -560,11 +555,19 @@ async fn auth_admission_live_application() -> Result<()> {
         // Publication order: block 6 is held after it is marked applied and
         // before its head is published, while block 7 proceeds. Block 7 must
         // neither be adopted nor publish its head before block 6 publishes.
+        let previous_key = network.engine.native_key_peek_anchor().await?;
         let (entered, release) = PublicationGate::arm(&network.publication_gate.publication, 6);
         let held = network.apply(6);
         tokio::time::timeout(Duration::from_secs(10), entered).await??;
         assert!(network.is_applied(&six)?);
         assert_eq!(network.head()?, five);
+        let key = tokio::time::timeout(
+            Duration::from_millis(100),
+            network.engine.native_key_peek_anchor(),
+        )
+        .await;
+        assert!(key.is_ok(), "outbound key snapshot waited for masterchain publication");
+        assert_eq!(key??, previous_key);
         let next = network.apply(7);
         tokio::time::sleep(Duration::from_millis(500)).await;
         let seven = network.id(7).await;

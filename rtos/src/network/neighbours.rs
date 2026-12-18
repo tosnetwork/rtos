@@ -25,11 +25,27 @@ use std::{
     cmp::min,
     fmt::{Display, Formatter},
     sync::{
-        atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering},
-        Arc,
+        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NextBlocksReply {
+    Answered,
+    Malformed,
+    None,
+}
+
+#[derive(Debug, Default)]
+enum NextBlocksBatch {
+    #[default]
+    Assumed,
+    Confirmed(Option<Instant>),
+    Suspected,
+    Refused,
+}
 
 #[derive(Debug)]
 pub struct Neighbour {
@@ -37,6 +53,8 @@ pub struct Neighbour {
     last_ping: AtomicU64,
     proto_version_major: AtomicI32,
     proto_version_minor: AtomicI32,
+    version_known: AtomicBool,
+    next_blocks_batch: Mutex<NextBlocksBatch>,
     roundtrip_adnl: AtomicU64,
     roundtrip_rldp: AtomicU64,
     all_attempts: AtomicU64,
@@ -97,6 +115,8 @@ impl Neighbour {
             last_ping: AtomicU64::new(0),
             proto_version_major: AtomicI32::new(0),
             proto_version_minor: AtomicI32::new(0),
+            version_known: AtomicBool::new(false),
+            next_blocks_batch: Mutex::default(),
             roundtrip_adnl: AtomicU64::new(0),
             roundtrip_rldp: AtomicU64::new(default_rldp_roundtrip as u64),
             all_attempts: AtomicU64::new(0),
@@ -132,6 +152,43 @@ impl Neighbour {
     pub fn update_proto_version(&self, q: &Capabilities) {
         self.proto_version_major.store(*q.version_major(), Ordering::Relaxed);
         self.proto_version_minor.store(*q.version_minor(), Ordering::Relaxed);
+        self.version_known.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn requests_next_blocks_batch(&self) -> bool {
+        if self.version_known.load(Ordering::Acquire) {
+            return self.version() >= (3, 2);
+        }
+        match *self.next_blocks_batch.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            NextBlocksBatch::Assumed => true,
+            NextBlocksBatch::Confirmed(retry) => retry.is_none_or(|at| Instant::now() >= at),
+            NextBlocksBatch::Suspected | NextBlocksBatch::Refused => false,
+        }
+    }
+
+    pub(crate) fn note_next_blocks_reply(&self, batch: bool, reply: NextBlocksReply) {
+        let mut state =
+            self.next_blocks_batch.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if batch {
+            match reply {
+                NextBlocksReply::Answered => *state = NextBlocksBatch::Confirmed(None),
+                NextBlocksReply::Malformed => *state = NextBlocksBatch::Refused,
+                NextBlocksReply::None => match *state {
+                    NextBlocksBatch::Assumed => *state = NextBlocksBatch::Suspected,
+                    NextBlocksBatch::Confirmed(_) => {
+                        *state = NextBlocksBatch::Confirmed(Some(
+                            Instant::now() + Duration::from_secs(30),
+                        ));
+                    }
+                    NextBlocksBatch::Suspected | NextBlocksBatch::Refused => {}
+                },
+            }
+        } else if matches!(*state, NextBlocksBatch::Suspected) {
+            *state = match reply {
+                NextBlocksReply::Answered | NextBlocksReply::Malformed => NextBlocksBatch::Refused,
+                NextBlocksReply::None => NextBlocksBatch::Assumed,
+            };
+        }
     }
 
     pub fn id(&self) -> &Arc<KeyId> {

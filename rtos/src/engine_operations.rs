@@ -551,8 +551,8 @@ impl EngineOperations for Engine {
         }
     }
 
-    async fn key_block_provider_view(&self) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
-        Engine::key_block_provider_view(self).await
+    async fn key_block_provider_state(&self) -> Result<Arc<ShardStateStuff>> {
+        Engine::key_block_provider_state(self).await
     }
 
     async fn native_key_peek(&self) -> Result<Option<(BlockIdExt, Option<u8>)>> {
@@ -897,6 +897,13 @@ impl EngineOperations for Engine {
         prev_id: &BlockIdExt,
     ) -> Result<(BlockStuff, BlockProofStuff)> {
         self.download_next_block_worker(prev_id, None).await
+    }
+
+    async fn download_native_next_masterchain(
+        &self,
+        prev_id: &BlockIdExt,
+    ) -> Result<Option<crate::network::full_node_overlay_client::NativeNextBlocks>> {
+        self.overlay_client(prev_id.shard()).await?.download_native_next_masterchain(prev_id).await
     }
 
     async fn apply_persistent_state(

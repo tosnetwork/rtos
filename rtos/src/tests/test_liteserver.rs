@@ -624,6 +624,14 @@ impl EngineOperations for LiteServerTestEngine {
         let stuff = BlockStuff::deserialize_block(handle.id().clone(), Arc::new(data))?;
         Ok(stuff)
     }
+
+    async fn load_block_proof(
+        &self,
+        handle: &Arc<BlockHandle>,
+        _is_link: bool,
+    ) -> Result<crate::block_proof::BlockProofStuff> {
+        fail!("This proof is not in the archive: {}", handle.id())
+    }
 }
 
 // fn create_test_account_with_address() -> Account {
@@ -814,6 +822,37 @@ async fn test_liteserver_parallel_requests() -> Result<()> {
     println!("Parallel elapsed: {elapsed}ms");
 
     assert!(elapsed < (DELAY * 2) as u128, "Expected fast completion, got {elapsed}ms");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_get_account_state_from_block_without_full_proof() -> Result<()> {
+    let engine = LiteServerTestEngine::new().await;
+    let id = engine.last_mc_block_id.clone();
+    let handle = engine.load_block_handle(&id)?.expect("checkpoint handle");
+    assert!(handle.has_data());
+    assert!(!handle.has_proof());
+    let state_root = engine.load_state(&id).await?.root_cell().repr_hash().clone();
+    let engine: Arc<dyn EngineOperations> = Arc::new(engine);
+
+    let account = LiteServerQuerySubscriber::get_account_state(
+        &engine,
+        id.clone(),
+        AccountIdTl { workchain: -1, id: UInt256::from([0x42u8; 32]) },
+        false,
+        Arc::new(AtomicBool::new(true)),
+    )
+    .await?;
+
+    assert_eq!(account.id, id);
+    assert_eq!(account.shardblk, id);
+    let roots = rtos_block::read_boc(&account.proof)?.roots;
+    assert_eq!(roots.len(), 2);
+    let header = MerkleProof::construct_from_cell(roots[0].clone())?;
+    assert_eq!(&header.hash, id.root_hash());
+    let block = Block::construct_from_cell(header.proof.virtualize(1))?;
+    assert_eq!(block.read_state_update()?.new_hash, state_root);
+    assert_eq!(MerkleProof::construct_from_cell(roots[1].clone())?.hash, state_root);
     Ok(())
 }
 

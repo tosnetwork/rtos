@@ -881,3 +881,24 @@ fn quic_envelope_honors_payload_budget() {
     assert_eq!(decoded.only().data, expected);
     assert!(crate::deserialize_quic_envelope_bounded(&envelope[..envelope.len() - 2], 13).is_err());
 }
+
+#[test]
+fn t0_data_full_compressed_v2_constructor_round_trips_in_batch() {
+    use crate::ton::ton_node::{
+        datafull::DataFullCompressedV2, nextblocksfull::NextBlocksFull, DataFull,
+    };
+    let profile = crate::WireProfile::T0;
+    let entry = DataFull::TonNode_DataFullCompressedV2(DataFullCompressedV2 {
+        block_compressed: vec![2, 0, 0, 0, 1],
+        ..Default::default()
+    });
+    let encoded = profile.serialize(&entry).unwrap();
+    assert_eq!(&encoded[..4], &0x03ad_b281u32.to_le_bytes());
+    assert_eq!(profile.deserialize_value::<DataFull>(&encoded).unwrap(), entry);
+    let batch = NextBlocksFull { blocks: vec![entry] }.into_boxed();
+    let encoded = profile.serialize(&batch).unwrap();
+    assert_eq!(
+        profile.deserialize_value::<crate::ton::ton_node::NextBlocksFull>(&encoded).unwrap(),
+        batch,
+    );
+}

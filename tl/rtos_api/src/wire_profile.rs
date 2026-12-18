@@ -97,6 +97,7 @@ const CONSTRUCTORS: &[(u32, u32)] = &[
     (0x560a2484, 0xb89b71ac), // tosNode.data
     (0xbe589f93, 0x8ec3d626), // tosNode.dataFull
     (0x463d2ca5, 0x46273df4), // tosNode.dataFullCompressed
+    (0xb49b7854, 0x03adb281), // tosNode.dataFullCompressedV2
     (0x576e85ca, 0x52cdc0af), // tosNode.dataFullEmpty
     (0xe27279c3, 0x55e184bd), // tosNode.downloadBlock
     (0x6a27c49d, 0xa40b09fe), // tosNode.downloadBlockFull
