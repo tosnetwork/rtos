@@ -446,8 +446,23 @@ impl RocksDb {
 
     fn destroy_reserved(guard: &super::provider_reservation::ProviderReservation) -> Result<bool> {
         guard.verify()?;
+        #[cfg(test)]
+        if test_take_destroy_failure(guard.path()) {
+            fail!("Injected native destroy failure: {}", guard.path().display());
+        }
         DBWithThreadMode::<MultiThreaded>::destroy(&Options::default(), guard.path())?;
         Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_fail_next_destroy(path: &Path) -> Result<()> {
+        let path = std::fs::canonicalize(path)?;
+        DESTROY_FAILURES
+            .get_or_init(Default::default)
+            .lock()
+            .map_err(|_| error!("Destroy failure injection poisoned"))?
+            .insert(path);
+        Ok(())
     }
 
     pub fn destroy_db(path: impl AsRef<Path>) -> Result<bool> {
@@ -463,8 +478,12 @@ impl RocksDb {
             fail!("Database has no writable destruction reservation");
         };
         guard.begin_destroy()?;
-        let db = self.db.take().ok_or_else(|| error!("rocksdb already destroyed"))?;
-        drop(db);
+        // A retry after a failed native destruction finds the handle already
+        // closed and the root still reserved for destruction, so nothing can
+        // open under it; it repeats the native destruction.
+        if let Some(db) = self.db.take() {
+            drop(db);
+        }
         let result = Self::destroy_reserved(guard)?;
         // Keep the reservation on errors; successful native destruction is the
         // last operation before release. CF destruction does not use this path.
@@ -1044,4 +1063,18 @@ fn retryable_destroy_error(error: &anyhow::Error) -> bool {
         }
         _ => false,
     }
+}
+
+#[cfg(test)]
+static DESTROY_FAILURES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,
+> = std::sync::OnceLock::new();
+
+/// Consumes an injected native destruction failure for `path`.
+#[cfg(test)]
+fn test_take_destroy_failure(path: &Path) -> bool {
+    DESTROY_FAILURES
+        .get()
+        .and_then(|failures| failures.lock().ok())
+        .is_some_and(|mut failures| failures.remove(path))
 }
