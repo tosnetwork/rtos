@@ -2455,6 +2455,25 @@ impl ValidateQuery {
         Ok(())
     }
 
+    /// Recomputes every augmentation of InMsgDescr and OutMsgDescr from the
+    /// records, as the reference's handwritten dictionary checks do.
+    fn check_descr_augmentations(base: &ValidateBase) -> Result<()> {
+        let version = u32::try_from(base.config_params.global_version()).unwrap_or(0);
+        if !super::descr_augmentation::in_msg_descr_is_valid(
+            &base.extra.in_msg_descr_cell(),
+            version,
+        ) {
+            reject_query!("InMsgDescr of the new block failed to pass handwritten validity tests")
+        }
+        if !super::descr_augmentation::out_msg_descr_is_valid(
+            &base.extra.out_msg_descr_cell(),
+            version,
+        ) {
+            reject_query!("OutMsgDescr of the new block failed to pass handwritten validity tests")
+        }
+        Ok(())
+    }
+
     fn precheck_value_flow(base: &ValidateBase) -> Result<()> {
         log::debug!(
             target: "validate_query",
@@ -7373,8 +7392,10 @@ impl ValidateQuery {
 
         let base = Arc::new(base);
         let manager = Arc::new(manager);
-        // Native unpack_block_data checks ValueFlow before account/message checks.
-        // Deferring this to run_tasks lets a synchronous queue error hide it.
+        // Native unpack_block_data checks the descriptor augmentations, then
+        // ValueFlow, before account/message checks. Deferring this to
+        // run_tasks lets a synchronous queue error hide it.
+        Self::check_descr_augmentations(&base)?;
         Self::precheck_value_flow(&base)?;
         let mut tasks = vec![];
         let b = base.clone();

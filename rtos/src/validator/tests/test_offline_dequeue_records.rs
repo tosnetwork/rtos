@@ -1,9 +1,10 @@
 // Copyright 2026 TOS Blockchain Teams. SPDX-License-Identifier: GPL-3.0-only
-//! Dequeue records of real native candidates, changed one field at a time.
+//! Message descriptors of real native candidates, changed one field at a time.
 //!
 //! The fixtures are the `native-queue-descriptor-mutants` validate family: the
 //! clean reference validator rejects every case below. Before the dequeue
-//! binding checks were enforced, this validator accepted all of them.
+//! binding and descriptor augmentation checks were enforced, this validator
+//! accepted the dequeue cases and gave the augmentation cases another reason.
 use super::{run, Outcome, Request};
 use crate::{error::NodeError, validator::BlockCandidate};
 use rtos_block::{
@@ -171,4 +172,31 @@ async fn dequeue_record_form_follows_short_dequeue_capability() {
         // invalid entry, so its reason class matches the reference.
         assert!(!message.contains("invalid OutMsg with key"), "{fixture}: {message}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn descriptor_augmentations_are_recomputed_before_value_flow() {
+    let mut all = contexts(MUTANTS);
+    for (fixture, expected) in [
+        (
+            "finalized-short-dequeue/wc1-43-delivery:in_final_fwd_fee_plus_one",
+            "InMsgDescr of the new block failed to pass handwritten validity tests",
+        ),
+        (
+            "finalized-short-dequeue/wc1-43-delivery:in_descr_root_extra_plus_one",
+            "InMsgDescr of the new block failed to pass handwritten validity tests",
+        ),
+        (
+            "long-dequeue/wc0-49-long-dequeue:out_descr_root_extra_plus_one",
+            "OutMsgDescr of the new block failed to pass handwritten validity tests",
+        ),
+    ] {
+        let message = rejection(all.remove(fixture).unwrap()).await;
+        assert!(message.contains(expected), "{fixture}: {message}");
+        assert!(!message.contains("ValueFlow"), "{fixture}: {message}");
+    }
+    // A removed record leaves consistent augmentations: ValueFlow decides.
+    let fixture = "finalized-short-dequeue/wc1-43-delivery:in_final_removed";
+    let message = rejection(all.remove(fixture).unwrap()).await;
+    assert!(message.contains("ValueFlow"), "{fixture}: {message}");
 }

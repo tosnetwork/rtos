@@ -7,10 +7,10 @@
   "filler": {
     "command": "validate_queue_mutations FAMILY.jsonl > CONTEXTS.jsonl, ids prefixed with the source family name without its native- prefix, then the shared runner create --source authored",
     "source": "rtos/examples/validate_queue_mutations.rs",
-    "source_sha256": "cbc7435693f734e07f72266c52baef1726903a531df8dd0c3430fdb990cf884f",
-    "contexts_sha256": "19ad14e8a800c7f1d5d9cf8f09380e6ba0352ae5a8702d6f771f2c1530f4cfb9"
+    "source_sha256": "41065d604dccf057ea2460ce661d214fbb1b5eb7c4104294876cf4d9b6206b02",
+    "contexts_sha256": "ba542d831da659cc8207cecdf285a83662e8c0dbe14c67b53c1ec1e236839f26"
   },
-  "scope": "Every accepted candidate of twelve native families with outbound dequeue, transit or inbound delivery records, changed one descriptor at a time. Previous states, collated data and every other context field are the captured native inputs; the clean reference validator fills each effect. Dequeue changes cover removal, next-hop workchain and prefix, envelope hash, import block end_lt, and the record form the short-dequeue capability forbids in each direction.",
+  "scope": "Every accepted candidate of twelve native families with outbound dequeue, transit or inbound delivery records, changed one descriptor at a time. Previous states, collated data and every other context field are the captured native inputs; the clean reference validator fills each effect. Dequeue changes cover removal, next-hop workchain and prefix, envelope hash, import block end_lt, and the record form the short-dequeue capability forbids in each direction. Inbound changes cover removal and a declared fee one above the envelope (final) or the recorded transit fee, with leaf augmentations as an honest collator would compute them. Descriptor root changes add one to the InMsgDescr or OutMsgDescr root total without changing any node.",
   "source_families_sha256": {
     "native-cross-workchain-transit": "0cd6c745815683ea133f6480347311b83b1ed952e6866561cd2a11d7ea42e409",
     "native-finalized-short-dequeue": "6fe03731b631c486f6b4630ff17190322deba16a098407fade1e31d9316c5648",
@@ -29,8 +29,9 @@
     "finalized-short-dequeue/wc0-48-dequeue:dequeue_short_as_long": "Check failed at line 4758: !short_dequeue_records_",
     "long-dequeue/wc0-49-long-dequeue:dequeue_long_as_short": "Check failed at line 4771: short_dequeue_records_",
     "long-dequeue/wc0-49-long-dequeue:dequeue_long_import_lt_plus_one": "msg_export_deq OutMsg entry ... has been delivered in block with end_lt=41000002 while the correct value is 41000001",
-    "finalized-short-dequeue/wc0-48-dequeue:dequeue_short_import_lt_plus_one": "msg_export_deq OutMsg entry ... has been delivered in block with end_lt=37000002 while the correct value is 37000001"
+    "finalized-short-dequeue/wc0-48-dequeue:dequeue_short_import_lt_plus_one": "msg_export_deq OutMsg entry ... has been delivered in block with end_lt=37000002 while the correct value is 37000001",
+    "finalized-short-dequeue/wc1-43-delivery:in_final_fwd_fee_plus_one": "InMsgDescr of the new block failed to pass handwritten validity tests"
   },
-  "before": "The validator at 3a81453c accepted 20 of the 80 rejected candidates: all 10 import end_lt changes, all 8 short-to-long form changes and both long-to-short form changes. The other 60 matched.",
+  "before": "Against the 146 rows, the validator at 3a81453c mismatched 84. It accepted 20: all 10 import end_lt changes, all 8 short-to-long and both long-to-short form changes. It rejected 64 with value_flow_invalid where the reference's descriptor augmentation check rejects first: 16 final fee changes, 27 InMsgDescr and 21 OutMsgDescr root total changes.",
   "limits": "Single-descriptor changes of captured candidates only; no requeue, merge-time dequeue or collated queue rebuild is claimed."
 }

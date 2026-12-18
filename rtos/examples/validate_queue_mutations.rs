@@ -12,9 +12,9 @@
 use anyhow::{bail, ensure, Context, Result};
 use rtos_block::{
     base64_decode, base64_encode, read_single_root_boc, write_boc, Augmentation, Block, BlockIdExt,
-    Cell, CellType, ChildCell, Deserializable, HashmapAugType, InMsg, InMsgDescr, MerkleProof,
-    OutMsg, OutMsgDequeue, OutMsgDequeueShort, OutMsgDescr, OutMsgQueueKey, Serializable,
-    ShardIdent, ShardStateUnsplit, UInt256,
+    Cell, CellType, ChildCell, Coins, Deserializable, HashmapAugType, InMsg, InMsgDescr,
+    MerkleProof, OutMsg, OutMsgDequeue, OutMsgDequeueShort, OutMsgDescr, OutMsgQueueKey,
+    Serializable, ShardIdent, ShardStateUnsplit, UInt256,
 };
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -278,7 +278,7 @@ fn mutants(block: &Block, prev: Option<&Cell>) -> Result<Vec<Mutant>> {
     for (key, msg) in &ins {
         first_in.entry(in_kind(msg)).or_insert_with(|| (key.clone(), msg.clone()));
     }
-    for (kind, (key, _)) in &first_in {
+    for (kind, (key, msg)) in &first_in {
         if matches!(*kind, "final" | "transit") {
             result.push(Mutant {
                 name: if *kind == "final" { "in_final_removed" } else { "in_transit_removed" },
@@ -289,6 +289,64 @@ fn mutants(block: &Block, prev: Option<&Cell>) -> Result<Vec<Mutant>> {
                 note: format!("InMsgDescr {kind} entry {key:x} removed"),
             });
         }
+        let one = Coins::from(1u64);
+        // The augmentation follows the changed record as an honest collator
+        // would compute it: the declared fee is collected, and a final
+        // delivery also imports it.
+        let mut aug = msg.aug()?;
+        ensure!(aug.fees_collected.add_checked(&one), "fees_collected overflows");
+        let (name, changed) = match msg {
+            InMsg::Final(entry) => {
+                let mut entry = entry.clone();
+                ensure!(entry.fwd_fee.add_checked(&one), "fwd_fee overflows");
+                ensure!(aug.value_imported.coins.add_checked(&one), "value_imported overflows");
+                ("in_final_fwd_fee_plus_one", InMsg::Final(entry))
+            }
+            InMsg::Transit(entry) => {
+                let mut entry = entry.clone();
+                ensure!(entry.transit_fee.add_checked(&one), "transit_fee overflows");
+                ("in_transit_fee_plus_one", InMsg::Transit(entry))
+            }
+            _ => continue,
+        };
+        result.push(Mutant {
+            name,
+            block: with_in_descr(block, |descr| {
+                ensure!(descr.get(key)?.is_some(), "no InMsgDescr entry {key:x}");
+                descr.set(key, &changed, &aug)?;
+                Ok(())
+            })?,
+            note: format!("InMsgDescr {kind} entry {key:x}: declared fee increased by 1"),
+        });
+    }
+    // The dictionary root carries a total the nodes below do not sum to;
+    // every record and node is left as captured.
+    let one = Coins::from(1u64);
+    if !ins.is_empty() {
+        result.push(Mutant {
+            name: "in_descr_root_extra_plus_one",
+            block: with_in_descr(block, |descr| {
+                let mut total = descr.root_extra().clone();
+                ensure!(total.fees_collected.add_checked(&one), "fees_collected overflows");
+                descr.set_root_extra(total);
+                Ok(())
+            })?,
+            note: "InMsgDescr root fees_collected increased by 1 without changing any node"
+                .to_string(),
+        });
+    }
+    if !outs.is_empty() {
+        result.push(Mutant {
+            name: "out_descr_root_extra_plus_one",
+            block: with_out_descr(block, |descr| {
+                let mut total = descr.root_extra().clone();
+                ensure!(total.coins.add_checked(&one), "exported value overflows");
+                descr.set_root_extra(total);
+                Ok(())
+            })?,
+            note: "OutMsgDescr root exported value increased by 1 without changing any node"
+                .to_string(),
+        });
     }
     Ok(result)
 }
