@@ -110,6 +110,21 @@ pub(crate) fn next_key_block_ids(answer: KeyBlocks) -> Result<Vec<BlockIdExt>> {
     Ok(answer.blocks)
 }
 
+/// IDs of a native key peek reply to a request for at most `max_size` IDs.
+/// The native requester queues whatever arrives, but honest providers never
+/// exceed the requested limit, so a longer reply is refused before any proof
+/// is fetched for it.
+pub(crate) fn native_key_peek_reply_ids(
+    answer: KeyBlocks,
+    max_size: usize,
+) -> Result<Vec<BlockIdExt>> {
+    let ids = next_key_block_ids(answer)?;
+    if ids.len() > max_size {
+        fail!("the reply carries {} key IDs for a limit of {max_size}", ids.len());
+    }
+    Ok(ids)
+}
+
 /// Check a peer's advertised persistent-state size before reserving slices.
 pub(crate) fn checked_state_size(size: i64, profile: rtos_api::WireProfile) -> Result<usize> {
     // Default native DownloadState single-file budget, in bytes.
@@ -2103,8 +2118,10 @@ impl FullNodeOverlayClient {
             .choose_neighbour()?
             .ok_or_else(|| error!("Neighbour is not found ({} in list)", neighbours.count()))?;
         let query_started = Instant::now();
-        let request =
-            GetNextKeyBlockIds { block: anchor.clone(), max_size: 16 }.into_tl_object().into();
+        const MAX_SIZE: usize = 16;
+        let request = GetNextKeyBlockIds { block: anchor.clone(), max_size: MAX_SIZE as i32 }
+            .into_tl_object()
+            .into();
         let answer = self.native_next_key_blocks_ids(&request, &peer).await;
         log::debug!(
             target: "native_key_peek",
@@ -2112,7 +2129,7 @@ impl FullNodeOverlayClient {
             query_started.duration_since(selection_started).as_micros(),
             query_started.elapsed().as_micros(),
         );
-        let ids = next_key_block_ids(answer?).map_err(|error| {
+        let ids = native_key_peek_reply_ids(answer?, MAX_SIZE).map_err(|error| {
             error!("getNextKeyBlockIds for {anchor} from {}: {error}", peer.id())
         })?;
         Ok((ids, peer))
