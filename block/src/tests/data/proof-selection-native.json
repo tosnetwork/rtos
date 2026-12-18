@@ -1,6 +1,6 @@
 {
   "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
-  "capture_rtos_commit": "d83c410da1036b1453ee4d153714c0950d35f6a7",
+  "capture_rtos_commit": "5bafb39c67f1b20e833284b294d9677372ed2255",
   "bundle": "0.8000000000000000_56703839_5b25cdef_collator_test_bundle",
   "source_state": "rtos/src/tests/static/0.8000000000000000_56703839_5b25cdef_collator_test_bundle/states/328c6fcd9852f853ec845e6b6b6572cbdf24e3cfa3ef69ca4ec602dc970bc9ce",
   "source_state_hash": "b8205a34f8d89471df04ed15aa944a038194a15401b733536a48757b222cde73",
@@ -4129,7 +4129,7 @@
     }
   ],
   "source_state_sha256": "38d4ab1e3256f41a9a86fb900d1ebf1444dcd807751efe883e13380e8a55f893",
-  "capture_block_sha256": "cc89e9815e270d42e0c26cb713ef5f7d406531a81a1589222fc6059ed8403a23",
+  "capture_block_sha256": "9736c7bccd4f196d4c9d0d2b631963e248c141ab31975a78f88bfb83f8904ede",
   "capture_collated_root_hashes": [
     "7bf4fa3ef7a233d2877ce93c4fc1e6a716c91460955989059d87de82e7f10e33",
     "95c306c17c4e6d3063590d9c3350092062a660ea46d71f18d7537721d61b6c17",
