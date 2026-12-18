@@ -14964,7 +14964,9 @@ fn test_stopped_group_casts_nothing_it_kept_or_deferred() -> rtos_block::Result<
     A child process casts one own notarize vote through the real controller
     path, signing journal and custody signer, and exits with code 77 at one
     cut point: inside the journal at a commit boundary, or right after the
-    vote was sent. This process then reopens the same database and journal,
+    controller requested publication (the vote handed to the receiver's send
+    interface; the receiver's own network handoff is not reached here). This
+    process then reopens the same database and journal,
     recovers, and checks the exact bytes, the signer calls of both processes
     and that no conflicting decision is signed (reference: the native pool
     replays a durable signed vote from its bytes without calling the signer,
@@ -14975,6 +14977,8 @@ fn test_stopped_group_casts_nothing_it_kept_or_deferred() -> rtos_block::Result<
 
 const VOTE_CUT_ROOT_ENV: &str = "RTOS_VOTE_CUT_ROOT";
 const VOTE_CUT_CHILD: &str = "session_processor::tests::vote_cut_point_child";
+/// How long one child may take to reach its cut before it is killed.
+const VOTE_CUT_CHILD_DEADLINE: Duration = Duration::from_secs(120);
 
 fn vote_cut_vote(hash: u8) -> crate::simplex_state::Vote {
     crate::simplex_state::Vote::Notarize(crate::simplex_state::NotarizeVote {
@@ -14993,18 +14997,20 @@ fn vote_cut_point_child() -> rtos_block::Result<()> {
     let outcome = processor.with_consensus_backend(|controller, backend| {
         controller.broadcast_vote_after_persist(backend, vote_cut_vote(0xa1))
     });
-    // Only the after-send cut gets here; every other cut exits in the journal.
+    // Only the publication-requested cut gets here; every other cut exits in
+    // the journal. The mock receiver records the vote handed to its send
+    // interface: publication was requested, nothing went to the network.
     assert_eq!(outcome, crate::consensus_controller::VoteCastOutcome::Submitted);
     let profile = h.description.opts().wire_profile;
-    let mut sent = Vec::new();
+    let mut requested = Vec::new();
     for action in receiver.drain_actions() {
         if let ReceiverAction::SendVote { vote } = action {
-            sent.push(profile.serialize(&vote.into_boxed())?);
+            requested.push(profile.serialize(&vote.into_boxed())?);
         }
     }
-    assert_eq!(sent.len(), 1, "the vote was sent once");
-    let mut file = fs::File::create(root.join("sent"))?;
-    std::io::Write::write_all(&mut file, &sent[0])?;
+    assert_eq!(requested.len(), 1, "publication was requested once");
+    let mut file = fs::File::create(root.join("publication-requested"))?;
+    std::io::Write::write_all(&mut file, &requested[0])?;
     file.sync_all()?;
     // Bypass every destructor, as a crash would.
     std::process::exit(77);
@@ -15017,8 +15023,8 @@ struct VoteCutOutcome {
     child_signatures: usize,
     /// Own journal records (intents and signed records) found at restart.
     journal_records: usize,
-    /// Whether the crashed process sent the vote.
-    sent: bool,
+    /// Whether the crashed process requested publication of the vote.
+    publication_requested: bool,
     /// Own votes recovered for local application.
     recovered: usize,
     /// Signatures the restarted process produced while recovering.
@@ -15047,19 +15053,41 @@ fn run_vote_cut(crash_at: Option<&str>) -> rtos_block::Result<VoteCutOutcome> {
     if let Some(point) = crash_at {
         child.env("RTOS_SIGNING_CRASH_AT", point);
     }
-    let output = child.output()?;
+    let stderr_path = root.join("child.stderr");
+    child
+        .stdin(std::process::Stdio::null())
+        .stdout(fs::File::create(root.join("child.stdout"))?)
+        .stderr(fs::File::create(&stderr_path)?);
+    let mut running = child.spawn()?;
+    let deadline = std::time::Instant::now() + VOTE_CUT_CHILD_DEADLINE;
+    let status = loop {
+        if let Some(status) = running.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let kill = running.kill();
+            let reaped = running.wait();
+            panic!(
+                "{crash_at:?}: the child did not reach its cut within {:?} and was killed \
+                 (kill {kill:?}, reaped {reaped:?}): {}",
+                VOTE_CUT_CHILD_DEADLINE,
+                fs::read_to_string(&stderr_path).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     assert_eq!(
-        output.status.code(),
+        status.code(),
         Some(77),
         "{crash_at:?}: the child must exit at its cut: {}",
-        String::from_utf8_lossy(&output.stderr)
+        fs::read_to_string(&stderr_path)?
     );
     let child_signatures = match fs::read_to_string(root.join("sign-count")) {
         Ok(count) => count.trim().parse::<usize>().map_err(|e| error!("sign-count: {e}"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
         Err(e) => return Err(e.into()),
     };
-    let sent = match fs::read(root.join("sent")) {
+    let requested = match fs::read(root.join("publication-requested")) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
@@ -15077,8 +15105,12 @@ fn run_vote_cut(crash_at: Option<&str>) -> rtos_block::Result<VoteCutOutcome> {
     let restart_signatures = h.signature_count();
 
     let profile = h.description.opts().wire_profile;
-    if let Some(sent) = &sent {
-        assert_eq!(recovered, vec![sent.clone()], "{crash_at:?}: the sent bytes are recovered");
+    if let Some(requested) = &requested {
+        assert_eq!(
+            recovered,
+            vec![requested.clone()],
+            "{crash_at:?}: the bytes handed for publication are recovered"
+        );
     }
     if let Some(bytes) = recovered.first() {
         // The same decision asked again returns the recovered bytes unsigned.
@@ -15094,7 +15126,7 @@ fn run_vote_cut(crash_at: Option<&str>) -> rtos_block::Result<VoteCutOutcome> {
     Ok(VoteCutOutcome {
         child_signatures,
         journal_records,
-        sent: sent.is_some(),
+        publication_requested: requested.is_some(),
         recovered: recovered.len(),
         restart_signatures,
         conflict_refused,
@@ -15108,8 +15140,11 @@ fn run_vote_cut(crash_at: Option<&str>) -> rtos_block::Result<VoteCutOutcome> {
 /// 3 signer returned, bytes not durable: the first signature never left the
 ///   process; recovery signs once more (a different, equally valid object),
 ///   and the decision cannot change.
-/// 4 signed bytes durable, not sent: recovered from the bytes, no signer call.
-/// 5 sent, no certificate yet: the recovered bytes equal the sent ones.
+/// 4 signed bytes durable, publication not requested: recovered from the
+///   bytes, no signer call.
+/// 5 publication requested (the vote handed to the receiver's send interface),
+///   no certificate yet: the recovered bytes equal the handed ones. This is not
+///   the post-send cut: the receiver's network handoff is not reached here.
 ///
 /// Ignored in the parallel suite only because it spawns processes: a child
 /// inherits, between fork and exec, the flock descriptions other tests hold at
@@ -15123,15 +15158,20 @@ fn vote_cut_point_matrix_recovers_exact_bytes_and_refuses_conflicts() -> rtos_bl
     if env::var(VOTE_CUT_ROOT_ENV).is_ok() {
         return Ok(());
     }
-    let outcome =
-        |child_signatures, journal_records, sent, recovered, restart_signatures| VoteCutOutcome {
+    let outcome = |child_signatures,
+                   journal_records,
+                   publication_requested,
+                   recovered,
+                   restart_signatures| {
+        VoteCutOutcome {
             child_signatures,
             journal_records,
-            sent,
+            publication_requested,
             recovered,
             restart_signatures,
             conflict_refused: journal_records > 0,
-        };
+        }
+    };
     for (cut, crash_at, expected) in [
         ("1 before intent", Some("before_intent"), outcome(0, 0, false, 0, 0)),
         ("2 intent durable", Some("after_intent"), outcome(0, 1, false, 1, 1)),
@@ -15139,7 +15179,7 @@ fn vote_cut_point_matrix_recovers_exact_bytes_and_refuses_conflicts() -> rtos_bl
         ("3 signer returned", Some("after_sign"), outcome(1, 1, false, 1, 1)),
         ("3 bytes not durable", Some("before_signed"), outcome(1, 1, false, 1, 1)),
         ("4 bytes durable", Some("after_signed"), outcome(1, 1, false, 1, 0)),
-        ("5 sent", None, outcome(1, 1, true, 1, 0)),
+        ("5 publication requested", None, outcome(1, 1, true, 1, 0)),
     ] {
         let observed = run_vote_cut(crash_at)?;
         eprintln!("VOTE_CUT cut={cut:?} crash_at={crash_at:?} {observed:?}");
