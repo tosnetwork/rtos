@@ -77,6 +77,9 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 #[cfg(test)]
+#[path = "tests/test_deferred_transit_lt.rs"]
+mod deferred_transit_lt_tests;
+#[cfg(test)]
 #[path = "tests/test_extra_flags.rs"]
 mod extra_flags_tests;
 #[cfg(test)]
@@ -295,6 +298,13 @@ impl ValidateBase {
             .ok_or_else(|| error!("Next state is not initialized in validator query"))?
             .state()
     }
+}
+
+/// Whether a deferred transit's emitted_lt lies in the block's logical time
+/// range: from start_lt, and strictly below end_lt, as the reference checks
+/// it for msg_export_deferred_tr.
+fn deferred_transit_emitted_in_block(emitted_lt: u64, start_lt: u64, end_lt: u64) -> bool {
+    emitted_lt >= start_lt && emitted_lt < end_lt
 }
 
 /// Reserved `extra_flags` bits of inbound and imported internal messages: from
@@ -4400,7 +4410,11 @@ impl ValidateQuery {
                         does not have emitted_lt in MsgEnvelope",
                     )
                 };
-                if emitted_lt < base.info.start_lt() || emitted_lt > base.info.end_lt() {
+                if !deferred_transit_emitted_in_block(
+                    emitted_lt,
+                    base.info.start_lt(),
+                    base.info.end_lt(),
+                ) {
                     reject_query!(
                         "emitted_lt for msg_export_deferred_tr with key {key:x} \
                         is not between start and end lt of the block"
