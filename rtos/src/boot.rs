@@ -489,7 +489,7 @@ pub(crate) async fn download_start_blocks_and_states(
     // Whole states and split parts can stay on disk during import. Only the
     // split header needs a contiguous buffer for Merkle proof reconstruction.
     let mut cells_index = Vec::new();
-    let mut part_root_hashes = vec![];
+    let mut parts = Vec::new();
     let mut handle_index = 0;
     for (id, part_hash, _) in &downloads {
         log::info!(target: "boot", "applying state {}", id);
@@ -498,11 +498,7 @@ pub(crate) async fn download_start_blocks_and_states(
             let expected_root = part_hash
                 .as_ref()
                 .ok_or_else(|| error!("No authenticated part root for {}", id))?;
-            let root;
-            (root, cells_index) = engine
-                .apply_downloaded_persistent_state_part(id, expected_root, cells_index)
-                .await?;
-            part_root_hashes.push(root.repr_hash().clone());
+            parts.push((id.clone(), expected_root.clone()));
         } else {
             if handles.is_empty() {
                 fail!("INTERNAL ERROR: no handle for persistent state {}", id);
@@ -526,6 +522,9 @@ pub(crate) async fn download_start_blocks_and_states(
             }
             let state_hash = states_hashes.remove(0);
 
+            if matches!(id, PersistentStatePartId::WholeState(_)) && !parts.is_empty() {
+                fail!("Persistent state parts are missing their split header before {}", id);
+            }
             if retained_state(handle).is_some() {
                 // The stored state and its file were authenticated by the
                 // import that set both flags; only its root is checked again.
@@ -539,17 +538,21 @@ pub(crate) async fn download_start_blocks_and_states(
                     .await?;
             } else {
                 let header_boc = load_split_state_header(engine, id).await?;
-                engine
-                    .apply_persistent_state_header(
+                cells_index = engine
+                    .apply_downloaded_split_persistent_state(
                         handle,
                         &state_hash,
-                        &part_root_hashes,
+                        &parts,
                         Arc::new(header_boc),
+                        cells_index,
                     )
                     .await?;
-                part_root_hashes.clear();
+                parts.clear();
             }
         };
+    }
+    if !parts.is_empty() {
+        fail!("Persistent state parts are missing their split header");
     }
 
     // The downloaded masterchain state is admitted before anything is marked

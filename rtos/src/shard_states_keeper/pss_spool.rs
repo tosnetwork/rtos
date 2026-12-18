@@ -4,27 +4,29 @@ use std::{
     fs::File,
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
 };
-use storage::{
-    dynamic_boc_rc_db::AsyncCellsStorageAdapter,
-    types::{
-        deserialize_stored_cell, serialize_stored_cell, validate_stored_cell_layout,
-        STORED_CELL_MAX_RAW_LEN,
-    },
+use storage::types::{
+    deserialize_stored_cell, serialize_stored_cell, validate_stored_cell_layout,
+    STORED_CELL_MAX_RAW_LEN,
 };
 
-const MAX_SPOOL_BYTES: u64 = 96 << 30;
+pub(super) const MAX_SPOOL_BYTES: u64 = 96 << 30;
 const BUFFER_BYTES: usize = 64 * 1024;
+const REPLAY_BATCH_CELLS: usize = 4096;
 
 /// The staging file is private to the import. The live cell writer only sees
 /// records from this type, after the reconstructed root has been verified.
 pub(super) struct VerifiedPssSpool {
     root: Cell,
-    cells: StagedCells,
+    file: File,
+    records: usize,
+    bytes: u64,
+    loader: CellLoader,
 }
 
 struct StagedCells {
     writer: RefCell<BufWriter<File>>,
     size: u64,
+    maximum_size: u64,
     offsets: Vec<u64>,
     index: Vec<(UInt256, u16)>,
     loader: CellLoader,
@@ -38,10 +40,12 @@ impl VerifiedPssSpool {
         loader: CellLoader,
         expected_root: &UInt256,
         stop: &dyn Fn() -> bool,
-    ) -> Result<Self> {
+        maximum_size: u64,
+    ) -> Result<(Self, Vec<(UInt256, u16)>)> {
         let mut cells = StagedCells {
             writer: RefCell::new(BufWriter::with_capacity(BUFFER_BYTES, scratch)),
             size: 0,
+            maximum_size,
             offsets: Vec::new(),
             index,
             loader,
@@ -53,37 +57,67 @@ impl VerifiedPssSpool {
         if root.repr_hash() != expected_root {
             fail!("Root {:x} differs from expected {:x}", root.repr_hash(), expected_root);
         }
-        Ok(Self { root, cells })
+        let StagedCells { writer, mut index, loader, size, .. } = cells;
+        let records = index.len();
+        index.clear();
+        let file = writer.into_inner().into_inner().map_err(|error| error.into_error())?;
+        Ok((Self { root, file, records, bytes: size, loader }, index))
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
     }
 
     pub(super) fn replay(
         self,
-        storage: &AsyncCellsStorageAdapter,
+        mut stage: impl FnMut(u32, Cell) -> Result<()>,
         check_stop: &dyn Fn() -> Result<()>,
-    ) -> Result<(Cell, Vec<(UInt256, u16)>)> {
-        let StagedCells { writer, offsets, mut index, loader, .. } = self.cells;
-        drop(offsets);
-        let mut file = writer.into_inner().into_inner().map_err(|error| error.into_error())?;
+    ) -> Result<Cell> {
+        let Self { root, mut file, records, loader, .. } = self;
         file.seek(SeekFrom::Start(0))?;
         let mut reader = BufReader::with_capacity(BUFFER_BYTES, file);
-        for (i, (hash, _)) in index.iter().enumerate().rev() {
+        for i in (0..records).rev() {
             check_stop()?;
-            storage.enqueue_verified_cell(i as u32, read_record(&mut reader, hash, &loader)?)?;
+            stage(i as u32, read_record(&mut reader, &loader)?)?;
         }
-        index.clear();
-        Ok((self.root, index))
+        Ok(root)
+    }
+
+    pub(super) fn replay_batches(
+        self,
+        mut stage: impl FnMut(&[Cell]) -> Result<()>,
+        check_stop: &dyn Fn() -> Result<()>,
+    ) -> Result<Cell> {
+        let mut batch = Vec::with_capacity(REPLAY_BATCH_CELLS);
+        let root = self.replay(
+            |_, cell| {
+                batch.push(cell);
+                if batch.len() == REPLAY_BATCH_CELLS {
+                    stage(&batch)?;
+                    batch.clear();
+                }
+                Ok(())
+            },
+            check_stop,
+        )?;
+        if !batch.is_empty() {
+            stage(&batch)?;
+        }
+        Ok(root)
     }
 }
 
-fn read_record(reader: &mut impl Read, hash: &UInt256, loader: &CellLoader) -> Result<Cell> {
+fn read_record(reader: &mut impl Read, loader: &CellLoader) -> Result<Cell> {
     let mut len = [0; 2];
     reader.read_exact(&mut len)?;
     let len = u16::from_le_bytes(len) as usize;
+    let mut hash = [0; 32];
+    reader.read_exact(&mut hash)?;
     let mut data = [0; STORED_CELL_MAX_RAW_LEN];
     let data = data.get_mut(..len).ok_or_else(|| error!("Oversized staged state cell"))?;
     reader.read_exact(data)?;
     validate_stored_cell_layout(data)?;
-    deserialize_stored_cell(hash, data, loader)
+    deserialize_stored_cell(&UInt256::from(hash), data, loader)
 }
 
 impl CellsTempStorage for StagedCells {
@@ -107,19 +141,24 @@ impl CellsTempStorage for StagedCells {
             .ok_or_else(|| error!("Missing staged cell record"))?;
         let mut writer = self.writer.borrow_mut();
         writer.seek(SeekFrom::Start(offset))?;
-        let result = read_record(writer.get_mut(), &hash, &self.loader);
+        let result = read_record(writer.get_mut(), &self.loader);
         writer.seek(SeekFrom::Start(self.size))?;
-        result
+        let cell = result?;
+        if cell.repr_hash() != &hash {
+            fail!("Staged cell record differs from its index");
+        }
+        Ok(cell)
     }
 
     fn store_cell(&mut self, index: u32, cell: &Cell) -> Result<()> {
         let data = serialize_stored_cell(cell)?;
-        let next = self.size + 2 + data.len() as u64;
-        if next > MAX_SPOOL_BYTES {
-            fail!("Persistent state spool exceeds {MAX_SPOOL_BYTES} bytes");
+        let next = self.size + 2 + 32 + data.len() as u64;
+        if next > self.maximum_size {
+            fail!("Persistent state spool exceeds the remaining {} bytes", self.maximum_size);
         }
         let writer = self.writer.get_mut();
         writer.write_all(&u16::try_from(data.len())?.to_le_bytes())?;
+        writer.write_all(cell.repr_hash().as_slice())?;
         writer.write_all(&data)?;
         self.index[index as usize] = (cell.repr_hash().clone(), cell.repr_depth());
         self.offsets[index as usize] = self.size + 1;
@@ -152,16 +191,17 @@ mod tests {
             let no_live_cell: CellLoader = Arc::new(|hash| {
                 fail!("Read of {hash:x} must not reach the live DB during verification")
             });
-            let staged = VerifiedPssSpool::read(
+            let (staged, _) = VerifiedPssSpool::read(
                 &mut Cursor::new(bytes),
                 tempfile::tempfile()?,
                 Vec::new(),
                 no_live_cell.clone(),
                 expected.repr_hash(),
                 &|| false,
+                MAX_SPOOL_BYTES,
             )?;
             assert_eq!(staged.root.repr_hash(), expected.repr_hash());
-            assert!(staged.cells.size > 0);
+            assert!(staged.records > 0);
             let wrong_root = UInt256::default();
             let error = VerifiedPssSpool::read(
                 &mut Cursor::new(bytes),
@@ -170,6 +210,7 @@ mod tests {
                 no_live_cell,
                 &wrong_root,
                 &|| false,
+                MAX_SPOOL_BYTES,
             )
             .err()
             .expect("A mismatched root must never produce a replayable spool");
@@ -196,6 +237,7 @@ mod tests {
             no_live_cell,
             root.repr_hash(),
             &|| false,
+            MAX_SPOOL_BYTES,
         )
         .err()
         .expect("an unreachable cell must never produce a replayable spool");

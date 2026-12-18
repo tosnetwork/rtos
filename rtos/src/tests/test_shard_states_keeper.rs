@@ -212,6 +212,59 @@ async fn test_snapshot_cache_and_merge_require_authenticated_state_identity() ->
     Ok(())
 }
 
+/// A downloaded state that authenticates against its expected root but is
+/// refused afterwards must not leave cell references without an owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_refused_downloaded_state_leaves_no_unowned_cells() -> Result<()> {
+    use crate::collator_test_bundle::create_block_handle_storage;
+    use rtos_block::write_boc;
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let engine = TestEngine::new_db_dir(dir.path().to_str().unwrap(), None).await?;
+    let stopper = Arc::new(Stopper::new());
+    let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+    let handles = create_block_handle_storage(None)?;
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        42,
+        UInt256::from([7; 32]),
+        UInt256::from([8; 32]),
+    );
+    let handle =
+        handles.create_handle(id.clone(), storage::types::BlockMeta::default(), None)?.unwrap();
+
+    // The file is the expected root, but that root is a state of another shard.
+    let mut foreign = ShardStateUnsplit::with_ident(ShardIdent::full(0));
+    foreign.set_seq_no(42);
+    let root = foreign.serialize()?;
+    assert!(root.references_count() > 0);
+    let part = PersistentStatePartId::WholeState(id.clone());
+    let mut file = engine.db.shard_state_persistent_write_obj(&part)?;
+    file.write_all(&write_boc(&root)?)?;
+    engine.db.finalize_shard_state_persistent(&part, file)?;
+
+    let error = keeper
+        .store_downloaded_state(&handle, root.repr_hash(), Vec::new())
+        .await
+        .err()
+        .expect("a state of another shard must be refused");
+    log::info!("refused: {error}");
+    assert!(!handle.has_state());
+    let mut leaked = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(cell) = stack.pop() {
+        if engine.db.load_cell(cell.repr_hash()).is_ok() {
+            leaked.push(cell.repr_hash().clone());
+        }
+        stack.extend(cell.clone_references()?);
+    }
+    assert_eq!(leaked, Vec::<UInt256>::new(), "cells of the refused state stay referenced");
+
+    stopper.set_stop();
+    engine.db.stop_states_db().await.unwrap();
+    Ok(())
+}
+
 #[test]
 fn test_split_pss_native_epoch5_omits_empty_prefixes() -> Result<()> {
     // Original unmodified epoch-5 MC248300 / WC249420 archive files.
