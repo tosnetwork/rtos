@@ -871,3 +871,194 @@ async fn retired_observer_groups_record_their_own_namespace_without_a_fence() ->
     }
     teardown(manager).await
 }
+
+/// A node configuration directory as the engine reads it at startup: a private
+/// key directory, published seed files and `config.json` with its
+/// `pq_consensus` binding.
+struct ConfigDir(tempfile::TempDir);
+
+impl ConfigDir {
+    fn new() -> Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+        Ok(Self(dir))
+    }
+    /// Publish `seed` as an ML-DSA-44 consensus key file in the reference format.
+    fn publish(&self, name: &str, seed: u8) -> Result<std::path::PathBuf> {
+        let path = self.0.path().join(name);
+        rtos_pq_consensus::write_consensus_key_seed(
+            &path,
+            rtos_block::MLDSA44_ALGORITHM_ID,
+            &[seed; 32],
+        )?;
+        Ok(path)
+    }
+    fn bind(&self, validator_id: &UInt256, key_file: &std::path::Path) -> Result<()> {
+        let config = serde_json::json!({ "pq_consensus": {
+            "@type": "engine.validator.pqConsensus",
+            "validator_id": base64_encode(validator_id.as_slice()),
+            "consensus_key_file": key_file,
+        }});
+        std::fs::write(
+            self.0.path().join(crate::pq_consensus_config::NODE_CONFIG_FILE_NAME),
+            serde_json::to_vec(&config)?,
+        )?;
+        Ok(())
+    }
+    /// The engine's startup load of this directory.
+    fn load(&self) -> Result<Option<crate::pq_consensus_config::LoadedPqConsensus>> {
+        crate::pq_consensus_config::load_pq_consensus_from_dir(
+            self.0.path(),
+            crate::pq_consensus_config::pq_custody_now(),
+        )
+    }
+    fn refusal(&self) -> Result<String> {
+        match self.load() {
+            Ok(_) => fail!("the startup load accepted the configuration"),
+            Err(error) => Ok(error.to_string()),
+        }
+    }
+}
+
+/// One manager pass over a committee of `ours` and `theirs` with the custody
+/// the engine loaded from `dir`. Returns every group's signer.
+async fn groups_with_loaded_custody(
+    ours: &Member,
+    theirs: &Member,
+    custody: Arc<PqCustodyShared>,
+) -> Result<Vec<Option<simplex::SessionSigner>>> {
+    let fixture = build_fixture(&[ours, theirs], &[], 1, Some(custody), &[ours, theirs]).await?;
+    let mut manager = manager_of(&fixture);
+    update(&mut manager, &fixture.state).await;
+    let signers = manager
+        .current_sessions
+        .values()
+        .chain(manager.future_sessions.values())
+        .map(|group| group.consensus_signer())
+        .collect();
+    teardown(manager).await?;
+    Ok(signers)
+}
+
+/// From the node configuration file to the group signer: the engine's startup
+/// load opens the configured seed file under its permission checks, binds the
+/// key it derives to the configured validator identity, and the validator
+/// manager signs only where the committee records exactly that identity with
+/// exactly that key. Any other identity, a file holding another key, or a seed
+/// file or directory that fails its permission, path or owner check fails
+/// closed: no signer, or no startup.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn configured_custody_file_binds_its_key_to_the_runtime_identity_and_fails_closed(
+) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let ours = Member::new(0x90, 0)?;
+    let theirs = Member::new(0x91, 0)?;
+
+    // Bound: the configured file's key and identity sign our groups.
+    let dir = ConfigDir::new()?;
+    let key_file = dir.publish("consensus.key", 0x90)?;
+    dir.bind(&ours.validator_id, &key_file)?;
+    let loaded = dir.load()?.ok_or_else(|| error!("no custody loaded"))?;
+    anyhow::ensure!(loaded.config.validator_id == ours.validator_id);
+    let file_key_id = *loaded
+        .key_ids_by_file
+        .get(&key_file)
+        .ok_or_else(|| error!("the configured file has no derived key"))?;
+    anyhow::ensure!(file_key_id == *ours.store.consensus_key().key_id.as_array());
+    let held = loaded
+        .custody
+        .read(|custody| custody.held_keys(&ours.validator_id))
+        .remove(&file_key_id)
+        .ok_or_else(|| error!("the file's key is not held for the configured identity"))?;
+    let signers = groups_with_loaded_custody(&ours, &theirs, loaded.custody.clone()).await?;
+    anyhow::ensure!(signers.len() >= 2, "expected current and future groups");
+    for signer in &signers {
+        let signer = signer.as_ref().ok_or_else(|| error!("a member group has no signer"))?;
+        anyhow::ensure!(signer.validator() == &ours.validator_id);
+        anyhow::ensure!(
+            Arc::ptr_eq(signer.store(), &held.store),
+            "the signer is not the store loaded from the configured file"
+        );
+        anyhow::ensure!(signer.descriptor().pq_key() == Some(ours.store.consensus_key()));
+    }
+    drop((signers, held, loaded));
+
+    // Identity mismatch: the same file bound to an identity outside the
+    // committee, or to another member whose descriptor records another key.
+    for (what, validator) in [
+        ("outside identity", UInt256::from([0x92; 32])),
+        ("other member", theirs.validator_id.clone()),
+    ] {
+        let dir = ConfigDir::new()?;
+        let key_file = dir.publish("consensus.key", 0x90)?;
+        dir.bind(&validator, &key_file)?;
+        let loaded = dir.load()?.ok_or_else(|| error!("{what}: no custody loaded"))?;
+        let signers = groups_with_loaded_custody(&ours, &theirs, loaded.custody.clone()).await?;
+        anyhow::ensure!(signers.iter().all(Option::is_none), "{what}: a group got a signer");
+        anyhow::ensure!(signers.is_empty(), "{what}: a group was created");
+    }
+
+    // Path mismatch: our identity bound to a file that holds another key (the
+    // other member's), so the key the set records for us is not held.
+    {
+        let dir = ConfigDir::new()?;
+        let key_file = dir.publish("consensus.key", 0x91)?;
+        dir.bind(&ours.validator_id, &key_file)?;
+        let loaded = dir.load()?.ok_or_else(|| error!("no custody loaded"))?;
+        let signers = groups_with_loaded_custody(&ours, &theirs, loaded.custody.clone()).await?;
+        anyhow::ensure!(signers.is_empty(), "a file holding another key made this node a member");
+    }
+
+    // Permission, path and owner refusals stop startup before any custody.
+    let refusals: [(&str, &str); 6] = [
+        ("group-readable seed", "group or world permission bits"),
+        ("world-readable seed", "group or world permission bits"),
+        ("group-writable directory", "writable by group or others"),
+        ("symlinked seed", "without following a symlink"),
+        ("missing seed", "without following a symlink"),
+        ("seed of another owner", "owned by another user"),
+    ];
+    for (what, reason) in refusals {
+        let dir = ConfigDir::new()?;
+        let key_file = dir.publish("consensus.key", 0x90)?;
+        let configured = match what {
+            "group-readable seed" => {
+                std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o640))?;
+                key_file
+            }
+            "world-readable seed" => {
+                std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o604))?;
+                key_file
+            }
+            "group-writable directory" => {
+                std::fs::set_permissions(dir.0.path(), std::fs::Permissions::from_mode(0o770))?;
+                key_file
+            }
+            "symlinked seed" => {
+                let link = dir.0.path().join("link.key");
+                std::os::unix::fs::symlink(&key_file, &link)?;
+                link
+            }
+            "missing seed" => dir.0.path().join("absent.key"),
+            _ => {
+                // A system file owned by another user, in a directory only its
+                // owner can write: refused at the owner check, before any byte
+                // is read as a seed.
+                use std::os::unix::fs::MetadataExt;
+                let path = std::path::PathBuf::from("/etc/passwd");
+                // SAFETY: geteuid has no inputs or memory effects.
+                anyhow::ensure!(std::fs::metadata(&path)?.uid() != unsafe { libc::geteuid() });
+                path
+            }
+        };
+        dir.bind(&ours.validator_id, &configured)?;
+        let refused = dir.refusal()?;
+        anyhow::ensure!(refused.contains(reason), "{what}: {refused}");
+        anyhow::ensure!(
+            refused.contains(&configured.display().to_string()),
+            "{what}: the refusal names the configured path: {refused}"
+        );
+    }
+    Ok(())
+}

@@ -95,3 +95,6 @@ impl From<KeyFileError> for Error {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod signing_domain_tests;
