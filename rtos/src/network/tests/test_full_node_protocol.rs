@@ -3,7 +3,9 @@
 //! fixed C++ baseline (data/fullnode-proto/out-*.txt). Each line there is
 //! "<section> <key> <value>"; no expected value in this file is hand-written.
 use super::*;
+use crate::shard_state::ShardStateStuff;
 use rtos_api::WireProfile;
+use rtos_block::UInt256;
 
 pub(super) fn cpp_lines(file: &'static str) -> impl Iterator<Item = (&'static str, &'static str)> {
     file.lines().filter_map(|line| {
@@ -125,6 +127,7 @@ pub(super) struct StoredBlock {
     pub has_data: bool,
     pub has_proof: bool,
     pub has_link: bool,
+    pub key_block: bool,
     pub data_error: bool,
     pub next: Option<BlockIdExt>,
 }
@@ -138,6 +141,7 @@ pub(super) struct MemoryBlocks {
     state: std::sync::Mutex<Option<(BlockIdExt, Vec<u8>, &'static str)>>,
     // The first block stands for the last applied masterchain block.
     last_mc: Option<Arc<BlockIdExt>>,
+    pub(super) key_provider_state: std::sync::Mutex<Option<(BlockIdExt, Arc<ShardStateStuff>)>>,
     // Broadcasts the listener handed over.
     pub ext_messages: std::sync::Mutex<Vec<Vec<u8>>>,
     pub finality: std::sync::atomic::AtomicUsize,
@@ -156,7 +160,13 @@ impl MemoryBlocks {
         for (index, (id, block)) in blocks.iter().enumerate() {
             // The first block stands for a recent masterchain head, which lets
             // the listener process broadcasts.
-            let meta = if index == 0 {
+            let meta = if block.key_block {
+                use rtos_block::Deserializable;
+                let block = rtos_block::Block::construct_from_bytes(&block.data).unwrap();
+                let meta = storage::types::BlockMeta::from_block(&block).unwrap();
+                assert!(block.read_info().unwrap().key_block());
+                meta
+            } else if index == 0 {
                 storage::types::BlockMeta::with_data(0, unix_now(), 0, 0, 0)
             } else {
                 storage::types::BlockMeta::default()
@@ -182,6 +192,7 @@ impl MemoryBlocks {
             blocks: blocks.into_iter().collect(),
             state: Default::default(),
             last_mc,
+            key_provider_state: Default::default(),
             ext_messages: Default::default(),
             finality: Default::default(),
             #[cfg(feature = "telemetry")]
@@ -197,6 +208,14 @@ impl MemoryBlocks {
 
 #[async_trait::async_trait]
 impl EngineOperations for MemoryBlocks {
+    async fn key_block_provider_view(&self) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
+        self.key_provider_state
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| error!("Key blocks not ready"))
+    }
+
     fn load_block_handle(&self, id: &BlockIdExt) -> Result<Option<Arc<BlockHandle>>> {
         Ok(self.handles.get(id).cloned())
     }
@@ -318,6 +337,7 @@ pub(super) fn cpp_chain(
             has_data: true,
             has_proof: true,
             has_link: true,
+            key_block: false,
             data_error: false,
             next: None,
         };
@@ -428,6 +448,7 @@ async fn single_block_sender_matches_the_reference_sender() {
             has_data: true,
             has_proof: true,
             has_link: true,
+            key_block: false,
             data_error: false,
             next: Some(ids[1].clone()),
         };
@@ -695,6 +716,83 @@ fn key_block_answers_follow_the_reference_requester() {
             Err(_) => assert!(!ok, "{key} must be accepted"),
         }
     }
+
+    let answer = || {
+        WireProfile::T0
+            .deserialize_value::<KeyBlocks>(&hex_bytes(cpp_value(CPP_TL, "keyBlocks.10")))
+            .unwrap()
+    };
+    // The native requester queues every ID for proof retrieval, including
+    // replies longer than the native provider's usual eight-ID limit.
+    let mut many = answer().only();
+    many.blocks = (0..9)
+        .map(|offset| {
+            let mut id = many.blocks[0].clone();
+            id.seq_no += offset;
+            id
+        })
+        .collect();
+    let expected = many.blocks.clone();
+    let profile = WireProfile::T0;
+    let wire = profile.serialize(&many.into_boxed()).unwrap();
+    let decoded = profile.deserialize_value::<KeyBlocks>(&wire).unwrap();
+    assert_eq!(next_key_block_ids(decoded).unwrap(), expected);
+
+    let mut empty = answer().only();
+    empty.blocks.clear();
+    assert!(next_key_block_ids(empty.into_boxed()).unwrap().is_empty());
+}
+
+#[test]
+fn key_block_provider_follows_the_native_frontier_matrix() -> Result<()> {
+    let id = |seqno| {
+        BlockIdExt::with_params(
+            ShardIdent::masterchain(),
+            seqno,
+            UInt256::from_be_bytes(&[1]),
+            UInt256::from_be_bytes(&[2]),
+        )
+    };
+    let genesis = id(0);
+    let mut past = rtos_block::OldMcBlocksInfo::default();
+    past.add_fake_id(0, true)?;
+    past.add_fake_id(3, true)?;
+    past.add_fake_id(5, false)?;
+    let current = id(7);
+    let peek = id(10);
+    let cases = [
+        (&genesis, &genesis, None, 3, Vec::new(), true),
+        (&genesis, &peek, Some(&current), 3, vec![id(3), id(7)], true),
+        (&genesis, &peek, Some(&current), 2, vec![id(3), id(7)], false),
+        (&genesis, &peek, Some(&current), 0, Vec::new(), false),
+        (&current, &current, Some(&current), 1, Vec::new(), true),
+        (&current, &peek, Some(&current), 1, Vec::new(), true),
+        (&peek, &peek, Some(&current), 1, Vec::new(), true),
+        (&id(11), &peek, Some(&current), 1, Vec::new(), true),
+    ];
+    for (start, tip, applied, limit, expected, incomplete) in cases {
+        let received =
+            FullNodeOverlayService::key_blocks_from_state(start, tip, applied, &past, limit)?
+                .only();
+        assert_eq!(received.blocks, expected, "{start} against {tip} with limit {limit}");
+        assert_eq!(bool::from(received.incomplete), incomplete);
+        assert!(!bool::from(received.error));
+    }
+
+    let mut wrong_root = peek.clone();
+    wrong_root.root_hash = UInt256::from([3; 32]);
+    let mut wrong_file = peek.clone();
+    wrong_file.file_hash = UInt256::from([3; 32]);
+    let mut wrong_shard = id(3);
+    wrong_shard.shard_id = ShardIdent::with_tagged_prefix(-1, 0x4000_0000_0000_0000)?;
+    for wrong in [&wrong_root, &wrong_file, &wrong_shard, &id(5), &id(8)] {
+        assert!(
+            FullNodeOverlayService::key_blocks_from_state(wrong, &peek, Some(&current), &past, 1,)
+                .is_err(),
+            "{wrong} is not the expected key block"
+        );
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------ A3-12 admission

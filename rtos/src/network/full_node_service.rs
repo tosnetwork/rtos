@@ -47,8 +47,8 @@ use rtos_api::{
     AnyBoxedSerialize, IntoBoxed, TLObject,
 };
 use rtos_block::{
-    error, fail, lz4_compress, read_single_root_boc, BlockIdExt, BocFlags, BocWriter, Result,
-    ShardIdent,
+    error, fail, lz4_compress, read_single_root_boc, BlockIdExt, BocFlags, BocWriter,
+    OldMcBlocksInfo, Result, ShardIdent,
 };
 use std::{cmp::min, fmt::Debug, sync::Arc};
 use storage::{block_handle_db::BlockHandle, types::PersistentStatePartId};
@@ -289,47 +289,64 @@ impl FullNodeOverlayService {
         .into_boxed()
     }
 
-    async fn get_next_key_block_ids_(
-        &self,
+    fn key_blocks_from_state(
         start_block_id: &BlockIdExt,
+        known_key: &BlockIdExt,
+        current_key: Option<&BlockIdExt>,
+        prev_blocks: &OldMcBlocksInfo,
         limit: usize,
     ) -> Result<KeyBlocks> {
         if !start_block_id.shard().is_masterchain() {
             fail!("Given block {} doesn't belong master chain", start_block_id);
         }
-
-        let last_mc_state = match self.engine.load_last_applied_mc_block_id()? {
-            Some(block_id) if start_block_id.seq_no() < block_id.seq_no() => {
-                self.engine.load_state(&block_id).await?
+        if start_block_id.seq_no() >= known_key.seq_no() {
+            if start_block_id.seq_no() == known_key.seq_no() && start_block_id != known_key {
+                fail!("Given key block {start_block_id} differs from the known key {known_key}");
             }
-            _ => {
-                return Ok(ton_node::keyblocks::KeyBlocks {
-                    blocks: Vec::new(),
-                    incomplete: false.into(),
-                    error: true.into(),
-                }
-                .into_boxed())
+            return Ok(Self::build_next_key_blocks_answer(Vec::new(), limit != 0, false));
+        }
+        if start_block_id.seq_no() != 0 && current_key != Some(start_block_id) {
+            let previous = prev_blocks.get_prev_key_block(start_block_id.seq_no())?;
+            if previous.map(|key| key.master_block_id().1).as_ref() != Some(start_block_id) {
+                fail!("Given block {start_block_id} is not an applied key block");
             }
-        };
-        let prev_blocks = &last_mc_state.shard_state_extra()?.prev_blocks;
-
-        if start_block_id.seq_no != 0 {
-            // check if start block is key-block
-            prev_blocks.check_key_block(start_block_id, Some(true))?;
         }
 
-        let mut ids = vec![];
+        let mut ids = Vec::new();
         let mut seq_no = start_block_id.seq_no();
-        while let Some(id) = prev_blocks.get_next_key_block(seq_no + 1)? {
-            seq_no = id.seq_no;
-            let ext_id = id.master_block_id().1;
-            ids.push(ext_id);
-            if ids.len() == limit {
+        for _ in 0..limit {
+            let Some(after) = seq_no.checked_add(1) else {
+                break;
+            };
+            if let Some(next) = prev_blocks.get_next_key_block(after)? {
+                seq_no = next.seq_no;
+                ids.push(next.master_block_id().1);
+            } else {
+                // Native's historical dictionary excludes the state block itself.
+                if let Some(current) = current_key.filter(|id| id.seq_no() >= after) {
+                    ids.push(current.clone());
+                }
                 break;
             }
         }
         let incomplete = ids.len() < limit;
         Ok(Self::build_next_key_blocks_answer(ids, incomplete, false))
+    }
+
+    async fn get_next_key_block_ids_(
+        &self,
+        start_block_id: &BlockIdExt,
+        limit: usize,
+    ) -> Result<KeyBlocks> {
+        let (known_key, state) = self.engine.key_block_provider_view().await?;
+        let extra = state.shard_state_extra()?;
+        Self::key_blocks_from_state(
+            start_block_id,
+            &known_key,
+            extra.after_key_block.then_some(state.block_id()),
+            &extra.prev_blocks,
+            limit,
+        )
     }
 
     // tonNode.getNextKeyBlockIds block:tonNode.blockIdExt max_size:int = tonNode.KeyBlocks;

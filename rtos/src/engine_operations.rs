@@ -551,6 +551,10 @@ impl EngineOperations for Engine {
         }
     }
 
+    async fn key_block_provider_view(&self) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
+        Engine::key_block_provider_view(self).await
+    }
+
     fn served_masterchain_cache(&self) -> Option<&crate::served_masterchain::ServedMasterchain> {
         Some(&self.served_masterchain)
     }

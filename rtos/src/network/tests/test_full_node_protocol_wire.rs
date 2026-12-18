@@ -679,6 +679,9 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
     };
     let predecessor = block_id(0, zero);
     let successor = block_id(1, block);
+    let key_block = include_bytes!("../../tests/static/test_master_block_proof/key_block__3082181");
+    let key_proof = include_bytes!("../../tests/static/test_master_block_proof/key_proof__3082181");
+    let key_id = block_id(3_082_181, key_block);
     let chain = vec![
         (predecessor.clone(), StoredBlock { next: Some(successor.clone()), ..Default::default() }),
         (
@@ -691,12 +694,24 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
                 ..Default::default()
             },
         ),
+        (
+            key_id.clone(),
+            StoredBlock {
+                data: key_block.to_vec(),
+                proof: key_proof.to_vec(),
+                has_data: true,
+                has_proof: true,
+                key_block: true,
+                ..Default::default()
+            },
+        ),
     ];
     let mut link_only = chain.clone();
-    let entry = &mut link_only[1].1;
-    entry.link = std::mem::take(&mut entry.proof);
-    entry.has_proof = false;
-    entry.has_link = true;
+    for (_, entry) in &mut link_only[1..] {
+        entry.link = std::mem::take(&mut entry.proof);
+        entry.has_proof = false;
+        entry.has_link = true;
+    }
     let from =
         wire_node("wire_startup_probe_from", 4650, &shard, Arc::new(MemoryBlocks::new(link_only)))
             .await;
@@ -723,6 +738,37 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
         assert_eq!(downloaded.id(), &successor);
         assert_eq!(proof.id(), &successor);
         assert!(!proof.is_link());
+        let full = from.full.download_block_proof(&successor, false, false).await.unwrap();
+        assert_eq!(full.id(), &successor);
+        assert!(!full.is_link());
+        let link = to.full.download_block_proof(&successor, true, false).await.unwrap();
+        assert_eq!(link.id(), &successor);
+        assert!(link.is_link());
+        assert_eq!(full.data(), link.data());
+        let key_full = from.full.download_block_proof(&key_id, false, true).await.unwrap();
+        assert_eq!(key_full.id(), &key_id);
+        assert!(!key_full.is_link());
+        let key_link = to.full.download_block_proof(&key_id, true, true).await.unwrap();
+        assert_eq!(key_link.id(), &key_id);
+        assert!(key_link.is_link());
+        assert_eq!(key_full.data(), key_link.data());
+        let cap = crate::network::full_node_overlay_client::NetworkDownloadLimits::proof(
+            full.data().len() / 2,
+            100_000,
+            4096,
+        );
+        let too_long = from
+            .full
+            .download_block_proof_bounded(&successor, false, false, cap)
+            .await
+            .err()
+            .expect("the raw QUIC proof must exceed the wire cap");
+        let rejected = too_long.downcast_ref::<adnl::ResponseLimitExceeded>().unwrap();
+        assert_eq!(rejected.limit, cap.wire_bytes);
+        assert_eq!(rejected.actual, cap.wire_bytes + 1);
+        let unavailable =
+            to.full.download_block_proof(&successor, false, false).await.err().unwrap();
+        assert!(unavailable.to_string().contains("TonNode_PreparedProofEmpty"));
         let missing_proof = to.full.download_block_full(&successor, true).await.err().unwrap();
         assert!(missing_proof.to_string().contains("does not have a full proof"));
         assert!(to.full.test_active_peers().is_empty());
@@ -803,6 +849,59 @@ async fn t0_zerostate_uses_direct_quic_and_binds_the_full_id() {
             .err()
             .expect("mismatched file hash must be rejected");
         assert!(mismatch.to_string().contains("file hash"), "{mismatch}");
+    })
+    .catch_unwind()
+    .await;
+    finish(nodes, outcome).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_quic_key_block_request_preserves_typed_error() {
+    let shard = ShardIdent::masterchain();
+    let raw = include_bytes!("../../startup_sync/testdata/zerostate.boc");
+    let root = rtos_block::read_single_root_boc(raw).unwrap();
+    let tip = BlockIdExt::with_params(
+        shard.clone(),
+        0,
+        root.repr_hash().clone(),
+        rtos_block::UInt256::calc_file_hash(raw),
+    );
+    let from =
+        wire_node("wire_keys_from", 4660, &shard, Arc::new(MemoryBlocks::new(Vec::new()))).await;
+    let to = wire_node(
+        "wire_keys_to",
+        4661,
+        &shard,
+        Arc::new(MemoryBlocks::new(vec![(tip.clone(), StoredBlock::default())])),
+    )
+    .await;
+    let idle_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let idle_adnl = adnl::node::IpAddress::from_versioned_string(
+        &idle_socket.local_addr().unwrap().to_string(),
+        None,
+    )
+    .unwrap();
+    connect_with_adnl_address(&from, &to, Some(&idle_adnl));
+    let nodes = vec![from, to];
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let (from, to) = (&nodes[0], &nodes[1]);
+        assert_eq!(from.network.context().stack.overlay.wire_profile(), rtos_api::WireProfile::T0);
+        let state = crate::shard_state::ShardStateStuff::deserialize_zerostate(
+            tip.clone(),
+            raw,
+            #[cfg(feature = "telemetry")]
+            &to.network.context().engine_telemetry,
+            &to.network.context().engine_allocated,
+        )
+        .unwrap();
+        *to.engine.key_provider_state.lock().unwrap() = Some((tip.clone(), state));
+        let at_tip = from.full.download_next_key_blocks_ids(&tip, 5).await.unwrap();
+        assert!(at_tip.is_empty());
+
+        let mut wrong = tip.clone();
+        wrong.file_hash = rtos_block::UInt256::default();
+        let error = from.full.download_next_key_blocks_ids(&wrong, 5).await.unwrap_err();
+        assert!(error.to_string().contains("the answer carries the error flag"), "{error}");
     })
     .catch_unwind()
     .await;
