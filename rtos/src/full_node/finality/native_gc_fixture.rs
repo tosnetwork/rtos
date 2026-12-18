@@ -180,6 +180,7 @@ pub(super) async fn pair_in(parent_dir: Option<&std::path::Path>) -> Pair {
             .repr_hash()
             .clone(),
         applied_through: Some(fixture_block(&rows[3]).id().clone()),
+        certified: Default::default(),
     }
 }
 

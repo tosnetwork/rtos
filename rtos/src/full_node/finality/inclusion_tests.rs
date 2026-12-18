@@ -78,22 +78,27 @@ fn configure_fixture_transport(dir: &std::path::Path, seed: u8, root: &Cell) {
         // Register the held validator transport through normal
         // configuration, as the native full node requires for
         // signing a shard-source certificate. The public observer
-        // stays unregistered. This grants no PQ voting custody.
+        // stays unregistered and holds no custody.
         let governing = ShardStateUnsplit::construct_from_cell(root.clone())
             .unwrap()
             .read_custom()
             .unwrap()
             .unwrap()
             .config;
-        let validator = governing
+        let member = governing
             .validator_set()
             .unwrap()
             .list()
             .iter()
             .find(|member| member.adnl_addr().is_ok_and(|id| id == *transport.id()))
             .expect("source circulation key must belong to the governing committee")
-            .validator_id()
-            .unwrap();
+            .clone();
+        let validator = member.validator_id().unwrap();
+        // A validator-side finality sink requires that this node custodies the
+        // member's post-quantum consensus key. Configure the member's public
+        // test seed through normal custody configuration so the production
+        // custody check is exercised, not bypassed.
+        configure_fixture_custody(dir, &member, &mut config);
         config["validator_key_ring"][base64_encode(transport.id().data())] =
             serde_json::to_value(&key).unwrap();
         config["validator_keys"] = serde_json::json!([{
@@ -114,6 +119,59 @@ fn configure_fixture_transport(dir: &std::path::Path, seed: u8, root: &Cell) {
     std::fs::write(file, serde_json::to_vec(&config).unwrap()).unwrap();
 }
 
+/// The public test seed of a capacity-fixture committee member: 32 bytes of
+/// 0xc2 with the member's committee index in the first four (little endian),
+/// as the archived public fixture signer derives them. Public test data only.
+fn capacity_public_seed(index: u32) -> [u8; 32] {
+    let mut seed = [0xc2u8; 32];
+    seed[..4].copy_from_slice(&index.to_le_bytes());
+    seed
+}
+
+/// Configure real PQ consensus custody for `member` in the node at `dir`,
+/// from the public seed whose derived key equals the member's recorded key.
+fn configure_fixture_custody(
+    dir: &std::path::Path,
+    member: &rtos_block::ValidatorDescr,
+    config: &mut serde_json::Value,
+) {
+    let recorded = member.pq_key().expect("fixture committee members carry PQ keys");
+    let seed = (0..1024u32)
+        .map(capacity_public_seed)
+        .find(|seed| {
+            rtos_pq_consensus::ConsensusKeyStore::from_seed(seed, 0)
+                .is_ok_and(|store| store.consensus_key() == recorded)
+        })
+        .expect("fixture committee key must derive from a public capacity seed");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path = dir.join("public-test-consensus-seed");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    use std::io::Write;
+    let mut seed_file = options.open(&path).unwrap();
+    seed_file.write_all(&seed).unwrap();
+    seed_file.sync_all().unwrap();
+    config[crate::pq_consensus_config::CONFIG_FIELD] =
+        crate::pq_consensus_config::PqConsensusConfig {
+            validator_id: member.validator_id().unwrap(),
+            keys: vec![rtos_pq_consensus::ConfiguredKey {
+                key_file: path,
+                valid_from: 0,
+                expire_at: 0,
+            }],
+        }
+        .to_json();
+}
+
 struct Pair {
     _dir: tempfile::TempDir,
     receiver: Arc<Engine>,
@@ -127,6 +185,10 @@ struct Pair {
     master: BlockStuff,
     master_state_root: UInt256,
     applied_through: Option<BlockIdExt>,
+    // Certified non-root FastSync recipients on the observer; stopped before
+    // the Engines in `stop_all`.
+    certified:
+        std::sync::Mutex<Vec<Arc<crate::network::fast_sync_overlay_client::FastSyncOverlayClient>>>,
 }
 
 async fn stop_fixture_engines(engines: Vec<Arc<Engine>>) {
@@ -249,7 +311,65 @@ impl Pair {
         )
         .await;
     }
+    /// Connect a certified non-root FastSync recipient on the public observer.
+    /// Committee roots do not receive Plumtree broadcasts, so a source's
+    /// FastSync effects need such a recipient, as a deployed non-voting full
+    /// node provides. There is no external DHT in this isolated network:
+    /// exchange fresh signed advertisements through the normal
+    /// membership-verification API between each root and the observer.
+    async fn connect_certified_fast_sync_recipient(
+        &self,
+    ) -> Arc<crate::network::fast_sync_overlay_client::FastSyncOverlayClient> {
+        let observer = self.observer.as_ref().expect("source fixture includes a public observer");
+        let issuer = self
+            .provider
+            .network()
+            .context()
+            .stack
+            .adnl
+            .key_by_tag(NodeNetwork::TAG_OVERLAY_KEY)
+            .unwrap();
+        let certified = observer
+            .overlays_router()
+            .unwrap()
+            .test_certified_fast_sync_recipient(ShardIdent::MASTERCHAIN, &issuer)
+            .await
+            .unwrap();
+        self.certified.lock().unwrap().push(certified.clone());
+        let certified_id = adnl::OverlayShortId::from_data(*certified.id().data());
+        for root in [&self.provider, &self.receiver] {
+            for (local, remote) in [(root, observer), (observer, root)] {
+                let advertised = remote
+                    .network()
+                    .context()
+                    .stack
+                    .overlay
+                    .get_signed_node(&certified_id, true)
+                    .unwrap();
+                local
+                    .network()
+                    .context()
+                    .stack
+                    .overlay
+                    .add_public_peer(
+                        remote.network().context().stack.adnl.ip_address_adnl(),
+                        &advertised,
+                        &certified_id,
+                    )
+                    .unwrap();
+            }
+        }
+        certified
+    }
+    /// Stop the certified recipients before their observer Engine stops.
+    async fn stop_certified(&self) {
+        let certified = std::mem::take(&mut *self.certified.lock().unwrap());
+        for receiver in certified {
+            receiver.stop_and_wait().await.unwrap();
+        }
+    }
     async fn stop_all(&self) {
+        self.stop_certified().await;
         let mut engines = vec![self.provider.clone(), self.receiver.clone()];
         engines.extend(self.observer.iter().cloned());
         stop_fixture_engines(engines).await;
@@ -275,8 +395,30 @@ impl Pair {
         Self::with_source_options(variant, corrupt_signature, v2, false, false).await
     }
 
+    /// A source-circulation fixture with a certified non-root FastSync
+    /// recipient already connected on its public observer.
     async fn with_source_transport(variant: &str) -> Self {
-        Self::with_source_options(variant, false, true, false, true).await
+        let pair = Self::with_source_options(variant, false, true, false, true).await;
+        let connected = std::panic::AssertUnwindSafe(pair.connect_certified_fast_sync_recipient())
+            .catch_unwind()
+            .await;
+        if let Err(panic) = connected {
+            pair.stop_all().await;
+            std::panic::resume_unwind(panic);
+        }
+        pair
+    }
+
+    /// The certified FastSync recipient `with_source_transport` connected.
+    fn certified_fast_sync_recipient(
+        &self,
+    ) -> Arc<crate::network::fast_sync_overlay_client::FastSyncOverlayClient> {
+        self.certified
+            .lock()
+            .unwrap()
+            .first()
+            .cloned()
+            .expect("source fixture has a certified recipient")
     }
 
     async fn with_source_options(
@@ -513,6 +655,7 @@ impl Pair {
             master,
             master_state_root,
             applied_through: None,
+            certified: Default::default(),
         }
     }
 
