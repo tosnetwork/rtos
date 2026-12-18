@@ -87,7 +87,7 @@ const VISITED_MAP_CHUNKS: usize = 512;
 const UNKNOWN_COUNTER: u32 = u32::MAX;
 /// Maximum refcnt value that can be stored on disk. One short of `u32::MAX` so that
 /// a valid counter is never confused with `UNKNOWN_COUNTER` after a cache reload.
-const MAX_REFCNT: u32 = u32::MAX - 1;
+pub(crate) const MAX_REFCNT: u32 = u32::MAX - 1;
 
 type VisitedMap = dashmap::DashMap<UInt256, VisitedCell, ahash::RandomState>;
 
@@ -139,6 +139,13 @@ impl DynamicBocDb {
 
     pub fn cell_db(&self) -> &Arc<CellDb> {
         &self.cell_db
+    }
+
+    pub(crate) fn invalidate_pss_cells(&self, hashes: Vec<UInt256>) {
+        for hash in hashes {
+            self.cell_counter_cache.remove(&hash);
+            self.cell_db.remove_from_cache(&hash);
+        }
     }
 
     pub fn build_cells_cf_options(config: &CellsDbConfig) -> (rocksdb::Options, rocksdb::Cache) {
@@ -517,7 +524,7 @@ impl DynamicBocDb {
         Ok(())
     }
 
-    fn counters_cf(&self) -> Result<Arc<rocksdb::BoundColumnFamily<'_>>> {
+    pub(crate) fn counters_cf(&self) -> Result<Arc<rocksdb::BoundColumnFamily<'_>>> {
         self.cell_db
             .db()
             .cf_handle(&self.counters_cf_name)
@@ -950,6 +957,15 @@ pub struct AsyncCellsStorageAdapter {
 
 impl AsyncCellsStorageAdapter {
     pub fn new(boc_db: Arc<DynamicBocDb>, index: Vec<(UInt256, u16)>) -> Result<Self> {
+        Self::with_write_gate(boc_db, index, Arc::default(), Arc::default())
+    }
+
+    pub(crate) fn with_write_gate(
+        boc_db: Arc<DynamicBocDb>,
+        index: Vec<(UInt256, u16)>,
+        gate: Arc<std::sync::RwLock<()>>,
+        pss_reopen: Arc<AtomicBool>,
+    ) -> Result<Self> {
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<(u32, Cell)>(10_000);
         let cache = Arc::new(lockfree::map::Map::new());
         let cache_ = cache.clone();
@@ -1017,7 +1033,14 @@ impl AsyncCellsStorageAdapter {
                 visited.clear();
                 Ok(())
             };
+            let mut owner = None;
             while let Some((cell_index, cell)) = receiver.blocking_recv() {
+                if owner.is_none() {
+                    owner = Some(gate.write().map_err(|_| error!("State write gate poisoned"))?);
+                    if pss_reopen.load(Ordering::Acquire) {
+                        fail!("PSS cell storage requires reopen");
+                    }
+                }
                 if visited.len() >= max_len {
                     commit(&mut visited)?;
                     while let Some(i) = indexes.pop() {
