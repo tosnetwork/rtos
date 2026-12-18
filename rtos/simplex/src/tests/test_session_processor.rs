@@ -14903,9 +14903,10 @@ fn test_final_refused_after_its_durability_wait_is_cast_once_after_the_clear(
 /// shutdown-pending and shutdown-suppressed: the group stops with a refused
 /// skip kept, a final vote whose durability wait completes only during the
 /// stop, and deferred skips of an expired timeout. The stop delivers the
-/// pending callback, which is refused behind the backlog; a backlog clear
-/// after the stop requests the kept and deferred votes, and none of them is
-/// journalled, signed or sent (C++: nothing is cast by a stopped group).
+/// pending callback, which is dropped because the group is stopping, before
+/// the finality gate could keep it; a backlog clear after the stop requests
+/// the kept and deferred votes, and none of them is journalled, signed or sent
+/// (C++: nothing is cast by a stopped group).
 #[test]
 fn test_stopped_group_casts_nothing_it_kept_or_deferred() -> rtos_block::Result<()> {
     use crate::simplex_state::{FinalizeVote, Vote};
@@ -14936,13 +14937,87 @@ fn test_stopped_group_casts_nothing_it_kept_or_deferred() -> rtos_block::Result<
 
     pending.complete_ok();
     processor.stop(false);
-    assert_eq!(processor.simplex_state.recovery_state().suppressed_votes, 2, "refused in stop");
+    assert_eq!(
+        processor.simplex_state.recovery_state().suppressed_votes,
+        1,
+        "the vote completed in stop is dropped, not kept"
+    );
 
     set_behind(&mut processor, false);
     processor.process_simplex_events();
     processor.process_pending_async_db_results();
     assert_eq!(sent_votes(&receiver)?, Vec::new(), "nothing is sent by a stopped group");
     assert_eq!(signer_calls(&h), 0, "nor signed");
+    Ok(())
+}
+
+/// A notarize vote waiting for its candidate store, with finality never
+/// behind. The control completes the store while the group runs: the vote is
+/// journalled, signed and sent once. The stop variant completes the store
+/// only during the stop, as the stop drain delivers it: nothing is
+/// journalled, signed or sent, and the stopped group casts nothing later (C++
+/// stop-inflight: request 0, intent 0, signed 0, outgoing 0; inflight-control:
+/// each stage once).
+#[test]
+fn test_vote_whose_durability_wait_completes_during_stop_is_never_cast() -> rtos_block::Result<()> {
+    use crate::simplex_state::{NotarizeVote, Vote};
+    for stop in [false, true] {
+        let h = a142_harness()?;
+        let (mut processor, receiver) = a142_processor(&h);
+        let hash = UInt256::from([0x63; 32]);
+        let vote =
+            Vote::Notarize(NotarizeVote { slot: SlotIndex::new(0), block_hash: hash.clone() });
+        let pending = ManualAsyncResult::pending();
+        processor.database.insert_candidate_info_store(
+            RawCandidateId { slot: SlotIndex::new(0), hash },
+            pending.clone(),
+        );
+        let journal_before = h.coordinator.record_count_for_test()?;
+
+        processor.broadcast_vote(vote.clone());
+        assert_eq!(processor.database.pending_count(), 1, "the vote waits for its store");
+        assert_eq!(sent_votes(&receiver)?, Vec::new());
+        assert_eq!(signer_calls(&h), 0);
+        assert!(!processor.simplex_state.finality_behind());
+
+        pending.complete_ok();
+        if stop {
+            processor.stop(false);
+        } else {
+            processor.process_pending_async_db_results();
+        }
+        let expected = if stop { Vec::new() } else { vec![vote.clone()] };
+        assert_eq!(sent_votes(&receiver)?, expected, "stop={stop}");
+        assert_eq!(signer_calls(&h), usize::from(!stop), "stop={stop}");
+        if stop {
+            assert_eq!(
+                h.coordinator.record_count_for_test()?,
+                journal_before,
+                "no intent is journalled in stop"
+            );
+            // Nothing a stopped group still holds is cast afterwards.
+            pending.complete_taken_sentinel();
+            processor.broadcast_vote(skip_vote(1));
+            processor.process_simplex_events();
+            processor.process_pending_async_db_results();
+            let outcome = processor.with_consensus_backend(|controller, backend| {
+                controller.broadcast_vote_after_persist(backend, skip_vote(2))
+            });
+            assert_eq!(
+                outcome,
+                crate::consensus_controller::VoteCastOutcome::CancelledBeforeIntentStopping
+            );
+            assert_eq!(processor.simplex_state.recovery_state().suppressed_votes, 0, "none kept");
+            assert_eq!(sent_votes(&receiver)?, Vec::new(), "a stopped group casts nothing");
+            assert_eq!(signer_calls(&h), 0);
+            assert_eq!(h.coordinator.record_count_for_test()?, journal_before);
+        } else {
+            assert!(
+                h.coordinator.record_count_for_test()? > journal_before,
+                "the control journals the vote"
+            );
+        }
+    }
     Ok(())
 }
 

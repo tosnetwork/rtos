@@ -1160,6 +1160,12 @@ impl SigningCoordinator {
         bootstrap.own_journal = self.db.storage.get_by_prefix(PREFIX.to_vec(), None).wait()?;
         Ok(())
     }
+    /// The journal records this coordinator holds (intents and signed
+    /// records), readable after the session database was closed.
+    #[cfg(test)]
+    pub(crate) fn record_count_for_test(&self) -> Result<usize> {
+        Ok(self.state.lock().map_err(|_| error!("journal lock poisoned"))?.records.len())
+    }
     pub fn verify_bootstrap(&self, raw: &[(Vec<u8>, Vec<u8>)]) -> Result<()> {
         let state = self.state.lock().map_err(|_| error!("journal lock poisoned"))?;
         let mut expected = vec![(HEADER.to_vec(), encode(&state.header)?)];
