@@ -935,7 +935,7 @@ async fn groups_with_loaded_custody(
         .current_sessions
         .values()
         .chain(manager.future_sessions.values())
-        .map(|group| group.consensus_signer())
+        .map(|group| group.consensus_signer().cloned())
         .collect();
     teardown(manager).await?;
     Ok(signers)
