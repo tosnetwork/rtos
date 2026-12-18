@@ -126,6 +126,48 @@ fn open_parent_then_destroy_child_conflicts_before_creation() {
 }
 
 #[test]
+fn open_parent_then_destroy_registered_child_root_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let child_path = parent_path.join("child");
+    let parent = writable(&parent_path).unwrap();
+    parent.db().put(b"kept", b"value").unwrap();
+    let child = writable(&child_path).unwrap();
+    // An unregistered path below the open parent is still refused.
+    let raw = parent_path.join("raw");
+    fs::create_dir(&raw).unwrap();
+    assert!(busy(RocksDb::destroy_db(&raw)), "path destroy inside an open provider");
+    assert!(raw.exists());
+    // The child's own registration destroys it while the parent stays open.
+    let mut child = Arc::try_unwrap(child).ok().unwrap();
+    assert!(child.destroy().unwrap());
+    assert!(!child_path.exists(), "the registered child root was not destroyed");
+    assert_eq!(parent.db().get(b"kept").unwrap(), Some(b"value".to_vec()));
+    parent.db().put(b"after", b"value").unwrap();
+    parent.sync_wal().unwrap();
+    drop(parent);
+    let reopened = writable(&parent_path).unwrap();
+    assert_eq!(reopened.db().get(b"after").unwrap(), Some(b"value".to_vec()));
+}
+
+#[test]
+fn destroy_parent_is_refused_while_registered_child_is_open_or_destroying() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let child_path = parent_path.join("child");
+    let parent = writable(&parent_path).unwrap();
+    let child = ProviderReservation::open(&child_path).unwrap();
+    let mut parent = Arc::try_unwrap(parent).ok().unwrap();
+    assert!(busy(parent.destroy()), "parent destroy ignored an open child root");
+    child.begin_destroy().unwrap();
+    assert!(busy(parent.destroy()), "parent destroy ignored a destroying child root");
+    assert!(busy(RocksDb::destroy_db(&parent_path)), "path destroy ignored a child root");
+    assert!(parent_path.exists() && child_path.exists());
+    drop(child);
+    assert!(parent.destroy().unwrap());
+}
+
+#[test]
 fn destroy_child_then_open_parent_conflicts_before_creation() {
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path().join("parent");
@@ -136,6 +178,24 @@ fn destroy_child_then_open_parent_conflicts_before_creation() {
         .expect("parent Open bypassed child Destroy intent");
     assert!(matches!(error, ReservationError::Busy(_)));
     assert!(!parent.exists());
+    drop(held);
+}
+
+#[test]
+fn destroying_registered_child_root_then_open_parent_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("parent");
+    let child = parent.join("child");
+    let held = ProviderReservation::open(&child).unwrap();
+    held.begin_destroy().unwrap();
+    let opened = ProviderReservation::open(&parent).expect("parent open beside a root destroy");
+    // The destroying root still excludes itself and anything below it.
+    assert!(matches!(ProviderReservation::open(&child), Err(ReservationError::Busy(_))));
+    assert!(matches!(
+        ProviderReservation::open(&child.join("nested")),
+        Err(ReservationError::Busy(_))
+    ));
+    drop(opened);
     drop(held);
 }
 
