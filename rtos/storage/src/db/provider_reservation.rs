@@ -17,6 +17,7 @@ pub enum ReservationError {
     Poisoned,
     Exhausted,
     InvalidPath(PathBuf),
+    TooManyEntries(PathBuf),
     Io(io::Error),
 }
 impl fmt::Display for ReservationError {
@@ -32,6 +33,11 @@ impl fmt::Display for ReservationError {
             Self::Poisoned => write!(f, "Provider reservation registry poisoned"),
             Self::Exhausted => write!(f, "Provider reservation identifiers exhausted"),
             Self::InvalidPath(p) => write!(f, "Invalid provider directory: {}", p.display()),
+            Self::TooManyEntries(p) => write!(
+                f,
+                "Provider root holds more than {ROOT_WALK_LIMIT} entries to inspect before destruction: {}",
+                p.display()
+            ),
             Self::Io(e) => fmt::Display::fmt(e, f),
         }
     }
@@ -50,6 +56,10 @@ impl From<io::Error> for ReservationError {
     }
 }
 type Result<T> = std::result::Result<T, ReservationError>;
+
+/// Most entries inspected in a registered root before its destruction. A
+/// database root holds far fewer; a larger tree is refused, not walked.
+const ROOT_WALK_LIMIT: usize = 65_536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Identity {
@@ -135,7 +145,7 @@ fn destruction_covers(destroyed: &Path, intent: Intent, other: &Path) -> bool {
 fn rocksdb_owned_name(name: &std::ffi::OsStr) -> bool {
     let Some(name) = name.to_str() else { return false };
     const EXACT: [&str; 4] = ["CURRENT", "LOCK", "IDENTITY", "archive"];
-    const PREFIXES: [&str; 3] = ["LOG", "MANIFEST-", "OPTIONS-"];
+    const PREFIXES: [&str; 4] = ["LOG", "MANIFEST-", "OPTIONS-", "METADB-"];
     const SUFFIXES: [&str; 5] = [".log", ".sst", ".ldb", ".blob", ".dbtmp"];
     EXACT.contains(&name)
         || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
@@ -431,43 +441,24 @@ impl ProviderReservation {
     }
     pub(crate) fn begin_destroy(&self) -> Result<()> {
         self.verify()?;
-        let current = lock_registry()?
-            .entries
-            .iter()
-            .find(|e| e.token == self.slot.token)
-            .ok_or(ReservationError::Poisoned)?
-            .intent;
-        if current != Intent::Destroy {
+        let intent = {
+            let registry = lock_registry()?;
+            self.destroy_intent(&registry)?
+        };
+        if intent == Intent::DestroyRoot {
             // Native destruction follows links inside the root, such as a
             // linked WAL archive, and could unlink an enclosing provider's
-            // files through them. Checked outside the registry lock: while
-            // this reservation holds the root, no other provider of this
-            // process opens at or below it.
+            // files through them. The bounded walk runs only after the Busy
+            // checks pass, outside the registry lock. A link created after the
+            // walk is not detected: that needs an unregistered writer inside
+            // the node's own database directory, which could delete those
+            // files directly, so it is outside the threat model. Within this
+            // process no provider opens at or below the reserved root.
             Self::refuse_links_below(&self.path)?;
         }
         let mut registry = lock_registry()?;
-        // Only a registered provider root destroys as a root; a reservation
-        // taken for path destruction keeps the stricter path rule.
-        let intent = match current {
-            Intent::Open | Intent::DestroyRoot => Intent::DestroyRoot,
-            Intent::Destroy => Intent::Destroy,
-        };
-        if intent == Intent::DestroyRoot {
-            // `verify` above pinned the canonical root and its identity; an
-            // enclosing provider must strictly enclose it.
-            if registry.entries.iter().any(|e| {
-                e.token != self.slot.token
-                    && ancestor(&e.path, &self.path)
-                    && (same_path(&e.path, &self.path) || e.identity == Some(self.identity))
-            }) {
-                return Err(ReservationError::Busy(self.path.clone()));
-            }
-        }
-        if registry.entries.iter().any(|e| {
-            e.token != self.slot.token && conflicts(&self.path, Some(self.identity), intent, e)
-        }) {
-            return Err(ReservationError::Busy(self.path.clone()));
-        }
+        // The registry may have changed during the walk: check again.
+        let intent = self.destroy_intent(&registry)?;
         registry
             .entries
             .iter_mut()
@@ -476,12 +467,51 @@ impl ProviderReservation {
             .intent = intent;
         Ok(())
     }
-    /// Refuses a tree that holds any symbolic link. Entries are inspected with
-    /// `symlink_metadata`, so no link is followed while checking.
+    /// The destruction intent of this reservation, or Busy if any other
+    /// reservation excludes it now.
+    fn destroy_intent(&self, registry: &Registry) -> Result<Intent> {
+        let current = registry
+            .entries
+            .iter()
+            .find(|e| e.token == self.slot.token)
+            .ok_or(ReservationError::Poisoned)?
+            .intent;
+        // Only a registered provider root destroys as a root; a reservation
+        // taken for path destruction keeps the stricter path rule.
+        let intent = match current {
+            Intent::Open | Intent::DestroyRoot => Intent::DestroyRoot,
+            Intent::Destroy => Intent::Destroy,
+        };
+        let others = registry.entries.iter().filter(|e| e.token != self.slot.token);
+        // `verify` pinned the canonical root and its identity; an enclosing
+        // provider must strictly enclose it.
+        let aliased = |e: &Entry| {
+            ancestor(&e.path, &self.path)
+                && (same_path(&e.path, &self.path) || e.identity == Some(self.identity))
+        };
+        let busy = |e: &Entry| {
+            (intent == Intent::DestroyRoot && aliased(e))
+                || conflicts(&self.path, Some(self.identity), intent, e)
+        };
+        if others.into_iter().any(busy) {
+            return Err(ReservationError::Busy(self.path.clone()));
+        }
+        Ok(intent)
+    }
+    /// Refuses a tree that holds any symbolic link, or more entries than
+    /// `ROOT_WALK_LIMIT`. Entries are inspected with `symlink_metadata`, so no
+    /// link is followed while checking.
     fn refuse_links_below(root: &Path) -> Result<()> {
+        #[cfg(test)]
+        test_record_walk(root);
+        let mut visited = 0usize;
         let mut pending = vec![root.to_path_buf()];
         while let Some(directory) = pending.pop() {
             for entry in fs::read_dir(&directory)? {
+                visited = visited.saturating_add(1);
+                if visited > ROOT_WALK_LIMIT {
+                    return Err(ReservationError::TooManyEntries(root.to_path_buf()));
+                }
                 let path = entry?.path();
                 let kind = fs::symlink_metadata(&path)?.file_type();
                 if kind.is_symlink() {
@@ -543,4 +573,20 @@ pub(crate) fn test_pause_cleanup(path: &Path) -> Option<CleanupCompletion> {
             .expect("cleanup owner was not released");
         completion
     })
+}
+
+#[cfg(test)]
+static WALKED_ROOTS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
+#[cfg(test)]
+fn test_record_walk(root: &Path) {
+    if let Ok(mut walked) = WALKED_ROOTS.get_or_init(Default::default).lock() {
+        walked.push(root.to_path_buf());
+    }
+}
+#[cfg(test)]
+pub(crate) fn test_root_was_walked(root: &Path) -> bool {
+    WALKED_ROOTS
+        .get_or_init(Default::default)
+        .lock()
+        .is_ok_and(|walked| walked.iter().any(|walked| same_path(walked, root)))
 }

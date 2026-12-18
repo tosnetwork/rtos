@@ -472,6 +472,7 @@ fn child_named_like_a_rocksdb_file_is_refused_under_an_open_provider() {
         "OPTIONS-000007",
         "LOG",
         "LOG.old.1",
+        "METADB-000042",
         "archive",
     ] {
         // Some names are the parent's own files; none may be created or opened.
@@ -535,5 +536,48 @@ fn failed_native_destroy_keeps_the_root_reserved_and_retries() {
     assert!(!child_path.exists());
     assert!(child.destroy().is_err(), "a destroyed handle has no reservation left");
     drop(writable(&child_path).unwrap());
+    drop(parent);
+}
+
+#[test]
+fn busy_registered_root_destroy_returns_without_walking_its_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let child_path = parent_path.join("child");
+    let parent = writable(&parent_path).unwrap();
+    let nested = writable(&child_path.join("nested")).unwrap();
+    let mut parent = Arc::try_unwrap(parent).ok().unwrap();
+    assert!(busy(parent.destroy()), "parent destroy ignored an open nested provider");
+    assert!(!test_root_was_walked(&parent_path), "a Busy destroy walked the tree");
+    drop(nested);
+    assert!(parent.destroy().unwrap());
+    assert!(test_root_was_walked(&fs::canonicalize(dir.path()).unwrap().join("parent")));
+}
+
+#[test]
+fn oversized_registered_root_is_refused_without_an_unbounded_walk() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_path = dir.path().join("parent");
+    let child_path = parent_path.join("child");
+    let parent = writable(&parent_path).unwrap();
+    let child = writable(&child_path).unwrap();
+    let bulk = child_path.join("bulk");
+    fs::create_dir(&bulk).unwrap();
+    for index in 0..=ROOT_WALK_LIMIT {
+        fs::File::create(bulk.join(index.to_string())).unwrap();
+    }
+    let mut child = Arc::try_unwrap(child).ok().unwrap();
+    let error = child.destroy().err().expect("an oversized root was walked to the end");
+    assert!(
+        matches!(
+            error.downcast_ref::<ReservationError>(),
+            Some(ReservationError::TooManyEntries(_))
+        ),
+        "{error}"
+    );
+    // Refused before the handle closed: the child is still open and usable.
+    child.db().put(b"child", b"value").unwrap();
+    fs::remove_dir_all(&bulk).unwrap();
+    assert!(child.destroy().unwrap());
     drop(parent);
 }
