@@ -43,6 +43,13 @@ pub struct ConfigParams {
     pub config_params: HashmapE, // <u32, SliceData>
 }
 
+/// The largest total validator set a post-quantum network admits at launch.
+pub const PQ_LAUNCH_MAX_TOTAL_VALIDATORS: u32 = 21;
+/// The largest masterchain committee a post-quantum network admits at launch.
+pub const PQ_LAUNCH_MAX_MASTERCHAIN_COMMITTEE: u32 = 21;
+/// The largest shard committee a post-quantum network admits at launch.
+pub const PQ_LAUNCH_MAX_SHARD_COMMITTEE: u32 = 21;
+
 #[derive(Debug)]
 pub struct ConfigParamReferenceError(pub u32);
 impl std::fmt::Display for ConfigParamReferenceError {
@@ -322,6 +329,69 @@ impl ConfigParams {
             return Ok(param);
         }
         fail!("Forward prices not found")
+    }
+    /// Refuse a configuration whose validator counts exceed what a post-quantum
+    /// network admits at launch: ConfigParam16 must be exactly three ordered
+    /// 16-bit counts within the launch ceilings, ConfigParam28 must name a
+    /// shard committee size within them, and every present current or next
+    /// validator set (ConfigParams 34 to 37) must fit both. A node that cannot
+    /// admit the configuration must not create validator or observer groups.
+    pub fn validate_pq_launch_resource_config(&self) -> Result<()> {
+        let limits =
+            self.config_param_reference(16)?.ok_or_else(|| error!("ConfigParam16 is missing"))?;
+        let mut limits = SliceData::load_cell(limits)?;
+        if limits.remaining_bits() != 48 || limits.remaining_references() != 0 {
+            fail!("ConfigParam16 has an invalid shape");
+        }
+        let max_validators = u32::from(limits.get_next_u16()?);
+        let max_main_validators = u32::from(limits.get_next_u16()?);
+        let min_validators = u32::from(limits.get_next_u16()?);
+        if min_validators < 1
+            || max_main_validators < min_validators
+            || max_validators < max_main_validators
+        {
+            fail!("ConfigParam16 validator-count ordering is invalid");
+        }
+        if max_validators > PQ_LAUNCH_MAX_TOTAL_VALIDATORS {
+            fail!(
+                "ConfigParam16.max_validators {max_validators} exceeds the launch ceiling \
+                 {PQ_LAUNCH_MAX_TOTAL_VALIDATORS}"
+            );
+        }
+        if max_main_validators > PQ_LAUNCH_MAX_MASTERCHAIN_COMMITTEE {
+            fail!(
+                "ConfigParam16.max_main_validators {max_main_validators} exceeds the launch \
+                 ceiling {PQ_LAUNCH_MAX_MASTERCHAIN_COMMITTEE}"
+            );
+        }
+        let shard_validators_num = match self.config(28) {
+            Ok(Some(ConfigParamEnum::ConfigParam28(catchain))) => catchain.shard_validators_num,
+            Ok(None) => fail!("ConfigParam28 is missing"),
+            Ok(Some(_)) | Err(_) => fail!("ConfigParam28 has an invalid shape"),
+        };
+        if !(1..=PQ_LAUNCH_MAX_SHARD_COMMITTEE).contains(&shard_validators_num) {
+            fail!(
+                "ConfigParam28.shard_validators_num {shard_validators_num} is outside the launch \
+                 range 1..{PQ_LAUNCH_MAX_SHARD_COMMITTEE}"
+            );
+        }
+        for index in [34u32, 35, 36, 37] {
+            let Some(root) = self.config_param_reference(index)? else {
+                continue;
+            };
+            let set = ValidatorSet::unpack_with_cache(root, true)?;
+            let (total, main) = (u32::from(set.total()), u32::from(set.main()));
+            if total > max_validators || total > PQ_LAUNCH_MAX_TOTAL_VALIDATORS {
+                fail!("ConfigParam{index}.total {total} exceeds the admitted validator limit");
+            }
+            if main > max_main_validators || main > PQ_LAUNCH_MAX_MASTERCHAIN_COMMITTEE {
+                fail!(
+                    "ConfigParam{index}.main {main} exceeds the admitted masterchain committee \
+                     limit"
+                );
+            }
+        }
+        Ok(())
     }
     pub fn catchain_config(&self) -> Result<CatchainConfig> {
         match self.config(28)? {

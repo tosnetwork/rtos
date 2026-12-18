@@ -292,6 +292,15 @@ fn make_config_params(
             basechain_block_fee: Coins::default(),
         },
     }))?;
+    // Validator counts within the post-quantum launch limits, as a launched
+    // network carries them; a manager refuses every group without them.
+    config.set_config(ConfigParamEnum::ConfigParam16(rtos_block::ConfigParam16 {
+        max_validators: rtos_block::Number16::new(rtos_block::PQ_LAUNCH_MAX_TOTAL_VALIDATORS)?,
+        max_main_validators: rtos_block::Number16::new(
+            rtos_block::PQ_LAUNCH_MAX_MASTERCHAIN_COMMITTEE,
+        )?,
+        min_validators: rtos_block::Number16::new(1)?,
+    }))?;
     config.set_config(ConfigParamEnum::ConfigParam18(make_storage_prices()?))?;
     config.set_config(ConfigParamEnum::ConfigParam19(0))?;
     config.set_config(ConfigParamEnum::ConfigParam20(make_gas_prices()))?;
@@ -1759,6 +1768,59 @@ async fn test_manager_rejects_unadmitted_simplex_configurations() -> Result<()> 
         .is_err());
     assert!(manager.current_sessions.is_empty());
     assert!(manager.future_sessions.is_empty());
+    Ok(())
+}
+
+/// A validator, future or observer group is never selected for a committee
+/// above the launch ceiling of its chain; one at the ceiling passes on to the
+/// next check (here: the classical members of this fixture are refused).
+#[tokio::test(flavor = "multi_thread")]
+async fn test_manager_refuses_committees_above_the_launch_ceiling() -> Result<()> {
+    let bootstrap = EmulatorNetworkBootstrap::build(1)?;
+    let engine = Arc::new(BootstrapTestEngine::new(&bootstrap).await?);
+    let manager = ValidatorManagerImpl::create(
+        engine.clone(),
+        tokio::runtime::Handle::current(),
+        ValidatorManagerConfig::default(),
+    );
+    let state = engine.build_masterchain_state(&bootstrap, 0)?;
+    let members = (1..=22u8)
+        .map(|index| {
+            let key = Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[index; 32])?;
+            Ok(ValidatorDescr::with_params(
+                rtos_block::SigPubKey::from_bytes(key.pub_key()?)?,
+                1,
+                Some(UInt256::from([index; 32])),
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let shard = ShardIdent::with_tagged_prefix(0, rtos_block::SHARD_FULL)?;
+    for (ident, ceiling) in [
+        (ShardIdent::masterchain(), rtos_block::PQ_LAUNCH_MAX_MASTERCHAIN_COMMITTEE),
+        (shard, rtos_block::PQ_LAUNCH_MAX_SHARD_COMMITTEE),
+    ] {
+        for size in [ceiling, ceiling + 1] {
+            let committee =
+                ValidatorSet::with_cc_seqno(0, u32::MAX, 1, 0, members[..size as usize].to_vec())?;
+            let error = manager
+                .select_consensus_options(
+                    &UInt256::default(),
+                    &ident,
+                    &state,
+                    &CatchainSessionOptions::default(),
+                    0,
+                    &committee,
+                )
+                .err()
+                .expect("this fixture's committee is never admitted")
+                .to_string();
+            assert_eq!(
+                error.contains("above the launch ceiling"),
+                size > ceiling,
+                "{ident} committee of {size}: {error}"
+            );
+        }
+    }
     Ok(())
 }
 
