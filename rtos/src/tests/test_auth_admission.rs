@@ -118,6 +118,181 @@ fn verified_key_frontier_preserves_full_identity() -> Result<()> {
     Ok(())
 }
 
+fn key_id(seq_no: u32, hash: u8) -> BlockIdExt {
+    BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        seq_no,
+        UInt256::from([hash; 32]),
+        UInt256::from([hash.wrapping_add(1); 32]),
+    )
+}
+
+/// A peek anchored at A verifies A -> B -> C and reads the applied key A. The
+/// apply path then publishes a conflicting B' at B's height before the peek
+/// commits. B' must become the known key and C must not be published, so the
+/// next peek anchors at B', never at C.
+#[test]
+fn applied_key_between_peek_verification_and_commit_wins() -> Result<()> {
+    let (a, b, b_conflict, c) = (key_id(10, 1), key_id(20, 3), key_id(20, 5), key_id(30, 7));
+    let mut publication = Some(a.clone());
+    let mut frontier = Some(a.clone());
+    let applied_at_verification = a.clone();
+
+    Engine::record_applied_key(&mut publication, &mut frontier, &b_conflict)?;
+    let committed = Engine::commit_key_peek(
+        &mut frontier,
+        &applied_at_verification,
+        &a,
+        &[b.clone(), c.clone()],
+    )?;
+    assert_eq!(committed, None, "a batch that skips the applied key must not count");
+    assert_eq!(frontier, Some(b_conflict.clone()));
+    assert_eq!(publication, Some(b_conflict.clone()));
+
+    // An applied key at or below the known key leaves it in place, and a
+    // newer one replaces a key found by a peek, as in the native manager.
+    let mut frontier = Some(c.clone());
+    let mut publication = Some(a.clone());
+    Engine::record_applied_key(&mut publication, &mut frontier, &b)?;
+    assert_eq!(frontier, Some(c.clone()));
+    assert_eq!(publication, Some(b.clone()));
+    let d = key_id(40, 9);
+    Engine::record_applied_key(&mut publication, &mut frontier, &d)?;
+    assert_eq!(frontier, Some(d));
+
+    // A batch that does extend the current known key still counts when the
+    // applied key moved into it meanwhile.
+    let mut frontier = Some(a.clone());
+    let mut publication = Some(a.clone());
+    Engine::record_applied_key(&mut publication, &mut frontier, &b)?;
+    let committed = Engine::commit_key_peek(&mut frontier, &a, &a, &[b.clone(), c.clone()])?;
+    assert_eq!(committed, Some(c.clone()));
+    assert_eq!(frontier, Some(c));
+    Ok(())
+}
+
+/// The apply path can hold the publication lock across a stalled archive
+/// write. Publishing a verified prefix must give up at the peek deadline,
+/// commit nothing and leave the lock to the apply path.
+#[tokio::test(start_paused = true)]
+async fn key_peek_publication_ends_at_the_deadline() -> Result<()> {
+    let budget = Duration::from_secs(10);
+    let lock = Arc::new(tokio::sync::Mutex::new(Some(key_id(10, 1))));
+    let held = lock.clone().lock_owned().await;
+    let committed = std::sync::atomic::AtomicBool::new(false);
+    let deadline = tokio::time::Instant::now() + budget;
+    let started = tokio::time::Instant::now();
+    let result = tokio::time::timeout(
+        budget * 2,
+        Engine::commit_key_peek_within(deadline, &lock, async { Ok(key_id(10, 1)) }, |_, _| {
+            committed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(()))
+        }),
+    )
+    .await;
+    let result = result.map_err(|_| error!("publication outlived twice its budget"))?;
+    assert_eq!(result?, None);
+    assert!(started.elapsed() <= budget, "returned after {:?}", started.elapsed());
+    assert!(!committed.load(std::sync::atomic::Ordering::SeqCst));
+
+    // A stalled applied-state read is bounded the same way.
+    let result = tokio::time::timeout(
+        budget * 2,
+        Engine::commit_key_peek_within(
+            tokio::time::Instant::now() + budget,
+            &lock,
+            std::future::pending::<Result<BlockIdExt>>(),
+            |_, _| Ok(Some(())),
+        ),
+    )
+    .await
+    .map_err(|_| error!("applied-state read outlived twice its budget"))?;
+    assert_eq!(result?, None);
+
+    // A free lock is granted even when the deadline has already passed; the
+    // prefix must still not be committed.
+    drop(held);
+    let committed_late = std::sync::atomic::AtomicBool::new(false);
+    let result = Engine::commit_key_peek_within(
+        tokio::time::Instant::now(),
+        &lock,
+        async { Ok(key_id(10, 1)) },
+        |_, _| {
+            committed_late.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(()))
+        },
+    )
+    .await?;
+    assert_eq!(result, None);
+    assert!(!committed_late.load(std::sync::atomic::Ordering::SeqCst));
+
+    // Released in time, the prefix is committed.
+    let result = Engine::commit_key_peek_within(
+        tokio::time::Instant::now() + budget,
+        &lock,
+        async { Ok(key_id(10, 1)) },
+        |publication, applied| {
+            assert_eq!(publication.as_ref(), Some(applied));
+            Ok(Some(()))
+        },
+    )
+    .await?;
+    assert_eq!(result, Some(()));
+    Ok(())
+}
+
+/// Accepts IDs until it reaches `fail_at`, where it fails or never answers.
+struct ScriptedKeyPeek {
+    fail_at: u32,
+    stall: bool,
+    seen: Vec<u32>,
+}
+
+impl KeyPeekStep for ScriptedKeyPeek {
+    async fn verify(&mut self, id: &BlockIdExt) -> Result<()> {
+        self.seen.push(id.seq_no());
+        if id.seq_no() == self.fail_at {
+            if self.stall {
+                std::future::pending::<()>().await;
+            }
+            fail!("bad proof for {id}");
+        }
+        Ok(())
+    }
+}
+
+/// A proof failure late in a batch keeps the verified prefix, as the native
+/// query's abort returns it, so the next peek starts from B, not from A.
+#[tokio::test(start_paused = true)]
+async fn key_peek_keeps_the_verified_prefix() -> Result<()> {
+    let (a, b, c) = (key_id(10, 1), key_id(20, 3), key_id(30, 7));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    for stall in [false, true] {
+        let mut step = ScriptedKeyPeek { fail_at: 30, stall, seen: Vec::new() };
+        let (verified, failure) =
+            Engine::verify_key_peek_prefix(&mut step, &[b.clone(), c.clone()], deadline).await;
+        assert!(failure.is_some(), "stall={stall}");
+        assert_eq!(verified, vec![b.clone()], "stall={stall}");
+        assert_eq!(step.seen, vec![20, 30]);
+        let mut frontier = Some(a.clone());
+        let committed = Engine::commit_key_peek(&mut frontier, &a, &a, &verified)?;
+        assert_eq!(committed, Some(b.clone()), "stall={stall}");
+        assert_eq!(frontier, Some(b.clone()));
+    }
+
+    // Nothing verified: the failure is the result and the known key stays.
+    let mut step = ScriptedKeyPeek { fail_at: 20, stall: false, seen: Vec::new() };
+    let (verified, failure) =
+        Engine::verify_key_peek_prefix(&mut step, &[b.clone(), c.clone()], deadline).await;
+    assert!(verified.is_empty());
+    assert!(failure.is_some());
+    assert_eq!(step.seen, vec![20], "no ID after a failed one is fetched");
+    let mut frontier = Some(a.clone());
+    assert_eq!(Engine::commit_key_peek(&mut frontier, &a, &a, &verified)?, None);
+    assert_eq!(frontier, Some(a));
+    Ok(())
+}
+
 const NETWORK: [u8; 32] = [9; 32];
 
 fn policy(sequence: u64, retired: u16, deadline: u32, network: [u8; 32]) -> AuthPolicy {

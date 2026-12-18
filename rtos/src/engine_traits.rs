@@ -583,6 +583,12 @@ pub trait EngineOperations: Sync + Send {
         rtos_block::fail!("Key blocks not ready")
     }
 
+    /// Verify the next key blocks offered by a native peer and advance the
+    /// discovered key frontier; returns the new frontier when it moved.
+    async fn native_key_peek(&self) -> Result<Option<(BlockIdExt, Option<u8>)>> {
+        Ok(None)
+    }
+
     fn load_shard_client_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
         unimplemented!()
     }

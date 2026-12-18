@@ -91,6 +91,49 @@ struct StorageDictInfo {
     size: u64,
 }
 
+/// A peek anchor, the client and peer that offered key IDs after it, the IDs
+/// and the local authority for the anchor.
+type KeyPeekSetup = (
+    BlockIdExt,
+    Arc<FullNodeOverlayClient>,
+    Vec<BlockIdExt>,
+    Arc<crate::network::neighbours::Neighbour>,
+    crate::block_proof::BootstrapAuthority,
+);
+
+/// Authenticates one key ID of a native peek reply after the previous one.
+pub(crate) trait KeyPeekStep {
+    async fn verify(&mut self, id: &BlockIdExt) -> Result<()>;
+}
+
+/// Downloads each key proof from the peer that offered the IDs, verifies it
+/// from the previous key and stores it, as the native validate_block_proof_rel.
+struct PeerKeyPeekStep<'a> {
+    engine: &'a Engine,
+    client: &'a FullNodeOverlayClient,
+    peer: &'a Arc<crate::network::neighbours::Neighbour>,
+    authority: crate::block_proof::BootstrapAuthority,
+}
+
+impl KeyPeekStep for PeerKeyPeekStep<'_> {
+    async fn verify(&mut self, id: &BlockIdExt) -> Result<()> {
+        if !id.shard().is_masterchain_ext() || id.seq_no() <= self.authority.id().seq_no() {
+            fail!("Native key peek does not extend {}", self.authority.id());
+        }
+        let proof = self.client.native_key_peek_proof(id, self.peer).await?;
+        let authority = self.authority.advance_key_block(id, proof.clone())?;
+        self.engine.store_block_proof(id, None, &proof).await?;
+        self.authority = authority;
+        log::debug!(
+            target: "native_key_peek",
+            "Verified full key proof {id} from {} sha256 {}",
+            self.peer.id(),
+            UInt256::calc_file_hash(proof.data()).to_hex_string(),
+        );
+        Ok(())
+    }
+}
+
 pub type SplitQueues = Option<(OutMsgQueue, OutMsgQueue, ahash::AHashSet<UInt256>)>;
 // Cancellation of startup starts retained cleanup instead of dropping resources.
 struct EngineShutdownGuard(Option<Arc<Engine>>);
@@ -148,6 +191,12 @@ pub struct Engine {
     // applied MC publication lock. Keys found by discovery are not served until
     // they are applied. None means boot has not admitted a state to serve.
     mc_head_publication: tokio::sync::Mutex<Option<BlockIdExt>>,
+    // The last known key block, as the native manager's: an applied key that
+    // is newer always replaces it, and a verified peek batch advances it only
+    // when the batch extends it. It decides where the next peek starts and is
+    // never served. Writers hold mc_head_publication, so a peek commit and an
+    // applied key are ordered; outbound peeks clone it without that lock.
+    known_key_frontier: std::sync::RwLock<Option<BlockIdExt>>,
     /// The consensus-key custody loaded before anything else started. Shared,
     /// as one instance, with the validator manager and every group.
     pq_custody: Option<Arc<crate::pq_consensus_config::PqCustodyShared>>,
@@ -985,6 +1034,7 @@ impl Engine {
                     #[cfg(test)]
                     mc_publication_test_gate: std::sync::Mutex::new(None),
                     mc_head_publication: tokio::sync::Mutex::new(None),
+                    known_key_frontier: std::sync::RwLock::new(None),
                     #[cfg(test)]
                     overlay_init_test_gate: std::sync::Mutex::new(None),
                     pq_custody,
@@ -2067,18 +2117,286 @@ impl Engine {
         Ok(())
     }
 
-    fn record_applied_key_block(frontier: &mut Option<BlockIdExt>, block: &BlockStuff) {
-        if let Some(known_key) = frontier {
-            let result = block.is_key_block().and_then(|is_key| {
-                if is_key {
-                    Self::advance_key_block_tip(known_key, block.id())?;
-                }
-                Ok(())
-            });
-            if let Err(error) = result {
-                log::error!("Can't publish applied key block {}: {error}", block.id());
-            }
+    fn read_known_key_frontier(&self) -> Result<Option<BlockIdExt>> {
+        Ok(self
+            .known_key_frontier
+            .read()
+            .map_err(|_| error!("Known key frontier poisoned"))?
+            .clone())
+    }
+
+    /// The caller holds `mc_head_publication`.
+    fn write_known_key_frontier(&self, id: Option<BlockIdExt>) -> Result<()> {
+        *self.known_key_frontier.write().map_err(|_| error!("Known key frontier poisoned"))? = id;
+        Ok(())
+    }
+
+    /// An applied key advances the served key and, as the native manager's
+    /// new masterchain block, replaces the last known key when it is newer.
+    pub(crate) fn record_applied_key(
+        publication: &mut Option<BlockIdExt>,
+        frontier: &mut Option<BlockIdExt>,
+        key: &BlockIdExt,
+    ) -> Result<()> {
+        if let Some(known) = frontier {
+            Self::replace_older_known_key(known, key)?;
         }
+        if let Some(applied) = publication {
+            Self::advance_key_block_tip(applied, key)?;
+        }
+        Ok(())
+    }
+
+    /// A newer applied key replaces the known key even when a peek found the
+    /// known key on another chain: the applied chain is authoritative. As in
+    /// the native manager, an applied key at or below it leaves it in place.
+    fn replace_older_known_key(known: &mut BlockIdExt, applied: &BlockIdExt) -> Result<()> {
+        if !applied.shard().is_masterchain_ext() {
+            fail!("Known key block must have a full masterchain ID");
+        }
+        if applied.seq_no() > known.seq_no() {
+            *known = applied.clone();
+        }
+        Ok(())
+    }
+
+    /// The caller holds `mc_head_publication` and passes its value.
+    fn record_applied_key_block(&self, publication: &mut Option<BlockIdExt>, block: &BlockStuff) {
+        let result = (|| {
+            if block.is_key_block()? {
+                let mut frontier = self.read_known_key_frontier()?;
+                let recorded = Self::record_applied_key(publication, &mut frontier, block.id());
+                self.write_known_key_frontier(frontier)?;
+                recorded?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })();
+        if let Err(error) = result {
+            log::error!("Can't publish applied key block {}: {error}", block.id());
+        }
+    }
+
+    /// Raise the known key to the applied state's key. Archive startup can
+    /// move the applied cursor without the ordinary publication path.
+    async fn refresh_known_key_frontier(&self) -> Result<()> {
+        let applied_key = self.load_last_applied_mc_state().await?.last_keyblock_id()?;
+        let mut publication = self.mc_head_publication.lock().await;
+        let mut frontier = self.read_known_key_frontier()?;
+        let recorded = Self::record_applied_key(&mut publication, &mut frontier, &applied_key);
+        self.write_known_key_frontier(frontier)?;
+        recorded
+    }
+
+    /// Commit the verified prefix of a peek reply to the known key. `verified`
+    /// is chain-contiguous from `anchor`. As in the native manager, the batch
+    /// counts only when its last key is newer than the current known key, and
+    /// here also only when the current known key is the anchor or a member of
+    /// the prefix, so a conflicting key applied meanwhile is never skipped.
+    pub(crate) fn commit_key_peek(
+        frontier: &mut Option<BlockIdExt>,
+        applied_key: &BlockIdExt,
+        anchor: &BlockIdExt,
+        verified: &[BlockIdExt],
+    ) -> Result<Option<BlockIdExt>> {
+        let mut current = frontier.clone().unwrap_or_else(|| applied_key.clone());
+        Self::replace_older_known_key(&mut current, applied_key)?;
+        // The applied key the caller read counts even for a batch that does
+        // not; it can only move the known key forward.
+        *frontier = Some(current.clone());
+        let Some(candidate) = verified.last() else {
+            return Ok(None);
+        };
+        if current.seq_no() >= candidate.seq_no()
+            || (current != *anchor && !verified.contains(&current))
+        {
+            return Ok(None);
+        }
+        Self::advance_key_block_tip(&mut current, candidate)?;
+        *frontier = Some(current.clone());
+        Ok(Some(current))
+    }
+
+    /// Verify the key IDs of a peek reply in order, as the native
+    /// GetNextKeyBlocks query does. Each ID is checked against the previous
+    /// verified key, so the returned prefix is chain-contiguous. The error that
+    /// ended the batch, including the deadline, is returned with the prefix.
+    pub(crate) async fn verify_key_peek_prefix(
+        step: &mut impl KeyPeekStep,
+        ids: &[BlockIdExt],
+        deadline: tokio::time::Instant,
+    ) -> (Vec<BlockIdExt>, Option<anyhow::Error>) {
+        let mut verified = Vec::new();
+        for id in ids {
+            let result = match tokio::time::timeout_at(deadline, step.verify(id)).await {
+                Ok(result) => result,
+                Err(_) => Err(error!("Native key peek deadline before {id}")),
+            };
+            if let Err(error) = result {
+                return (verified, Some(error));
+            }
+            verified.push(id.clone());
+        }
+        (verified, None)
+    }
+
+    /// Reads the applied key, then runs `commit` under `lock`, both before
+    /// `deadline`. Nothing is awaited while the lock is held. When the
+    /// deadline passes first nothing is committed and `None` is returned:
+    /// the verified prefix is dropped and the next peek verifies it again.
+    pub(crate) async fn commit_key_peek_within<L, T>(
+        deadline: tokio::time::Instant,
+        lock: &tokio::sync::Mutex<L>,
+        applied_key: impl std::future::Future<Output = Result<BlockIdExt>>,
+        commit: impl FnOnce(&mut L, &BlockIdExt) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        let Ok(applied_key) = tokio::time::timeout_at(deadline, applied_key).await else {
+            return Ok(None);
+        };
+        let applied_key = applied_key?;
+        let Ok(mut guard) = tokio::time::timeout_at(deadline, lock.lock()).await else {
+            return Ok(None);
+        };
+        // A free lock can be granted after the deadline: the timeout polls
+        // the lock first, and a lock released after expiry can still win.
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
+        commit(&mut guard, &applied_key)
+    }
+
+    async fn publish_key_peek(
+        &self,
+        anchor: &BlockIdExt,
+        verified: &[BlockIdExt],
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<BlockIdExt>> {
+        // The state is read before the lock; the applied path has already
+        // moved the known key to any newer applied key, and an older read
+        // cannot lower it.
+        let applied_key = async { self.load_last_applied_mc_state().await?.last_keyblock_id() };
+        Self::commit_key_peek_within(
+            deadline,
+            &self.mc_head_publication,
+            applied_key,
+            |_publication, applied_key| {
+                let mut frontier = self.read_known_key_frontier()?;
+                if frontier.is_none() {
+                    return Ok(None);
+                }
+                let id = Self::commit_key_peek(&mut frontier, applied_key, anchor, verified)?;
+                self.write_known_key_frontier(frontier)?;
+                Ok(id)
+            },
+        )
+        .await
+    }
+
+    async fn native_key_peek_anchor(&self) -> Result<BlockIdExt> {
+        let (applied_key, _) = self.key_block_provider_view().await?;
+        Ok(match self.read_known_key_frontier()? {
+            Some(known) if known.seq_no() > applied_key.seq_no() => known,
+            _ => applied_key,
+        })
+    }
+
+    const KEY_PEEK_PUBLICATION_RESERVE: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// The anchor, the peer's key IDs after it and the local authority for it;
+    /// `None` when the peer offers no key.
+    async fn native_key_peek_setup(&self) -> Result<Option<KeyPeekSetup>> {
+        use crate::block_proof::BootstrapAuthority;
+
+        let started = std::time::Instant::now();
+        // Peeks start from the last known key, which the applied key also
+        // advances; only applied keys are served to other nodes.
+        let anchor = self.native_key_peek_anchor().await?;
+        let overlay_started = std::time::Instant::now();
+        let client = self.overlay_client(&ShardIdent::masterchain()).await?;
+        log::debug!(
+            target: "native_key_peek",
+            "Peek setup for {anchor}: snapshot_us={} overlay_us={}",
+            overlay_started.duration_since(started).as_micros(),
+            overlay_started.elapsed().as_micros(),
+        );
+        let (ids, peer) = client.native_key_peek_ids(&anchor).await?;
+        log::debug!(target: "native_key_peek", "Peer {} returned {} key IDs after {anchor}", peer.id(), ids.len());
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        // An empty metadata reply needs no governing proof. A successor is
+        // authenticated only after the exact local anchor has been recovered.
+        let authority_started = std::time::Instant::now();
+        let authority = if anchor.seq_no() == 0 {
+            BootstrapAuthority::from_zerostate(&anchor, self.load_mc_zero_state().await?)?
+        } else {
+            let mut proof = None;
+            if let Some(handle) = self.load_block_handle(&anchor)? {
+                for link in [false, true] {
+                    if let Ok(local) = self.load_block_proof(&handle, link).await {
+                        proof = Some(local);
+                        break;
+                    }
+                }
+            }
+            let proof = match proof {
+                Some(proof) => proof,
+                None => crate::retired_history::load_proof(self, &anchor, true)
+                    .await?
+                    .ok_or_else(|| error!("No local proof for known key {anchor}"))?,
+            };
+            BootstrapAuthority::from_checkpoint(&anchor, proof)?
+        };
+        log::debug!(
+            target: "native_key_peek",
+            "Loaded local authority for {anchor}: authority_us={}",
+            authority_started.elapsed().as_micros(),
+        );
+        Ok(Some((anchor, client, ids, peer, authority)))
+    }
+
+    pub(crate) async fn run_native_key_peek(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<(BlockIdExt, Option<u8>)>> {
+        // The network phase leaves time to publish a verified prefix; the
+        // publication itself is bounded by the overall deadline.
+        let network_deadline =
+            deadline.checked_sub(Self::KEY_PEEK_PUBLICATION_RESERVE).unwrap_or(deadline);
+        let setup = tokio::time::timeout_at(network_deadline, self.native_key_peek_setup())
+            .await
+            .map_err(|_| error!("Native key peek deadline before its key IDs"))??;
+        let Some((anchor, client, ids, peer, authority)) = setup else {
+            return Ok(None);
+        };
+        let mut step = PeerKeyPeekStep { engine: self, client: &client, peer: &peer, authority };
+        let (verified, failure) =
+            Self::verify_key_peek_prefix(&mut step, &ids, network_deadline).await;
+        if let Some(error) = failure {
+            // As the native query's abort, a verified prefix is still the
+            // result; only a batch with no verified key fails.
+            if verified.is_empty() {
+                return Err(error);
+            }
+            log::debug!(
+                target: "native_key_peek",
+                "Keeping {} of {} verified key IDs from {}: {error:#}",
+                verified.len(),
+                ids.len(),
+                peer.id(),
+            );
+        }
+        let Some(id) = self.publish_key_peek(&anchor, &verified, deadline).await? else {
+            return Ok(None);
+        };
+        log::debug!(target: "native_key_peek", "Advanced known key {id} from anchor {anchor}");
+        let min_split = step
+            .authority
+            .config()
+            .and_then(|config| config.base_workchain())
+            .map(|config| config.monitor_min_split())
+            .map_err(|error| log::warn!("Native key peek config for {id}: {error}"))
+            .ok();
+        Ok(Some((id, min_split)))
     }
 
     pub(crate) async fn key_block_provider_view(
@@ -2192,7 +2510,7 @@ impl Engine {
 
         let first_time_applied = self.set_applied(handle, block.id().seq_no).await?;
         if advances_head {
-            Self::record_applied_key_block(&mut publication, block);
+            self.record_applied_key_block(&mut publication, block);
         }
 
         if let Err(e) = self.mc_block_post_apply(block, gen_utime, first_time_applied).await {
@@ -2305,8 +2623,8 @@ impl Engine {
                 if advances_head {
                     if let Err(e) = self.save_last_applied_mc_block_id(block.id()) {
                         log::error!("Can't save last applied mc block {}: {}", block.id(), e);
-                    } else if let Some(frontier) = publication.as_deref_mut() {
-                        Self::record_applied_key_block(frontier, block);
+                    } else if let Some(publication) = publication.as_deref_mut() {
+                        self.record_applied_key_block(publication, block);
                     }
                     #[cfg(test)]
                     self.record_mc_head_for_test(block.id());
@@ -3436,7 +3754,11 @@ async fn boot(
 
     let state = engine.load_last_applied_mc_state().await?;
     let key_block = state.last_keyblock_id()?;
-    *engine.mc_head_publication.lock().await = Some(key_block.clone());
+    {
+        let mut publication = engine.mc_head_publication.lock().await;
+        *publication = Some(key_block.clone());
+        engine.write_known_key_frontier(Some(key_block.clone()))?;
+    }
     engine.update_public_overlays(&key_block, state.config_params()?).await?;
 
     engine.set_sync_status(Engine::SYNC_STATUS_FINISH_BOOT);
@@ -3671,12 +3993,19 @@ pub async fn run(
             overlays_router.special_update_fastsync_overlays().await?;
             engine.enable_publication_worker().await?;
 
+            // Archive startup can advance the cursor over an already-applied
+            // block without going through the ordinary publication worker.
+            if let Err(error) = engine.refresh_known_key_frontier().await {
+                log::warn!("Cannot refresh the known key after archive startup: {error:#}");
+            }
+
             // blocks download clients
             let join_shards = start_shards_client(engine.clone(), boot_info.shard_client_mc_block)?;
             let join_master =
                 start_masterchain_client(engine.clone(), boot_info.last_applied_mc_block)?;
             // SYNC_BLOCKS also releases the validator manager's startup readiness gate.
             engine.set_sync_status(Engine::SYNC_STATUS_SYNC_BLOCKS);
+            overlays_router.enable_native_key_peek();
             Engine::check_finish_sync(Arc::clone(&engine))?;
             Ok((join_shards, join_master))
         },

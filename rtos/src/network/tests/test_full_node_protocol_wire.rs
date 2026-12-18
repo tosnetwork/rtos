@@ -717,6 +717,23 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
             .await;
     let to =
         wire_node("wire_startup_probe_to", 4651, &shard, Arc::new(MemoryBlocks::new(chain))).await;
+    let mut key_state = rtos_block::ShardStateUnsplit::default();
+    key_state.set_shard(ShardIdent::masterchain());
+    key_state.set_seq_no(key_id.seq_no());
+    let mut extra = rtos_block::McStateExtra::default();
+    extra.after_key_block = true;
+    key_state.write_custom(Some(&extra)).unwrap();
+    *to.engine.key_provider_state.lock().unwrap() = Some((
+        key_id.clone(),
+        crate::shard_state::ShardStateStuff::from_state(
+            key_id.clone(),
+            key_state,
+            #[cfg(feature = "telemetry")]
+            &crate::collator_test_bundle::create_engine_telemetry(),
+            &crate::collator_test_bundle::create_engine_allocated(),
+        )
+        .unwrap(),
+    ));
     connect(&from, &to);
     let nodes = vec![from, to];
     let outcome = std::panic::AssertUnwindSafe(async {
@@ -745,6 +762,16 @@ async fn startup_successor_quic_keeps_explicit_empty_separate() {
         assert_eq!(link.id(), &successor);
         assert!(link.is_link());
         assert_eq!(full.data(), link.data());
+        let (ids, peer) = from.full.native_key_peek_ids(&predecessor).await.unwrap();
+        assert_eq!(ids, vec![key_id.clone()]);
+        assert_eq!(peer.id(), &to.key);
+        let received = from.full.native_key_peek_proof(&ids[0], &peer).await.unwrap();
+        assert_eq!(received.data(), key_proof);
+        assert!(!received.is_link());
+        let link_only_peer = to.client.neighbours().peer(&from.key).unwrap();
+        assert!(to.full.native_key_peek_proof(&ids[0], &link_only_peer).await.is_err());
+        let (empty, _) = from.full.native_key_peek_ids(&key_id).await.unwrap();
+        assert!(empty.is_empty());
         let key_full = from.full.download_block_proof(&key_id, false, true).await.unwrap();
         assert_eq!(key_full.id(), &key_id);
         assert!(!key_full.is_link());

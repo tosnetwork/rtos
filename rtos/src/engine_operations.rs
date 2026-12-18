@@ -555,6 +555,15 @@ impl EngineOperations for Engine {
         Engine::key_block_provider_view(self).await
     }
 
+    async fn native_key_peek(&self) -> Result<Option<(BlockIdExt, Option<u8>)>> {
+        // The deadline ends the network phase; a prefix verified before it is
+        // still committed, as the native query's timeout abort returns it.
+        let deadline = tokio::time::Instant::now()
+            .checked_add(std::time::Duration::from_secs(10))
+            .ok_or_else(|| rtos_block::error!("Native key peek deadline overflows"))?;
+        self.run_native_key_peek(deadline).await
+    }
+
     fn served_masterchain_cache(&self) -> Option<&crate::served_masterchain::ServedMasterchain> {
         Some(&self.served_masterchain)
     }
