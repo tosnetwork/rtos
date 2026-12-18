@@ -1504,10 +1504,12 @@ impl FullNodeOverlayClient {
         match size {
             PersistentStateSize::TonNode_PersistentStateSizeNotFound => Ok(None),
             PersistentStateSize::TonNode_PersistentStateSize(size) => {
-                let size = usize::try_from(size.size)?;
-                if size == 0 {
+                let advertised = size.size;
+                if usize::try_from(advertised)? == 0 {
                     fail!("Empty advertised PSS");
                 }
+                // A caller budget never admits more than one native state file.
+                let size = checked_state_size(advertised, profile)?;
                 if size > max_bytes {
                     return Err(
                         adnl::ResponseLimitExceeded { limit: max_bytes, actual: size }.into()

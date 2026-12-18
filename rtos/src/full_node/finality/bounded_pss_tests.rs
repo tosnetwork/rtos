@@ -149,6 +149,16 @@ async fn bounded_pss_real_peer_rejects_wire_size_and_signed_length() {
                 _ => unreachable!(),
             }
         }
+        // A budget above the native single-file limit still refuses a larger
+        // advertisement, as the regular T0 metadata path does.
+        let native_file_limit = 16usize << 30;
+        size(&pair, i64::try_from(native_file_limit + 1).unwrap());
+        let error = client
+            .check_persistent_state_bounded(&id, pair.master.id(), native_file_limit * 2)
+            .await
+            .unwrap_err();
+        let limit = error.downcast_ref::<adnl::ResponseLimitExceeded>().expect("native file limit");
+        assert_eq!((limit.limit, limit.actual), (native_file_limit, native_file_limit + 1));
         let observations = pair.provider.overlays_router().unwrap().test_pss_observations().len();
         inject(&pair, None, vec![0x71; 13]);
         let decoded =
