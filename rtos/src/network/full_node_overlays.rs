@@ -522,8 +522,7 @@ impl FullNodeOverlaysRouter {
         ) -> Result<()> {
             let result = advance_monitor_history(router.engine.as_ref(), history).await;
             if let Some(authority) = history {
-                // Publish the authenticated prefix even when a later download
-                // fails. Read config from its proof, without trusting new bytes.
+                // Read config from its proof, without trusting new bytes.
                 let min_split = authority.config()?.base_workchain()?.monitor_min_split();
                 router.update_public_overlays(authority.id(), min_split).await?;
             }
@@ -2258,7 +2257,9 @@ pub(crate) async fn advance_monitor_history(
         if engine.check_stop() {
             rtos_block::fail!("Monitor history authentication stopped");
         }
-        let authority = history.as_ref().unwrap();
+        let authority = history
+            .as_ref()
+            .ok_or_else(|| rtos_block::error!("Monitor history has no authority"))?;
         let mut ids = engine.download_next_key_blocks_ids(authority.id()).await?;
         if ids.is_empty() {
             return Ok(());
@@ -2274,7 +2275,9 @@ pub(crate) async fn advance_monitor_history(
             if remaining == 0 {
                 return Ok(());
             }
-            let authority = history.as_ref().unwrap();
+            let authority = history
+                .as_ref()
+                .ok_or_else(|| rtos_block::error!("Monitor history has no authority"))?;
             if !id.shard().is_masterchain_ext() || id.seq_no <= authority.id().seq_no {
                 rtos_block::fail!("Monitor key-block response does not advance the masterchain");
             }
@@ -2282,7 +2285,7 @@ pub(crate) async fn advance_monitor_history(
             let next = authority.advance_key_block(&id, proof.clone())?;
             engine.store_block_proof(&id, None, &proof).await?;
             *history = Some(next);
-            remaining -= 1;
+            remaining = remaining.saturating_sub(1);
         }
     }
     Ok(())

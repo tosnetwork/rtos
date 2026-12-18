@@ -579,6 +579,10 @@ pub trait EngineOperations: Sync + Send {
     async fn load_last_applied_mc_state(&self) -> Result<Arc<ShardStateStuff>> {
         unimplemented!()
     }
+    async fn key_block_provider_view(&self) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
+        rtos_block::fail!("Key blocks not ready")
+    }
+
     fn load_shard_client_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
         unimplemented!()
     }

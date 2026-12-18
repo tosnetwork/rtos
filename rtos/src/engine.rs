@@ -144,7 +144,10 @@ pub struct Engine {
     // advancement and post-apply publication of one block complete before the
     // next block is admitted, so the published head is the admitted predecessor
     // and never moves backwards.
-    mc_head_publication: tokio::sync::Mutex<()>,
+    // The last applied key block, as served to getNextKeyBlockIds, shares the
+    // applied MC publication lock. Keys found by discovery are not served until
+    // they are applied. None means boot has not admitted a state to serve.
+    mc_head_publication: tokio::sync::Mutex<Option<BlockIdExt>>,
     /// The consensus-key custody loaded before anything else started. Shared,
     /// as one instance, with the validator manager and every group.
     pq_custody: Option<Arc<crate::pq_consensus_config::PqCustodyShared>>,
@@ -981,7 +984,7 @@ impl Engine {
                     parent_apply_test_gate: std::sync::Mutex::new(None),
                     #[cfg(test)]
                     mc_publication_test_gate: std::sync::Mutex::new(None),
-                    mc_head_publication: tokio::sync::Mutex::new(()),
+                    mc_head_publication: tokio::sync::Mutex::new(None),
                     #[cfg(test)]
                     overlay_init_test_gate: std::sync::Mutex::new(None),
                     pq_custody,
@@ -2034,6 +2037,51 @@ impl Engine {
         }
     }
 
+    fn advance_key_block_tip(current: &mut BlockIdExt, next: &BlockIdExt) -> Result<()> {
+        if !next.shard().is_masterchain_ext() {
+            fail!("Known key block must have a full masterchain ID");
+        }
+        if next.seq_no() == current.seq_no() && next != current {
+            fail!("Conflicting verified key blocks: {current} and {next}");
+        }
+        if next.seq_no() > current.seq_no() {
+            *current = next.clone();
+        }
+        Ok(())
+    }
+
+    fn record_applied_key_block(frontier: &mut Option<BlockIdExt>, block: &BlockStuff) {
+        if let Some(known_key) = frontier {
+            let result = block.is_key_block().and_then(|is_key| {
+                if is_key {
+                    Self::advance_key_block_tip(known_key, block.id())?;
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                log::error!("Can't publish applied key block {}: {error}", block.id());
+            }
+        }
+    }
+
+    pub(crate) async fn key_block_provider_view(
+        &self,
+    ) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
+        let (mut known_key, applied_id) = {
+            let publication = self.mc_head_publication.lock().await;
+            let known_key = publication.clone().ok_or_else(|| error!("Key blocks not ready"))?;
+            let applied_id = self
+                .load_last_applied_mc_block_id()?
+                .ok_or_else(|| error!("No applied masterchain state for key blocks"))?;
+            (known_key, applied_id)
+        };
+        let state = self.load_state(&applied_id).await?;
+        // An archive replay can republish an already-applied cursor. Use that
+        // state's authenticated key reference, never the MC cursor's height.
+        Self::advance_key_block_tip(&mut known_key, &state.last_keyblock_id()?)?;
+        Ok((known_key, state))
+    }
+
     /// AUTH admission of a masterchain block about to be adopted; the caller holds
     /// `mc_head_publication`. Returns whether the block advances the published
     /// head. As in the reference, a block at or below the head is already
@@ -2109,7 +2157,7 @@ impl Engine {
         log::debug!("After applying block... {}", block.id());
         // The crafted block is adopted like any next masterchain block: admitted
         // against the (truncated) published head before anything is marked.
-        let _publication = self.mc_head_publication.lock().await;
+        let mut publication = self.mc_head_publication.lock().await;
         if handle.is_applied() {
             return Ok(());
         }
@@ -2126,6 +2174,9 @@ impl Engine {
         self.shard_blocks().update_shard_blocks(&self.load_state(block.id()).await?).await?;
 
         let first_time_applied = self.set_applied(handle, block.id().seq_no).await?;
+        if advances_head {
+            Self::record_applied_key_block(&mut publication, block);
+        }
 
         if let Err(e) = self.mc_block_post_apply(block, gen_utime, first_time_applied).await {
             log::error!("Error after apply block {}: {}", block.id(), e);
@@ -2190,7 +2241,7 @@ impl Engine {
         // The stored state (and its next link) may remain after a refusal, as in
         // the reference; nothing below runs for a refused masterchain block.
         let mut advances_head = false;
-        let _publication = if id.shard().is_masterchain() && !pre_apply {
+        let mut publication = if id.shard().is_masterchain() && !pre_apply {
             #[cfg(test)]
             self.hold_mc_admission_for_test(id).await;
             let publication = self.mc_head_publication.lock().await;
@@ -2237,6 +2288,8 @@ impl Engine {
                 if advances_head {
                     if let Err(e) = self.save_last_applied_mc_block_id(block.id()) {
                         log::error!("Can't save last applied mc block {}: {}", block.id(), e);
+                    } else if let Some(frontier) = publication.as_deref_mut() {
+                        Self::record_applied_key_block(frontier, block);
                     }
                     #[cfg(test)]
                     self.record_mc_head_for_test(block.id());
@@ -3369,7 +3422,9 @@ async fn boot(
     };
 
     let state = engine.load_last_applied_mc_state().await?;
-    engine.update_public_overlays(&state.last_keyblock_id()?, state.config_params()?).await?;
+    let key_block = state.last_keyblock_id()?;
+    *engine.mc_head_publication.lock().await = Some(key_block.clone());
+    engine.update_public_overlays(&key_block, state.config_params()?).await?;
 
     engine.set_sync_status(Engine::SYNC_STATUS_FINISH_BOOT);
     log::info!("Boot complete.");

@@ -261,6 +261,11 @@ pub(crate) enum VoteCastOutcome {
     /// applied or sent. A skip or final vote is handed back to the FSM, which
     /// keeps it and requests it again once finality catches up.
     SuppressedBeforeIntentFinalityBehind,
+    /// Dropped before any intent was committed, because the session is
+    /// stopping. The vote was not journalled, signed, applied or sent, and
+    /// nothing keeps it: a stopped group casts nothing, as the reference node's
+    /// stopped actors never resume a vote that was still in flight.
+    CancelledBeforeIntentStopping,
 }
 
 /// Why one candidate's finalization attempt did not finish.
@@ -608,6 +613,10 @@ pub(crate) struct ConsensusController {
     stalled_finalizations: usize,
     /// Whether the group has been told to stop producing.
     backlog_over_limit: bool,
+    /// Set once the session processor starts stopping; no own vote is cast
+    /// from then on, including one whose durability wait the stop drain
+    /// completes.
+    stop_requested: bool,
     pending_finalizations_max: usize,
     /// A permanent handoff failure reported by the last emission attempt.
     handoff_failure: Option<(RawCandidateId, String)>,
@@ -674,6 +683,7 @@ impl ConsensusController {
             pending_finalizations: 0,
             stalled_finalizations: 0,
             backlog_over_limit: false,
+            stop_requested: false,
             pending_finalizations_max: parse_pending_finalizations_max(
                 std::env::var(PENDING_FINALIZATIONS_MAX_ENV).ok().as_deref(),
             ),
@@ -698,6 +708,18 @@ impl ConsensusController {
     #[inline]
     fn now(&self) -> SystemTime {
         self.description.get_time()
+    }
+
+    /// Mark the session as stopping. Irreversible: from now on no own vote is
+    /// journalled, signed, applied or sent.
+    pub(crate) fn request_stop(&mut self) {
+        self.stop_requested = true;
+    }
+
+    /// Whether own votes may no longer be cast: the processor started its
+    /// stop, or the session's stop flag is already raised.
+    fn stopping(&self) -> bool {
+        self.stop_requested || self.callbacks.is_stopping()
     }
 }
 
@@ -1846,6 +1868,21 @@ impl ConsensusController {
         backend: &mut dyn ConsensusBackend,
         vote: Vote,
     ) -> VoteCastOutcome {
+        // A stopping session casts nothing. In the reference node the stop
+        // request stops the consensus and pool actors, and a vote still waiting
+        // for its candidate store is never resumed: it is not requested,
+        // journalled, signed or sent. Here the stop drain completes that wait
+        // and re-enters this path, so the vote is dropped before its intent.
+        // Nothing keeps it; the requester is stopping too.
+        if self.stopping() {
+            log::debug!(
+                "Session {} broadcast_vote: session is stopping, not casting {:?}",
+                self.session_id().to_hex_string(),
+                vote
+            );
+            return VoteCastOutcome::CancelledBeforeIntentStopping;
+        }
+
         // C++ pool.cpp cast_our_vote: finality fell behind while this vote was
         // being prepared. The consensus bookkeeping that produced it stays as it
         // is, but the vote is not journalled, signed, applied or sent. The FSM,
