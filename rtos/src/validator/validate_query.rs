@@ -2456,19 +2456,21 @@ impl ValidateQuery {
     }
 
     /// Recomputes every augmentation of InMsgDescr and OutMsgDescr from the
-    /// records, as the reference's handwritten dictionary checks do.
+    /// records, as the reference's handwritten dictionary checks do. A
+    /// descriptor cell without the dictionary's shape, or with data left over,
+    /// fails the reference's schema pass over the block, which runs first.
     fn check_descr_augmentations(base: &ValidateBase) -> Result<()> {
+        use super::descr_augmentation::{check_in_msg_descr, check_out_msg_descr, DescrCheck};
         let version = u32::try_from(base.config_params.global_version()).unwrap_or(0);
-        if !super::descr_augmentation::in_msg_descr_is_valid(
-            &base.extra.in_msg_descr_cell(),
-            version,
-        ) {
+        let inbound = check_in_msg_descr(&base.extra.in_msg_descr_cell(), version);
+        let outbound = check_out_msg_descr(&base.extra.out_msg_descr_cell(), version);
+        if inbound == DescrCheck::Malformed || outbound == DescrCheck::Malformed {
+            reject_query!("block {} failed to pass automated validity checks", base.block_id())
+        }
+        if inbound == DescrCheck::Inconsistent {
             reject_query!("InMsgDescr of the new block failed to pass handwritten validity tests")
         }
-        if !super::descr_augmentation::out_msg_descr_is_valid(
-            &base.extra.out_msg_descr_cell(),
-            version,
-        ) {
+        if outbound == DescrCheck::Inconsistent {
             reject_query!("OutMsgDescr of the new block failed to pass handwritten validity tests")
         }
         Ok(())

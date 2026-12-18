@@ -9,9 +9,15 @@
 //! final delivery whose declared fee differs from the envelope's remaining
 //! forwarding fee, a transit fee above it, a non-internal message) makes the
 //! whole dictionary invalid.
+//!
+//! A fork's sum is computed as the reference computes it: amounts are added,
+//! and extra-currency dictionaries are merged so that an empty side keeps
+//! the other side's cell and only nodes the merge touches are re-encoded.
+//! Every dictionary cell must be read to its end.
 use rtos_block::{
-    Augmentable, Cell, Coins, CurrencyCollection, Deserializable, ImportFees, InMsg, LabelReader,
-    Message, MsgEnvelope, OutMsg, Result, Serializable, SliceData,
+    error, hm_label, Augmentable, BuilderData, Cell, Coins, CurrencyCollection, Deserializable,
+    ExtraCurrencyCollection, ExtraCurrencyEncoding, IBitstring, ImportFees, InMsg, LabelReader,
+    Message, MsgEnvelope, OutMsg, Result, Serializable, SliceData, VarUInteger32,
 };
 
 /// The global version from which the legacy IHR fee no longer adds to the
@@ -113,30 +119,262 @@ pub(super) fn export_value(
     Ok(carried_value(&msg, env.fwd_fee_remaining(), global_version))
 }
 
-/// The encoded augmentation at the front of `slice`, which is advanced past it.
-fn take_extra<Y: Deserializable>(slice: &mut SliceData) -> Result<Cell> {
+/// An augmentation the reference can add and validate natively.
+pub(super) trait NativeExtra: Augmentable {
+    /// The sum the reference computes for a fork: amounts added, extra
+    /// currencies combined node by node. `None` when it cannot be stored.
+    fn native_sum(&self, other: &Self) -> Result<Option<Self>>;
+    /// Whether every extra-currency amount is a valid positive amount.
+    fn extras_are_valid(&self) -> bool;
+    /// Advances `slice` past an encoding of this type's shape, any amount
+    /// encoding included; false when the shape is not there.
+    fn skip_shape(slice: &mut SliceData) -> bool;
+}
+
+/// Skips a `VarUInteger 16`: a 4-bit byte count and that many bytes.
+fn skip_amount(slice: &mut SliceData) -> bool {
+    slice.get_next_int(4).is_ok_and(|len| slice.move_by(len as usize * 8).is_ok())
+}
+
+/// Skips a `CurrencyCollection`: an amount and an optional dictionary
+/// reference.
+fn skip_currencies(slice: &mut SliceData) -> bool {
+    skip_amount(slice)
+        && match slice.get_next_bit() {
+            Ok(true) => slice.checked_drain_reference().is_ok(),
+            Ok(false) => true,
+            Err(_) => false,
+        }
+}
+
+impl NativeExtra for CurrencyCollection {
+    fn native_sum(&self, other: &Self) -> Result<Option<Self>> {
+        let mut coins = self.coins;
+        if !coins.add_checked(&other.coins) {
+            return Ok(None);
+        }
+        let Some(root) = combine_extra(self.other.root(), other.other.root())? else {
+            return Ok(None);
+        };
+        Ok(Some(CurrencyCollection { coins, other: ExtraCurrencyCollection::with_hashmap(root) }))
+    }
+    fn extras_are_valid(&self) -> bool {
+        self.other.values_are_valid(ExtraCurrencyEncoding::Strict, usize::MAX)
+    }
+    fn skip_shape(slice: &mut SliceData) -> bool {
+        skip_currencies(slice)
+    }
+}
+
+impl NativeExtra for ImportFees {
+    fn native_sum(&self, other: &Self) -> Result<Option<Self>> {
+        let mut fees_collected = self.fees_collected;
+        if !fees_collected.add_checked(&other.fees_collected) {
+            return Ok(None);
+        }
+        let Some(value_imported) = self.value_imported.native_sum(&other.value_imported)? else {
+            return Ok(None);
+        };
+        Ok(Some(ImportFees { fees_collected, value_imported }))
+    }
+    fn extras_are_valid(&self) -> bool {
+        self.value_imported.extras_are_valid()
+    }
+    fn skip_shape(slice: &mut SliceData) -> bool {
+        skip_amount(slice) && skip_currencies(slice)
+    }
+}
+
+/// Key length of an extra-currency dictionary.
+const CURRENCY_KEY_BITS: usize = 32;
+
+/// A dictionary node: a cell, or an edge of one whose leading label bits
+/// were consumed by a merge.
+enum Node {
+    Cell(Cell),
+    Edge(Vec<bool>, SliceData),
+}
+
+/// The label bits and the rest of `node`, a subtree with `bits` key bits.
+fn open_node(node: Node, bits: usize) -> Result<(Vec<bool>, SliceData)> {
+    match node {
+        Node::Edge(label, body) => Ok((label, body)),
+        Node::Cell(cell) => {
+            let mut body = SliceData::load_cell(cell)?;
+            let label = LabelReader::read_label(&mut body, bits)?;
+            let bits = (0..label.remaining_bits())
+                .map(|i| label.get_bit(i))
+                .collect::<Result<Vec<_>>>()?;
+            Ok((bits, body))
+        }
+    }
+}
+
+/// A label for an edge of `label` in a subtree of `max` key bits, encoded
+/// the way the reference chooses among the label forms.
+fn label_builder(label: &[bool], max: usize) -> Result<BuilderData> {
+    let mut key = BuilderData::new();
+    for bit in label {
+        key.append_bit_bool(*bit)?;
+    }
+    hm_label(&SliceData::load_builder(key)?, max)
+}
+
+fn edge_cell(label: &[bool], max: usize, body: &SliceData) -> Result<Cell> {
+    let mut builder = label_builder(label, max)?;
+    builder.checked_append_references_and_data(body)?;
+    builder.into_cell()
+}
+
+fn fork_cell(label: &[bool], max: usize, left: Cell, right: Cell) -> Result<Cell> {
+    let mut builder = label_builder(label, max)?;
+    builder.checked_append_reference(left)?;
+    builder.checked_append_reference(right)?;
+    builder.into_cell()
+}
+
+/// The sum of two positive extra-currency amounts at the front of `a` and
+/// `b`, minimally encoded; `None` when it does not fit.
+fn add_amounts(a: &mut SliceData, b: &mut SliceData) -> Result<Option<BuilderData>> {
+    let mut sum = VarUInteger32::construct_from(a)?;
+    *sum.value_mut() += VarUInteger32::construct_from(b)?.value();
+    let mut builder = BuilderData::new();
+    Ok(sum.write_to(&mut builder).is_ok().then_some(builder))
+}
+
+/// Merges two subtrees of `bits` key bits as the reference's dictionary
+/// combination does: an empty side yields the other subtree's cell as it is,
+/// equal keys add their amounts, and every node the merge rebuilds gets a
+/// freshly encoded label. `Ok(None)` when an amount overflows.
+fn combine_nodes(a: Node, b: Node, bits: usize) -> Result<Option<Cell>> {
+    let (label_a, body_a) = open_node(a, bits)?;
+    let (label_b, body_b) = open_node(b, bits)?;
+    let common = label_a.iter().zip(&label_b).take_while(|(x, y)| x == y).count();
+    let rest = |len: usize| bits.checked_sub(len).and_then(|r| r.checked_sub(1));
+    if common < label_a.len() && common < label_b.len() {
+        // Disjoint keys: both edges are shortened under a new fork.
+        let child_bits = rest(common).ok_or_else(|| error!("label longer than its key"))?;
+        let a = edge_cell(&label_a[common + 1..], child_bits, &body_a)?;
+        let b = edge_cell(&label_b[common + 1..], child_bits, &body_b)?;
+        let (left, right) = if label_a[common] { (b, a) } else { (a, b) };
+        return Ok(Some(fork_cell(&label_a[..common], bits, left, right)?));
+    }
+    if common == label_a.len() && common == label_b.len() {
+        if common == bits {
+            let Some(sum) = add_amounts(&mut body_a.clone(), &mut body_b.clone())? else {
+                return Ok(None);
+            };
+            let mut builder = label_builder(&label_a, bits)?;
+            builder.append_builder(&sum)?;
+            return Ok(Some(builder.into_cell()?));
+        }
+        let child_bits = rest(common).ok_or_else(|| error!("label longer than its key"))?;
+        let mut children = Vec::with_capacity(2);
+        for index in 0..2 {
+            let a = Node::Cell(body_a.reference(index)?);
+            let b = Node::Cell(body_b.reference(index)?);
+            let Some(child) = combine_nodes(a, b, child_bits)? else {
+                return Ok(None);
+            };
+            children.push(child);
+        }
+        let right = children.pop().ok_or_else(|| error!("missing right child"))?;
+        let left = children.pop().ok_or_else(|| error!("missing left child"))?;
+        return Ok(Some(fork_cell(&label_a, bits, left, right)?));
+    }
+    // One label is a proper prefix of the other: that side is a fork, and
+    // the longer edge merges into the child its next bit selects.
+    let (fork_label, fork_body, long_label, long_body) = if common == label_a.len() {
+        (label_a, body_a, label_b, body_b)
+    } else {
+        (label_b, body_b, label_a, body_a)
+    };
+    let child_bits = rest(common).ok_or_else(|| error!("label longer than its key"))?;
+    let selected = usize::from(long_label[common]);
+    let edge = Node::Edge(long_label[common + 1..].to_vec(), long_body);
+    let mut left = fork_body.reference(0)?;
+    let mut right = fork_body.reference(1)?;
+    let target = if selected == 0 { &mut left } else { &mut right };
+    let Some(merged) = combine_nodes(Node::Cell(target.clone()), edge, child_bits)? else {
+        return Ok(None);
+    };
+    *target = merged;
+    Ok(Some(fork_cell(&fork_label, bits, left, right)?))
+}
+
+/// The reference's sum of two extra-currency dictionaries: an empty side
+/// keeps the other's root cell. `Ok(None)` when an amount overflows.
+fn combine_extra(a: Option<&Cell>, b: Option<&Cell>) -> Result<Option<Option<Cell>>> {
+    match (a, b) {
+        (None, other) | (other, None) => Ok(Some(other.cloned())),
+        (Some(a), Some(b)) => {
+            Ok(combine_nodes(Node::Cell(a.clone()), Node::Cell(b.clone()), CURRENCY_KEY_BITS)?
+                .map(Some))
+        }
+    }
+}
+
+/// The outcome of checking a descriptor dictionary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DescrCheck {
+    Valid,
+    /// A cell does not have the dictionary's shape, or is not read to its
+    /// end: the reference's schema pass over the whole block refuses it.
+    Malformed,
+    /// The shape is right, but an augmentation is not the one the records
+    /// and children evaluate to.
+    Inconsistent,
+}
+
+/// A structural defect; the reference's schema pass refuses the block.
+fn malformed() -> anyhow::Error {
+    error!("descriptor dictionary cell does not have the expected shape")
+}
+
+/// The encoded augmentation at the front of `slice`, which is advanced past
+/// it. `Err` when the slice does not hold one; `Ok(None)` when it has the
+/// shape but is not a valid augmentation.
+fn take_extra<Y: NativeExtra>(slice: &mut SliceData) -> Result<Option<Cell>> {
     let mut extra = slice.clone();
-    Y::construct_from(slice)?;
+    if !Y::skip_shape(slice) {
+        return Err(malformed());
+    }
     extra.shrink_by_remainder(slice);
-    extra.into_cell()
+    let mut strict = extra.clone();
+    let Ok(value) = Y::construct_from(&mut strict) else {
+        return Ok(None);
+    };
+    if !fully_read(&strict) || !value.extras_are_valid() {
+        return Ok(None);
+    }
+    Ok(Some(extra.into_cell()?))
 }
 
-fn encoded(value: &impl Serializable) -> Result<Cell> {
-    value.serialize()
+fn fully_read(slice: &SliceData) -> bool {
+    slice.remaining_bits() == 0 && slice.remaining_references() == 0
 }
 
-/// Checks the subtree at `cell` with `bits` key bits left; returns its encoded
-/// extra when every node is consistent.
-fn check_node<Y: Augmentable>(cell: &Cell, bits: usize, eval: Eval<Y>) -> Result<Option<Cell>> {
+fn ensure_read(slice: &SliceData) -> Result<()> {
+    if fully_read(slice) {
+        Ok(())
+    } else {
+        Err(malformed())
+    }
+}
+
+/// Checks the subtree at `cell` with `bits` key bits left and returns its
+/// encoded extra. `Err` for a structural defect, `Ok(None)` for an
+/// inconsistent augmentation.
+fn check_node<Y: NativeExtra>(cell: &Cell, bits: usize, eval: Eval<Y>) -> Result<Option<Cell>> {
     let mut slice = SliceData::load_cell_ref(cell)?;
     // Reads the whole label, its bits included, leaving the node body.
     let label = LabelReader::read_label(&mut slice, bits)?.remaining_bits();
-    let Some(rest) = bits.checked_sub(label) else {
-        return Ok(None);
-    };
+    let rest = bits.checked_sub(label).ok_or_else(malformed)?;
     if rest == 0 {
         let extra = take_extra::<Y>(&mut slice)?;
-        let Some(expected) = eval(&mut slice)? else {
+        let expected = eval(&mut slice)?;
+        ensure_read(&slice)?;
+        let (Some(extra), Some(expected)) = (extra, expected) else {
             return Ok(None);
         };
         return Ok((encoded(&expected)? == extra).then_some(extra));
@@ -144,48 +382,71 @@ fn check_node<Y: Augmentable>(cell: &Cell, bits: usize, eval: Eval<Y>) -> Result
     let child_bits = rest - 1;
     let left = slice.checked_drain_reference()?;
     let right = slice.checked_drain_reference()?;
-    let Some(left) = check_node(&left, child_bits, eval)? else {
-        return Ok(None);
-    };
-    let Some(right) = check_node(&right, child_bits, eval)? else {
-        return Ok(None);
-    };
     let extra = take_extra::<Y>(&mut slice)?;
-    let mut sum = Y::construct_from_cell(left)?;
-    if !sum.calc(&Y::construct_from_cell(right)?)? {
+    ensure_read(&slice)?;
+    // Every node is read before any augmentation verdict, as the schema pass
+    // runs over the whole block first.
+    let left = check_node(&left, child_bits, eval)?;
+    let right = check_node(&right, child_bits, eval)?;
+    let (Some(extra), Some(left), Some(right)) = (extra, left, right) else {
         return Ok(None);
-    }
+    };
+    let left = Y::construct_from_cell(left)?;
+    let Ok(Some(sum)) = left.native_sum(&Y::construct_from_cell(right)?) else {
+        return Ok(None);
+    };
     Ok((encoded(&sum)? == extra).then_some(extra))
 }
 
+fn encoded(value: &impl Serializable) -> Result<Cell> {
+    value.serialize()
+}
+
 /// Checks an augmented dictionary with optional root (`HashmapAugE`) whose
-/// keys have `bits` bits.
-pub(super) fn check_dictionary<Y: Augmentable>(
+/// keys have `bits` bits. The dictionary cell must hold nothing else.
+pub(super) fn check_dictionary<Y: NativeExtra>(
     dictionary: &Cell,
     bits: usize,
     eval: Eval<Y>,
-) -> Result<bool> {
-    let mut slice = SliceData::load_cell_ref(dictionary)?;
-    if slice.get_next_bit()? {
-        let root = slice.checked_drain_reference()?;
-        let Some(root_extra) = check_node(&root, bits, eval)? else {
-            return Ok(false);
+) -> DescrCheck {
+    let checked = (|| -> Result<bool> {
+        let mut slice = SliceData::load_cell_ref(dictionary)?;
+        let root = if slice.get_next_bit()? {
+            let root = slice.checked_drain_reference()?;
+            let extra = take_extra::<Y>(&mut slice)?;
+            ensure_read(&slice)?;
+            let root = check_node(&root, bits, eval)?;
+            let (Some(extra), Some(root)) = (extra, root) else {
+                return Ok(false);
+            };
+            return Ok(extra == root);
+        } else {
+            encoded(&Y::default())?
         };
-        Ok(take_extra::<Y>(&mut slice)? == root_extra)
-    } else {
-        Ok(take_extra::<Y>(&mut slice)? == encoded(&Y::default())?)
+        let extra = take_extra::<Y>(&mut slice)?;
+        ensure_read(&slice)?;
+        Ok(extra.is_some_and(|extra| extra == root))
+    })();
+    match checked {
+        Ok(true) => DescrCheck::Valid,
+        Ok(false) => DescrCheck::Inconsistent,
+        Err(_) => DescrCheck::Malformed,
     }
 }
 
-/// Whether `descr`, an encoded InMsgDescr, passes the augmentation checks.
-pub(super) fn in_msg_descr_is_valid(descr: &Cell, global_version: u32) -> bool {
+/// Checks `descr`, an encoded InMsgDescr.
+pub(super) fn check_in_msg_descr(descr: &Cell, global_version: u32) -> DescrCheck {
     let eval = |slice: &mut SliceData| import_fees(&InMsg::construct_from(slice)?, global_version);
-    check_dictionary::<ImportFees>(descr, 256, &eval).unwrap_or(false)
+    check_dictionary::<ImportFees>(descr, 256, &eval)
 }
 
-/// Whether `descr`, an encoded OutMsgDescr, passes the augmentation checks.
-pub(super) fn out_msg_descr_is_valid(descr: &Cell, global_version: u32) -> bool {
+/// Checks `descr`, an encoded OutMsgDescr.
+pub(super) fn check_out_msg_descr(descr: &Cell, global_version: u32) -> DescrCheck {
     let eval =
         |slice: &mut SliceData| export_value(&OutMsg::construct_from(slice)?, global_version);
-    check_dictionary::<CurrencyCollection>(descr, 256, &eval).unwrap_or(false)
+    check_dictionary::<CurrencyCollection>(descr, 256, &eval)
 }
+
+#[cfg(test)]
+#[path = "tests/test_descr_augmentation.rs"]
+mod tests;

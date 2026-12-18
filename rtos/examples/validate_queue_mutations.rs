@@ -12,9 +12,9 @@
 use anyhow::{bail, ensure, Context, Result};
 use rtos_block::{
     base64_decode, base64_encode, read_single_root_boc, write_boc, Augmentation, Block, BlockIdExt,
-    Cell, CellType, ChildCell, Coins, Deserializable, HashmapAugType, InMsg, InMsgDescr,
-    MerkleProof, OutMsg, OutMsgDequeue, OutMsgDequeueShort, OutMsgDescr, OutMsgQueueKey,
-    Serializable, ShardIdent, ShardStateUnsplit, UInt256,
+    BuilderData, Cell, CellType, ChildCell, Coins, Deserializable, HashmapAugType, IBitstring,
+    InMsg, InMsgDescr, MerkleProof, OutMsg, OutMsgDequeue, OutMsgDequeueShort, OutMsgDescr,
+    OutMsgQueueKey, Serializable, ShardIdent, ShardStateUnsplit, UInt256,
 };
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -346,6 +346,132 @@ fn mutants(block: &Block, prev: Option<&Cell>) -> Result<Vec<Mutant>> {
             })?,
             note: "OutMsgDescr root exported value increased by 1 without changing any node"
                 .to_string(),
+        });
+    }
+    result.extend(deferred_transit_mutants(block, &outs, &ins)?);
+    result.extend(transaction_ref_mutants(block, &outs)?);
+    for (name, index) in [("in_descr_stray_bit", 0), ("out_descr_stray_bit", 1)] {
+        result.push(Mutant {
+            name,
+            block: with_descr_stray_bit(block, index)?,
+            note: "one bit appended to the descriptor's dictionary cell, after its total"
+                .to_string(),
+        });
+    }
+    Ok(result)
+}
+
+/// `block` with one bit appended to the cell of its InMsgDescr (`index` 0) or
+/// OutMsgDescr (`index` 1); every augmentation stays consistent.
+fn with_descr_stray_bit(block: &Block, index: usize) -> Result<Block> {
+    let root = block.serialize()?;
+    let extra = root.reference(3)?;
+    let descr = extra.reference(index)?;
+    let parsed = block.read_extra()?;
+    let expected =
+        if index == 0 { parsed.in_msg_descr_cell() } else { parsed.out_msg_descr_cell() };
+    ensure!(descr == expected, "block extra reference {index} is not the expected descriptor");
+    let mut changed = BuilderData::from_cell(&descr)?;
+    changed.append_bit_one()?;
+    let mut extra = BuilderData::from_cell(&extra)?;
+    extra.replace_reference_cell(index, changed.into_cell()?);
+    let mut root = BuilderData::from_cell(&root)?;
+    root.replace_reference_cell(3, extra.into_cell()?);
+    Ok(Block::construct_from_cell(root.into_cell()?)?)
+}
+
+/// The first new outbound record pointed at another transaction of the block,
+/// and at its creating transaction with `now` moved by one second, which is
+/// in no account block. The augmentation does not depend on the reference.
+fn transaction_ref_mutants(block: &Block, outs: &[(UInt256, OutMsg)]) -> Result<Vec<Mutant>> {
+    let Some((key, msg @ OutMsg::New(new))) =
+        outs.iter().find(|(_, m)| matches!(m, OutMsg::New(_)))
+    else {
+        return Ok(Vec::new());
+    };
+    let creating = new.transaction_cell();
+    let mut other = None;
+    block.read_extra()?.read_account_blocks()?.iterate_objects(|account_block| {
+        account_block.transaction_iterate_full(|_, cell, _| {
+            if other.is_none() && cell != creating {
+                other = Some(cell);
+            }
+            Ok(other.is_none())
+        })
+    })?;
+    let mut moved = new.read_transaction()?;
+    moved.set_now(moved.now().checked_add(1).context("transaction time overflows")?);
+    let mut references = vec![(
+        "new_transaction_not_in_block",
+        moved.serialize()?,
+        "creating transaction with now + 1, absent from the block".to_string(),
+    )];
+    if let Some(other) = other {
+        let note = format!("transaction {:x} of the block", other.repr_hash());
+        references.push(("new_transaction_other", other, note));
+    }
+    let aug = msg.aug()?;
+    let mut result = Vec::new();
+    for (name, transaction, note) in references {
+        let changed = OutMsg::new(
+            ChildCell::with_struct(&new.read_out_message()?)?,
+            ChildCell::with_cell(transaction),
+        );
+        result.push(Mutant {
+            name,
+            block: with_out_descr(block, |descr| {
+                descr.set(key, &changed, &aug)?;
+                Ok(())
+            })?,
+            note: format!("OutMsgDescr new entry {key:x} refers to {note}"),
+        });
+    }
+    Ok(result)
+}
+
+/// The first new outbound record restated as a deferred transit whose
+/// envelope's emitted_lt lies just outside the block's logical time range.
+/// The exported value, and so every augmentation, is unchanged; the record
+/// reimports the block's first inbound record.
+fn deferred_transit_mutants(
+    block: &Block,
+    outs: &[(UInt256, OutMsg)],
+    ins: &[(UInt256, InMsg)],
+) -> Result<Vec<Mutant>> {
+    let Some((key, msg @ OutMsg::New(new))) =
+        outs.iter().find(|(_, m)| matches!(m, OutMsg::New(_)))
+    else {
+        return Ok(Vec::new());
+    };
+    let Some((_, imported)) = ins.first() else {
+        return Ok(Vec::new());
+    };
+    let info = block.read_info()?;
+    let before_start = info.start_lt().checked_sub(1).context("block start_lt is zero")?;
+    let aug = msg.aug()?;
+    let mut result = Vec::new();
+    for (name, emitted_lt) in [
+        ("new_as_deferred_transit_emitted_before_start_lt", before_start),
+        ("new_as_deferred_transit_emitted_at_end_lt", info.end_lt()),
+    ] {
+        let mut env = new.read_out_message()?;
+        env.set_emitted_lt(emitted_lt);
+        let changed = OutMsg::deferred_transit(
+            ChildCell::with_struct(&env)?,
+            ChildCell::with_struct(imported)?,
+        );
+        result.push(Mutant {
+            name,
+            block: with_out_descr(block, |descr| {
+                descr.set(key, &changed, &aug)?;
+                Ok(())
+            })?,
+            note: format!(
+                "OutMsgDescr new entry {key:x} restated as a deferred transit with \
+                 emitted_lt {emitted_lt} (block lt range {}..{})",
+                info.start_lt(),
+                info.end_lt()
+            ),
         });
     }
     Ok(result)

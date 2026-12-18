@@ -200,3 +200,25 @@ async fn descriptor_augmentations_are_recomputed_before_value_flow() {
     let message = rejection(all.remove(fixture).unwrap()).await;
     assert!(message.contains("ValueFlow"), "{fixture}: {message}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outbound_transaction_reference_rejections_keep_their_text() {
+    let mut all = contexts(MUTANTS);
+    for (fixture, expected) in [
+        (
+            "roundtrip-queue/mixed-enqueue-mc-2:new_transaction_not_in_block",
+            "contains an invalid Transaction reference (transaction not in the block's \
+             transaction list",
+        ),
+        (
+            "roundtrip-queue/mixed-enqueue-mc-2:new_transaction_other",
+            "refers to transaction that does not create this outbound message",
+        ),
+    ] {
+        let message = rejection(all.remove(fixture).unwrap()).await;
+        assert!(message.contains(expected), "{fixture}: {message}");
+        // The reference reports these as transaction failures; rewrapping
+        // them as an invalid entry would change their reason class.
+        assert!(!message.contains("invalid OutMsg with key"), "{fixture}: {message}");
+    }
+}
