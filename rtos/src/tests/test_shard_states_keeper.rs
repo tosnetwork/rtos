@@ -265,6 +265,69 @@ async fn test_refused_downloaded_state_leaves_no_unowned_cells() -> Result<()> {
     Ok(())
 }
 
+/// A spool payload changed in place after verification, with the same
+/// length and stored hashes, is refused during replay, and the cells it
+/// staged are released: nothing of the state stays in the cell database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_spool_changed_after_verification_leaves_no_cells() -> Result<()> {
+    use crate::collator_test_bundle::create_block_handle_storage;
+    let dir = tempfile::tempdir()?;
+    let engine = TestEngine::new_db_dir(dir.path().to_str().unwrap(), None).await?;
+    let handles = create_block_handle_storage(None)?;
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        42,
+        UInt256::from([7; 32]),
+        UInt256::from([8; 32]),
+    );
+    let handle =
+        handles.create_handle(id.clone(), storage::types::BlockMeta::default(), None)?.unwrap();
+
+    let bytes = include_bytes!("../../../block/src/tests/data/shard_state.boc").as_slice();
+    let root = rtos_block::read_single_root_boc(bytes)?;
+    let db = Arc::downgrade(&engine.db);
+    let loader: rtos_block::CellLoader = Arc::new(move |hash| {
+        db.upgrade().ok_or_else(|| error!("State database is closed"))?.load_cell(hash)
+    });
+    let (spool, _) = pss_spool::VerifiedPssSpool::read(
+        &mut std::io::Cursor::new(bytes),
+        engine.db.create_persistent_state_spool()?,
+        Vec::new(),
+        loader,
+        root.repr_hash(),
+        &|| false,
+        pss_spool::MAX_SPOOL_BYTES,
+    )?;
+    pss_spool::tamper_spool_payload_in_place(&spool)?;
+
+    let error = engine
+        .db
+        .import_verified_pss(&handle, root.repr_hash(), move |import| {
+            spool.replay_batches(|cells| import.stage(cells), &|| Ok(()))
+        })
+        .await
+        .err()
+        .expect("a spool changed after verification must be refused");
+    assert!(error.to_string().contains("content differs"), "{error:#}");
+    assert!(!handle.has_state());
+    let mut leaked = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![root.clone()];
+    while let Some(cell) = stack.pop() {
+        if !seen.insert(cell.repr_hash().clone()) {
+            continue;
+        }
+        if engine.db.load_cell(cell.repr_hash()).is_ok() {
+            leaked.push(cell.repr_hash().clone());
+        }
+        stack.extend(cell.clone_references()?);
+    }
+    assert!(seen.len() > 1);
+    assert_eq!(leaked, Vec::<UInt256>::new(), "cells of the refused spool stay referenced");
+    engine.db.stop_states_db().await.unwrap();
+    Ok(())
+}
+
 #[test]
 fn test_split_pss_native_epoch5_omits_empty_prefixes() -> Result<()> {
     // Original unmodified epoch-5 MC248300 / WC249420 archive files.

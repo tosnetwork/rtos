@@ -1,4 +1,6 @@
-use rtos_block::{error, fail, BocReader, Cell, CellLoader, CellsTempStorage, Result, UInt256};
+use rtos_block::{
+    error, fail, BocReader, Cell, CellLoader, CellsTempStorage, Result, Sha256, UInt256,
+};
 use std::{
     cell::RefCell,
     fs::File,
@@ -23,6 +25,9 @@ pub(super) struct VerifiedPssSpool {
     root: Cell,
     path: TempPath,
     identity: SpoolIdentity,
+    /// SHA-256 of every byte written while the root was verified. Replay
+    /// recomputes it over the bytes it stages and refuses a difference.
+    digest: [u8; 32],
     records: usize,
     bytes: u64,
     loader: CellLoader,
@@ -45,6 +50,7 @@ impl SpoolIdentity {
 
 struct StagedCells {
     writer: RefCell<BufWriter<File>>,
+    digest: Sha256,
     size: u64,
     maximum_size: u64,
     offsets: Vec<u64>,
@@ -65,6 +71,7 @@ impl VerifiedPssSpool {
         let (scratch, path) = scratch.into_parts();
         let mut cells = StagedCells {
             writer: RefCell::new(BufWriter::with_capacity(BUFFER_BYTES, scratch)),
+            digest: Sha256::new(),
             size: 0,
             maximum_size,
             offsets: Vec::new(),
@@ -78,7 +85,7 @@ impl VerifiedPssSpool {
         if root.repr_hash() != expected_root {
             fail!("Root {:x} differs from expected {:x}", root.repr_hash(), expected_root);
         }
-        let StagedCells { writer, mut index, loader, size, .. } = cells;
+        let StagedCells { writer, digest, mut index, loader, size, .. } = cells;
         let records = index.len();
         index.clear();
         let file = writer.into_inner().into_inner().map_err(|error| error.into_error())?;
@@ -88,7 +95,8 @@ impl VerifiedPssSpool {
         }
         // Close the spool until replay; only its path is kept.
         drop(file);
-        Ok((Self { root, path, identity, records, bytes: size, loader }, index))
+        let digest = digest.finalize();
+        Ok((Self { root, path, identity, digest, records, bytes: size, loader }, index))
     }
 
     pub(super) fn bytes(&self) -> u64 {
@@ -100,7 +108,7 @@ impl VerifiedPssSpool {
         mut stage: impl FnMut(u32, Cell) -> Result<()>,
         check_stop: &dyn Fn() -> Result<()>,
     ) -> Result<Cell> {
-        let Self { root, path, identity, records, loader, .. } = self;
+        let Self { root, path, identity, digest, records, loader, .. } = self;
         let file = File::open(&path)?;
         let reopened = SpoolIdentity::of(&file)?;
         if reopened != identity {
@@ -108,10 +116,21 @@ impl VerifiedPssSpool {
                 "Persistent state spool changed after verification: {reopened:?} != {identity:?}"
             );
         }
-        let mut reader = BufReader::with_capacity(BUFFER_BYTES, file);
+        let mut reader = BufReader::with_capacity(
+            BUFFER_BYTES,
+            DigestReader { inner: file, digest: Sha256::new(), len: 0 },
+        );
         for i in (0..records).rev() {
             check_stop()?;
             stage(i as u32, read_record(&mut reader, &loader)?)?;
+        }
+        // Every byte of the file passes through the digest, including any
+        // that no record consumed. The caller publishes nothing until this
+        // returns, so a refusal here releases what was staged.
+        std::io::copy(&mut reader, &mut std::io::sink())?;
+        let DigestReader { digest: replayed, len, .. } = reader.into_inner();
+        if len != identity.len || replayed.finalize() != digest {
+            fail!("Persistent state spool changed after verification: its content differs");
         }
         Ok(root)
     }
@@ -137,6 +156,25 @@ impl VerifiedPssSpool {
             stage(&batch)?;
         }
         Ok(root)
+    }
+}
+
+/// Hashes the bytes read through it.
+struct DigestReader {
+    inner: File,
+    digest: Sha256,
+    len: u64,
+}
+
+impl Read for DigestReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        let bytes = buf.get(..read).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "read past the buffer")
+        })?;
+        self.digest.update(bytes);
+        self.len = self.len.saturating_add(read as u64);
+        Ok(read)
     }
 }
 
@@ -189,10 +227,14 @@ impl CellsTempStorage for StagedCells {
         if next > self.maximum_size {
             fail!("Persistent state spool exceeds the remaining {} bytes", self.maximum_size);
         }
+        let len = u16::try_from(data.len())?.to_le_bytes();
         let writer = self.writer.get_mut();
-        writer.write_all(&u16::try_from(data.len())?.to_le_bytes())?;
+        writer.write_all(&len)?;
         writer.write_all(cell.repr_hash().as_slice())?;
         writer.write_all(&data)?;
+        self.digest.update(len);
+        self.digest.update(cell.repr_hash().as_slice());
+        self.digest.update(&data);
         self.index[index as usize] = (cell.repr_hash().clone(), cell.repr_depth());
         self.offsets[index as usize] = self.size + 1;
         self.size = next;
@@ -207,6 +249,31 @@ impl CellsTempStorage for StagedCells {
     fn loader(&self) -> &CellLoader {
         &self.loader
     }
+}
+
+/// Changes one payload data byte of a staged record in place, keeping the
+/// file's length, layout and stored hash.
+#[cfg(test)]
+pub(super) fn tamper_spool_payload_in_place(spool: &VerifiedPssSpool) -> Result<()> {
+    use std::os::unix::fs::FileExt;
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(&spool.path)?;
+    let mut offset = 0u64;
+    while offset < spool.identity.len {
+        let mut head = [0u8; 2 + 32 + 2];
+        file.read_exact_at(&mut head, offset)?;
+        let len = u64::from(u16::from_le_bytes([head[0], head[1]]));
+        // d2 counts data bytes twice, so two or more means a full data byte.
+        if head[35] >= 2 {
+            let at = offset + 36;
+            let mut byte = [0u8];
+            file.read_exact_at(&mut byte, at)?;
+            byte[0] ^= 0x01;
+            file.write_all_at(&byte, at)?;
+            return Ok(());
+        }
+        offset += 2 + 32 + len;
+    }
+    fail!("No staged record holds a payload byte")
 }
 
 #[cfg(test)]
@@ -261,6 +328,31 @@ mod tests {
             }
         }
         Ok(count)
+    }
+
+    #[test]
+    fn pss_spool_refuses_a_payload_changed_in_place_after_verification() -> Result<()> {
+        let bytes = include_bytes!("../../../block/src/tests/data/shard_state.boc").as_slice();
+        let expected = BocReader::new().read(bytes)?.withdraw_single_root()?;
+        let no_live_cell: CellLoader = Arc::new(|hash| fail!("Read of {hash:x}"));
+        let (spool, _) = VerifiedPssSpool::read(
+            &mut Cursor::new(bytes),
+            tempfile::NamedTempFile::new()?,
+            Vec::new(),
+            no_live_cell,
+            expected.repr_hash(),
+            &|| false,
+            MAX_SPOOL_BYTES,
+        )?;
+        let len = spool.identity.len;
+        tamper_spool_payload_in_place(&spool)?;
+        assert_eq!(std::fs::metadata(&spool.path)?.len(), len, "same length, same file");
+        let error = spool
+            .replay(|_, _| Ok(()), &|| Ok(()))
+            .err()
+            .expect("a payload changed after verification must not be replayed");
+        assert!(error.to_string().contains("content differs"), "{error:#}");
+        Ok(())
     }
 
     #[test]
