@@ -1865,3 +1865,114 @@ fn size_limits_queue_only_changes_select_v3() {
         assert_eq!(limits.serialize().unwrap(), wire);
     }
 }
+
+fn launch_validator_set(total: usize, main: u16) -> ValidatorSet {
+    let list = (0..total)
+        .map(|n| {
+            let keypair = Ed25519KeyOption::<ZeroizingBytes>::generate().unwrap();
+            let key = SigPubKey::from_bytes(keypair.pub_key().unwrap()).unwrap();
+            ValidatorDescr::with_params(key, n as u64 + 1, None)
+        })
+        .collect();
+    ValidatorSet::new(0, 100, main, list).unwrap()
+}
+
+fn launch_config(
+    limits: (u32, u32, u32),
+    shard_committee: u32,
+    current: (usize, u16),
+) -> ConfigParams {
+    let mut config = ConfigParams::default();
+    config
+        .set_config(ConfigParamEnum::ConfigParam16(ConfigParam16 {
+            max_validators: Number16::new(limits.0).unwrap(),
+            max_main_validators: Number16::new(limits.1).unwrap(),
+            min_validators: Number16::new(limits.2).unwrap(),
+        }))
+        .unwrap();
+    config
+        .set_config(ConfigParamEnum::ConfigParam28(CatchainConfig {
+            shard_validators_num: shard_committee,
+            ..Default::default()
+        }))
+        .unwrap();
+    config
+        .set_config(ConfigParamEnum::ConfigParam34(ConfigParam34 {
+            cur_validators: launch_validator_set(current.0, current.1),
+        }))
+        .unwrap();
+    config
+}
+
+/// The launch resource admission refuses every validator count above the
+/// post-quantum launch ceilings or the configured limits, and every missing
+/// or malformed count, and admits the counts at the ceilings.
+#[test]
+fn test_pq_launch_resource_config_table() {
+    let ceiling = PQ_LAUNCH_MAX_TOTAL_VALIDATORS;
+    let main = PQ_LAUNCH_MAX_MASTERCHAIN_COMMITTEE;
+    let shard = PQ_LAUNCH_MAX_SHARD_COMMITTEE;
+    let full = (ceiling as usize, main as u16);
+    // Admitted: the counts at every ceiling, and a small network.
+    launch_config((ceiling, main, 1), shard, full).validate_pq_launch_resource_config().unwrap();
+    launch_config((4, 2, 1), 1, (4, 2)).validate_pq_launch_resource_config().unwrap();
+
+    let refused: Vec<(&str, ConfigParams, &str)> = vec![
+        ("max above ceiling", launch_config((ceiling + 1, main, 1), shard, full), "max_validators"),
+        ("main above ceiling", launch_config((ceiling + 1, main + 1, 1), shard, full), "max_"),
+        ("zero minimum", launch_config((ceiling, main, 0), shard, full), "ordering"),
+        ("main below minimum", launch_config((ceiling, 2, 3), shard, full), "ordering"),
+        ("max below main", launch_config((2, 3, 1), shard, (2, 2)), "ordering"),
+        (
+            "zero shard committee",
+            launch_config((ceiling, main, 1), 0, full),
+            "shard_validators_num",
+        ),
+        (
+            "shard above ceiling",
+            launch_config((ceiling, main, 1), shard + 1, full),
+            "shard_validators_num",
+        ),
+        ("set above limit", launch_config((4, 2, 1), 1, (5, 2)), "ConfigParam34.total"),
+        ("main set above limit", launch_config((4, 2, 1), 1, (4, 3)), "ConfigParam34.main"),
+    ];
+    for (name, config, refusal) in refused {
+        let error = config.validate_pq_launch_resource_config().unwrap_err().to_string();
+        assert!(error.contains(refusal), "{name}: {error}");
+    }
+
+    let mut absent = launch_config((4, 2, 1), 1, (4, 2));
+    absent.config_params.remove(16u32.write_to_bitstring().unwrap()).unwrap();
+    assert!(absent
+        .validate_pq_launch_resource_config()
+        .unwrap_err()
+        .to_string()
+        .contains("missing"));
+    // Param16 is exactly three 16-bit counts: one more bit is another shape.
+    let mut long = BuilderData::new();
+    long.append_u16(4).unwrap().append_u16(2).unwrap().append_u16(1).unwrap();
+    long.append_bit_zero().unwrap();
+    let mut value = BuilderData::new();
+    value.checked_append_reference(long.into_cell().unwrap()).unwrap();
+    let mut shape = launch_config((4, 2, 1), 1, (4, 2));
+    shape.config_params.set_builder(16u32.write_to_bitstring().unwrap(), &value).unwrap();
+    assert!(shape.validate_pq_launch_resource_config().unwrap_err().to_string().contains("shape"));
+    let mut no_catchain = launch_config((4, 2, 1), 1, (4, 2));
+    no_catchain.config_params.remove(28u32.write_to_bitstring().unwrap()).unwrap();
+    assert!(no_catchain
+        .validate_pq_launch_resource_config()
+        .unwrap_err()
+        .to_string()
+        .contains("ConfigParam28 is missing"));
+    // The next set (36) is bounded the same way.
+    let mut next = launch_config((4, 2, 1), 1, (4, 2));
+    next.set_config(ConfigParamEnum::ConfigParam36(ConfigParam36 {
+        next_validators: launch_validator_set(5, 2),
+    }))
+    .unwrap();
+    assert!(next
+        .validate_pq_launch_resource_config()
+        .unwrap_err()
+        .to_string()
+        .contains("ConfigParam36"));
+}

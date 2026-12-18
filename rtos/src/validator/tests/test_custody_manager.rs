@@ -114,6 +114,21 @@ async fn build_fixture_with_next(
     custody: Option<Arc<PqCustodyShared>>,
     transports: &[&Member],
 ) -> Result<Fixture> {
+    build_fixture_with_config(members, previous, next, protocol, custody, transports, |_| Ok(()))
+        .await
+}
+
+/// A fixture whose governing configuration is changed by `mutate` after the
+/// committee and Simplex `protocol` are configured.
+async fn build_fixture_with_config(
+    members: &[&Member],
+    previous: &[ValidatorDescr],
+    next: &[ValidatorDescr],
+    protocol: u8,
+    custody: Option<Arc<PqCustodyShared>>,
+    transports: &[&Member],
+    mutate: fn(&mut rtos_block::ConfigParams) -> Result<()>,
+) -> Result<Fixture> {
     let mut bootstrap = EmulatorNetworkBootstrap::build(2)?;
     configure(&mut bootstrap, members, previous, next, protocol)?;
     let mut engine = BootstrapTestEngine::new_with_local_keys(&bootstrap, Vec::new()).await?;
@@ -122,7 +137,27 @@ async fn build_fixture_with_next(
     for member in transports {
         network.transport_keys.push(member.transport.clone());
     }
-    let state = engine.build_masterchain_state(&bootstrap, 0)?;
+    // The governing state carries the changed configuration under its own
+    // identity, as a state whose configuration differs would.
+    let built = engine.build_masterchain_state(&bootstrap, 0)?;
+    let mut raw = built.state()?.clone();
+    let mut extra = raw.read_custom()?.ok_or_else(|| error!("no masterchain extra"))?;
+    mutate(&mut extra.config)?;
+    raw.write_custom(Some(&extra))?;
+    let cell = raw.serialize()?;
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        0,
+        cell.repr_hash().clone(),
+        UInt256::calc_file_hash(&rtos_block::write_boc(&cell)?),
+    );
+    let state = ShardStateStuff::from_state(
+        id,
+        raw,
+        #[cfg(feature = "telemetry")]
+        &engine.telemetry,
+        &engine.allocated,
+    )?;
     bootstrap.zerostate_id = state.block_id().clone();
     engine.init_mc_block_id = state.block_id().clone();
     let engine = Arc::new(engine);
@@ -870,4 +905,107 @@ async fn retired_observer_groups_record_their_own_namespace_without_a_fence() ->
         anyhow::ensure!(group.teardown_drained(), "a retired observer group was not drained");
     }
     teardown(manager).await
+}
+
+/// Every group the manager holds: current, future and observer.
+fn every_group(manager: &ValidatorManagerImpl) -> Vec<Arc<ValidatorGroup>> {
+    manager
+        .current_sessions
+        .values()
+        .chain(manager.future_sessions.values())
+        .chain(manager.observer_groups.values())
+        .cloned()
+        .collect()
+}
+
+/// No unadmitted governing configuration gives this node a current, future
+/// or observer group, whichever role custody selects it for. The unchanged
+/// configuration is the control: it gets all three kinds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unadmitted_governing_configs_get_no_current_future_or_observer_group() -> Result<()> {
+    use crate::validator::admission_cases::{cases, Scope};
+    let cases = cases();
+    let control: fn(&mut rtos_block::ConfigParams) -> Result<()> = |_| Ok(());
+    let table = std::iter::once(("control", None, control))
+        .chain(cases.iter().map(|case| (case.name, Some(case.scope), case.mutate)));
+    let mut seed = 0xa0u8;
+    for (name, scope, mutate) in table {
+        // Every case has keys of its own; the control retires its keys.
+        let first = Member::new(seed, 0)?;
+        let second = Member::new(seed.wrapping_add(1), 0)?;
+        let outside = Member::new(seed.wrapping_add(2), 0)?;
+        seed = seed.wrapping_add(3);
+        // The validator role runs protocol 1, whose groups this adapter can
+        // build without signed history; observer groups need protocol 2.
+        for (role, held, protocol) in [("validator", &first, 1), ("observer", &outside, 2)] {
+            let fixture = build_fixture_with_config(
+                &[&first, &second],
+                &[outside.descriptor()],
+                &[],
+                protocol,
+                Some(custody_of(held, &[(held.store.clone(), 0)])),
+                &[held],
+                mutate,
+            )
+            .await?;
+            let mut manager = manager_of(&fixture);
+            update(&mut manager, &fixture.state).await;
+            let groups = every_group(&manager);
+            let masterchain = groups.iter().filter(|group| group.shard().is_masterchain()).count();
+            match scope {
+                None if role == "validator" => {
+                    anyhow::ensure!(
+                        manager.current_sessions.values().any(|g| g.shard().is_masterchain()),
+                        "control: no current masterchain group"
+                    );
+                    anyhow::ensure!(
+                        !manager.future_sessions.is_empty(),
+                        "control: no future group"
+                    );
+                    for group in &groups {
+                        anyhow::ensure!(group.consensus_signer().is_some(), "control: no signer");
+                    }
+                }
+                None => anyhow::ensure!(
+                    manager.observer_groups.values().any(|g| g.shard().is_masterchain()),
+                    "control: no masterchain observer group"
+                ),
+                Some(Scope::MasterchainOnly) => {
+                    anyhow::ensure!(masterchain == 0, "{name} {role}: a masterchain group exists");
+                    if role == "validator" {
+                        anyhow::ensure!(
+                            !manager.current_sessions.is_empty(),
+                            "{name} {role}: the admitted shard selection got no group"
+                        );
+                    }
+                }
+                Some(Scope::Everywhere | Scope::ManagerOnly) => {
+                    // No side effect either: no signature and no retirement
+                    // or fence record.
+                    anyhow::ensure!(
+                        held.store.consensus_signatures_produced() == 0,
+                        "{name} {role}: the custody signer signed"
+                    );
+                    anyhow::ensure!(
+                        manager.pending_cleanup_records.is_empty()
+                            && manager.destroyed_sessions.is_empty(),
+                        "{name} {role}: a cleanup or fence record exists"
+                    );
+                    anyhow::ensure!(
+                        groups.is_empty(),
+                        "{name} {role}: {} current, {} future, {} observer groups",
+                        manager.current_sessions.len(),
+                        manager.future_sessions.len(),
+                        manager.observer_groups.len()
+                    );
+                    anyhow::ensure!(
+                        manager.block_sync_observers.is_empty(),
+                        "{name} {role}: a block-sync observer exists"
+                    );
+                }
+            }
+            teardown(manager).await?;
+        }
+    }
+    Ok(())
 }

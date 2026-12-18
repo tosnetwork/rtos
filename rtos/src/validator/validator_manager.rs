@@ -606,6 +606,18 @@ fn get_session_options(
     result
 }
 
+/// The reference manager's check of one shard before its session identity is
+/// derived: a missing, malformed or unsupported selected Param30 refuses that
+/// shard's group and leaves the other shards of the pass untouched.
+fn check_selected_simplex_admitted(state: &ShardStateStuff, shard: &ShardIdent) -> Result<()> {
+    state
+        .config_params()?
+        .selected_simplex_config(shard.is_masterchain())?
+        .ok_or_else(|| error!("consensus config is missing"))?
+        .config
+        .validate_protocol_version()
+}
+
 fn derive_governing_session_info(
     state: &ShardStateStuff,
     shard: &ShardIdent,
@@ -903,10 +915,16 @@ enum SessionAdmission<'a> {
 /// under several identities, and validate it under yet another.
 type ObserverGroupId = (UInt256, consensus_common::PublicKeyHash);
 
-/// The largest committee an observer group is created for, as the reference
-/// launch limits cap the masterchain and shard committees.
-const OBSERVER_MAX_MASTERCHAIN_COMMITTEE: usize = 21;
-const OBSERVER_MAX_SHARD_COMMITTEE: usize = 21;
+/// The largest committee any validator, future or observer group is created
+/// for, as the reference launch limits cap the masterchain and shard committees.
+fn launch_committee_ceiling(shard: &ShardIdent) -> usize {
+    let ceiling = if shard.is_masterchain() {
+        rtos_block::PQ_LAUNCH_MAX_MASTERCHAIN_COMMITTEE
+    } else {
+        rtos_block::PQ_LAUNCH_MAX_SHARD_COMMITTEE
+    };
+    usize::try_from(ceiling).unwrap_or(usize::MAX)
+}
 
 struct ValidatorManagerImpl {
     engine: Arc<dyn EngineOperations>,
@@ -2814,6 +2832,13 @@ impl ValidatorManagerImpl {
                 return Ok((options, None));
             }
 
+            let ceiling = launch_committee_ceiling(shard);
+            if cur_subset.list().len() > ceiling {
+                fail!(
+                    "committee of {} members for {shard} is above the launch ceiling {ceiling}",
+                    cur_subset.list().len()
+                );
+            }
             if cur_subset.list().iter().any(|member| member.pq_key().is_none()) {
                 fail!("target Simplex requires PQ consensus keys for every member");
             }
@@ -3135,6 +3160,12 @@ impl ValidatorManagerImpl {
             }
             if self.is_accelerated_consensus_enabled_for_shard(mc_state_extra, &ident) {
                 fail!("accelerated consensus has not been admitted for the target protocol");
+            }
+            if let Err(error) = check_selected_simplex_admitted(mc_state, &ident) {
+                log::error!(target: "validator_manager",
+                    "refusing to create validator group for {ident}: {error}; validation for \
+                     this shard is disabled until the node is upgraded or the config is fixed");
+                continue;
             }
             let (general_session_info, session_id) = derive_governing_session_info(
                 mc_state,
@@ -3479,6 +3510,11 @@ impl ValidatorManagerImpl {
             };
             let vsubset =
                 ValidatorSet::with_cc_seqno(0, 0, 0, cc_seqno, subset.validators.clone())?;
+            if let Err(error) = check_selected_simplex_admitted(mc_state, ident) {
+                log::debug!(target: "validator_manager",
+                    "No observer group for shard {ident}: {error}");
+                continue;
+            }
             let (general_session_info, session_id) = derive_governing_session_info(
                 mc_state,
                 ident,
@@ -3515,11 +3551,7 @@ impl ValidatorManagerImpl {
             if observers.is_empty() {
                 continue;
             }
-            let ceiling = if ident.is_masterchain() {
-                OBSERVER_MAX_MASTERCHAIN_COMMITTEE
-            } else {
-                OBSERVER_MAX_SHARD_COMMITTEE
-            };
+            let ceiling = launch_committee_ceiling(ident);
             if vsubset.list().len() > ceiling {
                 log::error!(target: "validator_manager",
                     "refusing to create observer group for {ident}: committee has {} members, \
@@ -3662,6 +3694,18 @@ impl ValidatorManagerImpl {
                 }
             }
         }
+        self.retire_unselected_observers(&selected).await?;
+        match first_failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// Retire every observer group and block-sync observer this pass did not select.
+    async fn retire_unselected_observers(
+        &mut self,
+        selected: &HashSet<ObserverGroupId>,
+    ) -> Result<()> {
         let stale: Vec<_> =
             self.observer_groups.keys().filter(|id| !selected.contains(*id)).cloned().collect();
         for id in stale {
@@ -3676,11 +3720,7 @@ impl ValidatorManagerImpl {
         for id in stale {
             self.retire_observer(&id);
         }
-        self.drain_retiring().await?;
-        match first_failure {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        self.drain_retiring().await
     }
 
     /// Main per-masterchain-block update loop.
@@ -3699,6 +3739,17 @@ impl ValidatorManagerImpl {
         let catchain_config = self.read_catchain_config(&mc_state)?;
         let sessions_options =
             self.compute_session_options(mc_state_extra, &catchain_config).await?;
+        // As the reference manager does, a configuration whose validator counts
+        // exceed the launch limits admits no validator, future or observer group.
+        let launch_refusal = mc_state
+            .config_params()
+            .and_then(|config| config.validate_pq_launch_resource_config())
+            .err();
+        if let Some(error) = &launch_refusal {
+            log::error!(target: "validator_manager",
+                "refusing validator and observer groups for an unsafe launch resource \
+                 configuration: {error}");
+        }
 
         log::trace!(target: "validator_manager",
             "update_shards: mc_seqno={} mc_cc_seqno={} current_sessions={} future_sessions={}",
@@ -3936,7 +3987,7 @@ impl ValidatorManagerImpl {
         // Iterate over shards and start all missing sessions
         log::trace!(target: "validator_manager", "Starting missing sessions");
         let validation_status = self.engine.validation_status();
-        if validation_status.allows_validate() || custody_listed {
+        if launch_refusal.is_none() && (validation_status.allows_validate() || custody_listed) {
             self.start_sessions(
                 new_shards,
                 &mut our_current_shards,
@@ -3951,6 +4002,9 @@ impl ValidatorManagerImpl {
             .await?;
         } else {
             self.replace_current_sessions(HashMap::new()).await?;
+            if launch_refusal.is_some() {
+                self.retire_unselected_observers(&HashSet::new()).await?;
+            }
         }
         log::trace!(target: "validator_manager", "Missing sessions started. Current shards:");
 
@@ -3963,7 +4017,9 @@ impl ValidatorManagerImpl {
                 mc_validators.append(&mut wc.validators.clone());
             }
 
-            if !self.engine.startup_validator_groups_permitted(last_masterchain_block) {
+            if !self.engine.startup_validator_groups_permitted(last_masterchain_block)
+                || launch_refusal.is_some()
+            {
                 continue;
             }
 
@@ -3983,6 +4039,11 @@ impl ValidatorManagerImpl {
                     .is_some()
                 {
                     fail!("unsafe rotation cannot alter the canonical consensus session ID");
+                }
+                if let Err(error) = check_selected_simplex_admitted(&mc_state, ident) {
+                    log::error!(target: "validator_manager",
+                        "refusing to create future validator group for {ident}: {error}");
+                    continue;
                 }
                 let (new_session_info, session_id) = derive_governing_session_info(
                     &mc_state,
