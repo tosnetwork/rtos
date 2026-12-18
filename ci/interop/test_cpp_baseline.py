@@ -11,6 +11,7 @@ from cpp_baseline import (
     HISTORICAL_CPP_REVISIONS,
     PREVIOUS_ACTIVE_CPP_REVISION,
     PREVIOUS_CPP_REVISION,
+    V17_CPP_REVISIONS,
     configure_auth_namespace,
     require_cpp_baseline,
 )
@@ -45,6 +46,49 @@ class CppBaselineTests(unittest.TestCase):
             configure_auth_namespace(config, profile)
         configure_auth_namespace(config, {**profile, "auth_network_tag": "ab" * 32})
         self.assertEqual(config.auth_network_tag, bytes.fromhex("ab" * 32))
+
+    def test_matrix_accepts_every_replayable_v17_suite_profile(self):
+        suite_error = "The v17 profile requires one supported consensus suite ID"
+        template = json.loads(
+            Path(__file__).with_name("testnet-v17-mixed-suites.json").read_text()
+        )
+        for revision, accepted in [
+            *[(revision, True) for revision in sorted(V17_CPP_REVISIONS)],
+            (ACTIVE_CPP_REVISION, False),
+        ]:
+            with (
+                self.subTest(revision=revision),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                root = Path(directory)
+                snapshot = root / "snapshot"
+                snapshot.mkdir()
+                (snapshot / "manifest.json").write_text(
+                    json.dumps({"cpp_source_commit": revision})
+                )
+                profile = root / "profile.json"
+                profile.write_text(json.dumps({**template, "cpp_revision": revision}))
+                command = [
+                    sys.executable,
+                    str(Path(__file__).with_name("mixed_matrix.py")),
+                    "--snapshot",
+                    str(snapshot),
+                    "--genesis-profile",
+                    str(profile),
+                    "--cpp-count",
+                    "2",
+                    "--prepare-genesis-only",
+                    "--output",
+                    str(root / "result"),
+                ]
+                result = subprocess.run(
+                    command, capture_output=True, text=True, timeout=10, check=False
+                )
+                # The fake snapshot has no programs, so every run stops later.
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(
+                    suite_error not in result.stderr, accepted, result.stderr
+                )
 
     def test_signing_cli_rejects_previous_without_explicit_selection(self):
         with tempfile.TemporaryDirectory() as directory:

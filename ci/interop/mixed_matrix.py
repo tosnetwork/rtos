@@ -19,7 +19,7 @@ from pathlib import Path
 
 from binary_identity import require_rust_revision
 from cpp_baseline import (
-    V17_CPP_REVISION,
+    V17_CPP_REVISIONS,
     configure_auth_namespace,
     require_cpp_baseline,
 )
@@ -1273,7 +1273,7 @@ def main():
     member_count = matrix_committee_size(profile, args.cpp_count)
     suites = profile.get("validator_consensus_algorithms")
     if suites is not None and (
-        profile["cpp_revision"] != V17_CPP_REVISION
+        profile["cpp_revision"] not in V17_CPP_REVISIONS
         or profile["global_version"] != 17
         or not isinstance(suites, list)
         or len(suites) != member_count
