@@ -315,12 +315,150 @@ legacy_batch!(
     blst_p2_compress
 );
 
+// The native VM multiplies a single remaining operand of a version 17 batch
+// with the windowed w5 routine of its vendored BLS library. That routine adds
+// every window but the last with the non-doubling formula, so a sum of two
+// equal points becomes the point at infinity. Points of small order outside
+// the prime-order subgroup reach that case. The linked library always uses the
+// doubling-aware formula, so this replays the vendored routine with its exported
+// point operations. Scalars are 32 little-endian bytes, as in the batch path.
+fn w5_window(scalar: &[u8; BLS_SCALAR_LEN], off: usize) -> u64 {
+    // Six bits starting at bit `off`; reads past the scalar are zero, as the
+    // native caller pads to the group order's byte length.
+    let byte = |i: usize| scalar.get(i).copied().map_or(0, u64::from);
+    let top = off + 5;
+    ((byte(top / 8) << 8) | byte(off / 8)) >> (off % 8)
+}
+
+fn w5_booth(wval: u64) -> u64 {
+    let mask = 0u64.wrapping_sub(wval >> 5);
+    let wval = (wval + 1) >> 1;
+    (wval ^ mask).wrapping_sub(mask)
+}
+
+macro_rules! native_single_w5 {
+    ($name:ident, $len:ident, $point:ident, $affine:ident, $decode:ident, $from_affine:ident,
+     $add:ident, $dadd:ident, $double:ident, $cneg:ident, $compress:ident, $z_is_zero:expr) => {
+        fn $name(point: &[u8; $len], scalar: &[u8; BLS_SCALAR_LEN]) -> Result<[u8; $len]> {
+            const SZ: usize = 5;
+            const ROWS: usize = 1 << (SZ - 1);
+            let z_is_zero: fn(&blst::$point) -> bool = $z_is_zero;
+            let mut affine = blst::$affine::default();
+            // SAFETY: uncompress reads exactly one compressed point of this group.
+            if unsafe { blst::$decode(&mut affine, point.as_ptr()) }
+                != blst::BLST_ERROR::BLST_SUCCESS
+            {
+                fail!(ExceptionCode::UnknownError);
+            }
+            let mut base = blst::$point::default();
+            // SAFETY: valid output and input pointers of this group.
+            unsafe { blst::$from_affine(&mut base, &affine) };
+            let mut table = [blst::$point::default(); ROWS];
+            table[0] = base;
+            // SAFETY: every pointer below refers to a distinct live point of this group.
+            unsafe { blst::$double(&mut table[1], &base) };
+            let (mut i, mut j) = (2, 1);
+            while i < ROWS {
+                let (left, right) = (table[j], table[j - 1]);
+                unsafe {
+                    blst::$add(&mut table[i], &left, &right);
+                    blst::$double(&mut table[i + 1], &left);
+                }
+                i += 2;
+                j += 1;
+            }
+            let gather = |idx: u64| -> (blst::$point, bool) {
+                let sign = (idx >> SZ) & 1 == 1;
+                let idx = (idx & ((1 << SZ) - 1)) as usize;
+                let mut row = if (2..=ROWS).contains(&idx) { table[idx - 1] } else { table[0] };
+                // SAFETY: in-place conditional negation of a live point.
+                unsafe { blst::$cneg(&mut row, sign) };
+                (row, idx == 0)
+            };
+            let mut bits = BLS_SCALAR_LEN * 8;
+            let window = bits % SZ;
+            let wmask = (1u64 << (window + 1)) - 1;
+            bits -= window;
+            let wval =
+                if bits > 0 { w5_window(scalar, bits - 1) } else { u64::from(scalar[0]) << 1 };
+            let (mut ret, mut ret_is_inf) = gather(w5_booth(wval & wmask));
+            let wmask = (1u64 << (SZ + 1)) - 1;
+            while bits > 0 {
+                for _ in 0..SZ {
+                    let current = ret;
+                    // SAFETY: distinct live points of this group.
+                    unsafe { blst::$double(&mut ret, &current) };
+                }
+                bits -= SZ;
+                let wval =
+                    if bits > 0 { w5_window(scalar, bits - 1) } else { u64::from(scalar[0]) << 1 };
+                let (row, mut row_is_inf) = gather(w5_booth(wval & wmask));
+                let mut sum = blst::$point::default();
+                // SAFETY: distinct live points of this group.
+                unsafe {
+                    if bits > 0 {
+                        blst::$add(&mut sum, &ret, &row);
+                    } else {
+                        blst::$dadd(&mut sum, &ret, &row);
+                    }
+                }
+                if !(ret_is_inf || row_is_inf) {
+                    ret = sum;
+                }
+                let sum_is_inf = z_is_zero(&ret);
+                ret_is_inf |= sum_is_inf;
+                row_is_inf |= sum_is_inf;
+                if ret_is_inf {
+                    ret = row;
+                }
+                ret_is_inf &= row_is_inf;
+            }
+            if ret_is_inf {
+                ret.z = Default::default();
+            }
+            let mut bytes = [0; $len];
+            // SAFETY: a group-sized output for one live point.
+            unsafe { blst::$compress(bytes.as_mut_ptr(), &ret) };
+            Ok(bytes)
+        }
+    };
+}
+native_single_w5!(
+    native_single_g1,
+    BLS_G1_LEN,
+    blst_p1,
+    blst_p1_affine,
+    blst_p1_uncompress,
+    blst_p1_from_affine,
+    blst_p1_add,
+    blst_p1_add_or_double,
+    blst_p1_double,
+    blst_p1_cneg,
+    blst_p1_compress,
+    |p| p.z.l.iter().all(|limb| *limb == 0)
+);
+native_single_w5!(
+    native_single_g2,
+    BLS_G2_LEN,
+    blst_p2,
+    blst_p2_affine,
+    blst_p2_uncompress,
+    blst_p2_from_affine,
+    blst_p2_add,
+    blst_p2_add_or_double,
+    blst_p2_double,
+    blst_p2_cneg,
+    blst_p2_compress,
+    |p| p.z.fp.iter().all(|fp| fp.l.iter().all(|limb| *limb == 0))
+);
+
 pub(super) fn bls_generic_multiexp<P, G, const L: usize>(
     engine: &mut Engine,
     instruction: &'static str,
     count_gas: G,
     op: P,
     legacy: fn(&[&[u8; L]], &[&[u8; BLS_SCALAR_LEN]]) -> Result<[u8; L]>,
+    single: fn(&[u8; L], &[u8; BLS_SCALAR_LEN]) -> Result<[u8; L]>,
     mul: fn(&[u8; L], &[u8; BLS_SCALAR_LEN]) -> Result<[u8; L]>,
     zero: fn() -> [u8; L],
 ) -> Status
@@ -381,14 +519,33 @@ where
 
     // Before version 17 a point at infinity in a batch of 2 to 31 operands
     // replays the native batched routine, which drops the other operands.
-    // From version 17 the point at infinity contributes nothing to the sum.
-    let res =
-        if engine.block_version() < 17 && (2..32).contains(&n) && points_refs.contains(&&zero()) {
+    // From version 17 every canonical point at infinity is removed first and
+    // the remaining operands, even a single one, go to the batched routine, as
+    // in the native VM. Small-order points outside the subgroup make the
+    // batched routine's result depend on which operands it receives.
+    let res = if engine.block_version() < 17 {
+        if (2..32).contains(&n) && points_refs.contains(&&zero()) {
             legacy(&points_refs, &scalars_refs)
         } else {
             op(&points_refs, &scalars_refs)
         }
-        .map_err(|err| error!(ExceptionCode::UnknownError, "{}", err))?;
+    } else {
+        let infinity = zero();
+        let mut finite_points = Vec::<&[u8; L]>::with_capacity(n);
+        let mut finite_scalars = Vec::<&[u8; BLS_SCALAR_LEN]>::with_capacity(n);
+        for (point, scalar) in points_refs.iter().zip(scalars_refs.iter()) {
+            if **point != infinity {
+                finite_points.push(point);
+                finite_scalars.push(scalar);
+            }
+        }
+        match (finite_points.as_slice(), finite_scalars.as_slice()) {
+            ([], _) => Ok(infinity),
+            ([point], [scalar]) => single(point, scalar),
+            _ => op(&finite_points, &finite_scalars),
+        }
+    }
+    .map_err(|err| error!(ExceptionCode::UnknownError, "{}", err))?;
 
     engine.cc.stack.push(StackItem::Slice(SliceData::with_bitstring(res.as_slice(), L * 8)));
 
@@ -494,6 +651,7 @@ pub(super) fn execute_bls_g1_multiexp(engine: &mut Engine) -> Status {
         Gas::bls_g1_multiexp_gas_price,
         g1_multiexp,
         legacy_g1,
+        native_single_g1,
         g1_mul,
         g1_zero,
     )
@@ -564,6 +722,7 @@ pub(super) fn execute_bls_g2_multiexp(engine: &mut Engine) -> Status {
         Gas::bls_g2_multiexp_gas_price,
         g2_multiexp,
         legacy_g2,
+        native_single_g2,
         g2_mul,
         g2_zero,
     )

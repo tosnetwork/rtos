@@ -264,3 +264,31 @@ fn g2_batch_that_shrinks_to_one_operand_stays_batch_arithmetic() {
     let control = format!("{}{batch}SDEQ", mul(2, &slice(Q2), BIG));
     expect_bool(&control, 17, false);
 }
+
+// An order-11 point outside the subgroup; 627 = 57 * 11, so 627 * Q is the
+// point at infinity.
+const Q11: &str = "xb9b3e2c8c6bbf59d3c326b531fc1e639d29200c28624ac604f251a12908c9b7f735318617f625954cc71cdf03229b1ef";
+
+#[test]
+fn g1_single_remaining_operand_follows_the_native_w5_routine() {
+    // A two-point batch computes 627 * Q exactly.
+    let exact = format!(
+        "{}{}{}BLS_G1_ISZERO",
+        term(&slice(Q11), "627"),
+        term(&g1(A1), "0"),
+        multiexp(1, 2)
+    );
+    expect_bool(&exact, 17, true);
+    // With the point at infinity removed, the native routine multiplies Q
+    // alone with signed 5-bit digits. At one window two equal points meet in
+    // the non-doubling addition, so the native result is a finite point
+    // instead of infinity. The exact native value is pinned by the local
+    // `rtos-bls-single-w5` conformance family.
+    let shrunk = format!(
+        "{}{}{}BLS_G1_ISZERO",
+        term(&slice(Q11), "627"),
+        term("BLS_G1_ZERO\n", "1"),
+        multiexp(1, 2)
+    );
+    expect_bool(&shrunk, 17, false);
+}
