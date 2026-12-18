@@ -14630,10 +14630,6 @@ fn test_handle_notarization_reached_does_not_relay_when_persist_fails() {
 /// A signing-journal harness whose session has the C++ harness timing: four
 /// slots per window, first block 0.3 s, target rate 0.4 s.
 fn a142_harness() -> rtos_block::Result<crate::signing_coordinator::tests::Harness> {
-    use crate::{
-        pq_fixture as f,
-        signing_coordinator::tests::{binding, custody_backend, custody_descriptor, Harness},
-    };
     use std::os::unix::fs::PermissionsExt;
     // A real, public test key in custody: every vote is signed and verified for real.
     let root = std::env::temp_dir().join(format!("rtos-a142-{}", UInt256::rand()));
@@ -14642,6 +14638,21 @@ fn a142_harness() -> rtos_block::Result<crate::signing_coordinator::tests::Harne
     let seed_path = root.join("public-test.seed");
     std::fs::write(&seed_path, [0x91u8; 32])?;
     std::fs::set_permissions(&seed_path, std::fs::Permissions::from_mode(0o600))?;
+    a142_harness_at(root, true)
+}
+
+/// The same harness over an existing root holding the custody seed: the
+/// journal is created when `initialize` is set and reopened otherwise, so a
+/// later process can recover what an earlier one left in the same root.
+fn a142_harness_at(
+    root: std::path::PathBuf,
+    initialize: bool,
+) -> rtos_block::Result<crate::signing_coordinator::tests::Harness> {
+    use crate::{
+        pq_fixture as f,
+        signing_coordinator::tests::{binding, custody_backend, custody_descriptor, Harness},
+    };
+    let seed_path = root.join("public-test.seed");
     let now_secs = SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as u32;
     let custody = rtos_pq_consensus::PqConsensusCustody::load(
         UInt256::from([2; 32]),
@@ -14685,7 +14696,7 @@ fn a142_harness() -> rtos_block::Result<crate::signing_coordinator::tests::Harne
         journal_binding,
         description.get_source_public_key(description.get_self_idx()).clone(),
         &root,
-        true,
+        initialize,
         custody_backend(&description, store.clone()),
     )?);
     description.install_coordinator(coordinator.clone())?;
@@ -15017,6 +15028,237 @@ fn test_vote_whose_durability_wait_completes_during_stop_is_never_cast() -> rtos
                 "the control journals the vote"
             );
         }
+    }
+    Ok(())
+}
+
+/*
+    ========================================================================
+    Own-vote crash cut points across a real process restart
+
+    A child process casts one own notarize vote through the real controller
+    path, signing journal and custody signer, and exits with code 77 at one
+    cut point: inside the journal at a commit boundary, or right after the
+    controller requested publication (the vote handed to the receiver's send
+    interface; the receiver's own network handoff is not reached here). This
+    process then reopens the same database and journal,
+    recovers, and checks the exact bytes, the signer calls of both processes
+    and that no conflicting decision is signed (reference: the native pool
+    replays a durable signed vote from its bytes without calling the signer,
+    signs an intent-only vote once and commits it before applying it, and
+    rebroadcasts neither).
+    ========================================================================
+*/
+
+const VOTE_CUT_ROOT_ENV: &str = "RTOS_VOTE_CUT_ROOT";
+const VOTE_CUT_CHILD: &str = "session_processor::tests::vote_cut_point_child";
+/// How long one child may take to reach its cut before it is killed.
+const VOTE_CUT_CHILD_DEADLINE: Duration = Duration::from_secs(120);
+
+fn vote_cut_vote(hash: u8) -> crate::simplex_state::Vote {
+    crate::simplex_state::Vote::Notarize(crate::simplex_state::NotarizeVote {
+        slot: SlotIndex::new(0),
+        block_hash: UInt256::from([hash; 32]),
+    })
+}
+
+/// Child side of the cut-point matrix; does nothing unless spawned by it.
+#[test]
+fn vote_cut_point_child() -> rtos_block::Result<()> {
+    let Ok(root) = env::var(VOTE_CUT_ROOT_ENV) else { return Ok(()) };
+    let root = std::path::PathBuf::from(root);
+    let h = a142_harness_at(root.clone(), true)?;
+    let (mut processor, receiver) = a142_processor(&h);
+    let outcome = processor.with_consensus_backend(|controller, backend| {
+        controller.broadcast_vote_after_persist(backend, vote_cut_vote(0xa1))
+    });
+    // Only the publication-requested cut gets here; every other cut exits in
+    // the journal. The mock receiver records the vote handed to its send
+    // interface: publication was requested, nothing went to the network.
+    assert_eq!(outcome, crate::consensus_controller::VoteCastOutcome::Submitted);
+    let profile = h.description.opts().wire_profile;
+    let mut requested = Vec::new();
+    for action in receiver.drain_actions() {
+        if let ReceiverAction::SendVote { vote } = action {
+            requested.push(profile.serialize(&vote.into_boxed())?);
+        }
+    }
+    assert_eq!(requested.len(), 1, "publication was requested once");
+    let mut file = fs::File::create(root.join("publication-requested"))?;
+    std::io::Write::write_all(&mut file, &requested[0])?;
+    file.sync_all()?;
+    // Bypass every destructor, as a crash would.
+    std::process::exit(77);
+}
+
+/// What one cut left behind and what the restart did with it.
+#[derive(Debug, PartialEq, Eq)]
+struct VoteCutOutcome {
+    /// Signatures the crashed process produced.
+    child_signatures: usize,
+    /// Own journal records (intents and signed records) found at restart.
+    journal_records: usize,
+    /// Whether the crashed process requested publication of the vote.
+    publication_requested: bool,
+    /// Own votes recovered for local application.
+    recovered: usize,
+    /// Signatures the restarted process produced while recovering.
+    restart_signatures: usize,
+    /// Whether the restarted process refuses a conflicting notarize vote for
+    /// the same slot.
+    conflict_refused: bool,
+}
+
+fn run_vote_cut(crash_at: Option<&str>) -> rtos_block::Result<VoteCutOutcome> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = env::temp_dir().join(format!("rtos-vote-cut-{}", UInt256::rand()));
+    fs::create_dir(&root)?;
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+    let seed_path = root.join("public-test.seed");
+    fs::write(&seed_path, [0x91u8; 32])?;
+    fs::set_permissions(&seed_path, fs::Permissions::from_mode(0o600))?;
+
+    let mut child = std::process::Command::new(env::current_exe()?);
+    child
+        .args(["--exact", VOTE_CUT_CHILD, "--test-threads=1", "--nocapture"])
+        .env(VOTE_CUT_ROOT_ENV, &root)
+        .env("RTOS_SIGNING_PROBE_ROOT", &root)
+        .env("RTOS_SIGNING_PROBE_CUSTODY", "1")
+        .env_remove("RTOS_SIGNING_CRASH_AT");
+    if let Some(point) = crash_at {
+        child.env("RTOS_SIGNING_CRASH_AT", point);
+    }
+    let stderr_path = root.join("child.stderr");
+    child
+        .stdin(std::process::Stdio::null())
+        .stdout(fs::File::create(root.join("child.stdout"))?)
+        .stderr(fs::File::create(&stderr_path)?);
+    let mut running = child.spawn()?;
+    let deadline = std::time::Instant::now() + VOTE_CUT_CHILD_DEADLINE;
+    let status = loop {
+        if let Some(status) = running.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let kill = running.kill();
+            let reaped = running.wait();
+            panic!(
+                "{crash_at:?}: the child did not reach its cut within {:?} and was killed \
+                 (kill {kill:?}, reaped {reaped:?}): {}",
+                VOTE_CUT_CHILD_DEADLINE,
+                fs::read_to_string(&stderr_path).unwrap_or_default()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(
+        status.code(),
+        Some(77),
+        "{crash_at:?}: the child must exit at its cut: {}",
+        fs::read_to_string(&stderr_path)?
+    );
+    let child_signatures = match fs::read_to_string(root.join("sign-count")) {
+        Ok(count) => count.trim().parse::<usize>().map_err(|e| error!("sign-count: {e}"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(e.into()),
+    };
+    let requested = match fs::read(root.join("publication-requested")) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+
+    // Restart: a different process opens the same database and journal.
+    let h = a142_harness_at(root.clone(), false)?;
+    let journal_records = h.coordinator.record_count_for_test()?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut bootstrap = h.db.load_pq_bootstrap_cancellable(&cancel, Duration::from_millis(10))?;
+    h.description.recover_own_journal(&mut bootstrap)?;
+    let local = h.description.get_self_idx();
+    let recovered: Vec<Vec<u8>> =
+        bootstrap.votes.iter().filter(|r| r.node_idx == local).map(|r| r.data.clone()).collect();
+    let restart_signatures = h.signature_count();
+
+    let profile = h.description.opts().wire_profile;
+    if let Some(requested) = &requested {
+        assert_eq!(
+            recovered,
+            vec![requested.clone()],
+            "{crash_at:?}: the bytes handed for publication are recovered"
+        );
+    }
+    if let Some(bytes) = recovered.first() {
+        // The same decision asked again returns the recovered bytes unsigned.
+        let again = h.description.sign_own_vote(&vote_cut_vote(0xa1))?;
+        assert_eq!(&profile.serialize(&again.into_boxed())?, bytes, "{crash_at:?}");
+        assert_eq!(h.signature_count(), restart_signatures, "{crash_at:?}: no new signature");
+    }
+    let before_conflict = h.signature_count();
+    let conflict_refused = h.description.sign_own_vote(&vote_cut_vote(0xb2)).is_err();
+    if conflict_refused {
+        assert_eq!(h.signature_count(), before_conflict, "{crash_at:?}: nothing signed");
+    }
+    Ok(VoteCutOutcome {
+        child_signatures,
+        journal_records,
+        publication_requested: requested.is_some(),
+        recovered: recovered.len(),
+        restart_signatures,
+        conflict_refused,
+    })
+}
+
+/// README 7.4 cut points 1-5 for one own vote, each in a real process that
+/// exits at the cut and a new process that recovers:
+/// 1 before the intent: nothing durable, nothing signed; the slot is free.
+/// 2 intent durable, signer not called: recovery signs once and commits.
+/// 3 signer returned, bytes not durable: the first signature never left the
+///   process; recovery signs once more (a different, equally valid object),
+///   and the decision cannot change.
+/// 4 signed bytes durable, publication not requested: recovered from the
+///   bytes, no signer call.
+/// 5 publication requested (the vote handed to the receiver's send interface),
+///   no certificate yet: the recovered bytes equal the handed ones. This is not
+///   the post-send cut: the receiver's network handoff is not reached here.
+///
+/// Ignored in the parallel suite only because it spawns processes: a child
+/// inherits, between fork and exec, the flock descriptions other tests hold at
+/// that moment, which makes their own-lock assertions fail spuriously. Run it
+/// on its own:
+/// `cargo test --release -p simplex --lib -- --ignored --exact
+/// session_processor::tests::vote_cut_point_matrix_recovers_exact_bytes_and_refuses_conflicts`
+#[test]
+#[ignore = "spawns crash processes; run alone (see the doc comment)"]
+fn vote_cut_point_matrix_recovers_exact_bytes_and_refuses_conflicts() -> rtos_block::Result<()> {
+    if env::var(VOTE_CUT_ROOT_ENV).is_ok() {
+        return Ok(());
+    }
+    let outcome = |child_signatures,
+                   journal_records,
+                   publication_requested,
+                   recovered,
+                   restart_signatures| {
+        VoteCutOutcome {
+            child_signatures,
+            journal_records,
+            publication_requested,
+            recovered,
+            restart_signatures,
+            conflict_refused: journal_records > 0,
+        }
+    };
+    for (cut, crash_at, expected) in [
+        ("1 before intent", Some("before_intent"), outcome(0, 0, false, 0, 0)),
+        ("2 intent durable", Some("after_intent"), outcome(0, 1, false, 1, 1)),
+        ("2 before signer", Some("before_sign"), outcome(0, 1, false, 1, 1)),
+        ("3 signer returned", Some("after_sign"), outcome(1, 1, false, 1, 1)),
+        ("3 bytes not durable", Some("before_signed"), outcome(1, 1, false, 1, 1)),
+        ("4 bytes durable", Some("after_signed"), outcome(1, 1, false, 1, 0)),
+        ("5 publication requested", None, outcome(1, 1, true, 1, 0)),
+    ] {
+        let observed = run_vote_cut(crash_at)?;
+        eprintln!("VOTE_CUT cut={cut:?} crash_at={crash_at:?} {observed:?}");
+        assert_eq!(observed, expected, "cut {cut}");
     }
     Ok(())
 }
