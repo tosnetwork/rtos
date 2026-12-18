@@ -271,6 +271,7 @@ async fn test_refused_downloaded_state_leaves_no_unowned_cells() -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_spool_changed_after_verification_leaves_no_cells() -> Result<()> {
     use crate::collator_test_bundle::create_block_handle_storage;
+    use rtos_block::IBitstring;
     let dir = tempfile::tempdir()?;
     let engine = TestEngine::new_db_dir(dir.path().to_str().unwrap(), None).await?;
     let handles = create_block_handle_storage(None)?;
@@ -283,8 +284,33 @@ async fn test_spool_changed_after_verification_leaves_no_cells() -> Result<()> {
     let handle =
         handles.create_handle(id.clone(), storage::types::BlockMeta::default(), None)?.unwrap();
 
-    let bytes = include_bytes!("../../../block/src/tests/data/shard_state.boc").as_slice();
-    let root = rtos_block::read_single_root_boc(bytes)?;
+    // More distinct cells than one replay batch, so cells are staged before
+    // the change is found.
+    let cells = pss_spool::REPLAY_BATCH_CELLS * 2;
+    let mut level = (0..cells as u32)
+        .map(|i| {
+            let mut leaf = rtos_block::BuilderData::new();
+            leaf.append_u32(i)?;
+            leaf.into_cell()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut tag = cells as u32;
+    while level.len() > 1 {
+        let mut next = Vec::new();
+        for children in level.chunks(4) {
+            let mut node = rtos_block::BuilderData::new();
+            node.append_u32(tag)?;
+            tag += 1;
+            for child in children {
+                node.checked_append_reference(child.clone())?;
+            }
+            next.push(node.into_cell()?);
+        }
+        level = next;
+    }
+    let root = level.pop().expect("a tree root");
+    let bytes = rtos_block::write_boc(&root)?;
+    let bytes = bytes.as_slice();
     let db = Arc::downgrade(&engine.db);
     let loader: rtos_block::CellLoader = Arc::new(move |hash| {
         db.upgrade().ok_or_else(|| error!("State database is closed"))?.load_cell(hash)
@@ -298,17 +324,31 @@ async fn test_spool_changed_after_verification_leaves_no_cells() -> Result<()> {
         &|| false,
         pss_spool::MAX_SPOOL_BYTES,
     )?;
-    pss_spool::tamper_spool_payload_in_place(&spool)?;
+    // The changed record comes after the first staged batch.
+    pss_spool::tamper_spool_payload_in_place(&spool, pss_spool::REPLAY_BATCH_CELLS + 1)?;
 
+    let staged = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = staged.clone();
     let error = engine
         .db
         .import_verified_pss(&handle, root.repr_hash(), move |import| {
-            spool.replay_batches(|cells| import.stage(cells), &|| Ok(()))
+            spool.replay_batches(
+                |cells| {
+                    import.stage(cells)?;
+                    counted.fetch_add(cells.len(), std::sync::atomic::Ordering::Relaxed);
+                    Ok(())
+                },
+                &|| Ok(()),
+            )
         })
         .await
         .err()
         .expect("a spool changed after verification must be refused");
     assert!(error.to_string().contains("content differs"), "{error:#}");
+    assert!(
+        staged.load(std::sync::atomic::Ordering::Relaxed) >= pss_spool::REPLAY_BATCH_CELLS,
+        "cells were staged before the change was found"
+    );
     assert!(!handle.has_state());
     let mut leaked = Vec::new();
     let mut seen = std::collections::HashSet::new();
