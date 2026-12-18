@@ -136,6 +136,9 @@ struct Fault<'a> {
     crash_at: Option<&'a str>,
     /// Selected calls the one-shot mode lets pass before it fails one.
     skip: u32,
+    /// Fault the fixture root (the database directory's parent) instead of
+    /// the namespace in the directory modes.
+    parent_dir: bool,
 }
 
 /// What the child reported (nothing when it ended at a checkpoint) and the
@@ -168,6 +171,7 @@ fn run_child(f: &Fixture, fault: Fault<'_>) -> ChildRun {
         .env("RTOS_JOURNAL_FAULT_MODE", fault.mode.unwrap_or("record"))
         .env("RTOS_WAL_FAIL_ARM", &f.arm)
         .env("RTOS_JOURNAL_FAULT_SKIP", fault.skip.to_string())
+        .env("RTOS_JOURNAL_FAULT_DIR", if fault.parent_dir { &f.root } else { &f.namespace })
         .env("RTOS_SIGNING_PROBE_ROOT", &f.root)
         .env_remove("RTOS_SIGNING_PROBE_CUSTODY")
         .env_remove("RTOS_SIGNING_HOLD_AT")
@@ -395,30 +399,39 @@ fn journal_wal_sync_failure_stops_the_decision_and_restart_keeps_it() {
 /// A failed sync of the namespace directory or of the ownership marker, and
 /// a failed header write, fail the journal open: nothing is signed and the
 /// error reaches the caller. The namespace still holds no decision, so a new
-/// process initializes it and signs once. The namespace directory is synced
-/// twice on initialization, once for the ownership marker's entry and once
-/// for the database directory's; a failure of either one alone fails the
-/// open.
+/// process initializes it and signs once. Each directory sync fails the open
+/// on its own: the namespace after the ownership marker is written, the
+/// namespace again after the header is written, and the namespace's parent,
+/// which holds the namespace's own entry.
 #[test]
 #[ignore = "spawns fault processes; run alone (see the module doc)"]
 fn journal_metadata_and_directory_sync_failures_fail_the_open() {
     if std::env::var(ROOT_ENV).is_ok() {
         return;
     }
-    for (mode, skip, file) in [
-        ("dir-sync-eio", 0, "/ns"),
-        ("dir-sync-once", 0, "/ns"),
-        ("dir-sync-once", 1, "/ns"),
-        ("owner-sync-eio", 0, "/ns/signer.owner"),
-        ("wal-sync-eio", 0, ".log"),
+    for (mode, skip, parent_dir, file) in [
+        ("dir-sync-eio", 0, false, "/ns"),
+        ("dir-sync-once", 0, false, "/ns"),
+        ("dir-sync-once", 1, false, "/ns"),
+        ("dir-sync-once", 0, true, ""),
+        ("owner-sync-eio", 0, false, "/ns/signer.owner"),
+        ("wal-sync-eio", 0, false, ".log"),
     ] {
         let f = Fixture::new(mode);
         let run = run_child(
             &f,
-            Fault { mode: Some(mode), arm_after_open: true, skip, ..Default::default() },
+            Fault {
+                mode: Some(mode),
+                arm_after_open: true,
+                skip,
+                parent_dir,
+                ..Default::default()
+            },
         );
+        let root = f.root.display().to_string();
+        let file = if parent_dir { root.as_str() } else { file };
         eprintln!(
-            "JOURNAL_FAULT open mode={mode} skip={skip} report={:?} faults={:?}",
+            "JOURNAL_FAULT open mode={mode} skip={skip} parent={parent_dir} report={:?} faults={:?}",
             run.report,
             run.faults()
         );

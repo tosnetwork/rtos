@@ -7,10 +7,12 @@
 // directory metadata is not modelled). Once the arm file exists, the selected
 // call fails with EIO instead and "fault <call> <path>" is appended. In the
 // one-shot directory mode only one call fails: the one after
-// RTOS_JOURNAL_FAULT_SKIP (default 0) earlier selected calls.
+// RTOS_JOURNAL_FAULT_SKIP (default 0) earlier selected calls. The directory
+// modes target RTOS_JOURNAL_FAULT_DIR when it is set (the root itself or a
+// directory above it), else the root.
 //   wal-sync-eio    a RocksDB WAL file (*.log) under the root
-//   dir-sync-eio    the root directory itself, every call
-//   dir-sync-once   the root directory itself, one call
+//   dir-sync-eio    the target directory, every call
+//   dir-sync-once   the target directory, one call
 //   owner-sync-eio  the ownership marker <root>/signer.owner
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -49,9 +51,13 @@ static int sync_fd(int fd, const char *name) {
     ssize_t n = readlink(link, path, sizeof(path) - 1);
     if (!root || n <= 0) return real_sync(fd);
     path[n] = 0;
+    const char *target = getenv("RTOS_JOURNAL_FAULT_DIR");
+    if (!target) target = root;
+    int is_target = !strcmp(path, target);
     size_t prefix = strlen(root);
-    if ((size_t)n < prefix || strncmp(path, root, prefix)
-        || (path[prefix] != '/' && path[prefix] != 0)) {
+    if (!is_target
+        && ((size_t)n < prefix || strncmp(path, root, prefix)
+            || (path[prefix] != '/' && path[prefix] != 0))) {
         return real_sync(fd);
     }
     struct stat info;
@@ -63,13 +69,13 @@ static int sync_fd(int fd, const char *name) {
         if (!strcmp(mode, "wal-sync-eio")) {
             selected = S_ISREG(info.st_mode) && ends_with(path, ".log");
         } else if (!strcmp(mode, "dir-sync-eio")) {
-            selected = S_ISDIR(info.st_mode) && path[prefix] == 0;
+            selected = S_ISDIR(info.st_mode) && is_target;
         } else if (!strcmp(mode, "dir-sync-once")) {
             static long seen = 0;
             static int fired = 0;
             const char *skip = getenv("RTOS_JOURNAL_FAULT_SKIP");
             long wanted = skip ? strtol(skip, NULL, 10) : 0;
-            if (S_ISDIR(info.st_mode) && path[prefix] == 0 && !fired) {
+            if (S_ISDIR(info.st_mode) && is_target && !fired) {
                 if (seen == wanted) {
                     selected = 1;
                     fired = 1;
