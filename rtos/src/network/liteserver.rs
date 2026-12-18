@@ -338,10 +338,18 @@ fn create_block_shards_proof(block_root: &Cell) -> Result<Vec<u8>> {
 #[inline]
 async fn state_header_proof(engine: &Arc<dyn EngineOperations>, id: &BlockIdExt) -> Result<Cell> {
     let handle = engine.load_block_handle(&id)?.ok_or_else(|| error!("no handle for {}", id))?;
-    let bp = engine.load_block_proof(&handle, !id.is_masterchain()).await?;
-    let (_blk, virt_root) = bp.virtualize_block()?;
-    // This proof is so lightweight that we can build it without spawn_blocking
-    let proof = create_state_proof(&virt_root)?;
+    let is_link = !id.is_masterchain();
+    let has_proof = if is_link { handle.has_proof_link() } else { handle.has_proof() };
+    let block_root = if !has_proof && handle.has_data() {
+        // Cold boot may retain the authenticated block body without a full proof.
+        // The native lite server builds the state proof from that block body.
+        let block = engine.load_block(&handle).await?;
+        block.verify_expected_id(id)?;
+        block.root_cell().clone()
+    } else {
+        engine.load_block_proof(&handle, is_link).await?.virtualize_block()?.1
+    };
+    let proof = create_state_proof(&block_root)?;
     Ok(proof.serialize()?)
 }
 

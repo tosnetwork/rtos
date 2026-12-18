@@ -18,7 +18,10 @@
 //!
 //! ## Wire Format Overview
 //!
-//! Both algorithms use a common outer wrapper:
+//! The decoder also supports algorithm byte 0x02, which reconstructs the left MerkleUpdate
+//! branch from the predecessor state.
+//!
+//! All algorithms use a common outer wrapper:
 //! ```text
 //! +--------+---------------------------+
 //! | 1 byte | Variable length           |
@@ -125,20 +128,110 @@ const MAX_IMPROVED_NODE_COUNT: usize = 500_000;
 /// +--------+---------------------------+
 /// ```
 pub fn boc_decompress(compressed: impl AsRef<[u8]>, max_size: usize) -> Result<Vec<Cell>> {
-    if max_size == 0 {
+    boc_decompress_with_state(compressed, max_size, None)
+}
+
+/// Checks whether a compressed BOC requires the predecessor state.
+pub fn boc_decompression_needs_state(compressed: &[u8]) -> Result<bool> {
+    match compressed.first() {
+        Some(0 | 1) => Ok(false),
+        Some(2) => Ok(true),
+        Some(algorithm) => fail!("Invalid compression algorithm {}", algorithm),
+        None => fail!("BOC decompression failed: empty input"),
+    }
+}
+
+/// What a compressed BOC declares before any predecessor state is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BocCompressedHeader {
+    pub needs_state: bool,
+    /// The declared root count; the baseline format declares none up front.
+    pub roots: Option<usize>,
+}
+
+/// Checks everything of a compressed BOC that needs no predecessor state:
+/// the algorithm, the outer length header, the LZ4 payload and, for the
+/// improved structure, the stream header. A caller that must fetch the
+/// predecessor state checks this first, so a malformed reply costs no state
+/// access.
+pub fn boc_decompression_precheck(
+    compressed: &[u8],
+    limits: BocDecompressionLimits,
+) -> Result<BocCompressedHeader> {
+    if limits.bytes == 0 {
         fail!("Can't decompress empty data");
     }
-    let compressed = compressed.as_ref();
-    if compressed.is_empty() {
+    let Some((&algorithm, payload)) = compressed.split_first() else {
         fail!("BOC decompression failed: empty input");
-    }
-    let compressed_data = compressed[1..].to_vec();
-    match compressed[0] {
-        0 => {
-            let decompressed = boc_decompress_baseline_lz4(compressed_data, max_size)?;
-            Ok(BocReader::new().read(&decompressed)?.roots)
+    };
+    match algorithm {
+        0 => Ok(BocCompressedHeader { needs_state: false, roots: None }),
+        1 | 2 => {
+            let serialized = decompress_improved_outer(payload, limits)?;
+            let mut reader = BitSliceReader::new(&serialized);
+            let (root_indexes, _) =
+                read_improved_stream_header(&mut reader, serialized.len(), limits)?;
+            Ok(BocCompressedHeader { needs_state: algorithm == 2, roots: Some(root_indexes.len()) })
         }
-        1 => boc_decompress_improved_structure_lz4(compressed_data, max_size),
+        any => fail!("Invalid compression algorithm {}", any),
+    }
+}
+
+/// Limits applied before constructing a compressed cell graph.
+#[derive(Clone, Copy)]
+pub struct BocDecompressionLimits {
+    pub bytes: usize,
+    pub cells: usize,
+    pub depth: u16,
+}
+
+impl BocDecompressionLimits {
+    fn native(bytes: usize) -> Self {
+        Self { bytes, cells: MAX_IMPROVED_NODE_COUNT, depth: 1024 }
+    }
+}
+
+/// Decompresses a BOC using the predecessor state for algorithm 2.
+pub fn boc_decompress_with_state(
+    compressed: impl AsRef<[u8]>,
+    max_size: usize,
+    predecessor_state: Option<&Cell>,
+) -> Result<Vec<Cell>> {
+    boc_decompress_bounded(
+        compressed.as_ref(),
+        BocDecompressionLimits::native(max_size),
+        predecessor_state,
+    )
+}
+
+/// Decompresses a BOC with request-specific graph and output limits.
+pub fn boc_decompress_bounded(
+    compressed: &[u8],
+    limits: BocDecompressionLimits,
+    predecessor_state: Option<&Cell>,
+) -> Result<Vec<Cell>> {
+    if limits.bytes == 0 {
+        fail!("Can't decompress empty data");
+    }
+    let Some((&algorithm, payload)) = compressed.split_first() else {
+        fail!("BOC decompression failed: empty input");
+    };
+    match algorithm {
+        0 => {
+            let decompressed = boc_decompress_baseline_lz4(payload.to_vec(), limits.bytes)?;
+            let mut reader = BocReader::new().set_max_cell_depth(limits.depth);
+            let (header, _) = reader.read_header(&mut std::io::Cursor::new(&decompressed))?;
+            if header.cells_count > limits.cells {
+                fail!("BOC decompression failed: node count exceeds limit");
+            }
+            Ok(reader.read(&decompressed)?.roots)
+        }
+        1 => decompress_improved_structure(payload, limits, None),
+        2 => {
+            let state = predecessor_state
+                .ok_or_else(|| error!("BOC decompression failed: predecessor state is required"))?;
+            decompress_improved_structure(payload, limits, Some(state))
+        }
         any => Err(anyhow::format_err!("Invalid compression algorithm {}", any)),
     }
 }
@@ -743,10 +836,81 @@ pub fn boc_decompress_improved_structure_lz4(
     compressed: Vec<u8>,
     max_size: usize,
 ) -> Result<Vec<Cell>> {
-    // Maximum cell data length in bits (TOS limit)
-    const K_MAX_CELL_DATA_LENGTH_BITS: usize = 1024;
+    decompress_improved_structure(&compressed, BocDecompressionLimits::native(max_size), None)
+}
+
+/// Section 1 of the improved structure: the 4-byte big-endian expanded size
+/// and the LZ4 payload, expanded to exactly that size.
+fn decompress_improved_outer(compressed: &[u8], limits: BocDecompressionLimits) -> Result<Vec<u8>> {
     // Size of decompressed length header
     const K_DECOMPRESSED_SIZE_BYTES: usize = 4;
+    if compressed.len() < K_DECOMPRESSED_SIZE_BYTES {
+        fail!("BOC decompression failed: input too small for header");
+    }
+
+    let size_bytes: [u8; 4] =
+        compressed[0..4].try_into().map_err(|_| error!("Cannot convert size"))?;
+    let decompressed_size = u32::from_be_bytes(size_bytes) as usize;
+    if decompressed_size > limits.bytes {
+        fail!("BOC decompression failed: invalid decompressed size");
+    }
+
+    let serialized =
+        lz4::block::decompress(&compressed[4..], Some(i32::try_from(decompressed_size)?))?;
+    if serialized.len() != decompressed_size {
+        fail!("BOC decompression failed: decompressed size mismatch");
+    }
+
+    Ok(serialized)
+}
+
+/// Section 3 of the improved structure: root indexes and the node count.
+fn read_improved_stream_header(
+    reader: &mut BitSliceReader<'_>,
+    decompressed_size: usize,
+    limits: BocDecompressionLimits,
+) -> Result<(Vec<usize>, usize)> {
+    let root_count = reader.read_uint(32)? as usize;
+    if root_count < 1 {
+        fail!("BOC decompression failed: invalid root count");
+    }
+    let max_roots = limits.cells.min(16_384);
+    if root_count > max_roots {
+        fail!("BOC decompression failed: root count {} exceeds limit {}", root_count, max_roots);
+    }
+    if root_count > decompressed_size {
+        fail!("BOC decompression failed: invalid root count");
+    }
+    let mut root_indexes = Vec::with_capacity(root_count);
+    for _ in 0..root_count {
+        root_indexes.push(reader.read_uint(32)? as usize);
+    }
+    let node_count = reader.read_uint(32)? as usize;
+    if node_count < 1 {
+        fail!("BOC decompression failed: invalid node count");
+    }
+    let max_nodes = limits.cells.min(MAX_IMPROVED_NODE_COUNT);
+    if node_count > max_nodes {
+        fail!("BOC decompression failed: node count {} exceeds limit {}", node_count, max_nodes);
+    }
+    if node_count > decompressed_size {
+        fail!("BOC decompression failed: incorrect node count provided");
+    }
+    for &idx in &root_indexes {
+        if idx >= node_count {
+            fail!("BOC decompression failed: invalid root index");
+        }
+    }
+    Ok((root_indexes, node_count))
+}
+
+fn decompress_improved_structure(
+    compressed: &[u8],
+    limits: BocDecompressionLimits,
+    predecessor_state: Option<&Cell>,
+) -> Result<Vec<Cell>> {
+    // Maximum cell data length in bits (TOS limit)
+    const K_MAX_CELL_DATA_LENGTH_BITS: usize = 1024;
 
     // ========================================================================
     // SECTION 1: Outer Wrapper
@@ -762,21 +926,8 @@ pub fn boc_decompress_improved_structure_lz4(
     //   size_t decompressed_size = td::BitSlice(compressed.ubegin(), kSizeBits).bits().get_uint(kSizeBits);
     //   TRY_RESULT(serialized, td::lz4_decompress(compressed, decompressed_size));
     // ========================================================================
-    if compressed.len() < K_DECOMPRESSED_SIZE_BYTES {
-        fail!("BOC decompression failed: input too small for header");
-    }
-
-    let size_bytes: [u8; 4] =
-        compressed[0..4].try_into().map_err(|_| error!("Cannot convert size"))?;
-    let decompressed_size = u32::from_be_bytes(size_bytes) as usize;
-    if decompressed_size > max_size {
-        fail!("BOC decompression failed: invalid decompressed size");
-    }
-
-    let serialized = lz4::block::decompress(&compressed[4..], Some(decompressed_size as i32))?;
-    if serialized.len() != decompressed_size {
-        fail!("BOC decompression failed: decompressed size mismatch");
-    }
+    let serialized = decompress_improved_outer(compressed, limits)?;
+    let decompressed_size = serialized.len();
 
     // ========================================================================
     // SECTION 2: Initialize Bit Reader
@@ -805,43 +956,9 @@ pub fn boc_decompress_improved_structure_lz4(
     //   for (int i = 0; i < root_count; ++i) { TRY_RESULT_ASSIGN(root_indexes[i], read_uint(...)); }
     //   TRY_RESULT(node_count, read_uint(bit_reader, 32));
     // ========================================================================
-    let root_count = reader.read_uint(32)? as usize;
-    if root_count < 1 {
-        fail!("BOC decompression failed: invalid root count");
-    }
-    if root_count > MAX_IMPROVED_NODE_COUNT {
-        fail!(
-            "BOC decompression failed: root count {} exceeds limit {}",
-            root_count,
-            MAX_IMPROVED_NODE_COUNT
-        );
-    }
-    if root_count > decompressed_size {
-        fail!("BOC decompression failed: invalid root count");
-    }
-    let mut root_indexes = Vec::with_capacity(root_count);
-    for _ in 0..root_count {
-        root_indexes.push(reader.read_uint(32)? as usize);
-    }
-    let node_count = reader.read_uint(32)? as usize;
-    if node_count < 1 {
-        fail!("BOC decompression failed: invalid node count");
-    }
-    if node_count > MAX_IMPROVED_NODE_COUNT {
-        fail!(
-            "BOC decompression failed: node count {} exceeds limit {}",
-            node_count,
-            MAX_IMPROVED_NODE_COUNT
-        );
-    }
-    if node_count > decompressed_size {
-        fail!("BOC decompression failed: incorrect node count provided");
-    }
-    for &idx in &root_indexes {
-        if idx >= node_count {
-            fail!("BOC decompression failed: invalid root index");
-        }
-    }
+    let (root_indexes, node_count) =
+        read_improved_stream_header(&mut reader, decompressed_size, limits)?;
+    let root_count = root_indexes.len();
 
     // ========================================================================
     // SECTION 4: Per-Node Metadata Arrays
@@ -917,8 +1034,20 @@ pub fn boc_decompress_improved_structure_lz4(
         // PrunedBranch: length is derived from levelmask popcount
         // Formula: (256 hash bits + 16 depth bits) × popcount(levelmask)
         if pruned_branch_level[i] != 0 {
-            let coef = (pruned_branch_level[i] as u32).count_ones() as usize;
-            cell_data_length[i] = (256 + 16) * coef;
+            if pruned_branch_level[i] > 7 {
+                fail!("BOC decompression failed: invalid pruned branch level mask");
+            }
+            match cell_refs_cnt[i] {
+                0 => {
+                    let coef = pruned_branch_level[i].count_ones() as usize;
+                    cell_data_length[i] = (256 + 16) * coef;
+                }
+                1 if predecessor_state.is_some() => {
+                    // A reference-count sentinel omits the pruned branch payload.
+                    cell_refs_cnt[i] = 0;
+                }
+                _ => fail!("BOC decompression failed: pruned branch cannot have references"),
+            }
         } else {
             // Regular cells: read length field
             if reader.remaining_bits() < 8 {
@@ -1103,6 +1232,21 @@ pub fn boc_decompress_improved_structure_lz4(
         }
     }
 
+    // Native decoding limits graph depth before recursive reconstruction.
+    let max_depth = limits.depth.min(1024);
+    let mut depths = vec![0u16; node_count];
+    for index in (0..node_count).rev() {
+        if let Some(depth) =
+            boc_graph[index][..cell_refs_cnt[index]].iter().map(|child| depths[*child]).max()
+        {
+            if depth >= max_depth {
+                fail!("BOC decompression failed: cell depth too large");
+            }
+            depths[index] = depth + 1;
+        }
+    }
+    drop(depths);
+
     // ========================================================================
     // SECTION 10: Byte Alignment
     // ========================================================================
@@ -1110,7 +1254,9 @@ pub fn boc_decompress_improved_structure_lz4(
     // C++ equivalent: while ((orig_size - bit_reader.size()) % 8) { read_uint(bit_reader, 1); }
     // ========================================================================
     while !(orig_size_bits - reader.remaining_bits()).is_multiple_of(8) {
-        reader.read_uint(1)?;
+        if reader.read_uint(1)? != 0 {
+            fail!("BOC decompression failed: non-zero padding bits");
+        }
     }
 
     // ========================================================================
@@ -1168,6 +1314,10 @@ pub fn boc_decompress_improved_structure_lz4(
             fail!("BOC decompression failed: not enough bits for remaining cell data");
         }
         reader.read_bits_to_builder(&mut cell_builders[i], remaining_data_bits)?;
+    }
+
+    if reader.remaining_bits() > 7 || reader.read_uint(reader.remaining_bits())? != 0 {
+        fail!("BOC decompression failed: trailing unused data");
     }
 
     // ========================================================================
@@ -1348,6 +1498,73 @@ pub fn boc_decompress_improved_structure_lz4(
         Ok(())
     }
 
+    // Restore the elided left subtree using the corresponding predecessor-state cells.
+    fn build_left_from_state(
+        index: usize,
+        state: &Cell,
+        nodes: &mut [Option<Cell>],
+        pruned_masks: &[u8],
+        is_special: &[bool],
+        refs_count: &[usize],
+        graph: &[[usize; 4]],
+    ) -> Result<Cell> {
+        if let Some(cell) = &nodes[index] {
+            return Ok(cell.clone());
+        }
+        let mask = pruned_masks[index];
+        let mut builder = BuilderData::new();
+        if mask != 0 {
+            // TOS uses the highest set level, which can differ from the hash count.
+            let level = u8::BITS - mask.leading_zeros();
+            let source_mask = state.level_mask().mask();
+            let source_level = u8::BITS - source_mask.leading_zeros();
+            if source_level == level {
+                nodes[index] = Some(state.clone());
+                return Ok(state.clone());
+            }
+            if source_level > level {
+                fail!("BOC decompression failed: invalid state level under MerkleUpdate");
+            }
+            builder.set_type(CellType::PrunedBranch);
+            builder.append_u8(CellType::PrunedBranch.into())?;
+            builder.append_u8(source_mask | (1u8 << (level - 1)))?;
+            let levels = (0..=source_level)
+                .filter(|level| *level == 0 || source_mask & (1 << (*level - 1)) != 0)
+                .map(|level| level as usize);
+            for level in levels.clone() {
+                builder.append_raw(state.hash(level).as_slice(), 256)?;
+            }
+            for level in levels {
+                builder.append_u16(state.depth(level))?;
+            }
+        } else {
+            if state.references_count() != refs_count[index]
+                || (state.cell_type() != CellType::Ordinary) != is_special[index]
+            {
+                fail!(
+                    "BOC decompression failed: predecessor state subtree differs from MerkleUpdate"
+                );
+            }
+            builder.set_type(state.cell_type());
+            builder.append_raw(state.data(), state.bit_length())?;
+            for (position, child) in graph[index][..refs_count[index]].iter().copied().enumerate() {
+                let child = build_left_from_state(
+                    child,
+                    &state.reference(position)?,
+                    nodes,
+                    pruned_masks,
+                    is_special,
+                    refs_count,
+                    graph,
+                )?;
+                builder.checked_append_reference(child)?;
+            }
+        }
+        let cell = builder.into_cell()?;
+        nodes[index] = Some(cell.clone());
+        Ok(cell)
+    }
+
     // --------------------------------
     // build_node: DFS traversal to build cells
     // --------------------------------
@@ -1366,6 +1583,8 @@ pub fn boc_decompress_improved_structure_lz4(
         is_depth_balance: &[bool],
         cell_refs_cnt: &[usize],
         boc_graph: &[[usize; 4]],
+        state_update: Option<(usize, &Cell)>,
+        pruned_masks: &[u8],
         finalize_node: &mut impl FnMut(
             usize,
             &Vec<Option<Cell>>,
@@ -1380,24 +1599,39 @@ pub fn boc_decompress_improved_structure_lz4(
         // Special case: MerkleUpdate cells
         // Build left subtree normally, then right subtree with paired diff computation
         if let Some(b) = &builders[idx] {
-            if is_merkle_update_node(is_special[idx], b) {
-                if cell_refs_cnt[idx] < 2 {
+            if state_update.is_none_or(|(update, _)| update == idx)
+                && is_merkle_update_node(is_special[idx], b)
+            {
+                if cell_refs_cnt[idx] != 2 {
                     fail!("BOC decompression failed: invalid MerkleUpdate node");
                 }
                 let left_idx = boc_graph[idx][0];
                 let right_idx = boc_graph[idx][1];
 
-                // Build left subtree normally
-                build_node(
-                    left_idx,
-                    nodes,
-                    builders,
-                    is_special,
-                    is_depth_balance,
-                    cell_refs_cnt,
-                    boc_graph,
-                    finalize_node,
-                )?;
+                if let Some((_, state)) = state_update {
+                    build_left_from_state(
+                        left_idx,
+                        state,
+                        nodes,
+                        pruned_masks,
+                        is_special,
+                        cell_refs_cnt,
+                        boc_graph,
+                    )?;
+                } else {
+                    build_node(
+                        left_idx,
+                        nodes,
+                        builders,
+                        is_special,
+                        is_depth_balance,
+                        cell_refs_cnt,
+                        boc_graph,
+                        None,
+                        pruned_masks,
+                        finalize_node,
+                    )?;
+                }
 
                 // Build right subtree with pairing for depth-balance reconstruction
                 build_right_under_mu(
@@ -1429,6 +1663,8 @@ pub fn boc_decompress_improved_structure_lz4(
                 is_depth_balance,
                 cell_refs_cnt,
                 boc_graph,
+                state_update,
+                pruned_masks,
                 finalize_node,
             )?;
         }
@@ -1445,6 +1681,12 @@ pub fn boc_decompress_improved_structure_lz4(
     //   for (size_t index : root_indexes) { TRY_STATUS(build_node(index)); }
     // --------------------------------
     for &root_idx in &root_indexes {
+        // The native state-assisted format restores the root block's state update.
+        let state_update = predecessor_state.map(|state| {
+            let update =
+                if cell_refs_cnt[root_idx] > 2 { boc_graph[root_idx][2] } else { usize::MAX };
+            (update, state)
+        });
         build_node(
             root_idx,
             &mut nodes,
@@ -1453,6 +1695,8 @@ pub fn boc_decompress_improved_structure_lz4(
             &is_depth_balance,
             &cell_refs_cnt,
             &boc_graph,
+            state_update,
+            &pruned_branch_level,
             &mut finalize_node,
         )?;
     }

@@ -208,11 +208,12 @@ impl MemoryBlocks {
 
 #[async_trait::async_trait]
 impl EngineOperations for MemoryBlocks {
-    async fn key_block_provider_view(&self) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
+    async fn key_block_provider_state(&self) -> Result<Arc<ShardStateStuff>> {
         self.key_provider_state
             .lock()
             .unwrap()
-            .clone()
+            .as_ref()
+            .map(|(_, state)| state.clone())
             .ok_or_else(|| error!("Key blocks not ready"))
     }
 
@@ -741,6 +742,34 @@ fn key_block_answers_follow_the_reference_requester() {
     let mut empty = answer().only();
     empty.blocks.clear();
     assert!(next_key_block_ids(empty.into_boxed()).unwrap().is_empty());
+}
+
+#[test]
+fn native_key_peek_refuses_more_ids_than_requested() {
+    use crate::network::full_node_overlay_client::native_key_peek_reply_ids;
+
+    let reply = |count: u32| {
+        let mut answer = WireProfile::T0
+            .deserialize_value::<KeyBlocks>(&hex_bytes(cpp_value(CPP_TL, "keyBlocks.10")))
+            .unwrap()
+            .only();
+        let first = answer.blocks[0].clone();
+        answer.blocks = (0..count)
+            .map(|offset| {
+                let mut id = first.clone();
+                id.seq_no += offset;
+                id
+            })
+            .collect();
+        answer.into_boxed()
+    };
+    // Honest native providers cap a reply at eight IDs; a reply within the
+    // request's limit is taken whole, one beyond it is refused before any
+    // proof is fetched.
+    assert_eq!(native_key_peek_reply_ids(reply(16), 16).unwrap().len(), 16);
+    assert!(native_key_peek_reply_ids(reply(0), 16).unwrap().is_empty());
+    let refused = native_key_peek_reply_ids(reply(17), 16).err().expect("17 IDs for a limit of 16");
+    assert!(refused.to_string().contains("17 key IDs"), "{refused}");
 }
 
 #[test]

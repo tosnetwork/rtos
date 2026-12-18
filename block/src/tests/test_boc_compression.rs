@@ -1361,3 +1361,62 @@ fn test_cpp_compat_generic_api() {
         assert_eq!(recompressed.as_slice(), *compressed, "Test file {} recompression mismatch", i);
     }
 }
+
+#[test]
+fn native_stateful_merkle_update_reconstructs_the_canonical_boc() -> Result<()> {
+    // TOS 5e1418b6, ImprovedStructureLZ4WithState. The prior state supplies
+    // one omitted ordinary branch and a pruned branch in the Merkle update.
+    let state = hex::decode("b5ee9c72e1010301000b000a10160202440102000211000222468f7f20")?;
+    let compressed = hex::decode(concat!(
+        "02000000705200000001000100a10a0488008812460288000200f04702800080008015670d00aadd",
+        "0104de61dab171d9b0ce003e15671490edf686a8899470e9815157a4db4577d4093b7b940012f0b",
+        "82892ead9f71fa38d334d76980a759a1ecf1db0c792c9c7890a89000100014433ccbb",
+    ))?;
+    let expected = hex::decode(concat!(
+        "b5ee9c72e1010a01006c000e141aacb2bcc6ccd3d80402aa010203040002bb0002cc0a8a04de61",
+        "dab171d9b0ce003e15671490edf686a8899470e9815157a4db4577d4093b7b940012f0b82892ea",
+        "d9f71fa38d334d76980a759a1ecf1db0c792c9c7890a890001000105060002dd02024408070202",
+        "44080900022200021100023300c5da81",
+    ))?;
+    let state = crate::read_single_root_boc(&state)?;
+    let wrong_state = crate::read_single_root_boc(&expected)?;
+    let roots = boc_decompress_with_state(&compressed, 1024, Some(&state))?;
+    let mut canonical = Vec::new();
+    BocWriter::with_flags(roots, BocFlags::all())?.write(&mut canonical)?;
+    assert_eq!(canonical, expected);
+    assert!(boc_decompress_with_state(&compressed, 1024, None).is_err());
+    assert!(boc_decompress_with_state(&compressed, 1024, Some(&wrong_state)).is_err());
+    for limits in [
+        BocDecompressionLimits { bytes: 111, cells: 20, depth: 8 },
+        BocDecompressionLimits { bytes: 1024, cells: 2, depth: 8 },
+        BocDecompressionLimits { bytes: 1024, cells: 20, depth: 1 },
+    ] {
+        assert!(boc_decompress_bounded(&compressed, limits, Some(&state)).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn precheck_reads_only_what_needs_no_state() -> Result<()> {
+    let mut builder = BuilderData::new();
+    builder.append_u32(0xdead_beef)?;
+    let root = builder.into_cell()?;
+    let limits = BocDecompressionLimits::native(1 << 20);
+    let improved = boc_compress(vec![root.clone()], CompressionAlgorithm::ImprovedStructureLZ4)?;
+    let header = boc_decompression_precheck(&improved, limits)?;
+    assert_eq!(header, BocCompressedHeader { needs_state: false, roots: Some(1) });
+    let mut stateful = improved.clone();
+    stateful[0] = 2;
+    let header = boc_decompression_precheck(&stateful, limits)?;
+    assert_eq!(header, BocCompressedHeader { needs_state: true, roots: Some(1) });
+    let baseline = boc_compress(vec![root], CompressionAlgorithm::BaselineLZ4)?;
+    let header = boc_decompression_precheck(&baseline, limits)?;
+    assert_eq!(header, BocCompressedHeader { needs_state: false, roots: None });
+
+    for length in 0..stateful.len() {
+        assert!(boc_decompression_precheck(&stateful[..length], limits).is_err(), "{length}");
+    }
+    assert!(boc_decompression_precheck(&[3, 0, 0, 0, 0], limits).is_err());
+    assert!(boc_decompression_precheck(&stateful, BocDecompressionLimits::native(4)).is_err());
+    Ok(())
+}

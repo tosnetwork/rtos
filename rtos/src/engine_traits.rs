@@ -579,8 +579,14 @@ pub trait EngineOperations: Sync + Send {
     async fn load_last_applied_mc_state(&self) -> Result<Arc<ShardStateStuff>> {
         unimplemented!()
     }
-    async fn key_block_provider_view(&self) -> Result<(BlockIdExt, Arc<ShardStateStuff>)> {
+    async fn key_block_provider_state(&self) -> Result<Arc<ShardStateStuff>> {
         rtos_block::fail!("Key blocks not ready")
+    }
+
+    /// Verify the next key blocks offered by a native peer and advance the
+    /// discovered key frontier; returns the new frontier when it moved.
+    async fn native_key_peek(&self) -> Result<Option<(BlockIdExt, Option<u8>)>> {
+        Ok(None)
     }
 
     fn load_shard_client_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
@@ -817,6 +823,12 @@ pub trait EngineOperations: Sync + Send {
         prev_id: &BlockIdExt,
     ) -> Result<(BlockStuff, BlockProofStuff)> {
         unimplemented!()
+    }
+    async fn download_native_next_masterchain(
+        &self,
+        _prev_id: &BlockIdExt,
+    ) -> Result<Option<crate::network::full_node_overlay_client::NativeNextBlocks>> {
+        Ok(None)
     }
     async fn download_next_key_blocks_ids(&self, block_id: &BlockIdExt) -> Result<Vec<BlockIdExt>> {
         unimplemented!()
