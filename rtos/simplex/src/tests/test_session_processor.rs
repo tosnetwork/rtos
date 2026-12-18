@@ -14657,6 +14657,16 @@ fn a142_harness_at(
     root: std::path::PathBuf,
     initialize: bool,
 ) -> rtos_block::Result<crate::signing_coordinator::tests::Harness> {
+    a142_harness_expiring(root, initialize, 0)
+}
+
+/// The same harness whose custody key, and so whose journal, expires at
+/// `expire_at` (0: never).
+fn a142_harness_expiring(
+    root: std::path::PathBuf,
+    initialize: bool,
+    expire_at: u32,
+) -> rtos_block::Result<crate::signing_coordinator::tests::Harness> {
     use crate::{
         pq_fixture as f,
         signing_coordinator::tests::{binding, custody_backend, custody_descriptor, Harness},
@@ -14665,7 +14675,7 @@ fn a142_harness_at(
     let now_secs = SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as u32;
     let custody = rtos_pq_consensus::PqConsensusCustody::load(
         UInt256::from([2; 32]),
-        &[rtos_pq_consensus::ConfiguredKey { key_file: seed_path, valid_from: 0, expire_at: 0 }],
+        &[rtos_pq_consensus::ConfiguredKey { key_file: seed_path, valid_from: 0, expire_at }],
         now_secs,
     )?;
     let store = custody
