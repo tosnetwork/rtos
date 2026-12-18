@@ -544,6 +544,10 @@ fn build_command() -> clap::Command {
                      any validator issuer",
                 ),
         )
+        .arg(clap::Arg::new("shadow").long("shadow").action(clap::ArgAction::SetTrue).help(
+            "run as a non-signing shadow node: a configured consensus key is refused \
+                     before any key file is read, and the node never signs",
+        ))
         .arg(
             clap::Arg::new("shutdown_at")
                 .long("shutdown-at")
@@ -692,6 +696,9 @@ fn build_runtime(name: &str) -> std::result::Result<tokio::runtime::Runtime, i32
 /// Parses every configuration section the engine parses again at start, so a
 /// malformed section is refused as a configuration error.
 fn preflight_config(config: &TonNodeConfig) -> Result<()> {
+    if config.shadow() && config.states_pq_consensus() {
+        rtos_block::fail!("{}", crate::pq_consensus_config::SHADOW_REFUSAL)
+    }
     config.load_global_config()?;
     config.adnl_node()?;
     config.control_server()?;
@@ -891,6 +898,7 @@ fn run_node() -> i32 {
     };
 
     config.set_shard_overlay_certificate_policy(certificate_policy);
+    config.set_shadow(matches.get_flag("shadow"));
     if let Some(seconds) = state_ttl {
         config.set_state_ttl(seconds);
     }

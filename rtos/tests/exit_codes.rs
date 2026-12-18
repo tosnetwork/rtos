@@ -304,3 +304,95 @@ fn sigterm_terminates_by_sigterm() {
 fn sigint_terminates_by_sigint() {
     stopped_by(libc::SIGINT);
 }
+
+/// Counts the kernel's reports of opens of one file.
+struct OpenWatch(i32);
+
+impl OpenWatch {
+    fn new(path: &Path) -> Self {
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: plain syscalls on owned arguments; the path is NUL-terminated.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(fd >= 0);
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: as above.
+        assert!(unsafe { libc::inotify_add_watch(fd, name.as_ptr(), libc::IN_OPEN) } >= 0);
+        Self(fd)
+    }
+
+    fn opens(&self) -> usize {
+        let header = std::mem::size_of::<libc::inotify_event>();
+        let mut buffer = vec![0u8; 4096];
+        let mut opens = 0;
+        loop {
+            // SAFETY: the buffer is valid for its whole length.
+            let read = unsafe { libc::read(self.0, buffer.as_mut_ptr().cast(), buffer.len()) };
+            if read <= 0 {
+                return opens;
+            }
+            let mut at = 0;
+            while at + header <= read as usize {
+                // SAFETY: the kernel wrote a whole event header at `at`.
+                let event: libc::inotify_event =
+                    unsafe { std::ptr::read_unaligned(buffer[at..].as_ptr().cast()) };
+                if event.mask & libc::IN_OPEN != 0 {
+                    opens += 1;
+                }
+                at += header + event.len as usize;
+            }
+        }
+    }
+}
+
+impl Drop for OpenWatch {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor is owned by this watch.
+        unsafe { libc::close(self.0) };
+    }
+}
+
+/// A generated configuration whose engine cannot open its database, with a
+/// freshly generated consensus key configured.
+fn configure_consensus_key(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    write_default(dir, "/proc/rtos-exit-code-test-db", true);
+    generate(dir);
+    let key_file = dir.join("consensus.key");
+    let key =
+        rtos_pq_consensus::generate_consensus_key_file(&key_file, rtos_block::MLDSA44_ALGORITHM_ID)
+            .unwrap();
+    let path = dir.join("config.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    config["pq_consensus"] = serde_json::json!({
+        "@type": "engine.validator.pqConsensus",
+        "validator_id": rtos_block::base64_encode(key.key_id.as_slice()),
+        "consensus_key_file": key_file.to_str().unwrap(),
+        "keys": [],
+    });
+    fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+    key_file
+}
+
+#[test]
+fn a_shadow_node_with_a_consensus_key_exits_2_without_opening_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = configure_consensus_key(dir.path());
+    let watch = OpenWatch::new(&key_file);
+    let (status, text) = run_configs(dir.path(), &["--shadow"]);
+    assert_eq!(status.code(), Some(2), "{text}");
+    assert!(text.contains("a shadow node holds no consensus key"), "{text}");
+    assert_eq!(watch.opens(), 0, "the shadow node opened its consensus key file: {text}");
+}
+
+#[test]
+fn the_same_node_without_shadow_opens_its_consensus_key_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = configure_consensus_key(dir.path());
+    let watch = OpenWatch::new(&key_file);
+    // The key is loaded before the database, which this configuration cannot
+    // open, so the engine start fails after the load.
+    let (status, text) = run_configs(dir.path(), &[]);
+    assert_eq!(status.code(), Some(1), "{text}");
+    assert!(watch.opens() >= 1, "the validator startup never opened its consensus key: {text}");
+}
