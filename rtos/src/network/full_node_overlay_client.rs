@@ -715,6 +715,8 @@ impl adnl::PublicBroadcastCheck for ShardExtMessageCheck {
 pub struct FullNodeOverlayClient {
     #[cfg(test)]
     test_consumer_gate: std::sync::Mutex<Option<Arc<super::test_broadcast_faults::ConsumerGate>>>,
+    #[cfg(test)]
+    test_single_next_block: std::sync::atomic::AtomicBool,
     active_peers: lockfree::set::Set<Arc<KeyId>>,
     engine: Arc<dyn EngineOperations>,
     client: Arc<OverlayClient>,
@@ -784,6 +786,8 @@ impl FullNodeOverlayClient {
         let fnc = Arc::new(Self {
             #[cfg(test)]
             test_consumer_gate: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            test_single_next_block: std::sync::atomic::AtomicBool::new(false),
             active_peers: lockfree::set::Set::new(),
             engine,
             client,
@@ -805,6 +809,14 @@ impl FullNodeOverlayClient {
         let gate = super::test_broadcast_faults::ConsumerGate::new();
         *self.test_consumer_gate.lock().unwrap() = Some(gate.clone());
         gate
+    }
+
+    /// Fixture blocks signed in an encoding other than the collator's lose
+    /// their file hash in compressed batch entries, as they would with a native
+    /// sender. Such fixtures request one successor at a time.
+    #[cfg(test)]
+    pub(crate) fn request_single_next_blocks(&self) {
+        self.test_single_next_block.store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub(crate) async fn query_next_block_full_over_quic(
@@ -2126,6 +2138,9 @@ impl FullNodeOverlayClient {
         }
         let (peer, _) = self.client.choose_peer(Some(&self.active_peers)).await?;
         let batch = peer.requests_next_blocks_batch();
+        #[cfg(test)]
+        let batch =
+            batch && !self.test_single_next_block.load(std::sync::atomic::Ordering::Acquire);
         log::debug!(
             "Requesting native masterchain successors from {}, batch={batch}, prev={prev_id}",
             peer.id(),

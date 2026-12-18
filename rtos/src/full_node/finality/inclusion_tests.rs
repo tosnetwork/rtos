@@ -21,6 +21,30 @@ fn fixture_block(row: &serde_json::Value) -> BlockStuff {
     BlockStuff::deserialize_block_checked(id, Arc::new(data)).unwrap()
 }
 
+/// A native successor batch always compresses its entries, and the receiver
+/// rebuilds each block in the collator's encoding before checking the file
+/// hash. A signed fixture block stored in another encoding fails that check,
+/// as it would against a native sender.
+fn keeps_file_hash_in_batches(block: &BlockStuff) -> bool {
+    let mut data = Vec::new();
+    rtos_block::BocWriter::with_flags([block.root_cell().clone()], rtos_block::BocFlags::all())
+        .and_then(|writer| writer.write(&mut data))
+        .is_ok()
+        && data.as_slice() == block.data()
+}
+
+#[test]
+fn only_fixture_blocks_outside_the_collator_encoding_avoid_batches() {
+    let block = |json: &str| {
+        let rows: serde_json::Value = serde_json::from_str(json).unwrap();
+        fixture_block(&rows["rows"][0])
+    };
+    assert!(!keeps_file_hash_in_batches(&block(include_str!("testdata/inclusion.json"))));
+    assert!(keeps_file_hash_in_batches(&block(include_str!(
+        "testdata/v2-propagation-inclusion.json"
+    ))));
+}
+
 fn fixture_carrier(row: &serde_json::Value) -> BlockSignaturesSimplexPq {
     BlockSignaturesSimplexPq {
         validator_info: ValidatorBaseInfo::with_params(
@@ -521,6 +545,13 @@ impl Pair {
     ) -> (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>) {
         assert!(self.receiver.load_block_handle(self.master.id()).unwrap().is_none());
         let applied_through = self.applied_through.as_ref().unwrap_or(self.master.id());
+        if !keeps_file_hash_in_batches(&self.master) {
+            self.receiver
+                .overlay_client(self.master.id().shard())
+                .await
+                .unwrap()
+                .request_single_next_blocks();
+        }
         let ops: Arc<dyn EngineOperations> = self.receiver.clone();
         let master = crate::full_node::shard_client::start_masterchain_client(
             ops.clone(),
