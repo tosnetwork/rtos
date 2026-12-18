@@ -35,6 +35,12 @@ pub(crate) struct AdmissionCase {
     pub mutate: fn(&mut ConfigParams) -> Result<()>,
 }
 
+fn with_carrier_version(config: &mut ConfigParams, version: u16) -> Result<()> {
+    let mut carrier = config.consensus_config()?;
+    carrier.proto_version = version;
+    config.set_config(ConfigParamEnum::ConfigParam29(carrier))
+}
+
 fn selected(config: &ConfigParams, masterchain: bool) -> Result<SimplexConfig> {
     let selected = if masterchain {
         config.get_mc_simplex_config()?
@@ -216,6 +222,26 @@ pub(crate) fn cases() -> Vec<AdmissionCase> {
                 unknown.append_u8(0)?;
                 set_raw(config, 29, &reference_to(unknown.into_cell()?)?)
             },
+        },
+        // Param29 carries the network carrier profile; only versions 0, 1 and
+        // the T0 carrier 5 are known.
+        AdmissionCase {
+            name: "param29-carrier-version-2",
+            scope: Everywhere,
+            refusal: &["carrier version"],
+            mutate: |config| with_carrier_version(config, 2),
+        },
+        AdmissionCase {
+            name: "param29-carrier-version-6",
+            scope: Everywhere,
+            refusal: &["carrier version"],
+            mutate: |config| with_carrier_version(config, 6),
+        },
+        AdmissionCase {
+            name: "param29-carrier-version-max",
+            scope: Everywhere,
+            refusal: &["carrier version"],
+            mutate: |config| with_carrier_version(config, u16::MAX),
         },
         AdmissionCase {
             name: "param28-absent",

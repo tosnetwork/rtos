@@ -608,14 +608,18 @@ fn get_session_options(
 
 /// The reference manager's check of one shard before its session identity is
 /// derived: a missing, malformed or unsupported selected Param30 refuses that
-/// shard's group and leaves the other shards of the pass untouched.
+/// shard's group and leaves the other shards of the pass untouched. The
+/// Param29 carrier must also be a known version of the target network
+/// profile every authenticated session runs under.
 fn check_selected_simplex_admitted(state: &ShardStateStuff, shard: &ShardIdent) -> Result<()> {
-    state
-        .config_params()?
+    let config = state.config_params()?;
+    config
         .selected_simplex_config(shard.is_masterchain())?
         .ok_or_else(|| error!("consensus config is missing"))?
         .config
-        .validate_protocol_version()
+        .validate_protocol_version()?;
+    rtos_api::WireProfile::T0
+        .check_carrier_version(u32::from(config.consensus_config()?.proto_version))
 }
 
 fn derive_governing_session_info(
