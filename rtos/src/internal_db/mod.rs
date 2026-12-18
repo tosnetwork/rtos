@@ -71,6 +71,16 @@ use storage::{
 /// Full node state keys
 pub const INITIAL_MC_BLOCK: &str = "InitMcBlockId";
 pub const LAST_APPLIED_MC_BLOCK: &str = "LastMcBlockId";
+
+/// Staging files of persistent state imports, relative to the DB directory.
+const PSS_SPOOL_DIR: &str = "pss-spool";
+
+fn remove_stale_persistent_state_spools(db_directory: &str) -> Result<()> {
+    match std::fs::remove_dir_all(Path::new(db_directory).join(PSS_SPOOL_DIR)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
 pub const PSS_KEEPER_MC_BLOCK: &str = "PssKeeperBlockId";
 pub const SHARD_CLIENT_MC_BLOCK: &str = "ShardsClientMcBlockId";
 pub const ARCHIVES_GC_BLOCK: &str = "ArchivesGcMcBlockId";
@@ -465,6 +475,10 @@ impl InternalDb {
             access_type.clone(),
         )?;
         let db = bootstrap.database().clone();
+        if can_create_db {
+            // The node DB lock is held, so no import of this node owns them.
+            remove_stale_persistent_state_spools(&config.db_directory)?;
+        }
         let repair_leases = crate::publication_dependency_leases::DependencyLeases::open(
             db.clone(),
             can_create_db && !bootstrap.requires_recovery(),
@@ -2077,8 +2091,12 @@ impl InternalDb {
         self.shard_state_persistent_db.get_read_object(&key)
     }
 
-    pub(crate) fn create_persistent_state_spool(&self) -> Result<std::fs::File> {
-        Ok(tempfile::tempfile_in(&self.config.db_directory)?)
+    /// Spools are named files, closed between verification and replay, in a
+    /// directory that a read-write open clears of files left by a stop.
+    pub(crate) fn create_persistent_state_spool(&self) -> Result<tempfile::NamedTempFile> {
+        let dir = Path::new(&self.config.db_directory).join(PSS_SPOOL_DIR);
+        std::fs::create_dir_all(&dir)?;
+        Ok(tempfile::NamedTempFile::new_in(dir)?)
     }
 
     pub async fn load_shard_state_persistent_size(

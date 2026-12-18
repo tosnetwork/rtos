@@ -3,11 +3,13 @@ use std::{
     cell::RefCell,
     fs::File,
     io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    os::unix::fs::MetadataExt,
 };
 use storage::types::{
     deserialize_stored_cell, serialize_stored_cell, validate_stored_cell_layout,
     STORED_CELL_MAX_RAW_LEN,
 };
+use tempfile::{NamedTempFile, TempPath};
 
 pub(super) const MAX_SPOOL_BYTES: u64 = 96 << 30;
 const BUFFER_BYTES: usize = 64 * 1024;
@@ -15,12 +17,30 @@ const REPLAY_BATCH_CELLS: usize = 4096;
 
 /// The staging file is private to the import. The live cell writer only sees
 /// records from this type, after the reconstructed root has been verified.
+/// A split state can have many verified parts waiting for replay, so the
+/// spool keeps only its path, and the file is reopened when it is replayed.
 pub(super) struct VerifiedPssSpool {
     root: Cell,
-    file: File,
+    path: TempPath,
+    identity: SpoolIdentity,
     records: usize,
     bytes: u64,
     loader: CellLoader,
+}
+
+/// The file written and verified; a reopened file must be the same one.
+#[derive(Debug, PartialEq)]
+struct SpoolIdentity {
+    device: u64,
+    inode: u64,
+    len: u64,
+}
+
+impl SpoolIdentity {
+    fn of(file: &File) -> Result<Self> {
+        let metadata = file.metadata()?;
+        Ok(Self { device: metadata.dev(), inode: metadata.ino(), len: metadata.len() })
+    }
 }
 
 struct StagedCells {
@@ -35,13 +55,14 @@ struct StagedCells {
 impl VerifiedPssSpool {
     pub(super) fn read(
         source: &mut (impl Read + Seek),
-        scratch: File,
+        scratch: NamedTempFile,
         index: Vec<(UInt256, u16)>,
         loader: CellLoader,
         expected_root: &UInt256,
         stop: &dyn Fn() -> bool,
         maximum_size: u64,
     ) -> Result<(Self, Vec<(UInt256, u16)>)> {
+        let (scratch, path) = scratch.into_parts();
         let mut cells = StagedCells {
             writer: RefCell::new(BufWriter::with_capacity(BUFFER_BYTES, scratch)),
             size: 0,
@@ -61,7 +82,13 @@ impl VerifiedPssSpool {
         let records = index.len();
         index.clear();
         let file = writer.into_inner().into_inner().map_err(|error| error.into_error())?;
-        Ok((Self { root, file, records, bytes: size, loader }, index))
+        let identity = SpoolIdentity::of(&file)?;
+        if identity.len != size {
+            fail!("Persistent state spool holds {} bytes, expected {size}", identity.len);
+        }
+        // Close the spool until replay; only its path is kept.
+        drop(file);
+        Ok((Self { root, path, identity, records, bytes: size, loader }, index))
     }
 
     pub(super) fn bytes(&self) -> u64 {
@@ -73,8 +100,14 @@ impl VerifiedPssSpool {
         mut stage: impl FnMut(u32, Cell) -> Result<()>,
         check_stop: &dyn Fn() -> Result<()>,
     ) -> Result<Cell> {
-        let Self { root, mut file, records, loader, .. } = self;
-        file.seek(SeekFrom::Start(0))?;
+        let Self { root, path, identity, records, loader, .. } = self;
+        let file = File::open(&path)?;
+        let reopened = SpoolIdentity::of(&file)?;
+        if reopened != identity {
+            fail!(
+                "Persistent state spool changed after verification: {reopened:?} != {identity:?}"
+            );
+        }
         let mut reader = BufReader::with_capacity(BUFFER_BYTES, file);
         for i in (0..records).rev() {
             check_stop()?;
@@ -193,7 +226,7 @@ mod tests {
             });
             let (staged, _) = VerifiedPssSpool::read(
                 &mut Cursor::new(bytes),
-                tempfile::tempfile()?,
+                tempfile::NamedTempFile::new()?,
                 Vec::new(),
                 no_live_cell.clone(),
                 expected.repr_hash(),
@@ -205,7 +238,7 @@ mod tests {
             let wrong_root = UInt256::default();
             let error = VerifiedPssSpool::read(
                 &mut Cursor::new(bytes),
-                tempfile::tempfile()?,
+                tempfile::NamedTempFile::new()?,
                 Vec::new(),
                 no_live_cell,
                 &wrong_root,
@@ -215,6 +248,83 @@ mod tests {
             .err()
             .expect("A mismatched root must never produce a replayable spool");
             assert!(error.to_string().contains("differs from expected"));
+        }
+        Ok(())
+    }
+
+    /// Descriptors this process holds open on files inside `dir`.
+    fn open_files_in(dir: &std::path::Path) -> Result<usize> {
+        let mut count = 0;
+        for entry in std::fs::read_dir("/proc/self/fd")? {
+            if let Ok(target) = std::fs::read_link(entry?.path()) {
+                count += usize::from(target.starts_with(dir));
+            }
+        }
+        Ok(count)
+    }
+
+    #[test]
+    fn pss_spools_hold_no_descriptor_between_verification_and_replay() -> Result<()> {
+        const PARTS: usize = 64;
+        let bytes = include_bytes!("../../../block/src/tests/data/shard_state.boc").as_slice();
+        let expected = BocReader::new().read(bytes)?.withdraw_single_root()?;
+        let dir = tempfile::tempdir()?;
+        let no_live_cell: CellLoader = Arc::new(|hash| fail!("Read of {hash:x}"));
+        let mut spools = Vec::new();
+        for _ in 0..PARTS {
+            let (spool, _) = VerifiedPssSpool::read(
+                &mut Cursor::new(bytes),
+                tempfile::NamedTempFile::new_in(dir.path())?,
+                Vec::new(),
+                no_live_cell.clone(),
+                expected.repr_hash(),
+                &|| false,
+                MAX_SPOOL_BYTES,
+            )?;
+            spools.push(spool);
+        }
+        // A split state can have thousands of populated parts; verified
+        // spools waiting for replay must not each keep a descriptor open.
+        assert_eq!(open_files_in(dir.path())?, 0);
+        for spool in spools {
+            let mut cells = 0;
+            let root = spool.replay(
+                |_, _| {
+                    cells += 1;
+                    Ok(())
+                },
+                &|| Ok(()),
+            )?;
+            assert_eq!(root.repr_hash(), expected.repr_hash());
+            assert!(cells > 0);
+        }
+        assert_eq!(open_files_in(dir.path())?, 0);
+
+        // A file put in place of a verified spool is not replayed, even with
+        // the same bytes.
+        for replace_inode in [true, false] {
+            let (spool, _) = VerifiedPssSpool::read(
+                &mut Cursor::new(bytes),
+                tempfile::NamedTempFile::new_in(dir.path())?,
+                Vec::new(),
+                no_live_cell.clone(),
+                expected.repr_hash(),
+                &|| false,
+                MAX_SPOOL_BYTES,
+            )?;
+            if replace_inode {
+                // Written while the original exists, so it gets another inode.
+                let copy = dir.path().join("copy");
+                std::fs::copy(&spool.path, &copy)?;
+                std::fs::rename(&copy, &spool.path)?;
+            } else {
+                std::fs::OpenOptions::new().append(true).open(&spool.path)?.write_all(&[0])?;
+            }
+            let error = spool
+                .replay(|_, _| Ok(()), &|| Ok(()))
+                .err()
+                .expect("a replaced spool must not be replayed");
+            assert!(error.to_string().contains("changed after verification"), "{error:#}");
         }
         Ok(())
     }
@@ -232,7 +342,7 @@ mod tests {
             Arc::new(|hash| fail!("Read of {hash:x} must not reach the live DB"));
         let error = VerifiedPssSpool::read(
             &mut Cursor::new(&bytes),
-            tempfile::tempfile()?,
+            tempfile::NamedTempFile::new()?,
             Vec::new(),
             no_live_cell,
             root.repr_hash(),
