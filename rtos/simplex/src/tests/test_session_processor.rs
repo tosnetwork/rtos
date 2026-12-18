@@ -222,6 +222,8 @@ struct MockReceiver {
     /// Recorded actions (sent votes, broadcasts, etc.)
     actions: Arc<Mutex<VecDeque<ReceiverAction>>>,
     last_standstill_slots: Arc<Mutex<Option<(u32, u32)>>>,
+    /// Every candidate handed to `send_block_broadcast`, in order.
+    broadcast_candidates: Arc<Mutex<Vec<CandidateData>>>,
 }
 
 impl MockReceiver {
@@ -229,12 +231,18 @@ impl MockReceiver {
         Arc::new(Self {
             actions: Arc::new(Mutex::new(VecDeque::new())),
             last_standstill_slots: Arc::new(Mutex::new(None)),
+            broadcast_candidates: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
     /// Get all recorded actions (drains the queue)
     fn drain_actions(&self) -> Vec<ReceiverAction> {
         self.actions.lock().unwrap().drain(..).collect()
+    }
+
+    /// The candidates handed for broadcast so far (drains them).
+    fn drain_broadcast_candidates(&self) -> Vec<CandidateData> {
+        self.broadcast_candidates.lock().unwrap().drain(..).collect()
     }
 }
 
@@ -247,7 +255,8 @@ impl Receiver for MockReceiver {
         self.actions.lock().unwrap().push_back(ReceiverAction::CacheOurVoteForStandstill { vote });
     }
 
-    fn send_block_broadcast(&self, slot: u32, candidate_hash: UInt256, _candidate: CandidateData) {
+    fn send_block_broadcast(&self, slot: u32, candidate_hash: UInt256, candidate: CandidateData) {
+        self.broadcast_candidates.lock().unwrap().push(candidate);
         self.actions
             .lock()
             .unwrap()
@@ -15297,3 +15306,6 @@ fn test_backlog_clear_requeues_refused_votes_and_wakes_the_main_loop() {
         "the main loop wakes to drain it"
     );
 }
+
+#[path = "test_crash_cut_matrix.rs"]
+mod crash_cut_matrix;
