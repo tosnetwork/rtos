@@ -12,6 +12,8 @@ fn governing_key() -> PqConsensusKey {
     set.list()[0].pq_key().unwrap().clone()
 }
 
+type Case = (&'static str, PqConsensusKey, Vec<u8>, Vec<u8>, Option<ConsensusRefusal>);
+
 fn class_of(result: Result<()>) -> Option<ConsensusRefusal> {
     consensus_refusal(&result.expect_err("the input must be refused"))
 }
@@ -24,7 +26,7 @@ fn verifier_refusals_share_one_classification() {
     let mut unknown = key.clone();
     let mut short_key = key.clone();
     short_key.public_key.pop();
-    let cases: Vec<(&str, PqConsensusKey, Vec<u8>, Vec<u8>, Option<ConsensusRefusal>)> = vec![
+    let cases: Vec<Case> = vec![
         (
             "unknown-algorithm-0",
             {

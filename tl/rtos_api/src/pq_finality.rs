@@ -107,7 +107,7 @@ pub fn verify_simplex_signature(
             )
         }
     };
-    let valid = verified.or_else(|error| {
+    let valid = verified.map_err(|error| {
         use rtos_pq_crypto::VerifyError;
         let class = match error {
             VerifyError::PublicKeyLength(_) | VerifyError::SignatureLength(_) => {
@@ -120,7 +120,7 @@ pub fn verify_simplex_signature(
         // The backend error stays the cause, so callers that distinguish
         // backend failures from malformed input still find it.
         let refused = rtos_block::ConsensusInputRefused { class, message: error.to_string() };
-        Err(rtos_block::Error::new(error).context(refused))
+        rtos_block::Error::new(error).context(refused)
     })?;
     if !valid {
         fail!("invalid PQ Simplex signature");
