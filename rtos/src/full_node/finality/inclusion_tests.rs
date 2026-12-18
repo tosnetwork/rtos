@@ -63,7 +63,9 @@ fn full_proof(block: &BlockStuff, carrier: BlockSignaturesSimplexPq) -> BlockPro
     .unwrap()
 }
 
-fn configure_fixture_transport(dir: &std::path::Path, seed: u8, root: &Cell) {
+/// With `custody`, the validator also holds real PQ consensus custody for its
+/// committee member, which a validator-side finality sink requires.
+fn configure_fixture_transport(dir: &std::path::Path, seed: u8, root: &Cell, custody: bool) {
     let file = dir.join("config.json");
     let mut config: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -98,7 +100,9 @@ fn configure_fixture_transport(dir: &std::path::Path, seed: u8, root: &Cell) {
         // member's post-quantum consensus key. Configure the member's public
         // test seed through normal custody configuration so the production
         // custody check is exercised, not bypassed.
-        configure_fixture_custody(dir, &member, &mut config);
+        if custody {
+            configure_fixture_custody(dir, &member, &mut config);
+        }
         config["validator_key_ring"][base64_encode(transport.id().data())] =
             serde_json::to_value(&key).unwrap();
         config["validator_keys"] = serde_json::json!([{
@@ -491,7 +495,7 @@ impl Pair {
                 configurations.push((path, 0x70));
             }
             for (dir, seed) in configurations {
-                configure_fixture_transport(dir, seed, &mc_root);
+                configure_fixture_transport(dir, seed, &mc_root, true);
             }
         }
         if history_gc {
