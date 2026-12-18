@@ -217,6 +217,7 @@ async fn persistent_state_slices_follow_the_reference_requester() {
             size,
             &mut dest,
             &|| Ok(()),
+            rtos_api::WireProfile::Legacy,
             |offset, max_size, _attempt| {
                 requested.lock().unwrap().push((offset as i64, max_size as i64));
                 let bytes = misbehaving_slice(case, &state, offset, max_size);
@@ -245,6 +246,7 @@ async fn persistent_state_slice_transport_failures_are_retried_then_end_the_atte
         state.len(),
         &mut dest,
         &|| Ok(()),
+        rtos_api::WireProfile::Legacy,
         |offset, max_size, attempt| {
             calls.lock().unwrap().push(attempt);
             let bytes = state[offset..offset + max_size].to_vec();
@@ -267,6 +269,7 @@ async fn persistent_state_slice_transport_failures_are_retried_then_end_the_atte
         state.len(),
         &mut dest,
         &|| Ok(()),
+        rtos_api::WireProfile::Legacy,
         |_offset, limit, _attempt| {
             *calls.lock().unwrap() += 1;
             async move { Err(adnl::ResponseLimitExceeded { limit, actual: limit + 1 }.into()) }
@@ -277,7 +280,70 @@ async fn persistent_state_slice_transport_failures_are_retried_then_end_the_atte
     assert_eq!(*calls.lock().unwrap(), 1);
 }
 
-/// A whole state over the real overlay and RLDP: the reference's small case.
+#[tokio::test(start_paused = true)]
+async fn native_persistent_state_retries_only_two_timeouts() {
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let block = cpp_chain("small", 1, -1, &[(3, 5)])[1].0.clone();
+    let id = PersistentStatePartId::WholeState(block);
+    let state = state_bytes(100);
+    // `other_failure` is any failure the native downloader does not retry: a
+    // closed stream, or a stream that outlived its deadline.
+    for (timeouts, other_failure) in
+        [(2, None), (3, None), (0, Some("closed")), (0, Some("stream-timeout"))]
+    {
+        let requests = std::sync::Mutex::new(Vec::new());
+        let mut dest = std::io::Cursor::new(Vec::new());
+        let result = crate::full_node::state_helper::download_slices(
+            &id,
+            state.len(),
+            &mut dest,
+            &|| Ok(()),
+            rtos_api::WireProfile::T0,
+            |offset, size, attempt| {
+                assert_eq!((offset, size), (0, state.len()));
+                requests.lock().unwrap().push((attempt, Instant::now()));
+                let answer = &state;
+                async move {
+                    match other_failure {
+                        Some("stream-timeout") => {
+                            return Err(adnl::QuicQueryTimeout::Stream.into());
+                        }
+                        Some(_) => fail!("provider closed the stream"),
+                        None => {}
+                    }
+                    if attempt < timeouts {
+                        return Err(adnl::QuicQueryTimeout::ConnectionWait.into());
+                    }
+                    Ok(answer.clone())
+                }
+            },
+        )
+        .await;
+        let requests = requests.into_inner().unwrap();
+        if other_failure.is_some() {
+            assert_eq!(requests.len(), 1);
+            assert!(result.is_err());
+        } else {
+            assert_eq!(requests.iter().map(|(attempt, _)| *attempt).collect::<Vec<_>>(), [0, 1, 2]);
+            for (attempt, times) in requests.windows(2).enumerate() {
+                let gap = times[1].1 - times[0].1;
+                assert!((Duration::from_secs(attempt as u64 + 1)
+                    ..Duration::from_secs(attempt as u64 + 2))
+                    .contains(&gap));
+            }
+            assert_eq!(result.is_ok(), timeouts == 2);
+        }
+        if result.is_ok() {
+            assert_eq!(dest.into_inner(), state);
+        } else {
+            assert!(dest.into_inner().is_empty());
+        }
+    }
+}
+
+/// A whole state over native QUIC using the reference fixture's small case.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wire_persistent_state_whole() {
     let case = "whole_small";
@@ -295,8 +361,15 @@ async fn wire_persistent_state_whole() {
         }
         nodes.push(wire_node(&format!("wire_pss_{i}"), 4620 + i as u16, &shard, engine).await);
     }
-    connect(&nodes[0], &nodes[1]);
-    connect(&nodes[0], &nodes[2]);
+    // Keep the provider's QUIC address usable and its advertised ADNL path idle.
+    let idle_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let idle_adnl = adnl::node::IpAddress::from_versioned_string(
+        &idle_socket.local_addr().unwrap().to_string(),
+        None,
+    )
+    .unwrap();
+    connect_with_adnl_address(&nodes[0], &nodes[1], Some(&idle_adnl));
+    connect_with_adnl_address(&nodes[0], &nodes[2], Some(&idle_adnl));
     let outcome = std::panic::AssertUnwindSafe(async {
         let nodes = &nodes;
         let id = PersistentStatePartId::WholeState(block.clone());
@@ -320,25 +393,55 @@ async fn wire_persistent_state_whole() {
         let mut expected = vec!["prepare".to_string(), "size".to_string()];
         expected.extend(cpp_slices.iter().map(|(o, s)| format!("{o}+{s}")));
         assert_eq!(served[0].service.test_pss_requests(), expected);
-        assert_eq!(
-            cpp_queries[..2],
-            ["adnl/dc44a7f3".to_string(), "rldp/00c1a022".to_string()],
-            "the reference prepares over ADNL and asks for the size over RLDP"
-        );
+        let constructors: Vec<_> =
+            cpp_queries.iter().map(|query| query.rsplit_once('/').unwrap().1).collect();
+        assert_eq!(constructors[..2], ["dc44a7f3", "00c1a022"]);
+        assert!(constructors[2..].iter().all(|constructor| *constructor == "94271ee8"));
+
+        // Native size replies count their QUIC envelope against the 1024-byte
+        // post-prepare cap or the 8 KiB cap for the initial part size query.
+        let part = PersistentStatePartId::Part(block.clone(), 0x4000_0000_0000_0000);
+        for (id, cap) in [(id, 1024), (part, 8 << 10)] {
+            for node in &nodes[1..] {
+                node.service.test_pss_reply(
+                    nodes[0].key.clone(),
+                    rtos_api::ton::ton_node::persistentstateidv2::PersistentStateIdV2 {
+                        block: block.clone(),
+                        masterchain_block: block.clone(),
+                        effective_shard: id.part_prefix() as i64,
+                    },
+                    None,
+                    vec![0; cap],
+                );
+            }
+            let error = nodes[0]
+                .full
+                .check_persistent_state(&id, &block)
+                .await
+                .err()
+                .expect("oversized native size reply cannot be read");
+            let limit =
+                error.downcast_ref::<adnl::ResponseLimitExceeded>().expect("wire size limit");
+            assert_eq!((limit.limit, limit.actual), (cap, cap + 1));
+            for node in &nodes[1..] {
+                node.service.test_clear_history_replies();
+            }
+        }
     })
     .catch_unwind()
     .await;
     finish(nodes, outcome).await;
 }
 
-/// A part over the real overlay: the reference asks a part's size over ADNL,
-/// without a prepare query, then asks for its slices.
+/// A part uses the size and slice requests without a separate prepare query.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wire_persistent_state_part() {
     let (cpp_ok, _, cpp_queries) = cpp_download("part_3mib");
     assert!(cpp_ok);
-    assert_eq!(cpp_queries[0], "adnl/00c1a022");
-    assert!(cpp_queries[1..].iter().all(|q| q == "rldp/94271ee8"));
+    let constructors: Vec<_> =
+        cpp_queries.iter().map(|query| query.rsplit_once('/').unwrap().1).collect();
+    assert_eq!(constructors[0], "00c1a022");
+    assert!(constructors[1..].iter().all(|constructor| *constructor == "94271ee8"));
     let shard = ShardIdent::masterchain();
     let chain = cpp_chain("small", 1, -1, &[(3, 5)]);
     let block = chain[1].0.clone();
@@ -348,7 +451,13 @@ async fn wire_persistent_state_part() {
     let engine = Arc::new(MemoryBlocks::new(chain));
     engine.serve_state(&block, state_bytes(size), "");
     let b = wire_node("wire_pss_part_b", 4636, &shard, engine).await;
-    connect(&a, &b);
+    let idle_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let idle_adnl = adnl::node::IpAddress::from_versioned_string(
+        &idle_socket.local_addr().unwrap().to_string(),
+        None,
+    )
+    .unwrap();
+    connect_with_adnl_address(&a, &b, Some(&idle_adnl));
     let nodes = vec![a, b];
     let outcome = std::panic::AssertUnwindSafe(async {
         let nodes = &nodes;
@@ -407,9 +516,19 @@ fn advertised_state_sizes_are_validated() {
     use crate::network::full_node_overlay_client::checked_state_size;
     // The reference requester refuses a zero size after a prepared state.
     assert!(cpp_value(CPP_DST, "whole_zero").starts_with("error"));
-    assert!(checked_state_size(0).is_err());
-    assert!(checked_state_size(-1).is_err());
-    assert_eq!(checked_state_size(5).unwrap(), 5);
+    use rtos_api::WireProfile::{Legacy, T0};
+    for profile in [Legacy, T0] {
+        assert!(checked_state_size(0, profile).is_err());
+        assert!(checked_state_size(-1, profile).is_err());
+        assert_eq!(checked_state_size(5, profile).unwrap(), 5);
+    }
+    if let Ok(limit) = usize::try_from(16_u64 << 30) {
+        assert_eq!(checked_state_size(limit as i64, T0).unwrap(), limit);
+        let error = checked_state_size(limit as i64 + 1, T0).unwrap_err();
+        let rejection = error.downcast_ref::<adnl::ResponseLimitExceeded>().unwrap();
+        assert_eq!((rejection.limit, rejection.actual), (limit, limit + 1));
+        assert_eq!(checked_state_size(limit as i64 + 1, Legacy).unwrap(), limit + 1);
+    }
 }
 
 // ------------------------------------------------------------ A3-12, A3-14

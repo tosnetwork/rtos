@@ -1,5 +1,5 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
-//! Real overlay/RLDP PSS messages; scoped provider payloads exercise hostile peers.
+//! Real overlay PSS messages with scoped provider responses.
 //! No state publication or authenticated-state claim is made by these raw tests.
 use super::*;
 use rtos_api::{
@@ -104,24 +104,24 @@ async fn bounded_pss_real_peer_exact_parts_and_missing_tail() {
     }
 }
 
-// These injections enter the real subscriber response path. The ordinary
-// responder checks its advertised maximum before sending any RLDP answer, so
-// an oversized response produces no answer, not a client-side decode error.
-fn assert_provider_refused_answer(
+// Each scoped reply records the received query followed by the injected
+// answer. A second request would add another receipt after that pair.
+fn assert_response_limit(
     pair: &Pair,
     observation_start: usize,
     offset: Option<i64>,
     size: usize,
+    limit: usize,
     error: &anyhow::Error,
 ) {
     let observations = pair.provider.overlays_router().unwrap().test_pss_observations();
-    assert!(
-        observations[observation_start..].iter().any(|(id, at, bytes)| {
-            id == pair.master.id() && *at == offset && *bytes == Some(size)
-        }),
-        "real provider must consume the exact oversize injection: {observations:?}"
+    assert_eq!(
+        &observations[observation_start..],
+        &[(pair.master.id().clone(), offset, None), (pair.master.id().clone(), offset, Some(size)),],
+        "a budgeted request must use one stream"
     );
-    assert!(error.downcast_ref::<adnl::RldpQueryTimeout>().is_some(), "{error:#}");
+    let rejection = error.downcast_ref::<adnl::ResponseLimitExceeded>().expect("typed QUIC limit");
+    assert_eq!((rejection.limit, rejection.actual), (limit, limit + 1));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -149,11 +149,27 @@ async fn bounded_pss_real_peer_rejects_wire_size_and_signed_length() {
                 _ => unreachable!(),
             }
         }
+        // A budget above the native single-file limit still refuses a larger
+        // advertisement, as the regular T0 metadata path does.
+        let native_file_limit = 16usize << 30;
+        size(&pair, i64::try_from(native_file_limit + 1).unwrap());
+        let error = client
+            .check_persistent_state_bounded(&id, pair.master.id(), native_file_limit * 2)
+            .await
+            .unwrap_err();
+        let limit = error.downcast_ref::<adnl::ResponseLimitExceeded>().expect("native file limit");
+        assert_eq!((limit.limit, limit.actual), (native_file_limit, native_file_limit + 1));
+        let observations = pair.provider.overlays_router().unwrap().test_pss_observations().len();
+        inject(&pair, None, vec![0x71; 13]);
+        let decoded =
+            client.check_persistent_state_bounded(&id, pair.master.id(), 64).await.unwrap_err();
+        assert_response_limit(&pair, observations, None, 13, 12, &decoded);
+
         let observations = pair.provider.overlays_router().unwrap().test_pss_observations().len();
         inject(&pair, None, vec![0x71; 129]);
         let oversized =
             client.check_persistent_state_bounded(&id, pair.master.id(), 64).await.unwrap_err();
-        assert_provider_refused_answer(&pair, observations, None, 129, &oversized);
+        assert_response_limit(&pair, observations, None, 129, 128, &oversized);
         // A normal response after refusal must still traverse the same peer.
         size(&pair, 64);
         let (_, total) = client
@@ -196,7 +212,7 @@ async fn bounded_pss_real_peer_rejects_wire_size_and_signed_length() {
         assert!(
             pair.provider.overlays_router().unwrap().test_pss_observations().len() > observations
         );
-        // A payload exceeding the whole wire budget is refused by the provider.
+        // The entire QUIC envelope counts against the wire budget.
         let wire_limit = adnl::QueryResponseLimits::from_payload_limit(64).wire_bytes;
         let observations = pair.provider.overlays_router().unwrap().test_pss_observations().len();
         inject(&pair, Some(0), vec![0x71; wire_limit + 1]);
@@ -212,7 +228,7 @@ async fn bounded_pss_real_peer_rejects_wire_size_and_signed_length() {
             )
             .await
             .unwrap_err();
-        assert_provider_refused_answer(&pair, observations, Some(0), wire_limit + 1, &error);
+        assert_response_limit(&pair, observations, Some(0), wire_limit + 1, wire_limit, &error);
         inject(&pair, Some(0), vec![0x72; 64]);
         let restored = client
             .download_persistent_state_part_bounded(

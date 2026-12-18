@@ -10,14 +10,18 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::network::full_node_overlay_client::FullNodeOverlayClient;
+use rtos_api::WireProfile;
 use rtos_block::{fail, BlockIdExt, BocReader, Result};
-use std::io::{Cursor, Seek, SeekFrom, Write};
+use std::{
+    io::{Cursor, Seek, SeekFrom, Write},
+    time::Duration,
+};
 use storage::types::PersistentStatePartId;
 
 /// Persistent states are downloaded in parts of this size.
 const PART_SIZE: usize = 1 << 21;
-/// Transport attempts for one slice before the download attempt ends.
-const SLICE_TRANSPORT_ATTEMPTS: u32 = 30;
+const LEGACY_SLICE_RETRIES: u32 = 30;
+const NATIVE_SLICE_TIMEOUT_RETRIES: u32 = 2;
 
 /// A downloaded chunk is complete only after every byte reaches its writer.
 /// This boundary does not claim that the destination has been synced to disk.
@@ -76,7 +80,8 @@ pub async fn download_pss_part<T: Write + Seek>(
                 .await
         }
     };
-    download_slices(id, size, dest, check_stop, fetch).await
+    let profile = overlay.overlay_client().network_context().stack.overlay.wire_profile();
+    download_slices(id, size, dest, check_stop, profile, fetch).await
 }
 
 /// Downloads the parts of a persistent state of `size` advertised bytes into
@@ -87,6 +92,7 @@ pub(crate) async fn download_slices<T, F, Fut>(
     size: usize,
     dest: &mut T,
     check_stop: &(dyn Fn() -> Result<()> + Sync + Send),
+    profile: WireProfile,
     mut fetch: F,
 ) -> Result<(usize, usize)>
 where
@@ -110,11 +116,9 @@ where
     while offset < size {
         check_stop()?;
         let max_size = PART_SIZE.min(size - offset);
-        // The reference gives a slice 20 s. RLDP here has no per-query
-        // deadline: its transfer timeout follows the peer's roundtrip, so a
-        // slice that outlives it is asked again from the same peer, with the
-        // allowance growing on every attempt. An answer above the requested
-        // size ends the attempt at once.
+        // T0 gives one stream the native 20 s deadline. Legacy RLDP grows
+        // its roundtrip allowance per attempt. The caller owns slice retries
+        // for both transports and ends the download on an oversized answer.
         let mut transport_attempt = 0u32;
         let next_bytes = loop {
             check_stop()?;
@@ -130,10 +134,26 @@ where
                     )
                 }
                 Err(e) => {
-                    transport_attempt = transport_attempt.saturating_add(1);
-                    if transport_attempt > SLICE_TRANSPORT_ATTEMPTS {
-                        fail!("download_pss_part {} at {}: {}", id, offset, e);
-                    }
+                    let delay = match profile {
+                        // The native downloader retries only a transport timeout,
+                        // which its QUIC sender reports when the deadline passes
+                        // while waiting for the connection. A stream that outlives
+                        // its deadline ends the attempt.
+                        WireProfile::T0
+                            if e.downcast_ref::<adnl::QuicQueryTimeout>()
+                                == Some(&adnl::QuicQueryTimeout::ConnectionWait)
+                                && transport_attempt < NATIVE_SLICE_TIMEOUT_RETRIES =>
+                        {
+                            Duration::from_secs(u64::from(transport_attempt) + 1)
+                        }
+                        WireProfile::Legacy if transport_attempt < LEGACY_SLICE_RETRIES => {
+                            Duration::from_millis(100)
+                        }
+                        _ => {
+                            return Err(e.context(format!("download_pss_part {id} at {offset}")));
+                        }
+                    };
+                    transport_attempt += 1;
                     log::warn!(
                         "download_pss_part {} at {}: {}, attempt {}",
                         id,
@@ -141,7 +161,7 @@ where
                         e,
                         transport_attempt
                     );
-                    futures_timer::Delay::new(std::time::Duration::from_millis(100)).await;
+                    tokio::time::sleep(delay).await;
                 }
             }
         };

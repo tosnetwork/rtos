@@ -22,13 +22,13 @@ use crate::{
 pub use rate_limiter::QuicRateLimitConfig;
 use rate_limiter::{ConnectionRateLimiters, RateLimiter};
 use rtos_api::{
-    deserialize_quic_envelope, serialize_boxed,
+    deserialize_quic_envelope, deserialize_quic_envelope_bounded, serialize_boxed,
     ton::quic::{
         answer::Answer as QuicAnswer,
         request::{Message as QuicMessage, Query as QuicQuery},
         Request, Response as QuicResponse,
     },
-    IntoBoxed,
+    DecodeLimitExceeded, IntoBoxed,
 };
 use rtos_block::{
     ed25519_encode_private_key_to_pkcs8, error, fail, sha256_digest_slices, KeyId, Result,
@@ -551,6 +551,29 @@ impl Drop for DelayedReservation {
         QuicNode::release_delayed_accept(&self.delayed, &self.count, self.ip);
     }
 }
+
+/// Deadline outcome of a single-attempt QUIC query. As in the native sender, a
+/// deadline that passes while the query waits for its connection is a
+/// transport timeout; a deadline that passes once the stream is open fails the
+/// stream instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuicQueryTimeout {
+    /// The deadline passed before the connection was ready.
+    ConnectionWait,
+    /// The deadline passed after the query stream was opened.
+    Stream,
+}
+
+impl std::fmt::Display for QuicQueryTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ConnectionWait => write!(f, "timeout while waiting for a QUIC connection"),
+            Self::Stream => write!(f, "QUIC stream timeout exceeded"),
+        }
+    }
+}
+
+impl std::error::Error for QuicQueryTimeout {}
 
 pub struct QuicNode {
     tasks: Arc<QuicTasks>,
@@ -1155,8 +1178,18 @@ impl QuicNode {
         timeout_ms: Option<u64>,
         answer_limit: usize,
     ) -> Result<Option<Vec<u8>>> {
-        self.query_with_answer_limit_and_retry(data, adnl, peers, timeout_ms, answer_limit, true)
-            .await
+        self.query_with_answer_limit_and_retry(
+            data,
+            adnl,
+            peers,
+            timeout_ms,
+            crate::rldp::QueryResponseLimits {
+                wire_bytes: answer_limit,
+                decoded_bytes: answer_limit,
+            },
+            true,
+        )
+        .await
     }
 
     pub(crate) async fn query_with_answer_limit_and_retry(
@@ -1165,10 +1198,10 @@ impl QuicNode {
         adnl: Option<&AdnlNode>,
         peers: &AdnlPeers,
         timeout_ms: Option<u64>,
-        answer_limit: usize,
+        limits: crate::rldp::QueryResponseLimits,
         retry_stream: bool,
     ) -> Result<Option<Vec<u8>>> {
-        if answer_limit == 0 || answer_limit > Self::MAX_WIRE_MESSAGE_BYTES {
+        if limits.wire_bytes == 0 || limits.wire_bytes > Self::MAX_WIRE_MESSAGE_BYTES {
             fail!("Invalid QUIC answer byte limit");
         }
         self.ensure_peer_registered(adnl, peers)?;
@@ -1178,24 +1211,35 @@ impl QuicNode {
         let timeout_ms = timeout_ms.unwrap_or(Self::DEFAULT_QUERY_TIMEOUT_MS);
         let wire = serialize_boxed(&QuicQuery { data: data.into() }.into_boxed())?;
         self.msg_stats.record(tag, size, addr, true, MsgKind::Query);
-        let response =
-            match self.send_query_raw(wire, peers, timeout_ms, answer_limit, retry_stream).await {
-                Ok(r) => r,
-                Err(e) => {
-                    self.msg_stats.record(tag, 0, addr, false, MsgKind::NoAnswer);
-                    return Err(e);
-                }
-            };
+        let response = match self
+            .send_query_raw(wire, peers, timeout_ms, limits.wire_bytes, retry_stream)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                self.msg_stats.record(tag, 0, addr, false, MsgKind::NoAnswer);
+                return Err(e);
+            }
+        };
         if response.is_empty() {
             self.msg_stats.record(tag, 0, addr, false, MsgKind::NoAnswer);
             return Ok(None);
         }
-        let obj = deserialize_quic_envelope(&response)
-            .map_err(|e| error!("Cannot deserialise QUIC answer: {e}"))?;
+        let obj =
+            deserialize_quic_envelope_bounded(&response, limits.decoded_bytes).map_err(|e| {
+                if let Some(rejection) = e.downcast_ref::<DecodeLimitExceeded>() {
+                    return crate::rldp::ResponseLimitExceeded {
+                        limit: rejection.limit,
+                        actual: rejection.actual,
+                    }
+                    .into();
+                }
+                e.context("Cannot deserialise QUIC answer")
+            })?;
         match obj.downcast::<QuicResponse>() {
             Ok(QuicResponse::Quic_Answer(answer)) => {
                 self.msg_stats.record(tag, answer.data.len(), addr, false, MsgKind::Answer);
-                Ok(Some(answer.data.to_vec()))
+                Ok(Some(answer.data))
             }
             Err(x) => fail!("Unexpected QUIC response type {x:?}"),
         }
@@ -2298,9 +2342,12 @@ impl QuicNode {
         answer_limit: usize,
         retry_stream: bool,
     ) -> Result<Vec<u8>> {
+        let timeout = Duration::from_millis(timeout_ms);
+        if !retry_stream {
+            return self.send_query_once(&data, peers, timeout, answer_limit).await;
+        }
         let addr = self.addr_by_key(peers.other())?;
         let state = self.local_key_state(peers.local())?;
-        let timeout = Duration::from_millis(timeout_ms);
 
         // First attempt
         match self.ensure_outbound_connection(peers).await? {
@@ -2312,23 +2359,6 @@ impl QuicNode {
                     Ok(Ok(response)) => return Ok(response),
                     Ok(Err(e)) => {
                         self.transport_errors.send_failed.inc();
-                        if !retry_stream {
-                            if matches!(
-                                e.downcast_ref::<quinn::ReadToEndError>(),
-                                Some(quinn::ReadToEndError::TooLong)
-                            ) {
-                                // QUIC stops reading at the limit, so only the minimum
-                                // rejected length is known.
-                                return Err(anyhow::Error::from(
-                                    crate::rldp::ResponseLimitExceeded {
-                                        limit: answer_limit,
-                                        actual: answer_limit + 1,
-                                    },
-                                )
-                                .context("QUIC stream read response: stream too long"));
-                            }
-                            return Err(e);
-                        }
                         log::warn!(
                             target: TARGET,
                             "QUIC query to {} failed: {e}, removing dead connection and retrying",
@@ -2337,11 +2367,8 @@ impl QuicNode {
                         Self::remove_dead_connection(&state.outbound, addr, conn);
                         self.transport_errors.dead_conn_removed.inc();
                     }
-                    Err(error) => {
+                    Err(_) => {
                         self.transport_errors.query_timeout.inc();
-                        if !retry_stream {
-                            return Err(error.into());
-                        }
                         log::warn!(
                             target: TARGET,
                             "QUIC query to {} timed out ({timeout_ms}ms), \
@@ -2370,6 +2397,61 @@ impl QuicNode {
     /// Uses bidi (not uni) streams because C++ ngtcp2 servers set
     /// `initial_max_streams_uni = 0` by default, rejecting uni-streams.
     /// Used by `message()` and `send_message()` where the response is not needed.
+    /// One query under one absolute deadline covering the connection wait and
+    /// the stream, as the native sender applies it. An already expired
+    /// deadline is a connection-wait timeout.
+    async fn send_query_once(
+        self: &Arc<Self>,
+        data: &[u8],
+        peers: &AdnlPeers,
+        timeout: Duration,
+        answer_limit: usize,
+    ) -> Result<Vec<u8>> {
+        if timeout.is_zero() {
+            self.transport_errors.query_timeout.inc();
+            return Err(QuicQueryTimeout::ConnectionWait.into());
+        }
+        let deadline = tokio::time::Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| error!("QUIC query deadline overflow"))?;
+        let outbound =
+            match tokio::time::timeout_at(deadline, self.ensure_outbound_connection(peers)).await {
+                Ok(outbound) => outbound?,
+                Err(_) => {
+                    self.transport_errors.query_timeout.inc();
+                    return Err(QuicQueryTimeout::ConnectionWait.into());
+                }
+            };
+        let Some(conn) = outbound.conn else {
+            fail!("Cannot create QUIC connection to {} in foreground", peers.other())
+        };
+        match tokio::time::timeout_at(deadline, Self::send_via_stream(&conn, data, answer_limit))
+            .await
+        {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(e)) => {
+                self.transport_errors.send_failed.inc();
+                if matches!(
+                    e.downcast_ref::<quinn::ReadToEndError>(),
+                    Some(quinn::ReadToEndError::TooLong)
+                ) {
+                    // QUIC stops reading at the limit, so only the minimum
+                    // rejected length is known.
+                    return Err(anyhow::Error::from(crate::rldp::ResponseLimitExceeded {
+                        limit: answer_limit,
+                        actual: answer_limit.saturating_add(1),
+                    })
+                    .context("QUIC stream read response: stream too long"));
+                }
+                Err(e)
+            }
+            Err(_) => {
+                self.transport_errors.query_timeout.inc();
+                Err(QuicQueryTimeout::Stream.into())
+            }
+        }
+    }
+
     async fn send_via_stream_nowait(conn: &quinn::Connection, data: &[u8]) -> Result<()> {
         let t0 = Instant::now();
         let addr = conn.remote_address();
@@ -3077,5 +3159,80 @@ mod handshake_tests {
         client.shutdown_and_wait().await.unwrap();
         server.shutdown_and_wait().await.unwrap();
         result.unwrap().unwrap();
+    }
+
+    /// Accepts every query and answers none until released.
+    struct SilentResponder(CancellationToken);
+
+    #[async_trait::async_trait]
+    impl Subscriber for SilentResponder {
+        async fn try_consume_raw_query(
+            &self,
+            _bytes: &[u8],
+            _peers: &AdnlPeers,
+        ) -> Result<Option<QueryAnswer>> {
+            self.0.cancelled().await;
+            Ok(None)
+        }
+    }
+
+    async fn single_query_timeout(client: &Arc<QuicNode>, peers: &AdnlPeers) -> QuicQueryTimeout {
+        let limits = crate::rldp::QueryResponseLimits::from_payload_limit(1024);
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.query_with_answer_limit_and_retry(
+                vec![1, 2, 3, 4],
+                None,
+                peers,
+                Some(300),
+                limits,
+                false,
+            ),
+        )
+        .await
+        .unwrap();
+        *result.unwrap_err().downcast_ref::<QuicQueryTimeout>().unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn quic_single_query_reports_connection_wait_timeout() {
+        let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+        let (client, client_id, _) = node(188, "127.0.0.1:0".parse().unwrap());
+        // A real UDP address that never completes the QUIC handshake.
+        let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server_key = Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[189; 32]).unwrap();
+        client.add_peer_key(server_key.id().clone(), silent.local_addr().unwrap()).unwrap();
+        let peers = AdnlPeers::with_keys(client_id, server_key.id().clone());
+        let timeout = single_query_timeout(&client, &peers).await;
+        client.shutdown_and_wait().await.unwrap();
+        drop(silent);
+        assert_eq!(timeout, QuicQueryTimeout::ConnectionWait);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn quic_single_query_reports_stream_timeout() {
+        let (client, client_id, _) = node(190, "127.0.0.1:0".parse().unwrap());
+        let release = CancellationToken::new();
+        let server = QuicNode::new(
+            vec![Arc::new(SilentResponder(release.clone()))],
+            CancellationToken::new(),
+            tokio::runtime::Handle::current(),
+            None,
+        );
+        let server_key = Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[191; 32]).unwrap();
+        server.add_key(&[191; 32], server_key.id(), "127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = server.local_addr(server_key.id()).unwrap();
+        client.add_peer_key(server_key.id().clone(), address).unwrap();
+        let peers = AdnlPeers::with_keys(client_id, server_key.id().clone());
+        // Warm the connection so the whole deadline is spent on the stream.
+        tokio::time::timeout(Duration::from_secs(10), client.ensure_outbound_connection(&peers))
+            .await
+            .unwrap()
+            .unwrap();
+        let timeout = single_query_timeout(&client, &peers).await;
+        release.cancel();
+        client.shutdown_and_wait().await.unwrap();
+        server.shutdown_and_wait().await.unwrap();
+        assert_eq!(timeout, QuicQueryTimeout::Stream);
     }
 }
