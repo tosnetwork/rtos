@@ -369,7 +369,7 @@ impl ConfigParams {
             Ok(None) => fail!("ConfigParam28 is missing"),
             Ok(Some(_)) | Err(_) => fail!("ConfigParam28 has an invalid shape"),
         };
-        if shard_validators_num < 1 || shard_validators_num > PQ_LAUNCH_MAX_SHARD_COMMITTEE {
+        if !(1..=PQ_LAUNCH_MAX_SHARD_COMMITTEE).contains(&shard_validators_num) {
             fail!(
                 "ConfigParam28.shard_validators_num {shard_validators_num} is outside the launch \
                  range 1..{PQ_LAUNCH_MAX_SHARD_COMMITTEE}"
