@@ -1134,4 +1134,97 @@ mod tests {
         .is_err());
         Ok(())
     }
+
+    /// The backfill entry refuses every unadmitted governing configuration, on
+    /// the ordinary and on the bounded historical derivation, before any
+    /// runtime or session options exist. The unchanged configuration, pinned
+    /// the same way, is the control.
+    #[tokio::test]
+    async fn retired_session_auth_refuses_every_unadmitted_governing_config() -> Result<()> {
+        use crate::{
+            bounded_session_derivation::ConfigBudget,
+            history_read_budget::{HistoryReadBudget, HistoryReadLimits},
+            validator::admission_cases::{cases, Scope},
+        };
+        let original = history(0)?;
+        let valid = locator(&original, 7, false, false)?;
+        let repin = |mutate: fn(&mut rtos_block::ConfigParams) -> Result<()>| -> Result<_> {
+            let mut state = original.state.state()?.clone();
+            let mut extra = state.read_custom()?.unwrap();
+            mutate(&mut extra.config)?;
+            state.write_custom(Some(&extra))?;
+            let engine = pinned(state)?;
+            let mut record = valid.clone();
+            record.pin.zerostate = engine.pin.clone();
+            record.binding.governing_masterchain = engine.pin.clone();
+            record.start_masterchain = engine.pin.clone();
+            Ok((engine, record))
+        };
+        // The bounded derivation of the historical request, on the same state.
+        let bounded = |engine: &HistoryEngine, record: &SessionRecoveryRecord| -> Result<()> {
+            let budget = HistoryReadBudget::new(HistoryReadLimits::default());
+            let budget = ConfigBudget(&budget);
+            let config = engine.state.config_params()?;
+            let shard = &record.binding.coordinates.shard;
+            let decoded = config.session_config_bounded(shard.is_masterchain(), &budget)?;
+            crate::validator::validator_manager::build_historical_simplex_options_decoded(
+                &decoded, shard,
+            )?;
+            let (committee, _) = decoded.current.calc_subset_bounded(
+                &decoded.catchain,
+                shard.shard_prefix_with_tag(),
+                shard.workchain_id(),
+                record.binding.coordinates.catchain_seqno,
+                &budget,
+            )?;
+            AuthenticatedSessionRuntime::from_decoded_config_bounded(
+                record.pin.clone(),
+                &decoded,
+                SessionCoordinates {
+                    shard,
+                    catchain_seqno: record.binding.coordinates.catchain_seqno,
+                    vertical_seqno: 0,
+                    last_key_block_seqno: 0,
+                    new_catchain_ids: false,
+                },
+                committee,
+                KeyId::from_data(*record.local_adnl.as_array()),
+                &budget,
+            )?;
+            Ok(())
+        };
+        // Control: the unchanged configuration under its own pin is admitted
+        // on both derivations.
+        let (engine, _) = repin(|_| Ok(()))?;
+        let record = locator(&engine, 7, false, false)?;
+        authenticate_retired_session(&engine, &record).await?;
+        bounded(&engine, &record)?;
+        let mut refused = 0;
+        for case in cases() {
+            if case.scope == Scope::ManagerOnly {
+                continue;
+            }
+            let (engine, record) = repin(case.mutate)?;
+            let error = match authenticate_retired_session(&engine, &record).await {
+                Ok(_) => panic!("{}: backfill admitted the session", case.name),
+                Err(error) => error.to_string(),
+            };
+            eprintln!("{}: ordinary refusal: {error}", case.name);
+            let named = |error: &str| case.refusal.iter().any(|part| error.contains(part));
+            assert!(
+                named(&error) && !error.contains("mismatch"),
+                "{}: refused for another reason: {error}",
+                case.name
+            );
+            let error = match bounded(&engine, &record) {
+                Ok(()) => panic!("{}: the bounded derivation admitted the session", case.name),
+                Err(error) => error.to_string(),
+            };
+            eprintln!("{}: bounded refusal: {error}", case.name);
+            assert!(named(&error), "{}: bounded: {error}", case.name);
+            refused += 1;
+        }
+        assert_eq!(refused, 16);
+        Ok(())
+    }
 }

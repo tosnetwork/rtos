@@ -10,6 +10,9 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 pub mod accept_block;
+#[cfg(test)]
+#[path = "tests/admission_cases.rs"]
+pub(crate) mod admission_cases;
 pub mod block_sync_observer;
 mod candidate_authentication;
 pub mod candidate_db;
