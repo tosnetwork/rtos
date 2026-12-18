@@ -59,7 +59,12 @@ struct Identity {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Intent {
     Open,
+    /// Destruction of a path that no live provider registered as its root.
     Destroy,
+    /// Destruction of a provider root by the owner of its own registration.
+    /// The root is a separate database: an enclosing provider never owns its
+    /// files, so it may stay open while this root is destroyed.
+    DestroyRoot,
 }
 struct Entry {
     token: u64,
@@ -112,11 +117,23 @@ fn ancestor(a: &Path, b: &Path) -> bool {
 fn same_path(a: &Path, b: &Path) -> bool {
     ancestor(a, b) && ancestor(b, a)
 }
+/// Whether destroying `destroyed` with `intent` excludes a provider at `other`.
+/// Every destruction excludes the destroyed path and everything below it. A
+/// path destruction also excludes every enclosing provider: the path may be a
+/// file or directory that the enclosing provider owns. A registered root's
+/// destruction does not, since that root is a separate database.
+fn destruction_covers(destroyed: &Path, intent: Intent, other: &Path) -> bool {
+    match intent {
+        Intent::Open => false,
+        Intent::Destroy => ancestor(destroyed, other) || ancestor(other, destroyed),
+        Intent::DestroyRoot => ancestor(destroyed, other),
+    }
+}
 fn conflicts(path: &Path, identity: Option<Identity>, intent: Intent, other: &Entry) -> bool {
     same_path(path, &other.path)
         || identity.is_some_and(|id| other.identity == Some(id))
-        || ((intent == Intent::Destroy || other.intent == Intent::Destroy)
-            && (ancestor(path, &other.path) || ancestor(&other.path, path)))
+        || destruction_covers(path, intent, &other.path)
+        || destruction_covers(&other.path, other.intent, path)
 }
 
 /// Resolve existing ancestors before reserving a possibly missing path. IO is
@@ -383,9 +400,20 @@ impl ProviderReservation {
     pub(crate) fn begin_destroy(&self) -> Result<()> {
         self.verify()?;
         let mut registry = lock_registry()?;
+        let current = registry
+            .entries
+            .iter()
+            .find(|e| e.token == self.slot.token)
+            .ok_or(ReservationError::Poisoned)?
+            .intent;
+        // Only a registered provider root destroys as a root; a reservation
+        // taken for path destruction keeps the stricter path rule.
+        let intent = match current {
+            Intent::Open | Intent::DestroyRoot => Intent::DestroyRoot,
+            Intent::Destroy => Intent::Destroy,
+        };
         if registry.entries.iter().any(|e| {
-            e.token != self.slot.token
-                && conflicts(&self.path, Some(self.identity), Intent::Destroy, e)
+            e.token != self.slot.token && conflicts(&self.path, Some(self.identity), intent, e)
         }) {
             return Err(ReservationError::Busy(self.path.clone()));
         }
@@ -394,7 +422,7 @@ impl ProviderReservation {
             .iter_mut()
             .find(|e| e.token == self.slot.token)
             .ok_or(ReservationError::Poisoned)?
-            .intent = Intent::Destroy;
+            .intent = intent;
         Ok(())
     }
     /// Native destroy may already remove the directory. Never remove a new
