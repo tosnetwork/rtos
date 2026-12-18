@@ -229,6 +229,8 @@ async fn descriptor_cells_must_be_read_to_their_end() {
     for fixture in [
         "shard-transitions/after-merge-8000000000000000-1480:in_descr_stray_bit",
         "shard-transitions/after-merge-8000000000000000-1480:out_descr_stray_bit",
+        "minted-currency-split-child/minted-currency-right-child-delivery:\
+         in_descr_total_currency_stray_bit",
     ] {
         let message = rejection(all.remove(fixture).unwrap()).await;
         assert!(

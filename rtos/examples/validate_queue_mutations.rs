@@ -12,9 +12,10 @@
 use anyhow::{bail, ensure, Context, Result};
 use rtos_block::{
     base64_decode, base64_encode, read_single_root_boc, write_boc, Augmentation, Block, BlockIdExt,
-    BuilderData, Cell, CellType, ChildCell, Coins, Deserializable, HashmapAugType, IBitstring,
-    InMsg, InMsgDescr, MerkleProof, OutMsg, OutMsgDequeue, OutMsgDequeueShort, OutMsgDescr,
-    OutMsgQueueKey, Serializable, ShardIdent, ShardStateUnsplit, UInt256,
+    BuilderData, Cell, CellType, ChildCell, Coins, Deserializable, ExtraCurrencyCollection,
+    HashmapAugType, IBitstring, InMsg, InMsgDescr, LabelReader, MerkleProof, OutMsg, OutMsgDequeue,
+    OutMsgDequeueShort, OutMsgDescr, OutMsgQueueKey, Serializable, ShardIdent, ShardStateUnsplit,
+    SliceData, UInt256,
 };
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -358,7 +359,55 @@ fn mutants(block: &Block, prev: Option<&Cell>) -> Result<Vec<Mutant>> {
                 .to_string(),
         });
     }
+    // The descriptor totals' extra-currency dictionaries, with one bit after
+    // the amount of their first entry; only the root total changes.
+    let in_total = block.read_extra()?.read_in_msg_descr()?.root_extra().clone();
+    if let Some(root) = in_total.value_imported.other.root() {
+        let changed = stray_bit_in_first_entry(root, 32)?;
+        result.push(Mutant {
+            name: "in_descr_total_currency_stray_bit",
+            block: with_in_descr(block, |descr| {
+                let mut total = in_total.clone();
+                total.value_imported.other = ExtraCurrencyCollection::with_hashmap(Some(changed));
+                descr.set_root_extra(total);
+                Ok(())
+            })?,
+            note: "one bit after the first extra-currency amount of the InMsgDescr total"
+                .to_string(),
+        });
+    }
+    let out_total = block.read_extra()?.read_out_msg_descr()?.root_extra().clone();
+    if let Some(root) = out_total.other.root() {
+        let changed = stray_bit_in_first_entry(root, 32)?;
+        result.push(Mutant {
+            name: "out_descr_total_currency_stray_bit",
+            block: with_out_descr(block, |descr| {
+                let mut total = out_total.clone();
+                total.other = ExtraCurrencyCollection::with_hashmap(Some(changed));
+                descr.set_root_extra(total);
+                Ok(())
+            })?,
+            note: "one bit after the first extra-currency amount of the OutMsgDescr total"
+                .to_string(),
+        });
+    }
     Ok(result)
+}
+
+/// The dictionary at `cell`, with `bits` key bits, with one bit appended to
+/// its leftmost leaf; the path to it is rebuilt, nothing else changes.
+fn stray_bit_in_first_entry(cell: &Cell, bits: usize) -> Result<Cell> {
+    let mut slice = SliceData::load_cell_ref(cell)?;
+    let label = LabelReader::read_label(&mut slice, bits)?.remaining_bits();
+    let rest = bits.checked_sub(label).context("label longer than its key")?;
+    let mut builder = BuilderData::from_cell(cell)?;
+    if rest == 0 {
+        builder.append_bit_one()?;
+    } else {
+        let child = stray_bit_in_first_entry(&cell.reference(0)?, rest - 1)?;
+        builder.replace_reference_cell(0, child);
+    }
+    builder.into_cell()
 }
 
 /// `block` with one bit appended to the cell of its InMsgDescr (`index` 0) or
