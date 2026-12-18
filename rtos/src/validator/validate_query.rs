@@ -77,6 +77,9 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 #[cfg(test)]
+#[path = "tests/test_deferred_transit_lt.rs"]
+mod deferred_transit_lt_tests;
+#[cfg(test)]
 #[path = "tests/test_extra_flags.rs"]
 mod extra_flags_tests;
 #[cfg(test)]
@@ -295,6 +298,13 @@ impl ValidateBase {
             .ok_or_else(|| error!("Next state is not initialized in validator query"))?
             .state()
     }
+}
+
+/// Whether a deferred transit's emitted_lt lies in the block's logical time
+/// range: from start_lt, and strictly below end_lt, as the reference checks
+/// it for msg_export_deferred_tr.
+fn deferred_transit_emitted_in_block(emitted_lt: u64, start_lt: u64, end_lt: u64) -> bool {
+    emitted_lt >= start_lt && emitted_lt < end_lt
 }
 
 /// Reserved `extra_flags` bits of inbound and imported internal messages: from
@@ -2455,6 +2465,27 @@ impl ValidateQuery {
         Ok(())
     }
 
+    /// Recomputes every augmentation of InMsgDescr and OutMsgDescr from the
+    /// records, as the reference's handwritten dictionary checks do. A
+    /// descriptor cell without the dictionary's shape, or with data left over,
+    /// fails the reference's schema pass over the block, which runs first.
+    fn check_descr_augmentations(base: &ValidateBase) -> Result<()> {
+        use super::descr_augmentation::{check_in_msg_descr, check_out_msg_descr, DescrCheck};
+        let version = u32::try_from(base.config_params.global_version()).unwrap_or(0);
+        let inbound = check_in_msg_descr(&base.extra.in_msg_descr_cell(), version);
+        let outbound = check_out_msg_descr(&base.extra.out_msg_descr_cell(), version);
+        if inbound == DescrCheck::Malformed || outbound == DescrCheck::Malformed {
+            reject_query!("block {} failed to pass automated validity checks", base.block_id())
+        }
+        if inbound == DescrCheck::Inconsistent {
+            reject_query!("InMsgDescr of the new block failed to pass handwritten validity tests")
+        }
+        if outbound == DescrCheck::Inconsistent {
+            reject_query!("OutMsgDescr of the new block failed to pass handwritten validity tests")
+        }
+        Ok(())
+    }
+
     fn precheck_value_flow(base: &ValidateBase) -> Result<()> {
         log::debug!(
             target: "validate_query",
@@ -4366,14 +4397,28 @@ impl ValidateQuery {
             }
             OutMsg::Immediate(_) => (false, false),
             OutMsg::New(_) | OutMsg::Transit(_) => (true, false), // added to OutMsgQueue
+            // The configuration selects exactly one dequeue record form; the
+            // other form is rejected before its contents are examined.
             OutMsg::Dequeue(info) => {
                 import_block_lt = info.import_block_lt;
+                if base.config_params.has_capability(GlobalCapabilities::CapShortDequeue) {
+                    reject_query!(
+                        "dequeue record with key {key:x} uses the long form \
+                        while short dequeue records are enabled"
+                    )
+                }
                 (false, true)
             }
             OutMsg::DequeueShort(info) => {
                 next_prefix.workchain_id = info.next_workchain;
                 next_prefix.prefix = info.next_addr_pfx;
                 import_block_lt = info.import_block_lt;
+                if !base.config_params.has_capability(GlobalCapabilities::CapShortDequeue) {
+                    reject_query!(
+                        "dequeue record with key {key:x} uses the short form \
+                        while short dequeue records are disabled"
+                    )
+                }
                 (false, true)
             }
             OutMsg::DequeueImmediate(_) => (false, true),
@@ -4386,7 +4431,11 @@ impl ValidateQuery {
                         does not have emitted_lt in MsgEnvelope",
                     )
                 };
-                if emitted_lt < base.info.start_lt() || emitted_lt > base.info.end_lt() {
+                if !deferred_transit_emitted_in_block(
+                    emitted_lt,
+                    base.info.start_lt(),
+                    base.info.end_lt(),
+                ) {
                     reject_query!(
                         "emitted_lt for msg_export_deferred_tr with key {key:x} \
                         is not between start and end lt of the block"
@@ -4752,14 +4801,14 @@ impl ValidateQuery {
                         by the corresponding neighbor"
                     )
                 }
+                // The record must name the end_lt of the neighbour block that
+                // processed the message; any other value is a false dequeue proof.
                 if deliver_lt != import_block_lt {
-                    log::warn!(
-                        target: "validate_query",
-                        "({}): msg_export_deq OutMsg entry with key {key:x} claims the dequeued \
+                    reject_query!(
+                        "msg_export_deq OutMsg entry with key {key:x} claims the dequeued \
                         message with next hop {next_prefix} has been delivered in block with \
-                        end_lt={import_block_lt} while the correct value is {deliver_lt}",
-                        base.next_block_descr,
-                    );
+                        end_lt={import_block_lt} while the correct value is {deliver_lt}"
+                    )
                 }
             }
             // msg_export_tr_req
@@ -4891,6 +4940,21 @@ impl ValidateQuery {
                 let manager = manager.clone();
                 Self::add_task(tasks, move || {
                     Self::check_out_msg(&base, &manager, &key, &out_msg).map_err(|err| {
+                        // The first rejection is the verdict, as in the reference
+                        // validator: a rejection raised while checking the entry
+                        // keeps its own reason, other failures are reported as an
+                        // invalid entry.
+                        if matches!(
+                            err.downcast_ref::<NodeError>(),
+                            Some(NodeError::ValidatorReject(_))
+                        ) {
+                            log::warn!(
+                                target: "validate_query",
+                                "({}): invalid OutMsg with key {key:x} {out_msg:?}",
+                                base.next_block_descr,
+                            );
+                            return err;
+                        }
                         error!(
                             "invalid OutMsg with key {key:x} in the new block {} : {err:?} {out_msg:?}",
                             base.block_id(),
@@ -7344,8 +7408,10 @@ impl ValidateQuery {
 
         let base = Arc::new(base);
         let manager = Arc::new(manager);
-        // Native unpack_block_data checks ValueFlow before account/message checks.
-        // Deferring this to run_tasks lets a synchronous queue error hide it.
+        // Native unpack_block_data checks the descriptor augmentations, then
+        // ValueFlow, before account/message checks. Deferring this to
+        // run_tasks lets a synchronous queue error hide it.
+        Self::check_descr_augmentations(&base)?;
         Self::precheck_value_flow(&base)?;
         let mut tasks = vec![];
         let b = base.clone();

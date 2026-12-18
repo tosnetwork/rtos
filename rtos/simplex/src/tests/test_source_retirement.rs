@@ -35,6 +35,7 @@ struct Released {
     id: UInt256,
     offer: CloseOffer,
     output_set: PathBuf,
+    output: ExpectedFinalityOutput,
 }
 impl Released {
     fn delivered(&self) -> PathBuf {
@@ -134,7 +135,93 @@ fn released() -> Released {
         .join("outputs-v1")
         .join(format!("100-{}.outputs", hash.to_hex_string()));
     assert!(output_set.is_file(), "real collection released the sealed set");
-    Released { _dir: dir, runtime, namespace, teardown, id, offer, output_set }
+    let output = ExpectedFinalityOutput::new(&record.block_id, true, &record.source_validator);
+    Released { _dir: dir, runtime, namespace, teardown, id, offer, output_set, output }
+}
+
+/// The production acceptance path: the Delivered record is confirmed, then
+/// the trigger's outputs are sealed and resolved by node acceptance, which
+/// removes the intent and its output map. No released output set remains.
+fn accepted() -> Released {
+    let fixture = released();
+    // Drop the collection path's released set and rebuild the trigger
+    // through acceptance resolution instead.
+    std::fs::remove_file(&fixture.output_set).unwrap();
+    let intents = FinalityIntentStore::new(&fixture.namespace);
+    let slot = crate::block::SlotIndex::new(100);
+    let hash = UInt256::from([7; 32]);
+    let event = crate::simplex_state::BlockFinalizedEvent {
+        slot,
+        block_hash: hash.clone(),
+        block_id: None,
+        certificate: Arc::new(crate::certificate::Certificate {
+            vote: crate::simplex_state::FinalizeVote { slot, block_hash: hash.clone() },
+            signatures: Vec::new(),
+        }),
+    };
+    let trigger = crate::block::RawCandidateId { slot, hash };
+    let zerostate = fixture.runtime.pin().zerostate.clone();
+    intents.retain(&fixture.runtime, vec![zerostate.clone()], zerostate, &event).unwrap();
+    intents.seal_outputs(&trigger, vec![fixture.output.clone()]).unwrap();
+    intents.resolve_accepted(&trigger).unwrap();
+    drop(intents);
+    assert!(!fixture.output_set.exists(), "acceptance keeps no output map");
+    assert!(
+        std::fs::read_dir(fixture.namespace.join("finality-intents")).unwrap().all(|entry| entry
+            .unwrap()
+            .file_type()
+            .unwrap()
+            .is_dir()),
+        "acceptance leaves no pending or completed intent"
+    );
+    fixture
+}
+
+/// Delivered, then accepted, then retired: a namespace whose every final
+/// output was resolved by node acceptance is prepared once the node has
+/// released each Delivered close, as the native cleanup reclaims a closed,
+/// on-chain obsolete session without any per-output claim.
+#[test]
+fn source_retirement_accepts_delivered_outputs_resolved_by_acceptance() {
+    let fixture = accepted();
+    let before = fixture.snapshot();
+    let scan = fixture.scan().unwrap();
+    assert_eq!(scan.inventory().len(), 1);
+    assert_eq!(scan.inventory()[0].source_id, fixture.id);
+    assert_eq!(scan.inventory()[0].offer, fixture.offer);
+    let offer = fixture.offer.clone();
+    let preparation = block_on(scan.reconcile(
+        &Terminal(|request: CloseFinalityRequest| {
+            assert_eq!(request, offer.request);
+            Ok(FinalityTerminalLookup::Released(offer.clone()))
+        }),
+        &Budget,
+    ))
+    .map_err(|failure| failure.refusal)
+    .unwrap();
+    assert_eq!(fixture.snapshot(), before, "preparation wrote nothing");
+    drop(preparation);
+
+    // The node-side gate still applies to an accepted output: an unreleased
+    // close refuses, and the namespace stays unchanged and unlocked.
+    let offer = fixture.offer.clone();
+    let scan = fixture.scan().unwrap();
+    let refused = block_on(scan.reconcile(
+        &Terminal(|_: CloseFinalityRequest| {
+            Ok(FinalityTerminalLookup::CloseOffered(offer.clone()))
+        }),
+        &Budget,
+    ))
+    .err()
+    .expect("an unreleased close is never retired");
+    assert!(
+        matches!(refused.refusal, RetirementRefusal::NotReleased { .. }),
+        "{}",
+        refused.refusal
+    );
+    drop(refused);
+    assert!(!fixture.store_locked());
+    assert_eq!(fixture.snapshot(), before);
 }
 
 struct Terminal<F>(F);
@@ -299,11 +386,6 @@ fn source_retirement_refusals_leave_namespace_unchanged_and_unlocked() {
             "sealed output without Delivered",
             |f| std::fs::remove_file(f.delivered()).unwrap(),
             |r| matches!(r, RetirementRefusal::MissingDelivered(_)),
-        ),
-        (
-            "Delivered claimed by no sealed output",
-            |f| std::fs::remove_file(&f.output_set).unwrap(),
-            |r| matches!(r, RetirementRefusal::OrphanDelivered(_)),
         ),
         (
             "Delivered not node-confirmed",

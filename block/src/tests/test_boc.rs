@@ -21,16 +21,22 @@ use std::{
 struct CellsHMStorage {
     cells: HashMap<u32, Cell>,
     loader: CellLoader,
+    file_cells: Option<usize>,
 }
 impl CellsHMStorage {
     pub fn new() -> Self {
         Self {
             cells: HashMap::new(),
             loader: Arc::new(|_hash| fail!("Empty loader cannot load any cell")),
+            file_cells: None,
         }
     }
 }
 impl CellsTempStorage for CellsHMStorage {
+    fn prepare_file_cells(&mut self, count: usize) -> Result<()> {
+        self.file_cells = Some(count);
+        Ok(())
+    }
     fn load_hash_and_depth(&self, index: u32) -> Result<(UInt256, u16)> {
         let cell = self.cells.get(&index).ok_or_else(|| error!("Cell #{} was not found", index))?;
         Ok((cell.repr_hash().clone(), cell.repr_depth()))
@@ -1185,5 +1191,272 @@ fn repeated_roots_reject_malformed_headers_and_payloads() -> Result<()> {
             hex::encode(&bytes)
         );
     }
+    Ok(())
+}
+
+#[test]
+fn file_storage_reader_matches_real_bocs_with_bounded_reads() -> Result<()> {
+    struct TrackedFile {
+        file: File,
+        reads: usize,
+        largest_read: usize,
+    }
+    impl Read for TrackedFile {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.reads += 1;
+            self.largest_read = self.largest_read.max(buffer.len());
+            self.file.read(buffer)
+        }
+    }
+    impl Seek for TrackedFile {
+        fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+            self.file.seek(position)
+        }
+    }
+
+    for name in ["medium.boc", "shard_state.boc", "tos-wc11-native-proof.boc"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tests/data").join(name);
+        let mut file = TrackedFile { file: File::open(&path)?, reads: 0, largest_read: 0 };
+        let bytes = read(&path)?;
+        let expected = BocReader::new().read(&bytes)?;
+        let mut storage = CellsHMStorage::new();
+        let actual = BocReader::new().read_to_storage_from_reader(&mut file, &mut storage)?;
+        assert_eq!(actual.roots, expected.roots, "{name}");
+        assert_eq!(actual.header.roots_indexes, expected.header.roots_indexes);
+        assert_eq!(actual.header.cells_count, expected.header.cells_count);
+        assert_eq!(storage.file_cells, Some(actual.header.cells_count));
+        assert_eq!(file.stream_position()?, bytes.len() as u64);
+        assert!(file.largest_read <= FILE_BOC_READ_WINDOW, "{name}: peak read size");
+        assert!(file.reads < actual.header.cells_count, "{name}: {} reads", file.reads);
+        assert_eq!(storage.cells.len(), actual.header.cells_count);
+    }
+    Ok(())
+}
+
+#[test]
+fn file_storage_reader_rejects_bad_structure_and_crc_before_writing() -> Result<()> {
+    fn reject(bytes: Vec<u8>, message: &str) {
+        let mut storage = CellsHMStorage::new();
+        let error = BocReader::new()
+            .read_to_storage_from_reader(&mut Cursor::new(bytes), &mut storage)
+            .err()
+            .expect("malformed BOC must fail");
+        assert!(error.to_string().contains(message), "{error:#}");
+        assert_eq!(storage.file_cells, None, "malformed BOC prepared the storage index");
+        assert!(storage.cells.is_empty(), "malformed BOC wrote cells");
+    }
+
+    let indexed = include_bytes!("data/shard_state.boc");
+    let mut bad_crc = indexed.to_vec();
+    let last = bad_crc.len() - 1;
+    bad_crc[last] ^= 1;
+    reject(bad_crc, "crc not the same");
+    reject(indexed[..indexed.len() - 1].to_vec(), "Actual boc length");
+    let mut trailing = indexed.to_vec();
+    trailing.push(0);
+    reject(trailing, "Actual boc length");
+
+    let mut bad_index = indexed.to_vec();
+    let mut header = Cursor::new(indexed);
+    let (parsed, _) = BocReader::new().read_header(&mut header)?;
+    assert!(parsed.index_included && parsed.has_crc);
+    let index = header.position() as usize;
+    bad_index[index..index + parsed.offset_size].fill(0);
+    let crc_at = bad_index.len() - 4;
+    let crc = crc32_digest(&bad_index[..crc_at]);
+    bad_index[crc_at..].copy_from_slice(&crc.to_le_bytes());
+    reject(bad_index, "Invalid indexed BOC cell end");
+
+    // A monotonic index can still delimit the wrong bytes for a cell.
+    let mut wrong_span = indexed.to_vec();
+    let first = read_be_uint_at(&wrong_span, index, parsed.offset_size);
+    let step = if parsed.has_cache_bits { 2 } else { 1 };
+    let premature = (first - step).to_be_bytes();
+    wrong_span[index..index + parsed.offset_size]
+        .copy_from_slice(&premature[8 - parsed.offset_size..]);
+    let crc = crc32_digest(&wrong_span[..crc_at]);
+    wrong_span[crc_at..].copy_from_slice(&crc.to_le_bytes());
+    reject(wrong_span, "length does not match its span");
+
+    let unindexed = include_bytes!("data/config.boc");
+    let mut bad_child = unindexed.to_vec();
+    let mut header = Cursor::new(unindexed);
+    let (parsed, _) = BocReader::new().read_header(&mut header)?;
+    let offset = header.position() as usize;
+    assert!(!parsed.index_included && cell::refs_count(&unindexed[offset..]) > 0);
+    let child = offset + cell::full_len(&unindexed[offset..]);
+    bad_child[child..child + parsed.ref_size].fill(0);
+    reject(bad_child, "Reference 0 out of range");
+    Ok(())
+}
+
+/// A root cell plus one well-formed leaf that no cell references.
+fn boc_with_disconnected_leaf() -> Vec<u8> {
+    let mut bytes = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    // ref size 1, offset size 1, two cells, one root, no absent cells,
+    // five bytes of cells, root at index 0.
+    bytes.extend_from_slice(&[1, 1, 2, 1, 0, 5, 0]);
+    bytes.extend_from_slice(&[0, 0]);
+    bytes.extend_from_slice(&[0, 2, 0xab]);
+    bytes
+}
+
+/// A generic BOC header claiming `u32::MAX` cells and one root, followed by
+/// `data` as the whole cell section.
+fn boc_claiming_max_cells(offset_size: u8, tot_cells_size: u64, data: &[u8]) -> Vec<u8> {
+    let mut bytes = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    // no index, no CRC, no cache bits, four-byte references
+    bytes.extend_from_slice(&[4, offset_size]);
+    bytes.extend_from_slice(&u32::MAX.to_be_bytes());
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(&tot_cells_size.to_be_bytes()[8 - offset_size as usize..]);
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(data);
+    bytes
+}
+
+/// Small inputs that declare a huge cell count must be refused before any
+/// per-cell table is reserved. Run with a bounded address space to see a
+/// reservation that the data could never fill.
+#[test]
+fn readers_refuse_huge_cell_counts_before_reserving_tables() -> Result<()> {
+    let cases = [
+        // The declared data size is too small for the declared cells.
+        boc_claiming_max_cells(1, 2, &[0, 0]),
+        // A declared data size large enough for them, but absent.
+        boc_claiming_max_cells(8, 1 << 40, &[0, 0]),
+        // The declared data size matches the bytes that follow it.
+        boc_claiming_max_cells(8, 2, &[0, 0]),
+        // The deprecated indexed form, whose index alone would be 16 GiB.
+        {
+            let mut bytes = BOC_INDEXED_TAG.to_be_bytes().to_vec();
+            bytes.extend_from_slice(&[4, 8]);
+            bytes.extend_from_slice(&u32::MAX.to_be_bytes());
+            bytes.extend_from_slice(&1u32.to_be_bytes());
+            bytes.extend_from_slice(&0u32.to_be_bytes());
+            bytes.extend_from_slice(&(1u64 << 40).to_be_bytes());
+            bytes.extend_from_slice(&[0, 0]);
+            bytes
+        },
+    ];
+    for bytes in cases {
+        assert!(bytes.len() < 64);
+        assert!(BocReader::new().read(&bytes).is_err());
+        let mut storage = CellsHMStorage::new();
+        assert!(BocReader::new()
+            .read_to_storage_from_reader(&mut Cursor::new(&bytes), &mut storage)
+            .is_err());
+        assert!(storage.cells.is_empty());
+        assert!(BocReader::new().stream_read(&mut Cursor::new(&bytes)).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn file_storage_reader_rejects_cells_unreachable_from_the_roots() -> Result<()> {
+    let bytes = boc_with_disconnected_leaf();
+    // The in-memory reader drops the extra cell, so the root still matches.
+    let root = BocReader::new().read(&bytes)?.withdraw_single_root()?;
+    assert_eq!(root, Cell::default());
+
+    let mut storage = CellsHMStorage::new();
+    let error = BocReader::new()
+        .read_to_storage_from_reader(&mut Cursor::new(&bytes), &mut storage)
+        .err()
+        .expect("a disconnected cell must not reach the storage");
+    assert!(error.to_string().contains("not reachable from a root"), "{error:#}");
+    assert_eq!(storage.file_cells, None, "the storage index was prepared");
+    assert!(storage.cells.is_empty(), "a cell was stored");
+
+    // A cell referenced only by another disconnected cell is refused too.
+    let mut chained = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    chained.extend_from_slice(&[1, 1, 3, 1, 0, 8, 0]);
+    chained.extend_from_slice(&[0, 0]);
+    chained.extend_from_slice(&[1, 0, 2]);
+    chained.extend_from_slice(&[0, 2, 0xab]);
+    let mut storage = CellsHMStorage::new();
+    let error = BocReader::new()
+        .read_to_storage_from_reader(&mut Cursor::new(&chained), &mut storage)
+        .err()
+        .expect("a disconnected subtree must not reach the storage");
+    assert!(error.to_string().contains("cell 1 is not reachable"), "{error:#}");
+    assert!(storage.cells.is_empty());
+    Ok(())
+}
+
+#[test]
+fn file_storage_reader_honors_callbacks_and_validates_cached_hashes() -> Result<()> {
+    use std::cell::Cell as Counter;
+
+    let fixture = include_bytes!("data/shard_state.boc");
+    let count = Counter::new(0);
+    let callback = |_: &Cell| {
+        count.set(count.get() + 1);
+        count.get() < 3
+    };
+    let mut src = Cursor::new(fixture);
+    let mut storage = CellsHMStorage::new();
+    let result = BocReader::new()
+        .set_load_cell_callback(&callback)
+        .read_to_storage_from_reader(&mut src, &mut storage)?;
+    assert!(result.interrupted && result.roots.is_empty());
+    assert_eq!(storage.cells.len(), 3);
+    assert_eq!(src.position(), fixture.len() as u64);
+
+    let polls = Counter::new(0);
+    let abort = || {
+        polls.set(polls.get() + 1);
+        polls.get() == 3
+    };
+    let mut storage = CellsHMStorage::new();
+    let error = BocReader::new()
+        .set_abort(&abort)
+        .read_to_storage_from_reader(&mut Cursor::new(fixture), &mut storage)
+        .err()
+        .expect("validation cancellation");
+    assert!(error.to_string().contains("aborted"));
+    assert!(storage.cells.is_empty());
+
+    let stored = Counter::new(false);
+    let mark_stored = |_: &Cell| {
+        stored.set(true);
+        true
+    };
+    let after_store = || stored.get();
+    let error = BocReader::new()
+        .set_load_cell_callback(&mark_stored)
+        .set_abort(&after_store)
+        .read_to_storage_from_reader(&mut Cursor::new(fixture), &mut storage)
+        .err()
+        .expect("reconstruction cancellation");
+    assert!(error.to_string().contains("aborted"));
+    assert_eq!(storage.cells.len(), 1);
+
+    // A single ordinary root carrying a serialized hash and depth. The
+    // production writer omits top hashes, so encode the legal read form here.
+    let expected = Cell::default();
+    let mut bytes = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&[1, 1, 1, 1, 0, 36, 0]);
+    bytes.extend_from_slice(&[
+        cell::calc_d1(level_mask(&[0, 0]), true, cell::cell_type(&[0, 0]), 0),
+        0,
+    ]);
+    let hash_offset = bytes.len();
+    bytes.extend_from_slice(expected.repr_hash().as_slice());
+    bytes.extend_from_slice(&expected.repr_depth().to_be_bytes());
+    let actual = BocReader::new()
+        .read_to_storage_from_reader(&mut Cursor::new(&bytes), &mut CellsHMStorage::new())?
+        .withdraw_single_root()?;
+    assert_eq!(actual, expected);
+
+    let mut storage = CellsHMStorage::new();
+    bytes[hash_offset] ^= 1;
+    let error = BocReader::new()
+        .read_to_storage_from_reader(&mut Cursor::new(bytes), &mut storage)
+        .err()
+        .expect("cached root hash differs from its contents");
+    assert!(error.to_string().contains("Stored BOC cell hash"));
+    assert!(storage.cells.is_empty());
     Ok(())
 }

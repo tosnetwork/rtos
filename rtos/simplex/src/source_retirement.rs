@@ -31,7 +31,6 @@ pub enum RetirementRefusal {
     DomainMismatch(PathBuf, String),
     DigestMismatch(PathBuf, String),
     MissingDelivered(String),
-    OrphanDelivered(PathBuf),
     NotNodeConfirmed(PathBuf),
     EmptyInventory,
     NotReleased {
@@ -66,9 +65,6 @@ impl std::fmt::Display for RetirementRefusal {
             Self::DomainMismatch(p, e) => write!(f, "Domain mismatch {}: {e}", p.display()),
             Self::DigestMismatch(p, e) => write!(f, "Identity mismatch {}: {e}", p.display()),
             Self::MissingDelivered(o) => write!(f, "Sealed output has no Delivered record: {o}"),
-            Self::OrphanDelivered(p) => {
-                write!(f, "Delivered record claimed by no sealed output: {}", p.display())
-            }
             Self::NotNodeConfirmed(p) => write!(f, "Delivered not node-confirmed: {}", p.display()),
             Self::EmptyInventory => f.write_str("Source namespace has nothing proven to retire"),
             Self::NotReleased { source_id, state } => {
@@ -506,13 +502,18 @@ pub fn scan_source_retirement_with(
             ));
         }
     }
-    let mut claimed = vec![false; delivered.len()];
+    // Every output of a released set must have its Delivered record. The
+    // converse is not required: node acceptance resolves a trigger by removing
+    // its intent and output map, so a Delivered record of an accepted output
+    // is claimed by no set. Such a record is still bound to this runtime when
+    // read, and reconcile requires the node to have released its exact close;
+    // any intent still pending or completed has already refused the scan.
     for set in &sets {
         for output in &set.outputs {
             if !output.1 {
                 return Err(RetirementRefusal::Unsupported("Approval output cannot be released"));
             }
-            let position = index.get(output).ok_or_else(|| {
+            index.get(output).ok_or_else(|| {
                 RetirementRefusal::MissingDelivered(format!(
                     "{} final={} source={} in {}",
                     output.0,
@@ -521,14 +522,7 @@ pub fn scan_source_retirement_with(
                     set.path.display()
                 ))
             })?;
-            if let Some(slot) = claimed.get_mut(*position) {
-                *slot = true;
-            }
         }
-    }
-    if let Some(position) = claimed.iter().position(|claimed| !claimed) {
-        let path = delivered.get(position).map(|r| r.path.clone()).unwrap_or_default();
-        return Err(RetirementRefusal::OrphanDelivered(path));
     }
     let relative = |path: &Path| -> Refusal<String> {
         path.strip_prefix(namespace)

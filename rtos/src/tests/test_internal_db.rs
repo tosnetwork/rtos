@@ -91,6 +91,43 @@ async fn clean_up(may_fail: bool, test_name: &str) {
     }
 }
 
+#[tokio::test]
+async fn cold_bootstrap_checkpoint_persists_all_cursors_across_reopen() -> Result<()> {
+    use crate::internal_db::{
+        ARCHIVES_GC_BLOCK, LAST_APPLIED_MC_BLOCK, PSS_KEEPER_MC_BLOCK, SHARD_CLIENT_MC_BLOCK,
+    };
+    const NAME: &str = "cold_bootstrap_checkpoint_persists_all_cursors_across_reopen";
+    let keys =
+        [LAST_APPLIED_MC_BLOCK, SHARD_CLIENT_MC_BLOCK, PSS_KEEPER_MC_BLOCK, ARCHIVES_GC_BLOCK];
+    let checkpoint = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        42,
+        UInt256::from([2; 32]),
+        UInt256::from([3; 32]),
+    );
+    clean_up(true, NAME).await;
+    {
+        let db = create_db(NAME, 0).await?;
+        db.save_full_node_state(SHARD_CLIENT_MC_BLOCK, &BlockIdExt::default())?;
+        db.sync_node_state().await?;
+        assert!(db.load_full_node_state(LAST_APPLIED_MC_BLOCK)?.is_none());
+        db.commit_cold_bootstrap_checkpoint(&checkpoint)?;
+        for key in keys {
+            assert_eq!(db.load_full_node_state(key)?.as_deref(), Some(&checkpoint));
+        }
+        stop_db(&db).await;
+    }
+    {
+        let db = create_db(NAME, 0).await?;
+        for key in keys {
+            assert_eq!(db.load_full_node_state(key)?.as_deref(), Some(&checkpoint));
+        }
+        stop_db(&db).await;
+    }
+    clean_up(false, NAME).await;
+    Ok(())
+}
+
 fn prepare_block() -> Result<BlockStuff> {
     BlockStuff::read_block_from_file(
         "src/tests/static/F2BC2888EAE466FC172140A90949EDBC7091D81CCB4194A225C56C0F1D095097.boc",
@@ -380,7 +417,7 @@ async fn test_store_ss_persistent_impl() -> Result<()> {
     let cb = SsNotificationCallback::new();
     db.store_shard_state_dynamic(&block_handle, &ss, Some(wait.clone()), Some(cb.clone()), false)
         .await?;
-    cb.wait().await;
+    cb.wait().await?;
     db.store_shard_state_persistent_part(
         &block_handle,
         &PersistentStatePartId::WholeState(ss.block_id().clone()),
@@ -799,7 +836,7 @@ async fn test_store_ss_lite_impl(path: &str) -> Result<()> {
     let (ss1, _) = db
         .store_shard_state_dynamic(&block_handle, &ss1, Some(wait.clone()), Some(cb.clone()), false)
         .await?;
-    cb.wait().await;
+    cb.wait().await?;
     let ss2 = db.load_shard_state_dynamic(block.id())?;
     assert!(are_shard_states_equal(&ss1, &ss2));
     wait.wait().await;
@@ -1753,5 +1790,46 @@ async fn test_shard_state_persistent_gc_impl() -> Result<()> {
     };
     db.shard_state_persistent_gc(calc_ttl, &BlockIdExt::default()).await?;
     stop_db(&db).await;
+    Ok(())
+}
+
+/// A construction that fails after the handle writer started must release the
+/// node database, and its writable provider reservation, before it returns.
+/// On a current-thread runtime the spawned writer runs only if construction
+/// itself waits for it, so the immediate reopen below is deterministic.
+#[tokio::test(flavor = "current_thread")]
+async fn failed_construction_releases_node_db_before_returning() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = |epoch_size| InternalDbConfig {
+        db_directory: dir.path().join("db").to_string_lossy().to_string(),
+        archival_mode: Some(storage::archives::epoch::ArchivalModeConfig {
+            epoch_size,
+            new_epochs_path: dir.path().join("epochs"),
+            existing_epochs: vec![],
+        }),
+        ..Default::default()
+    };
+    let open = |config| {
+        InternalDb::with_update(
+            config,
+            false,
+            false,
+            true,
+            None,
+            &|| Ok(()),
+            None,
+            Arc::new(AtomicU8::new(0)),
+            None,
+            #[cfg(feature = "telemetry")]
+            create_engine_telemetry(),
+            create_engine_allocated(),
+        )
+    };
+    // The archive router refuses a zero epoch size after the handle writer
+    // has started.
+    let error = open(config(0)).await.err().expect("a zero epoch size is refused");
+    assert!(format!("{error:#}").contains("epoch_size"), "{error:#}");
+    let db = open(config(20_000)).await?;
+    db.stop_storage().await?;
     Ok(())
 }

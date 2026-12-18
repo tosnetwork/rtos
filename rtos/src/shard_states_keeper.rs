@@ -45,6 +45,7 @@ use storage::{
     shardstate_db_async::{AllowStateGcResolver, SsNotificationCallback},
     types::PersistentStatePartId,
 };
+mod pss_spool;
 mod zerostate;
 
 pub(crate) struct StateReadLease {
@@ -297,7 +298,14 @@ impl ShardStatesKeeper {
         let guard = Self::pin_physical_state(db, resolver, &id).map_err(|error| {
             error!("GC floor {id} has no state; the database is inconsistent: {error}")
         })?;
-        resolver.publish_floor(FloorBoundary::from_state(guard.state())?);
+        let boundary = FloorBoundary::from_state(guard.state())?;
+        // Without a published checkpoint the node starts cold, and the floor
+        // belongs to an attempt that never committed. State GC starts before
+        // boot selects a snapshot, so it must not delete on that floor; the
+        // cold bootstrap establishes its own floor later.
+        if db.load_full_node_state(crate::internal_db::LAST_APPLIED_MC_BLOCK)?.is_some() {
+            resolver.publish_floor(boundary);
+        }
         Ok(CleanupFloor::Pinned(id, guard))
     }
 
@@ -332,6 +340,94 @@ impl ShardStatesKeeper {
         self.gc_resolver.publish_floor(boundary);
         *slot = CleanupFloor::Pinned(id.clone(), guard);
         Ok(())
+    }
+
+    /// Starts the floor of a cold bootstrap at `id`, replacing a floor that
+    /// an earlier, unpublished cold bootstrap persisted. The key is written
+    /// synced before the floor is published; the previous pin drops after.
+    fn restart_cleanup_floor(&self, id: &BlockIdExt, epoch: u64) -> Result<()> {
+        use consensus_common::validator_cleanup::{
+            encode_checkpoint, is_full_masterchain_checkpoint, GC_FLOOR_KEY,
+        };
+        if !is_full_masterchain_checkpoint(id) {
+            fail!("GC floor {id} is not a full masterchain block");
+        }
+        let guard = self
+            .pin_cleanup_candidate(id)
+            .map_err(|error| error!("GC floor {id} has no state: {error}"))?;
+        let boundary = FloorBoundary::from_state(guard.state())?;
+        let mut slot = self.cleanup_floor.lock();
+        self.check_floor_epoch(epoch)?;
+        match &*slot {
+            CleanupFloor::Uncertain { .. } => {
+                fail!("Cleanup floor write is uncertain; resolve it before a cold start")
+            }
+            CleanupFloor::Pinned(current, _) if current == id => {
+                self.gc_resolver.publish_floor(boundary);
+                return Ok(());
+            }
+            CleanupFloor::Pinned(..) | CleanupFloor::Unset => {}
+        }
+        self.db.write_validator_state_batch_sync(
+            &[(GC_FLOOR_KEY.to_owned(), encode_checkpoint(id))],
+            &[],
+        )?;
+        self.gc_resolver.publish_floor(boundary);
+        *slot = CleanupFloor::Pinned(id.clone(), guard);
+        Ok(())
+    }
+
+    /// A cold bootstrap may select an older snapshot than a floor persisted
+    /// by an earlier, unpublished attempt. State GC must not delete the
+    /// states it imports on that floor, so the floor is withdrawn until the
+    /// bootstrap establishes its own. The pinned floor state stays retained.
+    pub(crate) async fn suspend_floor_for_cold_bootstrap(&self) -> Result<()> {
+        {
+            let slot = self.cleanup_floor.lock();
+            if matches!(&*slot, CleanupFloor::Uncertain { .. }) {
+                fail!("Cleanup floor write is uncertain; resolve it before a cold start");
+            }
+            self.gc_resolver.withdraw_floor();
+        }
+        // A deletion re-checks eligibility under the state write gate and
+        // holds it until done. Waiting for the gate fences any deletion that
+        // passed its check before the floor was withdrawn.
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || db.wait_for_running_state_deletion()).await?
+    }
+
+    /// The reference startup checks of its GC block, and its first value.
+    /// After a cold boot the floor starts at the boot block; at a warm start
+    /// without a persisted floor, at the init block. Either way the floor's
+    /// state must be present, and the floor must not lie above the
+    /// masterchain head the node restarts from.
+    pub(crate) fn establish_startup_floor(
+        &self,
+        init: &BlockIdExt,
+        head: &BlockIdExt,
+        cold: bool,
+    ) -> Result<BlockIdExt> {
+        if cold {
+            // A cold bootstrap never published a checkpoint, so no committed
+            // cohort owns a floor that an earlier attempt persisted. As the
+            // native reinit rewrites its GC block, the floor starts at the
+            // block this bootstrap actually selected.
+            self.restart_cleanup_floor(head, self.cleanup_floor_epoch())
+                .map_err(|e| error!("Cannot start: the GC floor cannot start at {head}: {e}"))?;
+        } else if self.cleanup_floor_unset() {
+            self.seed_cleanup_floor(init, self.cleanup_floor_epoch())
+                .map_err(|e| error!("Cannot start: the GC floor cannot start at {init}: {e}"))?;
+        }
+        let Some((floor, _)) = self.cleanup_floor() else {
+            fail!("Cannot start: the GC floor is not in custody");
+        };
+        if floor.seq_no() > head.seq_no() {
+            fail!("Cannot start: GC floor {floor} lies above the masterchain head {head}");
+        }
+        if floor.seq_no() == head.seq_no() && &floor != head {
+            fail!("Cannot start: GC floor {floor} differs from the masterchain head {head}");
+        }
+        Ok(floor)
     }
 
     /// The current cleanup floor and its pinned state, if one is in custody.
@@ -842,11 +938,29 @@ impl ShardStatesKeeper {
         persistent_state: Option<&[u8]>,
         force: bool,
     ) -> Result<(Arc<ShardStateStuff>, bool)> {
+        self.store_state_with_wait(
+            handle,
+            state,
+            persistent_state,
+            persistent_state.is_some(),
+            force,
+        )
+        .await
+    }
+
+    async fn store_state_with_wait(
+        self: &Arc<Self>,
+        handle: &Arc<BlockHandle>,
+        state: Arc<ShardStateStuff>,
+        persistent_state: Option<&[u8]>,
+        wait_for_storage: bool,
+        force: bool,
+    ) -> Result<(Arc<ShardStateStuff>, bool)> {
         if handle.id() != state.block_id() {
             fail!("BlockIdExt and ShardStateStuff block_id mismatch");
         }
 
-        let (cb1, cb2) = if persistent_state.is_some() || self.states_cache_mode.is_disabled() {
+        let (cb1, cb2) = if wait_for_storage || self.states_cache_mode.is_disabled() {
             let cb = SsNotificationCallback::new();
             (Some(cb.clone() as Arc<dyn storage::shardstate_db_async::Callback>), Some(cb))
         } else {
@@ -858,12 +972,18 @@ impl ShardStatesKeeper {
         if let (true, Some(cb)) = (saving, cb2) {
             let now = Instant::now();
             log::debug!("store_state {}: waiting for callback...", handle.id());
-            while tokio::time::timeout(Duration::from_secs(1), cb.wait()).await.is_err() {
-                log::warn!(
-                    "store_state {}: yet waiting for a callback: TIME {}ms",
-                    handle.id(),
-                    now.elapsed().as_millis()
-                );
+            loop {
+                match tokio::time::timeout(Duration::from_secs(1), cb.wait()).await {
+                    Ok(result) => break result?,
+                    Err(_) if self.stopper.check_stop() => {
+                        fail!("Stopped while saving state for {}", handle.id());
+                    }
+                    Err(_) => log::warn!(
+                        "store_state {}: yet waiting for a callback: TIME {}ms",
+                        handle.id(),
+                        now.elapsed().as_millis()
+                    ),
+                }
             }
             let millis = now.elapsed().as_millis();
             if millis > 100 {
@@ -893,6 +1013,174 @@ impl ShardStatesKeeper {
 
         self.notify_state_ready(state.clone())?;
         Ok((state, saved))
+    }
+
+    pub async fn read_downloaded_state(
+        self: &Arc<Self>,
+        id: &PersistentStatePartId,
+        expected_root: &UInt256,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<(Cell, Vec<(UInt256, u16)>)> {
+        let keeper = self.clone();
+        let id = id.clone();
+        let expected_root = expected_root.clone();
+        let (replayed, storage) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut file = keeper.db.load_shard_state_persistent_obj(&id)?;
+            let spool = keeper.db.create_persistent_state_spool()?;
+            let db = Arc::downgrade(&keeper.db);
+            let loader = Arc::new(move |hash: &UInt256| {
+                db.upgrade().ok_or_else(|| error!("State database is closed"))?.load_cell(hash)
+            });
+            let (verified, cells_index) = pss_spool::VerifiedPssSpool::read(
+                &mut file,
+                spool,
+                cells_index,
+                loader,
+                &expected_root,
+                &|| keeper.stopper.check_stop(),
+                pss_spool::MAX_SPOOL_BYTES,
+            )
+            .map_err(|error| error!("Persistent state {id}: {error}"))?;
+            let storage = keeper.db.create_fast_cell_storage(Vec::new())?;
+            let replayed = verified
+                .replay(|index, cell| storage.enqueue_verified_cell(index, cell), &|| {
+                    keeper.check_stop()
+                })
+                .map(|root| (root, cells_index));
+            Ok((replayed, storage))
+        })
+        .await??;
+        // Join the writer even when replay or shutdown interrupted the import.
+        storage.finish().await?;
+        replayed
+    }
+
+    pub async fn store_downloaded_state(
+        self: &Arc<Self>,
+        handle: &Arc<BlockHandle>,
+        expected_root: &UInt256,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        let id = PersistentStatePartId::WholeState(handle.id().clone());
+        self.import_downloaded_state(
+            handle,
+            expected_root,
+            vec![(id, expected_root.clone())],
+            None,
+            cells_index,
+        )
+        .await
+    }
+
+    pub async fn store_downloaded_split_state(
+        self: &Arc<Self>,
+        handle: &Arc<BlockHandle>,
+        expected_root: &UInt256,
+        parts: &[(PersistentStatePartId, UInt256)],
+        header_boc: Arc<Vec<u8>>,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        for (id, _) in parts {
+            if !matches!(id, PersistentStatePartId::Part(_, _)) || id.block_id() != handle.id() {
+                fail!("Persistent state part {id} does not belong to {}", handle.id());
+            }
+        }
+        self.import_downloaded_state(
+            handle,
+            expected_root,
+            parts.to_vec(),
+            Some(header_boc),
+            cells_index,
+        )
+        .await
+    }
+
+    async fn import_downloaded_state(
+        self: &Arc<Self>,
+        handle: &Arc<BlockHandle>,
+        expected_root: &UInt256,
+        parts: Vec<(PersistentStatePartId, UInt256)>,
+        header: Option<Arc<Vec<u8>>>,
+        mut cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        if handle.has_state() && handle.has_persistent_state() {
+            self.load_state(handle.id()).await?.verify_state_root(handle.id(), expected_root)?;
+            return Ok(cells_index);
+        }
+        let keeper = self.clone();
+        let block_id = handle.id().clone();
+        let expected = expected_root.clone();
+        let (spools, header, cells_index) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let stop = || keeper.stopper.check_stop();
+            let header = header
+                .map(|bytes| read_split_state_header(&block_id, &expected, &bytes, &stop))
+                .transpose()?;
+            let db = Arc::downgrade(&keeper.db);
+            let loader: rtos_block::CellLoader = Arc::new(move |hash| {
+                db.upgrade().ok_or_else(|| error!("State database is closed"))?.load_cell(hash)
+            });
+            let mut spools = Vec::with_capacity(parts.len());
+            let mut spool_budget = pss_spool::MAX_SPOOL_BYTES;
+            for (id, expected_root) in parts {
+                let mut file = keeper.db.load_shard_state_persistent_obj(&id)?;
+                let scratch = keeper.db.create_persistent_state_spool()?;
+                let staged;
+                (staged, cells_index) = pss_spool::VerifiedPssSpool::read(
+                    &mut file,
+                    scratch,
+                    cells_index,
+                    loader.clone(),
+                    &expected_root,
+                    &stop,
+                    spool_budget,
+                )
+                .map_err(|error| error!("Persistent state {id}: {error}"))?;
+                spool_budget -= staged.bytes();
+                spools.push(staged);
+            }
+            Ok((spools, header, cells_index))
+        })
+        .await??;
+
+        let keeper = self.clone();
+        let id = handle.id().clone();
+        let state_root = self
+            .db
+            .import_verified_pss(handle, expected_root, move |import| {
+                let mut roots = Vec::with_capacity(spools.len());
+                for spool in spools {
+                    let root = spool
+                        .replay_batches(|cells| import.stage(cells), &|| keeper.check_stop())?;
+                    roots.push(root);
+                }
+                let root = if let Some(header) = header {
+                    merge_split_pss_parts(
+                        header,
+                        roots.iter().map(|root| import.load_cell(root.repr_hash())),
+                    )?
+                } else {
+                    roots.pop().ok_or_else(|| error!("Missing whole persistent state root"))?
+                };
+                let state = ShardStateUnsplit::construct_from_cell(root.clone())?;
+                if state.shard() != id.shard() || state.seq_no() != id.seq_no() {
+                    fail!("Imported persistent state does not match {id}");
+                }
+                Ok(root)
+            })
+            .await?;
+
+        let state = ShardStateStuff::from_root_cell(
+            handle.id().clone(),
+            state_root,
+            #[cfg(feature = "telemetry")]
+            &self.telemetry,
+            &self.allocated,
+        )?;
+
+        // The downloaded BOC is already on disk. Boot marks its persistent
+        // state flag after the initial masterchain state has been admitted.
+        self.store_state(handle, state, None, false).await?;
+        Ok(cells_index)
     }
 
     // Returns root cell, cells index to reuse.
@@ -1279,8 +1567,8 @@ impl ShardStatesKeeper {
             // update gc resolver
             let new_min_id = Self::get_min_processed_mc_id(engine)?;
             if min_id < new_min_id.seq_no() {
-                min_id = new_min_id.seq_no();
                 let advanced = self.cache_resolver.advance(&new_min_id, engine.deref()).await?;
+                min_id = new_min_id.seq_no();
                 if advanced {
                     // clear cache
                     let mut total = 0;
@@ -1335,14 +1623,24 @@ impl ShardStatesKeeper {
                         root_hash: prev_key_block_id.root_hash,
                         file_hash: prev_key_block_id.file_hash,
                     };
-                    let prev_handle = engine.load_block_handle(&block_id)?.ok_or_else(|| {
-                        error!("Cannot load handle for ss keeper prev key block {}", block_id)
-                    })?;
-                    is_persistent_state = engine.is_persistent_state(
-                        handle.gen_utime(),
-                        prev_handle.gen_utime(),
-                        boot::PSS_PERIOD_BITS,
-                    );
+                    // A completed bootstrap snapshot is the serializer's initial
+                    // baseline. Its authenticated state can reference keys from
+                    // before the retained history, including on warm restart.
+                    let completed_floor = handle.is_applied()
+                        && handle.has_persistent_state()
+                        && self.cleanup_floor().is_some_and(|(floor, _)| {
+                            handle.id() == &floor && block_id.seq_no() < floor.seq_no()
+                        });
+                    if !completed_floor {
+                        let Some(prev_handle) = engine.load_block_handle(&block_id)? else {
+                            fail!("Cannot load handle for ss keeper prev key block {block_id}");
+                        };
+                        is_persistent_state = engine.is_persistent_state(
+                            handle.gen_utime(),
+                            prev_handle.gen_utime(),
+                            boot::PSS_PERIOD_BITS,
+                        );
+                    }
                 }
             }
 

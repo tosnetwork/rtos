@@ -212,6 +212,162 @@ async fn test_snapshot_cache_and_merge_require_authenticated_state_identity() ->
     Ok(())
 }
 
+/// A downloaded state that authenticates against its expected root but is
+/// refused afterwards must not leave cell references without an owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_refused_downloaded_state_leaves_no_unowned_cells() -> Result<()> {
+    use crate::collator_test_bundle::create_block_handle_storage;
+    use rtos_block::write_boc;
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let engine = TestEngine::new_db_dir(dir.path().to_str().unwrap(), None).await?;
+    let stopper = Arc::new(Stopper::new());
+    let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+    let handles = create_block_handle_storage(None)?;
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        42,
+        UInt256::from([7; 32]),
+        UInt256::from([8; 32]),
+    );
+    let handle =
+        handles.create_handle(id.clone(), storage::types::BlockMeta::default(), None)?.unwrap();
+
+    // The file is the expected root, but that root is a state of another shard.
+    let mut foreign = ShardStateUnsplit::with_ident(ShardIdent::full(0));
+    foreign.set_seq_no(42);
+    let root = foreign.serialize()?;
+    assert!(root.references_count() > 0);
+    let part = PersistentStatePartId::WholeState(id.clone());
+    let mut file = engine.db.shard_state_persistent_write_obj(&part)?;
+    file.write_all(&write_boc(&root)?)?;
+    engine.db.finalize_shard_state_persistent(&part, file)?;
+
+    let error = keeper
+        .store_downloaded_state(&handle, root.repr_hash(), Vec::new())
+        .await
+        .err()
+        .expect("a state of another shard must be refused");
+    log::info!("refused: {error}");
+    assert!(!handle.has_state());
+    let mut leaked = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(cell) = stack.pop() {
+        if engine.db.load_cell(cell.repr_hash()).is_ok() {
+            leaked.push(cell.repr_hash().clone());
+        }
+        stack.extend(cell.clone_references()?);
+    }
+    assert_eq!(leaked, Vec::<UInt256>::new(), "cells of the refused state stay referenced");
+
+    stopper.set_stop();
+    engine.db.stop_states_db().await.unwrap();
+    Ok(())
+}
+
+/// A spool payload changed in place after verification, with the same
+/// length and stored hashes, is refused during replay, and the cells it
+/// staged are released: nothing of the state stays in the cell database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_spool_changed_after_verification_leaves_no_cells() -> Result<()> {
+    use crate::collator_test_bundle::create_block_handle_storage;
+    use rtos_block::IBitstring;
+    let dir = tempfile::tempdir()?;
+    let engine = TestEngine::new_db_dir(dir.path().to_str().unwrap(), None).await?;
+    let handles = create_block_handle_storage(None)?;
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        42,
+        UInt256::from([7; 32]),
+        UInt256::from([8; 32]),
+    );
+    let handle =
+        handles.create_handle(id.clone(), storage::types::BlockMeta::default(), None)?.unwrap();
+
+    // More distinct cells than one replay batch, so cells are staged before
+    // the change is found.
+    let cells = pss_spool::REPLAY_BATCH_CELLS * 2;
+    let mut level = (0..cells as u32)
+        .map(|i| {
+            let mut leaf = rtos_block::BuilderData::new();
+            leaf.append_u32(i)?;
+            leaf.into_cell()
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut tag = cells as u32;
+    while level.len() > 1 {
+        let mut next = Vec::new();
+        for children in level.chunks(4) {
+            let mut node = rtos_block::BuilderData::new();
+            node.append_u32(tag)?;
+            tag += 1;
+            for child in children {
+                node.checked_append_reference(child.clone())?;
+            }
+            next.push(node.into_cell()?);
+        }
+        level = next;
+    }
+    let root = level.pop().expect("a tree root");
+    let bytes = rtos_block::write_boc(&root)?;
+    let bytes = bytes.as_slice();
+    let db = Arc::downgrade(&engine.db);
+    let loader: rtos_block::CellLoader = Arc::new(move |hash| {
+        db.upgrade().ok_or_else(|| error!("State database is closed"))?.load_cell(hash)
+    });
+    let (spool, _) = pss_spool::VerifiedPssSpool::read(
+        &mut std::io::Cursor::new(bytes),
+        engine.db.create_persistent_state_spool()?,
+        Vec::new(),
+        loader,
+        root.repr_hash(),
+        &|| false,
+        pss_spool::MAX_SPOOL_BYTES,
+    )?;
+    // The changed record comes after the first staged batch.
+    pss_spool::tamper_spool_payload_in_place(&spool, pss_spool::REPLAY_BATCH_CELLS + 1)?;
+
+    let staged = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = staged.clone();
+    let error = engine
+        .db
+        .import_verified_pss(&handle, root.repr_hash(), move |import| {
+            spool.replay_batches(
+                |cells| {
+                    import.stage(cells)?;
+                    counted.fetch_add(cells.len(), std::sync::atomic::Ordering::Relaxed);
+                    Ok(())
+                },
+                &|| Ok(()),
+            )
+        })
+        .await
+        .err()
+        .expect("a spool changed after verification must be refused");
+    assert!(error.to_string().contains("content differs"), "{error:#}");
+    assert!(
+        staged.load(std::sync::atomic::Ordering::Relaxed) >= pss_spool::REPLAY_BATCH_CELLS,
+        "cells were staged before the change was found"
+    );
+    assert!(!handle.has_state());
+    let mut leaked = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![root.clone()];
+    while let Some(cell) = stack.pop() {
+        if !seen.insert(cell.repr_hash().clone()) {
+            continue;
+        }
+        if engine.db.load_cell(cell.repr_hash()).is_ok() {
+            leaked.push(cell.repr_hash().clone());
+        }
+        stack.extend(cell.clone_references()?);
+    }
+    assert!(seen.len() > 1);
+    assert_eq!(leaked, Vec::<UInt256>::new(), "cells of the refused spool stay referenced");
+    engine.db.stop_states_db().await.unwrap();
+    Ok(())
+}
+
 #[test]
 fn test_split_pss_native_epoch5_omits_empty_prefixes() -> Result<()> {
     // Original unmodified epoch-5 MC248300 / WC249420 archive files.
@@ -1121,6 +1277,105 @@ async fn test_gc_floor_seed_requires_the_state_and_happens_once() -> Result<()> 
     Ok(())
 }
 
+/// A cold bootstrap that seeded its GC floor and stopped before publishing
+/// its checkpoint left no committed cohort. Like the native reinit, the next
+/// cold bootstrap starts the floor at the snapshot it actually selected, even
+/// an older one, and GC deletes nothing on the stale floor in the meantime.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_cold_restart_resets_a_floor_from_an_unpublished_bootstrap() -> Result<()> {
+    let (older, newer) = (driver_mc(42, 1), driver_mc(50, 2));
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().to_str().unwrap().to_owned();
+    {
+        let engine = TestEngine::new_db_dir(&path, None).await?;
+        let stopper = Arc::new(Stopper::new());
+        let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+        store_driver_state(&keeper, &engine.db, &newer, None, 1, 0).await?;
+        wait_pin(&keeper, &newer).await?;
+        keeper.establish_startup_floor(&older, &newer, true)?;
+        assert_eq!(durable_floor(&engine.db)?, Some(newer.clone()));
+        // The process stops before the cold checkpoint is committed.
+        stopper.set_stop();
+        engine.db.stop_states_db().await.unwrap();
+    }
+
+    let engine = TestEngine::new_db_dir(&path, None).await?;
+    let stopper = Arc::new(Stopper::new());
+    let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+    assert_eq!(keeper.cleanup_floor().map(|(id, _)| id), Some(newer.clone()));
+    // Cold selection runs again; GC must not act on the stale floor while
+    // the selected snapshot is imported.
+    keeper.suspend_floor_for_cold_bootstrap().await?;
+    assert_eq!(keeper.gc_resolver.published_floor(), None);
+    // Peers now offer only an older eligible snapshot.
+    store_driver_state(&keeper, &engine.db, &older, None, 1, 0).await?;
+    wait_pin(&keeper, &older).await?;
+    keeper.establish_startup_floor(&older, &older, true)?;
+    assert_eq!(keeper.cleanup_floor().map(|(id, _)| id), Some(older.clone()));
+    assert_eq!(durable_floor(&engine.db)?, Some(older.clone()));
+    assert_eq!(keeper.gc_resolver.published_floor().map(|floor| floor.seqno()), Some(42));
+    // A warm start keeps refusing a floor above its head.
+    let error = keeper.establish_startup_floor(&older, &driver_mc(41, 3), false).unwrap_err();
+    assert!(error.to_string().contains("lies above"), "{error}");
+    stopper.set_stop();
+    engine.db.stop_states_db().await.unwrap();
+    Ok(())
+}
+
+/// A restart without a published checkpoint keeps the persisted floor in
+/// custody but does not let state GC use it: the older snapshot that cold
+/// selection may pick again stays stored until boot establishes its floor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_restart_without_checkpoint_does_not_collect_below_a_stale_floor() -> Result<()> {
+    let (older, newer) = (driver_mc(42, 1), driver_mc(50, 2));
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().to_str().unwrap().to_owned();
+    {
+        let engine = TestEngine::new_db_dir(&path, None).await?;
+        let stopper = Arc::new(Stopper::new());
+        let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+        for id in [&older, &newer] {
+            store_driver_state(&keeper, &engine.db, id, None, 1, 0).await?;
+            wait_pin(&keeper, id).await?;
+        }
+        keeper.establish_startup_floor(&older, &newer, true)?;
+        // The process stops before the cold checkpoint is committed.
+        stopper.set_stop();
+        engine.db.stop_states_db().await.unwrap();
+    }
+    {
+        let engine = TestEngine::new_db_dir(&path, None).await?;
+        assert!(engine
+            .db
+            .load_full_node_state(crate::internal_db::LAST_APPLIED_MC_BLOCK)?
+            .is_none());
+        engine.db.adjust_states_gc_interval(1);
+        let stopper = Arc::new(Stopper::new());
+        let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+        assert_eq!(keeper.cleanup_floor().map(|(id, _)| id), Some(newer.clone()));
+        assert_eq!(keeper.gc_resolver.published_floor(), None, "no committed checkpoint owns it");
+        // Several GC cycles run before boot gets to cold selection.
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        assert!(engine.db.test_contains_dynamic_state_record(&older)?);
+        assert!(engine.db.load_shard_state_dynamic(&older).is_ok());
+        keeper.suspend_floor_for_cold_bootstrap().await?;
+        keeper.establish_startup_floor(&older, &older, true)?;
+        assert_eq!(durable_floor(&engine.db)?, Some(older.clone()));
+        stopper.set_stop();
+        engine.db.stop_states_db().await.unwrap();
+    }
+
+    // Once a checkpoint is committed, a restart publishes the floor again.
+    let engine = TestEngine::new_db_dir(&path, None).await?;
+    engine.db.commit_cold_bootstrap_checkpoint(&older)?;
+    let stopper = Arc::new(Stopper::new());
+    let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+    assert_eq!(keeper.gc_resolver.published_floor().map(|floor| floor.seqno()), Some(42));
+    stopper.set_stop();
+    engine.db.stop_states_db().await.unwrap();
+    Ok(())
+}
+
 /// State GC follows the published floor in store order: below the floor a
 /// state goes, but not past an older state the floor keeps, which stays
 /// readable; the floor itself and newer states stay.
@@ -1340,6 +1595,8 @@ async fn test_floor_adoption_crash_cuts_restart_on_the_durable_floor() -> Result
             wait_pin(&keeper, &floor).await?,
             keeper.cleanup_floor_epoch(),
         )?;
+        // A running node adopts floors after its bootstrap checkpoint.
+        engine.db.commit_cold_bootstrap_checkpoint(&floor)?;
         keeper.fail_floor_write_after_commit.store(true, std::sync::atomic::Ordering::Release);
         assert!(keeper
             .adopt_cleanup_floor(

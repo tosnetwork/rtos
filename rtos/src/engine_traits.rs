@@ -938,6 +938,54 @@ pub trait EngineOperations: Sync + Send {
         unimplemented!()
     }
 
+    async fn apply_downloaded_persistent_state(
+        &self,
+        handle: &Arc<BlockHandle>,
+        root_hash: &UInt256,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        let mut bytes = Vec::new();
+        let id = PersistentStatePartId::WholeState(handle.id().clone());
+        self.load_persistent_state_to(&id, &mut bytes).await?;
+        Ok(self.apply_persistent_state(handle, root_hash, Arc::new(bytes), cells_index).await?.1)
+    }
+
+    async fn apply_downloaded_persistent_state_part(
+        &self,
+        id: &PersistentStatePartId,
+        expected_root: &UInt256,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<(Cell, Vec<(UInt256, u16)>)> {
+        let mut bytes = Vec::new();
+        self.load_persistent_state_to(id, &mut bytes).await?;
+        self.apply_persistent_state_part(id, expected_root, Arc::new(bytes), cells_index).await
+    }
+
+    async fn apply_downloaded_split_persistent_state(
+        &self,
+        handle: &Arc<BlockHandle>,
+        root_hash: &UInt256,
+        parts: &[(PersistentStatePartId, UInt256)],
+        header_boc: Arc<Vec<u8>>,
+        mut cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        let mut roots = Vec::with_capacity(parts.len());
+        for (id, expected_root) in parts {
+            if id.block_id() != handle.id() {
+                return Err(error!(
+                    "Persistent state part {id} does not belong to {}",
+                    handle.id()
+                ));
+            }
+            let root;
+            (root, cells_index) =
+                self.apply_downloaded_persistent_state_part(id, expected_root, cells_index).await?;
+            roots.push(root.repr_hash().clone());
+        }
+        self.apply_persistent_state_header(handle, root_hash, &roots, header_boc).await?;
+        Ok(cells_index)
+    }
+
     async fn apply_persistent_state_header(
         &self,
         handle: &Arc<BlockHandle>,
@@ -1440,6 +1488,11 @@ pub trait EngineOperations: Sync + Send {
     }
 
     // Boot specific operations
+
+    async fn persist_downloaded_state(&self, handle: &Arc<BlockHandle>) -> Result<()> {
+        handle.set_persistent_state();
+        Ok(())
+    }
 
     async fn set_applied(&self, handle: &Arc<BlockHandle>, mc_seq_no: u32) -> Result<bool> {
         unimplemented!()

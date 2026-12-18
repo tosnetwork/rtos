@@ -47,6 +47,7 @@ name = 'hardfork'
 path = 'bin/hardfork.rs'
 
 [dependencies]
+tempfile = '3'
 ahash = "0.8.11"
 anyhow = '1.0'
 async-recursion = '1.1'
@@ -129,7 +130,6 @@ storage = { path = "storage", features = ["integration-test-support"] }
 simplex = { path = "simplex", features = ["integration-test-support"] }
 criterion = { version = "0.5", features = ["html_reports", "async_tokio"] }
 ctor = '0.2'
-tempfile = '3'
 difference = '2.0'
 external-ip = '6.0'
 http-body-util = "0.1"

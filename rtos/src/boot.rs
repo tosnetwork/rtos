@@ -41,7 +41,6 @@ pub(crate) async fn run_cold(
             fail!("Boot zerostate differs from the configured network anchor");
         }
         let handle = download_zerostate(engine, block_id).await?;
-        engine.save_last_applied_mc_block_id(&block_id)?;
         let zero_state = engine.load_state(handle.id()).await?;
         // Before its configuration authorizes any overlay or key-block history.
         admit_initial_state(&zero_state)?;
@@ -64,6 +63,7 @@ pub(crate) async fn run_cold(
                 }
             };
             proof.check_trusted_checkpoint(block_id)?;
+            CHECK!(handle.id() == block_id);
             CHECK!(handle.is_key_block()?);
             return Ok((handle, None, Some(proof)));
         }
@@ -89,7 +89,6 @@ pub(crate) async fn run_cold(
                         .ok_or_else(|| {
                             error!("INTERNAL ERROR: Bad result in store block proof {}", block_id)
                         })?;
-                    engine.save_last_applied_mc_block_id(handle.id())?;
                     break (handle, proof);
                 }
                 Err(err) => log::warn!(
@@ -120,7 +119,6 @@ pub(crate) async fn run_cold(
                                 block_id
                             )
                         })?;
-                    engine.save_last_applied_mc_block_id(handle.id())?;
                     break (handle, proof);
                 }
                 Err(err) => log::warn!(
@@ -138,6 +136,7 @@ pub(crate) async fn run_cold(
         futures_timer::Delay::new(Duration::from_secs(1)).await;
     };
 
+    CHECK!(handle.id() == block_id);
     CHECK!(handle.is_key_block()?);
     Ok((handle, None, Some(proof)))
 }
@@ -375,7 +374,11 @@ pub(crate) async fn download_start_blocks_and_states(
     let mc_state_hash = mc_block.block()?.read_state_update()?.new_hash;
     states_hashes.push(mc_state_hash.clone());
     handles.push(mc_handle.clone());
-    downloads.push((PersistentStatePartId::WholeState(mc_handle.id().clone()), None, None));
+    downloads.push((
+        PersistentStatePartId::WholeState(mc_handle.id().clone()),
+        None,
+        retained_state(mc_handle),
+    ));
 
     // Downloading start blocks of all shardchains
 
@@ -406,7 +409,13 @@ pub(crate) async fn download_start_blocks_and_states(
             let state_hash = block.block()?.read_state_update()?.new_hash;
             states_hashes.push(state_hash.clone());
 
-            if block_id.shard().prefix_len() >= pss_split_depth {
+            if let Some(retained) = retained_state(&handle) {
+                // As the native downloader does for a state already stored,
+                // fetch nothing: a new file would replace the authenticated
+                // one under the same key before it is checked.
+                let id = PersistentStatePartId::WholeState(handle.id().clone());
+                downloads.push((id, None, Some(retained)));
+            } else if block_id.shard().prefix_len() >= pss_split_depth {
                 let id = PersistentStatePartId::WholeState(handle.id().clone());
                 downloads.push((id, None, None));
             } else {
@@ -418,8 +427,7 @@ pub(crate) async fn download_start_blocks_and_states(
                         Some(RETRY_SHARD_STATE_DOWNLOAD),
                     )
                     .await?;
-                let mut bytes = Vec::new();
-                engine.load_persistent_state_to(&head, &mut bytes).await?;
+                let bytes = load_split_state_header(engine, &head).await?;
                 let parts =
                     plan_split_pss_parts(block_id, &state_hash, pss_split_depth, &bytes, &|| {
                         engine.check_stop()
@@ -452,7 +460,7 @@ pub(crate) async fn download_start_blocks_and_states(
         .collect();
 
     // Download states
-    let result = if pss_downloading_threads > 0 && tasks.len() > pss_downloading_threads {
+    if pss_downloading_threads > 0 && tasks.len() > pss_downloading_threads {
         log::info!(
             target: "boot",
             "downloading shardchain states with {} parallel threads (limited by node's config)",
@@ -476,55 +484,21 @@ pub(crate) async fn download_start_blocks_and_states(
             .await
             .map_err(|err| error!("Error while downloading shard state: {}", err))?
     };
-    let mut largest_state_len = 0;
-    let mut largest_cells_count = 0;
-    for (bytes, cells) in &result {
-        largest_state_len = std::cmp::max(largest_state_len, *bytes);
-        largest_cells_count = std::cmp::max(largest_cells_count, *cells);
-    }
     log::info!(target: "boot", "all shardchain states were succesfully downloaded");
 
-    // Parse all states and save to cells db
-    let mut boc_buffer = Arc::new(Vec::with_capacity(largest_state_len));
-    let mut cells_index = Vec::with_capacity(largest_cells_count);
-    let mut part_root_hashes = vec![];
+    // Whole states and split parts can stay on disk during import. Only the
+    // split header needs a contiguous buffer for Merkle proof reconstruction.
+    let mut cells_index = Vec::new();
+    let mut parts = Vec::new();
     let mut handle_index = 0;
-    for ((id, part_hash, _), (_, cells_count)) in downloads.iter().zip(&result) {
-        let mut attempts = 10;
-        let b = loop {
-            if let Some(b) = Arc::get_mut(&mut boc_buffer) {
-                break b;
-            } else if attempts == 0 {
-                fail!(
-                    "INTERNAL ERROR: can't get mut ref for states buffer, refs count: {}",
-                    Arc::strong_count(&boc_buffer)
-                );
-            }
-            log::warn!(
-                "Can't get mut ref for states buffer, refs count: {}",
-                Arc::strong_count(&boc_buffer)
-            );
-            attempts -= 1;
-            tokio::time::sleep(Duration::from_millis(1000)).await;
-        };
-        b.truncate(0);
-        log::info!(target: "boot", "loading state data {}", id);
-        engine.load_persistent_state_to(&id, b).await?;
-
+    for (id, part_hash, _) in &downloads {
         log::info!(target: "boot", "applying state {}", id);
-
-        cells_index.resize(*cells_count, (UInt256::default(), 0));
-        cells_index.fill((UInt256::default(), 0));
 
         if matches!(id, PersistentStatePartId::Part(_, _)) {
             let expected_root = part_hash
                 .as_ref()
                 .ok_or_else(|| error!("No authenticated part root for {}", id))?;
-            let root;
-            (root, cells_index) = engine
-                .apply_persistent_state_part(id, expected_root, boc_buffer.clone(), cells_index)
-                .await?;
-            part_root_hashes.push(root.repr_hash().clone());
+            parts.push((id.clone(), expected_root.clone()));
         } else {
             if handles.is_empty() {
                 fail!("INTERNAL ERROR: no handle for persistent state {}", id);
@@ -548,23 +522,37 @@ pub(crate) async fn download_start_blocks_and_states(
             }
             let state_hash = states_hashes.remove(0);
 
-            if matches!(id, PersistentStatePartId::WholeState(_)) {
-                cells_index = engine
-                    .apply_persistent_state(&handle, &state_hash, boc_buffer.clone(), cells_index)
-                    .await?
-                    .1;
-            } else {
+            if matches!(id, PersistentStatePartId::WholeState(_)) && !parts.is_empty() {
+                fail!("Persistent state parts are missing their split header before {}", id);
+            }
+            if retained_state(handle).is_some() {
+                // The stored state and its file were authenticated by the
+                // import that set both flags; only its root is checked again.
                 engine
-                    .apply_persistent_state_header(
-                        &handle,
+                    .load_state(handle.id())
+                    .await?
+                    .verify_state_root(handle.id(), &state_hash)?;
+            } else if matches!(id, PersistentStatePartId::WholeState(_)) {
+                cells_index = engine
+                    .apply_downloaded_persistent_state(handle, &state_hash, cells_index)
+                    .await?;
+            } else {
+                let header_boc = load_split_state_header(engine, id).await?;
+                cells_index = engine
+                    .apply_downloaded_split_persistent_state(
+                        handle,
                         &state_hash,
-                        &part_root_hashes,
-                        boc_buffer.clone(),
+                        &parts,
+                        Arc::new(header_boc),
+                        cells_index,
                     )
                     .await?;
-                part_root_hashes.clear();
-            };
+                parts.clear();
+            }
         };
+    }
+    if !parts.is_empty() {
+        fail!("Persistent state parts are missing their split header");
     }
 
     // The downloaded masterchain state is admitted before anything is marked
@@ -573,7 +561,7 @@ pub(crate) async fn download_start_blocks_and_states(
 
     // Mark all states as applied
     for handle in handles {
-        handle.set_persistent_state();
+        engine.persist_downloaded_state(&handle).await?;
         engine.set_applied(&handle, mc_handle.id().seq_no()).await?;
     }
 
@@ -584,6 +572,37 @@ pub(crate) async fn download_start_blocks_and_states(
     Ok(())
 }
 
+/// A state that an earlier cold bootstrap imported and flagged persistent
+/// after authenticating its downloaded file. Its download is skipped.
+fn retained_state(handle: &BlockHandle) -> Option<(usize, usize)> {
+    (handle.has_state() && handle.has_persistent_state()).then_some((0, 0))
+}
+
+/// The native in-memory persistent-state parse ceiling. A split-state header
+/// holds only the state above the split depth, far below this bound.
+pub(crate) const MAX_SPLIT_STATE_HEADER_BYTES: u64 = 512 << 20;
+
+/// Reads a downloaded split-state header into memory. The transport admits
+/// files of up to 16 GiB, so the size is checked before any allocation.
+pub(crate) async fn load_split_state_header(
+    engine: &dyn EngineOperations,
+    id: &PersistentStatePartId,
+) -> Result<Vec<u8>> {
+    let size = engine.load_persistent_state_size(id).await?;
+    if size > MAX_SPLIT_STATE_HEADER_BYTES {
+        fail!(
+            "Split state header {id} of {size} bytes exceeds {MAX_SPLIT_STATE_HEADER_BYTES} bytes"
+        );
+    }
+    let mut header = Vec::new();
+    header.try_reserve_exact(usize::try_from(size)?)?;
+    engine.load_persistent_state_to(id, &mut header).await?;
+    if header.len() as u64 != size {
+        fail!("Split state header {id} changed size while it was read");
+    }
+    Ok(header)
+}
+
 /// download zero state and store it
 pub(crate) async fn download_zerostate(
     engine: &dyn EngineOperations,
@@ -591,8 +610,12 @@ pub(crate) async fn download_zerostate(
 ) -> Result<Arc<BlockHandle>> {
     if let Some(handle) = engine.load_block_handle(block_id)? {
         if handle.has_state() {
+            CHECK!(handle.id() == block_id);
             let state = engine.load_state(block_id).await?;
             state.verify_zerostate(block_id)?;
+            if !handle.is_applied() {
+                engine.set_applied(&handle, 0).await?;
+            }
             return Ok(handle);
         }
     }
@@ -609,8 +632,8 @@ pub(crate) async fn download_zerostate(
                 }
                 log::info!(target: "boot", "zero state {} received", block_id);
                 let (_, handle) = engine.store_zerostate(state, &state_bytes).await?;
+                CHECK!(handle.id() == block_id);
                 engine.set_applied(&handle, 0).await?;
-                engine.save_last_applied_mc_block_id(handle.id())?;
                 return Ok(handle);
             }
             Err(err) => log::warn!(target: "boot", "download_zerostate error: {}", err),
@@ -659,7 +682,6 @@ pub(crate) async fn download_and_check_key_block_proof(
                 if handle.id() != block_id {
                     fail!("Stored key-block handle identity mismatch");
                 }
-                engine.save_last_applied_mc_block_id(handle.id())?;
                 return Ok((handle, next));
             }
             Err(err) => {

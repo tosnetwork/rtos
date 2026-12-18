@@ -563,12 +563,7 @@ impl EngineOperations for Engine {
     }
 
     fn save_last_applied_mc_block_id(&self, id: &BlockIdExt) -> Result<()> {
-        self.set_last_applied_mc_seqno(id.seq_no());
-        if let Ok(Some(handle)) = self.load_block_handle(id) {
-            let diff = self.now() as i64 - handle.gen_utime() as i64;
-            metrics::gauge!("rtos_node_engine_timediff_seconds").set(diff as f64);
-            metrics::gauge!("rtos_node_engine_last_mc_block_utime").set(handle.gen_utime() as f64);
-        }
+        self.update_masterchain_head_metrics(id);
         self.db().save_full_node_state(LAST_APPLIED_MC_BLOCK, id)?;
         self.recheck_lite_queries_after_archive_stall();
         Ok(())
@@ -579,11 +574,7 @@ impl EngineOperations for Engine {
     }
 
     fn save_shard_client_mc_block_id(&self, id: &BlockIdExt) -> Result<()> {
-        metrics::gauge!("rtos_node_engine_shards_mc_seqno").set(id.seq_no() as f64);
-        if let Ok(Some(handle)) = self.load_block_handle(id) {
-            let diff = self.now() as i64 - handle.gen_utime() as i64;
-            metrics::gauge!("rtos_node_engine_shards_timediff_seconds").set(diff as f64);
-        }
+        self.update_shard_client_head_metrics(id);
         self.db().save_full_node_state(SHARD_CLIENT_MC_BLOCK, id)?;
         self.recheck_lite_queries_after_archive_stall();
         Ok(())
@@ -917,6 +908,37 @@ impl EngineOperations for Engine {
         cells_index: Vec<(UInt256, u16)>,
     ) -> Result<(Cell, Vec<(UInt256, u16)>)> {
         self.shard_states_keeper().store_state_part(id, expected_root, data, cells_index).await
+    }
+
+    async fn apply_downloaded_persistent_state(
+        &self,
+        handle: &Arc<BlockHandle>,
+        root_hash: &UInt256,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        self.shard_states_keeper().store_downloaded_state(handle, root_hash, cells_index).await
+    }
+
+    async fn apply_downloaded_persistent_state_part(
+        &self,
+        id: &PersistentStatePartId,
+        expected_root: &UInt256,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<(Cell, Vec<(UInt256, u16)>)> {
+        self.shard_states_keeper().read_downloaded_state(id, expected_root, cells_index).await
+    }
+
+    async fn apply_downloaded_split_persistent_state(
+        &self,
+        handle: &Arc<BlockHandle>,
+        root_hash: &UInt256,
+        parts: &[(PersistentStatePartId, UInt256)],
+        header_boc: Arc<Vec<u8>>,
+        cells_index: Vec<(UInt256, u16)>,
+    ) -> Result<Vec<(UInt256, u16)>> {
+        self.shard_states_keeper()
+            .store_downloaded_split_state(handle, root_hash, parts, header_boc, cells_index)
+            .await
     }
 
     async fn apply_persistent_state_header(
@@ -1355,6 +1377,10 @@ impl EngineOperations for Engine {
                 }
             }
         });
+    }
+
+    async fn persist_downloaded_state(&self, handle: &Arc<BlockHandle>) -> Result<()> {
+        self.db().store_persistent_state_flag(handle).await
     }
 
     async fn set_applied(&self, handle: &Arc<BlockHandle>, mc_seq_no: u32) -> Result<bool> {

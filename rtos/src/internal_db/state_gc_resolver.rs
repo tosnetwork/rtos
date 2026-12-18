@@ -10,12 +10,11 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::{engine_traits::EngineOperations, shard_state::ShardStateStuff};
-use adnl::common::add_unbound_object_to_map_with_update;
 use rtos_block::{fail, BlockIdExt, Result, ShardIdent};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, OnceLock,
     },
 };
@@ -82,9 +81,7 @@ impl FloorBoundary {
 }
 
 pub struct AllowStateGcSmartResolver {
-    last_processed_block: AtomicU32,
-    min_ref_mc_block: AtomicU32,
-    min_actual_ss: lockfree::map::Map<ShardIdent, AtomicU32>,
+    live: parking_lot::RwLock<GcProgress>,
     life_time_sec: u64,
     repair_protection: Option<std::sync::Arc<storage::repair_protection::RepairProtection>>,
     pinned_roots: parking_lot::RwLock<HashMap<BlockIdExt, u32>>,
@@ -106,8 +103,12 @@ pub struct AllowStateGcSmartResolver {
 /// GC boundaries derived from masterchain progress.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct GcProgress {
+    last_processed_block: u32,
     min_ref_mc_block: u32,
     min_actual_ss: HashMap<ShardIdent, u32>,
+    // During cold catch-up only the shard boundary uses the durable floor.
+    // Keep the masterchain cache boundary at the actual min-ref.
+    shard_floor: Option<FloorBoundary>,
 }
 
 impl AllowStateGcSmartResolver {
@@ -130,15 +131,13 @@ impl AllowStateGcSmartResolver {
     /// cycle commits it.
     #[cfg(test)]
     pub(crate) fn test_advance_live_mc_boundary(&self, min: u32) {
-        self.min_ref_mc_block.store(min, Ordering::Release);
+        self.live.write().min_ref_mc_block = min;
         self.test_expired.store(true, Ordering::Release);
     }
 
     pub fn new(life_time_sec: u64) -> Self {
         Self {
-            last_processed_block: AtomicU32::new(0),
-            min_ref_mc_block: AtomicU32::new(0),
-            min_actual_ss: lockfree::map::Map::new(),
+            live: parking_lot::RwLock::new(GcProgress::default()),
             life_time_sec,
             repair_protection: None,
             pinned_roots: parking_lot::RwLock::new(HashMap::new()),
@@ -151,17 +150,6 @@ impl AllowStateGcSmartResolver {
             order: OnceLock::new(),
             #[cfg(test)]
             test_expired: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    fn live_progress(&self) -> GcProgress {
-        GcProgress {
-            min_ref_mc_block: self.min_ref_mc_block.load(Ordering::Acquire),
-            min_actual_ss: self
-                .min_actual_ss
-                .iter()
-                .map(|kv| (kv.key().clone(), kv.val().load(Ordering::Acquire)))
-                .collect(),
         }
     }
 
@@ -190,6 +178,12 @@ impl AllowStateGcSmartResolver {
         *self.floor.write() = Some(boundary);
     }
 
+    /// Withdraws the published floor; in floor mode nothing is deleted
+    /// until a floor is published again.
+    pub(crate) fn withdraw_floor(&self) {
+        *self.floor.write() = None;
+    }
+
     #[cfg(test)]
     pub(crate) fn published_floor(&self) -> Option<FloorBoundary> {
         self.floor.read().clone()
@@ -205,67 +199,69 @@ impl AllowStateGcSmartResolver {
         engine: &dyn EngineOperations,
     ) -> Result<bool> {
         let seqno = mc_block_id.seq_no();
-        if seqno <= self.last_processed_block.fetch_max(seqno, Ordering::Relaxed) {
+        if seqno <= self.live.read().last_processed_block {
             return Ok(false);
         }
 
         let mc_state = engine.load_state(mc_block_id).await?;
-        let new_min_ref_mc_seqno = mc_state.state()?.min_ref_mc_seqno();
-        let old_min_ref_mc_seqno =
-            self.min_ref_mc_block.fetch_max(new_min_ref_mc_seqno, Ordering::Relaxed);
-
-        log::trace!(
-            "AllowStateGcSmartResolver::advance:  new_min_ref_mc_seqno {}  old_min_ref_mc_seqno {}",
-            new_min_ref_mc_seqno,
-            old_min_ref_mc_seqno,
-        );
-
-        if new_min_ref_mc_seqno > old_min_ref_mc_seqno {
-            log::debug!(
-                "AllowStateGcSmartResolver::advance: updated min_ref_mc_block {} -> {}, mc_block_id: {}",
-                old_min_ref_mc_seqno, new_min_ref_mc_seqno, mc_block_id,
-            );
-
-            let min_mc_state =
-                engine.load_state(&mc_state.find_block_id(new_min_ref_mc_seqno)?).await?;
-            let top_blocks = min_mc_state.shard_hashes()?.top_blocks_all()?;
-            let mut actual_shardes = HashSet::new();
-            for id in top_blocks {
-                add_unbound_object_to_map_with_update(
-                    &self.min_actual_ss,
-                    id.shard().clone(),
-                    |found| {
-                        if let Some(a) = found {
-                            let old_val = a.fetch_max(id.seq_no(), Ordering::Relaxed);
-                            if old_val != id.seq_no() {
-                                log::debug!(
-                                "AllowStateGcSmartResolver::advance: updated min actual state for shard {}: {} -> {}",
-                                id.shard(), old_val, id.seq_no()
-                            );
-                            }
-                            Ok(None)
-                        } else {
-                            log::debug!(
-                            "AllowStateGcSmartResolver::advance: added min actual state for shard {}: {}",
-                            id.shard(), id.seq_no()
-                        );
-                            Ok(Some(AtomicU32::new(id.seq_no())))
-                        }
-                    },
-                )?;
-                actual_shardes.insert(id.shard().clone());
+        let min_ref = mc_state.state()?.min_ref_mc_seqno();
+        // A cold node starts state custody at the durable GC floor. It need
+        // not have a prior min-ref state, even when its block ID is known.
+        // At the floor and above, read and verify the exact history as usual.
+        let trusted_floor = engine.validator_cleanup_floor();
+        let floor = trusted_floor
+            .as_ref()
+            .map(|(_, guard)| guard.state())
+            .filter(|floor| min_ref < floor.seq_no());
+        let floor_seqno = floor.map(ShardStateStuff::seq_no);
+        {
+            let mut progress = self.live.write();
+            if seqno <= progress.last_processed_block {
+                return Ok(false);
             }
-
-            for kv in self.min_actual_ss.iter() {
-                if !actual_shardes.contains(kv.key()) {
-                    self.min_actual_ss.remove(kv.key());
-                    log::debug!("AllowStateGcSmartResolver::advance: removed shard {}", kv.key());
-                }
+            if min_ref <= progress.min_ref_mc_block
+                && progress.shard_floor.as_ref().map(|floor| floor.seqno) == floor_seqno
+            {
+                progress.last_processed_block = seqno;
+                return Ok(false);
             }
-            Ok(true)
-        } else {
-            Ok(false)
         }
+
+        let (shard_floor, top_blocks) = if let Some(floor) = floor {
+            (Some(FloorBoundary::from_state(floor)?), Vec::new())
+        } else {
+            let min_state = if min_ref == seqno {
+                mc_state
+            } else {
+                engine.load_state(&mc_state.find_block_id(min_ref)?).await?
+            };
+            (None, min_state.shard_hashes()?.top_blocks_all()?)
+        };
+
+        // Publish the head, min-ref and shard tips together, once every
+        // fallible read is complete. An error leaves the same head retryable.
+        let mut progress = self.live.write();
+        if seqno <= progress.last_processed_block {
+            return Ok(false);
+        }
+        let min_actual_ss = top_blocks
+            .into_iter()
+            .map(|id| {
+                let previous = progress.min_actual_ss.get(id.shard()).copied().unwrap_or(0);
+                (id.shard().clone(), id.seq_no().max(previous))
+            })
+            .collect();
+        log::debug!(
+            "State cache GC: MC {mc_block_id}, min-ref {} -> {min_ref}, shard floor {floor_seqno:?}",
+            progress.min_ref_mc_block,
+        );
+        *progress = GcProgress {
+            last_processed_block: seqno,
+            min_ref_mc_block: min_ref.max(progress.min_ref_mc_block),
+            min_actual_ss,
+            shard_floor,
+        };
+        Ok(true)
     }
 
     pub fn pin_state(&self, block_id: &BlockIdExt, saved_at: u64, gc_utime: u64) -> Result<bool> {
@@ -355,13 +351,16 @@ impl AllowStateGcSmartResolver {
         if self.durable_gate.load(Ordering::Acquire) {
             return Ok(Self::progress_allows(&self.committed.read(), block_id));
         }
-        Ok(Self::progress_allows(&self.live_progress(), block_id))
+        Ok(Self::progress_allows(&self.live.read(), block_id))
     }
 
     fn progress_allows(progress: &GcProgress, block_id: &BlockIdExt) -> bool {
         if block_id.shard().is_masterchain() {
             // The zerostate is always needed.
             return block_id.seq_no() != 0 && block_id.seq_no() < progress.min_ref_mc_block;
+        }
+        if let Some(floor) = &progress.shard_floor {
+            return floor.allows(block_id);
         }
         if let Some(min_actual) = progress.min_actual_ss.get(block_id.shard()) {
             return block_id.seq_no() < *min_actual;
@@ -398,7 +397,7 @@ impl AllowStateGcResolver for AllowStateGcSmartResolver {
             return None;
         }
         let ticket = self.next_ticket.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        *self.staged.lock() = Some((ticket, self.live_progress()));
+        *self.staged.lock() = Some((ticket, self.live.read().clone()));
         Some(ticket)
     }
 
@@ -427,6 +426,135 @@ mod durable_progress_tests {
             Default::default(),
             Default::default(),
         )
+    }
+
+    #[derive(Default)]
+    struct History {
+        floor: Option<Arc<ShardStateStuff>>,
+        states: parking_lot::RwLock<HashMap<BlockIdExt, Arc<ShardStateStuff>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl EngineOperations for History {
+        fn validator_cleanup_floor(
+            &self,
+        ) -> Option<(BlockIdExt, crate::shard_states_keeper::PinnedShardStateGuard)> {
+            let state = self.floor.as_ref()?;
+            Some((
+                state.block_id().clone(),
+                crate::shard_states_keeper::PinnedShardStateGuard::from_owned_test_state(
+                    state.clone(),
+                ),
+            ))
+        }
+
+        async fn load_state(&self, id: &BlockIdExt) -> Result<Arc<ShardStateStuff>> {
+            self.states
+                .read()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| rtos_block::error!("Missing masterchain state {id}"))
+        }
+    }
+
+    fn mc_state(
+        id: &BlockIdExt,
+        min_ref: u32,
+        prev: Option<&BlockIdExt>,
+        shard_top: u32,
+    ) -> Result<Arc<ShardStateStuff>> {
+        use rtos_block::{
+            ExtBlkRef, HashmapAugType, KeyExtBlkRef, KeyMaxLt, McStateExtra, ShardStateUnsplit,
+        };
+        let mut header = ShardStateUnsplit::with_ident(ShardIdent::masterchain());
+        header.set_seq_no(id.seq_no());
+        header.set_min_ref_mc_seqno(min_ref);
+        let mut extra = McStateExtra::default();
+        extra.shards.add_workchain(0, id.seq_no(), Default::default(), Default::default())?;
+        extra.shards.update_shard(&ShardIdent::with_workchain_id(0)?, |mut desc| {
+            desc.seq_no = shard_top;
+            Ok(desc)
+        })?;
+        if let Some(prev) = prev {
+            let reference = KeyExtBlkRef {
+                key: false,
+                blk_ref: ExtBlkRef {
+                    end_lt: 0,
+                    seq_no: prev.seq_no(),
+                    root_hash: prev.root_hash().clone(),
+                    file_hash: prev.file_hash().clone(),
+                },
+            };
+            extra.prev_blocks.set(
+                &prev.seq_no(),
+                &reference,
+                &KeyMaxLt { key: false, max_end_lt: 0 },
+            )?;
+        }
+        header.write_custom(Some(&extra))?;
+        ShardStateStuff::from_state(
+            id.clone(),
+            header,
+            #[cfg(feature = "telemetry")]
+            &crate::collator_test_bundle::create_engine_telemetry(),
+            &crate::collator_test_bundle::create_engine_allocated(),
+        )
+    }
+
+    #[tokio::test]
+    async fn cold_cache_gc_uses_floor_tips_but_retries_exact_history() -> Result<()> {
+        let resolver = AllowStateGcSmartResolver::new(0);
+        let floor_id = mc(564910);
+        let old_id = mc(564906);
+        let floor = mc_state(&floor_id, old_id.seq_no(), Some(&old_id), 42)?;
+        let history = History { floor: Some(floor.clone()), ..Default::default() };
+        history.states.write().insert(floor_id.clone(), floor.clone());
+
+        assert!(resolver.advance(&floor_id, &history).await?);
+        let allows = |id| AllowStateGcResolver::allow_state_gc(&resolver, &id, 0, 0);
+        let shard_id = |seq, wc| {
+            BlockIdExt::with_params(
+                ShardIdent::with_workchain_id(wc).unwrap(),
+                seq,
+                Default::default(),
+                Default::default(),
+            )
+        };
+        assert!(allows(shard_id(41, 0))?);
+        assert!(!allows(shard_id(42, 0))?);
+        assert!(!allows(shard_id(41, 1))?);
+        assert!(!allows(mc(0))?);
+        assert!(!allows(old_id)?);
+        assert!(!allows(floor_id.clone())?);
+
+        let next_id = mc(564911);
+        let next = mc_state(&next_id, floor_id.seq_no(), Some(&floor_id), 50)?;
+        history.states.write().insert(next_id.clone(), next);
+        let before = resolver.live.read().clone();
+        history.states.write().remove(&floor_id);
+        // An exact reference at the floor still reports missing history. The
+        // pinned floor cannot hide an error in the ordinary read path.
+        assert!(resolver.advance(&next_id, &history).await.is_err());
+        assert_eq!(*resolver.live.read(), before);
+        history.states.write().insert(floor_id.clone(), floor.clone());
+        assert!(resolver.advance(&next_id, &history).await?);
+        assert!(allows(mc(564906))?);
+        assert!(!allows(shard_id(42, 0))?);
+        assert!(!resolver.advance(&next_id, &history).await?);
+
+        let head_id = mc(564913);
+        let required = mc(564912);
+        let head = mc_state(&head_id, required.seq_no(), Some(&required), 70)?;
+        history.states.write().insert(head_id.clone(), head);
+        let before = resolver.live.read().clone();
+        assert!(resolver.advance(&head_id, &history).await.is_err());
+        assert_eq!(*resolver.live.read(), before);
+        let required_state = mc_state(&required, 0, None, 45)?;
+        history.states.write().insert(required, required_state);
+        assert!(resolver.advance(&head_id, &history).await?);
+        assert!(allows(shard_id(44, 0))?);
+        assert!(!allows(shard_id(45, 0))?);
+        Ok(())
     }
 
     /// Gated decisions use only committed progress, and commit installs the
