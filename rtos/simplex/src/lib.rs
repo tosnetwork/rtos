@@ -621,13 +621,8 @@ impl Default for SessionOptions {
 
 impl SessionOptions {
     pub(crate) fn validate_carrier(wire: rtos_api::WireProfile, version: u32) -> Result<()> {
-        // Param29 is independent of the Param30 Simplex protocol. The native
-        // T0 candidate carrier uses version 5, including CRC32 collated data.
-        if version <= 1 || (wire == rtos_api::WireProfile::T0 && version == 5) {
-            Ok(())
-        } else {
-            fail!("Unsupported Simplex carrier version {version} for {wire:?}")
-        }
+        // Param29 is independent of the Param30 Simplex protocol.
+        wire.check_carrier_version(version)
     }
     /// Validate options and return error if invalid
     pub fn validate(&self) -> Result<()> {
