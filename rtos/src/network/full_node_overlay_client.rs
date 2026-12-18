@@ -52,7 +52,8 @@ use rtos_api::{
 };
 use rtos_block::{
     boc_compression::{
-        boc_decompress_bounded, boc_decompression_needs_state, BocDecompressionLimits,
+        boc_decompress_bounded, boc_decompression_needs_state, boc_decompression_precheck,
+        BocDecompressionLimits,
     },
     error, fail, lz4_decompress, read_boc, sha256_digest, write_boc, BlockIdExt, BlockProof,
     BocFlags, BocWriter, Cell, Deserializable, KeyId, KeyOption, Lz4DecompressMode, MerkleProof,
@@ -178,6 +179,14 @@ fn v2_predecessors_from_root(id: &BlockIdExt, root: Cell) -> Result<Vec<BlockIdE
     Ok(construct_and_check_prev_stuff(&virtual_block, id, false)?.1.prev)
 }
 
+fn v2_decompression_limits(limits: NetworkDownloadLimits) -> BocDecompressionLimits {
+    BocDecompressionLimits {
+        bytes: limits.expanded_bytes,
+        cells: limits.boc_cells,
+        depth: limits.boc_depth,
+    }
+}
+
 fn expand_v2_block(
     response: DataFullCompressedV2,
     state: Option<&Cell>,
@@ -199,15 +208,8 @@ fn expand_v2_block(
             encoded.len().div_ceil(64) + expanded.div_ceil(64),
         )?;
     }
-    let roots = boc_decompress_bounded(
-        &response.block_compressed,
-        BocDecompressionLimits {
-            bytes: limits.expanded_bytes,
-            cells: limits.boc_cells,
-            depth: limits.boc_depth,
-        },
-        state,
-    )?;
+    let roots =
+        boc_decompress_bounded(&response.block_compressed, v2_decompression_limits(limits), state)?;
     let [root]: [Cell; 1] =
         roots.try_into().map_err(|_| error!("Compressed V2 requires one block root"))?;
     if root.level() != 0 || root.repr_hash() != response.id.root_hash() {
@@ -1341,7 +1343,20 @@ impl FullNodeOverlayClient {
         if let Some(history) = history {
             return Self::expand_history_v2_response(engine, response, limits, history).await;
         }
-        if !boc_decompression_needs_state(&response.block_compressed)? {
+        // Everything checkable without state is checked before any state is
+        // read: the sizes, the compressed header and the proof's predecessors.
+        let header = tokio::task::block_in_place(|| {
+            NetworkDownloadLimits::check_bytes(response.proof.len(), limits.proof_bytes)?;
+            NetworkDownloadLimits::check_bytes(
+                response.block_compressed.len(),
+                limits.response_bytes,
+            )?;
+            boc_decompression_precheck(&response.block_compressed, v2_decompression_limits(limits))
+        })?;
+        if header.roots.is_some_and(|roots| roots != 1) {
+            fail!("Compressed V2 requires one block root");
+        }
+        if !header.needs_state {
             return tokio::task::block_in_place(|| expand_v2_block(response, None, limits, None));
         }
         let predecessors = tokio::task::block_in_place(|| v2_predecessors(&response, limits))?;
@@ -1350,8 +1365,11 @@ impl FullNodeOverlayClient {
         {
             fail!("Compressed V2 reply has a different predecessor");
         }
+        // As the native wait_state_by_prev_blocks, the wait is bounded. It
+        // only waits for local state: a spawned predecessor download would
+        // outlive that bound, and every retry would start another.
         let timeout_ms = if previous.is_some() { 5_000 } else { 10_000 };
-        let load = |id| Self::load_v2_predecessor(engine, id, timeout_ms, previous.is_none());
+        let load = |id| Self::load_v2_predecessor(engine, id, timeout_ms);
         tokio::time::timeout(Duration::from_millis(timeout_ms), async {
             match predecessors.as_slice() {
                 [previous] => {
@@ -1380,12 +1398,11 @@ impl FullNodeOverlayClient {
         engine: &Arc<dyn EngineOperations>,
         id: &BlockIdExt,
         timeout_ms: u64,
-        allow_block_downloading: bool,
     ) -> Result<crate::shard_states_keeper::PinnedShardStateGuard> {
         match engine.load_and_pin_state(id).await {
             Ok(state) => Ok(state),
             Err(_) => {
-                engine.clone().wait_state(id, Some(timeout_ms), allow_block_downloading).await?;
+                engine.clone().wait_state(id, Some(timeout_ms), false).await?;
                 engine.load_and_pin_state(id).await
             }
         }
@@ -2673,6 +2690,110 @@ mod bounded_download_tests {
             .downcast_ref::<adnl::ResponseLimitExceeded>()
             .is_some());
         assert!(check_lz4_expansion(&[0xf0, 255], 4096).is_err());
+    }
+
+    /// Records every predecessor state access; no local state exists.
+    #[derive(Default)]
+    struct StateProbe {
+        pins: std::sync::Mutex<Vec<BlockIdExt>>,
+        waits: std::sync::Mutex<Vec<(BlockIdExt, bool)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl EngineOperations for StateProbe {
+        async fn load_and_pin_state(
+            &self,
+            id: &BlockIdExt,
+        ) -> Result<crate::shard_states_keeper::PinnedShardStateGuard> {
+            self.pins.lock().unwrap().push(id.clone());
+            fail!("No local state for {id}")
+        }
+
+        async fn wait_state(
+            self: Arc<Self>,
+            id: &BlockIdExt,
+            _: Option<u64>,
+            allow_block_downloading: bool,
+        ) -> Result<Arc<ShardStateStuff>> {
+            self.waits.lock().unwrap().push((id.clone(), allow_block_downloading));
+            fail!("No local state for {id}")
+        }
+    }
+
+    /// A state-assisted V2 reply with a valid proof and a truncated compressed
+    /// header fails before any predecessor state is touched, so it can start no
+    /// predecessor download; a well-formed header reads local state only.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn truncated_v2_header_starts_no_predecessor_download() {
+        let zero = include_bytes!("../startup_sync/testdata/zerostate.boc");
+        let block = include_bytes!("../startup_sync/testdata/mc1-block.boc");
+        let proof = include_bytes!("../startup_sync/testdata/mc1-proof.boc");
+        let block_id = |seqno, boc: &[u8]| {
+            BlockIdExt::with_params(
+                ShardIdent::masterchain(),
+                seqno,
+                rtos_block::read_single_root_boc(boc).unwrap().repr_hash().clone(),
+                rtos_block::UInt256::calc_file_hash(boc),
+            )
+        };
+        let (predecessor, id) = (block_id(0, zero), block_id(1, block));
+        let probe = Arc::new(StateProbe::default());
+        let engine: Arc<dyn EngineOperations> = probe.clone();
+        let reply = |block_compressed: Vec<u8>| {
+            DataFull::TonNode_DataFullCompressedV2(DataFullCompressedV2 {
+                id: id.clone(),
+                proof: proof.to_vec(),
+                block_compressed,
+                ..Default::default()
+            })
+        };
+        let root = rtos_block::read_single_root_boc(block).unwrap();
+        let mut well_formed = rtos_block::boc_compression::boc_compress(
+            vec![root],
+            rtos_block::boc_compression::CompressionAlgorithm::ImprovedStructureLZ4,
+        )
+        .unwrap();
+        well_formed[0] = 2;
+        let mut truncated_payload = well_formed.clone();
+        truncated_payload.truncate(well_formed.len() / 2);
+        for truncated in [vec![2], vec![2, 0, 0, 0], vec![2, 0, 0, 0, 64, 0xf0], truncated_payload]
+        {
+            let len = truncated.len();
+            let result = FullNodeOverlayClient::expand_v2_response(
+                &engine,
+                reply(truncated),
+                Some(&id),
+                None,
+                ordinary_full_block_limits(),
+                None,
+            )
+            .await;
+            assert!(result.is_err(), "a {len}-byte truncated header was accepted");
+            assert!(probe.pins.lock().unwrap().is_empty(), "{len} bytes: state read");
+            assert!(probe.waits.lock().unwrap().is_empty(), "{len} bytes: state wait");
+        }
+
+        let result = FullNodeOverlayClient::expand_v2_response(
+            &engine,
+            reply(well_formed),
+            Some(&id),
+            None,
+            ordinary_full_block_limits(),
+            None,
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(*probe.pins.lock().unwrap(), [predecessor.clone()]);
+        assert!(
+            probe
+                .waits
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(id, download)| id == &predecessor && !download),
+            "the predecessor wait may start a download: {:?}",
+            probe.waits.lock().unwrap()
+        );
     }
 }
 

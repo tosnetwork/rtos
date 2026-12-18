@@ -141,6 +141,42 @@ pub fn boc_decompression_needs_state(compressed: &[u8]) -> Result<bool> {
     }
 }
 
+/// What a compressed BOC declares before any predecessor state is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BocCompressedHeader {
+    pub needs_state: bool,
+    /// The declared root count; the baseline format declares none up front.
+    pub roots: Option<usize>,
+}
+
+/// Checks everything of a compressed BOC that needs no predecessor state:
+/// the algorithm, the outer length header, the LZ4 payload and, for the
+/// improved structure, the stream header. A caller that must fetch the
+/// predecessor state checks this first, so a malformed reply costs no state
+/// access.
+pub fn boc_decompression_precheck(
+    compressed: &[u8],
+    limits: BocDecompressionLimits,
+) -> Result<BocCompressedHeader> {
+    if limits.bytes == 0 {
+        fail!("Can't decompress empty data");
+    }
+    let Some((&algorithm, payload)) = compressed.split_first() else {
+        fail!("BOC decompression failed: empty input");
+    };
+    match algorithm {
+        0 => Ok(BocCompressedHeader { needs_state: false, roots: None }),
+        1 | 2 => {
+            let serialized = decompress_improved_outer(payload, limits)?;
+            let mut reader = BitSliceReader::new(&serialized);
+            let (root_indexes, _) =
+                read_improved_stream_header(&mut reader, serialized.len(), limits)?;
+            Ok(BocCompressedHeader { needs_state: algorithm == 2, roots: Some(root_indexes.len()) })
+        }
+        any => fail!("Invalid compression algorithm {}", any),
+    }
+}
+
 /// Limits applied before constructing a compressed cell graph.
 #[derive(Clone, Copy)]
 pub struct BocDecompressionLimits {
@@ -803,30 +839,11 @@ pub fn boc_decompress_improved_structure_lz4(
     decompress_improved_structure(&compressed, BocDecompressionLimits::native(max_size), None)
 }
 
-fn decompress_improved_structure(
-    compressed: &[u8],
-    limits: BocDecompressionLimits,
-    predecessor_state: Option<&Cell>,
-) -> Result<Vec<Cell>> {
-    // Maximum cell data length in bits (TOS limit)
-    const K_MAX_CELL_DATA_LENGTH_BITS: usize = 1024;
+/// Section 1 of the improved structure: the 4-byte big-endian expanded size
+/// and the LZ4 payload, expanded to exactly that size.
+fn decompress_improved_outer(compressed: &[u8], limits: BocDecompressionLimits) -> Result<Vec<u8>> {
     // Size of decompressed length header
     const K_DECOMPRESSED_SIZE_BYTES: usize = 4;
-
-    // ========================================================================
-    // SECTION 1: Outer Wrapper
-    // ========================================================================
-    // Wire format:
-    //   +----------------+------------------+
-    //   | 4 bytes BE     | Variable length  |
-    //   | decompressed   | LZ4 payload      |
-    //   | size           |                  |
-    //   +----------------+------------------+
-    //
-    // C++ equivalent:
-    //   size_t decompressed_size = td::BitSlice(compressed.ubegin(), kSizeBits).bits().get_uint(kSizeBits);
-    //   TRY_RESULT(serialized, td::lz4_decompress(compressed, decompressed_size));
-    // ========================================================================
     if compressed.len() < K_DECOMPRESSED_SIZE_BYTES {
         fail!("BOC decompression failed: input too small for header");
     }
@@ -844,33 +861,15 @@ fn decompress_improved_structure(
         fail!("BOC decompression failed: decompressed size mismatch");
     }
 
-    // ========================================================================
-    // SECTION 2: Initialize Bit Reader
-    // ========================================================================
-    // The inner stream is a MSB-first bitstream.
-    // C++ equivalent: td::BitSlice bit_reader(serialized.as_slice().ubegin(), serialized.size() * 8);
-    // ========================================================================
-    let mut reader = BitSliceReader::new(&serialized);
-    let orig_size_bits = serialized.len() * 8;
+    Ok(serialized)
+}
 
-    // ========================================================================
-    // SECTION 3: Stream Header
-    // ========================================================================
-    // Wire format:
-    //   +-------------+---------------------------+-------------+
-    //   | 32 bits     | 32 bits × root_count      | 32 bits     |
-    //   | root_count  | root_indexes[]            | node_count  |
-    //   +-------------+---------------------------+-------------+
-    //
-    // - root_count: Number of root cells in the BOC
-    // - root_indexes[]: Topological rank of each root (0-indexed)
-    // - node_count: Total number of unique cells in the DAG
-    //
-    // C++ equivalent:
-    //   TRY_RESULT(root_count, read_uint(bit_reader, 32));
-    //   for (int i = 0; i < root_count; ++i) { TRY_RESULT_ASSIGN(root_indexes[i], read_uint(...)); }
-    //   TRY_RESULT(node_count, read_uint(bit_reader, 32));
-    // ========================================================================
+/// Section 3 of the improved structure: root indexes and the node count.
+fn read_improved_stream_header(
+    reader: &mut BitSliceReader<'_>,
+    decompressed_size: usize,
+    limits: BocDecompressionLimits,
+) -> Result<(Vec<usize>, usize)> {
     let root_count = reader.read_uint(32)? as usize;
     if root_count < 1 {
         fail!("BOC decompression failed: invalid root count");
@@ -902,6 +901,64 @@ fn decompress_improved_structure(
             fail!("BOC decompression failed: invalid root index");
         }
     }
+    Ok((root_indexes, node_count))
+}
+
+fn decompress_improved_structure(
+    compressed: &[u8],
+    limits: BocDecompressionLimits,
+    predecessor_state: Option<&Cell>,
+) -> Result<Vec<Cell>> {
+    // Maximum cell data length in bits (TOS limit)
+    const K_MAX_CELL_DATA_LENGTH_BITS: usize = 1024;
+
+    // ========================================================================
+    // SECTION 1: Outer Wrapper
+    // ========================================================================
+    // Wire format:
+    //   +----------------+------------------+
+    //   | 4 bytes BE     | Variable length  |
+    //   | decompressed   | LZ4 payload      |
+    //   | size           |                  |
+    //   +----------------+------------------+
+    //
+    // C++ equivalent:
+    //   size_t decompressed_size = td::BitSlice(compressed.ubegin(), kSizeBits).bits().get_uint(kSizeBits);
+    //   TRY_RESULT(serialized, td::lz4_decompress(compressed, decompressed_size));
+    // ========================================================================
+    let serialized = decompress_improved_outer(compressed, limits)?;
+    let decompressed_size = serialized.len();
+
+    // ========================================================================
+    // SECTION 2: Initialize Bit Reader
+    // ========================================================================
+    // The inner stream is a MSB-first bitstream.
+    // C++ equivalent: td::BitSlice bit_reader(serialized.as_slice().ubegin(), serialized.size() * 8);
+    // ========================================================================
+    let mut reader = BitSliceReader::new(&serialized);
+    let orig_size_bits = serialized.len() * 8;
+
+    // ========================================================================
+    // SECTION 3: Stream Header
+    // ========================================================================
+    // Wire format:
+    //   +-------------+---------------------------+-------------+
+    //   | 32 bits     | 32 bits × root_count      | 32 bits     |
+    //   | root_count  | root_indexes[]            | node_count  |
+    //   +-------------+---------------------------+-------------+
+    //
+    // - root_count: Number of root cells in the BOC
+    // - root_indexes[]: Topological rank of each root (0-indexed)
+    // - node_count: Total number of unique cells in the DAG
+    //
+    // C++ equivalent:
+    //   TRY_RESULT(root_count, read_uint(bit_reader, 32));
+    //   for (int i = 0; i < root_count; ++i) { TRY_RESULT_ASSIGN(root_indexes[i], read_uint(...)); }
+    //   TRY_RESULT(node_count, read_uint(bit_reader, 32));
+    // ========================================================================
+    let (root_indexes, node_count) =
+        read_improved_stream_header(&mut reader, decompressed_size, limits)?;
+    let root_count = root_indexes.len();
 
     // ========================================================================
     // SECTION 4: Per-Node Metadata Arrays

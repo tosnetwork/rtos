@@ -1395,3 +1395,28 @@ fn native_stateful_merkle_update_reconstructs_the_canonical_boc() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn precheck_reads_only_what_needs_no_state() -> Result<()> {
+    let mut builder = BuilderData::new();
+    builder.append_u32(0xdead_beef)?;
+    let root = builder.into_cell()?;
+    let limits = BocDecompressionLimits::native(1 << 20);
+    let improved = boc_compress(vec![root.clone()], CompressionAlgorithm::ImprovedStructureLZ4)?;
+    let header = boc_decompression_precheck(&improved, limits)?;
+    assert_eq!(header, BocCompressedHeader { needs_state: false, roots: Some(1) });
+    let mut stateful = improved.clone();
+    stateful[0] = 2;
+    let header = boc_decompression_precheck(&stateful, limits)?;
+    assert_eq!(header, BocCompressedHeader { needs_state: true, roots: Some(1) });
+    let baseline = boc_compress(vec![root], CompressionAlgorithm::BaselineLZ4)?;
+    let header = boc_decompression_precheck(&baseline, limits)?;
+    assert_eq!(header, BocCompressedHeader { needs_state: false, roots: None });
+
+    for length in 0..stateful.len() {
+        assert!(boc_decompression_precheck(&stateful[..length], limits).is_err(), "{length}");
+    }
+    assert!(boc_decompression_precheck(&[3, 0, 0, 0, 0], limits).is_err());
+    assert!(boc_decompression_precheck(&stateful, BocDecompressionLimits::native(4)).is_err());
+    Ok(())
+}
