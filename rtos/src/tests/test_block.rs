@@ -175,6 +175,61 @@ async fn test_snapshot_boot_rejects_unchecked_block_file_and_header() {
     assert!(block.verify_expected_id(&another).is_err());
 }
 
+/// A downloaded split-state header file of a given size on disk.
+struct HugeHeaderEngine {
+    size: u64,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl crate::engine_traits::EngineOperations for HugeHeaderEngine {
+    async fn load_persistent_state_size(
+        &self,
+        _: &storage::types::PersistentStatePartId,
+    ) -> Result<u64> {
+        Ok(self.size)
+    }
+    async fn load_persistent_state_to(
+        &self,
+        _: &storage::types::PersistentStatePartId,
+        buffer: &mut Vec<u8>,
+    ) -> Result<()> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Stands in for the whole-file read without allocating the file.
+        buffer.resize(usize::try_from(self.size.min(4096))?, 0);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn test_split_state_header_size_is_checked_before_it_is_read() -> Result<()> {
+    let id = storage::types::PersistentStatePartId::Head(BlockIdExt::with_params(
+        ShardIdent::with_tagged_prefix(0, rtos_block::SHARD_FULL)?,
+        1,
+        UInt256::from([1; 32]),
+        UInt256::from([2; 32]),
+    ));
+    // The transport admits a 16 GiB file; a header that large is refused
+    // before any buffer is allocated for it.
+    let engine = HugeHeaderEngine { size: 16 << 30, reads: Default::default() };
+    let error = crate::boot::load_split_state_header(&engine, &id)
+        .await
+        .err()
+        .expect("a 16 GiB header must be refused");
+    assert!(error.to_string().contains("exceeds"), "{error}");
+    assert_eq!(engine.reads.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    let limit = crate::boot::MAX_SPLIT_STATE_HEADER_BYTES;
+    let engine = HugeHeaderEngine { size: limit + 1, reads: Default::default() };
+    assert!(crate::boot::load_split_state_header(&engine, &id).await.is_err());
+    assert_eq!(engine.reads.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+    let engine = HugeHeaderEngine { size: 4096, reads: Default::default() };
+    assert_eq!(crate::boot::load_split_state_header(&engine, &id).await?.len(), 4096);
+    assert_eq!(engine.reads.load(std::sync::atomic::Ordering::Relaxed), 1);
+    Ok(())
+}
+
 struct BadSnapshotBlockEngine {
     block: BlockStuff,
     writes: std::sync::atomic::AtomicUsize,

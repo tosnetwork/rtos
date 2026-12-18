@@ -417,8 +417,7 @@ pub(crate) async fn download_start_blocks_and_states(
                         Some(RETRY_SHARD_STATE_DOWNLOAD),
                     )
                     .await?;
-                let mut bytes = Vec::new();
-                engine.load_persistent_state_to(&head, &mut bytes).await?;
+                let bytes = load_split_state_header(engine, &head).await?;
                 let parts =
                     plan_split_pss_parts(block_id, &state_hash, pss_split_depth, &bytes, &|| {
                         engine.check_stop()
@@ -522,8 +521,7 @@ pub(crate) async fn download_start_blocks_and_states(
                     .apply_downloaded_persistent_state(handle, &state_hash, cells_index)
                     .await?;
             } else {
-                let mut header_boc = Vec::new();
-                engine.load_persistent_state_to(id, &mut header_boc).await?;
+                let header_boc = load_split_state_header(engine, id).await?;
                 engine
                     .apply_persistent_state_header(
                         handle,
@@ -552,6 +550,31 @@ pub(crate) async fn download_start_blocks_and_states(
     engine.cleanup_persistent_states().await?;
 
     Ok(())
+}
+
+/// The native in-memory persistent-state parse ceiling. A split-state header
+/// holds only the state above the split depth, far below this bound.
+pub(crate) const MAX_SPLIT_STATE_HEADER_BYTES: u64 = 512 << 20;
+
+/// Reads a downloaded split-state header into memory. The transport admits
+/// files of up to 16 GiB, so the size is checked before any allocation.
+pub(crate) async fn load_split_state_header(
+    engine: &dyn EngineOperations,
+    id: &PersistentStatePartId,
+) -> Result<Vec<u8>> {
+    let size = engine.load_persistent_state_size(id).await?;
+    if size > MAX_SPLIT_STATE_HEADER_BYTES {
+        fail!(
+            "Split state header {id} of {size} bytes exceeds {MAX_SPLIT_STATE_HEADER_BYTES} bytes"
+        );
+    }
+    let mut header = Vec::new();
+    header.try_reserve_exact(usize::try_from(size)?)?;
+    engine.load_persistent_state_to(id, &mut header).await?;
+    if header.len() as u64 != size {
+        fail!("Split state header {id} changed size while it was read");
+    }
+    Ok(header)
 }
 
 /// download zero state and store it
