@@ -1053,7 +1053,7 @@ async fn configured_custody_file_binds_its_key_to_the_runtime_identity_and_fails
             }
         };
         dir.bind(&ours.validator_id, &configured)?;
-        let refused = dir.refusal()?;
+        let refused = dir.refusal().map_err(|e| error!("{what}: {e}"))?;
         anyhow::ensure!(refused.contains(reason), "{what}: {refused}");
         anyhow::ensure!(
             refused.contains(&configured.display().to_string()),
