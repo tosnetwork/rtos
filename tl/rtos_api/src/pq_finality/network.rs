@@ -4,8 +4,7 @@
 use super::*;
 use crate::{ton, WireProfile};
 use rtos_block::{
-    consensus_signature_bytes, BlockSignaturesSimplex, PqBlockSignaturePair, ValidatorBaseInfo,
-    PQ_SIGNATURE_MAX_SIGNERS,
+    BlockSignaturesSimplex, PqBlockSignaturePair, ValidatorBaseInfo, PQ_SIGNATURE_MAX_SIGNERS,
 };
 use std::collections::HashSet;
 
@@ -21,13 +20,12 @@ pub struct PqNetworkSignatureSet {
 
 impl PqNetworkSignatureSet {
     fn check_signature_width(algorithm_id: u16, length: usize) -> Result<()> {
-        let Some(expected) = consensus_signature_bytes(algorithm_id) else {
-            fail!("PQ network unsupported algorithm");
-        };
-        if length != expected {
-            fail!("PQ network signature length");
-        }
-        Ok(())
+        rtos_block::check_consensus_signature_width(
+            algorithm_id,
+            length,
+            "PQ network unsupported algorithm",
+            "PQ network signature length",
+        )
     }
 
     fn checked_pair(

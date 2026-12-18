@@ -156,7 +156,10 @@ impl ConfigParams {
                 fail!("consensus signature policy requires post-quantum validator descriptors");
             }
             if suites & !policy.unwrap_or(GENESIS_SUITE) != 0 {
-                fail!("ConfigParam {index} has a disallowed consensus signature suite");
+                return crate::refuse_consensus_input(
+                    crate::ConsensusRefusal::UnacceptedAlgorithm,
+                    format!("ConfigParam {index} has a disallowed consensus signature suite"),
+                );
             }
         }
         Ok(())

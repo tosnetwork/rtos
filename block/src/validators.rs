@@ -335,13 +335,7 @@ impl ValidatorDescr {
         match &self.key {
             ValidatorKey::Ed25519(_) => Ok(()),
             ValidatorKey::Pq(key) => {
-                let Some(key_id) = try_derive_consensus_key_id(key.algorithm_id, &key.public_key)
-                else {
-                    fail!("unknown consensus suite or wrong public-key length");
-                };
-                if key_id != key.key_id {
-                    fail!("declared key identity is not the one the public key derives")
-                }
+                crate::check_consensus_public_key(key.algorithm_id, &key.public_key, &key.key_id)?;
                 if self.validator_id.is_zero() {
                     fail!("post-quantum descriptor has a zero validator identity")
                 }

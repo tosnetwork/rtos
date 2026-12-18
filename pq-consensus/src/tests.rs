@@ -1593,3 +1593,32 @@ mod reference_cases {
         );
     }
 }
+
+#[test]
+fn signer_refusals_share_the_consensus_classification() {
+    use rtos_block::{ConsensusRefusal, CONSENSUS_ALGORITHM_WHITELIST};
+    for algorithm in [0, 2, 3, 4, 7, u16::MAX] {
+        let error = ConsensusKeyStore::from_seed_for_suite(algorithm, &[1; 32], u32::MAX)
+            .err()
+            .expect("an unaccepted suite must not produce a signer");
+        assert_eq!(error.refusal(), Some(ConsensusRefusal::UnacceptedAlgorithm), "{algorithm}");
+    }
+    for algorithm in CONSENSUS_ALGORITHM_WHITELIST {
+        for width in [0, 31, 33] {
+            let error =
+                ConsensusKeyStore::from_seed_for_suite(algorithm, &vec![1; width], u32::MAX)
+                    .err()
+                    .expect("a wrong seed width must not produce a signer");
+            assert_eq!(error.refusal(), Some(ConsensusRefusal::WrongParameters));
+        }
+        let key = ConsensusKeyStore::from_seed_for_suite(algorithm, &[1; 32], u32::MAX).unwrap();
+        let error = key.sign_consensus(&vec![0; MAX_MESSAGE_BYTES + 1]).unwrap_err();
+        assert_eq!(error.refusal(), Some(ConsensusRefusal::Unverifiable));
+        assert_eq!(key.consensus_signatures_produced(), 0);
+    }
+    // Custody and schedule refusals concern no algorithm.
+    for error in [Error::Expired, Error::NoScheduledKey, Error::NotSetValidator, Error::Randomness]
+    {
+        assert_eq!(error.refusal(), None);
+    }
+}
