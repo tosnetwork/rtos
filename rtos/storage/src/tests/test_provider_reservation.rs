@@ -546,12 +546,15 @@ fn busy_registered_root_destroy_returns_without_walking_its_tree() {
     let child_path = parent_path.join("child");
     let parent = writable(&parent_path).unwrap();
     let nested = writable(&child_path.join("nested")).unwrap();
+    // The walk recorder keys on the canonical root; the temp dir may sit
+    // under a symlink, so both assertions must use the same canonical path.
+    let canonical_parent = fs::canonicalize(&parent_path).unwrap();
     let mut parent = Arc::try_unwrap(parent).ok().unwrap();
     assert!(busy(parent.destroy()), "parent destroy ignored an open nested provider");
-    assert!(!test_root_was_walked(&parent_path), "a Busy destroy walked the tree");
+    assert!(!test_root_was_walked(&canonical_parent), "a Busy destroy walked the tree");
     drop(nested);
     assert!(parent.destroy().unwrap());
-    assert!(test_root_was_walked(&fs::canonicalize(dir.path()).unwrap().join("parent")));
+    assert!(test_root_was_walked(&canonical_parent));
 }
 
 #[test]
