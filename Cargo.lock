@@ -4608,6 +4608,7 @@ name = "rtos_vm"
 version = "2.2.26"
 dependencies = [
  "anyhow",
+ "blst",
  "criterion 0.5.1",
  "env_logger",
  "hex",

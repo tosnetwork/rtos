@@ -52,14 +52,16 @@ def read_family(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("reference", type=Path, help="clean TOS checkout at REFERENCE")
+    parser.add_argument(
+        "reference", type=Path, help="clean TOS checkout at VECTOR_REFERENCE"
+    )
     args = parser.parse_args()
-    expected_commit = (ROOT / "ci/conformance/REFERENCE").read_text().strip()
+    expected_commit = (ROOT / "ci/conformance/VECTOR_REFERENCE").read_text().strip()
     actual_commit = subprocess.check_output(
         ["git", "-C", str(args.reference), "rev-parse", "HEAD"], text=True
     ).strip()
     if actual_commit != expected_commit:
-        raise ValueError("reference checkout does not match REFERENCE")
+        raise ValueError("reference checkout does not match VECTOR_REFERENCE")
     if subprocess.check_output(
         ["git", "-C", str(args.reference), "status", "--porcelain"], text=True
     ).strip():

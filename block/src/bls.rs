@@ -847,7 +847,7 @@ impl P1Affine {
     pub fn new(data: &[u8; BLS_G1_LEN]) -> Result<Self> {
         let mut point = blst::blst_p1_affine::default();
         unsafe {
-            match blst::blst_p1_deserialize(&mut point, data.as_ptr()) {
+            match blst::blst_p1_uncompress(&mut point, data.as_ptr()) {
                 blst::BLST_ERROR::BLST_SUCCESS => (),
                 err => fail!("Failed to deserialize point (erorr code {})", err as u32),
             }
@@ -1005,7 +1005,7 @@ impl P2Affine {
     pub fn new(data: &[u8; BLS_G2_LEN]) -> Result<Self> {
         let mut point = blst::blst_p2_affine::default();
         unsafe {
-            match blst::blst_p2_deserialize(&mut point, data.as_ptr()) {
+            match blst::blst_p2_uncompress(&mut point, data.as_ptr()) {
                 blst::BLST_ERROR::BLST_SUCCESS => (),
                 err => fail!("Failed to deserialize point (erorr code {})", err as u32),
             }

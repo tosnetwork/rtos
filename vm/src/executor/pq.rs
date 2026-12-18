@@ -16,6 +16,9 @@ pub const PQ_MLDSA44_MIN_VERSION: i32 = 16;
 pub const PQ_FALCON512_MIN_VERSION: i32 = 16;
 /// First global version with PQCHECKSIG_SUITE (F93102).
 pub const PQ_SUITE_MIN_VERSION: i32 = 16;
+/// First global version with suites 5 (ML-DSA-65) and 6 (ML-DSA-87) of
+/// PQCHECKSIG_SUITE. Earlier versions reject both as unknown suites.
+pub const PQ_MLDSA65_MLDSA87_MIN_VERSION: i32 = 17;
 /// First global version with LMSCHECKFEEHASH (F93103).
 pub const PQ_LMS_FEE_HASH_MIN_VERSION: i32 = 16;
 
