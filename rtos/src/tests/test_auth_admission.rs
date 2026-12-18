@@ -166,6 +166,60 @@ fn applied_key_between_peek_verification_and_commit_wins() -> Result<()> {
     Ok(())
 }
 
+/// The apply path can hold the publication lock across a stalled archive
+/// write. Publishing a verified prefix must give up at the peek deadline,
+/// commit nothing and leave the lock to the apply path.
+#[tokio::test(start_paused = true)]
+async fn key_peek_publication_ends_at_the_deadline() -> Result<()> {
+    let budget = Duration::from_secs(10);
+    let lock = Arc::new(tokio::sync::Mutex::new(Some(key_id(10, 1))));
+    let held = lock.clone().lock_owned().await;
+    let committed = std::sync::atomic::AtomicBool::new(false);
+    let deadline = tokio::time::Instant::now() + budget;
+    let started = tokio::time::Instant::now();
+    let result = tokio::time::timeout(
+        budget * 2,
+        Engine::commit_key_peek_within(deadline, &lock, async { Ok(key_id(10, 1)) }, |_, _| {
+            committed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(()))
+        }),
+    )
+    .await;
+    let result = result.map_err(|_| error!("publication outlived twice its budget"))?;
+    assert_eq!(result?, None);
+    assert!(started.elapsed() <= budget, "returned after {:?}", started.elapsed());
+    assert!(!committed.load(std::sync::atomic::Ordering::SeqCst));
+
+    // A stalled applied-state read is bounded the same way.
+    let result = tokio::time::timeout(
+        budget * 2,
+        Engine::commit_key_peek_within(
+            tokio::time::Instant::now() + budget,
+            &lock,
+            std::future::pending::<Result<BlockIdExt>>(),
+            |_, _| Ok(Some(())),
+        ),
+    )
+    .await
+    .map_err(|_| error!("applied-state read outlived twice its budget"))?;
+    assert_eq!(result?, None);
+
+    // Released in time, the prefix is committed.
+    drop(held);
+    let result = Engine::commit_key_peek_within(
+        tokio::time::Instant::now() + budget,
+        &lock,
+        async { Ok(key_id(10, 1)) },
+        |publication, applied| {
+            assert_eq!(publication.as_ref(), Some(applied));
+            Ok(Some(()))
+        },
+    )
+    .await?;
+    assert_eq!(result, Some(()));
+    Ok(())
+}
+
 /// Accepts IDs until it reaches `fail_at`, where it fails or never answers.
 struct ScriptedKeyPeek {
     fail_at: u32,

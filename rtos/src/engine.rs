@@ -91,6 +91,16 @@ struct StorageDictInfo {
     size: u64,
 }
 
+/// A peek anchor, the client and peer that offered key IDs after it, the IDs
+/// and the local authority for the anchor.
+type KeyPeekSetup = (
+    BlockIdExt,
+    Arc<FullNodeOverlayClient>,
+    Vec<BlockIdExt>,
+    Arc<crate::network::neighbours::Neighbour>,
+    crate::block_proof::BootstrapAuthority,
+);
+
 /// Authenticates one key ID of a native peek reply after the previous one.
 pub(crate) trait KeyPeekStep {
     async fn verify(&mut self, id: &BlockIdExt) -> Result<()>;
@@ -2221,29 +2231,58 @@ impl Engine {
         (verified, None)
     }
 
+    /// Reads the applied key, then runs `commit` under `lock`, both before
+    /// `deadline`. Nothing is awaited while the lock is held. When the
+    /// deadline passes first nothing is committed and `None` is returned:
+    /// the verified prefix is dropped and the next peek verifies it again.
+    pub(crate) async fn commit_key_peek_within<L, T>(
+        deadline: tokio::time::Instant,
+        lock: &tokio::sync::Mutex<L>,
+        applied_key: impl std::future::Future<Output = Result<BlockIdExt>>,
+        commit: impl FnOnce(&mut L, &BlockIdExt) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        let Ok(applied_key) = tokio::time::timeout_at(deadline, applied_key).await else {
+            return Ok(None);
+        };
+        let applied_key = applied_key?;
+        let Ok(mut guard) = tokio::time::timeout_at(deadline, lock.lock()).await else {
+            return Ok(None);
+        };
+        commit(&mut guard, &applied_key)
+    }
+
     async fn publish_key_peek(
         &self,
         anchor: &BlockIdExt,
         verified: &[BlockIdExt],
+        deadline: tokio::time::Instant,
     ) -> Result<Option<BlockIdExt>> {
         // The state is read before the lock; the applied path has already
         // moved the known key to any newer applied key, and an older read
         // cannot lower it.
-        let applied_key = self.load_last_applied_mc_state().await?.last_keyblock_id()?;
-        let _publication = self.mc_head_publication.lock().await;
-        let mut frontier = self.read_known_key_frontier()?;
-        if frontier.is_none() {
-            return Ok(None);
-        }
-        let id = Self::commit_key_peek(&mut frontier, &applied_key, anchor, verified)?;
-        self.write_known_key_frontier(frontier)?;
-        Ok(id)
+        let applied_key = async { self.load_last_applied_mc_state().await?.last_keyblock_id() };
+        Self::commit_key_peek_within(
+            deadline,
+            &self.mc_head_publication,
+            applied_key,
+            |_publication, applied_key| {
+                let mut frontier = self.read_known_key_frontier()?;
+                if frontier.is_none() {
+                    return Ok(None);
+                }
+                let id = Self::commit_key_peek(&mut frontier, applied_key, anchor, verified)?;
+                self.write_known_key_frontier(frontier)?;
+                Ok(id)
+            },
+        )
+        .await
     }
 
-    pub(crate) async fn run_native_key_peek(
-        &self,
-        deadline: tokio::time::Instant,
-    ) -> Result<Option<(BlockIdExt, Option<u8>)>> {
+    const KEY_PEEK_PUBLICATION_RESERVE: std::time::Duration = std::time::Duration::from_secs(1);
+
+    /// The anchor, the peer's key IDs after it and the local authority for it;
+    /// `None` when the peer offers no key.
+    async fn native_key_peek_setup(&self) -> Result<Option<KeyPeekSetup>> {
         use crate::block_proof::BootstrapAuthority;
 
         let started = std::time::Instant::now();
@@ -2258,9 +2297,7 @@ impl Engine {
             overlay_started.duration_since(started).as_micros(),
             overlay_started.elapsed().as_micros(),
         );
-        let (ids, peer) = tokio::time::timeout_at(deadline, client.native_key_peek_ids(&anchor))
-            .await
-            .map_err(|_| error!("Native key peek deadline before IDs for {anchor}"))??;
+        let (ids, peer) = client.native_key_peek_ids(&anchor).await?;
         log::debug!(target: "native_key_peek", "Peer {} returned {} key IDs after {anchor}", peer.id(), ids.len());
         if ids.is_empty() {
             return Ok(None);
@@ -2293,8 +2330,26 @@ impl Engine {
             "Loaded local authority for {anchor}: authority_us={}",
             authority_started.elapsed().as_micros(),
         );
+        Ok(Some((anchor, client, ids, peer, authority)))
+    }
+
+    pub(crate) async fn run_native_key_peek(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<(BlockIdExt, Option<u8>)>> {
+        // The network phase leaves time to publish a verified prefix; the
+        // publication itself is bounded by the overall deadline.
+        let network_deadline =
+            deadline.checked_sub(Self::KEY_PEEK_PUBLICATION_RESERVE).unwrap_or(deadline);
+        let setup = tokio::time::timeout_at(network_deadline, self.native_key_peek_setup())
+            .await
+            .map_err(|_| error!("Native key peek deadline before its key IDs"))??;
+        let Some((anchor, client, ids, peer, authority)) = setup else {
+            return Ok(None);
+        };
         let mut step = PeerKeyPeekStep { engine: self, client: &client, peer: &peer, authority };
-        let (verified, failure) = Self::verify_key_peek_prefix(&mut step, &ids, deadline).await;
+        let (verified, failure) =
+            Self::verify_key_peek_prefix(&mut step, &ids, network_deadline).await;
         if let Some(error) = failure {
             // As the native query's abort, a verified prefix is still the
             // result; only a batch with no verified key fails.
@@ -2309,7 +2364,7 @@ impl Engine {
                 peer.id(),
             );
         }
-        let Some(id) = self.publish_key_peek(&anchor, &verified).await? else {
+        let Some(id) = self.publish_key_peek(&anchor, &verified, deadline).await? else {
             return Ok(None);
         };
         log::debug!(target: "native_key_peek", "Advanced known key {id} from anchor {anchor}");
