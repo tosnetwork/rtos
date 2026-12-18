@@ -1290,6 +1290,49 @@ fn file_storage_reader_rejects_bad_structure_and_crc_before_writing() -> Result<
     Ok(())
 }
 
+/// A root cell plus one well-formed leaf that no cell references.
+fn boc_with_disconnected_leaf() -> Vec<u8> {
+    let mut bytes = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    // ref size 1, offset size 1, two cells, one root, no absent cells,
+    // five bytes of cells, root at index 0.
+    bytes.extend_from_slice(&[1, 1, 2, 1, 0, 5, 0]);
+    bytes.extend_from_slice(&[0, 0]);
+    bytes.extend_from_slice(&[0, 2, 0xab]);
+    bytes
+}
+
+#[test]
+fn file_storage_reader_rejects_cells_unreachable_from_the_roots() -> Result<()> {
+    let bytes = boc_with_disconnected_leaf();
+    // The in-memory reader drops the extra cell, so the root still matches.
+    let root = BocReader::new().read(&bytes)?.withdraw_single_root()?;
+    assert_eq!(root, Cell::default());
+
+    let mut storage = CellsHMStorage::new();
+    let error = BocReader::new()
+        .read_to_storage_from_reader(&mut Cursor::new(&bytes), &mut storage)
+        .err()
+        .expect("a disconnected cell must not reach the storage");
+    assert!(error.to_string().contains("not reachable from a root"), "{error:#}");
+    assert_eq!(storage.file_cells, None, "the storage index was prepared");
+    assert!(storage.cells.is_empty(), "a cell was stored");
+
+    // A cell referenced only by another disconnected cell is refused too.
+    let mut chained = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    chained.extend_from_slice(&[1, 1, 3, 1, 0, 8, 0]);
+    chained.extend_from_slice(&[0, 0]);
+    chained.extend_from_slice(&[1, 0, 2]);
+    chained.extend_from_slice(&[0, 2, 0xab]);
+    let mut storage = CellsHMStorage::new();
+    let error = BocReader::new()
+        .read_to_storage_from_reader(&mut Cursor::new(&chained), &mut storage)
+        .err()
+        .expect("a disconnected subtree must not reach the storage");
+    assert!(error.to_string().contains("cell 1 is not reachable"), "{error:#}");
+    assert!(storage.cells.is_empty());
+    Ok(())
+}
+
 #[test]
 fn file_storage_reader_honors_callbacks_and_validates_cached_hashes() -> Result<()> {
     use std::cell::Cell as Counter;

@@ -177,4 +177,29 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn pss_spool_refuses_cells_the_authenticated_root_cannot_reach() -> Result<()> {
+        // An empty root plus a well-formed leaf that nothing references.
+        let mut bytes = 0xb5ee9c72u32.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[1, 1, 2, 1, 0, 5, 0]);
+        bytes.extend_from_slice(&[0, 0]);
+        bytes.extend_from_slice(&[0, 2, 0xab]);
+        let root = Cell::default();
+        assert_eq!(BocReader::new().read(&bytes)?.withdraw_single_root()?, root);
+        let no_live_cell: CellLoader =
+            Arc::new(|hash| fail!("Read of {hash:x} must not reach the live DB"));
+        let error = VerifiedPssSpool::read(
+            &mut Cursor::new(&bytes),
+            tempfile::tempfile()?,
+            Vec::new(),
+            no_live_cell,
+            root.repr_hash(),
+            &|| false,
+        )
+        .err()
+        .expect("an unreachable cell must never produce a replayable spool");
+        assert!(error.to_string().contains("not reachable from a root"), "{error:#}");
+        Ok(())
+    }
 }

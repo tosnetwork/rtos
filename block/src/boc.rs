@@ -2045,6 +2045,23 @@ impl<'a> BocReader<'a> {
             }
         }
 
+        // References only point to higher indices, so a single forward pass
+        // finds every cell that no root reaches. Such a cell is outside the
+        // authenticated tree and must never reach the storage.
+        let mut reached = Vec::new();
+        reached.try_reserve_exact(header.cells_count.div_ceil(64))?;
+        reached.resize(header.cells_count.div_ceil(64), 0u64);
+        fn mark(reached: &mut [u64], index: usize) -> Result<()> {
+            let word = reached
+                .get_mut(index / 64)
+                .ok_or_else(|| error!("BOC cell {index} is out of range"))?;
+            *word |= 1 << (index % 64);
+            Ok(())
+        }
+        for &root in &header.roots_indexes {
+            mark(&mut reached, root as usize)?;
+        }
+
         let mut offset = 0;
         let mut wire = [0; MAX_RAW_BOC_CELL_BYTES + MAX_REFERENCES_COUNT * 4];
         for index in 0..header.cells_count {
@@ -2062,7 +2079,13 @@ impl<'a> BocReader<'a> {
                 fail!("BOC cell {index} length does not match its span");
             }
             src.read_exact(&mut wire[2..size])?;
-            Self::validate_file_cell(&wire[..size], header, index)?;
+            let (_, children) = Self::validate_file_cell(&wire[..size], header, index)?;
+            if reached.get(index / 64).is_none_or(|word| word & (1 << (index % 64)) == 0) {
+                fail!("BOC cell {index} is not reachable from a root");
+            }
+            for child in children {
+                mark(&mut reached, child as usize)?;
+            }
             if !header.index_included {
                 ends.push(next);
             }
