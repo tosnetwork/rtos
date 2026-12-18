@@ -2256,6 +2256,11 @@ impl Engine {
         let Ok(mut guard) = tokio::time::timeout_at(deadline, lock.lock()).await else {
             return Ok(None);
         };
+        // A free lock can be granted after the deadline: the timeout polls
+        // the lock first, and a lock released after expiry can still win.
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(None);
+        }
         commit(&mut guard, &applied_key)
     }
 
