@@ -5,9 +5,12 @@
 // appended to the ledger as "sync <size> <path>", so a test can drop exactly
 // the bytes that were never synced (a power-loss model for append-only files;
 // directory metadata is not modelled). Once the arm file exists, the selected
-// call fails with EIO instead and "fault <call> <path>" is appended:
+// call fails with EIO instead and "fault <call> <path>" is appended. In the
+// one-shot directory mode only one call fails: the one after
+// RTOS_JOURNAL_FAULT_SKIP (default 0) earlier selected calls.
 //   wal-sync-eio    a RocksDB WAL file (*.log) under the root
-//   dir-sync-eio    the root directory itself
+//   dir-sync-eio    the root directory itself, every call
+//   dir-sync-once   the root directory itself, one call
 //   owner-sync-eio  the ownership marker <root>/signer.owner
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -61,6 +64,19 @@ static int sync_fd(int fd, const char *name) {
             selected = S_ISREG(info.st_mode) && ends_with(path, ".log");
         } else if (!strcmp(mode, "dir-sync-eio")) {
             selected = S_ISDIR(info.st_mode) && path[prefix] == 0;
+        } else if (!strcmp(mode, "dir-sync-once")) {
+            static long seen = 0;
+            static int fired = 0;
+            const char *skip = getenv("RTOS_JOURNAL_FAULT_SKIP");
+            long wanted = skip ? strtol(skip, NULL, 10) : 0;
+            if (S_ISDIR(info.st_mode) && path[prefix] == 0 && !fired) {
+                if (seen == wanted) {
+                    selected = 1;
+                    fired = 1;
+                } else {
+                    seen++;
+                }
+            }
         } else if (!strcmp(mode, "owner-sync-eio")) {
             selected = S_ISREG(info.st_mode) && path[prefix] == '/'
                 && !strcmp(path + prefix + 1, "signer.owner");

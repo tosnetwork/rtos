@@ -134,6 +134,8 @@ struct Fault<'a> {
     arm_at: Option<&'a str>,
     /// End the child at this journal checkpoint.
     crash_at: Option<&'a str>,
+    /// Selected calls the one-shot mode lets pass before it fails one.
+    skip: u32,
 }
 
 /// What the child reported (nothing when it ended at a checkpoint) and the
@@ -165,6 +167,7 @@ fn run_child(f: &Fixture, fault: Fault<'_>) -> ChildRun {
         .env("RTOS_JOURNAL_FAULT_LEDGER", &f.ledger)
         .env("RTOS_JOURNAL_FAULT_MODE", fault.mode.unwrap_or("record"))
         .env("RTOS_WAL_FAIL_ARM", &f.arm)
+        .env("RTOS_JOURNAL_FAULT_SKIP", fault.skip.to_string())
         .env("RTOS_SIGNING_PROBE_ROOT", &f.root)
         .env_remove("RTOS_SIGNING_PROBE_CUSTODY")
         .env_remove("RTOS_SIGNING_HOLD_AT")
@@ -392,21 +395,30 @@ fn journal_wal_sync_failure_stops_the_decision_and_restart_keeps_it() {
 /// A failed sync of the namespace directory or of the ownership marker, and
 /// a failed header write, fail the journal open: nothing is signed and the
 /// error reaches the caller. The namespace still holds no decision, so a new
-/// process initializes it and signs once.
+/// process initializes it and signs once. The namespace directory is synced
+/// twice on initialization, once for the ownership marker's entry and once
+/// for the database directory's; a failure of either one alone fails the
+/// open.
 #[test]
 #[ignore = "spawns fault processes; run alone (see the module doc)"]
 fn journal_metadata_and_directory_sync_failures_fail_the_open() {
     if std::env::var(ROOT_ENV).is_ok() {
         return;
     }
-    for (mode, file) in
-        [("dir-sync-eio", "/ns"), ("owner-sync-eio", "/ns/signer.owner"), ("wal-sync-eio", ".log")]
-    {
+    for (mode, skip, file) in [
+        ("dir-sync-eio", 0, "/ns"),
+        ("dir-sync-once", 0, "/ns"),
+        ("dir-sync-once", 1, "/ns"),
+        ("owner-sync-eio", 0, "/ns/signer.owner"),
+        ("wal-sync-eio", 0, ".log"),
+    ] {
         let f = Fixture::new(mode);
-        let run =
-            run_child(&f, Fault { mode: Some(mode), arm_after_open: true, ..Default::default() });
+        let run = run_child(
+            &f,
+            Fault { mode: Some(mode), arm_after_open: true, skip, ..Default::default() },
+        );
         eprintln!(
-            "JOURNAL_FAULT open mode={mode} report={:?} faults={:?}",
+            "JOURNAL_FAULT open mode={mode} skip={skip} report={:?} faults={:?}",
             run.report,
             run.faults()
         );
@@ -417,6 +429,9 @@ fn journal_metadata_and_directory_sync_failures_fail_the_open() {
             !faults.is_empty() && faults.iter().all(|line| line.ends_with(file)),
             "{mode}: the injected fault is the expected sync: {faults:?}"
         );
+        if mode == "dir-sync-once" {
+            assert_eq!(faults.len(), 1, "{mode}: one call failed");
+        }
         let restart = restart(&f);
         eprintln!("JOURNAL_FAULT open mode={mode} {restart:?}");
         assert_fresh_restart(&restart, mode);
