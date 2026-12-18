@@ -571,8 +571,11 @@ fn journal_torn_wal_tail_keeps_the_intent_or_the_exact_signed_record() {
     }
 }
 
-/// The journal rows (key and value) and the ownership marker of the namespace.
-fn journal_state(f: &Fixture) -> (Vec<(Vec<u8>, Vec<u8>)>, Option<Vec<u8>>) {
+/// The journal rows (key and value) and the ownership marker of a namespace.
+type JournalState = (Vec<(Vec<u8>, Vec<u8>)>, Option<Vec<u8>>);
+
+/// The journal rows and the ownership marker of the namespace.
+fn journal_state(f: &Fixture) -> JournalState {
     let db = open_db(&f.namespace);
     let state = (rows(&db), std::fs::read(f.namespace.join(OWNER_FILE)).ok());
     db.close(None).unwrap();
