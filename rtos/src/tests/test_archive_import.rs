@@ -163,7 +163,7 @@ async fn test_import_and_verify() -> Result<()> {
     wait_for_db_release(node_db).await;
     let db = open_db(dir.path()).await?;
     fixture.assert_imported(&db, 4).await?;
-    db.stop_states_db().await.unwrap();
+    db.stop_storage().await.unwrap();
     Ok(())
 }
 
@@ -194,7 +194,7 @@ async fn test_import_resume() -> Result<()> {
     );
     let db = open_db(dir.path()).await?;
     fixture.assert_imported(&db, 2).await?;
-    db.stop_states_db().await.unwrap();
+    db.stop_storage().await.unwrap();
     drop(db);
     for entry in std::fs::read_dir(&all_archives)? {
         let entry = entry?;
@@ -207,7 +207,7 @@ async fn test_import_resume() -> Result<()> {
     wait_for_db_release(node_db).await;
     let db = open_db(dir.path()).await?;
     fixture.assert_imported(&db, 4).await?;
-    db.stop_states_db().await.unwrap();
+    db.stop_storage().await.unwrap();
     Ok(())
 }
 
@@ -226,7 +226,7 @@ async fn test_import_resume_respects_shard_client() -> Result<()> {
         let db = open_db(dir.path()).await?;
         fixture.assert_imported(&db, 4).await?;
         db.save_full_node_state(SHARD_CLIENT_MC_BLOCK, &fixture.id(2, false))?;
-        db.stop_states_db().await.unwrap();
+        db.stop_storage().await.unwrap();
     }
     let mut second = fixture.config(dir.path(), archives.clone());
     second.move_files = true;
@@ -244,7 +244,7 @@ async fn test_import_resume_respects_shard_client() -> Result<()> {
     );
     let db = open_db(dir.path()).await?;
     fixture.assert_imported(&db, 4).await?;
-    db.stop_states_db().await.unwrap();
+    db.stop_storage().await.unwrap();
     Ok(())
 }
 
@@ -288,7 +288,7 @@ async fn persistent_gc_keeps_mc_and_wc_zero_files_but_expires_regular_snapshots(
     let result = db.shard_state_persistent_gc(|_| (0, true), &fixture.id(0, false)).await;
     let checked = fixture.assert_imported(&db, 4).await;
     let expired = !files.contains(&old).await?;
-    db.stop_states_db().await?;
+    db.stop_storage().await?;
     result?;
     checked?;
     assert!(expired, "ordinary expired snapshots must still be collected");
