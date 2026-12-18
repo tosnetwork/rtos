@@ -156,3 +156,7 @@ pub async fn run(request: Request) -> Result<Outcome> {
         Err(e) => Outcome::Failed(e),
     })
 }
+
+#[cfg(test)]
+#[path = "tests/test_offline_dequeue_records.rs"]
+mod tests;

@@ -1,0 +1,39 @@
+{
+  "reference_commit": "298be03e35034100f0fa155f99f80365347f639b",
+  "reference_build": {
+    "conformance-ref-cli": "576825d4b0defa2a1bbbf78c77ba836b11639e77bc8edf26a9704c45198acba6",
+    "libconformance-ref.so": "929793534ff978cc6a31322746da2e67d9efd41a721e1e4884139278bd761e02"
+  },
+  "filler": {
+    "command": "validate_queue_mutations FAMILY.jsonl > CONTEXTS.jsonl, ids prefixed with the source family name without its native- prefix, then the shared runner create --source authored",
+    "source": "rtos/examples/validate_queue_mutations.rs",
+    "source_sha256": "e1639a250aeb85e48a8637bc0354ac69aff08ea0595b7efde1ffd80b59a051c1",
+    "contexts_sha256": "ccf71a2fe4f1b1d1273b8325dbff8a60e041277f0b1aa71000276d0c3acac30f"
+  },
+  "scope": "Every accepted candidate of twelve native families with outbound dequeue, transit or inbound delivery records, changed one descriptor at a time. Previous states, collated data and every other context field are the captured native inputs; the clean reference validator fills each effect. Dequeue changes cover removal, next-hop workchain and prefix, envelope hash, import block end_lt, and the record form the short-dequeue capability forbids in each direction. Outbound new records are also pointed at another transaction of the block or at their creating transaction with now moved by one second, and restated as deferred transits whose emitted_lt is just before start_lt or equal to end_lt; the reference rejects the latter in its queue difference check, before the record's own emitted_lt check.",
+  "source_families_sha256": {
+    "native-cross-workchain-transit": "0cd6c745815683ea133f6480347311b83b1ed952e6866561cd2a11d7ea42e409",
+    "native-finalized-short-dequeue": "6fe03731b631c486f6b4630ff17190322deba16a098407fade1e31d9316c5648",
+    "native-long-dequeue": "1ee3201fbc7e5a14aeb89f00e0d0eeb1dd0d899e9a6ba9f3f1bf0f106216628f",
+    "native-finalized-relay-dequeue": "8564b40f00cf17bb8f788450ae778360cdbe93527b238c1e2cce9d39c0cd7826",
+    "native-roundtrip-queue": "3c3264c1c7e70ffb1b304896b3eb3e872ca7517d252d41c005b7e89a168db9a7",
+    "native-roundtrip-return-drain": "58b00b5ae6ba06b5dd9a11679ccc932fe0896359ec5f77c8c63162dd4988921e",
+    "native-mixed-roundtrip": "1dc81ac9cdad01089058a71b3f375b7396d06c104a852b5734039ab636280661",
+    "native-roundtrip": "ed0fa260fb13e7354b395ce7f3501872d43286e2af21ae51143e77e79e35227b",
+    "native-shard-transitions": "189a80f4f236f8c1c893c32e0a099f2281efede50d20b800ff03bdacf8830890",
+    "native-current-workchain-candidate": "c9d989c389b5a71a32a3fd2174f2b09bdc2cc2ad2e14e9723c25ed7df6593fd4",
+    "native-minted-currency-split-child": "c7adf401650dd256ab4c86f945c7a4391a3049cc1d6d67b8af3b0f41d3dc8fdf",
+    "native-send-destination-result": "27ad771731165da18d7013c8ce330b2f35a2def2ab4d4aaf306fee347f4cc8dd"
+  },
+  "reference_first_rejections": {
+    "finalized-short-dequeue/wc0-48-dequeue:dequeue_short_as_long": "Check failed at line 4758: !short_dequeue_records_",
+    "long-dequeue/wc0-49-long-dequeue:dequeue_long_as_short": "Check failed at line 4771: short_dequeue_records_",
+    "long-dequeue/wc0-49-long-dequeue:dequeue_long_import_lt_plus_one": "msg_export_deq OutMsg entry ... has been delivered in block with end_lt=41000002 while the correct value is 41000001",
+    "finalized-short-dequeue/wc0-48-dequeue:dequeue_short_import_lt_plus_one": "msg_export_deq OutMsg entry ... has been delivered in block with end_lt=37000002 while the correct value is 37000001",
+    "roundtrip-queue/mixed-enqueue-mc-2:new_transaction_not_in_block": "OutMsg corresponding to outbound message with key 55934AC36804F7AB67E402BEDBC072E2E16177A5DDD3AF10548C38C0B32804A4 contains an invalid Transaction reference (transaction not in the block's transaction list)",
+    "roundtrip-queue/mixed-enqueue-mc-2:new_transaction_other": "OutMsg corresponding to outbound message with key 55934AC36804F7AB67E402BEDBC072E2E16177A5DDD3AF10548C38C0B32804A4 refers to transaction that does not create this outbound message",
+    "cross-workchain-transit/local-source-wc0-28:new_as_deferred_transit_emitted_before_start_lt": "OutMsgDescr corresponding to enqueued message with key 0000000171BEE56BC860C187BEA5FDECAF924ED1A4CFDF983FC065DE7F583E4AB662C68289FC0ED4B4C661E4 contains a MsgEnvelope distinct from that stored in the new queue"
+  },
+  "before": "Against the 115 rows, the validator at 3a81453c mismatched 35. It accepted 20 rejected candidates: all 10 import end_lt changes, all 8 short-to-long and both long-to-short form changes. It reported the 15 transaction reference changes as message_invalid, where the reference reports transaction_invalid, because it rewrapped the rejection as an invalid OutMsg entry. The other 80 matched.",
+  "limits": "Single-descriptor changes of captured candidates only; no requeue, merge-time dequeue or collated queue rebuild is claimed."
+}
