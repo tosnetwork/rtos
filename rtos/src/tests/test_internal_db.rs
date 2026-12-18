@@ -1792,3 +1792,44 @@ async fn test_shard_state_persistent_gc_impl() -> Result<()> {
     stop_db(&db).await;
     Ok(())
 }
+
+/// A construction that fails after the handle writer started must release the
+/// node database, and its writable provider reservation, before it returns.
+/// On a current-thread runtime the spawned writer runs only if construction
+/// itself waits for it, so the immediate reopen below is deterministic.
+#[tokio::test(flavor = "current_thread")]
+async fn failed_construction_releases_node_db_before_returning() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let config = |epoch_size| InternalDbConfig {
+        db_directory: dir.path().join("db").to_string_lossy().to_string(),
+        archival_mode: Some(storage::archives::epoch::ArchivalModeConfig {
+            epoch_size,
+            new_epochs_path: dir.path().join("epochs"),
+            existing_epochs: vec![],
+        }),
+        ..Default::default()
+    };
+    let open = |config| {
+        InternalDb::with_update(
+            config,
+            false,
+            false,
+            true,
+            None,
+            &|| Ok(()),
+            None,
+            Arc::new(AtomicU8::new(0)),
+            None,
+            #[cfg(feature = "telemetry")]
+            create_engine_telemetry(),
+            create_engine_allocated(),
+        )
+    };
+    // The archive router refuses a zero epoch size after the handle writer
+    // has started.
+    let error = open(config(0)).await.err().expect("a zero epoch size is refused");
+    assert!(format!("{error:#}").contains("epoch_size"), "{error:#}");
+    let db = open(config(20_000)).await?;
+    db.stop_storage().await?;
+    Ok(())
+}

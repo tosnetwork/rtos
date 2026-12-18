@@ -619,7 +619,7 @@ async fn exercise_nonzero_recovery_with_genesis_files(
     };
     let (physical, catchain) = db.sst_databases_for_test();
     drop(catchain);
-    db.stop_states_db().await?;
+    db.stop_storage().await?;
     drop(db);
     tokio::time::timeout(Duration::from_secs(30), wait_for_db_release(physical)).await?;
     if !root.join("dynamic-state-fixture").exists() {
@@ -912,7 +912,7 @@ async fn exercise_nonzero_recovery_with_genesis_files(
     {
         assert!(!provider.join("archive/recovery").join(hex::encode([0x35u8; 16])).exists());
     }
-    db.stop_states_db().await?;
+    db.stop_storage().await?;
     eprintln!("All MC/WC blocks, proofs, state roots, indexes and four progress cursors remain consistent through height 4");
     Ok(())
 }
