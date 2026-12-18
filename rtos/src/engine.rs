@@ -3387,7 +3387,7 @@ async fn boot(
             // A floor persisted by an earlier cold bootstrap that never
             // published its checkpoint must not let GC delete the states
             // this bootstrap imports. The floor is re-established below.
-            engine.shard_states_keeper().suspend_floor_for_cold_bootstrap()?;
+            engine.shard_states_keeper().suspend_floor_for_cold_bootstrap().await?;
             engine.acquire_stop(Engine::MASK_SERVICE_BOOT);
             let result = boot::cold_boot(engine.clone(), pss_downloading_threads).await;
             engine.release_stop(Engine::MASK_SERVICE_BOOT);

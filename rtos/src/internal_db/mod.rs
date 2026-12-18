@@ -2834,6 +2834,16 @@ impl InternalDb {
         Ok(())
     }
 
+    /// Returns once no state deletion that already passed its eligibility
+    /// check is still running.
+    pub(crate) fn wait_for_running_state_deletion(&self) -> Result<()> {
+        match &self.state_db {
+            StateDb::Dynamic(db) => db.wait_for_running_deletion(),
+            // The archival state database never deletes states.
+            StateDb::Archive(_) => Ok(()),
+        }
+    }
+
     pub fn create_fast_cell_storage(
         &self,
         index: Vec<(UInt256, u16)>,

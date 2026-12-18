@@ -298,7 +298,14 @@ impl ShardStatesKeeper {
         let guard = Self::pin_physical_state(db, resolver, &id).map_err(|error| {
             error!("GC floor {id} has no state; the database is inconsistent: {error}")
         })?;
-        resolver.publish_floor(FloorBoundary::from_state(guard.state())?);
+        let boundary = FloorBoundary::from_state(guard.state())?;
+        // Without a published checkpoint the node starts cold, and the floor
+        // belongs to an attempt that never committed. State GC starts before
+        // boot selects a snapshot, so it must not delete on that floor; the
+        // cold bootstrap establishes its own floor later.
+        if db.load_full_node_state(crate::internal_db::LAST_APPLIED_MC_BLOCK)?.is_some() {
+            resolver.publish_floor(boundary);
+        }
         Ok(CleanupFloor::Pinned(id, guard))
     }
 
@@ -374,13 +381,19 @@ impl ShardStatesKeeper {
     /// by an earlier, unpublished attempt. State GC must not delete the
     /// states it imports on that floor, so the floor is withdrawn until the
     /// bootstrap establishes its own. The pinned floor state stays retained.
-    pub(crate) fn suspend_floor_for_cold_bootstrap(&self) -> Result<()> {
-        let slot = self.cleanup_floor.lock();
-        if matches!(&*slot, CleanupFloor::Uncertain { .. }) {
-            fail!("Cleanup floor write is uncertain; resolve it before a cold start");
+    pub(crate) async fn suspend_floor_for_cold_bootstrap(&self) -> Result<()> {
+        {
+            let slot = self.cleanup_floor.lock();
+            if matches!(&*slot, CleanupFloor::Uncertain { .. }) {
+                fail!("Cleanup floor write is uncertain; resolve it before a cold start");
+            }
+            self.gc_resolver.withdraw_floor();
         }
-        self.gc_resolver.withdraw_floor();
-        Ok(())
+        // A deletion re-checks eligibility under the state write gate and
+        // holds it until done. Waiting for the gate fences any deletion that
+        // passed its check before the floor was withdrawn.
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || db.wait_for_running_state_deletion()).await?
     }
 
     /// The reference startup checks of its GC block, and its first value.

@@ -943,6 +943,14 @@ impl ShardStateDb {
         receiver.await.map_err(|e| error!("PSS state writer failed: {e}"))?
     }
 
+    /// A deletion re-checks eligibility under the write gate and keeps it
+    /// until the deletion is committed, so acquiring the gate waits for it.
+    pub fn wait_for_running_deletion(&self) -> Result<()> {
+        let _gate =
+            self.bounded_read_gate.read().map_err(|_| error!("State write gate poisoned"))?;
+        Ok(())
+    }
+
     fn check_pss_admission(&self) -> Result<()> {
         if self.stop.load(Ordering::Relaxed) & Self::MASK_STOPPED != 0 {
             fail!("State storage stopped");

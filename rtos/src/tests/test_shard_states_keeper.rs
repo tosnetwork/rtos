@@ -1202,7 +1202,7 @@ async fn test_cold_restart_resets_a_floor_from_an_unpublished_bootstrap() -> Res
     assert_eq!(keeper.cleanup_floor().map(|(id, _)| id), Some(newer.clone()));
     // Cold selection runs again; GC must not act on the stale floor while
     // the selected snapshot is imported.
-    keeper.suspend_floor_for_cold_bootstrap()?;
+    keeper.suspend_floor_for_cold_bootstrap().await?;
     assert_eq!(keeper.gc_resolver.published_floor(), None);
     // Peers now offer only an older eligible snapshot.
     store_driver_state(&keeper, &engine.db, &older, None, 1, 0).await?;
@@ -1214,6 +1214,60 @@ async fn test_cold_restart_resets_a_floor_from_an_unpublished_bootstrap() -> Res
     // A warm start keeps refusing a floor above its head.
     let error = keeper.establish_startup_floor(&older, &driver_mc(41, 3), false).unwrap_err();
     assert!(error.to_string().contains("lies above"), "{error}");
+    stopper.set_stop();
+    engine.db.stop_states_db().await.unwrap();
+    Ok(())
+}
+
+/// A restart without a published checkpoint keeps the persisted floor in
+/// custody but does not let state GC use it: the older snapshot that cold
+/// selection may pick again stays stored until boot establishes its floor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_restart_without_checkpoint_does_not_collect_below_a_stale_floor() -> Result<()> {
+    let (older, newer) = (driver_mc(42, 1), driver_mc(50, 2));
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().to_str().unwrap().to_owned();
+    {
+        let engine = TestEngine::new_db_dir(&path, None).await?;
+        let stopper = Arc::new(Stopper::new());
+        let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+        for id in [&older, &newer] {
+            store_driver_state(&keeper, &engine.db, id, None, 1, 0).await?;
+            wait_pin(&keeper, id).await?;
+        }
+        keeper.establish_startup_floor(&older, &newer, true)?;
+        // The process stops before the cold checkpoint is committed.
+        stopper.set_stop();
+        engine.db.stop_states_db().await.unwrap();
+    }
+    {
+        let engine = TestEngine::new_db_dir(&path, None).await?;
+        assert!(engine
+            .db
+            .load_full_node_state(crate::internal_db::LAST_APPLIED_MC_BLOCK)?
+            .is_none());
+        engine.db.adjust_states_gc_interval(1);
+        let stopper = Arc::new(Stopper::new());
+        let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+        assert_eq!(keeper.cleanup_floor().map(|(id, _)| id), Some(newer.clone()));
+        assert_eq!(keeper.gc_resolver.published_floor(), None, "no committed checkpoint owns it");
+        // Several GC cycles run before boot gets to cold selection.
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        assert!(engine.db.test_contains_dynamic_state_record(&older)?);
+        assert!(engine.db.load_shard_state_dynamic(&older).is_ok());
+        keeper.suspend_floor_for_cold_bootstrap().await?;
+        keeper.establish_startup_floor(&older, &older, true)?;
+        assert_eq!(durable_floor(&engine.db)?, Some(older.clone()));
+        stopper.set_stop();
+        engine.db.stop_states_db().await.unwrap();
+    }
+
+    // Once a checkpoint is committed, a restart publishes the floor again.
+    let engine = TestEngine::new_db_dir(&path, None).await?;
+    engine.db.commit_cold_bootstrap_checkpoint(&older)?;
+    let stopper = Arc::new(Stopper::new());
+    let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+    assert_eq!(keeper.gc_resolver.published_floor().map(|floor| floor.seqno()), Some(42));
     stopper.set_stop();
     engine.db.stop_states_db().await.unwrap();
     Ok(())
