@@ -146,9 +146,17 @@ fn pq_suite_complete_transactions() {
         if !seen.insert(operands.clone()) {
             continue;
         }
+        // The shared VM family moved its unknown-suite probe from suite 5 to
+        // suite 6 once ML-DSA-65 took suite 5. The shared transaction family
+        // still records that probe with suite 5 under its original names.
+        let vm_name = case["name"].as_str().unwrap();
+        let (row_name, suite) = match vm_name.strip_suffix("suite-int:6") {
+            Some(prefix) => (format!("{prefix}suite-int:5"), 5),
+            None => (vm_name.to_string(), suite),
+        };
         for version in [15, 16, 17, 18, 19, 20] {
             for bounce in [false, true] {
-                let name = format!("{}-v{version}-bounce{bounce}", case["name"].as_str().unwrap());
+                let name = format!("{row_name}-v{version}-bounce{bounce}");
                 let address = MsgAddressInt::with_standart(None, 0, [0x5a; 32].into()).unwrap();
                 let cfg = config(version, false, &address);
                 let outgoing = Message::with_int_header(InternalMessageHeader::with_addresses(
@@ -190,6 +198,11 @@ fn pq_suite_complete_transactions() {
                 };
                 let expected_exit = if (version as i32) < rtos_vm::executor::PQ_SUITE_MIN_VERSION {
                     6
+                } else if matches!(suite, 5 | 6)
+                    && (version as i32) < rtos_vm::executor::PQ_MLDSA65_MLDSA87_MIN_VERSION
+                {
+                    // Unknown suite before the ML-DSA-65/87 activation.
+                    5
                 } else {
                     match case["expected"][0].as_i64().unwrap() {
                         0 => {

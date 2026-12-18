@@ -2,14 +2,21 @@
 // RTOS: bounded suite dispatch through self-contained verification backends.
 use super::{
     engine::{storage::fetch_stack, Engine},
-    pq::{read_bytes_priced, PQ_FALCON512_MIN_VERSION, PQ_SUITE_MIN_VERSION},
+    pq::{
+        read_bytes_priced, PQ_FALCON512_MIN_VERSION, PQ_MLDSA65_MLDSA87_MIN_VERSION,
+        PQ_SUITE_MIN_VERSION,
+    },
     types::Instruction,
 };
 use crate::stack::StackItem;
 use rtos_block::{fail, ExceptionCode, Status};
 use rtos_pq_crypto::{falcon512, lms_fee, mldsa65, mldsa87, slhdsa128s, VerifyError};
 
-const MLDSA_65_AND_87_MIN_VERSION: i32 = 17;
+// SLH-DSA-128s base charge: 4,500 gas before version 17 and 9,000 from version 17,
+// matching the native VM schedule.
+const SLH_BASE_GAS: i64 = 4_500;
+const SLH_V17_MIN_VERSION: i32 = 17;
+const SLH_V17_BASE_GAS: i64 = 9_000;
 const SUITE_MLDSA65: u8 = 5;
 const SUITE_MLDSA87: u8 = 6;
 
@@ -68,7 +75,12 @@ pub(super) fn execute_pq_suite(engine: &mut Engine) -> Status {
         }
         3 => {
             engine.register_slh_attempt()?;
-            engine.try_use_gas(4_500)?;
+            let base_gas = if engine.block_version() >= SLH_V17_MIN_VERSION {
+                SLH_V17_BASE_GAS
+            } else {
+                SLH_BASE_GAS
+            };
+            engine.try_use_gas(base_gas)?;
             let key = read_bytes_priced(engine, key, slhdsa128s::PUBLIC_KEY_BYTES, 0)?;
             let signature = read_bytes_priced(engine, signature, slhdsa128s::SIGNATURE_BYTES, 0)?;
             let context = read_bytes_priced(engine, context, slhdsa128s::MAX_CONTEXT_BYTES, 0)?;
@@ -107,7 +119,7 @@ pub(super) fn execute_pq_suite(engine: &mut Engine) -> Status {
             }
         }
         SUITE_MLDSA65 | SUITE_MLDSA87 => {
-            if engine.block_version() < MLDSA_65_AND_87_MIN_VERSION {
+            if engine.block_version() < PQ_MLDSA65_MLDSA87_MIN_VERSION {
                 fail!(ExceptionCode::RangeCheckError, "unknown PQ suite");
             }
             let (base_gas, key_bytes, signature_bytes, verify) = if suite == SUITE_MLDSA65 {
