@@ -377,7 +377,7 @@ fn with_descr_stray_bit(block: &Block, index: usize) -> Result<Block> {
     extra.replace_reference_cell(index, changed.into_cell()?);
     let mut root = BuilderData::from_cell(&root)?;
     root.replace_reference_cell(3, extra.into_cell()?);
-    Ok(Block::construct_from_cell(root.into_cell()?)?)
+    Block::construct_from_cell(root.into_cell()?)
 }
 
 /// The first new outbound record pointed at another transaction of the block,

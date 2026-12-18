@@ -7,7 +7,7 @@
   "filler": {
     "command": "validate_queue_mutations FAMILY.jsonl > CONTEXTS.jsonl, ids prefixed with the source family name without its native- prefix, then the shared runner create --source authored",
     "source": "rtos/examples/validate_queue_mutations.rs",
-    "source_sha256": "4789d54ff3fe0c5bba8f5ca8a183aa4607f16d077ad8e6389b99b8d3c40974b8",
+    "source_sha256": "f3127012b87e215454f2c13c1db17f23ef19b36afb81afee29b6eb9461f1f4df",
     "contexts_sha256": "997b11a1aa7d834566980168c6ea6d923bfa206d8afe4511a84870f8b121430e"
   },
   "scope": "Every accepted candidate of twelve native families with outbound dequeue, transit or inbound delivery records, changed one descriptor at a time. Previous states, collated data and every other context field are the captured native inputs; the clean reference validator fills each effect. Dequeue changes cover removal, next-hop workchain and prefix, envelope hash, import block end_lt, and the record form the short-dequeue capability forbids in each direction. Outbound new records are also pointed at another transaction of the block or at their creating transaction with now moved by one second, and restated as deferred transits whose emitted_lt is just before start_lt or equal to end_lt; the reference rejects the latter in its queue difference check, before the record's own emitted_lt check. Inbound changes also cover a declared fee one above the envelope (final) or the recorded transit fee, with leaf augmentations as an honest collator would compute them. Descriptor root changes add one to the InMsgDescr or OutMsgDescr root total without changing any node, or append one bit to the descriptor's dictionary cell; the reference's schema pass over the block refuses the latter before the augmentation checks.",
