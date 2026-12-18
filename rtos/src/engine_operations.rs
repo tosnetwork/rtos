@@ -555,10 +555,6 @@ impl EngineOperations for Engine {
         Engine::key_block_provider_view(self).await
     }
 
-    async fn publish_verified_key_block(&self, id: &BlockIdExt) -> Result<()> {
-        Engine::publish_verified_key_block(self, id).await
-    }
-
     fn served_masterchain_cache(&self) -> Option<&crate::served_masterchain::ServedMasterchain> {
         Some(&self.served_masterchain)
     }

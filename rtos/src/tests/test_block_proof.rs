@@ -1248,7 +1248,6 @@ struct MonitorProofEngine {
     proofs: Vec<BlockProofStuff>,
     advertised: Vec<rtos_block::BlockIdExt>,
     stored: parking_lot::Mutex<Vec<rtos_block::BlockIdExt>>,
-    published: parking_lot::Mutex<Vec<rtos_block::BlockIdExt>>,
     handles: storage::block_handle_db::BlockHandleStorage,
     fail_store: bool,
     stopped: bool,
@@ -1297,14 +1296,6 @@ impl crate::engine_traits::EngineOperations for MonitorProofEngine {
             .cloned()
             .ok_or_else(|| rtos_block::error!("Missing monitor fixture"))
     }
-    async fn publish_verified_key_block(
-        &self,
-        id: &rtos_block::BlockIdExt,
-    ) -> rtos_block::Result<()> {
-        assert!(self.stored.lock().contains(id));
-        self.published.lock().push(id.clone());
-        Ok(())
-    }
     async fn store_block_proof(
         &self,
         id: &rtos_block::BlockIdExt,
@@ -1343,7 +1334,6 @@ fn monitor_fixture() -> (MonitorProofEngine, serde_json::Value) {
             advertised: vec![first.id().clone(), second.id().clone()],
             proofs: vec![anchor, first, second],
             stored: Default::default(),
-            published: Default::default(),
             handles: crate::collator_test_bundle::create_block_handle_storage(None).unwrap(),
             fail_store: false,
             stopped: false,
@@ -1361,7 +1351,6 @@ async fn test_monitor_history_authenticates_before_storage_and_resumes() {
     assert!(advance_monitor_history(&engine, &mut history).await.is_err());
     assert_eq!(history.as_ref().unwrap().id(), engine.proofs[1].id());
     assert_eq!(*engine.stored.lock(), vec![engine.proofs[1].id().clone()]);
-    assert!(engine.published.lock().is_empty());
     engine.proofs[2] = bootstrap_fixture_proof(&data["cases"][2], true, false);
     advance_monitor_history(&engine, &mut history).await.unwrap();
     assert_eq!(history.as_ref().unwrap().id(), engine.proofs[2].id());
@@ -1369,7 +1358,6 @@ async fn test_monitor_history_authenticates_before_storage_and_resumes() {
     assert_eq!(engine.stored.lock().len(), 2);
     advance_monitor_history(&engine, &mut history).await.unwrap();
     assert_eq!(engine.stored.lock().len(), 2);
-    assert_eq!(*engine.published.lock(), vec![engine.proofs[2].id().clone()]);
     engine.pin.file_hash = rtos_block::UInt256::from([77; 32]);
     assert!(advance_monitor_history(&engine, &mut history).await.is_err());
     assert!(history.is_none(), "Changed pin must discard previous authority");
@@ -1442,7 +1430,6 @@ async fn test_monitor_history_starts_from_complete_zerostate_pin() {
     assert_eq!(history.as_ref().unwrap().id(), engine.proofs[1].id());
     assert_eq!(history.as_ref().unwrap().anchor(), &engine.pin);
     assert_eq!(engine.stored.lock().len(), 2);
-    assert_eq!(*engine.published.lock(), vec![engine.proofs[1].id().clone()]);
     engine.pin.file_hash = UInt256::from([88; 32]);
     assert!(advance_monitor_history(&engine, &mut history).await.is_err());
     assert!(history.is_none());

@@ -144,8 +144,9 @@ pub struct Engine {
     // advancement and post-apply publication of one block complete before the
     // next block is admitted, so the published head is the admitted predecessor
     // and never moves backwards.
-    // The provider's verified key frontier shares the applied MC publication lock.
-    // None means boot has not admitted a state to serve.
+    // The last applied key block, as served to getNextKeyBlockIds, shares the
+    // applied MC publication lock. Keys found by discovery are not served until
+    // they are applied. None means boot has not admitted a state to serve.
     mc_head_publication: tokio::sync::Mutex<Option<BlockIdExt>>,
     /// The consensus-key custody loaded before anything else started. Shared,
     /// as one instance, with the validator manager and every group.
@@ -2061,18 +2062,6 @@ impl Engine {
                 log::error!("Can't publish applied key block {}: {error}", block.id());
             }
         }
-    }
-
-    pub(crate) async fn publish_verified_key_block(&self, id: &BlockIdExt) -> Result<()> {
-        let mut publication = self.mc_head_publication.lock().await;
-        if let Some(known_key) = publication.as_mut() {
-            let applied_key = self.load_last_applied_mc_state().await?.last_keyblock_id()?;
-            let mut next = known_key.clone();
-            Self::advance_key_block_tip(&mut next, &applied_key)?;
-            Self::advance_key_block_tip(&mut next, id)?;
-            *known_key = next;
-        }
-        Ok(())
     }
 
     pub(crate) async fn key_block_provider_view(

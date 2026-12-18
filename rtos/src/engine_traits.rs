@@ -583,12 +583,6 @@ pub trait EngineOperations: Sync + Send {
         rtos_block::fail!("Key blocks not ready")
     }
 
-    /// Publish a key block only after authenticating its full proof against
-    /// the previously admitted authority.
-    async fn publish_verified_key_block(&self, _id: &BlockIdExt) -> Result<()> {
-        Ok(())
-    }
-
     fn load_shard_client_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
         unimplemented!()
     }

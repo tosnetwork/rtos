@@ -2287,12 +2287,6 @@ pub(crate) async fn advance_monitor_history(
             *history = Some(next);
             remaining = remaining.saturating_sub(1);
         }
-        // Native publishes the last key only after it verifies the peer's batch.
-        // Overlay creation and later batches do not decide this frontier.
-        let verified = history
-            .as_ref()
-            .ok_or_else(|| rtos_block::error!("Monitor history has no authority"))?;
-        engine.publish_verified_key_block(verified.id()).await?;
     }
     Ok(())
 }
