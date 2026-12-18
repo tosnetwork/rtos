@@ -1,5 +1,6 @@
 /*
  * RTOS project modifications (2026-10-10): BLS stack checks before operation gas.
+ * RTOS project modifications (2026-12-18): version-gated BLS MULTIEXP point-at-infinity handling.
  * Copyright (C) 2019-2024 EverX. All Rights Reserved.
  * Modifications Copyright (C) 2025-2026 RSquad Blockchain Lab.
  *
@@ -253,11 +254,75 @@ where
     Ok(())
 }
 
+// Only the historical VM may use these tables. In the vendored v16
+// multi_scalar.c (to_affine_row_wbits), the first entry of each row is
+// copied directly. With infinity present the other seven entries are zero.
+// Keep this replay rule private and separate from normal BLS operations.
+macro_rules! legacy_batch {
+    ($name:ident, $len:ident, $affine:ident, $decode:ident, $mult:ident, $compress:ident) => {
+        fn $name(points: &[&[u8; $len]], scalars: &[&[u8; BLS_SCALAR_LEN]]) -> Result<[u8; $len]> {
+            let n = points.len();
+            if !(2..32).contains(&n) || n != scalars.len() {
+                fail!(ExceptionCode::UnknownError);
+            }
+            const WINDOW: usize = 4;
+            const ROW: usize = 1 << (WINDOW - 1);
+            let rows = n.checked_mul(ROW).ok_or_else(|| error!(ExceptionCode::UnknownError))?;
+            let mut table = vec![blst::$affine::default(); rows];
+            for (point, row) in points.iter().zip(table.chunks_exact_mut(ROW)) {
+                // SAFETY: uncompress reads exactly one compressed point of this group.
+                if unsafe { blst::$decode(&mut row[0], point.as_ptr()) }
+                    != blst::BLST_ERROR::BLST_SUCCESS
+                {
+                    fail!(ExceptionCode::UnknownError);
+                }
+            }
+            let ptrs = scalars.iter().map(|s| s.as_ptr()).collect::<Vec<_>>();
+            let mut result = Default::default();
+            let mut bytes = [0; $len];
+            // SAFETY: n rows of 2^(WINDOW-1) affine entries, n live 32-byte
+            // scalars and a group-sized output. Null selects blst's local scratch.
+            unsafe {
+                blst::$mult(
+                    &mut result,
+                    table.as_ptr(),
+                    WINDOW,
+                    n,
+                    ptrs.as_ptr(),
+                    256,
+                    std::ptr::null_mut(),
+                );
+                blst::$compress(bytes.as_mut_ptr(), &result);
+            }
+            Ok(bytes)
+        }
+    };
+}
+legacy_batch!(
+    legacy_g1,
+    BLS_G1_LEN,
+    blst_p1_affine,
+    blst_p1_uncompress,
+    blst_p1s_mult_wbits,
+    blst_p1_compress
+);
+legacy_batch!(
+    legacy_g2,
+    BLS_G2_LEN,
+    blst_p2_affine,
+    blst_p2_uncompress,
+    blst_p2s_mult_wbits,
+    blst_p2_compress
+);
+
 pub(super) fn bls_generic_multiexp<P, G, const L: usize>(
     engine: &mut Engine,
     instruction: &'static str,
     count_gas: G,
     op: P,
+    legacy: fn(&[&[u8; L]], &[&[u8; BLS_SCALAR_LEN]]) -> Result<[u8; L]>,
+    mul: fn(&[u8; L], &[u8; BLS_SCALAR_LEN]) -> Result<[u8; L]>,
+    zero: fn() -> [u8; L],
 ) -> Status
 where
     P: FnOnce(&[&[u8; L]], &[&[u8; BLS_SCALAR_LEN]]) -> Result<[u8; L]>,
@@ -275,6 +340,27 @@ where
     engine.try_use_gas(count_gas(n as i64))?;
 
     fetch_stack(engine, n * 2)?;
+    // Match the original arity, not the number of finite points. The native VM
+    // reads the slice but skips point decoding for a literal zero scalar only.
+    if n == 1 {
+        let scalar = engine.cmd.var(1).as_integer()?;
+        if scalar.is_nan() {
+            fail!(ExceptionCode::IntegerOverflow)
+        }
+        let point = engine.cmd.var(2).as_slice()?.clone().get_next_bytes(L)?;
+        let result = if scalar.is_zero() {
+            zero()
+        } else {
+            let (_, reduced) = scalar.div::<Signaling>(&R, Round::FloorToNegativeInfinity)?;
+            mul(
+                point.as_slice().try_into()?,
+                reduced.as_builder(BLS_SCALAR_LEN * 8, false, true)?.data().try_into()?,
+            )
+            .map_err(|err| error!(ExceptionCode::UnknownError, "{}", err))?
+        };
+        engine.cc.stack.push(StackItem::Slice(SliceData::with_bitstring(result.as_slice(), L * 8)));
+        return Ok(());
+    }
     let mut points = Vec::with_capacity(n);
     let mut scalars = Vec::<Vec<u8>>::with_capacity(n);
     for i in 0..n {
@@ -293,7 +379,15 @@ where
         scalars_refs.push(scalar.as_slice().try_into()?);
     }
 
-    let res = op(&points_refs, &scalars_refs)
+    // Before version 17 a point at infinity in a batch of 2 to 31 operands
+    // replays the native batched routine, which drops the other operands.
+    // From version 17 the point at infinity contributes nothing to the sum.
+    let res =
+        if engine.block_version() < 17 && (2..32).contains(&n) && points_refs.contains(&&zero()) {
+            legacy(&points_refs, &scalars_refs)
+        } else {
+            op(&points_refs, &scalars_refs)
+        }
         .map_err(|err| error!(ExceptionCode::UnknownError, "{}", err))?;
 
     engine.cc.stack.push(StackItem::Slice(SliceData::with_bitstring(res.as_slice(), L * 8)));
@@ -394,7 +488,15 @@ pub(super) fn execute_bls_g1_mul(engine: &mut Engine) -> Status {
 /// Calculates `x_1*s_1+...+x_n*s_n` for G1 points `x_i` and scalars `s_i`.
 /// Returns zero point if `n=0`. Any `s_i` is valid, including negative.
 pub(super) fn execute_bls_g1_multiexp(engine: &mut Engine) -> Status {
-    bls_generic_multiexp(engine, "BLS_G1_MULTIEXP", Gas::bls_g1_multiexp_gas_price, g1_multiexp)
+    bls_generic_multiexp(
+        engine,
+        "BLS_G1_MULTIEXP",
+        Gas::bls_g1_multiexp_gas_price,
+        g1_multiexp,
+        legacy_g1,
+        g1_mul,
+        g1_zero,
+    )
 }
 
 /// BLS_G1_ZERO ( - zero)
@@ -456,7 +558,15 @@ pub(super) fn execute_bls_g2_mul(engine: &mut Engine) -> Status {
 /// Calculates `x_1*s_1+...+x_n*s_n` for G2 points `x_i` and scalars `s_i`.
 /// Returns zero point if `n=0`. Any `s_i` is valid, including negative.
 pub(super) fn execute_bls_g2_multiexp(engine: &mut Engine) -> Status {
-    bls_generic_multiexp(engine, "BLS_G2_MULTIEXP", Gas::bls_g2_multiexp_gas_price, g2_multiexp)
+    bls_generic_multiexp(
+        engine,
+        "BLS_G2_MULTIEXP",
+        Gas::bls_g2_multiexp_gas_price,
+        g2_multiexp,
+        legacy_g2,
+        g2_mul,
+        g2_zero,
+    )
 }
 
 /// BLS_G2_ZERO ( - zero)
