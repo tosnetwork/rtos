@@ -71,7 +71,6 @@ use std::{
 struct HistoryNetworkDecode {
     budget: Arc<HistoryReadBudget>,
     graph: Option<NetworkGraphReservation>,
-    v2_proof_root: Option<Cell>,
 }
 impl HistoryNetworkDecode {
     fn parse(&mut self, inputs: &[&[u8]]) -> Result<Vec<rtos_block::BocReaderResult>> {
@@ -179,6 +178,36 @@ fn v2_predecessors_from_root(id: &BlockIdExt, root: Cell) -> Result<Vec<BlockIdE
     Ok(construct_and_check_prev_stuff(&virtual_block, id, false)?.1.prev)
 }
 
+/// Charges a history read for expanding a compressed V2 payload.
+fn charge_v2_expansion(
+    encoded: &[u8],
+    limits: NetworkDownloadLimits,
+    budget: &HistoryReadBudget,
+) -> Result<()> {
+    let length: [u8; 4] = encoded
+        .get(1..5)
+        .ok_or_else(|| error!("Compressed V2 reply is missing the expanded length"))?
+        .try_into()?;
+    let expanded = u32::from_be_bytes(length) as usize;
+    NetworkDownloadLimits::check_bytes(expanded, limits.expanded_bytes)?;
+    rtos_block::config_read_budget::steps(
+        &crate::bounded_session_derivation::ConfigBudget(budget),
+        encoded.len().div_ceil(64).saturating_add(expanded.div_ceil(64)),
+    )
+}
+
+/// A history decode expands no more than its reserved network graph.
+fn history_v2_limits(
+    mut limits: NetworkDownloadLimits,
+    history: &HistoryNetworkDecode,
+) -> Result<NetworkDownloadLimits> {
+    let graph =
+        history.graph.as_ref().ok_or_else(|| error!("Missing V2 network graph reservation"))?;
+    limits.boc_cells = limits.boc_cells.min(graph.cells);
+    limits.expanded_bytes = limits.expanded_bytes.min(graph.bytes);
+    Ok(limits)
+}
+
 fn v2_decompression_limits(limits: NetworkDownloadLimits) -> BocDecompressionLimits {
     BocDecompressionLimits {
         bytes: limits.expanded_bytes,
@@ -196,17 +225,7 @@ fn expand_v2_block(
     NetworkDownloadLimits::check_bytes(response.proof.len(), limits.proof_bytes)?;
     NetworkDownloadLimits::check_bytes(response.block_compressed.len(), limits.response_bytes)?;
     if let Some(budget) = history {
-        let encoded = &response.block_compressed;
-        let length: [u8; 4] = encoded
-            .get(1..5)
-            .ok_or_else(|| error!("Compressed V2 reply is missing the expanded length"))?
-            .try_into()?;
-        let expanded = u32::from_be_bytes(length) as usize;
-        NetworkDownloadLimits::check_bytes(expanded, limits.expanded_bytes)?;
-        rtos_block::config_read_budget::steps(
-            &crate::bounded_session_derivation::ConfigBudget(budget),
-            encoded.len().div_ceil(64) + expanded.div_ceil(64),
-        )?;
+        charge_v2_expansion(&response.block_compressed, limits, budget)?;
     }
     let roots =
         boc_decompress_bounded(&response.block_compressed, v2_decompression_limits(limits), state)?;
@@ -313,15 +332,10 @@ fn decode_bounded_pair(
             None => {
                 NetworkDownloadLimits::check_bytes(block_data.len(), limits.block_bytes)?;
                 NetworkDownloadLimits::check_bytes(proof_data.len(), limits.proof_bytes)?;
-                if let Some(proof) = history.v2_proof_root.take() {
-                    let block = history.parse(&[&block_data])?.remove(0).withdraw_single_root()?;
-                    (block, proof)
-                } else {
-                    let mut parsed = history.parse(&[&block_data, &proof_data])?;
-                    let block = parsed.remove(0).withdraw_single_root()?;
-                    let proof = parsed.remove(0).withdraw_single_root()?;
-                    (block, proof)
-                }
+                let mut parsed = history.parse(&[&block_data, &proof_data])?;
+                let block = parsed.remove(0).withdraw_single_root()?;
+                let proof = parsed.remove(0).withdraw_single_root()?;
+                (block, proof)
             }
         };
         let proof = BlockProofStuff::from_parsed_history_root(
@@ -419,11 +433,7 @@ pub(crate) fn verify_startup_successor(
         &offered,
         reply,
         limits,
-        Some(HistoryNetworkDecode {
-            graph: Some(graph),
-            budget: budget.clone(),
-            v2_proof_root: None,
-        }),
+        Some(HistoryNetworkDecode { graph: Some(graph), budget: budget.clone() }),
     )?;
     if block.construct_prev_id()?.0 != *previous || proof.is_link() {
         fail!("Startup successor does not carry a full proof of the requested extension");
@@ -1281,7 +1291,7 @@ impl FullNodeOverlayClient {
             is_link,
             key_block,
             limits,
-            Some(HistoryNetworkDecode { budget, graph: Some(graph), v2_proof_root: None }),
+            Some(HistoryNetworkDecode { budget, graph: Some(graph) }),
         )
         .await
     }
@@ -1340,58 +1350,72 @@ impl FullNodeOverlayClient {
                 fail!("Compressed V2 reply is not a full proof of the requested successor");
             }
         }
-        if let Some(history) = history {
-            return Self::expand_history_v2_response(engine, response, limits, history).await;
-        }
         // Everything checkable without state is checked before any state is
         // read: the sizes, the compressed header and the proof's predecessors.
+        let precheck_limits = match history.as_deref() {
+            Some(history) => history_v2_limits(limits, history)?,
+            None => limits,
+        };
         let header = tokio::task::block_in_place(|| {
             NetworkDownloadLimits::check_bytes(response.proof.len(), limits.proof_bytes)?;
             NetworkDownloadLimits::check_bytes(
                 response.block_compressed.len(),
                 limits.response_bytes,
             )?;
-            boc_decompression_precheck(&response.block_compressed, v2_decompression_limits(limits))
+            if let Some(history) = history.as_deref() {
+                // The header check expands the payload once more; charge it
+                // like the decode that follows.
+                if matches!(response.block_compressed.first(), Some(1 | 2)) {
+                    charge_v2_expansion(
+                        &response.block_compressed,
+                        precheck_limits,
+                        &history.budget,
+                    )?;
+                }
+            }
+            boc_decompression_precheck(
+                &response.block_compressed,
+                v2_decompression_limits(precheck_limits),
+            )
         })?;
         if header.roots.is_some_and(|roots| roots != 1) {
             fail!("Compressed V2 requires one block root");
         }
+        // Neither the native nor this node's provider sends a state-assisted
+        // reply to an exact-block request; only successor replies carry one.
+        // Refusing it here, before any state is read, fails over to another
+        // peer instead of waiting for a predecessor state nothing produces.
+        if header.needs_state && previous.is_none() {
+            fail!("Compressed V2 reply for an exact block needs a predecessor state");
+        }
+        if let Some(history) = history {
+            return tokio::task::block_in_place(|| {
+                expand_v2_block(response, None, precheck_limits, Some(&history.budget))
+            });
+        }
         if !header.needs_state {
             return tokio::task::block_in_place(|| expand_v2_block(response, None, limits, None));
         }
+        // Only a successor reply reaches here: its predecessor is the block the
+        // caller has just applied.
+        let previous =
+            previous.ok_or_else(|| error!("Compressed V2 reply needs a predecessor state"))?;
         let predecessors = tokio::task::block_in_place(|| v2_predecessors(&response, limits))?;
-        if previous
-            .is_some_and(|previous| predecessors.as_slice() != std::slice::from_ref(previous))
-        {
+        if predecessors.as_slice() != std::slice::from_ref(previous) {
             fail!("Compressed V2 reply has a different predecessor");
         }
         // As the native wait_state_by_prev_blocks, the wait is bounded. It
         // only waits for local state: a spawned predecessor download would
         // outlive that bound, and every retry would start another.
-        let timeout_ms = if previous.is_some() { 5_000 } else { 10_000 };
-        let load = |id| Self::load_v2_predecessor(engine, id, timeout_ms);
-        tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-            match predecessors.as_slice() {
-                [previous] => {
-                    let pinned = load(previous).await?;
-                    tokio::task::block_in_place(|| {
-                        expand_v2_block(response, Some(pinned.state().root_cell()), limits, None)
-                    })
-                }
-                [left, right] => {
-                    let (left, right) = tokio::try_join!(load(left), load(right))?;
-                    tokio::task::block_in_place(|| {
-                        let state = ShardStateStuff::construct_split_root(
-                            left.state().root_cell().clone(),
-                            right.state().root_cell().clone(),
-                        )?;
-                        expand_v2_block(response, Some(&state), limits, None)
-                    })
-                }
-                _ => fail!("Compressed V2 proof has an invalid predecessor count"),
-            }
+        let timeout_ms = 5_000;
+        let pinned = tokio::time::timeout(
+            Duration::from_millis(timeout_ms),
+            Self::load_v2_predecessor(engine, previous, timeout_ms),
+        )
+        .await??;
+        tokio::task::block_in_place(|| {
+            expand_v2_block(response, Some(pinned.state().root_cell()), limits, None)
         })
-        .await?
     }
 
     async fn load_v2_predecessor(
@@ -1406,52 +1430,6 @@ impl FullNodeOverlayClient {
                 engine.load_and_pin_state(id).await
             }
         }
-    }
-
-    async fn expand_history_v2_response(
-        engine: &Arc<dyn EngineOperations>,
-        response: DataFullCompressedV2,
-        mut limits: NetworkDownloadLimits,
-        history: &mut HistoryNetworkDecode,
-    ) -> Result<DataFull> {
-        let state = if boc_decompression_needs_state(&response.block_compressed)? {
-            NetworkDownloadLimits::check_bytes(response.proof.len(), limits.proof_bytes)?;
-            let proof = history.parse(&[&response.proof])?.remove(0).withdraw_single_root()?;
-            let predecessors = v2_predecessors_from_root(&response.id, proof.clone())?;
-            let state = tokio::time::timeout(Duration::from_secs(10), async {
-                match predecessors.as_slice() {
-                    [previous] => {
-                        let root =
-                            engine.load_state_bounded(previous, history.budget.clone()).await?;
-                        Ok(root.root_cell().clone())
-                    }
-                    [left, right] => {
-                        // The reads share one accounting lock and graph budget.
-                        let left = engine.load_state_bounded(left, history.budget.clone()).await?;
-                        let right =
-                            engine.load_state_bounded(right, history.budget.clone()).await?;
-                        ShardStateStuff::construct_split_root(
-                            left.root_cell().clone(),
-                            right.root_cell().clone(),
-                        )
-                    }
-                    _ => fail!("Compressed V2 proof has an invalid predecessor count"),
-                }
-            })
-            .await??;
-            history.v2_proof_root = Some(proof);
-            history.graph = Some(history.budget.reserve_network_graph()?);
-            Some(state)
-        } else {
-            None
-        };
-        let graph =
-            history.graph.as_ref().ok_or_else(|| error!("Missing V2 network graph reservation"))?;
-        limits.boc_cells = limits.boc_cells.min(graph.cells);
-        limits.expanded_bytes = limits.expanded_bytes.min(graph.bytes);
-        tokio::task::block_in_place(|| {
-            expand_v2_block(response, state.as_ref(), limits, Some(&history.budget))
-        })
     }
 
     pub async fn download_block_full(
@@ -1606,7 +1584,7 @@ impl FullNodeOverlayClient {
             id,
             fan_out_prepare,
             limits,
-            Some(HistoryNetworkDecode { budget, graph: Some(graph), v2_proof_root: None }),
+            Some(HistoryNetworkDecode { budget, graph: Some(graph) }),
         )
         .await
     }
@@ -2572,11 +2550,7 @@ mod bounded_download_tests {
                 &id,
                 history_pair_response(&id, &body, &proof, compressed),
                 limits,
-                Some(HistoryNetworkDecode {
-                    budget: budget.clone(),
-                    graph: Some(graph),
-                    v2_proof_root: None,
-                }),
+                Some(HistoryNetworkDecode { budget: budget.clone(), graph: Some(graph) }),
             )
             .unwrap();
             assert_eq!(block.data(), body);
@@ -2590,11 +2564,7 @@ mod bounded_download_tests {
                 &id,
                 history_pair_response(&id, &body, &proof, compressed),
                 limits,
-                Some(HistoryNetworkDecode {
-                    budget: budget.clone(),
-                    graph: Some(graph),
-                    v2_proof_root: None,
-                }),
+                Some(HistoryNetworkDecode { budget: budget.clone(), graph: Some(graph) }),
             )
             .err()
             .expect("shared work budget denies parse");
@@ -2626,7 +2596,7 @@ mod bounded_download_tests {
             &id,
             history_pair_response(&id, &body, &proof, false),
             limits,
-            Some(HistoryNetworkDecode { budget, graph: Some(graph), v2_proof_root: None })
+            Some(HistoryNetworkDecode { budget, graph: Some(graph) })
         )
         .is_err());
     }
@@ -2697,6 +2667,15 @@ mod bounded_download_tests {
     struct StateProbe {
         pins: std::sync::Mutex<Vec<BlockIdExt>>,
         waits: std::sync::Mutex<Vec<(BlockIdExt, bool)>>,
+        bounded: std::sync::Mutex<Vec<BlockIdExt>>,
+    }
+
+    impl StateProbe {
+        fn touched(&self) -> bool {
+            !self.pins.lock().unwrap().is_empty()
+                || !self.waits.lock().unwrap().is_empty()
+                || !self.bounded.lock().unwrap().is_empty()
+        }
     }
 
     #[async_trait::async_trait]
@@ -2718,81 +2697,168 @@ mod bounded_download_tests {
             self.waits.lock().unwrap().push((id.clone(), allow_block_downloading));
             fail!("No local state for {id}")
         }
+
+        async fn load_state_bounded(
+            &self,
+            id: &BlockIdExt,
+            _: Arc<HistoryReadBudget>,
+        ) -> Result<Arc<ShardStateStuff>> {
+            self.bounded.lock().unwrap().push(id.clone());
+            fail!("No local state for {id}")
+        }
+    }
+
+    /// mc1 with the zerostate as its predecessor, its proof, and state-assisted
+    /// payloads: one well-formed and several truncated.
+    struct V2Fixture {
+        predecessor: BlockIdExt,
+        id: BlockIdExt,
+        proof: Vec<u8>,
+        well_formed: Vec<u8>,
+        truncated: Vec<Vec<u8>>,
+    }
+
+    impl V2Fixture {
+        fn new() -> Self {
+            let zero = include_bytes!("../startup_sync/testdata/zerostate.boc");
+            let block = include_bytes!("../startup_sync/testdata/mc1-block.boc");
+            let proof = include_bytes!("../startup_sync/testdata/mc1-proof.boc");
+            let block_id = |seqno, boc: &[u8]| {
+                BlockIdExt::with_params(
+                    ShardIdent::masterchain(),
+                    seqno,
+                    rtos_block::read_single_root_boc(boc).unwrap().repr_hash().clone(),
+                    rtos_block::UInt256::calc_file_hash(boc),
+                )
+            };
+            let root = rtos_block::read_single_root_boc(block).unwrap();
+            let mut well_formed = rtos_block::boc_compression::boc_compress(
+                vec![root],
+                rtos_block::boc_compression::CompressionAlgorithm::ImprovedStructureLZ4,
+            )
+            .unwrap();
+            well_formed[0] = 2;
+            let mut truncated_payload = well_formed.clone();
+            truncated_payload.truncate(well_formed.len() / 2);
+            Self {
+                predecessor: block_id(0, zero),
+                id: block_id(1, block),
+                proof: proof.to_vec(),
+                well_formed,
+                truncated: vec![
+                    vec![2],
+                    vec![2, 0, 0, 0],
+                    vec![2, 0, 0, 0, 64, 0xf0],
+                    truncated_payload,
+                ],
+            }
+        }
+
+        fn reply(&self, block_compressed: Vec<u8>) -> DataFull {
+            DataFull::TonNode_DataFullCompressedV2(DataFullCompressedV2 {
+                id: self.id.clone(),
+                proof: self.proof.clone(),
+                block_compressed,
+                ..Default::default()
+            })
+        }
     }
 
     /// A state-assisted V2 reply with a valid proof and a truncated compressed
     /// header fails before any predecessor state is touched, so it can start no
-    /// predecessor download; a well-formed header reads local state only.
+    /// predecessor download.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn truncated_v2_header_starts_no_predecessor_download() {
-        let zero = include_bytes!("../startup_sync/testdata/zerostate.boc");
-        let block = include_bytes!("../startup_sync/testdata/mc1-block.boc");
-        let proof = include_bytes!("../startup_sync/testdata/mc1-proof.boc");
-        let block_id = |seqno, boc: &[u8]| {
-            BlockIdExt::with_params(
-                ShardIdent::masterchain(),
-                seqno,
-                rtos_block::read_single_root_boc(boc).unwrap().repr_hash().clone(),
-                rtos_block::UInt256::calc_file_hash(boc),
-            )
-        };
-        let (predecessor, id) = (block_id(0, zero), block_id(1, block));
+        let fixture = V2Fixture::new();
         let probe = Arc::new(StateProbe::default());
         let engine: Arc<dyn EngineOperations> = probe.clone();
-        let reply = |block_compressed: Vec<u8>| {
-            DataFull::TonNode_DataFullCompressedV2(DataFullCompressedV2 {
-                id: id.clone(),
-                proof: proof.to_vec(),
-                block_compressed,
-                ..Default::default()
-            })
-        };
-        let root = rtos_block::read_single_root_boc(block).unwrap();
-        let mut well_formed = rtos_block::boc_compression::boc_compress(
-            vec![root],
-            rtos_block::boc_compression::CompressionAlgorithm::ImprovedStructureLZ4,
-        )
-        .unwrap();
-        well_formed[0] = 2;
-        let mut truncated_payload = well_formed.clone();
-        truncated_payload.truncate(well_formed.len() / 2);
-        for truncated in [vec![2], vec![2, 0, 0, 0], vec![2, 0, 0, 0, 64, 0xf0], truncated_payload]
-        {
+        for truncated in fixture.truncated.clone() {
             let len = truncated.len();
             let result = FullNodeOverlayClient::expand_v2_response(
                 &engine,
-                reply(truncated),
-                Some(&id),
+                fixture.reply(truncated),
+                Some(&fixture.id),
                 None,
                 ordinary_full_block_limits(),
                 None,
             )
             .await;
             assert!(result.is_err(), "a {len}-byte truncated header was accepted");
-            assert!(probe.pins.lock().unwrap().is_empty(), "{len} bytes: state read");
-            assert!(probe.waits.lock().unwrap().is_empty(), "{len} bytes: state wait");
+            assert!(!probe.touched(), "{len} bytes: state touched");
+        }
+    }
+
+    /// The historical exact-block path checks the compressed header before it
+    /// reads any predecessor state too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn truncated_historical_v2_reply_touches_no_state() {
+        let fixture = V2Fixture::new();
+        let probe = Arc::new(StateProbe::default());
+        let engine: Arc<dyn EngineOperations> = probe.clone();
+        for truncated in fixture.truncated.clone() {
+            let len = truncated.len();
+            let budget = HistoryReadBudget::new(Default::default());
+            let graph = budget.reserve_network_graph().unwrap();
+            let mut history = HistoryNetworkDecode { budget, graph: Some(graph) };
+            let result = FullNodeOverlayClient::expand_v2_response(
+                &engine,
+                fixture.reply(truncated),
+                Some(&fixture.id),
+                None,
+                ordinary_full_block_limits(),
+                Some(&mut history),
+            )
+            .await;
+            assert!(result.is_err(), "a {len}-byte truncated historical reply was accepted");
+            assert!(!probe.touched(), "{len} bytes: state touched");
+        }
+    }
+
+    /// No provider answers an exact-block request with a state-assisted reply,
+    /// and nothing would produce the missing predecessor state for it. Such a
+    /// reply is refused at once, without any state access, so the download
+    /// fails over to another peer instead of timing out and retrying the
+    /// same wait. A successor reply still reads the just-applied state, and
+    /// only from local storage.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exact_block_state_assisted_v2_fails_over_without_waiting() {
+        let fixture = V2Fixture::new();
+        let probe = Arc::new(StateProbe::default());
+        let engine: Arc<dyn EngineOperations> = probe.clone();
+        for history in [false, true] {
+            let budget = HistoryReadBudget::new(Default::default());
+            let graph = budget.reserve_network_graph().unwrap();
+            let mut decode = HistoryNetworkDecode { budget, graph: Some(graph) };
+            let started = Instant::now();
+            let result = FullNodeOverlayClient::expand_v2_response(
+                &engine,
+                fixture.reply(fixture.well_formed.clone()),
+                Some(&fixture.id),
+                None,
+                ordinary_full_block_limits(),
+                history.then_some(&mut decode),
+            )
+            .await;
+            assert!(result.is_err(), "history={history}: accepted without a state");
+            assert!(started.elapsed() < Duration::from_secs(1), "history={history}: waited");
+            assert!(!probe.touched(), "history={history}: state touched");
         }
 
         let result = FullNodeOverlayClient::expand_v2_response(
             &engine,
-            reply(well_formed),
-            Some(&id),
+            fixture.reply(fixture.well_formed.clone()),
             None,
+            Some(&fixture.predecessor),
             ordinary_full_block_limits(),
             None,
         )
         .await;
         assert!(result.is_err());
-        assert_eq!(*probe.pins.lock().unwrap(), [predecessor.clone()]);
+        assert_eq!(*probe.pins.lock().unwrap(), [fixture.predecessor.clone()]);
+        let waits = probe.waits.lock().unwrap().clone();
         assert!(
-            probe
-                .waits
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|(id, download)| id == &predecessor && !download),
-            "the predecessor wait may start a download: {:?}",
-            probe.waits.lock().unwrap()
+            waits.iter().all(|(id, download)| id == &fixture.predecessor && !download),
+            "the predecessor wait may start a download: {waits:?}"
         );
     }
 }
