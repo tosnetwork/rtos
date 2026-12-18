@@ -1492,6 +1492,8 @@ async fn test_floor_adoption_crash_cuts_restart_on_the_durable_floor() -> Result
             wait_pin(&keeper, &floor).await?,
             keeper.cleanup_floor_epoch(),
         )?;
+        // A running node adopts floors after its bootstrap checkpoint.
+        engine.db.commit_cold_bootstrap_checkpoint(&floor)?;
         keeper.fail_floor_write_after_commit.store(true, std::sync::atomic::Ordering::Release);
         assert!(keeper
             .adopt_cleanup_floor(
