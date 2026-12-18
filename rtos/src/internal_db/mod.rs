@@ -71,6 +71,16 @@ use storage::{
 /// Full node state keys
 pub const INITIAL_MC_BLOCK: &str = "InitMcBlockId";
 pub const LAST_APPLIED_MC_BLOCK: &str = "LastMcBlockId";
+
+/// Staging files of persistent state imports, relative to the DB directory.
+const PSS_SPOOL_DIR: &str = "pss-spool";
+
+fn remove_stale_persistent_state_spools(db_directory: &str) -> Result<()> {
+    match std::fs::remove_dir_all(Path::new(db_directory).join(PSS_SPOOL_DIR)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
 pub const PSS_KEEPER_MC_BLOCK: &str = "PssKeeperBlockId";
 pub const SHARD_CLIENT_MC_BLOCK: &str = "ShardsClientMcBlockId";
 pub const ARCHIVES_GC_BLOCK: &str = "ArchivesGcMcBlockId";
@@ -188,10 +198,9 @@ impl storage::shardstate_db_async::Callback for SsCallback {
         // flag (and the state written before it) must be durable first.
         match self.block_handle_storage.save_handle_durable(&self.handle).await {
             Ok(()) => inner.invoke(job).await,
-            Err(e) => log::error!(
-                "SsCallback: saved state flag of {} is not durable, not reporting it saved: {e}",
-                self.handle.id()
-            ),
+            Err(e) => {
+                inner.fail(format!("Saved state flag of {} is not durable: {e}", self.handle.id()))
+            }
         }
     }
 }
@@ -466,6 +475,10 @@ impl InternalDb {
             access_type.clone(),
         )?;
         let db = bootstrap.database().clone();
+        if can_create_db {
+            // The node DB lock is held, so no import of this node owns them.
+            remove_stale_persistent_state_spools(&config.db_directory)?;
+        }
         let repair_leases = crate::publication_dependency_leases::DependencyLeases::open(
             db.clone(),
             can_create_db && !bootstrap.requires_recovery(),
@@ -1645,6 +1658,33 @@ impl InternalDb {
         }
     }
 
+    pub(crate) async fn import_verified_pss(
+        &self,
+        handle: &Arc<BlockHandle>,
+        expected_root: &UInt256,
+        produce: impl FnOnce(&mut storage::shardstate_db_async::PssCellImport<'_>) -> Result<Cell>
+            + Send
+            + 'static,
+    ) -> Result<Cell> {
+        let _lock = handle.saving_state_lock().lock().await;
+        let StateDb::Dynamic(db) = &self.state_db else {
+            fail!("Persistent state import requires the dynamic state database");
+        };
+        let root = if handle.has_saved_state() {
+            let state = self.load_shard_state_dynamic(handle.id())?;
+            state.verify_state_root(handle.id(), expected_root)?;
+            state.root_cell().clone()
+        } else {
+            db.import_verified_pss(handle.id(), expected_root.clone(), produce).await?
+        };
+        handle.set_state();
+        handle.set_state_saved();
+        // A retry must synchronize the current flags even if the last handle
+        // write failed after updating the in-memory handle.
+        self.block_handle_storage.save_handle_durable(handle).await?;
+        Ok(root)
+    }
+
     pub async fn store_shard_state_dynamic(
         &self,
         handle: &Arc<BlockHandle>,
@@ -2003,6 +2043,14 @@ impl InternalDb {
         Ok(())
     }
 
+    pub(crate) async fn store_persistent_state_flag(
+        &self,
+        handle: &Arc<BlockHandle>,
+    ) -> Result<()> {
+        handle.set_persistent_state();
+        self.block_handle_storage.save_handle_durable(handle).await
+    }
+
     pub async fn load_shard_state_persistent_slice(
         &self,
         id: &PersistentStatePartId,
@@ -2041,6 +2089,14 @@ impl InternalDb {
         let _tc = time_checker!(|| format!("load_shard_state_persistent_obj {}", id), 10);
         let key: PersistentStatePartKey = id.into();
         self.shard_state_persistent_db.get_read_object(&key)
+    }
+
+    /// Spools are named files, closed between verification and replay, in a
+    /// directory that a read-write open clears of files left by a stop.
+    pub(crate) fn create_persistent_state_spool(&self) -> Result<tempfile::NamedTempFile> {
+        let dir = Path::new(&self.config.db_directory).join(PSS_SPOOL_DIR);
+        std::fs::create_dir_all(&dir)?;
+        Ok(tempfile::NamedTempFile::new_in(dir)?)
     }
 
     pub async fn load_shard_state_persistent_size(
@@ -2338,6 +2394,17 @@ impl InternalDb {
     pub fn save_full_node_state(&self, key: &'static str, block_id: &BlockIdExt) -> Result<()> {
         let _tc = time_checker!(|| format!("save_full_node_state {}", key), 30);
         self.block_handle_storage.save_full_node_state(key.to_string(), block_id)
+    }
+
+    /// Publishes the initial fully admitted cold-start checkpoint. Warm
+    /// recovery uses the masterchain pointer to recognize this entire cohort.
+    pub(crate) fn commit_cold_bootstrap_checkpoint(&self, id: &BlockIdExt) -> Result<()> {
+        self.block_handle_storage.write_full_node_state_batch_sync(&[
+            (LAST_APPLIED_MC_BLOCK, id),
+            (SHARD_CLIENT_MC_BLOCK, id),
+            (PSS_KEEPER_MC_BLOCK, id),
+            (ARCHIVES_GC_BLOCK, id),
+        ])
     }
 
     /// Saves a block-id pointer and returns after it, and every write queued
@@ -2783,6 +2850,16 @@ impl InternalDb {
         }
         self.block_handle_storage.sync_pending().await?;
         Ok(())
+    }
+
+    /// Returns once no state deletion that already passed its eligibility
+    /// check is still running.
+    pub(crate) fn wait_for_running_state_deletion(&self) -> Result<()> {
+        match &self.state_db {
+            StateDb::Dynamic(db) => db.wait_for_running_deletion(),
+            // The archival state database never deletes states.
+            StateDb::Archive(_) => Ok(()),
+        }
     }
 
     pub fn create_fast_cell_storage(

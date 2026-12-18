@@ -87,7 +87,7 @@ const VISITED_MAP_CHUNKS: usize = 512;
 const UNKNOWN_COUNTER: u32 = u32::MAX;
 /// Maximum refcnt value that can be stored on disk. One short of `u32::MAX` so that
 /// a valid counter is never confused with `UNKNOWN_COUNTER` after a cache reload.
-const MAX_REFCNT: u32 = u32::MAX - 1;
+pub(crate) const MAX_REFCNT: u32 = u32::MAX - 1;
 
 type VisitedMap = dashmap::DashMap<UInt256, VisitedCell, ahash::RandomState>;
 
@@ -139,6 +139,13 @@ impl DynamicBocDb {
 
     pub fn cell_db(&self) -> &Arc<CellDb> {
         &self.cell_db
+    }
+
+    pub(crate) fn invalidate_pss_cells(&self, hashes: Vec<UInt256>) {
+        for hash in hashes {
+            self.cell_counter_cache.remove(&hash);
+            self.cell_db.remove_from_cache(&hash);
+        }
     }
 
     pub fn build_cells_cf_options(config: &CellsDbConfig) -> (rocksdb::Options, rocksdb::Cache) {
@@ -517,7 +524,7 @@ impl DynamicBocDb {
         Ok(())
     }
 
-    fn counters_cf(&self) -> Result<Arc<rocksdb::BoundColumnFamily<'_>>> {
+    pub(crate) fn counters_cf(&self) -> Result<Arc<rocksdb::BoundColumnFamily<'_>>> {
         self.cell_db
             .db()
             .cf_handle(&self.counters_cf_name)
@@ -945,101 +952,110 @@ pub struct AsyncCellsStorageAdapter {
     // TODO: consider using datatype which allown to store data in chunks, not single piece of memory
     cache: Arc<lockfree::map::Map<u32, Cell>>,
     sender: tokio::sync::mpsc::Sender<(u32, Cell)>,
-    worker: tokio::task::JoinHandle<()>,
+    worker: tokio::task::JoinHandle<Result<()>>,
 }
 
 impl AsyncCellsStorageAdapter {
     pub fn new(boc_db: Arc<DynamicBocDb>, index: Vec<(UInt256, u16)>) -> Result<Self> {
+        Self::with_write_gate(boc_db, index, Arc::default(), Arc::default())
+    }
+
+    pub(crate) fn with_write_gate(
+        boc_db: Arc<DynamicBocDb>,
+        index: Vec<(UInt256, u16)>,
+        gate: Arc<std::sync::RwLock<()>>,
+        pss_reopen: Arc<AtomicBool>,
+    ) -> Result<Self> {
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<(u32, Cell)>(10_000);
         let cache = Arc::new(lockfree::map::Map::new());
         let cache_ = cache.clone();
         let boc_db_clone = boc_db.clone();
 
-        let worker = tokio::task::spawn(async move {
-            let r = tokio::task::spawn_blocking(move || -> Result<()> {
-                let cells_cf = boc_db_clone.cell_db.cells_cf()?;
-                let counters_cf = boc_db_clone.counters_cf()?;
-                let mut visited = fnv::FnvHashMap::<UInt256, VisitedCell>::default();
+        let worker = tokio::task::spawn_blocking(move || -> Result<()> {
+            let cells_cf = boc_db_clone.cell_db.cells_cf()?;
+            let counters_cf = boc_db_clone.counters_cf()?;
+            let mut visited = fnv::FnvHashMap::<UInt256, VisitedCell>::default();
 
-                let max_len = 100_000;
-                let mut indexes = Vec::with_capacity(max_len);
-                let commit = |visited: &mut fnv::FnvHashMap<UInt256, VisitedCell>| -> Result<()> {
-                    let mut transaction = rocksdb::WriteBatch::default();
-                    for (id, vc) in visited.iter() {
-                        match vc {
-                            VisitedCell::New { cell, inc } => {
-                                let data = serialize_stored_cell(cell)?;
-                                transaction.put_cf(&cells_cf, id.as_slice(), &data);
+            let max_len = 100_000;
+            let mut indexes = Vec::with_capacity(max_len);
+            let commit = |visited: &mut fnv::FnvHashMap<UInt256, VisitedCell>| -> Result<()> {
+                let mut transaction = rocksdb::WriteBatch::default();
+                for (id, vc) in visited.iter() {
+                    match vc {
+                        VisitedCell::New { cell, inc } => {
+                            let data = serialize_stored_cell(cell)?;
+                            transaction.put_cf(&cells_cf, id.as_slice(), &data);
+                            transaction.merge_cf(&counters_cf, id.as_slice(), inc.to_le_bytes());
+                        }
+                        VisitedCell::Inc { inc } => {
+                            if *inc > 0 {
                                 transaction.merge_cf(
                                     &counters_cf,
                                     id.as_slice(),
                                     inc.to_le_bytes(),
                                 );
                             }
-                            VisitedCell::Inc { inc } => {
-                                if *inc > 0 {
-                                    transaction.merge_cf(
-                                        &counters_cf,
-                                        id.as_slice(),
-                                        inc.to_le_bytes(),
-                                    );
-                                }
-                            }
-                            VisitedCell::Updated { .. } => {
-                                log::error!(
-                                    target: TARGET,
-                                    "AsyncCellsStorageAdapter::commit  unexpected Updated variant for {:x}",
-                                    id,
-                                );
-                            }
+                        }
+                        VisitedCell::Updated { .. } => {
+                            log::error!(
+                                target: TARGET,
+                                "AsyncCellsStorageAdapter::commit  unexpected Updated variant for {:x}",
+                                id,
+                            );
                         }
                     }
-                    boc_db_clone.cell_db.db().write(transaction)?;
-                    // Counter cache flush is done only after the DB commit succeeds.
-                    for (id, vc) in visited.iter() {
-                        match vc {
-                            VisitedCell::New { inc, .. } => {
-                                boc_db_clone.set_cached_counter(id, *inc);
-                            }
-                            VisitedCell::Inc { inc } if *inc > 0 => {
-                                if let Some(atomic) = boc_db_clone.cell_counter_cache.get(id) {
-                                    let _ = atomic.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                }
+                boc_db_clone.cell_db.db().write(transaction)?;
+                // Counter cache flush is done only after the DB commit succeeds.
+                for (id, vc) in visited.iter() {
+                    match vc {
+                        VisitedCell::New { inc, .. } => {
+                            boc_db_clone.set_cached_counter(id, *inc);
+                        }
+                        VisitedCell::Inc { inc } if *inc > 0 => {
+                            if let Some(atomic) = boc_db_clone.cell_counter_cache.get(id) {
+                                let _ = atomic.fetch_update(
+                                    Ordering::Relaxed,
+                                    Ordering::Relaxed,
+                                    |v| {
                                         if v == UNKNOWN_COUNTER {
                                             None
                                         } else {
                                             v.checked_add(*inc)
                                         }
-                                    });
-                                }
+                                    },
+                                );
                             }
-                            _ => {}
                         }
+                        _ => {}
                     }
-                    visited.clear();
-                    Ok(())
-                };
-                while let Some((cell_index, cell)) = receiver.blocking_recv() {
-                    if visited.len() >= max_len {
-                        commit(&mut visited)?;
-                        while let Some(i) = indexes.pop() {
-                            cache_.remove(&i);
-                        }
-                    }
-                    let rh = cell.repr_hash().clone();
-                    boc_db_clone.save_one_cell(cell, &mut visited, &rh)?;
-                    indexes.push(cell_index);
                 }
-                commit(&mut visited)?;
-                while let Some(i) = indexes.pop() {
-                    cache_.remove(&i);
-                }
+                visited.clear();
                 Ok(())
-            })
-            .await;
-
-            if let Err(e) = r {
-                log::error!("AsyncCellsStorageAdapter worker: {:?}", e);
+            };
+            let mut owner = None;
+            while let Some((cell_index, cell)) = receiver.blocking_recv() {
+                if owner.is_none() {
+                    owner = Some(gate.write().map_err(|_| error!("State write gate poisoned"))?);
+                    if pss_reopen.load(Ordering::Acquire) {
+                        fail!("PSS cell storage requires reopen");
+                    }
+                }
+                if visited.len() >= max_len {
+                    commit(&mut visited)?;
+                    while let Some(i) = indexes.pop() {
+                        cache_.remove(&i);
+                    }
+                }
+                let rh = cell.repr_hash().clone();
+                boc_db_clone.save_one_cell(cell, &mut visited, &rh)?;
+                indexes.push(cell_index);
             }
+            commit(&mut visited)?;
+            while let Some(i) = indexes.pop() {
+                cache_.remove(&i);
+            }
+            Ok(())
         });
 
         Ok(Self { boc_db, index, cache, sender, worker })
@@ -1047,12 +1063,26 @@ impl AsyncCellsStorageAdapter {
 
     pub async fn finish(self) -> Result<Vec<(UInt256, u16)>> {
         drop(self.sender);
-        self.worker.await?;
+        self.worker.await??;
         Ok(self.index)
+    }
+
+    /// Enqueue cells from an authenticated spool in child-first order. The
+    /// spool already holds every cell, so replay needs no parse-time cache.
+    pub fn enqueue_verified_cell(&self, index: u32, cell: Cell) -> Result<()> {
+        self.sender.blocking_send((index, cell))?;
+        Ok(())
     }
 }
 
 impl CellsTempStorage for AsyncCellsStorageAdapter {
+    fn prepare_file_cells(&mut self, count: usize) -> Result<()> {
+        self.index.clear();
+        self.index.try_reserve_exact(count)?;
+        self.index.resize(count, Default::default());
+        Ok(())
+    }
+
     fn load_hash_and_depth(&self, index: u32) -> Result<(UInt256, u16)> {
         if index as usize >= self.index.len() {
             fail!("AsyncCellsStorageAdapter::load_hash_and_depth index out of bounds: {}", index);
@@ -1086,7 +1116,7 @@ impl CellsTempStorage for AsyncCellsStorageAdapter {
     }
 
     fn cleanup(&mut self) -> Result<()> {
-        self.index = vec![];
+        self.index.clear();
         // self.cache.clear();
         Ok(())
     }

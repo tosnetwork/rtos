@@ -19,7 +19,7 @@ use std::{
     collections::{hash_map, HashMap, HashSet},
     fmt::Debug,
     fs::File,
-    io::{Cursor, Read, Seek, SeekFrom, Write},
+    io::{BufReader, Cursor, Read, Seek, SeekFrom, Write},
     ops::BitOrAssign,
     path::{Path, PathBuf},
     sync::Arc,
@@ -32,6 +32,10 @@ const BOC_GENERIC_TAG: u32 = 0xb5ee9c72;
 const MAX_ROOTS_COUNT: usize = 16384;
 const MAX_CELL_WEIGHT: u32 = 0xFF;
 const MAX_CELL_DISTR_WEIGHT: u32 = 64;
+const FILE_BOC_READ_WINDOW: usize = 64 * 1024;
+const FILE_BOC_MAX_CELLS: usize = 50_000_000;
+const FILE_BOC_MAX_CELL_BYTES: u64 = 16 << 30;
+const MAX_RAW_BOC_CELL_BYTES: usize = 2 + 4 * (SHA256_SIZE + DEPTH_SIZE) + MAX_DATA_BYTES;
 
 // TODO: rename
 pub trait CellsStorage {
@@ -1340,6 +1344,9 @@ impl BocReaderResult {
 }
 
 pub trait CellsTempStorage {
+    fn prepare_file_cells(&mut self, _count: usize) -> Result<()> {
+        Ok(())
+    }
     fn load_hash_and_depth(&self, index: u32) -> Result<(UInt256, u16)>;
     fn load_cell(&self, index: u32) -> Result<Cell>;
     fn store_cell(&mut self, index: u32, cell: &Cell) -> Result<()>;
@@ -1873,36 +1880,8 @@ impl<'a> BocReader<'a> {
 
             // let mut cell_data = CellData::with_external_data(&data, offset)?;
 
-            let cell = if level_mask(&data[offset..]).mask() == 0 {
-                // To calculate hash of this cell we need to know only
-                // repr hashes of its children
-
-                let mut ref_hashes = smallvec::SmallVec::<[UInt256; MAX_REFERENCES_COUNT]>::new();
-                let mut ref_depths = smallvec::SmallVec::<[u16; MAX_REFERENCES_COUNT]>::new();
-                for ref_cell_index in refs_indexes {
-                    let (h, d) = cells_storage.load_hash_and_depth(ref_cell_index)?;
-                    ref_hashes.push(h);
-                    ref_depths.push(d);
-                }
-                Cell::with_data_and_loader(
-                    &data[offset..],
-                    true,
-                    &ref_hashes,
-                    &ref_depths,
-                    cells_storage.loader(),
-                    None,
-                )?
-            } else {
-                // To calculate hash of this cell we need to know all hashes of its children,
-                // so we need to load them from the storage
-
-                let mut refs = smallvec::SmallVec::<[Cell; MAX_REFERENCES_COUNT]>::new();
-                for ref_cell_index in refs_indexes {
-                    let child = cells_storage.load_cell(ref_cell_index)?;
-                    refs.push(child.clone());
-                }
-                Cell::with_data_and_refs(&data[offset..], true, &refs, Some(self.max_depth), None)?
-            };
+            let cell =
+                self.build_storage_cell(&data[offset..], &refs_indexes, cells_storage, false)?;
             cells_storage.store_cell(cell_index as u32, &cell)?;
             if !(self.load_cell_callback)(&cell) {
                 interrupted = true;
@@ -1912,21 +1891,7 @@ impl<'a> BocReader<'a> {
         #[cfg(not(target_family = "wasm"))]
         let constructing_time = now1.elapsed().as_millis();
 
-        let mut roots = Vec::new();
-        if !interrupted {
-            let mut all_roots_with_hashes = true;
-            for i in &header.roots_indexes {
-                check_abort(self.abort)?;
-                let root = cells_storage.load_cell(*i)?;
-                if !root.store_hashes() {
-                    all_roots_with_hashes = false;
-                }
-                roots.push(root);
-            }
-            if all_roots_with_hashes {
-                flags |= BocFlags::TopHash;
-            }
-        }
+        let roots = self.collect_storage_roots(&header, cells_storage, &mut flags, interrupted)?;
 
         #[cfg(not(target_family = "wasm"))]
         let now1 = std::time::Instant::now();
@@ -1960,6 +1925,289 @@ impl<'a> BocReader<'a> {
         }
 
         Ok(BocReaderResult { roots, header, flags, interrupted })
+    }
+
+    /// Read exactly one BOC from the current position through the end of an
+    /// immutable seekable stream. Validate its wire structure and CRC before
+    /// storing any cells, then reconstruct them in reverse with a fixed-size
+    /// read window. The offset table uses eight bytes per cell, with at
+    /// most 50 million cells and 16 GiB of serialized cell data. The caller
+    /// owns its storage backend and any rollback.
+    pub fn read_to_storage_from_reader<T: Read + Seek>(
+        &mut self,
+        src: &mut T,
+        cells_storage: &mut dyn CellsTempStorage,
+    ) -> Result<BocReaderResult> {
+        check_abort(self.abort)?;
+        let start = src.stream_position()?;
+        let end = src.seek(SeekFrom::End(0))?;
+        let len = end.checked_sub(start).ok_or_else(|| error!("BOC starts beyond end of input"))?;
+        src.seek(SeekFrom::Start(start))?;
+        let (header, mut flags, header_len) = {
+            let mut buffered = BufReader::with_capacity(FILE_BOC_READ_WINDOW, &mut *src);
+            let (header, flags) = self.read_header(&mut buffered)?;
+            (header, flags, buffered.stream_position()? - start)
+        };
+        Self::precheck_cells_tree_len(&header, header_len, len, false)?;
+        if header.cells_count > FILE_BOC_MAX_CELLS
+            || header.tot_cells_size as u64 > FILE_BOC_MAX_CELL_BYTES
+        {
+            fail!("BOC file exceeds the cell count or serialized cell byte limit");
+        }
+        let index_size = if header.index_included {
+            header.cells_count as u64 * header.offset_size as u64
+        } else {
+            0
+        };
+        let cells_start = start + header_len + index_size;
+
+        // Read cells sequentially before opening the reverse window. For a
+        // BOC with a CRC, the same pass covers the header and the index as well.
+        let offsets = if header.has_crc {
+            src.seek(SeekFrom::Start(start))?;
+            let mut reader = IoCrcFilter::new_reader(&mut *src);
+            let mut left = header_len;
+            let mut skip = [0; 256];
+            while left != 0 {
+                check_abort(self.abort)?;
+                let bytes = left.min(skip.len() as u64) as usize;
+                reader.read_exact(&mut skip[..bytes])?;
+                left -= bytes as u64;
+            }
+            let offsets = self.preflight_file_cells(&mut reader, &header)?;
+            reader.check_crc()?;
+            offsets
+        } else {
+            src.seek(SeekFrom::Start(start + header_len))?;
+            let mut buffered = BufReader::with_capacity(FILE_BOC_READ_WINDOW, &mut *src);
+            self.preflight_file_cells(&mut buffered, &header)?
+        };
+
+        cells_storage.prepare_file_cells(header.cells_count)?;
+        let root_indices: HashSet<_> = header.roots_indexes.iter().copied().collect();
+        let mut window = vec![0; FILE_BOC_READ_WINDOW];
+        let mut window_start = 0;
+        let mut window_end = 0;
+        let mut interrupted = false;
+
+        for index in (0..header.cells_count).rev() {
+            check_abort(self.abort)?;
+            let cell_start = cells_start + if index == 0 { 0 } else { offsets[index - 1] };
+            let cell_end = cells_start + offsets[index];
+            if cell_start < window_start || cell_end > window_end {
+                window_start = cell_end.saturating_sub(window.len() as u64).max(cells_start);
+                window_end = cell_end;
+                src.seek(SeekFrom::Start(window_start))?;
+                src.read_exact(&mut window[..(window_end - window_start) as usize])?;
+            }
+            let span =
+                &window[(cell_start - window_start) as usize..(cell_end - window_start) as usize];
+            let (raw, refs) = Self::validate_file_cell(span, &header, index)?;
+            if !root_indices.contains(&(index as u32)) && cell::store_hashes(raw) {
+                flags |= BocFlags::IntHashes;
+            }
+            let cell = self.build_storage_cell(raw, &refs, cells_storage, true)?;
+            cells_storage.store_cell(index as u32, &cell)?;
+            if !(self.load_cell_callback)(&cell) {
+                interrupted = true;
+                break;
+            }
+        }
+        let roots = self.collect_storage_roots(&header, cells_storage, &mut flags, interrupted)?;
+        cells_storage.cleanup()?;
+        src.seek(SeekFrom::Start(end))?;
+
+        Ok(BocReaderResult { roots, header, flags, interrupted })
+    }
+
+    fn preflight_file_cells(&self, src: &mut impl Read, header: &BocHeader) -> Result<Vec<u64>> {
+        let mut ends = Vec::new();
+        ends.try_reserve_exact(header.cells_count)?;
+        let data_len = header.tot_cells_size as u64;
+        if header.index_included {
+            let mut previous = 0;
+            for index in 0..header.cells_count {
+                if index & CHECK_ABORT_EACH == 0 {
+                    check_abort(self.abort)?;
+                }
+                let mut offset = src.read_be_uint(header.offset_size)?;
+                if header.has_cache_bits {
+                    offset >>= 1;
+                }
+                if offset <= previous || offset > data_len {
+                    fail!("Invalid indexed BOC cell end {offset} at cell {index}");
+                }
+                ends.push(offset);
+                previous = offset;
+            }
+            if previous != data_len {
+                fail!("Indexed BOC last cell does not end at the declared data size");
+            }
+        }
+
+        // References only point to higher indices, so a single forward pass
+        // finds every cell that no root reaches. Such a cell is outside the
+        // authenticated tree and must never reach the storage.
+        let mut reached = Vec::new();
+        reached.try_reserve_exact(header.cells_count.div_ceil(64))?;
+        reached.resize(header.cells_count.div_ceil(64), 0u64);
+        fn mark(reached: &mut [u64], index: usize) -> Result<()> {
+            let word = reached
+                .get_mut(index / 64)
+                .ok_or_else(|| error!("BOC cell {index} is out of range"))?;
+            *word |= 1 << (index % 64);
+            Ok(())
+        }
+        for &root in &header.roots_indexes {
+            mark(&mut reached, root as usize)?;
+        }
+
+        let mut offset = 0;
+        let mut wire = [0; MAX_RAW_BOC_CELL_BYTES + MAX_REFERENCES_COUNT * 4];
+        for index in 0..header.cells_count {
+            if index & CHECK_ABORT_EACH == 0 {
+                check_abort(self.abort)?;
+            }
+            let limit = if header.index_included { ends[index] } else { data_len };
+            if limit - offset < 2 {
+                fail!("BOC cell {index} descriptor exceeds its span");
+            }
+            src.read_exact(&mut wire[..2])?;
+            let size = Self::file_cell_span(&wire[..2], header, index)?;
+            let next = offset + size as u64;
+            if next > limit || (header.index_included && next != limit) {
+                fail!("BOC cell {index} length does not match its span");
+            }
+            src.read_exact(&mut wire[2..size])?;
+            let (_, children) = Self::validate_file_cell(&wire[..size], header, index)?;
+            if reached.get(index / 64).is_none_or(|word| word & (1 << (index % 64)) == 0) {
+                fail!("BOC cell {index} is not reachable from a root");
+            }
+            for child in children {
+                mark(&mut reached, child as usize)?;
+            }
+            if !header.index_included {
+                ends.push(next);
+            }
+            offset = next;
+        }
+        if offset != data_len {
+            fail!("BOC cells do not consume the declared data size");
+        }
+        Ok(ends)
+    }
+
+    fn file_cell_span(raw: &[u8], header: &BocHeader, index: usize) -> Result<usize> {
+        if raw.len() < 2 {
+            fail!("Missing descriptor for BOC cell {index}");
+        }
+        let refs = cell::refs_count(raw);
+        if refs > MAX_REFERENCES_COUNT {
+            fail!("BOC cell {index} has too many references");
+        }
+        let len = cell::full_len(raw);
+        if len > MAX_RAW_BOC_CELL_BYTES {
+            fail!("BOC cell {index} is too large");
+        }
+        Ok(len + refs * header.ref_size)
+    }
+
+    fn validate_file_cell<'b>(
+        span: &'b [u8],
+        header: &BocHeader,
+        index: usize,
+    ) -> Result<(&'b [u8], smallvec::SmallVec<[u32; MAX_REFERENCES_COUNT]>)> {
+        if Self::file_cell_span(span, header, index)? != span.len() {
+            fail!("BOC cell {index} length does not match its span");
+        }
+        let (raw, refs) = span.split_at(cell::full_len(span));
+        if raw[1] & 1 != 0 && raw.len() > 2 && raw[raw.len() - 1] & 0x7f == 0 {
+            fail!("Overly long tag-completed encoding at BOC cell {index}");
+        }
+        Cell::check_data(raw, false)?;
+        let mut children = smallvec::SmallVec::new();
+        for bytes in refs.chunks_exact(header.ref_size) {
+            let child = read_be_uint_at(bytes, 0, header.ref_size) as usize;
+            if child <= index || child >= header.cells_count {
+                fail!("Reference {child} out of range at BOC cell {index}");
+            }
+            children.push(child as u32);
+        }
+        Ok((raw, children))
+    }
+
+    fn build_storage_cell(
+        &self,
+        raw: &[u8],
+        children: &[u32],
+        cells_storage: &dyn CellsTempStorage,
+        validate_wire_hashes: bool,
+    ) -> Result<Cell> {
+        if level_mask(raw).mask() != 0 {
+            let mut refs = smallvec::SmallVec::<[Cell; MAX_REFERENCES_COUNT]>::new();
+            for &index in children {
+                refs.push(cells_storage.load_cell(index)?);
+            }
+            return Cell::with_data_and_refs(raw, true, &refs, Some(self.max_depth), None);
+        }
+
+        // At level zero, only the representation hash and depth of each
+        // child are needed; the backend may load the children lazily.
+        let mut hashes = smallvec::SmallVec::<[UInt256; MAX_REFERENCES_COUNT]>::new();
+        let mut depths = smallvec::SmallVec::<[u16; MAX_REFERENCES_COUNT]>::new();
+        for &index in children {
+            let (hash, depth) = cells_storage.load_hash_and_depth(index)?;
+            hashes.push(hash);
+            depths.push(depth);
+        }
+        let mut unhashed = [0; 2 + MAX_DATA_BYTES];
+        let data = if validate_wire_hashes && cell::store_hashes(raw) {
+            let data = cell::cell_data(raw);
+            unhashed[0] =
+                cell::calc_d1(level_mask(raw), false, cell::cell_type(raw), children.len());
+            unhashed[1] = raw[1];
+            unhashed[2..2 + data.len()].copy_from_slice(data);
+            &unhashed[..2 + data.len()]
+        } else {
+            raw
+        };
+        let cell =
+            Cell::with_data_and_loader(data, true, &hashes, &depths, cells_storage.loader(), None)?;
+        if validate_wire_hashes {
+            if cell.repr_depth() > self.max_depth {
+                fail!("BOC cell depth exceeds the reader limit");
+            }
+            if cell::store_hashes(raw)
+                && (cell.repr_hash().as_slice() != cell::hash(raw, 0)
+                    || cell.repr_depth() != cell::depth(raw, 0))
+            {
+                fail!("Stored BOC cell hash or depth does not match the reconstructed cell");
+            }
+        }
+        Ok(cell)
+    }
+
+    fn collect_storage_roots(
+        &self,
+        header: &BocHeader,
+        cells_storage: &dyn CellsTempStorage,
+        flags: &mut BocFlags,
+        interrupted: bool,
+    ) -> Result<Vec<Cell>> {
+        let mut roots = Vec::new();
+        if !interrupted {
+            let mut all_roots_with_hashes = true;
+            for &index in &header.roots_indexes {
+                check_abort(self.abort)?;
+                let root = cells_storage.load_cell(index)?;
+                all_roots_with_hashes &= root.store_hashes();
+                roots.push(root);
+            }
+            if all_roots_with_hashes {
+                *flags |= BocFlags::TopHash;
+            }
+        }
+        Ok(roots)
     }
 
     fn collect_roots(
@@ -2161,12 +2409,12 @@ impl<'a> BocReader<'a> {
             fail!("absent cells are not supported")
         }
 
-        let tot_cells_size = src.read_be_uint(offset_size)? as usize; // tot_cells_size:(##(off_bytes * 8))
+        let tot_cells_size = usize::try_from(src.read_be_uint(offset_size)?)?; // tot_cells_size:(##(off_bytes * 8))
         let max_cell_size = 2 + // descr bytes
             4 * (DEPTH_SIZE + SHA256_SIZE) + // stored hashe & depths
             MAX_DATA_BYTES +
             MAX_REFERENCES_COUNT * ref_size;
-        if tot_cells_size > max_cell_size * cells_count {
+        if tot_cells_size > max_cell_size.saturating_mul(cells_count) {
             fail!("tot_cells_size is too big with respect to cells_count");
         }
 
@@ -2268,8 +2516,11 @@ impl<'a> BocReader<'a> {
         // calculate boc len
         let index_size =
             header.index_included as u64 * (header.cells_count as u64 * header.offset_size as u64);
-        let len =
-            header_len + index_size + header.tot_cells_size as u64 + header.has_crc as u64 * 4;
+        let len = header_len
+            .checked_add(index_size)
+            .and_then(|len| len.checked_add(header.tot_cells_size as u64))
+            .and_then(|len| len.checked_add(u64::from(header.has_crc) * 4))
+            .ok_or_else(|| error!("BOC length overflow"))?;
         if unbounded {
             if actual_len < len {
                 fail!("Actual boc length {} is smaller than calculated one {}", actual_len, len);

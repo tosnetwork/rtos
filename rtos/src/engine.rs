@@ -1177,6 +1177,23 @@ impl Engine {
         metrics::gauge!("rtos_node_engine_last_mc_block_seqno").set(seqno as f64);
     }
 
+    pub(crate) fn update_masterchain_head_metrics(&self, id: &BlockIdExt) {
+        self.set_last_applied_mc_seqno(id.seq_no());
+        if let Ok(Some(handle)) = self.load_block_handle(id) {
+            let diff = self.now() as i64 - handle.gen_utime() as i64;
+            metrics::gauge!("rtos_node_engine_timediff_seconds").set(diff as f64);
+            metrics::gauge!("rtos_node_engine_last_mc_block_utime").set(handle.gen_utime() as f64);
+        }
+    }
+
+    pub(crate) fn update_shard_client_head_metrics(&self, id: &BlockIdExt) {
+        metrics::gauge!("rtos_node_engine_shards_mc_seqno").set(id.seq_no() as f64);
+        if let Ok(Some(handle)) = self.load_block_handle(id) {
+            let diff = self.now() as i64 - handle.gen_utime() as i64;
+            metrics::gauge!("rtos_node_engine_shards_timediff_seconds").set(diff as f64);
+        }
+    }
+
     pub fn get_last_applied_mc_seqno(&self) -> u32 {
         self.last_applied_mc_block_seqno.load(Ordering::Relaxed)
     }
@@ -2386,9 +2403,11 @@ impl Engine {
         }
         self.monitor_min_split.store(new_monitor_min_split, Ordering::Relaxed);
         self.overlays_router()?.update_public_overlays(keyblock_id, new_monitor_min_split).await?;
-        // Transport roots are authorized by locally applied state, independently
-        // of consensus membership and the availability of a signing key.
-        self.overlays_router()?.refresh_fast_sync_from_applied_state().await?;
+        // Initial key discovery can update public overlays before cold boot
+        // has any applied state. Fast-sync transport roots require that state.
+        if self.load_last_applied_mc_block_id()?.is_some() {
+            self.overlays_router()?.refresh_fast_sync_from_applied_state().await?;
+        }
         Ok(())
     }
 
@@ -3197,19 +3216,11 @@ pub(crate) static TRUNCATION_CRASH_BEFORE_DELETE: std::sync::atomic::AtomicBool 
 /// present, and the floor must not lie above the masterchain head the node
 /// restarts from. A failure stops the node; nothing is replaced.
 fn establish_gc_floor(engine: &Arc<Engine>, head: &BlockIdExt, cold: bool) -> Result<()> {
-    let keeper = engine.shard_states_keeper();
-    if keeper.cleanup_floor_unset() {
-        let seed = if cold { head.clone() } else { engine.init_mc_block_id().clone() };
-        keeper
-            .seed_cleanup_floor(&seed, keeper.cleanup_floor_epoch())
-            .map_err(|e| error!("Cannot start: the GC floor cannot start at {seed}: {e}"))?;
-    }
-    let Some((floor, _)) = keeper.cleanup_floor() else {
-        fail!("Cannot start: the GC floor is not in custody");
-    };
-    if floor.seq_no() > head.seq_no() {
-        fail!("Cannot start: GC floor {floor} lies above the masterchain head {head}");
-    }
+    let floor = engine.shard_states_keeper().establish_startup_floor(
+        engine.init_mc_block_id(),
+        head,
+        cold,
+    )?;
     log::info!("gc_block_id = {floor}");
     Ok(())
 }
@@ -3358,67 +3369,69 @@ async fn boot(
     }
 
     let (last_applied_mc_block, cold, startup_admission) = match engine
-        .load_last_applied_mc_block_id()
+        .load_last_applied_mc_block_id()?
     {
-        Ok(Some(id)) => {
+        Some(id) => {
             let (id, admission) =
-                crate::boot::warm_boot_with_startup_entry(
-                    engine.clone(), id, hardfork_path, catchup_enabled,
-                ).await.map_err(
-                    |e| error!("Warm boot failed: {e}. Preserve the database and inspect recovery proofs and the configured trust anchor"),
-                )?;
+                    crate::boot::warm_boot_with_startup_entry(
+                        engine.clone(), id, hardfork_path, catchup_enabled,
+                    ).await.map_err(
+                        |e| error!("Warm boot failed: {e}. Preserve the database and inspect recovery proofs and the configured trust anchor"),
+                    )?;
             // The state the node restarts from is admitted before any service,
             // overlay or keeper uses it; a refusal stops the node.
             crate::boot::admit_restored_state(engine.as_ref(), &id).await?;
             (id, false, admission)
         }
-        _ => {
+        None => {
+            // A floor persisted by an earlier cold bootstrap that never
+            // published its checkpoint must not let GC delete the states
+            // this bootstrap imports. The floor is re-established below.
+            engine.shard_states_keeper().suspend_floor_for_cold_bootstrap().await?;
             engine.acquire_stop(Engine::MASK_SERVICE_BOOT);
             let result = boot::cold_boot(engine.clone(), pss_downloading_threads).await;
             engine.release_stop(Engine::MASK_SERVICE_BOOT);
-            let id = result?.id().clone();
+            let handle = result?;
+            let id = handle.id().clone();
+            if !handle.is_applied() {
+                fail!("Cannot publish unapplied cold bootstrap checkpoint {id}");
+            }
             boot::admit_initial_state(engine.load_state(&id).await?.as_ref())?;
-            engine.save_last_applied_mc_block_id(&id)?;
-
+            // Split-state imports can enqueue the final shard root in cached
+            // mode. Drain state writes first, including saved-flag callbacks.
+            engine.db().sync_publication_state().await?;
+            engine.db().sync_node_state().await?;
             (id, true, None)
         }
     };
     establish_gc_floor(engine, &last_applied_mc_block, cold)?;
 
-    let shard_client_mc_block = match engine.load_shard_client_mc_block_id() {
-        Ok(Some(id)) => id.deref().clone(),
-        _ => {
-            if !cold {
-                fail!("INTERNAL ERROR: No shard client MC block in warm boot")
+    let (shard_client_mc_block, ss_keeper_mc_block, archives_gc_block) = if cold {
+        let checkpoint = &last_applied_mc_block;
+        engine.observe_served_shard_progress(checkpoint).await?;
+        engine.db().commit_cold_bootstrap_checkpoint(checkpoint)?;
+        engine.update_masterchain_head_metrics(checkpoint);
+        engine.update_shard_client_head_metrics(checkpoint);
+        engine.recheck_lite_queries_after_archive_stall();
+        (checkpoint.clone(), checkpoint.clone(), checkpoint.clone())
+    } else {
+        let shard = engine
+            .load_shard_client_mc_block_id()?
+            .ok_or_else(|| error!("INTERNAL ERROR: No shard client MC block in warm boot"))?;
+        engine.observe_served_shard_progress(&shard).await?;
+        let keeper = engine.db().load_full_node_state(PSS_KEEPER_MC_BLOCK)?.ok_or_else(|| {
+            error!("INTERNAL ERROR: No shard states keeper MC block in warm boot")
+        })?;
+        let archives = match engine.db().load_full_node_state(ARCHIVES_GC_BLOCK) {
+            Ok(Some(id)) => id.as_ref().clone(),
+            _ => {
+                // Older databases may not have initialized archive GC.
+                engine.save_archives_gc_mc_block_id(&last_applied_mc_block)?;
+                log::info!("Archives GC MC block reset to last applied MC block");
+                last_applied_mc_block.clone()
             }
-            engine.save_shard_client_mc_block_id(&last_applied_mc_block)?;
-            log::info!("Shard client MC block reset to last applied MC block");
-            last_applied_mc_block.clone()
-        }
-    };
-
-    engine.observe_served_shard_progress(&shard_client_mc_block).await?;
-
-    let ss_keeper_mc_block = match engine.db().load_full_node_state(PSS_KEEPER_MC_BLOCK) {
-        Ok(Some(id)) => id.deref().clone(),
-        _ => {
-            if !cold {
-                fail!("INTERNAL ERROR: No shard states keeper MC block in warm boot")
-            }
-            engine.save_pss_keeper_mc_block_id(&last_applied_mc_block)?;
-            log::info!("SS keeper MC block reset to last applied MC block");
-            last_applied_mc_block.clone()
-        }
-    };
-
-    let archives_gc_block = match engine.db().load_full_node_state(ARCHIVES_GC_BLOCK) {
-        Ok(Some(id)) => id.deref().clone(),
-        _ => {
-            // for compatibility don't catch error if there isn't state
-            engine.save_archives_gc_mc_block_id(&last_applied_mc_block)?;
-            log::info!("Archives gc MC block reset to last_applied_mc_block");
-            last_applied_mc_block.clone()
-        }
+        };
+        (shard.as_ref().clone(), keeper.as_ref().clone(), archives)
     };
 
     let state = engine.load_last_applied_mc_state().await?;
