@@ -1121,6 +1121,51 @@ async fn test_gc_floor_seed_requires_the_state_and_happens_once() -> Result<()> 
     Ok(())
 }
 
+/// A cold bootstrap that seeded its GC floor and stopped before publishing
+/// its checkpoint left no committed cohort. Like the native reinit, the next
+/// cold bootstrap starts the floor at the snapshot it actually selected, even
+/// an older one, and GC deletes nothing on the stale floor in the meantime.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_cold_restart_resets_a_floor_from_an_unpublished_bootstrap() -> Result<()> {
+    let (older, newer) = (driver_mc(42, 1), driver_mc(50, 2));
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().to_str().unwrap().to_owned();
+    {
+        let engine = TestEngine::new_db_dir(&path, None).await?;
+        let stopper = Arc::new(Stopper::new());
+        let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+        store_driver_state(&keeper, &engine.db, &newer, None, 1, 0).await?;
+        wait_pin(&keeper, &newer).await?;
+        keeper.establish_startup_floor(&older, &newer, true)?;
+        assert_eq!(durable_floor(&engine.db)?, Some(newer.clone()));
+        // The process stops before the cold checkpoint is committed.
+        stopper.set_stop();
+        engine.db.stop_states_db().await.unwrap();
+    }
+
+    let engine = TestEngine::new_db_dir(&path, None).await?;
+    let stopper = Arc::new(Stopper::new());
+    let keeper = floor_keeper(engine.db.clone(), stopper.clone())?;
+    assert_eq!(keeper.cleanup_floor().map(|(id, _)| id), Some(newer.clone()));
+    // Cold selection runs again; GC must not act on the stale floor while
+    // the selected snapshot is imported.
+    keeper.suspend_floor_for_cold_bootstrap()?;
+    assert_eq!(keeper.gc_resolver.published_floor(), None);
+    // Peers now offer only an older eligible snapshot.
+    store_driver_state(&keeper, &engine.db, &older, None, 1, 0).await?;
+    wait_pin(&keeper, &older).await?;
+    keeper.establish_startup_floor(&older, &older, true)?;
+    assert_eq!(keeper.cleanup_floor().map(|(id, _)| id), Some(older.clone()));
+    assert_eq!(durable_floor(&engine.db)?, Some(older.clone()));
+    assert_eq!(keeper.gc_resolver.published_floor().map(|floor| floor.seqno()), Some(42));
+    // A warm start keeps refusing a floor above its head.
+    let error = keeper.establish_startup_floor(&older, &driver_mc(41, 3), false).unwrap_err();
+    assert!(error.to_string().contains("lies above"), "{error}");
+    stopper.set_stop();
+    engine.db.stop_states_db().await.unwrap();
+    Ok(())
+}
+
 /// State GC follows the published floor in store order: below the floor a
 /// state goes, but not past an older state the floor keeps, which stays
 /// readable; the floor itself and newer states stay.

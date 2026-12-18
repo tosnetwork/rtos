@@ -335,6 +335,88 @@ impl ShardStatesKeeper {
         Ok(())
     }
 
+    /// Starts the floor of a cold bootstrap at `id`, replacing a floor that
+    /// an earlier, unpublished cold bootstrap persisted. The key is written
+    /// synced before the floor is published; the previous pin drops after.
+    fn restart_cleanup_floor(&self, id: &BlockIdExt, epoch: u64) -> Result<()> {
+        use consensus_common::validator_cleanup::{
+            encode_checkpoint, is_full_masterchain_checkpoint, GC_FLOOR_KEY,
+        };
+        if !is_full_masterchain_checkpoint(id) {
+            fail!("GC floor {id} is not a full masterchain block");
+        }
+        let guard = self
+            .pin_cleanup_candidate(id)
+            .map_err(|error| error!("GC floor {id} has no state: {error}"))?;
+        let boundary = FloorBoundary::from_state(guard.state())?;
+        let mut slot = self.cleanup_floor.lock();
+        self.check_floor_epoch(epoch)?;
+        match &*slot {
+            CleanupFloor::Uncertain { .. } => {
+                fail!("Cleanup floor write is uncertain; resolve it before a cold start")
+            }
+            CleanupFloor::Pinned(current, _) if current == id => {
+                self.gc_resolver.publish_floor(boundary);
+                return Ok(());
+            }
+            CleanupFloor::Pinned(..) | CleanupFloor::Unset => {}
+        }
+        self.db.write_validator_state_batch_sync(
+            &[(GC_FLOOR_KEY.to_owned(), encode_checkpoint(id))],
+            &[],
+        )?;
+        self.gc_resolver.publish_floor(boundary);
+        *slot = CleanupFloor::Pinned(id.clone(), guard);
+        Ok(())
+    }
+
+    /// A cold bootstrap may select an older snapshot than a floor persisted
+    /// by an earlier, unpublished attempt. State GC must not delete the
+    /// states it imports on that floor, so the floor is withdrawn until the
+    /// bootstrap establishes its own. The pinned floor state stays retained.
+    pub(crate) fn suspend_floor_for_cold_bootstrap(&self) -> Result<()> {
+        let slot = self.cleanup_floor.lock();
+        if matches!(&*slot, CleanupFloor::Uncertain { .. }) {
+            fail!("Cleanup floor write is uncertain; resolve it before a cold start");
+        }
+        self.gc_resolver.withdraw_floor();
+        Ok(())
+    }
+
+    /// The reference startup checks of its GC block, and its first value.
+    /// After a cold boot the floor starts at the boot block; at a warm start
+    /// without a persisted floor, at the init block. Either way the floor's
+    /// state must be present, and the floor must not lie above the
+    /// masterchain head the node restarts from.
+    pub(crate) fn establish_startup_floor(
+        &self,
+        init: &BlockIdExt,
+        head: &BlockIdExt,
+        cold: bool,
+    ) -> Result<BlockIdExt> {
+        if cold {
+            // A cold bootstrap never published a checkpoint, so no committed
+            // cohort owns a floor that an earlier attempt persisted. As the
+            // native reinit rewrites its GC block, the floor starts at the
+            // block this bootstrap actually selected.
+            self.restart_cleanup_floor(head, self.cleanup_floor_epoch())
+                .map_err(|e| error!("Cannot start: the GC floor cannot start at {head}: {e}"))?;
+        } else if self.cleanup_floor_unset() {
+            self.seed_cleanup_floor(init, self.cleanup_floor_epoch())
+                .map_err(|e| error!("Cannot start: the GC floor cannot start at {init}: {e}"))?;
+        }
+        let Some((floor, _)) = self.cleanup_floor() else {
+            fail!("Cannot start: the GC floor is not in custody");
+        };
+        if floor.seq_no() > head.seq_no() {
+            fail!("Cannot start: GC floor {floor} lies above the masterchain head {head}");
+        }
+        if floor.seq_no() == head.seq_no() && &floor != head {
+            fail!("Cannot start: GC floor {floor} differs from the masterchain head {head}");
+        }
+        Ok(floor)
+    }
+
     /// The current cleanup floor and its pinned state, if one is in custody.
     pub(crate) fn cleanup_floor(&self) -> Option<(BlockIdExt, PinnedShardStateGuard)> {
         match &*self.cleanup_floor.lock() {

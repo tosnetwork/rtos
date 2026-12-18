@@ -178,6 +178,12 @@ impl AllowStateGcSmartResolver {
         *self.floor.write() = Some(boundary);
     }
 
+    /// Withdraws the published floor; in floor mode nothing is deleted
+    /// until a floor is published again.
+    pub(crate) fn withdraw_floor(&self) {
+        *self.floor.write() = None;
+    }
+
     #[cfg(test)]
     pub(crate) fn published_floor(&self) -> Option<FloorBoundary> {
         self.floor.read().clone()

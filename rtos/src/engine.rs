@@ -3216,22 +3216,11 @@ pub(crate) static TRUNCATION_CRASH_BEFORE_DELETE: std::sync::atomic::AtomicBool 
 /// present, and the floor must not lie above the masterchain head the node
 /// restarts from. A failure stops the node; nothing is replaced.
 fn establish_gc_floor(engine: &Arc<Engine>, head: &BlockIdExt, cold: bool) -> Result<()> {
-    let keeper = engine.shard_states_keeper();
-    if keeper.cleanup_floor_unset() {
-        let seed = if cold { head.clone() } else { engine.init_mc_block_id().clone() };
-        keeper
-            .seed_cleanup_floor(&seed, keeper.cleanup_floor_epoch())
-            .map_err(|e| error!("Cannot start: the GC floor cannot start at {seed}: {e}"))?;
-    }
-    let Some((floor, _)) = keeper.cleanup_floor() else {
-        fail!("Cannot start: the GC floor is not in custody");
-    };
-    if floor.seq_no() > head.seq_no() {
-        fail!("Cannot start: GC floor {floor} lies above the masterchain head {head}");
-    }
-    if floor.seq_no() == head.seq_no() && &floor != head {
-        fail!("Cannot start: GC floor {floor} differs from the masterchain head {head}");
-    }
+    let floor = engine.shard_states_keeper().establish_startup_floor(
+        engine.init_mc_block_id(),
+        head,
+        cold,
+    )?;
     log::info!("gc_block_id = {floor}");
     Ok(())
 }
@@ -3395,6 +3384,10 @@ async fn boot(
             (id, false, admission)
         }
         None => {
+            // A floor persisted by an earlier cold bootstrap that never
+            // published its checkpoint must not let GC delete the states
+            // this bootstrap imports. The floor is re-established below.
+            engine.shard_states_keeper().suspend_floor_for_cold_bootstrap()?;
             engine.acquire_stop(Engine::MASK_SERVICE_BOOT);
             let result = boot::cold_boot(engine.clone(), pss_downloading_threads).await;
             engine.release_stop(Engine::MASK_SERVICE_BOOT);
