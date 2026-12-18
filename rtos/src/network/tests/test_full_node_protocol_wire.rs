@@ -282,13 +282,17 @@ async fn persistent_state_slice_transport_failures_are_retried_then_end_the_atte
 
 #[tokio::test(start_paused = true)]
 async fn native_persistent_state_retries_only_two_timeouts() {
-    use std::{future::pending, time::Duration};
+    use std::time::Duration;
     use tokio::time::Instant;
 
     let block = cpp_chain("small", 1, -1, &[(3, 5)])[1].0.clone();
     let id = PersistentStatePartId::WholeState(block);
     let state = state_bytes(100);
-    for (timeouts, other_failure) in [(2, false), (3, false), (0, true)] {
+    // `other_failure` is any failure the native downloader does not retry: a
+    // closed stream, or a stream that outlived its deadline.
+    for (timeouts, other_failure) in
+        [(2, None), (3, None), (0, Some("closed")), (0, Some("stream-timeout"))]
+    {
         let requests = std::sync::Mutex::new(Vec::new());
         let mut dest = std::io::Cursor::new(Vec::new());
         let result = crate::full_node::state_helper::download_slices(
@@ -302,14 +306,15 @@ async fn native_persistent_state_retries_only_two_timeouts() {
                 requests.lock().unwrap().push((attempt, Instant::now()));
                 let answer = &state;
                 async move {
-                    if other_failure {
-                        fail!("provider closed the stream");
+                    match other_failure {
+                        Some("stream-timeout") => {
+                            return Err(adnl::QuicQueryTimeout::Stream.into());
+                        }
+                        Some(_) => fail!("provider closed the stream"),
+                        None => {}
                     }
                     if attempt < timeouts {
-                        let timeout = tokio::time::timeout(Duration::ZERO, pending::<()>())
-                            .await
-                            .unwrap_err();
-                        return Err(timeout.into());
+                        return Err(adnl::QuicQueryTimeout::ConnectionWait.into());
                     }
                     Ok(answer.clone())
                 }
@@ -317,7 +322,7 @@ async fn native_persistent_state_retries_only_two_timeouts() {
         )
         .await;
         let requests = requests.into_inner().unwrap();
-        if other_failure {
+        if other_failure.is_some() {
             assert_eq!(requests.len(), 1);
             assert!(result.is_err());
         } else {

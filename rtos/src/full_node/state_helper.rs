@@ -135,8 +135,13 @@ where
                 }
                 Err(e) => {
                     let delay = match profile {
+                        // The native downloader retries only a transport timeout,
+                        // which its QUIC sender reports when the deadline passes
+                        // while waiting for the connection. A stream that outlives
+                        // its deadline ends the attempt.
                         WireProfile::T0
-                            if e.is::<tokio::time::error::Elapsed>()
+                            if e.downcast_ref::<adnl::QuicQueryTimeout>()
+                                == Some(&adnl::QuicQueryTimeout::ConnectionWait)
                                 && transport_attempt < NATIVE_SLICE_TIMEOUT_RETRIES =>
                         {
                             Duration::from_secs(u64::from(transport_attempt) + 1)

@@ -1406,19 +1406,19 @@ impl FullNodeOverlayClient {
         timeout_ms: u64,
         limits: adnl::QueryResponseLimits,
     ) -> Result<Vec<u8>> {
+        // One absolute deadline covers the connection wait and the stream, and
+        // the error tells the two apart, as the native downloader needs.
         let overlay = &self.client.network_context().stack.overlay;
-        tokio::time::timeout(
-            Duration::from_millis(timeout_ms),
-            overlay.query_via_quic_bounded_once(
+        overlay
+            .query_via_quic_bounded_once(
                 peer.id(),
                 request,
                 &KeyId::from_data(*self.client.id().data()),
                 Some(timeout_ms),
                 limits,
-            ),
-        )
-        .await??
-        .ok_or_else(|| error!("No persistent-state reply from {}", peer.id()))
+            )
+            .await?
+            .ok_or_else(|| error!("No persistent-state reply from {}", peer.id()))
     }
 
     async fn prepare_persistent_state(
