@@ -441,15 +441,17 @@ mod files {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("other-owner");
         let uid = unsafe { libc::geteuid() };
-        let target = if uid == 0 {
+        let system = Path::new("/etc/passwd");
+        let target = if fs::metadata(system).unwrap().uid() != uid {
+            // A public system file of another owner (also the case for root
+            // mapped into a user namespace): rejection happens at fstat owner
+            // checking, before any bytes are read or interpreted as a seed.
+            system
+        } else {
             seed(&path, 103);
             let cpath = CString::new(path.as_os_str().as_bytes()).unwrap();
             assert_eq!(unsafe { libc::chown(cpath.as_ptr(), 65534, 65534) }, 0);
             path.as_path()
-        } else {
-            // A public system file: rejection happens at fstat owner checking,
-            // before any bytes are read or interpreted as a seed.
-            Path::new("/etc/passwd")
         };
         assert_ne!(fs::metadata(target).unwrap().uid(), uid);
         assert!(matches!(
