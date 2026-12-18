@@ -159,7 +159,7 @@ impl Neighbour {
         if self.version_known.load(Ordering::Acquire) {
             return self.version() >= (3, 2);
         }
-        match *self.next_blocks_batch.lock().unwrap() {
+        match *self.next_blocks_batch.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
             NextBlocksBatch::Assumed => true,
             NextBlocksBatch::Confirmed(retry) => retry.is_none_or(|at| Instant::now() >= at),
             NextBlocksBatch::Suspected | NextBlocksBatch::Refused => false,
@@ -167,7 +167,8 @@ impl Neighbour {
     }
 
     pub(crate) fn note_next_blocks_reply(&self, batch: bool, reply: NextBlocksReply) {
-        let mut state = self.next_blocks_batch.lock().unwrap();
+        let mut state =
+            self.next_blocks_batch.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if batch {
             match reply {
                 NextBlocksReply::Answered => *state = NextBlocksBatch::Confirmed(None),
