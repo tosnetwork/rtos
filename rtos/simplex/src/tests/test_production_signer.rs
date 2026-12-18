@@ -557,3 +557,6 @@ fn production_rollback_child() {
     drop(coordinator);
     db.close(None).unwrap();
 }
+
+#[path = "test_journal_storage_faults.rs"]
+mod storage_faults;
