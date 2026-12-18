@@ -744,6 +744,34 @@ fn key_block_answers_follow_the_reference_requester() {
 }
 
 #[test]
+fn native_key_peek_refuses_more_ids_than_requested() {
+    use crate::network::full_node_overlay_client::native_key_peek_reply_ids;
+
+    let reply = |count: u32| {
+        let mut answer = WireProfile::T0
+            .deserialize_value::<KeyBlocks>(&hex_bytes(cpp_value(CPP_TL, "keyBlocks.10")))
+            .unwrap()
+            .only();
+        let first = answer.blocks[0].clone();
+        answer.blocks = (0..count)
+            .map(|offset| {
+                let mut id = first.clone();
+                id.seq_no += offset;
+                id
+            })
+            .collect();
+        answer.into_boxed()
+    };
+    // Honest native providers cap a reply at eight IDs; a reply within the
+    // request's limit is taken whole, one beyond it is refused before any
+    // proof is fetched.
+    assert_eq!(native_key_peek_reply_ids(reply(16), 16).unwrap().len(), 16);
+    assert!(native_key_peek_reply_ids(reply(0), 16).unwrap().is_empty());
+    let refused = native_key_peek_reply_ids(reply(17), 16).err().expect("17 IDs for a limit of 16");
+    assert!(refused.to_string().contains("17 key IDs"), "{refused}");
+}
+
+#[test]
 fn key_block_provider_follows_the_native_frontier_matrix() -> Result<()> {
     let id = |seqno| {
         BlockIdExt::with_params(
