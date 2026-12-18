@@ -488,6 +488,41 @@ pub fn load_pq_consensus_from_dir(
     load_pq_consensus(&config_json, now)
 }
 
+/// The refusal a shadow node gives for a configured consensus key section.
+pub const SHADOW_REFUSAL: &str = "a shadow node holds no consensus key and never signs: remove \
+     the pq_consensus section, and its key files, from the shadow node's configuration";
+
+/// Refuse a shadow run whose configuration states a consensus key section,
+/// before any key file is opened. `in_memory` is the section of the
+/// configuration the run loaded; the file in `configs_dir` is checked as
+/// written too, since the custody loader reads it from there. A null or absent
+/// section states none.
+pub fn refuse_pq_consensus_in_shadow(configs_dir: &Path, in_memory: bool) -> Result<()> {
+    if in_memory {
+        fail!("{SHADOW_REFUSAL}")
+    }
+    if configs_dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let path = configs_dir.join(NODE_CONFIG_FILE_NAME);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => fail!("cannot read {}: {error}", path.display()),
+    };
+    let config_json: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| error!("cannot parse {}: {e}", path.display()))?;
+    let Value::Object(root) = config_json else {
+        fail!(
+            "post-quantum consensus configuration refused: the configuration is not a JSON object"
+        )
+    };
+    match root.get(CONFIG_FIELD) {
+        None | Some(Value::Null) => Ok(()),
+        Some(_) => fail!("{SHADOW_REFUSAL}"),
+    }
+}
+
 #[cfg(test)]
 #[path = "tests/test_pq_consensus_config.rs"]
 mod tests;
