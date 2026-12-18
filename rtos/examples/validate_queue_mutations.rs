@@ -12,9 +12,10 @@
 use anyhow::{bail, ensure, Context, Result};
 use rtos_block::{
     base64_decode, base64_encode, read_single_root_boc, write_boc, Augmentation, Block, BlockIdExt,
-    Cell, CellType, ChildCell, Deserializable, HashmapAugType, InMsg, InMsgDescr, MerkleProof,
-    OutMsg, OutMsgDequeue, OutMsgDequeueShort, OutMsgDescr, OutMsgQueueKey, Serializable,
-    ShardIdent, ShardStateUnsplit, UInt256,
+    BuilderData, Cell, CellType, ChildCell, Coins, Deserializable, ExtraCurrencyCollection,
+    HashmapAugType, IBitstring, InMsg, InMsgDescr, LabelReader, MerkleProof, OutMsg, OutMsgDequeue,
+    OutMsgDequeueShort, OutMsgDescr, OutMsgQueueKey, Serializable, ShardIdent, ShardStateUnsplit,
+    SliceData, UInt256,
 };
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -278,7 +279,7 @@ fn mutants(block: &Block, prev: Option<&Cell>) -> Result<Vec<Mutant>> {
     for (key, msg) in &ins {
         first_in.entry(in_kind(msg)).or_insert_with(|| (key.clone(), msg.clone()));
     }
-    for (kind, (key, _)) in &first_in {
+    for (kind, (key, msg)) in &first_in {
         if matches!(*kind, "final" | "transit") {
             result.push(Mutant {
                 name: if *kind == "final" { "in_final_removed" } else { "in_transit_removed" },
@@ -289,10 +290,143 @@ fn mutants(block: &Block, prev: Option<&Cell>) -> Result<Vec<Mutant>> {
                 note: format!("InMsgDescr {kind} entry {key:x} removed"),
             });
         }
+        let one = Coins::from(1u64);
+        // The augmentation follows the changed record as an honest collator
+        // would compute it: the declared fee is collected, and a final
+        // delivery also imports it.
+        let mut aug = msg.aug()?;
+        ensure!(aug.fees_collected.add_checked(&one), "fees_collected overflows");
+        let (name, changed) = match msg {
+            InMsg::Final(entry) => {
+                let mut entry = entry.clone();
+                ensure!(entry.fwd_fee.add_checked(&one), "fwd_fee overflows");
+                ensure!(aug.value_imported.coins.add_checked(&one), "value_imported overflows");
+                ("in_final_fwd_fee_plus_one", InMsg::Final(entry))
+            }
+            InMsg::Transit(entry) => {
+                let mut entry = entry.clone();
+                ensure!(entry.transit_fee.add_checked(&one), "transit_fee overflows");
+                ("in_transit_fee_plus_one", InMsg::Transit(entry))
+            }
+            _ => continue,
+        };
+        result.push(Mutant {
+            name,
+            block: with_in_descr(block, |descr| {
+                ensure!(descr.get(key)?.is_some(), "no InMsgDescr entry {key:x}");
+                descr.set(key, &changed, &aug)?;
+                Ok(())
+            })?,
+            note: format!("InMsgDescr {kind} entry {key:x}: declared fee increased by 1"),
+        });
+    }
+    // The dictionary root carries a total the nodes below do not sum to;
+    // every record and node is left as captured.
+    let one = Coins::from(1u64);
+    if !ins.is_empty() {
+        result.push(Mutant {
+            name: "in_descr_root_extra_plus_one",
+            block: with_in_descr(block, |descr| {
+                let mut total = descr.root_extra().clone();
+                ensure!(total.fees_collected.add_checked(&one), "fees_collected overflows");
+                descr.set_root_extra(total);
+                Ok(())
+            })?,
+            note: "InMsgDescr root fees_collected increased by 1 without changing any node"
+                .to_string(),
+        });
+    }
+    if !outs.is_empty() {
+        result.push(Mutant {
+            name: "out_descr_root_extra_plus_one",
+            block: with_out_descr(block, |descr| {
+                let mut total = descr.root_extra().clone();
+                ensure!(total.coins.add_checked(&one), "exported value overflows");
+                descr.set_root_extra(total);
+                Ok(())
+            })?,
+            note: "OutMsgDescr root exported value increased by 1 without changing any node"
+                .to_string(),
+        });
     }
     result.extend(deferred_transit_mutants(block, &outs, &ins)?);
     result.extend(transaction_ref_mutants(block, &outs)?);
+    for (name, index) in [("in_descr_stray_bit", 0), ("out_descr_stray_bit", 1)] {
+        result.push(Mutant {
+            name,
+            block: with_descr_stray_bit(block, index)?,
+            note: "one bit appended to the descriptor's dictionary cell, after its total"
+                .to_string(),
+        });
+    }
+    // The descriptor totals' extra-currency dictionaries, with one bit after
+    // the amount of their first entry; only the root total changes.
+    let in_total = block.read_extra()?.read_in_msg_descr()?.root_extra().clone();
+    if let Some(root) = in_total.value_imported.other.root() {
+        let changed = stray_bit_in_first_entry(root, 32)?;
+        result.push(Mutant {
+            name: "in_descr_total_currency_stray_bit",
+            block: with_in_descr(block, |descr| {
+                let mut total = in_total.clone();
+                total.value_imported.other = ExtraCurrencyCollection::with_hashmap(Some(changed));
+                descr.set_root_extra(total);
+                Ok(())
+            })?,
+            note: "one bit after the first extra-currency amount of the InMsgDescr total"
+                .to_string(),
+        });
+    }
+    let out_total = block.read_extra()?.read_out_msg_descr()?.root_extra().clone();
+    if let Some(root) = out_total.other.root() {
+        let changed = stray_bit_in_first_entry(root, 32)?;
+        result.push(Mutant {
+            name: "out_descr_total_currency_stray_bit",
+            block: with_out_descr(block, |descr| {
+                let mut total = out_total.clone();
+                total.other = ExtraCurrencyCollection::with_hashmap(Some(changed));
+                descr.set_root_extra(total);
+                Ok(())
+            })?,
+            note: "one bit after the first extra-currency amount of the OutMsgDescr total"
+                .to_string(),
+        });
+    }
     Ok(result)
+}
+
+/// The dictionary at `cell`, with `bits` key bits, with one bit appended to
+/// its leftmost leaf; the path to it is rebuilt, nothing else changes.
+fn stray_bit_in_first_entry(cell: &Cell, bits: usize) -> Result<Cell> {
+    let mut slice = SliceData::load_cell_ref(cell)?;
+    let label = LabelReader::read_label(&mut slice, bits)?.remaining_bits();
+    let rest = bits.checked_sub(label).context("label longer than its key")?;
+    let mut builder = BuilderData::from_cell(cell)?;
+    if rest == 0 {
+        builder.append_bit_one()?;
+    } else {
+        let child = stray_bit_in_first_entry(&cell.reference(0)?, rest - 1)?;
+        builder.replace_reference_cell(0, child);
+    }
+    builder.into_cell()
+}
+
+/// `block` with one bit appended to the cell of its InMsgDescr (`index` 0) or
+/// OutMsgDescr (`index` 1); every augmentation stays consistent.
+fn with_descr_stray_bit(block: &Block, index: usize) -> Result<Block> {
+    let root = block.serialize()?;
+    let extra = root.reference(3)?;
+    let descr = extra.reference(index)?;
+    let parsed = block.read_extra()?;
+    let expected =
+        if index == 0 { parsed.in_msg_descr_cell() } else { parsed.out_msg_descr_cell() };
+    ensure!(descr == expected, "block extra reference {index} is not the expected descriptor");
+    let mut changed = BuilderData::from_cell(&descr)?;
+    changed.append_bit_one()?;
+    let mut extra = BuilderData::from_cell(&extra)?;
+    extra.replace_reference_cell(index, changed.into_cell()?);
+    let mut root = BuilderData::from_cell(&root)?;
+    root.replace_reference_cell(3, extra.into_cell()?);
+    Block::construct_from_cell(root.into_cell()?)
 }
 
 /// The first new outbound record pointed at another transaction of the block,

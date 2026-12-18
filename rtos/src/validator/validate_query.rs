@@ -2465,6 +2465,27 @@ impl ValidateQuery {
         Ok(())
     }
 
+    /// Recomputes every augmentation of InMsgDescr and OutMsgDescr from the
+    /// records, as the reference's handwritten dictionary checks do. A
+    /// descriptor cell without the dictionary's shape, or with data left over,
+    /// fails the reference's schema pass over the block, which runs first.
+    fn check_descr_augmentations(base: &ValidateBase) -> Result<()> {
+        use super::descr_augmentation::{check_in_msg_descr, check_out_msg_descr, DescrCheck};
+        let version = u32::try_from(base.config_params.global_version()).unwrap_or(0);
+        let inbound = check_in_msg_descr(&base.extra.in_msg_descr_cell(), version);
+        let outbound = check_out_msg_descr(&base.extra.out_msg_descr_cell(), version);
+        if inbound == DescrCheck::Malformed || outbound == DescrCheck::Malformed {
+            reject_query!("block {} failed to pass automated validity checks", base.block_id())
+        }
+        if inbound == DescrCheck::Inconsistent {
+            reject_query!("InMsgDescr of the new block failed to pass handwritten validity tests")
+        }
+        if outbound == DescrCheck::Inconsistent {
+            reject_query!("OutMsgDescr of the new block failed to pass handwritten validity tests")
+        }
+        Ok(())
+    }
+
     fn precheck_value_flow(base: &ValidateBase) -> Result<()> {
         log::debug!(
             target: "validate_query",
@@ -7387,8 +7408,10 @@ impl ValidateQuery {
 
         let base = Arc::new(base);
         let manager = Arc::new(manager);
-        // Native unpack_block_data checks ValueFlow before account/message checks.
-        // Deferring this to run_tasks lets a synchronous queue error hide it.
+        // Native unpack_block_data checks the descriptor augmentations, then
+        // ValueFlow, before account/message checks. Deferring this to
+        // run_tasks lets a synchronous queue error hide it.
+        Self::check_descr_augmentations(&base)?;
         Self::precheck_value_flow(&base)?;
         let mut tasks = vec![];
         let b = base.clone();
