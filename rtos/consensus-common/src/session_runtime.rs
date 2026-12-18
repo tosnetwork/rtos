@@ -199,6 +199,7 @@ impl AuthenticatedSessionRuntime {
         let protocol = SimplexProtocol::try_from(u32::from(selected.config.protocol_version))?;
         let carrier = config.consensus_config()?;
         let carrier_version = u32::from(carrier.proto_version);
+        WireProfile::T0.check_carrier_version(carrier_version)?;
         let max_candidate_size = u32::try_from(
             u64::from(carrier.max_block_bytes)
                 + u64::from(carrier.max_collated_bytes)

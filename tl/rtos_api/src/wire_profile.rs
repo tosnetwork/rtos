@@ -196,6 +196,21 @@ const UNSUPPORTED: &[u32] = &[
 ];
 
 impl WireProfile {
+    /// The Param29 candidate carrier versions known under this profile:
+    /// versions 0 and 1, and the native T0 carrier 5 (with CRC32 collated
+    /// data). Any other version is an unknown network profile.
+    pub fn admits_carrier_version(self, version: u32) -> bool {
+        version <= 1 || (self == WireProfile::T0 && version == 5)
+    }
+
+    /// Refuse a Param29 carrier version this profile does not know.
+    pub fn check_carrier_version(self, version: u32) -> Result<()> {
+        if !self.admits_carrier_version(version) {
+            fail!("Unsupported Simplex carrier version {version} for {self:?}");
+        }
+        Ok(())
+    }
+
     /// Whether a boxed constructor belongs to the named generated schema domain.
     /// This checks only the root; nested fields still use their generated types.
     pub fn constructor_in_schema(self, id: u32, schema: &str, function: bool) -> bool {

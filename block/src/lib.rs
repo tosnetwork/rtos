@@ -110,6 +110,12 @@ pub use signature::*;
 
 mod pq_consensus_policy;
 pub use pq_consensus_policy::{consensus_suite_bit, PqConsensusPolicy, PqConsensusRetirement};
+pub mod consensus_algorithm;
+pub use consensus_algorithm::{
+    admit_consensus_algorithm, check_consensus_public_key, check_consensus_signature_width,
+    consensus_algorithm_implemented, consensus_refusal, refuse_consensus_input,
+    ConsensusInputRefused, ConsensusRefusal, CONSENSUS_ALGORITHM_WHITELIST,
+};
 pub mod config_params;
 pub mod workchain_execution;
 pub use config_params::*;
