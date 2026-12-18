@@ -71,7 +71,10 @@ fn verify_signature(
     key: &PqConsensusKey,
 ) -> Result<()> {
     if signature.algorithm_id != key.algorithm_id {
-        fail!("PQ signature algorithm does not match the governing signer key");
+        return rtos_block::refuse_consensus_input(
+            rtos_block::ConsensusRefusal::WrongParameters,
+            "PQ signature algorithm does not match the governing signer key",
+        );
     }
     verify_simplex_signature(key, message, &signature.signature)
 }
@@ -83,24 +86,42 @@ pub fn verify_simplex_signature(
     message: &[u8],
     signature: &[u8],
 ) -> Result<()> {
-    let valid = match key.algorithm_id {
-        MLDSA44_ALGORITHM_ID => {
-            rtos_pq_crypto::verify_simplex(message, signature, &key.public_key)?
-        }
+    let verified = match key.algorithm_id {
+        MLDSA44_ALGORITHM_ID => rtos_pq_crypto::verify_simplex(message, signature, &key.public_key),
         MLDSA65_ALGORITHM_ID => rtos_pq_crypto::mldsa65::verify(
             message,
             rtos_pq_crypto::SIMPLEX_CONTEXT,
             signature,
             &key.public_key,
-        )?,
+        ),
         MLDSA87_ALGORITHM_ID => rtos_pq_crypto::mldsa87::verify(
             message,
             rtos_pq_crypto::SIMPLEX_CONTEXT,
             signature,
             &key.public_key,
-        )?,
-        _ => fail!("PQ governing signer key has an unsupported algorithm"),
+        ),
+        _ => {
+            return rtos_block::refuse_consensus_input(
+                rtos_block::ConsensusRefusal::UnacceptedAlgorithm,
+                "PQ governing signer key has an unsupported algorithm",
+            )
+        }
     };
+    let valid = verified.or_else(|error| {
+        use rtos_pq_crypto::VerifyError;
+        let class = match error {
+            VerifyError::PublicKeyLength(_) | VerifyError::SignatureLength(_) => {
+                rtos_block::ConsensusRefusal::WrongParameters
+            }
+            VerifyError::MessageLength(_)
+            | VerifyError::ContextLength(_)
+            | VerifyError::Backend(_) => rtos_block::ConsensusRefusal::Unverifiable,
+        };
+        // The backend error stays the cause, so callers that distinguish
+        // backend failures from malformed input still find it.
+        let refused = rtos_block::ConsensusInputRefused { class, message: error.to_string() };
+        Err(rtos_block::Error::new(error).context(refused))
+    })?;
     if !valid {
         fail!("invalid PQ Simplex signature");
     }

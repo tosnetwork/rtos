@@ -1188,10 +1188,21 @@ impl BlockSignaturesSimplexPq {
             let crate::ValidatorKey::Pq(key) = &member.key else {
                 fail!("validator is not post-quantum");
             };
-            let derived = crate::try_derive_consensus_key_id(key.algorithm_id, &key.public_key)
-                .ok_or_else(|| crate::error!("malformed validator public key"))?;
+            let Some(derived) =
+                crate::try_derive_consensus_key_id(key.algorithm_id, &key.public_key)
+            else {
+                let class = if crate::consensus_algorithm_implemented(key.algorithm_id) {
+                    crate::ConsensusRefusal::WrongParameters
+                } else {
+                    crate::ConsensusRefusal::UnacceptedAlgorithm
+                };
+                return crate::refuse_consensus_input(class, "malformed validator public key");
+            };
             if derived != key.key_id {
-                fail!("validator key_id mismatch");
+                return crate::refuse_consensus_input(
+                    crate::ConsensusRefusal::WrongParameters,
+                    "validator key_id mismatch",
+                );
             }
             Ok(())
         })

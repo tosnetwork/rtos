@@ -87,6 +87,34 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+impl Error {
+    /// The shared refusal class of this signer error, when it refuses a
+    /// consensus algorithm or an input; custody, schedule and file errors
+    /// have none.
+    pub fn refusal(&self) -> Option<rtos_block::ConsensusRefusal> {
+        match self {
+            Self::UnsupportedAlgorithm(_) => {
+                Some(rtos_block::ConsensusRefusal::UnacceptedAlgorithm)
+            }
+            Self::SeedLength(_) => Some(rtos_block::ConsensusRefusal::WrongParameters),
+            Self::MessageTooLong | Self::Backend(_) => {
+                Some(rtos_block::ConsensusRefusal::Unverifiable)
+            }
+            Self::Randomness
+            | Self::Expired
+            | Self::Retired
+            | Self::InvalidSchedule(_)
+            | Self::NoScheduledKey
+            | Self::UnexpectedScheduledKey
+            | Self::UnavailableScheduledKey
+            | Self::DeadlineMismatch
+            | Self::InvalidValidator
+            | Self::NotSetValidator
+            | Self::UnheldSetKey(_)
+            | Self::KeyFile(_) => None,
+        }
+    }
+}
 impl From<KeyFileError> for Error {
     fn from(error: KeyFileError) -> Self {
         Self::KeyFile(error)
