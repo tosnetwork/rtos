@@ -1810,9 +1810,8 @@ fn test_session_protocol_entry_line_names_each_protocol_entry() {
     use consensus_common::simplex_protocol::SimplexProtocol;
     let shard = ShardIdent::with_tagged_prefix(0, rtos_block::SHARD_FULL).unwrap();
     let session = UInt256::from([7u8; 32]);
-    let line = |protocol, attached| {
-        session_protocol_entry_line(&shard, 3, &session, protocol, attached)
-    };
+    let line =
+        |protocol, attached| session_protocol_entry_line(&shard, 3, &session, protocol, attached);
     let prefix = format!("SESSION_PROTOCOL: shard={shard} cc_seqno=3 session_id={session:x} ");
     assert_eq!(
         line(SimplexProtocol::Private, false),

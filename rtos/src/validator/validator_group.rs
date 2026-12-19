@@ -864,14 +864,14 @@ impl ValidatorGroupImpl {
                     );
                     return match created {
                         Ok(session) => {
-                            log::info!(target: "validator",
-                                "{}", session_protocol_entry_line(
-                                    &g.shard,
-                                    g.general_session_info.catchain_seqno,
-                                    &g.session_id,
-                                    simplex_options.protocol,
-                                    block_sync_attached,
-                                ));
+                            let entry = session_protocol_entry_line(
+                                &g.shard,
+                                g.general_session_info.catchain_seqno,
+                                &g.session_id,
+                                simplex_options.protocol,
+                                block_sync_attached,
+                            );
+                            log::info!(target: "validator", "{entry}");
                             Ok(session)
                         }
                         Err(failure) if failure.cleanup_drained() => {

@@ -41,11 +41,8 @@ use consensus_common::{
 };
 use rtos_api::{
     ton::consensus::simplex::{
-        certificate::Certificate as TlCertificate,
-        unsignedvote::SkipVote,
-        vote::Vote as TlVote,
-        votesignature::VoteSignature,
-        votesignatureset::VoteSignatureSet,
+        certificate::Certificate as TlCertificate, unsignedvote::SkipVote, vote::Vote as TlVote,
+        votesignature::VoteSignature, votesignatureset::VoteSignatureSet,
         Certificate as CertificateBoxed, UnsignedVote, Vote as TlVoteBoxed,
     },
     IntoBoxed,
@@ -278,7 +275,8 @@ impl Endpoint {
     }
 
     fn send(&self, receivers: &[PublicKeyHash], bytes: &[u8]) {
-        let payload = consensus_common::ConsensusCommonFactory::create_block_payload(bytes.to_vec());
+        let payload =
+            consensus_common::ConsensusCommonFactory::create_block_payload(bytes.to_vec());
         for receiver in receivers {
             self.overlay.send_message(receiver, self.transport.id(), &payload, false);
         }
@@ -299,7 +297,8 @@ fn sign(store: &ConsensusKeyStore, session: &UInt256, vote: &UnsignedVote) -> Ve
 }
 
 fn vote_bytes(vote: &UnsignedVote, signature: Vec<u8>) -> Vec<u8> {
-    let boxed: TlVoteBoxed = TlVote { vote: vote.clone(), signature: signature.into() }.into_boxed();
+    let boxed: TlVoteBoxed =
+        TlVote { vote: vote.clone(), signature: signature.into() }.into_boxed();
     rtos_api::WireProfile::T0.serialize(&boxed).unwrap()
 }
 
@@ -409,13 +408,16 @@ fn creator_relay_and_observer_cannot_sign_as_another_member() {
         .map(|index| ConsensusKeyStore::from_seed(&pq_support::seed(TEST, index), 0).unwrap())
         .collect();
     let observer_store =
-        ConsensusKeyStore::from_seed(&pq_support::seed(&format!("{TEST}/observer"), 0), 0)
-            .unwrap();
+        ConsensusKeyStore::from_seed(&pq_support::seed(&format!("{TEST}/observer"), 0), 0).unwrap();
     let vote = skip(slot);
     let (relayed, node0_signature) = creator.inbox.skip_vote(&running[0], slot).unwrap();
     let (_, node1_signature) = creator.inbox.skip_vote(&running[1], slot).unwrap();
     let genuine = |forged: Vec<u8>| {
-        vec![(0, node0_signature.clone()), (1, node1_signature.clone()), (IMPERSONATED as i32, forged)]
+        vec![
+            (0, node0_signature.clone()),
+            (1, node1_signature.clone()),
+            (IMPERSONATED as i32, forged),
+        ]
     };
 
     // Each attempt: who sends what, and which refusal both nodes must report

@@ -1220,11 +1220,8 @@ fn governing_state(
     // Every switch also starts a new workchain catchain, as a real chain does
     // when the governing configuration of a shard changes.
     let workchain = ShardIdent::with_tagged_prefix(0, SHARD_FULL)?;
-    let mut descr = extra
-        .shards()
-        .get_shard(&workchain)?
-        .ok_or_else(|| error!("no workchain shard"))?
-        .descr;
+    let mut descr =
+        extra.shards().get_shard(&workchain)?.ok_or_else(|| error!("no workchain shard"))?.descr;
     descr.next_catchain_seqno = cc;
     extra.add_workchain(0, &descr)?;
     raw.write_custom(Some(&extra))?;
@@ -1250,12 +1247,10 @@ fn governing_state(
     info.set_gen_catchain_seqno(cc);
     let mut block = Block::default();
     block.write_info(&info)?;
-    fixture
-        .engine
-        .blocks
-        .write()
-        .map_err(|_| error!("block map poisoned"))?
-        .insert(state.block_id().clone(), BlockStuff::fake_with_block(state.block_id().clone(), block));
+    fixture.engine.blocks.write().map_err(|_| error!("block map poisoned"))?.insert(
+        state.block_id().clone(),
+        BlockStuff::fake_with_block(state.block_id().clone(), block),
+    );
     fixture.engine.install_masterchain_state(state.clone(), None)?;
     Ok(state)
 }
@@ -1335,10 +1330,9 @@ async fn switch_step(
                 anyhow::ensure!(protocol == 2, "protocol {protocol}: a private-overlay observer");
                 anyhow::ensure!(!member, "a committee member observes its own session");
             }
-            (role, signer) => fail!(
-                "protocol {protocol}: role {role:?} with signer={}",
-                signer.is_some()
-            ),
+            (role, signer) => {
+                fail!("protocol {protocol}: role {role:?} with signer={}", signer.is_some())
+            }
         }
     }
     anyhow::ensure!(
@@ -1435,7 +1429,10 @@ async fn protocol_switches_with_member_rotation_reuse_no_generation_or_signer() 
                     !step.groups.iter().any(|kept| Arc::ptr_eq(kept, &group)),
                     "step {n}: a group of the previous step survived the switch"
                 );
-                anyhow::ensure!(group.teardown_drained(), "step {n}: a replaced group is not drained");
+                anyhow::ensure!(
+                    group.teardown_drained(),
+                    "step {n}: a replaced group is not drained"
+                );
             }
         }
         previous = Some(step);

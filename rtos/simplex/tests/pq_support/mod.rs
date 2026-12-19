@@ -307,7 +307,10 @@ impl PqCommittee {
         self.runtime_at(self.observers[index].0.id().clone())
     }
 
-    fn runtime_at(&self, local: consensus_common::PublicKeyHash) -> Arc<AuthenticatedSessionRuntime> {
+    fn runtime_at(
+        &self,
+        local: consensus_common::PublicKeyHash,
+    ) -> Arc<AuthenticatedSessionRuntime> {
         let selected = SimplexConfig {
             // Durable source finality is defined for the private-observer
             // protocol only, so these sessions run it.
