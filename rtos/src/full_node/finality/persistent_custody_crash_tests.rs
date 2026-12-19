@@ -34,7 +34,11 @@ impl Drop for KillAndJoin {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "subprocess fixture: parent supplies owned directory and WAL phase"]
 async fn persistent_repair_custody_process_crash_child() {
-    let root = PathBuf::from(std::env::var_os(ROOT_ENV).expect("parent-owned crash directory"));
+    // Only the parent's spawned child carries its owned directory; a direct
+    // run of the ignored set has nothing to crash and passes without doing
+    // anything.
+    let Some(root) = std::env::var_os(ROOT_ENV) else { return };
+    let root = PathBuf::from(root);
     let phase = std::env::var(PHASE_ENV).unwrap();
     assert!(matches!(phase.as_str(), "protecting" | "durable"));
     let fixture = gc_fixture_in(Some(&root)).await;

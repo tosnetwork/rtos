@@ -16,10 +16,12 @@ pub mod fast_sync_overlay_client;
 pub mod full_node_overlay_client;
 pub mod full_node_overlays;
 pub mod full_node_service;
+mod lite_frame;
 pub mod liteserver;
 pub mod neighbours;
 pub mod node_network;
 pub mod overlay_client;
+mod reference_tl;
 pub mod shard_overlay_certificates;
 #[cfg(feature = "telemetry")]
 pub mod telemetry;

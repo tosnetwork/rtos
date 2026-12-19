@@ -16,6 +16,7 @@ use crate::{
     },
     engine_traits::{EngineOperations, Stoppable},
     error::NodeError,
+    network::lite_frame,
     shard_states_keeper::PinnedShardStateGuard,
     types::awaiters_pool::AwaitersPool,
     validating_utils::UNREGISTERED_CHAIN_MAX_LEN,
@@ -59,7 +60,7 @@ use rtos_api::{
         },
         ton_node::{blockid::BlockId, zerostateidext::ZeroStateIdExt},
     },
-    AnyBoxedSerialize, Constructor, IntoBoxed, TLObject,
+    AnyBoxedSerialize, IntoBoxed, TLObject,
 };
 use rtos_block::{
     error, fail, find_leaf, read_single_root_boc, write_boc, write_boc_multi, Account, AccountId,
@@ -71,7 +72,6 @@ use rtos_block::{
 };
 use rtos_vm::{smart_contract_info::convert_stack, stack::StackItem};
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fmt::{Display, Formatter},
     sync::{
@@ -747,24 +747,39 @@ pub(crate) fn account_state_byte_size(state: &AccountState) -> u64 {
 // registration), this reduces spawns from N-per-query to 1 watcher + 1
 // processing task per dispatched query.
 
+/// A function read under a wait prefix. The reference engine reads the
+/// function only once the wait is over, so a function its parser refuses is
+/// answered then, and a wait that times out answers the timeout instead.
+enum WaitedQuery {
+    Run { query: TLObject, slow: bool },
+    Refuse(TLObject),
+}
+
 struct PendingWaitQuery {
-    query: TLObject,
-    slow: bool,
+    query: WaitedQuery,
     deadline: Instant,
     tx: tokio::sync::oneshot::Sender<Result<TimedAnswer<Answer>>>,
 }
 
+/// The reference codes of the wait admission (`ErrorCode::notready`,
+/// `ErrorCode::timeout`) and the furthest seqno it waits for.
+const WAIT_NOT_READY: i32 = 651;
+const WAIT_TIMEOUT: i32 = 652;
+const WAIT_MAX_AHEAD: u32 = 100;
+const WAIT_MAX_TIMEOUT_MS: i32 = 10_000;
+
+fn answered(object: TLObject) -> TimedAnswer<Answer> {
+    TimedAnswer {
+        answer: Some(Answer::Object(TaggedObject::from(object))),
+        #[cfg(feature = "telemetry")]
+        actual_start_at: Some(Instant::now()),
+    }
+}
+
 impl PendingWaitQuery {
     fn reject(self) {
-        let timeout_answer = Ok(TimedAnswer {
-            answer: Some(Answer::Object(TaggedObject::from(make_liteserver_error(
-                500,
-                "LITE_SERVER_TIMEOUT".to_string(),
-            )))),
-            #[cfg(feature = "telemetry")]
-            actual_start_at: Some(Instant::now()),
-        });
-        self.tx.send(timeout_answer).ok();
+        let timeout = make_liteserver_error(WAIT_TIMEOUT, "timeout".to_string());
+        self.tx.send(Ok(answered(timeout))).ok();
     }
 }
 
@@ -2771,63 +2786,6 @@ impl LiteServerQuerySubscriber {
         }
     }
 
-    fn get_prefix(data: &[u8], want: u32) -> bool {
-        if data.len() >= 4 {
-            if let Ok(data) = data[0..4].try_into() {
-                let got = u32::from_le_bytes(data);
-                return got == want;
-            }
-        }
-        false
-    }
-
-    /// If `liteServer.query data:bytes` came on top, we take out `data` (internal payload).
-    /// Returns None if it is not a wrapper.
-    #[inline]
-    fn peel_query_wrapper(data: &[u8]) -> Result<Option<Vec<u8>>> {
-        if !Self::get_prefix(data, Query::constructor_const()) {
-            return Ok(None);
-        }
-        let obj = rtos_api::WireProfile::Legacy.deserialize(data)?;
-        if let Ok(q) = obj.downcast::<Query>() {
-            return Ok(Some(q.data));
-        }
-        fail!("liteServer.query: decode failed");
-    }
-
-    /// If the first TL ID is `liteServer.queryPrefix`, we discard 4 bytes of it.
-    /// Returns a slice after the prefix or None if there is no prefix.
-    #[inline]
-    fn peel_query_prefix<'a>(data: &'a [u8]) -> Option<&'a [u8]> {
-        if !Self::get_prefix(data, QueryPrefix::constructor_const()) {
-            return None;
-        }
-        data.get(4..)
-    }
-
-    /// If it is followed by `liteServer.waitMasterchainSeqno{seqno, timeout_ms}`, we parse it
-    /// and return (remainder after prefix, Some(seqno, timeout_ms)).
-    /// If not— just (source_data, None).
-    fn try_peel_wait_prefix<'a>(data: &'a [u8]) -> Result<(&'a [u8], Option<(u32, u32)>)> {
-        if !Self::get_prefix(data, WaitMasterchainSeqno::constructor_const()) {
-            return Ok((data, None));
-        }
-        // [id:4][seqno:int32][timeout_ms:int32]
-        if data.len() < 12 {
-            fail!("waitMasterchainSeqno: truncated payload");
-        }
-        let seqno = i32::from_le_bytes(data[4..8].try_into()?);
-        if seqno < 0 {
-            fail!("waitMasterchainSeqno: negative seqno={}", seqno);
-        }
-        let mut timeout_ms = i32::from_le_bytes(data[8..12].try_into()?);
-        if timeout_ms < 0 {
-            timeout_ms = 0;
-        }
-        let timeout_ms = (timeout_ms as u32).min(10_000);
-        Ok((&data[12..], Some((seqno as u32, timeout_ms))))
-    }
-
     async fn process(
         context: &SubscriberContext,
         query: TLObject,
@@ -3024,19 +2982,27 @@ impl LiteServerQuerySubscriber {
                     pq.reject();
                     continue;
                 }
+                let (query, slow) = match pq.query {
+                    WaitedQuery::Run { query, slow } => (query, slow),
+                    WaitedQuery::Refuse(answer) => {
+                        pq.tx.send(Ok(answered(answer))).ok();
+                        continue;
+                    }
+                };
                 #[cfg(feature = "telemetry")]
                 let actual_start_at = Some(Instant::now());
                 let context = context.clone();
+                let tx = pq.tx;
                 tokio::spawn(async move {
                     let result = Self::run_query_queued(
                         context.as_ref(),
-                        pq.query,
-                        pq.slow,
+                        query,
+                        slow,
                         #[cfg(feature = "telemetry")]
                         actual_start_at,
                     )
                     .await;
-                    pq.tx.send(result).ok();
+                    tx.send(result).ok();
                 });
             }
         }
@@ -3133,83 +3099,120 @@ impl LiteServerQuerySubscriber {
     }
 }
 
-#[async_trait::async_trait]
-impl Subscriber for LiteServerQuerySubscriber {
-    async fn try_consume_query(&self, object: TLObject, _peers: &AdnlPeers) -> Result<QueryResult> {
-        let query = match object.downcast::<Query>() {
-            Ok(query) => {
-                log::trace!("received query: {query:?}");
-                query
-            }
-            Err(object) => {
-                log::warn!("rejected TL object {object:?} (downcast<Query> failed)");
-                return Ok(QueryResult::Rejected(object));
-            }
-        };
+impl LiteServerQuerySubscriber {
+    fn ready(&self, object: TLObject) -> Result<QueryAnswer> {
+        QueryAnswer::Ready(Some(Answer::Object(TaggedObject::from(object))))
+            .with_profile(self.wire_profile)
+    }
 
-        if !self.context.engine.startup_lite_queries_permitted()? {
-            let reply = make_liteserver_error(651, "node not synced".into());
-            return Ok(QueryResult::Consumed(
-                QueryAnswer::Ready(Some(Answer::Object(TaggedObject::from(reply))))
-                    .with_profile(self.wire_profile)?,
+    /// The function as the reference query actor reads it. A function its
+    /// parser refuses, or a schema function that is not a query, is answered
+    /// with the reference code and message. The network wire profile is the
+    /// reference schema; the legacy profile shares its constructors only
+    /// where the layout is the same.
+    fn read_function(&self, function: &[u8]) -> std::result::Result<TLObject, TLObject> {
+        if self.wire_profile == rtos_api::WireProfile::T0
+            || lite_frame::is_reference_function(function)
+        {
+            match lite_frame::read_function(function) {
+                Ok(lite_frame::Function::Query) => {}
+                Ok(lite_frame::Function::NotQuery) => {
+                    return Err(make_liteserver_error(
+                        lite_frame::UNKNOWN_QUERY_CODE,
+                        lite_frame::UNKNOWN_QUERY.to_string(),
+                    ))
+                }
+                Ok(lite_frame::Function::NotAllowed) => {
+                    return Err(make_liteserver_error(
+                        lite_frame::NOT_ALLOWED_CODE,
+                        lite_frame::NOT_ALLOWED.to_string(),
+                    ))
+                }
+                Err(message) => {
+                    return Err(make_liteserver_error(lite_frame::PARSE_ERROR_CODE, message))
+                }
+            }
+        }
+        let query = self.wire_profile.deserialize(function).map_err(|error| {
+            make_liteserver_error(lite_frame::PARSE_ERROR_CODE, error.to_string())
+        })?;
+        if query.is::<Query>() || query.is::<QueryPrefix>() || query.is::<WaitMasterchainSeqno>() {
+            return Err(make_liteserver_error(
+                lite_frame::UNKNOWN_QUERY_CODE,
+                lite_frame::UNKNOWN_QUERY.to_string(),
             ));
         }
+        Ok(query)
+    }
 
-        // liteServer.query data:bytes = Object;
-        let data: Cow<'_, [u8]> = if let Some(data) = Self::peel_query_wrapper(&query.data)? {
-            Cow::Owned(data)
-        // liteServer.queryPrefix = Object;
-        } else if let Some(data) = Self::peel_query_prefix(&query.data) {
-            Cow::Borrowed(data)
-        } else {
-            Cow::Borrowed(&query.data)
-        };
-        // liteServer.waitMasterchainSeqno seqno:int timeout_ms:int = Object;
-        // Early seqno check: if the target seqno is already reached
-        let (data, maybe_wait) = Self::try_peel_wait_prefix(&data)?;
-        let maybe_wait = if let Some((want_seqno, timeout_ms)) = maybe_wait {
-            if get_last_liteserver_state_block(&self.context.engine).await?.seq_no >= want_seqno {
-                None
-            } else {
-                Some((want_seqno, timeout_ms))
+    /// Parks a function until the masterchain reaches `want_seqno`.
+    fn wait_then(
+        &self,
+        want_seqno: u32,
+        timeout_ms: i32,
+        query: WaitedQuery,
+    ) -> Result<QueryAnswer> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let timeout_ms = u64::try_from(timeout_ms.clamp(0, WAIT_MAX_TIMEOUT_MS)).unwrap_or(0);
+        let now = Instant::now();
+        let deadline = now.checked_add(Duration::from_millis(timeout_ms)).unwrap_or(now);
+        let pending = PendingWaitQuery { query, deadline, tx };
+        self.context
+            .wait_registry
+            .pending
+            .lock()
+            .map_err(|_| error!("wait registry lock poisoned"))?
+            .entry(want_seqno)
+            .or_default()
+            .push(pending);
+        self.context.wait_registry.notify.notify_one();
+        self.maybe_spawn_watcher();
+        let handle = self
+            .runtime
+            .spawn(async move { rx.await.map_err(|_| anyhow::anyhow!("wait registry dropped"))? });
+        QueryAnswer::Pending(handle).with_profile(self.wire_profile)
+    }
+
+    /// Answers a `liteServer.query` frame in the order the reference engine
+    /// reads it: readiness, the envelope, the wait prefix and its admission,
+    /// then the function once the wait is over. Every refusal is an answer.
+    async fn consume_frame(
+        &self,
+        envelope: std::result::Result<&[u8], String>,
+    ) -> Result<QueryAnswer> {
+        if !self.context.engine.startup_lite_queries_permitted()? {
+            return self.ready(make_liteserver_error(WAIT_NOT_READY, "node not synced".into()));
+        }
+        let data = match envelope {
+            Ok(data) => data,
+            Err(message) => {
+                return self.ready(make_liteserver_error(lite_frame::PARSE_ERROR_CODE, message))
             }
-        } else {
-            None
         };
-        // Decode the constructor through the configured domain before applying
-        // this query's natural-number rule. Negative count must fail before
-        // decoding the remaining fields, including a truncated account.
-        let query = {
-            let mut reader = data;
-            let mut decoder = rtos_api::Deserializer::with_profile(&mut reader, self.wire_profile);
-            let constructor = decoder.read_constructor()?;
-            if constructor == GetTransactions::constructor_const()
-                || constructor == GetOneTransaction::constructor_const()
-            {
-                let decoded = (|| -> Result<TLObject> {
-                    if constructor == GetTransactions::constructor_const() {
-                        let count = decoder.read_bare::<i32>()?;
-                        if count < 0 {
-                            return Err(transaction_query_error(
-                                0,
-                                "Variable of type # can't be negative",
-                            ));
-                        }
-                    }
-                    self.wire_profile.deserialize(data)
-                })();
-                match decoded {
-                    Ok(query) => query,
-                    Err(error) => {
-                        let reply = make_liteserver_error(0, error.to_string());
-                        return Ok(QueryResult::Consumed(
-                            QueryAnswer::Ready(Some(Answer::Object(TaggedObject::from(reply))))
-                                .with_profile(self.wire_profile)?,
-                        ));
-                    }
+        let (wait, function) = lite_frame::split_wait(data);
+        let maybe_wait = match wait {
+            None => None,
+            Some((want_seqno, timeout_ms)) => {
+                let last = get_last_liteserver_state_block(&self.context.engine).await?.seq_no;
+                if want_seqno <= last {
+                    None
+                } else if timeout_ms <= 0 {
+                    return self.ready(make_liteserver_error(WAIT_TIMEOUT, "timeout".into()));
+                } else if want_seqno > last.saturating_add(WAIT_MAX_AHEAD) {
+                    return self.ready(make_liteserver_error(
+                        WAIT_NOT_READY,
+                        "too big masterchain block seqno".into(),
+                    ));
+                } else {
+                    Some((want_seqno, timeout_ms))
                 }
-            } else {
-                self.wire_profile.deserialize(data)?
+            }
+        };
+        let query = match (self.read_function(function), maybe_wait) {
+            (Ok(query), _) => query,
+            (Err(refusal), None) => return self.ready(refusal),
+            (Err(refusal), Some((want_seqno, timeout_ms))) => {
+                return self.wait_then(want_seqno, timeout_ms, WaitedQuery::Refuse(refusal))
             }
         };
 
@@ -3229,9 +3232,7 @@ impl Subscriber for LiteServerQuerySubscriber {
                 || query.is::<SendMessage>());
         if immediate {
             let (result, _) = Self::process(self.context.as_ref(), query, false).await?;
-            return Ok(QueryResult::Consumed(
-                QueryAnswer::Ready(result).with_profile(self.wire_profile)?,
-            ));
+            return QueryAnswer::Ready(result).with_profile(self.wire_profile);
         }
 
         let maybe_immediate = query.is::<GetAccountState>() || query.is::<GetAccountStatePrunned>();
@@ -3239,9 +3240,7 @@ impl Subscriber for LiteServerQuerySubscriber {
             let (result, is_slow) =
                 Self::process(self.context.as_ref(), query.clone(), false).await?;
             if !is_slow {
-                return Ok(QueryResult::Consumed(
-                    QueryAnswer::Ready(result).with_profile(self.wire_profile)?,
-                ));
+                return QueryAnswer::Ready(result).with_profile(self.wire_profile);
             }
         }
 
@@ -3256,21 +3255,7 @@ impl Subscriber for LiteServerQuerySubscriber {
 
         // Wait-prefixed queries go through the shared wait registry
         if let Some((want_seqno, timeout_ms)) = maybe_wait {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let deadline = Instant::now() + Duration::from_millis(timeout_ms.min(10_000) as u64);
-            let pending = PendingWaitQuery { query, slow, deadline, tx };
-            {
-                let mut map = self.context.wait_registry.pending.lock().unwrap();
-                map.entry(want_seqno).or_default().push(pending);
-            }
-            self.context.wait_registry.notify.notify_one();
-            self.maybe_spawn_watcher();
-            let handle = self.runtime.spawn(async move {
-                rx.await.map_err(|_| anyhow::anyhow!("wait registry dropped"))?
-            });
-            return Ok(QueryResult::Consumed(
-                QueryAnswer::Pending(handle).with_profile(self.wire_profile)?,
-            ));
+            return self.wait_then(want_seqno, timeout_ms, WaitedQuery::Run { query, slow });
         }
 
         // Non-immediate queries without wait prefix — spawn with semaphore
@@ -3287,7 +3272,40 @@ impl Subscriber for LiteServerQuerySubscriber {
                 .await
             }
         });
-        Ok(QueryResult::Consumed(QueryAnswer::Pending(handle).with_profile(self.wire_profile)?))
+        QueryAnswer::Pending(handle).with_profile(self.wire_profile)
+    }
+}
+
+#[async_trait::async_trait]
+impl Subscriber for LiteServerQuerySubscriber {
+    /// The reference engine's lite-server port takes every query that starts
+    /// with the `liteServer.query` constructor and answers a malformed one;
+    /// the network wire profile is that engine's schema.
+    async fn try_consume_raw_query(
+        &self,
+        bytes: &[u8],
+        _peers: &AdnlPeers,
+    ) -> Result<Option<QueryAnswer>> {
+        if self.wire_profile != rtos_api::WireProfile::T0
+            || bytes.get(..4) != Some(&lite_frame::QUERY.to_le_bytes()[..])
+        {
+            return Ok(None);
+        }
+        self.consume_frame(lite_frame::read_envelope(bytes)).await.map(Some)
+    }
+
+    async fn try_consume_query(&self, object: TLObject, _peers: &AdnlPeers) -> Result<QueryResult> {
+        let query = match object.downcast::<Query>() {
+            Ok(query) => {
+                log::trace!("received query: {query:?}");
+                query
+            }
+            Err(object) => {
+                log::warn!("rejected TL object {object:?} (downcast<Query> failed)");
+                return Ok(QueryResult::Rejected(object));
+            }
+        };
+        Ok(QueryResult::Consumed(self.consume_frame(Ok(&query.data)).await?))
     }
 }
 

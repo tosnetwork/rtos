@@ -768,10 +768,7 @@ async fn test_get_version() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_liteserver_parallel_requests() -> Result<()> {
-    use rtos_api::{
-        ton::rpc::lite_server::{QueryPrefix, WaitMasterchainSeqno},
-        Constructor,
-    };
+    use rtos_api::{ton::rpc::lite_server::WaitMasterchainSeqno, Constructor};
     const DELAY: u64 = 100;
     const CONCURRENCY: usize = 500;
 
@@ -785,13 +782,12 @@ async fn test_liteserver_parallel_requests() -> Result<()> {
         1,
     )?;
 
-    // [QueryPrefix TL ID][WaitMasterchainSeqno TL ID][seqno:i32][timeout_ms:i32][query..]
+    // [WaitMasterchainSeqno TL ID][seqno:i32][timeout_ms:i32][query..] inside liteServer.query
     let inner_query = serialize_boxed(&GetMasterchainInfo.into_tl_object())?;
     let target_seqno = engine.last_mc_block_id.seq_no() as i32;
     let timeout_ms: i32 = 5000;
 
     let mut data = Vec::new();
-    data.extend_from_slice(&QueryPrefix::constructor_const().to_le_bytes());
     data.extend_from_slice(&WaitMasterchainSeqno::constructor_const().to_le_bytes());
     data.extend_from_slice(&target_seqno.to_le_bytes());
     data.extend_from_slice(&timeout_ms.to_le_bytes());
@@ -2442,7 +2438,7 @@ impl EngineOperations for WaitRegistryTestEngine {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_wait_registry_dispatch() -> Result<()> {
-    use rtos_api::ton::rpc::lite_server::{QueryPrefix, WaitMasterchainSeqno};
+    use rtos_api::{ton::rpc::lite_server::WaitMasterchainSeqno, Constructor};
 
     let (mut engine, block_tx) = WaitRegistryTestEngine::new("dispatch").await;
     let target_seqno = 11u32; // one beyond current (10)
@@ -2457,7 +2453,6 @@ async fn test_wait_registry_dispatch() -> Result<()> {
     // Build wait-prefixed GetTime query targeting seqno 11
     let inner_query = serialize_boxed(&GetTime.into_tl_object())?;
     let mut data = Vec::new();
-    data.extend_from_slice(&QueryPrefix::constructor_const().to_le_bytes());
     data.extend_from_slice(&WaitMasterchainSeqno::constructor_const().to_le_bytes());
     data.extend_from_slice(&(target_seqno as i32).to_le_bytes());
     data.extend_from_slice(&5000i32.to_le_bytes()); // timeout_ms
@@ -2501,7 +2496,7 @@ async fn test_wait_registry_dispatch() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_wait_registry_timeout() -> Result<()> {
-    use rtos_api::ton::rpc::lite_server::{QueryPrefix, WaitMasterchainSeqno};
+    use rtos_api::{ton::rpc::lite_server::WaitMasterchainSeqno, Constructor};
 
     let (engine, _block_tx) = WaitRegistryTestEngine::new("timeout").await;
     let engine = Arc::new(engine);
@@ -2513,7 +2508,6 @@ async fn test_wait_registry_timeout() -> Result<()> {
     let target_seqno = 99u32;
     let timeout_ms = 500i32;
     let mut data = Vec::new();
-    data.extend_from_slice(&QueryPrefix::constructor_const().to_le_bytes());
     data.extend_from_slice(&WaitMasterchainSeqno::constructor_const().to_le_bytes());
     data.extend_from_slice(&(target_seqno as i32).to_le_bytes());
     data.extend_from_slice(&timeout_ms.to_le_bytes());
@@ -2537,7 +2531,7 @@ async fn test_wait_registry_timeout() -> Result<()> {
         }
     }
 
-    // Wait for timeout — all queries should get LITE_SERVER_TIMEOUT
+    // Wait for timeout — all queries get the reference timeout answer
     let start = std::time::Instant::now();
     for handle in handles {
         let result = handle.await??;
@@ -2545,7 +2539,10 @@ async fn test_wait_registry_timeout() -> Result<()> {
         match answer {
             Answer::Object(obj) => {
                 let debug = format!("{:?}", obj.object);
-                assert!(debug.contains("TIMEOUT"), "expected TIMEOUT error, got: {debug}",);
+                assert!(
+                    debug.contains("652") && debug.contains("\"timeout\""),
+                    "expected the timeout answer, got: {debug}",
+                );
             }
             _ => fail!("expected Object answer for timeout"),
         }
@@ -2561,7 +2558,7 @@ async fn test_wait_registry_timeout() -> Result<()> {
 /// The short query must expire at its own deadline (~300ms), not at the long one (~5s).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_wait_registry_mixed_timeouts() -> Result<()> {
-    use rtos_api::ton::rpc::lite_server::{QueryPrefix, WaitMasterchainSeqno};
+    use rtos_api::{ton::rpc::lite_server::WaitMasterchainSeqno, Constructor};
 
     let (engine, _block_tx) = WaitRegistryTestEngine::new("mixed").await;
     let engine = Arc::new(engine);
@@ -2574,7 +2571,6 @@ async fn test_wait_registry_mixed_timeouts() -> Result<()> {
     // Helper to build a wait-prefixed query with given timeout
     let build_query = |timeout_ms: i32| -> Vec<u8> {
         let mut data = Vec::new();
-        data.extend_from_slice(&QueryPrefix::constructor_const().to_le_bytes());
         data.extend_from_slice(&WaitMasterchainSeqno::constructor_const().to_le_bytes());
         data.extend_from_slice(&(target_seqno as i32).to_le_bytes());
         data.extend_from_slice(&timeout_ms.to_le_bytes());
@@ -2623,7 +2619,10 @@ async fn test_wait_registry_mixed_timeouts() -> Result<()> {
     match answer {
         Answer::Object(obj) => {
             let debug = format!("{:?}", obj.object);
-            assert!(debug.contains("TIMEOUT"), "expected TIMEOUT, got: {debug}");
+            assert!(
+                debug.contains("652") && debug.contains("\"timeout\""),
+                "expected the timeout answer, got: {debug}"
+            );
         }
         _ => fail!("expected Object answer"),
     }
@@ -3632,6 +3631,8 @@ async fn run_smc_method_preserves_signed_method_id() -> Result<()> {
 
 #[path = "test_liteserver_absence_reference.rs"]
 mod absence_reference;
+#[path = "test_liteserver_frame_errors.rs"]
+mod frame_errors;
 #[path = "test_liteserver_wire_profile.rs"]
 mod wire_profile_tests;
 

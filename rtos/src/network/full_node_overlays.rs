@@ -2235,6 +2235,7 @@ impl FullNodeOverlaysRouter {
         self: &Arc<Self>,
         shard: ShardIdent,
         issuer: &Arc<dyn KeyOption>,
+        expire_at: u64,
     ) -> Result<Arc<FastSyncOverlayClient>> {
         let head = self
             .engine
@@ -2256,16 +2257,18 @@ impl FullNodeOverlaysRouter {
         if !roots.contains(issuer.id()) || roots.contains(key.id()) {
             rtos_block::fail!("Fixture must use a governing root issuer and a non-root recipient");
         }
-        let expires = rtos_block::UnixTime::now()
-            .checked_add(3600)
-            .ok_or_else(|| error!("Fixture membership expiry overflow"))?;
+        // The membership ends at `expire_at`, as an operator-imported
+        // certificate does: an expired member is no longer a recipient.
+        if expire_at <= rtos_block::UnixTime::now() {
+            rtos_block::fail!("Fixture membership must expire in the future");
+        }
         let certificate_id = rtos_api::ton::overlay::membercertificateid::MemberCertificateId {
             node: rtos_api::ton::adnl::id::short::Short {
                 id: rtos_block::UInt256::from_slice(key.id().data()),
             },
             flags: 0,
             slot: 0,
-            expire_at: i32::try_from(expires)?,
+            expire_at: i32::try_from(expire_at)?,
         };
         let signature = issuer.sign(&rtos_api::serialize_boxed(
             &rtos_api::IntoBoxed::into_boxed(certificate_id.clone()),

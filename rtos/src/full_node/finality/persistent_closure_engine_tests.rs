@@ -65,31 +65,12 @@ async fn circulation_with_retry_turn(events: usize, close_demand: bool, single_r
         .expect("set RTOS_PUBLIC_FIXTURE_SIGNER to the archived public-only fixture signer");
     assert!(Path::new(&signer).is_file());
     let pair = Pair::with_source_transport("included").await;
-    let mut certified_receivers = Vec::new();
     let run = std::panic::AssertUnwindSafe(async {
         let engine = &pair.provider;
         let observer = pair.observer.as_ref().expect("source fixture includes a public observer");
-        let issuer = engine.network().context().stack.adnl
-            .key_by_tag(NodeNetwork::TAG_OVERLAY_KEY).unwrap();
-        let certified = observer.overlays_router().unwrap()
-            .test_certified_fast_sync_recipient(ShardIdent::MASTERCHAIN, &issuer).await.unwrap();
-        certified_receivers.push(certified.clone());
-        let certified_id = adnl::OverlayShortId::from_data(*certified.id().data());
-        // There is no external DHT in this isolated network. Exchange fresh
-        // signed advertisements through the same membership-verification API
-        // used for public fixture peers, before emitting the finite source set.
-        // This also advertises each root's normal original-sender flags.
-        for root in [engine, &pair.receiver] {
-            for (local, remote) in [(root, observer), (observer, root)] {
-                let advertised = remote.network().context().stack.overlay
-                    .get_signed_node(&certified_id, true).unwrap();
-                local.network().context().stack.overlay.add_public_peer(
-                    remote.network().context().stack.adnl.ip_address_adnl(),
-                    &advertised,
-                    &certified_id,
-                ).unwrap();
-            }
-        }
+        // Connected before the finite source set is emitted. This also
+        // advertises each root's normal original-sender flags.
+        let certified = pair.certified_fast_sync_recipient();
         // Bootstrap MC1 uses the real existing proof and application path;
         // every subsequent event is first admitted by the actual source driver.
         engine.clone().download_and_apply_block(pair.master.id(), 1, false).await.unwrap();
@@ -159,6 +140,8 @@ async fn circulation_with_retry_turn(events: usize, close_demand: bool, single_r
             // A long run must keep normal signed discovery advertisements fresh;
             // successful historical publication does not exempt peers from TTL.
             pair.refresh_public_advertisements().await;
+            // Every wait below, together, stays within this window.
+            pair.assert_certified_membership_covers(600);
             let (id, expected, row) =
                 chain::successor(&signer, &parent, &root, false, 0, cc, &creator);
             let block = fixture_block(&row);
@@ -372,9 +355,6 @@ async fn circulation_with_retry_turn(events: usize, close_demand: bool, single_r
     })
     .catch_unwind()
     .await;
-    for receiver in certified_receivers {
-        receiver.stop_and_wait().await.unwrap();
-    }
     pair.stop_all().await;
     let (runtime, namespace, domain, first, (old_path, old_bytes)) =
         run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
