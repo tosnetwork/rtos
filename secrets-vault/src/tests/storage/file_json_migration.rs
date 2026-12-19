@@ -19,7 +19,10 @@ use crate::{
     storage::{file_json::FileJsonStorage, storage_trait::Storage},
     tests::fixture::*,
     types::{
-        algorithm::Algorithm, metadata::Metadata, secret::Secret, secret_id::SecretId,
+        algorithm::Algorithm,
+        metadata::Metadata,
+        secret::{Secret, SecretInMemoryFactory},
+        secret_id::SecretId,
         store_mode::StoreMode,
     },
 };
@@ -210,5 +213,123 @@ async fn test_migrate_creates_backup() -> anyhow::Result<()> {
         );
     }
 
+    Ok(())
+}
+
+/// Public, documented seeds: each is SHA-256 of a fixed label, so no secret of a
+/// real deployment can appear in the fixture or in what the migration writes.
+fn public_fixture_seed(label: &str) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(format!("rtos secrets-vault public migration fixture {label}")).into()
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+/// Every plaintext form a secret could take on disk: raw bytes, lower and upper
+/// hex, and standard base64.
+fn plaintext_forms(secret: &[u8]) -> Vec<Vec<u8>> {
+    vec![
+        secret.to_vec(),
+        hex::encode(secret).into_bytes(),
+        hex::encode_upper(secret).into_bytes(),
+        base64::encode(secret).into_bytes(),
+    ]
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn test_migration_carries_exactly_the_public_fixture_secrets() -> anyhow::Result<()> {
+    let crypto = DefaultCryptoFactory {}.new_crypto()?;
+    let temp_dir = tempfile::TempDir::new()?;
+    let file_path = temp_dir.path().join("vault.json");
+
+    let expanded_seed = public_fixture_seed("expanded");
+    let seed = public_fixture_seed("seed");
+    let blob = public_fixture_seed("blob");
+    let expanded_pub = crypto.pub_key_from_pvt(Algorithm::Ed25519, &expanded_seed)?;
+    let seed_pub = crypto.pub_key_from_pvt(Algorithm::Ed25519, &seed)?;
+
+    // A version-1 vault: one key in the old 64-byte (seed || public key) form,
+    // one key already in seed form and one raw blob.
+    {
+        let storage = FileJsonStorage::new(
+            create_test_master_key().await?,
+            &file_path,
+            false,
+            crypto.clone(),
+        )
+        .await?;
+        let mut expanded = expanded_seed.to_vec();
+        expanded.extend_from_slice(&expanded_pub);
+        let key_material = KeyMaterial::new(
+            Some(ProtectedMemoryInner::from_slice(&expanded)?.into()),
+            Some(expanded_pub.clone()),
+        )?;
+        let metadata = Metadata::new(Some(&make_secret_id!("Expanded")), Algorithm::Ed25519, true);
+        let keypair = KeyPairInMemory::new(&metadata, key_material, crypto.clone());
+        storage
+            .store(&Secret::KeyPair { keypair: Box::new(keypair) }, StoreMode::NewOnly, None)
+            .await?;
+        let metadata = Metadata::new(Some(&make_secret_id!("Seed")), Algorithm::Ed25519, true);
+        let secret = SecretInMemoryFactory::new_ed25519_pvtkey(&seed, metadata, crypto.clone())?;
+        storage.store(&secret, StoreMode::NewOnly, None).await?;
+        let metadata = Metadata::new(Some(&make_secret_id!("Blob")), Algorithm::None, true);
+        let secret = SecretInMemoryFactory::new_raw(&blob, metadata, crypto.clone())?;
+        storage.store(&secret, StoreMode::NewOnly, None).await?;
+        storage.flush().await?;
+    }
+    let mut json_value: serde_json::Value =
+        serde_json::from_str(&tokio::fs::read_to_string(&file_path).await?)?;
+    json_value["version"] = serde_json::json!(1);
+    tokio::fs::write(&file_path, serde_json::to_string_pretty(&json_value)?).await?;
+
+    let master_key = create_test_master_key().await?;
+    FileJsonStorage::migrate(&file_path, master_key.key_material(), crypto.clone()).await?;
+
+    // The migration writes the migrated vault and one backup, nothing else.
+    let mut written = Vec::new();
+    let mut entries = tokio::fs::read_dir(temp_dir.path()).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        written.push(entry.path());
+    }
+    written.sort();
+    assert_eq!(written.len(), 2, "unexpected files after migration: {written:?}");
+    assert!(written.iter().any(|path| path == &file_path));
+    assert!(written.iter().any(|path| path.to_string_lossy().contains("vault.json.backup_v1_")));
+
+    // No plaintext form of any secret reaches the disk, before or after.
+    let mut expanded = expanded_seed.to_vec();
+    expanded.extend_from_slice(&expanded_pub);
+    for path in &written {
+        let bytes = tokio::fs::read(path).await?;
+        for secret in [&expanded_seed[..], &seed[..], &blob[..], &expanded[..]] {
+            for form in plaintext_forms(secret) {
+                assert!(!contains_bytes(&bytes, &form), "plaintext secret in {}", path.display());
+            }
+        }
+    }
+
+    // Exactly the stored secrets come back, with the same key pairs and bytes.
+    let storage = FileJsonStorage::new(master_key, &file_path, false, crypto.clone()).await?;
+    let mut ids: Vec<String> = storage
+        .list_metadata()
+        .await?
+        .into_iter()
+        .filter_map(|metadata| metadata.secret_id.map(|id| id.as_str().to_string()))
+        .collect();
+    ids.sort();
+    assert_eq!(ids, ["Blob", "Expanded", "Seed"]);
+    for (id, expected_seed, expected_pub) in
+        [("Expanded", &expanded_seed, &expanded_pub), ("Seed", &seed, &seed_pub)]
+    {
+        let secret = storage.load(&make_secret_id!(id)).await?;
+        let keypair = secret.as_keypair()?;
+        assert_eq!(keypair.private_key()?.lock()?.to_vec(), expected_seed.to_vec(), "{id}");
+        assert_eq!(keypair.public_key().map(<[u8]>::to_vec), Some(expected_pub.clone()), "{id}");
+    }
+    let secret = storage.load(&make_secret_id!("Blob")).await?;
+    assert_eq!(secret.as_blob()?.data().lock()?.to_vec(), blob.to_vec());
     Ok(())
 }

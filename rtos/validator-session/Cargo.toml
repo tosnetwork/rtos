@@ -18,8 +18,8 @@ num-derive = '0.4'
 num-traits = '0.2'
 rand = '0.8'
 adnl = { path = '../../adnl' }
-catchain = { path = '../catchain' }
-consensus-common = { path = '../consensus-common' }
+catchain = { path = '../catchain', default-features = false }
+consensus-common = { path = '../consensus-common', default-features = false }
 rtos_block = { path = '../../block' }
 storage = { path = '../storage' }
 rtos_api = { path = '../../tl/rtos_api' }
