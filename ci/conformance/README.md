@@ -59,6 +59,18 @@ relay decisions to the native `CandidateRelayDeduplicator` that CandidateReceive
 and FinalizeBlock share and rewrites the fixture the Rust relay cache replays.
 It reuses the probe build of `liteserver_frame_reference.py`.
 
+`simplex_certificate_reference.py --cpp-build "$CPP_BUILD" --out NEW_DIR
+--fixture rtos/simplex/src/tests/data/certificate-quorum-native.json` runs the
+ignored Rust generator `generate_native_certificate_cases`, feeds each of its
+1983 Notarize, Finalize and Skip wire certificates (every signer subset of
+every committee shape of the quorum matrix in both orders, and every
+malformed and rotated variant) with its committee to native
+`Certificate<Vote>::from_tl`, which pool ingress applies inside its slot
+window, and rewrites the fixture `test_quorum_matrix.rs` replays. The fixture
+keeps the signature pool and each certificate's SHA-256, so the replay checks
+it rebuilt the exact bytes the native verifier judged. The build needs the
+native `validator-engine` target; the probe links its libraries.
+
 `consensus_policy_reference.py --cpp-build "$CPP_BUILD" --out NEW_DIR
 --fixture block/src/tests/data/consensus-policy-native.tsv` runs the ignored
 Rust generator `generate_native_policy_cases` and feeds each of its 890
