@@ -2191,21 +2191,34 @@ pub(crate) mod tests {
             "a live in-process owner must be refused without waiting for release"
         );
 
-        // The child holds a duplicate of every descriptor, including the
-        // close-on-exec lock, until its exec runs.
-        let mut command = std::process::Command::new("/bin/sh");
-        command.args(["-c", "exit 0"]);
-        // SAFETY: the closure only sleeps, which is async-signal-safe.
-        unsafe {
-            command.pre_exec(|| {
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                Ok(())
-            });
+        // Another thread forks while this one still owns the namespace. The
+        // child holds a duplicate of every descriptor, including the
+        // close-on-exec lock, until its exec runs. spawn() returns only after
+        // that exec, so the fork must come from a different thread.
+        let (mut forked, signal) = std::io::pipe().unwrap();
+        let spawner = std::thread::spawn(move || {
+            use std::io::Write;
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args(["-c", "exit 0"]);
+            // SAFETY: the closure only writes to a pipe and sleeps; both are
+            // async-signal-safe system calls.
+            unsafe {
+                command.pre_exec(move || {
+                    (&signal).write_all(&[1])?;
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    Ok(())
+                });
+            }
+            command.spawn()?.wait()
+        });
+        {
+            use std::io::Read;
+            let mut byte = [0u8; 1];
+            forked.read_exact(&mut byte).unwrap();
         }
-        let mut child = command.spawn().unwrap();
         drop(held);
         let recovered = scan_pending_finality(temp.path()).unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(spawner.join().unwrap().unwrap().success());
         assert_eq!(recovered.len(), 1, "a forked child's descriptor hid released retained work");
         recovered.into_iter().next().unwrap().acknowledge(UInt256::from([3; 32])).unwrap();
         assert!(scan_pending_finality(temp.path()).unwrap().is_empty());
