@@ -550,6 +550,24 @@ pub async fn process_block_broadcast(
     Ok(Some(block))
 }
 
+/// A broadcast cannot carry more signatures than its validator subset has
+/// members: such a set must hold a duplicate or an unknown signer, which the
+/// signature check refuses anyway. Refusing it by count first keeps the work
+/// before that check bounded by the subset size.
+pub(crate) fn admit_broadcast_signature_count(
+    signatures: usize,
+    validators: usize,
+    block_id: &BlockIdExt,
+) -> Result<()> {
+    if signatures > validators || signatures > rtos_block::MAX_CLASSICAL_SIGNATURES {
+        fail!(NodeError::InvalidData(format!(
+            "broadcast with block {block_id} carries {signatures} signatures for {validators} \
+             validators"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_brodcast(
     cc_seqno: u32,
     validator_set_hash: u32,
@@ -575,6 +593,8 @@ fn validate_brodcast(
             block_id, subset.short_hash, validator_set_hash
         )));
     }
+
+    admit_broadcast_signature_count(signatures.len(), subset.validators.len(), block_id)?;
 
     // extract signatures - build rtos_block::BlockSignaturesPure
 
@@ -637,6 +657,12 @@ pub(crate) fn validate_brodcast_v2(
             block_id, subset.short_hash, validator_set_hash
         )));
     }
+
+    admit_broadcast_signature_count(
+        signatures.pure_signatures()?.count() as usize,
+        subset.validators.len(),
+        block_id,
+    )?;
 
     // Use variant-aware signature checking
     let data_to_verify = build_checked_data(signatures, block_id)?;
