@@ -390,7 +390,9 @@ pub(crate) async fn download_start_blocks_and_states(
 
             // If block is already exists in db, it will be just loaded
             let (block, proof) = engine.download_block(block_id, None).await?;
-            block.verify_expected_id(block_id)?;
+            // The identity comes from the authenticated masterchain block; the
+            // peer's body and proof link must both be for exactly that block.
+            crate::block_proof::check_block_proof_pair(engine, block_id, &block, &proof).await?;
             let handle = engine.store_block(&block).await?.to_any();
             engine.store_block_proof(block_id, Some(handle.clone()), &proof).await?;
 
@@ -1202,8 +1204,7 @@ async fn ensure_block_chain_for_state(engine: &Arc<Engine>, start: &BlockIdExt) 
         if needs_download {
             log::warn!(target: "boot", "Block {id} data is missing, downloading");
             let (block, proof) = engine.download_block(&id, None).await?;
-            let h = engine.store_block(&block).await?.to_any();
-            engine.store_block_proof(&id, Some(h), &proof).await?;
+            store_recovery_download(engine.as_ref(), &id, &block, &proof).await?;
         }
         if !handle.has_prev1() {
             fail!("ensure_block_chain_for_state: no prev1 for {id}")
@@ -1216,6 +1217,21 @@ async fn ensure_block_chain_for_state(engine: &Arc<Engine>, start: &BlockIdExt) 
         }
         id = previous;
     }
+}
+
+/// Store a block and proof that warm-boot recovery fetched again. The peer's
+/// reply is not authority: the pair must name the requested block and its proof
+/// must authenticate from the pinned history before either is written.
+pub(crate) async fn store_recovery_download(
+    engine: &dyn EngineOperations,
+    id: &BlockIdExt,
+    block: &BlockStuff,
+    proof: &BlockProofStuff,
+) -> Result<()> {
+    crate::block_proof::check_block_proof_pair(engine, id, block, proof).await?;
+    let handle = engine.store_block(block).await?.to_any();
+    engine.store_block_proof(id, Some(handle), proof).await?;
+    Ok(())
 }
 
 /// Admit the restored masterchain state on its own, as the reference does for
