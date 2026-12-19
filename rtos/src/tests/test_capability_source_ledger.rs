@@ -115,10 +115,13 @@ impl Sources {
     fn scan(&self, mut matches: impl FnMut(&str, Option<&str>) -> bool) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
         for (relative, text) in &self.files {
-            let mut current: Option<String> = None;
+            // Functions by indentation, so that a nested `fn` ends where its
+            // closing brace returns to the indentation it was declared at.
+            let mut functions: Vec<(String, usize)> = Vec::new();
             let mut current_impl: Option<String> = None;
             for line in production_lines(text) {
                 let code = line.trim_start();
+                let indent = line.len() - code.len();
                 if code.starts_with("//") {
                     continue;
                 }
@@ -128,11 +131,23 @@ impl Sources {
                 let mut code = code.to_string();
                 if let Some(name) = enclosing_fn(&code) {
                     code = code.replacen(&format!("fn {name}("), "fn (", 1);
-                    current = Some(name);
+                    functions.retain(|(_, open)| *open < indent);
+                    let opens = code.matches('{').count();
+                    let one_line = opens > 0 && opens == code.matches('}').count();
+                    if !one_line && !code.trim_end().ends_with(';') {
+                        functions.push((name.clone(), indent));
+                    }
+                    if matches(&code, current_impl.as_deref()) {
+                        found.insert(format!("{relative}::{name}"));
+                    }
+                    continue;
                 }
                 if matches(&code, current_impl.as_deref()) {
-                    let function = current.clone().unwrap_or_else(|| "<module>".to_string());
+                    let function = functions.last().map_or("<module>", |(name, _)| name.as_str());
                     found.insert(format!("{relative}::{function}"));
+                }
+                if code == "}" && functions.last().is_some_and(|(_, open)| *open == indent) {
+                    functions.pop();
                 }
             }
         }
@@ -212,12 +227,13 @@ const TYPED: &str = "## Typed entries";
 const APPLY_ROWS: &str = "## Apply entries";
 const SIGN_ROWS: &str = "## Sign entries";
 const QUERY_ROWS: &str = "## Query entries";
+const NEGATIVE_ROWS: &str = "## Negative tests by substitute";
 
 #[test]
 fn capability_types_are_built_only_by_their_mint_functions() {
     let sources = Sources::load();
     let rows = keyed(TYPES);
-    assert!(rows.len() >= 14, "the capability table has {} rows", rows.len());
+    assert!(rows.len() >= 15, "the capability table has {} rows", rows.len());
     for (ty, cells) in &rows {
         let mints: BTreeSet<String> =
             cells.get(1).cloned().unwrap_or_default().into_iter().collect();
@@ -317,7 +333,8 @@ fn query_entries_exist_and_every_named_test_exists() {
     let mut everything = String::new();
     all_sources(&workspace_root(), &mut everything);
     let mut missing = Vec::new();
-    for heading in [TYPES, APPLY_ROWS, SIGN_ROWS, QUERY_ROWS] {
+    assert_eq!(keyed(NEGATIVE_ROWS).len(), 3, "each substitute kind needs a row");
+    for heading in [TYPES, APPLY_ROWS, SIGN_ROWS, QUERY_ROWS, NEGATIVE_ROWS] {
         for (key, cells) in keyed(heading) {
             let tests = cells.last().cloned().unwrap_or_default();
             if tests.is_empty() {
@@ -342,10 +359,14 @@ fn capability_scan_finds_forged_literals() {
                 impl Receipt {\n    fn mint() -> Self {\n        Self { value: 1 }\n    }\n\
                 \x20   fn get(&self) -> Receipt {\n        let Self { value } = self;\n    }\n}\n\
                 fn forge() {\n    let fake = Receipt { value: 2 };\n}\n\
-                impl Other {\n    fn new() -> Self {\n        Self { value: 3 }\n    }\n}\n";
+                impl Other {\n    fn new() -> Self {\n        Self { value: 3 }\n    }\n}\n\
+                fn outer() {\n    fn helper() {}\n    let built = Receipt { value: 4 };\n}\n";
     let sources = Sources { files: vec![("x.rs".to_string(), text.to_string())] };
     let found = sources.scan(|code, current_impl| builds(code, "Receipt", current_impl));
-    assert_eq!(found.into_iter().collect::<Vec<_>>(), vec!["x.rs::forge", "x.rs::mint"]);
+    assert_eq!(
+        found.into_iter().collect::<Vec<_>>(),
+        vec!["x.rs::forge", "x.rs::mint", "x.rs::outer"]
+    );
     assert_eq!(
         impl_target("impl<T: Send> Trait for crate::a::Receipt<T> {").as_deref(),
         Some("Receipt")

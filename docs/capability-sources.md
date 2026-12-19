@@ -45,6 +45,7 @@ against the workspace sources:
 | `CapsuleDurabilityReceipt` | `rtos/src/retired_history.rs::authenticate_capsule_for_request` | A retired-history capsule authenticated and made durable | Private | `historical_recovery_protected_capsule_cold_corruption_preserves_exact_custody` |
 | `VerifiedPssSpool` | `rtos/src/shard_states_keeper/pss_spool.rs::read` | A persistent-state spool whose digest and records were read back and checked | Private | `test_zero_file_reader_rejects_identity_and_budget_mismatches` |
 | `SessionSigner` | `rtos/simplex/src/signing_coordinator.rs::from_custody_match` | A consensus key store whose custodied key matches the exact validator descriptor of the session | Private | `production_signer_comes_only_from_the_exact_custody_match` |
+| `AuthenticatedSessionRuntime` | `rtos/consensus-common/src/session_runtime.rs::from_authenticated_config`, `rtos/consensus-common/src/session_runtime_bounded.rs::from_decoded_config_bounded` | The committee, protocol and network pin of one session. The constructor is public and takes the governing configuration, so its callers are the authority: validator admission, candidate authentication and retired-session authentication pass configuration read from authenticated history | Private | `unauthenticated_v2_and_unknown_versions_never_select_a_runtime_directory` |
 | `SigningBinding` | `rtos/simplex/src/signing_coordinator.rs::for_runtime` | The signing journal schema bound to one authenticated session runtime | Crate-visible record fields; only `for_runtime` builds one | `custody_binding_rejects_wrong_backend_before_journal_creation` |
 
 ## Typed entries
@@ -62,7 +63,7 @@ against the workspace sources:
 | `rtos/src/validator/validator_manager.rs::admit_session_group` | Sign | `SessionSigner` | Custody match against the session's validator descriptor |
 | `rtos/src/validator/consensus.rs::create_simplex_authenticated_session` | Sign | `SessionSigner` | As above |
 | `rtos/simplex/src/lib.rs::create_authenticated_validator_session_checked` | Sign | `SessionSigner` | As above |
-| `rtos/simplex/src/signing_coordinator.rs::open` | Sign | `SigningBinding` | `SigningBinding::for_runtime` over the authenticated runtime |
+| `rtos/simplex/src/signing_coordinator.rs::open` | Sign | `AuthenticatedSessionRuntime` | Session admission; the coordinator binds its journal with `SigningBinding::for_runtime` |
 
 ## Apply entries
 
@@ -115,3 +116,14 @@ through the apply entries above.
 |---|---|---|
 | `rtos/src/network/liteserver.rs::process` | The last applied masterchain state and the node's own database; proofs are built, not relayed | `target_liteserver_consumer_ready_pending_and_wrong_domain` |
 | `rtos/src/full_node/shard_client.rs::resolve_pq_broadcast_context` | `MasterchainProofVerifier::pq_broadcast_context` for the broadcast's governing epoch | `historical_broadcast_context_authenticates_old_epoch_after_rotation` |
+
+## Negative tests by substitute
+
+Each row names tests that offer a substitute in place of a capability and
+check that it is refused.
+
+| Substitute | What is offered instead of the capability | Enforcing test |
+|---|---|---|
+| `forged object` | A capability assembled outside its mint function, or a tampered signature, carrier or domain | `capability_scan_finds_forged_literals`, `real_target_chain_single_point_tamper_matrix_is_refused`, `outbox_auth_rejects_tampered_domains_body_carrier_and_pending`, `production_signer_comes_only_from_the_exact_custody_match` |
+| `cache substitute` | A database flag, cached authority or stored metadata | `archive_applied_flag_cannot_move_the_cursor_without_history_authority`, `outbox_auth_ready_and_cached_metadata_cannot_replace_history`, `test_monitor_history_rejects_foreign_cached_authority`, `test_live_proof_history_cache_never_caches_incoming_certificates` |
+| `raw RPC data` | An answer's own bytes without a proof bound to the requested block, or a peer reply before authentication | `account_bytes_other_than_the_proven_account_are_refused`, `only_a_proven_configuration_shows_a_parameter_absent`, `next_validator_set_is_read_only_from_a_proven_configuration`, `warm_recovery_download_is_stored_only_after_history_authentication` |
