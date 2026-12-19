@@ -428,6 +428,18 @@ impl FullNodeOverlaysRouter {
         outcome
     }
 
+    /// Records `id` as a delivered candidate relay, as a relay whose every
+    /// destination acknowledged it does.
+    #[cfg(test)]
+    pub(crate) async fn remember_relayed_candidate(&self, id: BlockIdExt) {
+        self.candidate_relays.lock().await.record_sent(id);
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn candidate_relayed(&self, id: &BlockIdExt) -> bool {
+        self.candidate_relays.lock().await.contains(id)
+    }
+
     pub async fn relay_validated_candidate(
         self: &Arc<Self>,
         candidate: &ValidatedCandidateRelay,
