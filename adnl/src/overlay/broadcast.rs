@@ -256,6 +256,7 @@ impl FecReceiveLedger {
     }
 
     /// Decoders and declared bytes in flight, and the sources holding them.
+    #[cfg(test)]
     pub(crate) fn usage(&self) -> (usize, usize, usize) {
         let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         (state.receives, state.bytes, state.sources.len())

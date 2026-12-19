@@ -846,6 +846,7 @@ impl ClientShares {
     }
 
     /// Pending queries in total and the clients holding them.
+    #[cfg(test)]
     pub(crate) fn usage(&self) -> (usize, usize) {
         let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         (state.0, state.1.len())
