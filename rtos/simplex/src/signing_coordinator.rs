@@ -395,6 +395,8 @@ pub struct SessionSigner {
     validator: UInt256,
     descriptor: rtos_block::ValidatorDescr,
     store: std::sync::Arc<rtos_pq_consensus::ConsensusKeyStore>,
+    /// The custody's rollback anchor directory, when it has one.
+    anchor_dir: Option<std::path::PathBuf>,
 }
 impl SessionSigner {
     /// The signer for `descriptor` at `now`, or why there is none.
@@ -416,7 +418,12 @@ impl SessionSigner {
         {
             fail!("custody returned a store that differs from the descriptor");
         }
-        Ok(Self { validator: validator.clone(), descriptor: descriptor.clone(), store })
+        Ok(Self {
+            validator: validator.clone(),
+            descriptor: descriptor.clone(),
+            store,
+            anchor_dir: custody.signing_anchor_dir().map(Path::to_path_buf),
+        })
     }
     pub fn validator(&self) -> &UInt256 {
         &self.validator
@@ -460,6 +467,7 @@ impl SessionSigner {
             binding,
             ValidatorIdentity::from_descriptor(member)?,
             signer,
+            self.anchor_dir.as_deref(),
         )?))
     }
 }
@@ -537,6 +545,8 @@ pub(crate) struct SigningCoordinator {
     signer: Signer,
     state: Mutex<State>,
     _ownership: crate::owner_lock::OwnedLock,
+    /// The rollback anchor of a production journal whose custody has one.
+    anchor: Option<crate::signing_anchor::SigningAnchor>,
     #[cfg(test)]
     pub test_time: std::sync::Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
@@ -610,6 +620,7 @@ impl SigningCoordinator {
         binding: SigningBinding,
         identity: ValidatorIdentity,
         signer: Signer,
+        anchor_dir: Option<&Path>,
     ) -> Result<Self> {
         if !binding.production_schema() {
             fail!("a namespace-owned signing journal requires the production schema");
@@ -667,7 +678,23 @@ impl SigningCoordinator {
             None => fail!("signing journal records exist without a header"),
         };
         test_cut(&namespace, "header_committed")?;
-        Self::admit(db, identity, signer, owned, header, records)
+        let coordinator = Self::admit(db, identity, signer, owned, header, records)?;
+        // The anchor is opened after the journal was admitted, so a journal
+        // that is refused for its own reasons never takes a fencing epoch.
+        match anchor_dir {
+            Some(directory) => coordinator.attach_anchor(directory),
+            None => Ok(coordinator),
+        }
+    }
+    fn attach_anchor(mut self, directory: &Path) -> Result<Self> {
+        let (binding, sequence) = {
+            let state = self.state.lock().map_err(|_| error!("journal lock poisoned"))?;
+            let sequence = state.records.values().map(|r| r.sequence).max().unwrap_or(0);
+            (*UInt256::calc_file_hash(&encode(&state.header.binding)?).as_array(), sequence)
+        };
+        self.anchor =
+            Some(crate::signing_anchor::SigningAnchor::open(directory, &binding, sequence)?);
+        Ok(self)
     }
 
     fn validate_binding(
@@ -745,6 +772,7 @@ impl SigningCoordinator {
             signer,
             state: Mutex::new(State { header, records, poisoned: false }),
             _ownership: owner,
+            anchor: None,
             #[cfg(test)]
             test_time: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
@@ -999,6 +1027,11 @@ impl SigningCoordinator {
             intent_elapsed = phase_started.elapsed();
             persisted?;
             state.records.insert(k.clone(), record.clone());
+            // The anchor covers the intent before any signature exists, and
+            // refuses if a later opener fenced this coordinator.
+            if let Some(anchor) = &self.anchor {
+                anchor.record(sequence)?;
+            }
             self.checkpoint("after_intent")?;
             self.live(&mut state)?;
             self.checkpoint("before_sign")?;
@@ -1363,6 +1396,18 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "tests/test_production_signer.rs"]
 mod production_tests;
+
+#[cfg(test)]
+#[path = "tests/test_signing_rollback.rs"]
+mod rollback_tests;
+
+#[cfg(test)]
+#[path = "tests/test_signer_faults.rs"]
+mod signer_fault_tests;
+
+#[cfg(test)]
+#[path = "tests/test_cross_purpose_matrix.rs"]
+mod cross_purpose_tests;
 
 fn candidate_hash_data(candidate: &CandidateData, b: &SigningBinding) -> Result<Vec<u8>> {
     Ok(match candidate {

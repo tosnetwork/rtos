@@ -294,6 +294,10 @@ mod files {
         },
         path::Path,
     };
+    /// The forked-child test duplicates every descriptor of this process
+    /// while its child is held; a test that probes a released lock with a raw
+    /// non-blocking flock must not run at the same time.
+    static FORK_PROBE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     fn seed(path: &Path, byte: u8) {
         fs::write(path, [byte; 32]).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -302,6 +306,7 @@ mod files {
     #[test]
     fn seed_file_lock_lives_until_the_last_signer_drops() {
         use std::os::fd::AsRawFd;
+        let _probe = FORK_PROBE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -341,6 +346,7 @@ mod files {
     fn seed_file_lock_outlasts_a_forked_child_descriptor_of_a_dropped_signer() {
         use rtos_block::owner_lock::{fork_holding_descriptors, RELEASE_WAIT, TEST_FORK_HOLD};
         use std::os::fd::AsRawFd;
+        let _probe = FORK_PROBE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();

@@ -90,6 +90,13 @@ impl SecretKey {
         Ok((public, Self { bytes, sign, signature_bytes }))
     }
 
+    /// Address and length of the secret's heap buffer, for tests that watch
+    /// it being wiped before it is freed.
+    #[cfg(test)]
+    pub(crate) fn heap_for_test(&self) -> (usize, usize) {
+        (self.bytes.as_ptr() as usize, self.bytes.len())
+    }
+
     pub(crate) fn sign(
         &self,
         signature: &mut [u8],

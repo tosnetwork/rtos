@@ -17,8 +17,18 @@ pub struct HeldKey {
 pub struct PqConsensusCustody {
     held: BTreeMap<UInt256, BTreeMap<[u8; 32], HeldKey>>,
     unloaded: BTreeMap<UInt256, Vec<KeyWindow>>,
+    /// Directory of the signing journals' rollback anchors, outside the
+    /// session databases. The node sets it when it loads custody from its
+    /// configuration directory.
+    signing_anchor_dir: Option<PathBuf>,
 }
 impl PqConsensusCustody {
+    pub fn set_signing_anchor_dir(&mut self, directory: PathBuf) {
+        self.signing_anchor_dir = Some(directory);
+    }
+    pub fn signing_anchor_dir(&self) -> Option<&std::path::Path> {
+        self.signing_anchor_dir.as_deref()
+    }
     /// Load an entire configured binding before exposing it. Any live seed or
     /// derived-ID error rejects startup; it is never downgraded to an observer.
     pub fn load(validator: UInt256, config: &[ConfiguredKey], now: u32) -> Result<Self, Error> {
