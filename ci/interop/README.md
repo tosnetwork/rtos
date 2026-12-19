@@ -844,6 +844,48 @@ window and skip it, and the network recovers through standstill resolution.
 Neither forged nor invalid hashes may appear in any authenticated final
 certificate.
 
+### Unequal weights, a high-weight minority and empty candidate chains
+
+`testnet-v17-weighted-group.json` (and `testnet-v17-weighted-group-5e1418b6.json`
+for the TOS `5e1418b6` reference build, same frozen Genesis) runs
+`mixed_matrix.py --cpp-count 3` with members 0/1/2 native and 3/4/5 Rust at
+weights 8/6/6/6/4/30: total 60, weighted quorum 40. Rust member 5 alone holds
+half the weight, so no quorum exists without it. After the usual creator phase,
+`weighted_group_fixture.py`:
+
+- pauses members 2, 3 and 4 with SIGSTOP. Members 0, 1 and 5 hold 44 of 60
+  with three of six signers, fewer than two thirds by count, and no two of
+  them hold a quorum. Every fresh authenticated final certificate, served both
+  by native member 0 and by Rust member 5, must name exactly 0, 1 and 5 at
+  weight 44. The paused members must then sign fresh certificates again;
+- pauses member 5 alone. The five live members are a majority by count but
+  hold 30 of 60: after 4 seconds of settling, the finalized head of every
+  live endpoint must hold for 12 seconds, and member 5 must sign again after
+  it resumes, past the held slots;
+- delays every loopback packet by 150 ms for 30 seconds, so finalization
+  trails each leader's next slot and leaders propose empty candidates, then
+  requires every member to lead a fresh block after the delay is removed.
+
+The log analysis joins each native node's `CandidateReceived` events (slot,
+hash, parent, leader and the referenced block of an empty candidate), its
+`Obtained certificate` lines and each Rust member's own Notarize votes to the
+verified session orders. Native nodes must agree on every candidate, every
+candidate must come from its scheduled leader, and every empty candidate must
+reference the block its parent resolves to. An ordinary candidate built on an
+empty parent must continue from that block's seqno. Native nodes must notarize an
+empty candidate proposed by a Rust leader, every Rust member must notarize one
+proposed by a native leader, an empty candidate must have an empty parent, and
+an ordinary candidate on an empty parent must be finalized. Every verified
+final weight is the sum of distinct signers' session weights and includes
+member 5; every native certificate (Notarize, Finalize, Skip) must hold the
+weighted quorum, and every native node must have formed certificates with
+fewer than two thirds of the signers by count. Each Rust member's own logged
+masterchain empty candidates are recorded with how many the native nodes
+received.
+
+The scenario does not exercise a validator-set change; old-group and observer
+permissions across a rotation use the rotation fixture.
+
 ### Funded workchain deployment matrix
 
 `matrix4-deployment-mixed` depends on `matrix4-deployment-control`. Both require
