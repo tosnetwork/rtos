@@ -2178,6 +2178,99 @@ fn pq_live_receiver_verifies_votes_and_serves_candidates() {
     }
 }
 
+/// ML-DSA signatures are randomized: one vote can be validly signed many times.
+/// The receiver deduplicates by event (source and unsigned vote), so a
+/// re-signed copy of an accepted vote is not delivered again, while a
+/// conflicting vote from the same source still is.
+#[test]
+fn pq_receiver_drops_a_re_signed_copy_of_an_accepted_vote() {
+    use rtos_api::ton::consensus::simplex::unsignedvote::NotarizeVote;
+    use rtos_block::{Ed25519KeyOption, KeyOption, ValidatorDescr, ZeroizingBytes};
+    use rtos_pq_consensus::ConsensusKeyStore;
+
+    let stores: Vec<_> = (0..2).map(|_| ConsensusKeyStore::generate(0).unwrap()).collect();
+    let mut nodes = Vec::new();
+    let mut keys: Vec<Arc<dyn KeyOption>> = Vec::new();
+    for (i, store) in stores.iter().enumerate() {
+        let key =
+            Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[0x60 + i as u8; 32]).unwrap();
+        let descriptor = ValidatorDescr::with_pq_params(
+            UInt256::from([i as u8 + 1; 32]),
+            store.consensus_key().clone(),
+            i as u64 + 1,
+            UInt256::from(*key.id().data()),
+        );
+        nodes.push(crate::SimplexSessionNode::from_descriptor(&descriptor).unwrap());
+        keys.push(key);
+    }
+    let session = UInt256::from([0x5e; 32]);
+    let signed = |unsigned: &rtos_api::ton::consensus::simplex::UnsignedVote| {
+        let data = crate::utils::create_data_to_sign(
+            &session,
+            &crate::utils::serialize_unsigned_vote(unsigned),
+        );
+        let signature = stores[0].sign_consensus(&data).unwrap().bytes;
+        TlVote { vote: unsigned.clone(), signature }
+    };
+    let skip = SkipVote { slot: 99 }.into_boxed();
+    let first = signed(&skip);
+    let re_signed = signed(&skip);
+    assert_ne!(first.signature, re_signed.signature, "ML-DSA signing is randomized");
+    let conflicting = signed(
+        &NotarizeVote { id: TlCandidateId { slot: 99, hash: UInt256::from([7; 32]) }.into_boxed() }
+            .into_boxed(),
+    );
+
+    let profile = rtos_api::WireProfile::Legacy;
+    let protocol = consensus_common::simplex_protocol::SimplexProtocol::Private;
+    let overlay =
+        consensus_common::ConsensusCommonFactory::create_in_process_overlay_manager_with_profile(
+            2, profile,
+        );
+    let receiver0 = ReceiverInstance::create_with_profile(
+        0,
+        session.clone(),
+        &nodes,
+        keys[0].clone(),
+        overlay.clone(),
+        protocol,
+        profile,
+    )
+    .unwrap();
+    let receiver1 = ReceiverInstance::create_with_profile(
+        1,
+        session.clone(),
+        &nodes,
+        keys[1].clone(),
+        overlay,
+        protocol,
+        profile,
+    )
+    .unwrap();
+    receiver0.receiver.set_ingress_progress_slot(99);
+    receiver1.receiver.set_ingress_progress_slot(99);
+    thread::sleep(Duration::from_millis(200));
+    let received = || receiver1.stats.votes_received.load(Ordering::Relaxed);
+
+    receiver0.receiver.send_vote(first.clone());
+    wait_until(Duration::from_secs(5), || received() == 1);
+    receiver0.receiver.send_vote(re_signed);
+    receiver0.receiver.send_vote(conflicting.clone());
+    wait_until(Duration::from_secs(5), || received() >= 2);
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        *receiver1.stats.received_vote_bytes.lock().unwrap(),
+        vec![
+            (0, serialize_boxed(&first.into_boxed()).unwrap()),
+            (0, serialize_boxed(&conflicting.into_boxed()).unwrap()),
+        ],
+        "the re-signed copy must be dropped and the conflicting vote delivered"
+    );
+    assert_eq!(receiver1.health_counters.rejected_vote_signatures.load(Ordering::Acquire), 0);
+    receiver0.stop();
+    receiver1.stop();
+}
+
 #[test]
 fn test_receiver_typed_protocol_and_membership_fail_before_overlay_start() {
     use consensus_common::simplex_protocol::SimplexProtocol;
