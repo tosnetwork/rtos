@@ -373,7 +373,7 @@ const PROOF_PREPARE_TIMEOUT_MS: u64 = 1_000;
 const PROOF_DOWNLOAD_TIMEOUT_MS: u64 = 3_000;
 // PreparedProof has three fieldless constructors.
 const PROOF_PREPARE_RESPONSE_BYTES: usize = std::mem::size_of::<u32>();
-const PROOF_DOWNLOAD_BYTES: usize = 4 << 20;
+pub(crate) const PROOF_DOWNLOAD_BYTES: usize = 4 << 20;
 
 fn decode_next_blocks_batch(profile: rtos_api::WireProfile, raw: &[u8]) -> Result<Vec<DataFull>> {
     // A boxed NextBlocksFull starts with the constructor and bare vector count.
