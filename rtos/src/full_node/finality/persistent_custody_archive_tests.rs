@@ -496,8 +496,10 @@ async fn protected_pack_cold_damage_checks(
         let message = format!("{error:#}");
         let expected = match mode {
             "bad-magic" => "Package file header mismatch",
-            "missing" => "Protected package open failed",
-            _ => "Protected package physical length differs from durable metadata",
+            // The protected and ordinary exact opens share one native open
+            // path, which reports these causes in its own words.
+            "missing" => "Existing package open failed",
+            _ => "Package physical length differs from durable metadata or header minimum",
         };
         assert!(
             message.contains(expected),

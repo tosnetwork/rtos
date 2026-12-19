@@ -87,6 +87,20 @@ impl HoldingSink {
     }
 }
 impl DurableFinalitySink for HoldingSink {
+    fn accept_draft(
+        &self,
+        draft: FinalizedDeliveryDraft,
+        completion: Box<dyn FnOnce(Result<()>) + Send>,
+    ) -> Result<()> {
+        self.inner.accept_draft(draft, completion)
+    }
+    fn await_accepted(
+        &self,
+        request: CanonicalFinalityRequest,
+        completion: Box<dyn FnOnce(Result<()>) + Send>,
+    ) -> Result<()> {
+        self.inner.await_accepted(request, completion)
+    }
     fn stage(
         &self,
         draft: FinalizedDeliveryDraft,
@@ -272,6 +286,29 @@ async fn retirement_preparation_real_group_handoff_and_refusals() {
             }
             None => true,
         };
+        // The consensus signer the manager selects from this node's custody
+        // for its committee member: a validator session takes no other.
+        let custody_signer = || {
+            let consensus_common::session_runtime::LocalRole::Validator(index) =
+                runtime.local_role()
+            else {
+                panic!("the fixture runtime is a validator");
+            };
+            let descriptor = &runtime.committee()[index as usize];
+            let identity = descriptor.validator_id().unwrap();
+            engine
+                .pq_consensus_custody()
+                .expect("the fixture validator holds consensus custody")
+                .read(|custody| {
+                    simplex::SessionSigner::from_custody_match(
+                        custody,
+                        &identity,
+                        descriptor,
+                        engine.pq_custody_now(),
+                    )
+                })
+                .unwrap()
+        };
         let make_group = || {
             let options = crate::validator::validator_manager::build_historical_simplex_options(
                 &zero.config_params().unwrap(),
@@ -307,6 +344,8 @@ async fn retirement_preparation_real_group_handoff_and_refusals() {
                     None,
                 )
                 .with_authenticated_runtime(runtime.clone())
+                .unwrap()
+                .with_consensus_signer(custody_signer())
                 .unwrap(),
             );
             pending.lock().unwrap().1.push(group.clone());

@@ -126,6 +126,7 @@ async fn released_write_failure(boundary: OutboxSyncBoundary) {
     }).catch_unwind().await;
     // Collect all three real Engine joins before asserting any error. The
     // provider must report the poisoned writer; peer shutdowns must succeed.
+    pair.stop_certified().await;
     let mut engines = vec![pair.provider.clone(), pair.receiver.clone()];
     engines.extend(pair.observer.iter().cloned());
     let stopped =
