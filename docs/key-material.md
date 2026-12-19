@@ -234,3 +234,75 @@ none can be the key of a deployed node.
 | `pq-consensus/src/testdata/keygen.json` | FIPS 204 public ML-DSA-44 key-generation test vector, as embedded in the reference signer test |
 | `rtos/src/full_node/finality/testdata/v2-publication-spool.json` | `public_custody` seeds of a local test validator set, generated for this fixture and recorded in it; no network uses them |
 <!-- key-fixtures:end -->
+
+## Consensus signing after a restore or a fault
+
+The consensus signer writes each decision to the signing journal in the
+session database before it signs (`rtos/simplex/src/signing_coordinator.rs`).
+Restoring an old copy of that database, from a backup, a snapshot or a copied
+directory, brings back a journal without the decisions made after the copy,
+and such a journal would sign a decision that conflicts with one already
+released.
+
+Each production journal therefore has a rollback anchor outside the database,
+in `<configs>/pq-signing-anchors/<binding>.anchor`
+(`rtos/simplex/src/signing_anchor.rs`). The node creates the directory, owner
+only, when it loads its consensus key custody. The anchor records the highest
+journal sequence whose intent was durable before it was signed, and a fencing
+epoch: a counter plus a random token, replaced each time a coordinator opens
+the journal. The order of every decision is intent, anchor, signature.
+
+| State found at open or before a signature | Result |
+|---|---|
+| Journal older than the anchor (restored database) | The journal does not open; nothing signs |
+| Anchor more than one decision behind the journal, or missing beside more than one decision (restored or deleted anchor, an expired fencing epoch) | The journal does not open |
+| Anchor rewritten with another epoch or token, or replaced by a copy, while a coordinator holds it | That coordinator is poisoned before it signs again |
+| A second holder of the same anchor on the host | Refused by the anchor's advisory lock |
+| No randomness for the fencing token | The journal does not open |
+
+A refused journal stays refused: deleting the session database is a restore
+to an empty journal and is refused the same way. The validator signs again in
+the next session, whose journal has a new binding and a new anchor.
+
+This detects local restores. Restoring the journal and its anchor together,
+or running a copy on another host, is cross-host fencing and is not detected
+here. Test stores built from a seed have no anchor directory.
+
+The faults a signature can meet are covered at two layers:
+
+| Fault | Store (`pq-consensus/src/signer_fault_tests.rs`) | Coordinator (`rtos/simplex/src/tests/test_signer_faults.rs`) |
+|---|---|---|
+| Entropy failure | Every purpose: no bytes, backend not entered, nothing counted; the key then signs correctly | Any custody error is a refusal: one decision dropped, not poisoned |
+| Signer refusal | Every purpose and several backend codes: no partial bytes | Retired key: refusal, no signature, committed bytes still released as stored |
+| Cancellation | Unwinding out of the backend: no output; the key stays correct | A cut at each of the six signing boundaries: no bytes released, poisoned, one verifying signature after reopen, conflicting decision refused |
+| Deadline or clock lost mid-sign | The computed signature is withheld and the key retired | |
+| Destruction | The secret buffer is wiped before the allocator frees it, whether the store ended unused, after signing, after a fault, retired, or removed from custody | A fenced anchor poisons before any signature |
+| Use after destruction | A retired key signs no purpose, cannot be loaded again, cannot be installed; a removed key is not selected | A retired key yields no signer for a new session |
+
+## Cross-purpose replay
+
+One validator signs for seven purposes with two keys: its ML-DSA consensus
+key for candidates, votes, finality, election stakes and configuration votes,
+and an Ed25519 key for its wallet and transport. A signature made for one
+purpose is refused by every other purpose's production verifier
+(`rtos/simplex/src/tests/test_cross_purpose_matrix.rs`), which also proves
+the separation that refuses each cell. The test uses one Ed25519 key for both
+wallet and transport, the worst reuse an operator could make.
+
+| Signed \ verifier | candidate | vote | finality | election | config-vote | wallet | transport |
+|---|---|---|---|---|---|---|---|
+| candidate | accepted | TL constructor | TL constructor | ML-DSA context | ML-DSA context | key type | key type |
+| vote | TL constructor | accepted | TL constructor | ML-DSA context | ML-DSA context | key type | key type |
+| finality | TL constructor | TL constructor | accepted | ML-DSA context | ML-DSA context | key type | key type |
+| election | ML-DSA context | ML-DSA context | ML-DSA context | accepted | ML-DSA context | key type | key type |
+| config-vote | ML-DSA context | ML-DSA context | ML-DSA context | ML-DSA context | accepted | key type | key type |
+| wallet | key type | key type | key type | key type | key type | accepted | message structure |
+| transport | key type | key type | key type | key type | key type | message structure | accepted |
+
+The candidate, vote and finality signatures share the Simplex context and are
+told apart only by the TL constructor inside `consensus.dataToSign`
+(`consensus.candidateId`, a notarize or skip vote, a finalize vote). A
+finalize vote is the finality evidence itself, so the vote verifier reads it
+as a finalize vote, never as a notarization. Election and configuration votes
+are verified on chain by `PQCHECKSIG_MLDSA44` with the contract's context, and
+the wallet by `CHKSIGNU` over the body's cell hash.

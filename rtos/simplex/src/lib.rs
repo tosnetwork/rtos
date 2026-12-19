@@ -1373,6 +1373,8 @@ pub mod finality_delivery;
 pub mod finality_recovery;
 mod owner_lock;
 mod runtime_manifest;
+mod signing_anchor;
+pub use signing_anchor::{prepare_signing_anchor_dir, SIGNING_ANCHOR_DIR};
 mod signing_coordinator;
 pub use signing_coordinator::SessionSigner;
 
