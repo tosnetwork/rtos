@@ -50,9 +50,10 @@ use crate::{
         validator_manager::{start_validator_manager_with_startup_gate, ValidationStatus},
     },
 };
+use crate::engine_traits::Stoppable;
 #[cfg(feature = "telemetry")]
 use crate::{
-    engine_traits::{EngineTelemetry, Stoppable},
+    engine_traits::EngineTelemetry,
     full_node::telemetry::FullNodeTelemetry,
     network::telemetry::FullNodeNetworkTelemetry,
     validator::telemetry::CollatorValidatorTelemetry,
