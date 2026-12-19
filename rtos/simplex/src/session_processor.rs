@@ -4721,6 +4721,16 @@ impl SessionProcessor {
     fn requested_candidates(&self) -> &HashMap<RawCandidateId, SystemTime> {
         self.candidate.requested_candidates()
     }
+
+    /// Skip-vote weight and skip-certificate presence the FSM holds for `slot`.
+    pub(crate) fn skip_state_for_test(&self, slot: SlotIndex) -> (ValidatorWeight, bool) {
+        (self.simplex_state.get_skip_weight(slot), self.simplex_state.has_skip_certificate(slot))
+    }
+
+    /// Whether the session holds a received candidate with this id.
+    pub(crate) fn has_received_candidate_for_test(&self, id: &RawCandidateId) -> bool {
+        self.candidate_book().contains_received(id)
+    }
 }
 
 #[cfg(test)]
