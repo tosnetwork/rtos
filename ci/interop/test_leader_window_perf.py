@@ -256,6 +256,17 @@ class ProcessTests(unittest.TestCase):
             ["/x/dht-server", "--local-config", "/tmp/run-a/network/node0/config.json"], run))
         self.assertIsNone(process_member(["/x/rtos", "--configs", "/tmp/run-b/rust-3"], run))
 
+    def test_state_ttl_reaches_both_implementations_only_when_given(self):
+        from types import SimpleNamespace
+
+        from mixed_matrix import state_ttl_args
+
+        self.assertEqual(state_ttl_args(SimpleNamespace(state_ttl=None)), [])
+        self.assertEqual(state_ttl_args(SimpleNamespace()), [])
+        self.assertEqual(
+            state_ttl_args(SimpleNamespace(state_ttl=600)), ["--state-ttl", "600"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
