@@ -162,7 +162,10 @@ mod tests {
         } else {
             "portable"
         };
-        #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_os = "linux"))))]
+        #[cfg(not(any(
+            target_arch = "x86_64",
+            all(target_arch = "aarch64", target_os = "linux")
+        )))]
         let expected = "portable";
         assert_eq!(backend_name(), expected);
     }
