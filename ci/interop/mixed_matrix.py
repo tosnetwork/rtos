@@ -450,6 +450,9 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
             "  plumtree:\n    level: debug\n",
             "  simplex::receiver:\n    level: trace\n",
         ]
+    elif getattr(args, "protocol_entry", None) is not None:
+        # Each candidate a block-sync observer caches names its block.
+        loggers.append("  block_sync_observer:\n    level: trace\n")
     (directory / "node-log.yml").write_text(
         "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\n"
         + verdicts
@@ -1202,8 +1205,28 @@ async def run(args, root, snapshot, artifacts):
                                 args, rust_nodes, observer_receipts, workchain_checks,
                                 observer_plan, root,
                             )
+                    entry_plan = getattr(args, "protocol_entry", None)
+                    entry_missing = []
+                    if entry_plan is not None and set(creators) == set(
+                        expected_creators
+                    ):
+                        entry_receipts = protocol_entry_receipts(
+                            rust_nodes, workchain_checks, cpp_nodes, args.cpp_count
+                        )
+                        entry_missing = protocol_entry_missing(
+                            entry_receipts, entry_plan, args.cpp_count
+                        )
+                        write(
+                            root / "protocol-entry.json",
+                            {
+                                "plan": entry_plan,
+                                "missing": entry_missing,
+                                "members": entry_receipts,
+                            },
+                        )
                     if (
                         set(creators) == set(expected_creators)
+                        and (entry_plan is None or not entry_missing)
                         and (
                             not args.verify_workchain
                             or (
@@ -1353,6 +1376,15 @@ async def run(args, root, snapshot, artifacts):
                             **(
                                 {"observer_rotation": rotation_receipts}
                                 if rotation_receipts is not None
+                                else {}
+                            ),
+                            **(
+                                {
+                                    "protocol_entry": json.loads(
+                                        (root / "protocol-entry.json").read_text()
+                                    )
+                                }
+                                if entry_plan is not None
                                 else {}
                             ),
                             "mixed_validator_qualified": False,
@@ -1588,6 +1620,57 @@ async def observer_rotation(args, rust_nodes, receipts, workchain_checks, plan, 
     return result
 
 
+def protocol_entry_receipts(rust_nodes, workchain_checks, cpp_nodes, cpp_count):
+    """Each member's Simplex protocol entries: Rust members from their logs,
+    native members from their logs, consensus directories and session-logs.
+    Native member i is the i-th started native node."""
+    from private_observer import native_member_receipt as native_observer_receipt
+    from protocol_entry import native_member_receipt, rust_member_receipt
+
+    def creator(i):
+        return base64.b64encode(
+            hashlib.sha256(f"n6-validator-id-{i}".encode()).digest()
+        ).decode()
+
+    native_ids = {creator(i) for i in range(cpp_count)}
+    rust_logs = {
+        node["index"]: (node["directory"] / "node.log").read_text(errors="replace")
+        for node in rust_nodes
+    }
+    receipts = {}
+    for member, node in enumerate(cpp_nodes):
+        directory = Path(node._directory)
+        consensus = directory / "consensus"
+        dirs = sorted(p.name for p in consensus.iterdir()) if consensus.is_dir() else []
+        log = directory / "log"
+        receipt = native_member_receipt(
+            member, log.read_text(errors="replace") if log.is_file() else "", dirs
+        )
+        session_logs = directory / "session-logs"
+        observed = native_observer_receipt(
+            member,
+            dirs,
+            session_logs.read_text(errors="replace") if session_logs.is_file() else "",
+            rust_logs,
+        )
+        receipt["observer_sessions"] = (
+            observed["observer_sessions"] if observed is not None else {}
+        )
+        receipts[str(member)] = receipt
+    for node in rust_nodes:
+        member = node["index"]
+        receipts[str(member)] = rust_member_receipt(
+            member, rust_logs[member], workchain_checks, creator(member), native_ids
+        )
+    return receipts
+
+
+def protocol_entry_missing(receipts, plan, cpp_count):
+    from protocol_entry import missing
+
+    return missing(receipts, plan, cpp_count)
+
+
 def complete_observer(receipt, plan):
     from private_observer import complete, native_complete
 
@@ -1741,6 +1824,21 @@ def main():
             "The private observer case requires certificates and workchain states, "
             "one or two native members and no workchain creator history or workload"
         )
+    from protocol_entry import protocol_entry_plan
+
+    args.protocol_entry = protocol_entry_plan(profile)
+    if args.protocol_entry is not None and not args.prepare_genesis_only and (
+        not args.verify_certificates
+        or not args.verify_workchain
+        or args.workchain_creator_history
+        or not 0 < args.cpp_count < member_count
+        or args.deploy_workchain_account
+        or args.deploy_roundtrip
+    ):
+        raise SystemExit(
+            "The protocol entry case requires certificates and workchain states, "
+            "native and Rust members, and no workchain creator history or workload"
+        )
     from role_matrix_fixture import role_matrix_plan
 
     args.role_matrix = role_matrix_plan(profile, args.cpp_count)
@@ -1820,9 +1918,12 @@ def main():
             raise SystemExit(f"C++ snapshot executable changed: {path}")
         artifacts[str(path)] = item["sha256"]
     artifacts[str(args.genesis_profile)] = digest(args.genesis_profile)
-    if args.private_observer is not None:
+    if args.private_observer is not None or args.protocol_entry is not None:
         observer_helper = Path(__file__).with_name("private_observer.py")
         artifacts[str(observer_helper)] = digest(observer_helper)
+    if args.protocol_entry is not None:
+        entry_helper = Path(__file__).with_name("protocol_entry.py")
+        artifacts[str(entry_helper)] = digest(entry_helper)
     if args.workchain_creator_history:
         history_helper = Path(__file__).with_name("workchain_history_fixture.py")
         artifacts[str(history_helper)] = digest(history_helper)

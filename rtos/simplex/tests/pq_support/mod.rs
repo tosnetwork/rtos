@@ -161,6 +161,10 @@ pub struct PqCommittee {
     pub transports: Vec<PrivateKey>,
     pub shard: ShardIdent,
     pub slots_per_leader_window: u32,
+    /// Total-set members outside the committee, listed as the previous
+    /// validator set: under protocol 2 they join the private overlay as
+    /// observers. Empty unless a test adds them.
+    pub observers: Vec<(PrivateKey, ValidatorDescr)>,
     /// Per-node ledger of delivered finalizations. It outlives a session, as
     /// a node's ledger does across a session restart.
     ledgers: Vec<Arc<std::sync::Mutex<std::collections::HashSet<BlockIdExt>>>>,
@@ -244,9 +248,29 @@ impl PqCommittee {
             transports,
             shard,
             slots_per_leader_window,
+            observers: Vec::new(),
             ledgers,
             gates,
         }
+    }
+
+    /// Add total-set members outside the committee, one per transport key,
+    /// each with a post-quantum key of its own.
+    pub fn with_observers(mut self, transports: Vec<PrivateKey>) -> Self {
+        for (index, transport) in transports.into_iter().enumerate() {
+            let seed = seed(&format!("{}/observer", self.test), index);
+            let store = ConsensusKeyStore::from_seed(&seed, 0).unwrap();
+            let mut id = sha256_digest(&[b"observer".as_slice(), &seed].concat());
+            id[0] |= 1;
+            let descriptor = ValidatorDescr::with_pq_params(
+                UInt256::from(id),
+                store.consensus_key().clone(),
+                1,
+                UInt256::from(*transport.id().data()),
+            );
+            self.observers.push((transport, descriptor));
+        }
+        self
     }
 
     /// Close or open every node's acceptance gate; opening runs what was parked.
@@ -274,6 +298,19 @@ impl PqCommittee {
     /// The authenticated runtime of node `index`, derived from a configuration
     /// that lists this committee as the current validator set.
     pub fn runtime(&self, index: usize) -> Arc<AuthenticatedSessionRuntime> {
+        self.runtime_at(self.transports[index].id().clone())
+    }
+
+    /// The authenticated runtime of observer `index`: the same session,
+    /// admitted at that observer's transport identity.
+    pub fn observer_runtime(&self, index: usize) -> Arc<AuthenticatedSessionRuntime> {
+        self.runtime_at(self.observers[index].0.id().clone())
+    }
+
+    fn runtime_at(
+        &self,
+        local: consensus_common::PublicKeyHash,
+    ) -> Arc<AuthenticatedSessionRuntime> {
         let selected = SimplexConfig {
             // Durable source finality is defined for the private-observer
             // protocol only, so these sessions run it.
@@ -308,6 +345,16 @@ impl PqCommittee {
                 cur_validators: ValidatorSet::new(1, u32::MAX, count, self.descriptors()).unwrap(),
             }))
             .unwrap();
+        if !self.observers.is_empty() {
+            let previous: Vec<_> =
+                self.observers.iter().map(|(_, descriptor)| descriptor.clone()).collect();
+            let count = previous.len() as u16;
+            config
+                .set_config(ConfigParamEnum::ConfigParam32(rtos_block::ConfigParam32 {
+                    prev_validators: ValidatorSet::new(1, u32::MAX, count, previous).unwrap(),
+                }))
+                .unwrap();
+        }
         let zerostate = zerostate();
         Arc::new(
             AuthenticatedSessionRuntime::from_authenticated_config(
@@ -321,7 +368,7 @@ impl PqCommittee {
                     new_catchain_ids: true,
                 },
                 self.descriptors(),
-                self.transports[index].id().clone(),
+                local,
             )
             .unwrap()
             .bind_recovery_anchor(zerostate)
