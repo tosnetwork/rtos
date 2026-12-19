@@ -27,6 +27,7 @@ use common::{
         StakePolicy, TimeoutVariant, TonCoreDeployMode, TonCoreInitParams, TonCorePoolConfig,
         VotingConfig, WalletConfig,
     },
+    auth_level::Leveled,
     ton_utils::{extract_max_factor, normalize_ton_address},
 };
 use contracts::{
@@ -729,7 +730,7 @@ pub async fn v1_wallets_handler(
         let (address, account_state, balance) = if let Some(wallet) = wallet {
             let addr = wallet.address().await.map_err(|e| AppError::internal(e.to_string()))?;
             let addr_str = addr.to_string();
-            match rpc_client.get_wallet_information(&addr).await {
+            match rpc_client.get_wallet_information(&addr).await.map(Leveled::accept_unproven) {
                 Ok(info) => {
                     (Some(addr_str), Some(info.account_state.to_string()), Some(info.balance))
                 }
@@ -797,7 +798,11 @@ pub async fn v1_pools_handler(
                 // Pool has an explicit address in config — try to fetch balance directly
                 } else if let Some(a) = address {
                     match MsgAddressInt::from_str(a) {
-                        Ok(parsed) => match rpc_client.get_address_information(&parsed).await {
+                        Ok(parsed) => match rpc_client
+                            .get_address_information(&parsed)
+                            .await
+                            .map(Leveled::accept_unproven)
+                        {
                             Ok(info) => (Some(a.clone()), Some(info.balance)),
                             Err(e) if is_endpoints_unreachable(&e) => {
                                 return Err(AppError::service_unavailable(format!("{e:#}")));
@@ -941,39 +946,41 @@ async fn fetch_toncore_slot_dto(
                 },
                 None,
             ),
-            Some(addr) => match rpc_client.get_address_information(addr).await {
-                Ok(info) => {
-                    let account_state = info.state;
-                    let addr_for_active =
-                        matches!(account_state, AccountState::Active).then(|| addr.clone());
-                    let state_str = match account_state {
-                        AccountState::Uninitialized => "not deployed".to_string(),
-                        s => s.to_string(),
-                    };
-                    (
+            Some(addr) => {
+                match rpc_client.get_address_information(addr).await.map(Leveled::accept_unproven) {
+                    Ok(info) => {
+                        let account_state = info.state;
+                        let addr_for_active =
+                            matches!(account_state, AccountState::Active).then(|| addr.clone());
+                        let state_str = match account_state {
+                            AccountState::Uninitialized => "not deployed".to_string(),
+                            s => s.to_string(),
+                        };
+                        (
+                            TonCorePoolSlotDto {
+                                slot: slot_name.to_string(),
+                                address: address_str,
+                                state: state_str,
+                                balance: Some(info.balance),
+                                deploy_mode,
+                                ..Default::default()
+                            },
+                            addr_for_active,
+                        )
+                    }
+                    Err(e) if is_endpoints_unreachable(&e) => return Err(e),
+                    Err(_) => (
                         TonCorePoolSlotDto {
                             slot: slot_name.to_string(),
                             address: address_str,
-                            state: state_str,
-                            balance: Some(info.balance),
+                            state: "error".to_string(),
                             deploy_mode,
                             ..Default::default()
                         },
-                        addr_for_active,
-                    )
+                        None,
+                    ),
                 }
-                Err(e) if is_endpoints_unreachable(&e) => return Err(e),
-                Err(_) => (
-                    TonCorePoolSlotDto {
-                        slot: slot_name.to_string(),
-                        address: address_str,
-                        state: "error".to_string(),
-                        deploy_mode,
-                        ..Default::default()
-                    },
-                    None,
-                ),
-            },
+            }
         };
 
     let mut deploy_params_from_chain = false;
@@ -1276,7 +1283,7 @@ pub async fn v1_master_wallet_handler(
     let addr_str = addr.to_string();
 
     let (address, account_state, balance, public_key) =
-        match rpc_client.get_wallet_information(&addr).await {
+        match rpc_client.get_wallet_information(&addr).await.map(Leveled::accept_unproven) {
             Ok(info) => {
                 let pk = extract_public_key(&state).await;
                 (Some(addr_str), Some(info.account_state.to_string()), Some(info.balance), pk)
@@ -2298,7 +2305,7 @@ pub async fn v1_elections_settings_update_handler(
             .get_config_param(17)
             .await
             .ok()
-            .and_then(|p| extract_max_factor(p).ok());
+            .and_then(|p| extract_max_factor(p.accept_unproven()).ok());
 
         let probe = ElectionsConfig { max_factor: value, ..elections.clone() };
         probe.validate(network_limit).map_err(|e| AppError::bad_request(e.to_string()))?;
@@ -2321,7 +2328,7 @@ pub async fn v1_elections_settings_update_handler(
         .get_config_param(17)
         .await
         .ok()
-        .and_then(|p| extract_max_factor(p).ok());
+        .and_then(|p| extract_max_factor(p.accept_unproven()).ok());
 
     let policy_changed = req.policy.is_some() || req.reset;
     let policy = req.policy;
