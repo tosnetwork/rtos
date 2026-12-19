@@ -54,21 +54,83 @@ impl RpcServer {
         listener: tokio::net::TcpListener,
         engine: Arc<dyn EngineOperations>,
     ) -> Result<Self> {
+        Self::start_with_budget(listener, engine, Self::connection_budget()).await
+    }
+
+    /// Connections the server holds at once, and the part of them one source
+    /// (an IPv4 address or an IPv6 /64) may hold: an eighth, as the reference
+    /// JSON-RPC listener divides its connection limit. A connection serves
+    /// one request at a time, so a source's share also bounds its requests.
+    pub const MAX_CONNECTIONS: usize = 1024;
+    pub const MAX_CONNECTIONS_PER_SOURCE: usize = Self::MAX_CONNECTIONS / 8;
+
+    fn connection_budget() -> Arc<adnl::budget::SourceBudget> {
+        adnl::budget::SourceBudget::with_share(
+            Self::MAX_CONNECTIONS,
+            Self::MAX_CONNECTIONS_PER_SOURCE,
+        )
+    }
+
+    async fn start_with_budget(
+        listener: tokio::net::TcpListener,
+        engine: Arc<dyn EngineOperations>,
+        connections: Arc<adnl::budget::SourceBudget>,
+    ) -> Result<Self> {
         let wallet_library = Arc::new(wallets::WalletLibrary::new()?);
         let ctx = Ctx { engine, wallet_library };
         let routes = build_routes(ctx);
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        let join = tokio::spawn(async move {
-            warp::serve(routes)
-                .incoming(listener)
-                .graceful(async move {
-                    rx.await.ok();
-                })
-                .run()
-                .await;
-        });
+        let join = tokio::spawn(serve_bounded(listener, routes, connections, async move {
+            rx.await.ok();
+        }));
         Ok(Self { shutdown: tx, join })
     }
+}
+
+/// Serve HTTP/1 connections until `shutdown`, then finish the open ones. A
+/// connection is accepted only with a slot of `connections` for its source;
+/// otherwise it is closed at once, before any request is read.
+async fn serve_bounded(
+    listener: tokio::net::TcpListener,
+    routes: RestFilter,
+    connections: Arc<adnl::budget::SourceBudget>,
+    shutdown: impl Future<Output = ()>,
+) {
+    let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    let mut shutdown = std::pin::pin!(shutdown);
+    loop {
+        let (stream, address) = tokio::select! {
+            _ = &mut shutdown => break,
+            accepted = listener.accept() => match accepted {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    log::debug!("rpc server accept error: {error}");
+                    // Out of descriptors: give open connections time to close.
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+        };
+        let Some(slot) = connections.try_reserve(address, 1) else {
+            log::debug!("rpc server refuses {address}: connection limit");
+            drop(stream);
+            continue;
+        };
+        let service = hyper_util::service::TowerToHyperService::new(warp::service(routes.clone()));
+        let watcher = graceful.watcher();
+        tokio::spawn(async move {
+            let _slot = slot;
+            let builder =
+                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            let connection = builder
+                .serve_connection_with_upgrades(hyper_util::rt::TokioIo::new(stream), service);
+            if let Err(error) = watcher.watch(connection).await {
+                log::debug!("rpc server connection error: {error:?}");
+            }
+        });
+    }
+    drop(listener);
+    graceful.shutdown().await;
 }
 
 #[async_trait::async_trait]

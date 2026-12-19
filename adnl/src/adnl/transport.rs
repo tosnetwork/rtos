@@ -71,6 +71,10 @@ fn sock_to_socket_addr(sock: &socket2::SockAddr) -> Result<SocketAddr> {
 /// ADNL low level receiver
 pub trait AdnlReceiver: Send {
     fn recv(&mut self) -> Result<Option<&[u8]>>;
+    /// Sender of the datagram the last `recv` returned, when known.
+    fn source(&self) -> Option<SocketAddr> {
+        None
+    }
 }
 
 /// ADNL low level sender
@@ -302,6 +306,8 @@ struct TcpReceiver {
     udp_received: bool,
     udp_token: mio::Token,
     updates: Receiver<TcpConnectionUpdate>,
+    /// Peer of the stream the last frame came from.
+    last_source: Option<SocketAddr>,
 }
 
 impl TcpReceiver {
@@ -357,6 +363,7 @@ impl TcpReceiver {
                 }
                 buf.clear();
                 buf.extend_from_slice(&context.buf[..len]);
+                self.last_source = Some(addr);
                 context.offset = 0;
                 context.len = None;
                 match context.read() {
@@ -956,6 +963,7 @@ fn tcp_sender_receiver(node: &Arc<AdnlNode>) -> Result<(Arc<TcpSender>, TcpRecei
         udp_received: false,
         udp_token: mio::Token(0),
         updates: updates_receiver,
+        last_source: None,
     };
     let sender = Arc::new(TcpSender {
         tasks: node.tasks().clone(),
@@ -997,21 +1005,28 @@ fn tcp_sender_receiver(node: &Arc<AdnlNode>) -> Result<(Arc<TcpSender>, TcpRecei
 struct UdpTcpReceiver {
     buf_tcp: Vec<u8>,
     buf_udp: [u8; SIZE_UDP_BUFFER],
+    source: Option<SocketAddr>,
     tcp: Option<TcpReceiver>,
     udp: mio::net::UdpSocket,
 }
 
 impl AdnlReceiver for UdpTcpReceiver {
+    fn source(&self) -> Option<SocketAddr> {
+        self.source
+    }
+
     fn recv(&mut self) -> Result<Option<&[u8]>> {
         fn recv_udp<'a>(
             udp: &'a mio::net::UdpSocket,
             buf: &'a mut [u8],
+            source: &mut Option<SocketAddr>,
         ) -> Result<Option<&'a [u8]>> {
             match udp.recv_from(buf) {
-                Ok((len, _)) => {
+                Ok((len, from)) => {
                     if len == 0 {
                         Ok(None)
                     } else {
+                        *source = Some(from);
                         Ok(Some(&buf[..len]))
                     }
                 }
@@ -1023,19 +1038,21 @@ impl AdnlReceiver for UdpTcpReceiver {
             }
         }
 
+        self.source = None;
         if let Some(tcp) = &mut self.tcp {
             if tcp.recv_to_buf(&mut self.buf_tcp)? {
+                self.source = tcp.last_source;
                 Ok(Some(&self.buf_tcp[..]))
             } else if !tcp.udp_received {
                 Ok(None)
-            } else if let Some(data) = recv_udp(&self.udp, &mut self.buf_udp)? {
+            } else if let Some(data) = recv_udp(&self.udp, &mut self.buf_udp, &mut self.source)? {
                 Ok(Some(data))
             } else {
                 tcp.udp_received = false;
                 Ok(None)
             }
         } else {
-            recv_udp(&self.udp, &mut self.buf_udp)
+            recv_udp(&self.udp, &mut self.buf_udp, &mut self.source)
         }
     }
 }
@@ -1113,6 +1130,7 @@ fn create_sender_receiver(
     let receiver = UdpTcpReceiver {
         buf_tcp: Vec::new(),
         buf_udp: [0u8; SIZE_UDP_BUFFER],
+        source: None,
         tcp: tcp_receiver,
         udp,
     };

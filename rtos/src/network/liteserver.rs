@@ -805,6 +805,74 @@ struct SubscriberContext {
     semaphore_fast: Arc<tokio::sync::Semaphore>,
     semaphore_slow: Arc<tokio::sync::Semaphore>,
     wait_registry: Arc<WaitRegistry>,
+    client_shares: Arc<ClientShares>,
+}
+
+/// Queries that wait for a semaphore or for a masterchain block, per client
+/// and in total. A client is the peer the ADNL server reports: the anonymous
+/// identity of its address, or the key it authenticated with. All clients
+/// together hold at most four times the parallel query capacity, so the
+/// semaphores' wait queues and the wait registry are bounded; one client
+/// holds at most an eighth of that, as the reference node divides its shared
+/// budgets between sources. The reference queues these queries in its actors
+/// and bounds them through the bytes its external server holds per source;
+/// here every pending query is a task, so the bound is on the queries.
+pub(crate) struct ClientShares {
+    per_client: usize,
+    total: usize,
+    state: Mutex<(usize, HashMap<[u8; 32], usize>)>,
+}
+
+impl ClientShares {
+    pub(crate) fn new(parallel_queries: usize) -> Arc<Self> {
+        let total = parallel_queries.saturating_mul(4).max(1);
+        Arc::new(Self {
+            per_client: (total / 8).max(1),
+            total,
+            state: Mutex::new((0, HashMap::new())),
+        })
+    }
+
+    /// Take one pending query for `client`, unless the client or all clients
+    /// are at their limit.
+    pub(crate) fn try_take(self: &Arc<Self>, client: &[u8; 32]) -> Option<ClientShare> {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let total = state.0.checked_add(1).filter(|total| *total <= self.total)?;
+        let held = state.1.get(client).copied().unwrap_or(0);
+        let held = held.checked_add(1).filter(|held| *held <= self.per_client)?;
+        state.0 = total;
+        state.1.insert(*client, held);
+        Some(ClientShare { shares: self.clone(), client: *client })
+    }
+
+    /// Pending queries in total and the clients holding them.
+    pub(crate) fn usage(&self) -> (usize, usize) {
+        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.0, state.1.len())
+    }
+}
+
+/// One pending query's place in its client's share; returned on drop.
+pub(crate) struct ClientShare {
+    shares: Arc<ClientShares>,
+    client: [u8; 32],
+}
+
+impl Drop for ClientShare {
+    fn drop(&mut self) {
+        let mut state = self.shares.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.0 = state.0.saturating_sub(1);
+        let empty = match state.1.get_mut(&self.client) {
+            Some(held) => {
+                *held = held.saturating_sub(1);
+                *held == 0
+            }
+            None => false,
+        };
+        if empty {
+            state.1.remove(&self.client);
+        }
+    }
 }
 
 pub struct LiteServerQuerySubscriber {
@@ -864,6 +932,12 @@ impl LiteServerQuerySubscriber {
                 watcher_active: AtomicBool::new(false),
                 notify: tokio::sync::Notify::new(),
             }),
+            client_shares: ClientShares::new(
+                usize::try_from(
+                    max_parallel_fast_queries.saturating_add(max_parallel_slow_queries),
+                )
+                .unwrap_or(usize::MAX),
+            ),
         });
         Ok(Self { context, runtime, wire_profile })
     }
@@ -3148,10 +3222,14 @@ impl LiteServerQuerySubscriber {
     /// Parks a function until the masterchain reaches `want_seqno`.
     fn wait_then(
         &self,
+        client: &[u8; 32],
         want_seqno: u32,
         timeout_ms: i32,
         query: WaitedQuery,
     ) -> Result<QueryAnswer> {
+        let Some(share) = self.context.client_shares.try_take(client) else {
+            return self.ready(Self::share_refusal());
+        };
         let (tx, rx) = tokio::sync::oneshot::channel();
         let timeout_ms = u64::try_from(timeout_ms.clamp(0, WAIT_MAX_TIMEOUT_MS)).unwrap_or(0);
         let now = Instant::now();
@@ -3167,10 +3245,19 @@ impl LiteServerQuerySubscriber {
             .push(pending);
         self.context.wait_registry.notify.notify_one();
         self.maybe_spawn_watcher();
-        let handle = self
-            .runtime
-            .spawn(async move { rx.await.map_err(|_| anyhow::anyhow!("wait registry dropped"))? });
+        let handle = self.runtime.spawn(async move {
+            let _share = share;
+            rx.await.map_err(|_| anyhow::anyhow!("wait registry dropped"))?
+        });
         QueryAnswer::Pending(handle).with_profile(self.wire_profile)
+    }
+
+    /// The answer to a query its client has no share left for.
+    fn share_refusal() -> TLObject {
+        make_liteserver_error(
+            WAIT_NOT_READY,
+            "too many pending queries from this client, retry later".into(),
+        )
     }
 
     /// Answers a `liteServer.query` frame in the order the reference engine
@@ -3179,6 +3266,7 @@ impl LiteServerQuerySubscriber {
     async fn consume_frame(
         &self,
         envelope: std::result::Result<&[u8], String>,
+        client: &[u8; 32],
     ) -> Result<QueryAnswer> {
         if !self.context.engine.startup_lite_queries_permitted()? {
             return self.ready(make_liteserver_error(WAIT_NOT_READY, "node not synced".into()));
@@ -3212,7 +3300,7 @@ impl LiteServerQuerySubscriber {
             (Ok(query), _) => query,
             (Err(refusal), None) => return self.ready(refusal),
             (Err(refusal), Some((want_seqno, timeout_ms))) => {
-                return self.wait_then(want_seqno, timeout_ms, WaitedQuery::Refuse(refusal))
+                return self.wait_then(client, want_seqno, timeout_ms, WaitedQuery::Refuse(refusal))
             }
         };
 
@@ -3255,13 +3343,23 @@ impl LiteServerQuerySubscriber {
 
         // Wait-prefixed queries go through the shared wait registry
         if let Some((want_seqno, timeout_ms)) = maybe_wait {
-            return self.wait_then(want_seqno, timeout_ms, WaitedQuery::Run { query, slow });
+            return self.wait_then(
+                client,
+                want_seqno,
+                timeout_ms,
+                WaitedQuery::Run { query, slow },
+            );
         }
 
-        // Non-immediate queries without wait prefix — spawn with semaphore
+        // Non-immediate queries without wait prefix — spawn with semaphore,
+        // within the client's share of pending queries
+        let Some(share) = self.context.client_shares.try_take(client) else {
+            return self.ready(Self::share_refusal());
+        };
         let handle = self.runtime.spawn({
             let context = self.context.clone();
             async move {
+                let _share = share;
                 Self::run_query_queued(
                     context.as_ref(),
                     query,
@@ -3284,17 +3382,17 @@ impl Subscriber for LiteServerQuerySubscriber {
     async fn try_consume_raw_query(
         &self,
         bytes: &[u8],
-        _peers: &AdnlPeers,
+        peers: &AdnlPeers,
     ) -> Result<Option<QueryAnswer>> {
         if self.wire_profile != rtos_api::WireProfile::T0
             || bytes.get(..4) != Some(&lite_frame::QUERY.to_le_bytes()[..])
         {
             return Ok(None);
         }
-        self.consume_frame(lite_frame::read_envelope(bytes)).await.map(Some)
+        self.consume_frame(lite_frame::read_envelope(bytes), peers.other().data()).await.map(Some)
     }
 
-    async fn try_consume_query(&self, object: TLObject, _peers: &AdnlPeers) -> Result<QueryResult> {
+    async fn try_consume_query(&self, object: TLObject, peers: &AdnlPeers) -> Result<QueryResult> {
         let query = match object.downcast::<Query>() {
             Ok(query) => {
                 log::trace!("received query: {query:?}");
@@ -3305,7 +3403,7 @@ impl Subscriber for LiteServerQuerySubscriber {
                 return Ok(QueryResult::Rejected(object));
             }
         };
-        Ok(QueryResult::Consumed(self.consume_frame(Ok(&query.data)).await?))
+        Ok(QueryResult::Consumed(self.consume_frame(Ok(&query.data), peers.other().data()).await?))
     }
 }
 

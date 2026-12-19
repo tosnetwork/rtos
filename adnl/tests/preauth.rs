@@ -74,7 +74,7 @@ fn pinned_entries_cannot_be_evicted_until_all_tickets_drop() {
     let a = gate.admit_at(addr(1), p.clone(), l.clone(), 0.0).unwrap();
     let a2 = gate.admit_at(addr(1), p.clone(), l.clone(), 0.0).unwrap();
     let b = gate.admit_at(addr(2), p.clone(), l.clone(), 0.0).unwrap();
-    assert_eq!(a.with_source(|s| s.in_flight()), 2);
+    assert_eq!(a.with_source(|s| s.in_flight()), Some(2));
     drop(a);
     assert_eq!(reason(gate.admit_at(addr(3), p.clone(), l.clone(), 0.0)), Error::SourceLimit);
     assert_eq!(gate.len(), 2);
@@ -138,7 +138,7 @@ fn owned_ticket_pins_extra_and_budgets_after_gate_handle_drops() {
     assert_eq!(gate.len(), 1);
     drop(gate);
     b.with_source(|s| s.extra = 9);
-    assert_eq!(b.with_source(|s| s.extra), 9);
+    assert_eq!(b.with_source(|s| s.extra), Some(9));
     drop(b);
     assert_eq!((p.in_flight(), l.in_flight()), (0, 0));
 }

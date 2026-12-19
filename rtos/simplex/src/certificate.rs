@@ -583,37 +583,43 @@ impl Certificate<Vote> {
         let mut signatures = Vec::with_capacity(votes_vec.len());
         let mut voted_weight: u64 = 0;
 
+        // Signer set and weight first: a certificate that cannot reach the
+        // threshold, or names an unknown or repeated signer, is refused
+        // before any signature is verified. The verdict is the same as
+        // verifying first; only the cost of a refused certificate changes.
         for tl_sig in votes_vec.iter() {
-            step()?;
             let sig = VoteSignature::from_tl(tl_sig);
             let validator_idx = sig.validator_idx;
 
             // C++ strict: reject invalid validator index
-            if validator_idx.value() as usize >= num_validators {
+            let Some(seen) = voted.get_mut(validator_idx.value() as usize) else {
                 fail!("Invalid validator index {} in certificate", validator_idx)
-            }
+            };
 
             // C++ strict: reject duplicates
-            if voted[validator_idx.value() as usize] {
+            if *seen {
                 fail!("Duplicate validator index {} in certificate", validator_idx)
             }
+            *seen = true;
 
-            // Verify signature - REJECT the entire certificate if any signature is invalid
-            let (validator_key, weight) = authority(validator_idx);
-            if validator_key.verify_simplex(&vote_bytes, &sig.signature).is_err() {
-                fail!("Invalid vote signature for validator {}", validator_idx)
-            }
-
-            // Mark as voted and accumulate weight
-            voted[validator_idx.value() as usize] = true;
+            let (_, weight) = authority(validator_idx);
             voted_weight = rtos_block::checked_add_validator_weight(voted_weight, weight)?;
             signatures.push(sig);
         }
 
-        // Check weight threshold - REJECT if insufficient weight after processing
+        // Check weight threshold - REJECT if insufficient weight
         if voted_weight < threshold {
             // Match C++ behavior (`certificate.cpp`): reject with a generic message.
             fail!("Not enough signatures in certificate")
+        }
+
+        // Verify signatures - REJECT the entire certificate if any is invalid
+        for sig in &signatures {
+            step()?;
+            let (validator_key, _) = authority(sig.validator_idx);
+            if validator_key.verify_simplex(&vote_bytes, &sig.signature).is_err() {
+                fail!("Invalid vote signature for validator {}", sig.validator_idx)
+            }
         }
 
         Ok(Self { vote, signatures })
