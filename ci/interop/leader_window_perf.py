@@ -574,9 +574,11 @@ def sample(run, out, interval, idle_limit):
             stream.flush()
             if rows:
                 seen, idle = True, 0.0
-            elif seen or not run.exists():
+            else:
                 idle += interval
-                if idle >= idle_limit:
+                # Before the first member starts, wait for the whole Genesis
+                # preparation; afterwards a short gap means the run ended.
+                if idle >= (idle_limit if seen else max(idle_limit, 600.0)):
                     return
             time.sleep(interval)
 
