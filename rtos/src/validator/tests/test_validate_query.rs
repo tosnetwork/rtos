@@ -9,6 +9,7 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use super::*;
+use crate::validator::validator_utils::block_creation_reward;
 use rtos_block::{
     BlockCreateFees, BuilderData, ConfigParam0, ConfigParam14, ConfigParam15, FutureSplitMerge,
     IBitstring, MsgAddressInt, ShardDescr, StateInit,
