@@ -4,5 +4,12 @@
   "need_determiner": [],
   "replace_with_bytes": [],
   "additional_derives": {
-  }
+  },
+  "redacted_debug": [
+    "pk.ed25519",
+    "pk.aes",
+    "pk.unenc",
+    "adnl.proxy.fast",
+    "adnl.proxyToFastHash"
+  ]
 }
