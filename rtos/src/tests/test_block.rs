@@ -260,7 +260,9 @@ impl crate::engine_traits::EngineOperations for StoredSnapshotEngine {
         _: Option<u32>,
     ) -> Result<(BlockStuff, crate::block_proof::BlockProofStuff)> {
         let block = self.blocks.get(id).ok_or_else(|| rtos_block::error!("no block {id}"))?;
-        Ok((block.clone(), crate::block_proof::BlockProofStuff::default()))
+        // Boot checks that the peer's proof link is for exactly this block.
+        let link = crate::validator::accept_block::create_new_proof_link(block)?;
+        Ok((block.clone(), link))
     }
     async fn store_block(&self, block: &BlockStuff) -> Result<crate::internal_db::BlockResult> {
         let handle = self.handles.get(block.id()).ok_or_else(|| rtos_block::error!("no handle"))?;
