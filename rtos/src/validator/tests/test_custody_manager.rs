@@ -1200,3 +1200,166 @@ async fn configured_custody_file_binds_its_key_to_the_runtime_identity_and_fails
     }
     Ok(())
 }
+
+/// A governing state of the fixture's engine at masterchain `seqno` and
+/// catchain counter `cc`, after `configure` set its committee, previous total
+/// set and Simplex `protocol`: the next state the manager sees.
+fn governing_state(
+    fixture: &mut Fixture,
+    members: &[&Member],
+    previous: &[ValidatorDescr],
+    protocol: u8,
+    seqno: u32,
+    cc: u32,
+) -> Result<Arc<ShardStateStuff>> {
+    configure(&mut fixture.bootstrap, members, previous, &[], protocol)?;
+    let built = fixture.engine.build_masterchain_state(&fixture.bootstrap, seqno)?;
+    let mut raw = built.state()?.clone();
+    let mut extra = raw.read_custom()?.ok_or_else(|| error!("no masterchain extra"))?;
+    extra.validator_info.catchain_seqno = cc;
+    raw.write_custom(Some(&extra))?;
+    let cell = raw.serialize()?;
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        seqno,
+        cell.repr_hash().clone(),
+        UInt256::calc_file_hash(&rtos_block::write_boc(&cell)?),
+    );
+    let state = ShardStateStuff::from_state(
+        id,
+        raw,
+        #[cfg(feature = "telemetry")]
+        &fixture.engine.telemetry,
+        &fixture.engine.allocated,
+    )?;
+    fixture.engine.install_masterchain_state(state.clone(), None)?;
+    Ok(state)
+}
+
+/// One step of a protocol and membership switch: what the manager holds.
+struct SwitchStep {
+    sessions: HashSet<UInt256>,
+    groups: Vec<Arc<ValidatorGroup>>,
+}
+
+/// Check every group the manager holds after a pass over a state whose
+/// Simplex protocol is `protocol`: each was built on that protocol, under the
+/// session its runtime was admitted for, with the block-sync overlay exactly
+/// under protocol 1; a group with a signer is a committee member signing as
+/// our custody identity, an observer group exists only under protocol 2 and
+/// signs nothing.
+fn switch_step(
+    manager: &ValidatorManagerImpl,
+    protocol: u8,
+    ours: &Member,
+    member: bool,
+) -> Result<SwitchStep> {
+    let mut sessions = HashSet::new();
+    let groups = every_group(manager);
+    for group in &groups {
+        let runtime = group.authenticated_runtime().ok_or_else(|| error!("no runtime"))?;
+        let options = group.simplex_options().ok_or_else(|| error!("not a Simplex group"))?;
+        anyhow::ensure!(
+            options.protocol.version() == u32::from(protocol),
+            "protocol {protocol}: a group runs protocol {}",
+            options.protocol.version()
+        );
+        anyhow::ensure!(
+            group.block_sync_attached() == (protocol == 1),
+            "protocol {protocol}: block-sync overlay attached={}",
+            group.block_sync_attached()
+        );
+        anyhow::ensure!(sessions.insert(runtime.session_id().clone()), "two groups of one session");
+        match (runtime.local_role(), group.consensus_signer()) {
+            (LocalRole::Validator(index), Some(signer)) => {
+                anyhow::ensure!(member, "protocol {protocol}: a retired member keeps a signer");
+                anyhow::ensure!(
+                    runtime.committee()[index as usize].validator_id()? == ours.validator_id
+                );
+                anyhow::ensure!(Arc::ptr_eq(signer.store(), &ours.store));
+            }
+            (LocalRole::Observer, None) => {
+                anyhow::ensure!(protocol == 2, "protocol {protocol}: a private-overlay observer");
+                anyhow::ensure!(!member, "a committee member observes its own session");
+            }
+            (role, signer) => fail!(
+                "protocol {protocol}: role {role:?} with signer={}",
+                signer.is_some()
+            ),
+        }
+    }
+    anyhow::ensure!(
+        manager.observer_groups.is_empty() || protocol == 2,
+        "protocol {protocol}: observer groups"
+    );
+    Ok(SwitchStep { sessions, groups })
+}
+
+/// Protocol switches 0 -> 1 -> 2 -> 1 -> 0 -> 2 -> 0 combined with member
+/// rotation (our member leaves the committee, stays in the previous total
+/// set, and returns) on one manager. ConfigParam 30 is part of the session
+/// identity, so every switch yields new sessions: no group, generation or
+/// signer of one step survives into the next, every group of the previous
+/// step is retired and drained, a retired committee member keeps no signer,
+/// and only protocol 2 makes it a private-overlay observer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn protocol_switches_with_member_rotation_reuse_no_generation_or_signer() -> Result<()> {
+    let ours = Member::new(0xa0, 0)?;
+    let second = Member::new(0xa1, 0)?;
+    let third = Member::new(0xa2, 0)?;
+    let mut fixture = build_fixture(
+        &[&ours, &second],
+        &[],
+        0,
+        Some(custody_of(&ours, &[(ours.store.clone(), 0)])),
+        &[&ours],
+    )
+    .await?;
+    let mut manager = manager_of(&fixture);
+    let with_ours = [&ours, &second];
+    let without_ours = [&second, &third];
+    let previous_with_ours = [ours.descriptor(), second.descriptor()];
+    // (protocol, committee, previous total set, our member is in the committee)
+    let steps: [(u8, &[&Member], &[ValidatorDescr], bool); 7] = [
+        (0, &with_ours, &[], true),
+        (1, &with_ours, &[], true),
+        (2, &without_ours, &previous_with_ours, false),
+        (1, &without_ours, &previous_with_ours, false),
+        (0, &with_ours, &previous_with_ours, true),
+        (2, &with_ours, &previous_with_ours, true),
+        (0, &without_ours, &previous_with_ours, false),
+    ];
+    let mut seen: HashSet<UInt256> = HashSet::new();
+    let mut previous: Option<SwitchStep> = None;
+    for (n, (protocol, committee, total_previous, member)) in steps.into_iter().enumerate() {
+        let seqno = n as u32 + 1;
+        let state =
+            governing_state(&mut fixture, committee, total_previous, protocol, seqno, seqno)?;
+        update(&mut manager, &state).await;
+        manager.drain_retiring().await?;
+        let step = switch_step(&manager, protocol, &ours, member)
+            .map_err(|e| error!("step {n}: {e}"))?;
+        if member {
+            anyhow::ensure!(
+                step.groups.iter().any(|g| g.consensus_signer().is_some()),
+                "step {n}: our committee member has no signing group"
+            );
+        } else if protocol == 2 {
+            anyhow::ensure!(!manager.observer_groups.is_empty(), "step {n}: no observer group");
+        }
+        for session in &step.sessions {
+            anyhow::ensure!(seen.insert(session.clone()), "step {n}: a session of an earlier step");
+        }
+        if let Some(earlier) = previous.take() {
+            for group in earlier.groups {
+                anyhow::ensure!(
+                    !step.groups.iter().any(|kept| Arc::ptr_eq(kept, &group)),
+                    "step {n}: a group of the previous step survived the switch"
+                );
+                anyhow::ensure!(group.teardown_drained(), "step {n}: a replaced group is not drained");
+            }
+        }
+        previous = Some(step);
+    }
+    teardown(manager).await
+}

@@ -1476,6 +1476,12 @@ impl ValidatorGroup {
         self.general_session_info.catchain_seqno
     }
 
+    /// Whether this group carries the block-sync overlay of its session.
+    #[cfg(test)]
+    pub(crate) fn block_sync_attached(&self) -> bool {
+        self.block_sync_overlay_params.is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn simplex_options(&self) -> Option<&simplex::SessionOptions> {
         match &self.consensus_options {
