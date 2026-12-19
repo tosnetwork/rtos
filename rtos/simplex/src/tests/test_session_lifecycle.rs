@@ -477,6 +477,9 @@ async fn authenticated_validator_isolated_worker_signs_and_retains_journal_on_de
 #[path = "test_production_session.rs"]
 mod production_session;
 
+#[path = "test_candidate_outbound.rs"]
+mod candidate_outbound;
+
 struct RejectFinalitySink;
 impl consensus_common::finality_delivery::DurableFinalitySink for RejectFinalitySink {
     fn stage(
