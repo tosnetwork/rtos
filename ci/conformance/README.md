@@ -38,6 +38,29 @@ the Rust transaction hash to equal the block's. `local_network_txn_reference.py`
 then requires identical native effects for the whole window and freezes its
 ordinary and key-block transactions as the family.
 
+The `local-network-variants` family widens that window. The
+`local_network_txn_variants` example reuses the window's configuration, real
+accounts, block time, logical time and seed to build transactions the window
+does not contain. These cover the elector's and configuration contract's
+reply, refusal, exception and bounce paths, bad and replayed wallet
+signatures, credits and deployments, and messages to accounts that do not
+exist. They also cover storage debt that freezes or deletes an account and
+the unfreezing by state init. A wallet of the network's code under a known
+key adds the send modes and action-phase failures. The example records the
+phases of each result and counts the phase combinations against the window.
+`local_network_txn_reference.py --variants` requires identical native effects
+and writes the family.
+
+`target_contract_opcodes.py` checks the instruction coverage of the target
+contracts. These are every account code in the local and epoch-8 zero states,
+plus the live codes saved with the lite-client. The `target_contract_opcodes`
+executor example extracts these codes and every code cell the vector rows
+name. The reference Fift disassembler then decodes each one with the
+reference VM's instruction table, following code dictionaries and nested
+continuations. The script lists the mnemonics of each target code that no
+vector code contains. The check is static, and the reference handler coverage
+gate covers execution.
+
 Local `validate` regressions are discovered under
 `rtos/tests/data/conformance/validate`. The current native WC15 deployment
 candidate includes the five state proofs the native validator actually reads;

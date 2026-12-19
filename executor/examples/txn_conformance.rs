@@ -325,6 +325,42 @@ mod tests {
     }
 
     #[test]
+    fn local_network_variants_match_reference_across_phases() {
+        let blobs: Value = serde_json::from_str(include_str!(
+            "../src/tests/data/conformance/txn/fixtures/local-network-variants.blobs.json"
+        ))
+        .unwrap();
+        let mut outcomes = std::collections::BTreeMap::new();
+        let mut notes = String::new();
+        for line in
+            include_str!("../src/tests/data/conformance/txn/fixtures/local-network-variants.jsonl")
+                .lines()
+        {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let effects = run_txn(&resolve(row["context"].clone(), &blobs)).unwrap();
+            assert_eq!(effects, row["effects"], "{}", row["metadata"]["fixture_id"]);
+            *outcomes.entry(effects["outcome"].as_str().unwrap().to_string()).or_insert(0) += 1;
+            notes.push_str(row["metadata"]["note"].as_str().unwrap());
+        }
+        assert!(outcomes["accepted"] >= 40 && outcomes["rejected"] >= 6, "{outcomes:?}");
+        // The phases the real window never reaches.
+        for phase in [
+            "bounce=nofunds",
+            "bounce=ok",
+            "compute=skipped:BadState",
+            "compute=skipped:NoState",
+            "compute=vm:fail:exit9",
+            "action=fail:37:nofunds",
+            "action=fail:34:invalid",
+            "storage=fees:due:Frozen",
+            "storage=fees:due:Deleted",
+            "destroyed=true",
+        ] {
+            assert!(notes.contains(phase), "{phase}");
+        }
+    }
+
+    #[test]
     fn seeded_storage_matches_reference_for_existing_and_new_accounts() {
         let blobs: Value = serde_json::from_str(include_str!(
             "../src/tests/data/conformance/txn/fixtures/seeded-storage-usage.blobs.json"

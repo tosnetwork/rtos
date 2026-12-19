@@ -12,6 +12,12 @@ transaction.
 With `--fixture`, it also writes the `local-network-blocks` txn family: every
 ordinary transaction and every transaction of a key block, plus the first
 block's transactions. The full window stays as evidence.
+
+With `--variants DIR` instead of `--replay`/`--capture`, the input is the
+output of `local_network_txn_variants`: contexts built on the window's real
+accounts that the window does not contain. Every one must have identical
+reference effects, and `--fixture` writes them all as the
+`local-network-variants` family.
 """
 
 import argparse
@@ -23,6 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FAMILY = "local-network-blocks"
+VARIANTS_FAMILY = "local-network-variants"
 
 
 def expand(context, blobs):
@@ -33,11 +40,105 @@ def expand(context, blobs):
     return out
 
 
+def reference_effects(cli, contexts):
+    wire = "".join(json.dumps(context) + "\n" for context in contexts)
+    result = subprocess.run(
+        [cli, "txn"], input=wire, capture_output=True, text=True, check=True
+    )
+    effects = [json.loads(line) for line in result.stdout.splitlines()]
+    if len(effects) != len(contexts):
+        raise SystemExit("reference returned a different number of effects")
+    return effects
+
+
+def write_family(fixture, lines, used):
+    for key, value in used.items():
+        if hashlib.sha256(base64.b64decode(value)).hexdigest() != key:
+            raise SystemExit(f"blob {key} does not match its content")
+    fixture.write_text("\n".join(lines) + "\n")
+    sidecar = fixture.with_name(fixture.name[: -len(".jsonl")] + ".blobs.json")
+    sidecar.write_text(json.dumps(used, sort_keys=True, indent=0) + "\n")
+    return sidecar
+
+
+def check_variants(args, cli, revision):
+    rows = [json.loads(line) for line in (args.variants / "contexts.jsonl").open()]
+    blobs = json.loads((args.variants / "contexts.blobs.json").read_text())
+    summary = json.loads((args.variants / "summary.json").read_text())
+    if not rows or summary["variants"] != len(rows):
+        raise SystemExit("the variants summary does not match its rows")
+    effects = reference_effects(cli, [expand(row["context"], blobs) for row in rows])
+    mismatches = [
+        {"id": row["id"], "rust": row["effects"], "reference": effect}
+        for row, effect in zip(rows, effects, strict=True)
+        if effect != row["effects"]
+    ]
+    report = {
+        "reference_commit": revision,
+        "variants": len(rows),
+        "identical_to_reference": len(rows) - len(mismatches),
+        "variant_combinations": summary["variant_combinations"],
+        "combinations_not_in_the_window": summary["combinations_not_in_the_window"],
+        "mismatches": mismatches,
+    }
+    args.report.write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps({k: v for k, v in report.items() if k != "mismatches"}))
+    if mismatches:
+        raise SystemExit(f"{len(mismatches)} variants differ from the reference")
+    if args.fixture is None:
+        return
+    used = {}
+    lines = []
+    for row in rows:
+        for value in row["context"].values():
+            if isinstance(value, dict) and "blob" in value:
+                used[value["blob"]] = blobs[value["blob"]]
+        phases = row["phases"]
+        lines.append(
+            json.dumps(
+                {
+                    "context": row["context"],
+                    "effects": row["effects"],
+                    "metadata": {
+                        "family": VARIANTS_FAMILY,
+                        "fixture_id": row["id"],
+                        "harness": "txn",
+                        "harness_version": 1,
+                        "note": f"{row['note']}. Phases: "
+                        + ", ".join(
+                            f"{k}={v if isinstance(v, str) else json.dumps(v)}"
+                            for k, v in sorted(phases.items())
+                        ),
+                        "reference_commit": revision,
+                        "source": "local-network-variant",
+                    },
+                },
+                sort_keys=True,
+            )
+        )
+    sidecar = write_family(args.fixture, lines, used)
+    provenance = {
+        "family": VARIANTS_FAMILY,
+        "cases": len(rows),
+        "base": "configuration, accounts, block time, logical time and seed of "
+        "real transactions in the local-network-blocks window",
+        "variant_combinations": summary["variant_combinations"],
+        "combinations_not_in_the_window": summary["combinations_not_in_the_window"],
+        "reference_commit": revision,
+        "fixture_sha256": hashlib.sha256(args.fixture.read_bytes()).hexdigest(),
+        "blob_sidecar_sha256": hashlib.sha256(sidecar.read_bytes()).hexdigest(),
+    }
+    args.fixture.with_name(
+        args.fixture.name[: -len(".jsonl")] + ".provenance.json"
+    ).write_text(json.dumps(provenance, indent=2) + "\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference-cli", type=Path, required=True)
-    parser.add_argument("--replay", type=Path, required=True)
-    parser.add_argument("--capture", type=Path, required=True)
+    parser.add_argument("--replay", type=Path)
+    parser.add_argument("--capture", type=Path)
+    parser.add_argument("--variants", type=Path)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--fixture", type=Path)
     args = parser.parse_args()
@@ -48,6 +149,13 @@ def main():
         parser.error(f"requires the clean {revision} native reference CLI")
     if args.report.exists() or (args.fixture and args.fixture.exists()):
         parser.error("report and fixture must be new files")
+    if args.variants is not None:
+        if args.replay is not None or args.capture is not None:
+            parser.error("--variants excludes --replay and --capture")
+        check_variants(args, cli, revision)
+        return
+    if args.replay is None or args.capture is None:
+        parser.error("--replay and --capture are required without --variants")
 
     rows = [json.loads(line) for line in (args.replay / "contexts.jsonl").open()]
     blobs = json.loads((args.replay / "contexts.blobs.json").read_text())

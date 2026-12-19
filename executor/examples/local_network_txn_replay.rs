@@ -47,7 +47,7 @@ fn tree_cell(node: &Value, depth: usize) -> Result<Cell> {
     for child in refs {
         builder.checked_append_reference(tree_cell(child, depth + 1)?)?;
     }
-    Ok(builder.into_cell()?)
+    builder.into_cell()
 }
 
 fn parse_hash(text: &str) -> Result<UInt256> {
