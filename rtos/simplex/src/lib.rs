@@ -149,6 +149,8 @@
 // ======================================================================
 // Crate-private module tree, the public `utils` module, and the
 // crate-internal `#[cfg(test)]` test module.
+#[cfg(any(test, feature = "isolated-consensus-signing"))]
+mod adversary_test_control;
 mod block;
 mod candidate_book;
 mod candidate_controller;

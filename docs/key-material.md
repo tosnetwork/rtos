@@ -156,6 +156,7 @@ private bytes, a seed or a key file:
 | `rtos/bin/interop_validator_prepare.rs` | public test seeds derived from fixed labels (interop test tool) |
 | `rtos/catchain/src/utils.rs` | hex keys from a session replay log; no build writes one |
 | `rtos/consensus-common/src/utils.rs` | hex keys from a session replay log; no build writes one |
+| `rtos/simplex/src/adversary_test_control.rs` | public test seeds named by an adversary command (test feature only) |
 | `rtos/simplex/src/isolated_signing.rs` | consensus key files of the isolated signing test feature |
 | `rtos/simplex/src/isolated_signing/schedule.rs` | consensus key files of the isolated signing test feature |
 | `rtos/src/config.rs` | node configuration keys, the node vault and `engine.validator.importPrivateKey` |

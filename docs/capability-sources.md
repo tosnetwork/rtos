@@ -96,6 +96,8 @@ Every production function that calls a signing primitive.
 | `pq-consensus/src/store.rs::sign_config_vote` | As above, under the configuration-vote domain | `governance_votes_bind_the_original_cp34_and_current_key` |
 | `pq-consensus/src/store.rs::sign_election` | As above, under the election domain | `pq_stake_authorization_binds_the_applied_state_and_custody_schedule` |
 | `rtos/simplex/src/signing_coordinator.rs::sign` | `SessionSigner` and the journal bound by `SigningBinding`; a decision is journaled before it is signed | `custody_randomized_signatures_require_exact_journal_replay` |
+| `rtos/simplex/src/adversary_test_control.rs::sign_with` | Public deterministic test seeds named by an adversary test command; compiled only under `cfg(test)` or the `isolated-consensus-signing` test feature | `control_verifies_and_every_forgery_is_refused_by_the_session_check` |
+| `rtos/simplex/src/adversary_test_control.rs::invalid_candidate` | The adversary test node's own public test seed, as above | `invalid_candidate_keeps_a_consistent_identity_and_leader_signature` |
 | `rtos/src/network/control/governance.rs::authorize_governance_vote` | Control permission, then the custodied key's membership in the validator set of the last applied masterchain state | `governance_votes_bind_the_original_cp34_and_current_key` |
 | `rtos/src/network/control.rs::authorize_pq_stake` | Control permission, the last applied masterchain state and the local custody schedule | `pq_stake_authorization_requires_an_applied_state_and_local_custody` |
 | `rtos/src/network/control.rs::process_sign_data` | Control permission and a key held in the node's own key ring | `clients_without_permissions_are_forbidden` |
