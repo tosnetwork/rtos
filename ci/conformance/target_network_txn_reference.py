@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-VARIANTS = ("authentic", "control-without-bounce-body", "control-previous-version")
+VARIANTS = ("authentic", "control-without-bounce-body", "control-earlier-version")
 
 
 def main():
