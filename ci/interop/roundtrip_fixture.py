@@ -145,6 +145,7 @@ class RoundtripDeployment:
         self.funding_ready = asyncio.Event()
         self.receipts = self.evidence = self.verified = None
         self.last_checkpoint = None
+        self.handles = None
         self.attempts = 0
         self.next_attempt = 0.0
 
@@ -287,11 +288,21 @@ class RoundtripDeployment:
                         ],
                         deadline,
                     )
+                    # A later phase reuses both wallets for follow-up traffic.
+                    self.handles = {
+                        "client": client,
+                        "routes": [
+                            ("mc-to-wc", wallet, blueprint, tos("0.01")),
+                            ("wc-to-mc", source, target_blueprint, tos("0.001")),
+                        ],
+                        "wallet": wallet,
+                        "tos": tos,
+                    }
                     self.receipts = receipts
                     return
                 await asyncio.sleep(0.2)
 
-    async def traffic(self, client, routes, deadline):
+    async def traffic(self, client, routes, deadline, label="traffic"):
         """Repeat both cross-workchain transfers, one confirmed send at a time.
 
         Each send is one external message to a wallet that emits one internal
@@ -306,7 +317,7 @@ class RoundtripDeployment:
         started = time.time()
         async with asyncio.timeout_at(deadline):
             for index in range(rounds):
-                for label, sender, blueprint, amount in routes:
+                for route, sender, blueprint, amount in routes:
                     seqno = await wallet_seqno(client, sender.address, deadline)
                     await sender.deploy(blueprint, amount, seqno)
                     while await wallet_seqno(client, sender.address, deadline) == seqno:
@@ -314,14 +325,14 @@ class RoundtripDeployment:
                     sends.append(
                         {
                             "round": index,
-                            "route": label,
+                            "route": route,
                             "source": sender.address.to_str(False),
                             "destination": blueprint.address.to_str(False),
                             "seqno": seqno,
                         }
                     )
         write(
-            self.root / "traffic.json",
+            self.root / f"{label}.json",
             {
                 "rounds": rounds,
                 "sends": sends,

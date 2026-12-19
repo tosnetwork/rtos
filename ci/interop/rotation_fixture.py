@@ -9,11 +9,16 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-from cpp_baseline import configure_auth_namespace, require_cpp_baseline
+from cpp_baseline import (
+    V17_CPP_REVISIONS,
+    configure_auth_namespace,
+    require_cpp_baseline,
+)
 
 sys.dont_write_bytecode = True
 from mixed_matrix import (
@@ -867,6 +872,46 @@ def install_successor(module, nodes, profile):
     return original
 
 
+def signing_ledger_required(profile):
+    """The v17 references refuse to sign with a validator whose signing
+    history is unknown until a later fence block, and then only in sessions
+    more than two catchain counters above it. A successor that joins at the
+    first rotation would therefore never sign in its first session."""
+    return profile["global_version"] == 17 and profile["cpp_revision"] in V17_CPP_REVISIONS
+
+
+def successor_ceremony(network, node, genesis):
+    """Create a native successor's signing ledger as one that has never
+    signed, starting at this Genesis, before its first start. The successor
+    identities are created for this isolated Genesis and have signed nothing
+    else, which is the condition under which the reference's production key
+    tool permits this ceremony. Initial members receive the same ceremony
+    from the test framework; it covers genesis validators only."""
+    held = node.pq_initial_validator
+    if held is None or node.is_initial_validator:
+        raise RuntimeError("The successor ceremony is for a noninitial PQ validator")
+    command = [
+        str(network.install.pq_consensus_key_exe),
+        "init-signing-ledger",
+        "--genesis-ceremony",
+        str(node._directory),
+        held.validator_id.hex(),
+        genesis.masterchain.root_hash.hex(),
+        genesis.masterchain.file_hash.hex(),
+    ]
+    result = subprocess.run(
+        command, capture_output=True, text=True, check=False, timeout=60
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"Successor signing ledger ceremony failed: {result.stderr.strip()}")
+    return {
+        "validator_id": held.validator_id.hex(),
+        "zerostate_root_hash": genesis.masterchain.root_hash.hex(),
+        "zerostate_file_hash": genesis.masterchain.file_hash.hex(),
+        "receipt": result.stdout.strip(),
+    }
+
+
 async def run(args, profile, root, artifacts):
     sys.path.insert(0, str(args.snapshot / "source/test/tostester/src"))
     import tostester.zerostate as genesis_module
@@ -877,6 +922,7 @@ async def run(args, profile, root, artifacts):
     from tostester.network import Network, StartOptions, _write_model
 
     used, endpoints, nodes = set(), [], []
+    ceremonies = {}
     rust_nodes, cpp_started, lite_configs = [], [], []
     propagation_receiver = None
     first_intent_cut = None
@@ -893,7 +939,8 @@ async def run(args, profile, root, artifacts):
     ) as network:
         config = network.config
         configure_auth_namespace(config, profile)
-        config.global_id, config.global_version = profile["global_id"], 16
+        config.global_id = profile["global_id"]
+        config.global_version = profile["global_version"]
         config.genesis_time = profile["genesis_time"]
         config.genesis_wallet_seed = hashlib.sha256(
             profile["wallet_seed_label"].encode()
@@ -1100,6 +1147,9 @@ async def run(args, profile, root, artifacts):
                         )
                     )
                 else:
+                    if index not in INITIAL and signing_ledger_required(profile):
+                        ceremonies[str(index)] = successor_ceremony(network, node, genesis)
+                        write(root / "successor-ceremonies.json", ceremonies)
                     address = f"127.0.0.1:{reserve_port(socket.SOCK_STREAM, used)}"
                     environment = (
                         marked_environment(args.socket_mark_library)
@@ -2245,7 +2295,11 @@ def main():
     profile = json.loads(args.profile.read_text())
     if (
         profile["schema"] != 1
-        or profile["global_version"] != 16
+        or profile["global_version"] not in (16, 17)
+        or (
+            profile["global_version"] == 17
+            and profile["cpp_revision"] not in V17_CPP_REVISIONS
+        )
         or profile["initial_members"] != INITIAL
         or profile["successor_members"] != SUCCESSOR
     ):
