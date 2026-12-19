@@ -947,8 +947,8 @@ impl Overlay {
         let mut iter = None;
         let mut neighbour = self.known_peers.next(&mut iter);
         while let Some(node) = neighbour {
-            if root_adnl_ids.map_or(true, |root_adnl_ids| root_adnl_ids.contains(&node))
-                && relays.map_or(true, |relays| relays.contains(&node))
+            if root_adnl_ids.is_none_or(|root_adnl_ids| root_adnl_ids.contains(&node))
+                && relays.is_none_or(|relays| relays.contains(&node))
             {
                 count = count.saturating_add(1);
             }
