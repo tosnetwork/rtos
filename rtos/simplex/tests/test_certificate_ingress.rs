@@ -23,7 +23,7 @@ mod pq_support;
 
 use consensus_common::{
     BroadcastSource, ConsensusOverlayListener, ConsensusOverlayLogReplayListener,
-    ConsensusOverlayManager, ConsensusOverlayPtr, QueryResponseCallback,
+    ConsensusOverlayPtr, QueryResponseCallback,
 };
 use rtos_api::{
     ton::consensus::{
@@ -381,7 +381,7 @@ fn refused_certificate_variants_are_refused_at_live_ingress() {
         RUNNING.iter().map(|&i| transports[i].id().clone()).collect();
     let send = |cert: &CertificateBoxed| {
         let bytes = rtos_api::WireProfile::T0.serialize(cert).unwrap();
-        let payload = consensus_common::ConsensusCommonFactory::create_block_payload(bytes.into());
+        let payload = consensus_common::ConsensusCommonFactory::create_block_payload(bytes);
         for receiver in &receivers {
             overlay.send_message(receiver, &adversary, &payload, false);
         }

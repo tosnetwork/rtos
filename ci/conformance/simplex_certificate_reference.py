@@ -59,12 +59,24 @@ def build_probe(build, out, source, log):
             flags.append(arg)
         elif arg == "-isystem":
             flags += [arg, compile_args[index + 1]]
-    compile_command = [compiler, *flags, "-O1", "-c", str(source), "-o", str(out / "probe.o")]
+    compile_command = [
+        compiler,
+        *flags,
+        "-O1",
+        "-c",
+        str(source),
+        "-o",
+        str(out / "probe.o"),
+    ]
     subprocess.run(
         compile_command, cwd=build, stdout=log, stderr=subprocess.STDOUT, check=True
     )
     link_args = shlex.split(
-        next(line for line in commands if " -o validator-engine/validator-engine " in line)
+        next(
+            line
+            for line in commands
+            if " -o validator-engine/validator-engine " in line
+        )
     )
     libraries = [
         arg for arg in link_args if arg.endswith((".a", ".so")) or arg.startswith("-l")
@@ -75,7 +87,9 @@ def build_probe(build, out, source, log):
         if not lib.startswith("-l") and not (build / lib).exists()
     ]
     if missing:
-        raise SystemExit(f"build the native validator-engine first; missing {missing[:3]}")
+        raise SystemExit(
+            f"build the native validator-engine first; missing {missing[:3]}"
+        )
     link_command = [
         compiler,
         str(out / "probe.o"),
@@ -108,7 +122,9 @@ def generate_cases(out, log):
         "--exact",
     ]
     env = dict(os.environ, RTOS_NATIVE_CERTIFICATE_CASES=str(cases))
-    subprocess.run(command, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+    subprocess.run(
+        command, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT, check=True
+    )
     if not (cases / "probe-input.txt").exists():
         raise SystemExit("the Rust case generator wrote no cases")
     return cases, command
@@ -143,14 +159,20 @@ def main():
         compile_command, link_command = build_probe(build, out, source, log)
     probe_input = (cases_dir / "probe-input.txt").read_text()
     native = subprocess.run(
-        [str(out / "probe")], input=probe_input, capture_output=True, text=True, check=True
+        [str(out / "probe")],
+        input=probe_input,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout
     (out / "native.tsv").write_text(native)
     verdicts = [line.split("\t", 1) for line in native.splitlines()]
     fixture = json.loads((cases_dir / "cases.json").read_text())
     digests = certificate_digests(probe_input)
     names = [case["name"] for case in fixture["cases"]]
-    if [name for name, _ in verdicts] != names or [name for name, _ in digests] != names:
+    if [name for name, _ in verdicts] != names or [
+        name for name, _ in digests
+    ] != names:
         raise SystemExit("native verdicts do not follow the case list")
     for case, (_, verdict), (_, digest) in zip(fixture["cases"], verdicts, digests):
         case["certificate_sha256"] = digest
@@ -177,7 +199,9 @@ def main():
         "link_command": link_command,
     }
     (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    print(f"{len(names)} certificates: {accepted} accepted; fixture {receipt['fixture_sha256']}")
+    print(
+        f"{len(names)} certificates: {accepted} accepted; fixture {receipt['fixture_sha256']}"
+    )
 
 
 if __name__ == "__main__":
