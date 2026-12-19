@@ -61,6 +61,15 @@ continuations. The script lists the mnemonics of each target code that no
 vector code contains. The check is static, and the reference handler coverage
 gate covers execution.
 
+`target-contract-sources.json` maps each of these codes to its source,
+toolchain, accounts and deployment height. `target_contract_sources.py`
+rebuilds every FunC contract with the pinned toolchain at the first and last
+revisions that produce it, and requires the code hash. A Fift-assembled code
+must be present in the harness zero state that tostester generated from the
+named source. Every code found in the zero states and in the live accounts
+must have an entry, and every deployment must name an account that holds the
+code.
+
 Local `validate` regressions are discovered under
 `rtos/tests/data/conformance/validate`. The current native WC15 deployment
 candidate includes the five state proofs the native validator actually reads;

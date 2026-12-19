@@ -39,9 +39,7 @@ def mnemonics(lines: list[str]) -> set[str]:
     names = set()
     for line in lines:
         token = line.strip().split(" ", 1)[0].rstrip(",")
-        if token.startswith("}>") and token.endswith("<{"):
-            names.add(token)
-        elif MNEMONIC.match(token):
+        if token.startswith("}>") and token.endswith("<{") or MNEMONIC.match(token):
             names.add(token)
     return names
 
@@ -77,7 +75,9 @@ def disassemble(
                 result[name] = mnemonics(body)
             if run.returncode != 0:
                 if current is None:
-                    raise SystemExit(f"fift failed before any code: {run.stderr[-2000:]}")
+                    raise SystemExit(
+                        f"fift failed before any code: {run.stderr[-2000:]}"
+                    )
                 partial.add(current)
                 done = [path.name for path in batch].index(current)
                 pending = batch[done + 1 :] + pending

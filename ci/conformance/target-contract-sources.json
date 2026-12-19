@@ -1,0 +1,196 @@
+{
+ "description": "Source, toolchain and deployment of every contract code of the local TOS network (its zero state and its live accounts) and of the epoch-8 zero state. target_contract_sources.py rebuilds each code and checks this file.",
+ "toolchain": {
+  "revision": "298be03e35034100f0fa155f99f80365347f639b",
+  "func": "crypto/func: func -PS -o OUT smartcont/stdlib.fc smartcont/NAME.fc, run in crypto/ (the GenFif rule of crypto/CMakeLists.txt)",
+  "fift": "crypto/fift with crypto/fift/lib (Asm.fif) assembling the func output"
+ },
+ "zero_states": {
+  "local": {
+   "file": "rtos/src/tests/static/target-network-local/zerostate.boc",
+   "root_hash": "WCIZX65RGA7G+3ngDW6c8ko3z/xakDf+y+DPmaXIo1o="
+  },
+  "epoch8": {
+   "file": "rtos/src/tests/static/target-network-epoch8/zerostate.boc"
+  },
+  "harness": {
+   "file": "rtos/src/tests/static/target-network-local/harness-zerostate.boc",
+   "note": "Generated from tostester at the toolchain revision by ci/interop/testnet-v17-local-network.json"
+  }
+ },
+ "codes": [
+  {
+   "code_hash": "babebe93ee699d0f43a5719e5cb5bb379151d7e8bccdca654838a83cabed01ca",
+   "name": "simple wallet",
+   "source": "test/tostester/src/tostester/zerostate.py, SmartContract #1 (Fift assembler)",
+   "build": "fift",
+   "rebuilt_in": "harness",
+   "deployments": [
+    {
+     "network": "local",
+     "account": "-1:0000000000000000000000000000000000000000000000000000000000000000",
+     "height": "zero state"
+    },
+    {
+     "network": "local",
+     "account": "-1:AEDF66A88C5B00077ACB4E16386CD2AC0B19B879F5E9A9AB2DACA889B87B23C5",
+     "height": "executing in the replayed window MC 2240000-2242999"
+    },
+    {
+     "network": "local",
+     "account": "-1:39DB310A7852ED72302016CCC829CBBD8D59D99ED3057775C851DF8862F634FE",
+     "height": "executing in the replayed window MC 2240000-2242999"
+    },
+    {
+     "network": "local",
+     "account": "-1:5AE558376AC154D29AAE9A518511181140B3749BE82ED54DD630EF24935A9F30",
+     "height": "executing in the replayed window MC 2240000-2242999"
+    },
+    {
+     "network": "local",
+     "account": "-1:ED664791E534BC0CC3689AEA5CBD22CD448C98B9E447EE07C1C54BD99A9C1C77",
+     "height": "executing in the replayed window MC 2240000-2242999"
+    },
+    {
+     "network": "local",
+     "account": "-1:F91CEDA762C4B23678E399670F7709BB5ACEA500225ADF508409FFAE1CB00716",
+     "height": "executing in the replayed window MC 2240000-2242999"
+    }
+   ]
+  },
+  {
+   "code_hash": "45910e27fe37d8dcf1fac777ebb3bda38ae1ea8389f81bfb1bc0079f3f67ef5b",
+   "name": "tick contract",
+   "source": "test/tostester/src/tostester/zerostate.py, SmartContract #3 (Fift assembler)",
+   "build": "fift",
+   "rebuilt_in": "harness",
+   "deployments": [
+    {
+     "network": "local",
+     "account": "-1:04F64C6AFBFF3DD10D8BA6707790AC9670D540F37A9448B0337BAA6A5A92ACAC",
+     "height": "zero state"
+    }
+   ]
+  },
+  {
+   "code_hash": "2443fc61ec785486fb6396d5ac9fabb08e4e312f91e5028c9c7bbd2ce9b35298",
+   "name": "elector",
+   "source": "crypto/smartcont/elector-code.fc",
+   "build": "func",
+   "revisions": {
+    "first": "2833980f2",
+    "last": "100d5905b"
+   },
+   "deployments": [
+    {
+     "network": "local",
+     "account": "-1:3333333333333333333333333333333333333333333333333333333333333333",
+     "height": "zero state; replaced before MC 2240000"
+    }
+   ]
+  },
+  {
+   "code_hash": "62347d11f0297e197cd6494975602c20324dde86cb45ad6f057609a4dca0b8c9",
+   "name": "configuration",
+   "source": "crypto/smartcont/config-code.fc",
+   "build": "func",
+   "revisions": {
+    "first": "2833980f2",
+    "last": "100d5905b"
+   },
+   "deployments": [
+    {
+     "network": "local",
+     "account": "-1:5555555555555555555555555555555555555555555555555555555555555555",
+     "height": "zero state; replaced before MC 2240000"
+    }
+   ]
+  },
+  {
+   "code_hash": "c1163e2ea7c38e5efb0ae136d916e6464a809636d3b9fd7fef40ffab203d3f99",
+   "name": "elector",
+   "source": "crypto/smartcont/elector-code.fc",
+   "build": "func",
+   "revisions": {
+    "first": "00385413f",
+    "last": "298be03e"
+   },
+   "deployments": [
+    {
+     "network": "local",
+     "account": "-1:3333333333333333333333333333333333333333333333333333333333333333",
+     "height": "executing in the replayed window MC 2240000-2242999"
+    }
+   ]
+  },
+  {
+   "code_hash": "0832a7de3e0e31d0a8ef5570c269615254c670f25065b8bce67634494c447e03",
+   "name": "configuration",
+   "source": "crypto/smartcont/config-code.fc",
+   "build": "func",
+   "revisions": {
+    "first": "00385413f",
+    "last": "298be03e"
+   },
+   "deployments": [
+    {
+     "network": "local",
+     "account": "-1:5555555555555555555555555555555555555555555555555555555555555555",
+     "height": "executing in the replayed window MC 2240000-2242999"
+    }
+   ]
+  },
+  {
+   "code_hash": "fe2025c6d5dbb9682baaab2ddb27361f3691f4fb7f9c3e7b486fd64694d706a8",
+   "name": "elector",
+   "source": "crypto/smartcont/elector-code.fc",
+   "build": "func",
+   "revisions": {
+    "first": "117bb8003",
+    "last": "73cdaeb48"
+   },
+   "deployments": [
+    {
+     "network": "epoch8",
+     "account": "-1:3333333333333333333333333333333333333333333333333333333333333333",
+     "height": "zero state"
+    }
+   ]
+  },
+  {
+   "code_hash": "0a529a33313678a4f7751afc87591b757328c37f2ad53b97f02241915d8fb42b",
+   "name": "configuration",
+   "source": "crypto/smartcont/config-code.fc",
+   "build": "func",
+   "revisions": {
+    "first": "117bb8003",
+    "last": "73cdaeb48"
+   },
+   "deployments": [
+    {
+     "network": "epoch8",
+     "account": "-1:5555555555555555555555555555555555555555555555555555555555555555",
+     "height": "zero state"
+    }
+   ]
+  },
+  {
+   "code_hash": "5829bd66ea5884eef70788d0609acad76af5c418aed2fc17709def2224cf9164",
+   "name": "wallet v3",
+   "source": "crypto/smartcont/wallet3-code.fc",
+   "build": "func",
+   "revisions": {
+    "first": "298be03e",
+    "last": "298be03e"
+   },
+   "deployments": [
+    {
+     "network": "epoch8",
+     "account": "-1:1111111111111111111111111111111111111111111111111111111111111111",
+     "height": "zero state"
+    }
+   ]
+  }
+ ],
+ "note": "revisions: the first and last commit up to the toolchain revision whose source rebuilds the code. A replacement height before the retained history window is bounded, not exact: the liteservers no longer serve those states."
+}
