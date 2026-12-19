@@ -7421,10 +7421,16 @@ impl ValidateQuery {
         // run_tasks lets a synchronous queue error hide it.
         Self::check_descr_augmentations(&base)?;
         Self::precheck_value_flow(&base)?;
-        let mut tasks = vec![];
+        // Native validation finishes the account update and account block
+        // prechecks before it reads the message queue difference. Running them
+        // as a phase of their own keeps a queue error from hiding an account
+        // error (a candidate with a removed or altered account block).
+        let mut account_tasks = vec![];
         let b = base.clone();
-        Self::add_task(&mut tasks, move || Self::precheck_account_updates(b));
-        Self::precheck_account_transactions(base.clone(), &mut tasks)?;
+        Self::add_task(&mut account_tasks, move || Self::precheck_account_updates(b));
+        Self::precheck_account_transactions(base.clone(), &mut account_tasks)?;
+        self.run_tasks(account_tasks).await?;
+        let mut tasks = vec![];
         let post_cleanup_size = self.precheck_message_queue_update(base.clone(), &manager).await?;
         Self::unpack_dispatch_queue_update(base.clone(), &manager, post_cleanup_size)?;
 
