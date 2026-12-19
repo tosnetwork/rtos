@@ -24,6 +24,7 @@
     "roundtrip_fixture.py",
     "role_matrix_fixture.py",
     "adversary_fixture.py",
+    "governance_fixture.py",
     "weighted_group_fixture.py"
   ],
   "scenarios": [
@@ -563,6 +564,15 @@
       "id": "adversary-matrix-mixed",
       "driver": "adversary_fixture.py",
       "scope": "2 C++ / 2 Rust, 20/30/25/15 weights, Rust member 3 adversarial (test feature only): forged certificates (below quorum, repeated, impersonated, swapped, outsider, other session, other slot) refused by both C++ nodes and the honest Rust member with a valid control accepted; notarization certificate before its candidate resolved and finalized; slow signature verification with late leader-signed invalid blocks rejected and their window skipped; partition, whole-loopback loss/duplicate/reorder and leader exit keep authenticated finality. Run via mixed_matrix.py with testnet-v17-adversary-matrix.json",
+      "depends_on": [
+        "matrix4-cpp2"
+      ],
+      "execution": "unintegrated"
+    },
+    {
+      "id": "governance-config-change-mixed",
+      "driver": "governance_fixture.py",
+      "scope": "2 C++ / 2 Rust, 35/35/10/10 weights with one-round config voting: after the roundtrip and repeated cross-workchain traffic, the genesis wallet proposes doubled ConfigParam 25 forwarding prices and forwards both native members' create-proposal-vote bodies; the live value switches in a masterchain key block and the same transfers continue under it. cross_validation_matrix.py then validates every finalized candidate, and corrupted key and post-switch candidates, with both implementations. Run via mixed_matrix.py --deploy-roundtrip --roundtrip-traffic N --config-change with testnet-v17-governance.json",
       "depends_on": [
         "matrix4-cpp2"
       ],
