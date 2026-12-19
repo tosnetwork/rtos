@@ -7,6 +7,7 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 pub mod app_config;
+pub mod auth_level;
 pub mod clap_utils;
 pub mod clock;
 pub mod log;

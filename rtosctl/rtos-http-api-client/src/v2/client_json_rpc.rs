@@ -15,6 +15,7 @@ use anyhow::Context;
 use base64::Engine;
 use common::{
     app_config::{EndpointTimeouts, FreshnessConfig},
+    auth_level::{AuthLevel, Executor, Leveled},
     clock::{Clock, SystemClock},
 };
 use rtos_block::{Cell, ConfigParamEnum, MsgAddressInt, read_boc};
@@ -346,7 +347,11 @@ impl ClientJsonRpc {
         Ok(())
     }
 
-    pub async fn get_config_param_cell(&self, param_id: u32) -> anyhow::Result<Cell> {
+    /// JSON-RPC answers carry no proof: every value this client returns is
+    /// the endpoint's claim, at the downloaded level, or the endpoint's
+    /// execution result. A caller that needs a proven value gets
+    /// `AuthFailure::Unauthenticatable` from `Leveled::require_proof`.
+    pub async fn get_config_param_cell(&self, param_id: u32) -> anyhow::Result<Leveled<Cell>> {
         let json_params: serde_json::Value = serde_json::json!({
             "config_id": param_id,
         });
@@ -366,21 +371,26 @@ impl ClientJsonRpc {
             .ok_or_else(|| anyhow::anyhow!(r#"missing "config.bytes" string"#))?;
 
         let boc = base64::engine::general_purpose::STANDARD.decode(b64)?;
-        read_boc(boc)?
+        let cell = read_boc(boc)?
             .withdraw_single_root()
-            .with_context(|| format!("config param {} BOC root", param_id))
+            .with_context(|| format!("config param {} BOC root", param_id))?;
+        Ok(Leveled::downloaded(cell))
     }
 
-    pub async fn get_config_param(&self, param_id: u32) -> anyhow::Result<ConfigParamEnum> {
-        let cell = self.get_config_param_cell(param_id).await?;
-        ConfigParamEnum::construct_from_cell_and_number(cell, param_id)
-            .context("parse config param cell")
+    pub async fn get_config_param(
+        &self,
+        param_id: u32,
+    ) -> anyhow::Result<Leveled<ConfigParamEnum>> {
+        self.get_config_param_cell(param_id).await?.try_map(|cell| {
+            ConfigParamEnum::construct_from_cell_and_number(cell, param_id)
+                .context("parse config param cell")
+        })
     }
 
     pub async fn run_get_method(
         &self,
         args: &RunGetMethodParams,
-    ) -> anyhow::Result<RunGetMethodRes> {
+    ) -> anyhow::Result<Leveled<RunGetMethodRes>> {
         let json_params = serde_json::json!(args);
         let json_params_str = json_params.to_string();
         let res = self.json_rpc("runGetMethod", json_params).await.map_err(|e| {
@@ -389,7 +399,7 @@ impl ClientJsonRpc {
 
         let run_get_method_res = serde_json::from_value::<RunGetMethodRes>(res)?;
 
-        Ok(run_get_method_res)
+        Ok(Leveled::new(run_get_method_res, AuthLevel::Executed { by: Executor::Endpoint }))
     }
 
     pub async fn send_boc(&self, boc: &Vec<u8>) -> anyhow::Result<()> {
@@ -407,7 +417,7 @@ impl ClientJsonRpc {
     pub async fn get_extended_address_information(
         &self,
         address: &MsgAddressInt,
-    ) -> anyhow::Result<GetExtendedAddressInformationRes> {
+    ) -> anyhow::Result<Leveled<GetExtendedAddressInformationRes>> {
         let json_params = serde_json::json!({
             "address": address.to_string(),
         });
@@ -424,13 +434,13 @@ impl ClientJsonRpc {
         let get_extended_address_information_res =
             serde_json::from_value::<GetExtendedAddressInformationRes>(res)?;
 
-        Ok(get_extended_address_information_res)
+        Ok(Leveled::downloaded(get_extended_address_information_res))
     }
 
     pub async fn get_address_information(
         &self,
         address: &MsgAddressInt,
-    ) -> anyhow::Result<GetAddressInformationRes> {
+    ) -> anyhow::Result<Leveled<GetAddressInformationRes>> {
         let json_params = serde_json::json!({
             "address": address.to_string(),
         });
@@ -443,13 +453,13 @@ impl ClientJsonRpc {
             )
         })?;
         let address_info = serde_json::from_value::<GetAddressInformationRes>(res)?;
-        Ok(address_info)
+        Ok(Leveled::downloaded(address_info))
     }
 
     pub async fn get_wallet_information(
         &self,
         address: &MsgAddressInt,
-    ) -> anyhow::Result<GetWalletInformationRes> {
+    ) -> anyhow::Result<Leveled<GetWalletInformationRes>> {
         let json_params = serde_json::json!({
             "address": address.to_string(),
         });
@@ -462,30 +472,30 @@ impl ClientJsonRpc {
             )
         })?;
         let wallet_info = serde_json::from_value::<GetWalletInformationRes>(res)?;
-        Ok(wallet_info)
+        Ok(Leveled::downloaded(wallet_info))
     }
 
-    pub async fn get_masterchain_info(&self) -> anyhow::Result<GetMasterchainInfoRes> {
+    pub async fn get_masterchain_info(&self) -> anyhow::Result<Leveled<GetMasterchainInfoRes>> {
         let res = self
             .json_rpc("getMasterchainInfo", serde_json::json!({}))
             .await
             .context("getMasterchainInfo")?;
-        Ok(serde_json::from_value::<GetMasterchainInfoRes>(res)?)
+        Ok(Leveled::downloaded(serde_json::from_value::<GetMasterchainInfoRes>(res)?))
     }
 
     pub async fn get_block_header(
         &self,
         block_id: &BlockIdExt,
-    ) -> anyhow::Result<GetBlockHeaderRes> {
+    ) -> anyhow::Result<Leveled<GetBlockHeaderRes>> {
         let params = serde_json::to_value(block_id).context("serialize BlockIdExt")?;
         let res = self.json_rpc("getBlockHeader", params).await.context("getBlockHeader")?;
-        Ok(serde_json::from_value::<GetBlockHeaderRes>(res)?)
+        Ok(Leveled::downloaded(serde_json::from_value::<GetBlockHeaderRes>(res)?))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ClientJsonRpc, is_endpoints_stale, is_endpoints_unreachable};
+    use super::{AuthLevel, ClientJsonRpc, Executor, is_endpoints_stale, is_endpoints_unreachable};
     use base64::Engine;
     use common::{
         app_config::{EndpointTimeouts, FreshnessConfig},
@@ -608,6 +618,60 @@ mod tests {
         );
         bad_server_handle.await.expect("bad server task");
         server_handle.await.expect("server task");
+    }
+
+    /// A JSON-RPC answer carries no proof: a get-method result is the
+    /// endpoint's execution and a header is downloaded, and requiring a proof
+    /// of either reports it as not authenticatable rather than returning it.
+    #[tokio::test]
+    async fn json_rpc_answers_are_never_proven() {
+        use common::auth_level::AuthFailure;
+        let count = Arc::new(AtomicUsize::new(0));
+        let (url, handle) = spawn_jsonrpc_ok_server(
+            serde_json::json!({"gas_used": 1, "stack": [], "exit_code": 0}),
+            count.clone(),
+        )
+        .await;
+        let client = ClientJsonRpc::connect_many(
+            vec![(url, None)],
+            None,
+            EndpointTimeouts::default(),
+            FreshnessConfig::disabled(),
+        )
+        .expect("client");
+        let params = crate::v2::data_models::RunGetMethodParams {
+            address: "0:00".to_owned(),
+            method_id: "seqno".to_owned(),
+            stack: None,
+            seqno: None,
+        };
+        let result = client.run_get_method(&params).await.expect("run_get_method");
+        assert_eq!(result.level(), &AuthLevel::Executed { by: Executor::Endpoint });
+        assert!(matches!(result.require_proof(), Err(AuthFailure::Unauthenticatable { .. })));
+        handle.await.expect("server task");
+
+        let (url, handle) =
+            spawn_jsonrpc_ok_server(serde_json::json!({"gen_utime": 5}), count.clone()).await;
+        let client = ClientJsonRpc::connect_many(
+            vec![(url, None)],
+            None,
+            EndpointTimeouts::default(),
+            FreshnessConfig::disabled(),
+        )
+        .expect("client");
+        let id = crate::v2::data_models::BlockIdExt {
+            r#type: String::new(),
+            workchain: -1,
+            shard: i64::MIN,
+            seqno: 1,
+            root_hash: vec![0; 32],
+            file_hash: vec![0; 32],
+        };
+        let header = client.get_block_header(&id).await.expect("get_block_header");
+        assert_eq!(header.level(), &AuthLevel::Downloaded);
+        assert!(matches!(header.require_final(), Err(AuthFailure::Unauthenticatable { .. })));
+        handle.await.expect("server task");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
