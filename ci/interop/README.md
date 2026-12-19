@@ -226,6 +226,45 @@ the reference revision. Run it against that revision's generated TL headers,
 `tl-utils`, `tl_api`, and `tdutils` libraries when updating the fixtures; retain
 the exact compiler command and library hashes with the run evidence.
 
+## Private observer and Plumtree follower
+
+`testnet-v17-private-observer.json` declares four members with three
+workchain validators and Simplex protocol version 2. Each workchain session
+therefore has one total-set member outside its committee, which joins the
+session's private overlay as an observer. The frozen Genesis selects member 1
+as the observer of the first workchain session, so `--cpp-count 1` makes that
+observer a Rust node and `--cpp-count 2` makes it the native node (control).
+The driver also starts one Rust full node that is in no validator set. A
+validator advertises that it does not receive Plumtree broadcasts, as the
+reference original sender does, so without such a node public and fast-sync
+Plumtree carriers have no receiver.
+
+```sh
+"$CPP_PYTHON" ci/interop/mixed_matrix.py \
+  --snapshot "$CPP_SNAPSHOT" --genesis-profile ci/interop/testnet-v17-private-observer.json \
+  --cpp-count 1 --rust-node "$RUST_NODE" --validator-preparer "$VALIDATOR_PREPARER" \
+  --block-checker "$BLOCK_CHECKER" --rust-revision "$RUST_REVISION" \
+  --verify-certificates --verify-workchain --masterchain-creator-history \
+  --output "$FRESH_OUTPUT" --timeout 240
+```
+
+Besides all four masterchain creators and matching masterchain and workchain
+states on every endpoint, the run requires `private-observer.json` to show:
+
+- a Rust member that created an observer group for a workchain session it was
+  not provisioned to sign;
+- candidates received from the private overlay in that session;
+- at least two natively checked workchain blocks that the observer group
+  accepted as final (`state_resolver_cache.prune_finalized`); none of them
+  created by the observer;
+- Plumtree carriers published by that member;
+- Plumtree deliveries on the follower, which also reached a masterchain block
+  that every validator endpoint reported.
+
+The node log keeps Plumtree deliveries and sends at debug level under the
+`plumtree` target. Attributing each delivery to a native or Rust source is
+not part of this check.
+
 ## Two-implementation network peers
 
 `net_peer/net-peer.cpp` runs the reference node's production ADNL, DHT, QUIC

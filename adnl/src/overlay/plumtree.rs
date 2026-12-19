@@ -339,6 +339,19 @@ struct Missing {
     active: BTreeSet<[u8; 32]>,
 }
 
+/// Diagnostic name of a Plumtree carrier.
+pub(crate) fn carrier_name(message: &Broadcast) -> &'static str {
+    match message {
+        Broadcast::Overlay_BroadcastPlumtreeSimple(_) => "simple",
+        Broadcast::Overlay_BroadcastPlumtreeFec(_) => "fec",
+        Broadcast::Overlay_BroadcastPlumtreeIHave(_) => "ihave",
+        Broadcast::Overlay_BroadcastPlumtreePrune(_) => "prune",
+        Broadcast::Overlay_BroadcastPlumtreeUseful(_) => "useful",
+        Broadcast::Overlay_BroadcastNotFound => "not-found",
+        _ => "other",
+    }
+}
+
 pub(crate) enum Action {
     Send { peer: [u8; 32], message: Broadcast },
     Query { peer: [u8; 32], key: PartKey, query: RepairPlumtreePart, answer_limit: usize },
