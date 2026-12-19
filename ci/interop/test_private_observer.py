@@ -185,6 +185,48 @@ class PrivateObserverTests(unittest.TestCase):
         native['observer_sessions']['1']['rust_led_blocks'] = 1
         self.assertFalse(complete_observer(native, PLAN))
 
+    def test_follower_meets_validators_at_any_sampled_head(self):
+        import tempfile
+
+        import mixed_matrix
+
+        def block(seqno):
+            return {'workchain': -1, 'shard': str(-(1 << 63)), 'seqno': seqno,
+                    'root_hash': f'R{seqno}', 'file_hash': f'F{seqno}'}
+
+        def info(seqno, state=None):
+            return {'last': block(seqno), 'state_root_hash': state or f'S{seqno}'}
+
+        heads = []
+        original = mixed_matrix.rpc
+        mixed_matrix.rpc = lambda endpoint, method: heads.pop(0)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                follower = {'directory': Path(directory), 'endpoint': 'follower'}
+                (follower['directory'] / 'node.log').write_text(
+                    'Plumtree overlay MC delivered 7 bytes from source R1\n')
+                rust = [{'directory': follower['directory']}]
+                validators = [{mixed_matrix.identity(block(s)): info(s) for s in (3, 6)},
+                              {mixed_matrix.identity(block(s)): info(s) for s in (3, 7)}]
+                heads[:] = [info(5), info(3), info(8), info(6, 'other')]
+                receipt = mixed_matrix.follower_receipt(follower, validators, rust, 0)
+                self.assertFalse(receipt['common_masterchain_block'])
+                receipt = mixed_matrix.follower_receipt(follower, validators, rust, 0)
+                self.assertEqual(receipt['common_masterchain_seqno'], 3)
+                # Now ahead of every validator sample, the follower still met
+                # them at MC3.
+                receipt = mixed_matrix.follower_receipt(follower, validators, rust, 0)
+                self.assertEqual(receipt['masterchain_seqno'], 8)
+                self.assertEqual(receipt['common_masterchain_seqno'], 3)
+                self.assertTrue(receipt['common_masterchain_block'])
+                # A block every validator saw, with another state root, does not count.
+                fresh = {'directory': follower['directory'], 'endpoint': 'follower'}
+                validators = [{mixed_matrix.identity(block(6)): info(6)}] * 2
+                receipt = mixed_matrix.follower_receipt(fresh, validators, rust, 0)
+                self.assertIsNone(receipt['common_masterchain_seqno'])
+        finally:
+            mixed_matrix.rpc = original
+
     def test_committed_profile_is_frozen_and_declared(self):
         value = json.loads(Path(__file__).with_name('testnet-v17-private-observer.json').read_text())
         self.assertEqual(private_observer_plan(value), PLAN)

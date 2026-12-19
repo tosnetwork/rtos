@@ -1331,12 +1331,28 @@ def follower_receipt(follower, observations, rust_nodes, cpp_count):
                 "attribution": attribution,
                 "rpc_error": str(error), "common_masterchain_block": None}
     last = identity(reply["last"])
-    common = all(last in items for items in observations)
+    # Each endpoint is sampled at its own moment, so the follower's current
+    # head is rarely one every validator endpoint was sampled at. Any head
+    # the follower reported counts once every validator endpoint reported
+    # the same block with the same state root.
+    seen = follower.setdefault("seen", {})
+    seen[last] = reply["state_root_hash"]
+    if len(seen) > 512:
+        del seen[next(iter(seen))]
+    common = [
+        key
+        for key, state in seen.items()
+        if all(
+            key in items and items[key]["state_root_hash"] == state
+            for items in observations
+        )
+    ]
     return {
         "plumtree_deliveries": len(PLUMTREE_DELIVERED.findall(text)),
         "attribution": attribution,
         "masterchain_seqno": last[2],
-        "common_masterchain_block": common,
+        "common_masterchain_block": bool(common),
+        "common_masterchain_seqno": max((key[2] for key in common), default=None),
     }
 
 
