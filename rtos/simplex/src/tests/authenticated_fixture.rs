@@ -73,6 +73,56 @@ pub fn runtime_on_network(
     new_catchain_ids: bool,
     global_id: i32,
 ) -> (Arc<AuthenticatedSessionRuntime>, crate::PrivateKey, crate::SessionOptions) {
+    runtime_with_main_set(
+        members,
+        total,
+        transport,
+        shard,
+        key_seqno,
+        new_catchain_ids,
+        global_id,
+        2,
+        7,
+    )
+}
+
+/// A protocol 2 runtime on `shard` whose committee is the whole main set
+/// `members`, at `catchain_seqno`. Quorum tests use it for committees of any
+/// size and to rotate one committee to another session.
+pub fn runtime_with_committee(
+    members: Vec<ValidatorDescr>,
+    shard: ShardIdent,
+    catchain_seqno: u32,
+) -> Arc<AuthenticatedSessionRuntime> {
+    let main = u16::try_from(members.len()).unwrap();
+    let transport = Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[0x71; 32]).unwrap();
+    let new_catchain_ids = ConsensusConfig::default().new_catchain_ids;
+    runtime_with_main_set(
+        members.clone(),
+        members,
+        transport,
+        shard,
+        0,
+        new_catchain_ids,
+        -239,
+        main,
+        catchain_seqno,
+    )
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn runtime_with_main_set(
+    members: Vec<ValidatorDescr>,
+    total: Vec<ValidatorDescr>,
+    transport: crate::PrivateKey,
+    shard: ShardIdent,
+    key_seqno: u32,
+    new_catchain_ids: bool,
+    global_id: i32,
+    main: u16,
+    catchain_seqno: u32,
+) -> (Arc<AuthenticatedSessionRuntime>, crate::PrivateKey, crate::SessionOptions) {
     let selected = SimplexConfig { protocol_version: 2, ..Default::default() };
     let selected_cell = selected.serialize().unwrap();
     let mut wrapper = BuilderData::new();
@@ -95,7 +145,7 @@ pub fn runtime_on_network(
     config.set_config(ConfigParamEnum::ConfigParam28(CatchainConfig::default())).unwrap();
     config
         .set_config(ConfigParamEnum::ConfigParam34(ConfigParam34 {
-            cur_validators: ValidatorSet::new(1, 100, 2, total).unwrap(),
+            cur_validators: ValidatorSet::new(1, 100, main, total).unwrap(),
         }))
         .unwrap();
     let runtime = Arc::new(
@@ -112,7 +162,7 @@ pub fn runtime_on_network(
             &config,
             SessionCoordinates {
                 shard: &shard,
-                catchain_seqno: 7,
+                catchain_seqno,
                 vertical_seqno: 0,
                 last_key_block_seqno: key_seqno,
                 new_catchain_ids,

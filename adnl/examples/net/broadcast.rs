@@ -331,6 +331,7 @@ async fn run_async(v: &Value, ordinary_broadcast_quic: bool) -> Result<Value> {
                     &data,
                 )
                 .await
+                .map(|_| ())
         } else if fec {
             nodes[0].broadcast_fec(&id, &tagged, None, uint(send, "flags")?).await.map(|_| ())
         } else {

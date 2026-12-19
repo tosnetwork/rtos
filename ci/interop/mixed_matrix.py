@@ -1124,10 +1124,10 @@ async def run(args, root, snapshot, artifacts):
                         expected_creators
                     ):
                         observer_receipts = private_observer_receipts(
-                            rust_nodes, workchain_checks, root
+                            rust_nodes, workchain_checks, root, cpp_nodes
                         )
                         observer_receipts["follower"] = follower_receipt(
-                            follower, observations
+                            follower, observations, rust_nodes, args.cpp_count
                         )
                         write(root / "private-observer.json", observer_receipts)
                     if (
@@ -1141,6 +1141,9 @@ async def run(args, root, snapshot, artifacts):
                                     if member != "follower"
                                 )
                                 and observer_receipts["follower"]["plumtree_deliveries"] > 0
+                                and attributed_follower(
+                                    observer_receipts["follower"], args.cpp_count
+                                )
                                 and observer_receipts["follower"]["common_masterchain_block"]
                                 if observer_plan is not None
                                 else set(workchain_creators) == set(expected_creators)
@@ -1306,30 +1309,86 @@ async def start_plumtree_follower(args, root, network, global_config, tcp_used, 
     }
 
 
-def follower_receipt(follower, observations):
-    """The follower received Plumtree broadcasts and reached a masterchain
-    block that every validator endpoint also reported."""
-    from private_observer import PLUMTREE_DELIVERED
+def follower_receipt(follower, observations, rust_nodes, cpp_count):
+    """The follower received Plumtree broadcasts, each attributed to the
+    native or Rust node that signed it, and reached a masterchain block that
+    every validator endpoint also reported."""
+    from private_observer import PLUMTREE_DELIVERED, attribute_deliveries
 
     text = (follower["directory"] / "node.log").read_text(errors="replace")
+    attribution = attribute_deliveries(
+        text,
+        [
+            (node["directory"] / "node.log").read_text(errors="replace")
+            for node in rust_nodes
+        ],
+        cpp_count,
+    )
     try:
         reply = rpc(follower["endpoint"], "getMasterchainInfo")
     except Exception as error:  # an unavailable endpoint keeps the loop open
         return {"plumtree_deliveries": len(PLUMTREE_DELIVERED.findall(text)),
+                "attribution": attribution,
                 "rpc_error": str(error), "common_masterchain_block": None}
     last = identity(reply["last"])
-    common = all(last in items for items in observations)
+    # Each endpoint is sampled at its own moment, so the follower's current
+    # head is rarely one every validator endpoint was sampled at. Any head
+    # the follower reported counts once every validator endpoint reported
+    # the same block with the same state root.
+    seen = follower.setdefault("seen", {})
+    seen[last] = reply["state_root_hash"]
+    if len(seen) > 512:
+        del seen[next(iter(seen))]
+    common = [
+        key
+        for key, state in seen.items()
+        if all(
+            key in items and items[key]["state_root_hash"] == state
+            for items in observations
+        )
+    ]
     return {
         "plumtree_deliveries": len(PLUMTREE_DELIVERED.findall(text)),
+        "attribution": attribution,
         "masterchain_seqno": last[2],
-        "common_masterchain_block": common,
+        "common_masterchain_block": bool(common),
+        "common_masterchain_seqno": max((key[2] for key in common), default=None),
     }
 
 
-def private_observer_receipts(rust_nodes, workchain_checks, root):
-    from private_observer import member_receipt
+def attributed_follower(receipt, cpp_count):
+    """Every follower delivery has a known signer, Rust-signed carriers
+    reached the follower and, with native validators, so did native-signed
+    ones."""
+    attribution = receipt["attribution"]
+    return (
+        attribution["unattributed"] == 0
+        and attribution["rust"] > 0
+        and (cpp_count == 0 or attribution["native"] > 0)
+    )
+
+
+def private_observer_receipts(rust_nodes, workchain_checks, root, cpp_nodes=()):
+    from private_observer import member_receipt, native_member_receipt
 
     receipts = {}
+    rust_logs = {
+        node["index"]: (node["directory"] / "node.log").read_text(errors="replace")
+        for node in rust_nodes
+    }
+    # Native member i is the i-th started native node.
+    for member, node in enumerate(cpp_nodes):
+        directory = Path(node._directory)
+        consensus = directory / "consensus"
+        session_logs = directory / "session-logs"
+        receipt = native_member_receipt(
+            member,
+            sorted(p.name for p in consensus.iterdir()) if consensus.is_dir() else [],
+            session_logs.read_text(errors="replace") if session_logs.is_file() else "",
+            rust_logs,
+        )
+        if receipt is not None:
+            receipts[str(member)] = receipt
     for node in rust_nodes:
         member = node["index"]
         prepared = json.loads(
@@ -1351,8 +1410,10 @@ def private_observer_receipts(rust_nodes, workchain_checks, root):
 
 
 def complete_observer(receipt, plan):
-    from private_observer import complete
+    from private_observer import complete, native_complete
 
+    if receipt is not None and receipt.get("language") == "cpp":
+        return native_complete(receipt, plan)
     return complete(receipt, plan)
 
 

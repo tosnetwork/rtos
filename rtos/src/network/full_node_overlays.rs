@@ -150,6 +150,10 @@ pub struct FullNodeOverlaysRouter {
     fast_sync_refresh_gate: std::sync::Mutex<
         Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
     >,
+    /// Test-only: fast-sync sends refused before they reach the transport,
+    /// standing in for a real send failure.
+    #[cfg(test)]
+    pub(crate) fail_fast_sync_sends: AtomicBool,
     monitor_min_split_for_fast_sync: AtomicU8,
     last_known_keyblock_id: tokio::sync::Mutex<Option<BlockIdExt>>,
     actual_monitor_min_split: AtomicU8,
@@ -248,6 +252,8 @@ impl FullNodeOverlaysRouter {
             fast_sync_retiring: Default::default(),
             #[cfg(test)]
             fast_sync_refresh_gate: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            fail_fast_sync_sends: AtomicBool::new(false),
             monitor_min_split_for_fast_sync: AtomicU8::new(0),
             last_known_keyblock_id: tokio::sync::Mutex::new(None),
             actual_monitor_min_split,

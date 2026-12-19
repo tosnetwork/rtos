@@ -131,6 +131,18 @@ impl Drop for BroadcastSubscription {
 pub use plumtree::{PlumtreeConfig, PlumtreeRefusal};
 pub mod records;
 
+/// Result of a local Plumtree publication accepted by the engine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlumtreePublication {
+    /// At least one eager or lazy carrier was handed to the transport.
+    Sent,
+    /// No member is eligible to receive Plumtree broadcasts, for example
+    /// because every peer signs DoNotReceivePlumtreeBroadcasts. As in the
+    /// reference overlay the publication is retained and delivered locally,
+    /// and forwarding to nobody completes it; there is nothing to retry.
+    NoEligibleReceiver,
+}
+
 const TARGET: &str = "overlay";
 const TARGET_BROADCAST: &str = "overlay_broadcast";
 
@@ -4222,6 +4234,10 @@ impl OverlayNode {
 
     /// `simple_id = None` selects FEC; a supplied ID selects the simple carrier.
     /// The supplied signer is a transport signer, independent of consensus keys.
+    ///
+    /// A publication with no eligible receiver is a completed no-op, as in
+    /// the reference overlay, and returns `NoEligibleReceiver`; only a refused
+    /// publication or a failed transport send is an error.
     pub async fn broadcast_plumtree(
         &self,
         overlay_id: &Arc<OverlayShortId>,
@@ -4230,7 +4246,7 @@ impl OverlayNode {
         flags: u32,
         simple_id: Option<[u8; 32]>,
         data: &[u8],
-    ) -> Result<()> {
+    ) -> Result<PlumtreePublication> {
         let overlay = self.get_overlay(overlay_id, "Plumtree broadcast to unknown overlay")?;
         let _lease = overlay.tasks.enter()?;
         // Without an explicit certificate the source's own one is attached.
@@ -4251,10 +4267,42 @@ impl OverlayNode {
             overlay.clock.unix_seconds(),
             Instant::now(),
         )?;
-        if !actions.iter().any(|action| matches!(action, plumtree::Action::Send { .. })) {
-            fail!("Plumtree publication has no outbound neighbour; retry after peer discovery");
+        // Receivers log the same source with each delivery, which lets a run
+        // attribute every delivery to the node that signed it.
+        log::debug!(
+            target: "plumtree",
+            "Plumtree overlay {} published {} bytes as source {}",
+            overlay.overlay_id,
+            data.len(),
+            signer.id()
+        );
+        let publication =
+            if actions.iter().any(|action| matches!(action, plumtree::Action::Send { .. })) {
+                PlumtreePublication::Sent
+            } else {
+                log::debug!(
+                    target: "plumtree",
+                    "Plumtree overlay {} publication has no eligible receiver",
+                    overlay.overlay_id
+                );
+                PlumtreePublication::NoEligibleReceiver
+            };
+        // As in the reference, the source also delivers its publication to its
+        // own consumer, fire-and-forget: a backlogged local consumer is not a
+        // failed publication and must not make the caller retry the sends.
+        let (local, remote): (Vec<_>, Vec<_>) = actions
+            .into_iter()
+            .partition(|action| matches!(action, plumtree::Action::Deliver { .. }));
+        let sent = overlay.execute_plumtree(remote).await;
+        if let Err(err) = overlay.execute_plumtree(local).await {
+            log::debug!(
+                target: "plumtree",
+                "Plumtree overlay {} local delivery of its own publication skipped: {err}",
+                overlay.overlay_id
+            );
         }
-        overlay.execute_plumtree(actions).await
+        sent?;
+        Ok(publication)
     }
 }
 

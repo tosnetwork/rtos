@@ -428,6 +428,7 @@ fn test_overlay_broadcast_send(ctx_test: &TestContext) {
 }
 
 #[test]
+#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding"]
 fn test_search_overlay_nodes() {
     let (ctx_test, _, _) = init_overlay_compatibility_test(
         "0.0.0.0:1",
@@ -441,6 +442,7 @@ fn test_search_overlay_nodes() {
 }
 
 #[test]
+#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding"]
 fn test_compatibility_overlay() {
     let (ctx_test, _, _) = init_overlay_compatibility_test(
         "0.0.0.0:1",
@@ -1227,6 +1229,7 @@ fn test_metric() {
 }
 
 #[test]
+#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding"]
 fn test_stop() {
     let ctx_test = init_overlay_simple_compatibility_test(
         "0.0.0.0:1",
