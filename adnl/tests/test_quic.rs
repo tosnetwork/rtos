@@ -2751,7 +2751,7 @@ fn test_quic_inbound_budgets_per_source() {
     init_test_log();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     rt.block_on(async {
-        const SERVER_PORT: u16 = 5960;
+        const SERVER_PORT: u16 = 7460;
         const BYTES_SHARE: usize = 64 << 10;
         let key = ed25519_generate_private_key().unwrap().to_bytes();
         let (_, cfg) = AdnlNodeConfig::from_ip_address_and_private_keys(
@@ -2783,7 +2783,7 @@ fn test_quic_inbound_budgets_per_source() {
         let sni = format!("{}.{}.adnl", &hex[..32], &hex[32..]);
 
         // Connections: two from this source, the third is refused.
-        let endpoints: Vec<_> = (0..3).map(|i| raw_client(&server, 5961 + i)).collect();
+        let endpoints: Vec<_> = (0..3).map(|i| raw_client(&server, SERVER_PORT + 1 + i)).collect();
         let first = endpoints[0].connect(server_bind, &sni).unwrap().await.unwrap();
         let second = endpoints[1].connect(server_bind, &sni).unwrap().await.unwrap();
         let third = tokio::time::timeout(
