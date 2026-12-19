@@ -727,7 +727,7 @@ async fn publication_recovery_replays_prepared_and_ready_acceptance() {
     }
 }
 
-fn spool_draft(
+pub(super) fn spool_draft(
     runtime: &consensus_common::session_runtime::AuthenticatedSessionRuntime,
     block: &BlockStuff,
     row: &serde_json::Value,
@@ -1142,7 +1142,7 @@ async fn publication_retired_transport_accepts_and_restored_authority_resumes_fr
     }
 }
 
-fn spool_pending_record(
+pub(super) fn spool_pending_record(
     runtime: &consensus_common::session_runtime::AuthenticatedSessionRuntime,
     draft: &consensus_common::finality_delivery::FinalizedDeliveryDraft,
 ) -> simplex::finality_delivery::PendingFinalityRecord {
