@@ -1224,7 +1224,7 @@ mod tests {
             assert!(named(&error), "{}: bounded: {error}", case.name);
             refused += 1;
         }
-        assert_eq!(refused, 16);
+        assert_eq!(refused, 19);
         Ok(())
     }
 }
