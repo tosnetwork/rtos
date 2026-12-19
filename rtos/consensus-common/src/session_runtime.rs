@@ -718,6 +718,7 @@ mod tests {
     }
 
     include!("session_runtime_bounded_tests.rs");
+    include!("session_runtime_admission_matrix_tests.rs");
 }
 
 include!("session_runtime_bounded.rs");
