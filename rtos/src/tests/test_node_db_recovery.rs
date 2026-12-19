@@ -215,6 +215,7 @@ async fn node_db_counter_wal_import_preserves_existing_dynamic_cells() -> Result
         global_config_path: root.join("global.json"),
         skip_validation: false,
         move_files: false,
+        binding_report_path: None,
     })
     .await?;
     verify(&db, root)?;

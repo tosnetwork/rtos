@@ -165,6 +165,82 @@ pub struct LastGroupState {
     pub shard_tops: Vec<BlockIdExt>,
 }
 
+fn block_id_json(id: &BlockIdExt) -> serde_json::Value {
+    serde_json::json!({
+        "workchain": id.shard().workchain_id(),
+        "shard": format!("{:016X}", id.shard().shard_prefix_with_tag()),
+        "seqno": id.seq_no(),
+        "root_hash": format!("{:X}", id.root_hash()),
+        "file_hash": format!("{:X}", id.file_hash()),
+    })
+}
+
+/// A JSON Lines record of what the import admitted, in admission order. Each
+/// group first lists its masterchain blocks, written only after their proofs
+/// authenticated, with the shard tops each one commits. It then lists every
+/// shard block the import bound to those tops, with the masterchain block it
+/// was bound to. A group whose shard blocks fail to bind leaves only its
+/// authenticated masterchain records, so the report shows the context that
+/// refused them.
+pub struct BindingReport {
+    writer: std::sync::Mutex<std::io::BufWriter<std::fs::File>>,
+}
+
+impl BindingReport {
+    pub fn create(path: &Path) -> Result<Self> {
+        let file = std::fs::File::create(path)
+            .map_err(|e| error!("Cannot create binding report {}: {}", path.display(), e))?;
+        Ok(Self { writer: std::sync::Mutex::new(std::io::BufWriter::new(file)) })
+    }
+
+    fn write(&self, records: impl Iterator<Item = serde_json::Value>) -> Result<()> {
+        use std::io::Write;
+        let mut writer =
+            self.writer.lock().map_err(|_| error!("Binding report writer is poisoned"))?;
+        for record in records {
+            serde_json::to_writer(&mut *writer, &record)
+                .map_err(|e| error!("Cannot write binding report record: {}", e))?;
+            writer.write_all(b"\n").map_err(|e| error!("Cannot write binding report: {}", e))?;
+        }
+        writer.flush().map_err(|e| error!("Cannot flush binding report: {}", e))
+    }
+
+    fn record_masterchain(
+        &self,
+        archive_id: u32,
+        entries: &[ProcessedEntry],
+        tops: &[(u32, Vec<BlockIdExt>)],
+    ) -> Result<()> {
+        let tops: HashMap<u32, &Vec<BlockIdExt>> =
+            tops.iter().map(|(seqno, tops)| (*seqno, tops)).collect();
+        self.write(entries.iter().map(|entry| {
+            let shard_tops = tops
+                .get(&entry.block_id.seq_no())
+                .map(|tops| tops.iter().map(block_id_json).collect::<Vec<_>>())
+                .unwrap_or_default();
+            serde_json::json!({
+                "kind": "masterchain",
+                "archive_id": archive_id,
+                "id": block_id_json(&entry.block_id),
+                "key_block": entry.is_key_block,
+                "shard_tops": shard_tops,
+            })
+        }))
+    }
+
+    fn record_shards(&self, archive_id: u32, groups: &[Vec<ProcessedEntry>]) -> Result<()> {
+        self.write(groups.iter().flatten().map(|entry| {
+            serde_json::json!({
+                "kind": "shard",
+                "archive_id": archive_id,
+                "id": block_id_json(&entry.block_id),
+                "mc_ref_seq_no": entry.mc_ref_seq_no,
+                "prevs": entry.prevs.iter().map(block_id_json).collect::<Vec<_>>(),
+            })
+        }))
+    }
+}
+
 fn parse_and_verify_block(data: &[u8], declared_id: &BlockIdExt) -> Result<Block> {
     let file_hash = UInt256::calc_file_hash(data);
     let root_cell = read_single_root_boc(data)?;
@@ -390,6 +466,34 @@ fn parse_shard_entries(
     Ok(entries)
 }
 
+/// Every shard top the group's masterchain blocks commit, other than one an
+/// earlier group already committed, must lie in a shard package of the group.
+/// Shard binding runs per package, so a top with no package would otherwise
+/// never be walked and the group would commit shard blocks it never stores.
+fn check_tops_have_packages(
+    group: &PackageGroup,
+    mc_shard_tops: &[(u32, Vec<BlockIdExt>)],
+    prev_shard_tops: &[BlockIdExt],
+) -> Result<()> {
+    for (mc_seqno, tops) in mc_shard_tops {
+        for top in tops {
+            if prev_shard_tops.contains(top) {
+                continue;
+            }
+            if !group.shard_packages.iter().any(|pkg| pkg.shard.intersect_with(top.shard())) {
+                fail!(
+                    "Shard chain break: MC block {} commits shard block {} \
+                     but archive group {} has no package for its shard",
+                    mc_seqno,
+                    top,
+                    group.archive_id,
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_shard_and_assign_mc_refs(
     shard: &ShardIdent,
     mut mc_shard_tops: Vec<(u32, Vec<BlockIdExt>)>,
@@ -459,6 +563,7 @@ pub struct Ingester {
     next2_block_db: BlockInfoDb,
     move_files: bool,
     skip_validation: bool,
+    binding_report: Option<Arc<BindingReport>>,
 }
 
 impl Ingester {
@@ -472,6 +577,7 @@ impl Ingester {
         next2_block_db: BlockInfoDb,
         move_files: bool,
         skip_validation: bool,
+        binding_report: Option<Arc<BindingReport>>,
     ) -> Self {
         Self {
             archive_manager,
@@ -483,6 +589,7 @@ impl Ingester {
             next2_block_db,
             move_files,
             skip_validation,
+            binding_report,
         }
     }
 
@@ -590,6 +697,10 @@ impl Ingester {
             .await
             .map_err(|e| error!("MC parse task panicked: {}", e))??;
         let parse_mc_ms = t.elapsed().as_millis();
+        if let Some(report) = &self.binding_report {
+            report.record_masterchain(group.archive_id, &mc_entries, &mc_shard_tops)?;
+        }
+        check_tops_have_packages(group, &mc_shard_tops, &prev_shard_tops)?;
 
         // A key block starts a new archive slice. Register that boundary before
         // either chain selects its slice, while retaining parallel package I/O.
@@ -654,6 +765,9 @@ impl Ingester {
                         h.await.map_err(|e| error!("Shard parse task panicked: {}", e))?
                     }))
                     .await?;
+                if let Some(report) = &self.binding_report {
+                    report.record_shards(archive_id, &shard_parse_results)?;
+                }
 
                 // 3b: update block handles + save shard state cells
                 for shard_entries in &shard_parse_results {
