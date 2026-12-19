@@ -414,48 +414,48 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
         if getattr(args, "adversary_matrix", None) is not None
         else ""
     )
-    (directory / "node-log.yml").write_text(
-        "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\n"
-        + verdicts
-        + "root:\n  level: info\n  appenders: [console]\n"
-    )
+    # Every Rust node records two-step first hops: the relays it chose as an
+    # origin and the first hops it received from origins.
+    loggers = ["  overlay_twostep:\n    level: debug\n"]
     diagnostic_members = getattr(args, "diagnostic_rust_member", None) or []
     if (
         getattr(args, "finality_diagnostics", False) and i == args.interrupt_rust_member
     ) or i in diagnostic_members:
-        with (directory / "node-log.yml").open("a") as stream:
-            stream.write(
-                "loggers:\n  simplex::consensus_controller:\n    level: trace\n"
-                "  simplex::candidate_controller:\n    level: trace\n"
-                "  simplex::receiver:\n    level: debug\n"
-                "  simplex::finality_delivery:\n    level: debug\n"
-                "  simplex_resolver:\n    level: debug\n"
-                "  rtos::publication_worker:\n    level: debug\n"
-                "  rtos::network::full_node_overlays:\n    level: debug\n"
-                "  rtos::network::overlay_client:\n    level: debug\n"
-                "  overlay:\n    level: debug\n"
-                "  dht:\n    level: debug\n"
-                "  validator:\n    level: debug\n"
-                "  rtos::full_node::apply_block:\n    level: debug\n"
-            )
+        loggers += [
+            "  simplex::consensus_controller:\n    level: trace\n",
+            "  simplex::candidate_controller:\n    level: trace\n",
+            "  simplex::receiver:\n    level: debug\n",
+            "  simplex::finality_delivery:\n    level: debug\n",
+            "  simplex_resolver:\n    level: debug\n",
+            "  rtos::publication_worker:\n    level: debug\n",
+            "  rtos::network::full_node_overlays:\n    level: debug\n",
+            "  rtos::network::overlay_client:\n    level: debug\n",
+            "  overlay:\n    level: debug\n",
+            "  dht:\n    level: debug\n",
+            "  validator:\n    level: debug\n",
+            "  rtos::full_node::apply_block:\n    level: debug\n",
+        ]
     elif getattr(args, "adversary_matrix", None) is not None:
         # Own votes name session, kind and slot; certificate verdicts are logged.
-        with (directory / "node-log.yml").open("a") as stream:
-            stream.write(
-                "loggers:\n  simplex::session_processor:\n    level: trace\n"
-                "  simplex::consensus_controller:\n    level: debug\n"
-                "    appenders: [verdicts]\n    additive: true\n"
-            )
+        loggers += [
+            "  simplex::session_processor:\n    level: trace\n",
+            "  simplex::consensus_controller:\n    level: debug\n"
+            "    appenders: [verdicts]\n    additive: true\n",
+        ]
     elif getattr(args, "role_matrix", None) is not None:
         # Each own vote broadcast names its session, kind and slot.
-        with (directory / "node-log.yml").open("a") as stream:
-            stream.write("loggers:\n  simplex::session_processor:\n    level: trace\n")
+        loggers.append("  simplex::session_processor:\n    level: trace\n")
     elif getattr(args, "private_observer", None) is not None:
-        with (directory / "node-log.yml").open("a") as stream:
-            stream.write(
-                "loggers:\n  plumtree:\n    level: debug\n"
-                "  simplex::receiver:\n    level: trace\n"
-            )
+        loggers += [
+            "  plumtree:\n    level: debug\n",
+            "  simplex::receiver:\n    level: trace\n",
+        ]
+    (directory / "node-log.yml").write_text(
+        "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\n"
+        + verdicts
+        + "root:\n  level: info\n  appenders: [console]\n"
+        "loggers:\n" + "".join(loggers)
+    )
     command = [
         args.validator_preparer,
         "--configs",

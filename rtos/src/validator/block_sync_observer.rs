@@ -111,12 +111,13 @@ impl BlockSyncObserver {
             overlay_id: &overlay_short_id,
             runtime: Some(runtime_handle.clone()),
         };
-        let added = overlay_node.add_private_overlay(
+        let added = overlay_node.add_private_overlay_with_twostep_relays(
             overlay_params,
             &local_adnl_key,
             &params.members,
             use_quic,
             Some(check),
+            params.twostep_relays.as_deref().unwrap_or_default(),
         )?;
         if !added {
             fail!(
