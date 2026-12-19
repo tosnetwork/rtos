@@ -1,0 +1,84 @@
+{
+  "reference_commit": "298be03e35034100f0fa155f99f80365347f639b",
+  "native_network_build": "/tos/build/mixed-298be03e-operator (clean 298be03e, x86-64-v2 operator flags)",
+  "profile": {
+    "global_version": 17,
+    "pq_consensus_suites": 1,
+    "global_id": 3,
+    "genesis_time": 1797656795,
+    "auth_network_tag": "4e65c1513660ae3387149cbb2d8c9bfb46cc9b3a703d43e9e4d85f602108dc50",
+    "validators": "four native PQ validators, ML-DSA-44, Simplex"
+  },
+  "profile_note": "Version 17 with ConfigParam 49 (ML-DSA-44 only), the two genesis values the epoch-10 target profile changes; every other parameter is the local test harness genesis.",
+  "driver_sha256": "be0a6e69890ddac0b03cd9a3b052daa87ea8638debe871334b4c68f0f8dc35ab",
+  "events": [
+    {
+      "event": "main_deploys_a",
+      "workchain": -1,
+      "lt": 8000002,
+      "seqno": 7
+    },
+    {
+      "event": "a_deployed",
+      "workchain": 0,
+      "lt": 40000001,
+      "seqno": 39
+    },
+    {
+      "event": "b_deployed",
+      "workchain": 0,
+      "lt": 55000001,
+      "seqno": 53
+    },
+    {
+      "event": "a_sends_to_b",
+      "workchain": 0,
+      "lt": 90000001,
+      "seqno": 88
+    },
+    {
+      "event": "b_receives_from_a",
+      "workchain": 0,
+      "lt": 90000003,
+      "seqno": 88
+    },
+    {
+      "event": "b_sends_to_main",
+      "workchain": 0,
+      "lt": 102000001,
+      "seqno": 100
+    },
+    {
+      "event": "main_receives_from_b",
+      "workchain": -1,
+      "lt": 105000001,
+      "seqno": 62
+    }
+  ],
+  "archives": {
+    "network/node1/archive/packages/arch0000/archive.00000.pack": "3bb01063ca4e7271d9ee6cf81e8cc3a75981b15aebd878abb2ee617d93857548",
+    "network/node1/archive/packages/arch0000/archive.00000.0_8000000000000000.pack": "4385f74066f76f4632c2264bf2328ee111115f4a9f58679a1e39ea1b1c7d92a3",
+    "network/state/zerostate.boc": "bc4743fd98baaa5832251c20e90a0473b351badb9114a699aae5a8b4ce43e7ad",
+    "network/state/basestate0.boc": "9c868250e38d972626ee843ab59233defe7a6017c4a44e5a2910ec61ba182bab"
+  },
+  "evidence_root": "/datax/rtos-conformance/2026-12-19-lane-r/v17-nonempty",
+  "exporter": "test/conformance/migrate/validate-export.cpp at the reference commit (conformance-validate-export)",
+  "targets": [
+    "-1 7",
+    "-1 62",
+    "0 39",
+    "0 53",
+    "0 88",
+    "0 100"
+  ],
+  "mutations_sha256": "f1d2ed2250a588071e2b26862654620bbe175e007d9c602a8c3f101da099a993",
+  "cases": {
+    "accepted_nonempty": 6,
+    "derived_rejections_and_errors": 69
+  },
+  "scope": "Masterchain blocks with a wallet deployment out to the basechain and an import from it, and basechain blocks with deployments, a basechain-to-basechain transfer and a basechain-to-masterchain transfer, at global version 17. Each mutated target changes one input: previous or new state root, candidate file hash, shard, creator, validator set, times, logical times, ValueFlow, account blocks, transactions and outbound messages.",
+  "limits": [
+    "Collated data is reconstructed by the exporter (gen_utime_ms = gen_utime * 1000, shard top descriptors without archived signatures, skip_shard_signatures on masterchain rows).",
+    "No split or merge block; no BLS operation, the only other version-17 difference of the reference."
+  ]
+}
