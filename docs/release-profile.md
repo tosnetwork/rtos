@@ -60,8 +60,10 @@ of these names; the audit fails a binary that does.
 A release node takes the global version and capability mask only from
 ConfigParam 8 of the authenticated masterchain state:
 
-- transactions: `rtos/src/validator/transaction_config.rs` (`from_chain`) passes
-  `config.global_version()` and `config.capabilities()` to the executor;
+- transactions: the collator and the validator both build their rules with
+  `ExecutionRules::from_chain` (`rtos/src/validator/transaction_config.rs`),
+  whose `from_chain` passes `config.global_version()` and
+  `config.capabilities()` to the executor;
 - RPC emulation: `rtos/src/rpc_server/handlers.rs` and `emulator/src/lib.rs` use
   `BlockchainConfig::with_config` on the supplied configuration;
 - the node has no command-line option, configuration field or environment
