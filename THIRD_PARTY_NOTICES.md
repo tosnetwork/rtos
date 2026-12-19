@@ -61,6 +61,11 @@ RELICENSE.md are retained (Apache-2.0 OR ISC OR MIT). The verification build
 configuration adapts the reference's LGPL-2.0-or-later configuration with an
 RTOS symbol namespace. No C++ protocol verifier is included in this crate.
 
+The SLH-DSA verifier's hardware SHA-256 path copies the reference's adapters
+and its import of the Bitcoin Core SHA-NI and ARMv8 SHA2 transforms unchanged
+into `pq-crypto/native/bitcoin-sha256` (MIT, COPYING retained); the import
+boundary and build rules are in that directory's PROVENANCE.md.
+
 The ML-DSA test corpus includes public OpenSSL fixtures from the fixed
 reference, NIST ACVP-Server vectors at `975de31eb83d87039ec88934fdc47d8c312b892d`,
 and C2SP Wycheproof vectors at `3fa63dd0344abb611f1fb1d77e119938603ea230`.
