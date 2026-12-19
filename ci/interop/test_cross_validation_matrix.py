@@ -1,6 +1,5 @@
 """Two-way validation matrix: package index, block facts, targets, coverage."""
 
-import json
 import struct
 import tempfile
 import unittest
@@ -33,7 +32,9 @@ def block_entry(workchain, seqno):
     return (f"block_({workchain},8000000000000000,{seqno}):{'A' * 64}:{'B' * 64}", b"x")
 
 
-def record(producer, chain, seqno, transactions=0, out_messages=0, kinds=("empty",)):
+def record(
+    producer, chain, seqno, transactions=0, out_messages=0, kinds=("empty",), key_block=False
+):
     return {
         "producer": producer,
         "chain": chain,
@@ -42,6 +43,7 @@ def record(producer, chain, seqno, transactions=0, out_messages=0, kinds=("empty
         "transactions": transactions,
         "out_messages": out_messages,
         "kinds": list(kinds),
+        "key_block": key_block,
         "both_accepted": True,
     }
 
@@ -157,6 +159,15 @@ class Mutations(unittest.TestCase):
             ],
         )
 
+    def test_every_key_block_is_a_target(self):
+        records = [
+            record("rust", "masterchain", 2, transactions=1, out_messages=1),
+            record("rust", "masterchain", 9, transactions=1, key_block=True),
+            record("cpp", "masterchain", 12, transactions=1, key_block=True),
+        ]
+        chosen = [(r["producer"], r["seqno"]) for r in select_targets(records, 1)]
+        self.assertEqual(chosen, [("rust", 9), ("cpp", 12), ("rust", 2)])
+
 
 class Verdicts(unittest.TestCase):
     def test_classes(self):
@@ -176,6 +187,7 @@ class ArchiveComparison(unittest.TestCase):
         rust = [fixture("mc-1", collated_data="a"), fixture("mc-2", collated_data="d")]
         result = compare_archive_contexts(native, rust)
         self.assertEqual(result["collated_data_differs"], ["mc-2"])
+        self.assertEqual(result["state_proofs_differ"], [])
         self.assertEqual(result["other_differences"], [])
 
     def test_other_input_difference_is_reported(self):
@@ -184,9 +196,36 @@ class ArchiveComparison(unittest.TestCase):
         result = compare_archive_contexts(native, rust)
         self.assertEqual(result["other_differences"], [{"fixture_id": "mc-1", "fields": ["block"]}])
 
+    def test_state_proofs_of_the_same_blocks_may_differ(self):
+        native = [fixture("mc-1", states=[{"block": "a", "state": "full"}])]
+        rust = [fixture("mc-1", states=[{"block": "a", "state": "pruned"}])]
+        result = compare_archive_contexts(native, rust)
+        self.assertEqual(result["state_proofs_differ"], ["mc-1"])
+        self.assertEqual(result["other_differences"], [])
+
+    def test_state_of_another_block_is_reported(self):
+        native = [fixture("mc-1", states=[{"block": "a", "state": "s"}])]
+        rust = [fixture("mc-1", states=[{"block": "b", "state": "s"}])]
+        result = compare_archive_contexts(native, rust)
+        self.assertEqual(result["other_differences"], [{"fixture_id": "mc-1", "fields": ["states"]}])
+
     def test_different_candidate_sets_are_refused(self):
         with self.assertRaises(ValueError):
             compare_archive_contexts([fixture("mc-1")], [fixture("mc-2")])
+
+    def test_a_missing_inner_block_is_refused(self):
+        native = [fixture("mc-1"), fixture("mc-2"), fixture("mc-3")]
+        rust = [fixture("mc-1"), fixture("mc-3")]
+        with self.assertRaises(ValueError):
+            compare_archive_contexts(native, rust)
+
+    def test_a_trailing_run_may_be_one_sided(self):
+        native = [fixture("mc-1"), fixture("base-1"), fixture("base-2"), fixture("base-3")]
+        rust = [fixture("mc-1"), fixture("mc-2"), fixture("base-1")]
+        result = compare_archive_contexts(native, rust)
+        self.assertEqual(result["candidates"], 2)
+        self.assertEqual(result["native_only_tail"], ["base-2", "base-3"])
+        self.assertEqual(result["rust_only_tail"], ["mc-2"])
 
 
 class Coverage(unittest.TestCase):
