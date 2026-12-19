@@ -16,7 +16,11 @@ them against docs/native-build-inputs.md:
   none of the `RTOS_*` environment variables that test and harness hooks read.
 
 Usage: audit_native_inputs.py --log build.log --target-dir /target \
-           --binary path [--binary path ...] [--json out.json]
+           --binary path [--binary path ...] [--json out.json] \
+           [--allow-env NAME ...] [--allow-search PREFIX ...]
+
+A cross build names the variables it sets and its sysroot with --allow-env and
+--allow-search; everything else is checked as for a native build.
 Exit status 0 when the build matches the record, 1 otherwise.
 """
 
@@ -119,13 +123,14 @@ def parse_log(text):
     return packages
 
 
-def check_packages(packages, target_dir):
+def check_packages(packages, target_dir, allowed_search=()):
     problems = []
     target = target_dir.rstrip("/") + "/"
+    roots = [target] + [prefix.rstrip("/") + "/" for prefix in allowed_search]
     for name, entry in sorted(packages.items()):
         for search in sorted(entry["link_search"]):
             path = search.split("=", 1)[1] if "=" in search else search
-            if not path.startswith(target):
+            if not any(path.startswith(root) for root in roots):
                 problems.append(f"{name}: link search outside the target directory: {search}")
         for lib in sorted(entry["link_lib"]):
             kind, _, base = lib.rpartition("=")
@@ -193,6 +198,18 @@ def main(argv):
     parser.add_argument("--target-dir", required=True)
     parser.add_argument("--binary", action="append", default=[])
     parser.add_argument("--json")
+    parser.add_argument(
+        "--allow-env",
+        action="append",
+        default=[],
+        help="a build variable a cross build sets on purpose (for example the target CC)",
+    )
+    parser.add_argument(
+        "--allow-search",
+        action="append",
+        default=[],
+        help="a link search prefix a cross build points at on purpose (its sysroot)",
+    )
     args = parser.parse_args(argv)
     packages = {}
     lookups, overrides = 0, []
@@ -200,14 +217,16 @@ def main(argv):
         text = Path(log).read_text(errors="replace")
         count, found = env_overrides(text)
         lookups += count
-        overrides += found
+        overrides += [
+            item for item in found if item.split(": ", 1)[1].split(" = ", 1)[0] not in args.allow_env
+        ]
         for name, entry in parse_log(text).items():
             merged = packages.setdefault(
                 name, {"link_lib": set(), "link_search": set(), "link_arg": set()}
             )
             for key in merged:
                 merged[key] |= entry[key]
-    problems = check_packages(packages, args.target_dir)
+    problems = check_packages(packages, args.target_dir, args.allow_search)
     problems += [f"build environment override: {item}" for item in sorted(set(overrides))]
     binaries = {}
     for binary in args.binary:
@@ -223,6 +242,8 @@ def main(argv):
         "binaries": binaries,
         "environment_lookups": lookups,
         "environment_overrides": sorted(set(overrides)),
+        "allowed_environment": sorted(args.allow_env),
+        "allowed_search": sorted(args.allow_search),
         "problems": problems,
     }
     if args.json:

@@ -78,6 +78,11 @@ def main():
         GOOD + "[openssl-sys 0.9.112] OPENSSL_LIB_DIR = /opt/ssl/lib\n",
         "OPENSSL_LIB_DIR = /opt/ssl/lib",
     )
+    cross = GOOD + "[openssl-sys 0.9.112] cargo:rustc-link-search=native=/sysroot/usr/lib\n"
+    if audit.check_packages(audit.parse_log(cross), "/target", ["/sysroot"]):
+        raise SystemExit("allowed sysroot search path refused")
+    if not audit.check_packages(audit.parse_log(cross), "/target", ["/sys"]):
+        raise SystemExit("a prefix that is not a directory boundary was accepted")
     view = {"needed": ["libc.so.6"], "rpath_runpath": [], "dl_imports": ["dlsym"]}
     if audit.check_binary("ok", view):
         raise SystemExit("recorded binary refused")

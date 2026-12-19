@@ -215,9 +215,37 @@ mod tests {
                 .unwrap(),
         )?;
         let raw_config = base64_decode(row["context"]["config"].as_str().unwrap())?;
-        let config = ConfigParams::with_root(read_single_root_boc(raw_config)?)?;
+        let mut config = ConfigParams::with_root(read_single_root_boc(raw_config)?)?;
+        // Move every gas and forwarding price away from the defaults.
+        for (index, masterchain) in [(20, true), (21, false)] {
+            let mut gas = config.gas_prices(masterchain)?;
+            gas.gas_price = gas.gas_price.checked_add(65_536 * (index - 19)).unwrap();
+            gas.flat_gas_price = gas.flat_gas_price.checked_add(index - 19).unwrap();
+            config.set_config(if masterchain {
+                ConfigParamEnum::ConfigParam20(gas)
+            } else {
+                ConfigParamEnum::ConfigParam21(gas)
+            })?;
+        }
+        for (index, masterchain) in [(24, true), (25, false)] {
+            let mut fwd = config.fwd_prices(masterchain)?;
+            fwd.lump_price = fwd.lump_price.checked_add(index - 23).unwrap();
+            fwd.bit_price = fwd.bit_price.checked_add(index - 23).unwrap();
+            config.set_config(if masterchain {
+                ConfigParamEnum::ConfigParam24(fwd)
+            } else {
+                ConfigParamEnum::ConfigParam25(fwd)
+            })?;
+        }
         let from_chain = BlockchainConfig::with_config(config.clone())?;
         let chain_prices = prices(&from_chain);
+        // Each price set now differs from the standalone default, so
+        // substituting a default for a configured value is visible.
+        for (index, (chain, default)) in
+            chain_prices.iter().zip(&default_view.2).take(4).enumerate()
+        {
+            assert_ne!(chain, default, "price set {index} equals the default");
+        }
         for (version, capabilities) in [(19, u64::MAX), (SUPPORTED_VERSION as i32 + 1, 0), (1, 0)] {
             let explicit = BlockchainConfig::with_params(capabilities, version, config.clone())?;
             assert_eq!(explicit.global_version(), version);
