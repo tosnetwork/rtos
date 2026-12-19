@@ -542,7 +542,7 @@ impl SourceIoGate {
 }
 pub(crate) struct PendingFinalityStore {
     directory: PathBuf,
-    _lock: File,
+    _lock: crate::owner_lock::OwnedLock,
     mutation: Mutex<()>,
     #[cfg(test)]
     scan_metadata_gate: Mutex<Option<SourceIoGate>>,
@@ -607,34 +607,35 @@ impl PendingFinalityStore {
         let intents = Arc::new(crate::finality_recovery::FinalityIntentStore::new(
             directory.parent().ok_or_else(|| error!("Missing source namespace"))?,
         ));
-        match lock.try_lock() {
-            Ok(()) => Ok(Some(Arc::new(Self {
-                directory,
-                _lock: lock,
-                mutation: Mutex::new(()),
-                #[cfg(test)]
-                scan_metadata_gate: Mutex::new(None),
-                #[cfg(test)]
-                scan_started: Mutex::new(None),
-                #[cfg(test)]
-                confirmed_rename_gate: Mutex::new(None),
-                delivered_uncertain: std::sync::atomic::AtomicBool::new(false),
-                runtime_binding: Mutex::new(None),
-                intents,
-                #[cfg(feature = "integration-test-support")]
-                synced_ack_backup: Mutex::new(None),
-                #[cfg(test)]
-                fail_delivered_once: std::sync::atomic::AtomicBool::new(false),
-                #[cfg(test)]
-                fail_delivered_cleanup_once: std::sync::atomic::AtomicBool::new(false),
-                #[cfg(test)]
-                fail_confirmed_once: std::sync::atomic::AtomicBool::new(false),
-                #[cfg(test)]
-                fail_compact_once: std::sync::atomic::AtomicBool::new(false),
-            }))),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(error) => Err(error!("Source finality ownership: {error}")),
-        }
+        let Some(lock) = crate::owner_lock::try_own(lock)
+            .map_err(|error| error!("Source finality ownership: {error}"))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Arc::new(Self {
+            directory,
+            _lock: lock,
+            mutation: Mutex::new(()),
+            #[cfg(test)]
+            scan_metadata_gate: Mutex::new(None),
+            #[cfg(test)]
+            scan_started: Mutex::new(None),
+            #[cfg(test)]
+            confirmed_rename_gate: Mutex::new(None),
+            delivered_uncertain: std::sync::atomic::AtomicBool::new(false),
+            runtime_binding: Mutex::new(None),
+            intents,
+            #[cfg(feature = "integration-test-support")]
+            synced_ack_backup: Mutex::new(None),
+            #[cfg(test)]
+            fail_delivered_once: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_delivered_cleanup_once: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_confirmed_once: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_compact_once: std::sync::atomic::AtomicBool::new(false),
+        })))
     }
     fn paths(&self) -> Result<Vec<PathBuf>> {
         #[cfg(test)]
@@ -2103,6 +2104,46 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(recovered.len(), 1, "released source scan {}", temp.path().display());
         assert_eq!(recovered[0].record().created_at_unix_secs, 123456);
+        recovered.into_iter().next().unwrap().acknowledge(UInt256::from([3; 32])).unwrap();
+        assert!(scan_pending_finality(temp.path()).unwrap().is_empty());
+    }
+    /// A child forked by any thread shares the lock's open file description
+    /// until its exec closes it. That transient reference must not make a
+    /// released namespace look owned, or the scan silently skips retained work.
+    /// A live in-process owner must still be refused without waiting.
+    #[test]
+    fn source_finality_scan_ignores_forked_child_reference_to_released_owner() {
+        let temp = crate::authenticated_fixture::TestDirectory::new();
+        let (runtime, draft) = fixture();
+        let namespace =
+            PathBuf::from(runtime.runtime_directory(temp.path().to_str().unwrap()).unwrap());
+        let sink = Arc::new(HeldSink::default());
+        let source = SourceFinalityDelivery::open(runtime, &namespace, sink.clone()).unwrap();
+        assert!(source.poll(draft).unwrap().is_none());
+        drop(source);
+        let (_, complete) = sink.0.lock().unwrap().pop().unwrap();
+        complete(Err(error!("WAL failed")));
+        let held = crate::authenticated_fixture::wait_for_source_release(|| {
+            let recovered = scan_pending_finality(temp.path())?;
+            Ok((!recovered.is_empty()).then_some(recovered))
+        })
+        .unwrap();
+        assert_eq!(held.len(), 1);
+
+        let started = std::time::Instant::now();
+        assert!(scan_pending_finality(temp.path()).unwrap().is_empty(), "live owner admitted");
+        assert!(
+            started.elapsed() < crate::owner_lock::RELEASE_WAIT,
+            "a live in-process owner must be refused without waiting for release"
+        );
+
+        // Another thread forks while this one still owns the namespace; the
+        // child keeps the close-on-exec lock until its exec runs.
+        let child = crate::owner_lock::fork_holding_descriptors();
+        drop(held);
+        let recovered = scan_pending_finality(temp.path()).unwrap();
+        assert!(child.join().unwrap().unwrap().success());
+        assert_eq!(recovered.len(), 1, "a forked child's descriptor hid released retained work");
         recovered.into_iter().next().unwrap().acknowledge(UInt256::from([3; 32])).unwrap();
         assert!(scan_pending_finality(temp.path()).unwrap().is_empty());
     }

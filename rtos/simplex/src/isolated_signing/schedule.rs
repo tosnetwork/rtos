@@ -156,12 +156,11 @@ pub(super) fn recover_or_provision(
     if !metadata.file_type().is_file() || metadata.len() > MAX_BYTES {
         fail!("Invalid isolated successor schedule file");
     }
-    let mut file = File::open(path)?;
     // Serialize new namespace/journal creation across all scheduled shards.
-    file.try_lock()
-        .map_err(|error| error!("Isolated schedule provisioning is already owned: {error}"))?;
+    let mut owned = crate::owner_lock::try_own(File::open(path)?)?
+        .ok_or_else(|| error!("Isolated schedule provisioning is already owned"))?;
     let mut bytes = Vec::new();
-    (&mut file).take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    owned.file_mut().take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_BYTES {
         fail!("Isolated successor schedule grew beyond size bound");
     }

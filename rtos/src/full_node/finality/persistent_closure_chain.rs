@@ -137,6 +137,39 @@ pub(super) fn successor_in_domain(
     global_id: i32,
     transform: impl FnOnce(&mut ShardStateUnsplit),
 ) -> (BlockIdExt, Cell, Value) {
+    signed_successor(signer, parent, old_cell, key, epoch, cc, creator, global_id, None, transform)
+}
+
+/// A successor whose state and block both record `shards` as the new shard
+/// tops, so the masterchain commits to an advanced workchain under the same
+/// final signatures that authenticate the block.
+// The custody archive tests load this file as a module too, without it.
+#[allow(dead_code)]
+pub(super) fn successor_with_shards(
+    signer: &str,
+    parent: &BlockIdExt,
+    old_cell: &Cell,
+    cc: u32,
+    creator: &UInt256,
+    shards: &ShardHashes,
+    transform: impl FnOnce(&mut ShardStateUnsplit),
+) -> (BlockIdExt, Cell, Value) {
+    signed_successor(signer, parent, old_cell, false, 0, cc, creator, -239, Some(shards), transform)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn signed_successor(
+    signer: &str,
+    parent: &BlockIdExt,
+    old_cell: &Cell,
+    key: bool,
+    epoch: u32,
+    cc: u32,
+    creator: &UInt256,
+    global_id: i32,
+    shards: Option<&ShardHashes>,
+    transform: impl FnOnce(&mut ShardStateUnsplit),
+) -> (BlockIdExt, Cell, Value) {
     let old_state = ShardStateUnsplit::construct_from_cell(old_cell.clone()).unwrap();
     let mut config = old_state.read_custom().unwrap().unwrap().config;
     // A foreign-domain response must still be internally valid and signed for
@@ -151,6 +184,9 @@ pub(super) fn successor_in_domain(
     let mut extra = state.read_custom().unwrap().unwrap();
     extra.config = config.clone();
     advance_masterchain_history(&mut extra, parent, old_state.gen_lt(), key, epoch).unwrap();
+    if let Some(shards) = shards {
+        extra.shards = shards.clone();
+    }
     state.write_custom(Some(&extra)).unwrap();
     transform(&mut state);
     let state_cell = state.serialize().unwrap();
