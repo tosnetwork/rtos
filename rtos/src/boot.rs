@@ -1,5 +1,6 @@
 /*
  * RTOS project modifications (2026-10-10): project and crate naming.
+ * RTOS project modifications (2026-12-19): retry failed key block id requests during boot.
  * Copyright (C) 2019-2024 EverX. All Rights Reserved.
  * Modifications Copyright (C) 2025-2026 RSquad Blockchain Lab.
  *
@@ -26,6 +27,10 @@ use storage::{block_handle_db::BlockHandle, types::PersistentStatePartId};
 pub const PSS_PERIOD_BITS: u32 = 17;
 const RETRY_MASTER_STATE_DOWNLOAD: usize = 30;
 const RETRY_SHARD_STATE_DOWNLOAD: usize = 30;
+#[cfg(not(test))]
+const KEY_BLOCK_IDS_RETRY_DELAY: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const KEY_BLOCK_IDS_RETRY_DELAY: Duration = Duration::from_millis(1);
 
 /// cold boot entry point
 /// download zero state or block proof link and check it
@@ -146,7 +151,7 @@ pub(crate) async fn run_cold(
 /// 2. get next key blocks ids infinitely
 /// 3. download key block proofs and check with each other or with zero state for the first
 /// 4. check if last key block can be selected for current state
-async fn get_key_blocks(
+pub(crate) async fn get_key_blocks(
     engine: &dyn EngineOperations,
     mut handle: Arc<BlockHandle>,
     zero_state: Option<&Arc<ShardStateStuff>>,
@@ -168,6 +173,7 @@ async fn get_key_blocks(
     let mut hardfork = hardfork_iter.next();
     let mut key_blocks = vec![handle.clone()];
     let mut stuck_count = 0;
+    let mut failed_count = 0usize;
     let init_block_seqno = history.id().seq_no;
     'main_loop: loop {
         if engine.check_stop() {
@@ -177,10 +183,23 @@ async fn get_key_blocks(
         // this information is not trusted
         let ids = match engine.download_next_key_blocks_ids(handle.id()).await {
             Err(err) => {
-                log::warn!(target: "boot", "download_next_key_blocks_ids {}: {}", handle.id(), err);
-                return Ok(key_blocks);
+                // One peer that times out or answers badly must not end the
+                // walk: stopping here would fall back to the oldest
+                // authenticated key block and replay the whole chain from it.
+                failed_count = failed_count.saturating_add(1);
+                log::warn!(
+                    target: "boot",
+                    "download_next_key_blocks_ids {} (failure {} of {}): {}",
+                    handle.id(), failed_count, MAX_RETRIES, err
+                );
+                if failed_count >= MAX_RETRIES {
+                    return Ok(key_blocks);
+                }
+                futures_timer::Delay::new(KEY_BLOCK_IDS_RETRY_DELAY).await;
+                continue 'main_loop;
             }
             Ok(ids) => {
+                failed_count = 0;
                 if let Some(block_id) = ids.last() {
                     stuck_count = 0;
                     log::info!(target: "boot", "last key block is {}", block_id);
