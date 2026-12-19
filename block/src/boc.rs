@@ -1385,6 +1385,7 @@ pub struct BocReader<'a> {
     abort: &'a dyn Fn() -> bool,
     load_cell_callback: &'a dyn Fn(&Cell) -> bool,
     max_depth: u16,
+    max_roots: usize,
     arena: Option<Arc<CellsArena>>,
 }
 
@@ -1394,6 +1395,7 @@ impl Default for BocReader<'_> {
             abort: &|| false,
             load_cell_callback: &|_| true,
             max_depth: MAX_SAFE_DEPTH,
+            max_roots: MAX_ROOTS_COUNT,
             arena: None,
         }
     }
@@ -1448,6 +1450,14 @@ impl<'a> BocReader<'a> {
 
     pub fn set_max_cell_depth(mut self, max_depth: u16) -> Self {
         self.max_depth = max_depth;
+        self
+    }
+
+    /// Refuse a BOC that declares more than `max_roots` roots while its
+    /// header is read, before the root list or any cell is decoded. Values
+    /// above the reader's global root limit leave that limit in force.
+    pub fn set_max_roots(mut self, max_roots: usize) -> Self {
+        self.max_roots = max_roots.min(MAX_ROOTS_COUNT);
         self
     }
 
@@ -2397,6 +2407,9 @@ impl<'a> BocReader<'a> {
         }
         if roots_count > MAX_ROOTS_COUNT {
             fail!("too many roots")
+        }
+        if roots_count > self.max_roots {
+            fail!("BOC declares {} roots, at most {} allowed", roots_count, self.max_roots)
         }
         if (magic == BOC_INDEXED_TAG || magic == BOC_INDEXED_CRC32_TAG) && roots_count > 1 {
             fail!(

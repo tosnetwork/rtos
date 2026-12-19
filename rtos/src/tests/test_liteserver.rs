@@ -3638,3 +3638,91 @@ mod wire_profile_tests;
 
 #[path = "test_liteserver_transaction_boundaries.rs"]
 mod transaction_boundaries;
+
+/// LiteServer `sendMessage` reaches the engine's admission, which parses the
+/// message under ConfigParam 43 of the last applied masterchain state: a
+/// message above its size, at its depth or with a second BOC root is
+/// answered with a negative status and is neither pooled nor broadcast; a
+/// message within it is both.
+#[tokio::test]
+async fn send_message_admission_follows_the_last_applied_param43() -> Result<()> {
+    use crate::ext_msg_limits_tests::{authenticated_mc_state, external_message, Param43};
+    use std::sync::Mutex;
+
+    struct AdmittingEngine {
+        state: Arc<ShardStateStuff>,
+        pooled: Mutex<usize>,
+        broadcast: Mutex<usize>,
+        #[cfg(feature = "telemetry")]
+        telemetry: crate::full_node::telemetry::FullNodeTelemetry,
+    }
+    #[async_trait::async_trait]
+    impl EngineOperations for AdmittingEngine {
+        #[cfg(feature = "telemetry")]
+        fn full_node_telemetry(&self) -> &crate::full_node::telemetry::FullNodeTelemetry {
+            &self.telemetry
+        }
+        async fn check_sync(&self) -> Result<bool> {
+            Ok(true)
+        }
+        async fn load_last_applied_mc_state(&self) -> Result<Arc<ShardStateStuff>> {
+            Ok(self.state.clone())
+        }
+        fn new_external_message(&self, _id: &UInt256, _message: Arc<Message>) -> Result<()> {
+            *self.pooled.lock().unwrap() += 1;
+            Ok(())
+        }
+        async fn send_ext_message_broadcast(
+            &self,
+            _to: &rtos_block::AccountIdPrefixFull,
+            _data: &[u8],
+        ) -> Result<()> {
+            *self.broadcast.lock().unwrap() += 1;
+            Ok(())
+        }
+        async fn redirect_external_message(&self, message_data: &[u8]) -> Result<()> {
+            crate::engine_operations::admit_and_redirect_external_message(self, message_data).await
+        }
+    }
+    let (message, root) = external_message(20, 1, 3, false)?;
+    let size = u32::try_from(message.len())?;
+    let depth = root.repr_depth();
+    let send = |param43: Param43, body: Vec<u8>| async move {
+        let engine = Arc::new(AdmittingEngine {
+            state: authenticated_mc_state(param43)?,
+            pooled: Mutex::new(0),
+            broadcast: Mutex::new(0),
+            #[cfg(feature = "telemetry")]
+            telemetry: Default::default(),
+        });
+        let status = LiteServerQuerySubscriber::send_message(
+            &(engine.clone() as Arc<dyn EngineOperations>),
+            body,
+        )
+        .await?;
+        let pooled = *engine.pooled.lock().unwrap();
+        let broadcast = *engine.broadcast.lock().unwrap();
+        Ok::<_, rtos_block::Error>((status.status, pooled, broadcast))
+    };
+    let refused = (-1, 0, 0);
+    assert_eq!(
+        send(Param43::Limits { max_size: size - 1, max_depth: 512 }, message.clone()).await?,
+        refused
+    );
+    assert_eq!(
+        send(Param43::Limits { max_size: size, max_depth: depth }, message.clone()).await?,
+        refused
+    );
+    let (_, second) = external_message(21, 1, 1, false)?;
+    let two = rtos_block::write_boc_multi(vec![root.clone(), second])?;
+    assert_eq!(send(Param43::Absent, two).await?, refused);
+    assert_eq!(
+        send(Param43::Limits { max_size: size, max_depth: depth + 1 }, message.clone()).await?,
+        (1, 1, 1)
+    );
+    // Above the 64 KiB default: refused by default, admitted when raised.
+    let (big, _) = external_message(22, 3, 200, true)?;
+    assert_eq!(send(Param43::Absent, big.clone()).await?, refused);
+    assert_eq!(send(Param43::Limits { max_size: 1 << 20, max_depth: 512 }, big).await?, (1, 1, 1));
+    Ok(())
+}
