@@ -1,7 +1,11 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 
 use rand::{distributions::Alphanumeric, Rng};
-use rtos_block::{error, Result};
+use rtos_block::{
+    error,
+    owner_lock::{self, OwnedLock},
+    Result,
+};
 use rustix::{
     fs::{self, Access, AtFlags, Dir, FileType, Mode, OFlags},
     io::Errno,
@@ -14,7 +18,7 @@ const TEMP_PREFIX: &str = "tmpXXXX";
 const TEMP_SUFFIX_LEN: usize = 6;
 
 pub(crate) struct ArchiveWorkspace {
-    directory: File,
+    lock: OwnedLock,
 }
 
 impl ArchiveWorkspace {
@@ -46,10 +50,13 @@ impl ArchiveWorkspace {
             ));
         }
         fs::accessat(&directory, ".", Access::WRITE_OK | Access::EXEC_OK, AtFlags::EACCESS)?;
-        directory
-            .try_lock()
-            .map_err(|err| error!("Cannot lock private archive workspace: {err}"))?;
-        let workspace = Self { directory };
+        // A workspace released here can still look held while a child forked
+        // by any thread keeps a duplicate descriptor; the shared helper waits
+        // that out, and a workspace still live in this process is refused.
+        let lock = owner_lock::try_own(directory)
+            .map_err(|err| error!("Cannot lock private archive workspace: {err}"))?
+            .ok_or_else(|| error!("Private archive workspace is in use"))?;
+        let workspace = Self { lock };
         if !enabled {
             // Dropping the locked workspace reclaims its abandoned files once.
             return Ok(None);
@@ -58,8 +65,12 @@ impl ArchiveWorkspace {
         Ok(Some(Arc::new(workspace)))
     }
 
+    fn directory(&self) -> &File {
+        self.lock.file()
+    }
+
     fn sweep(&self) {
-        let entries = match Dir::read_from(&self.directory) {
+        let entries = match Dir::read_from(self.directory()) {
             Ok(entries) => entries,
             Err(err) => {
                 log::warn!("Cannot read private archive workspace: {err}");
@@ -84,13 +95,13 @@ impl ArchiveWorkspace {
             {
                 continue;
             }
-            match fs::statat(&self.directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+            match fs::statat(self.directory(), name, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(info)
                     if FileType::from_raw_mode(info.st_mode) == FileType::RegularFile
                         && info.st_uid == geteuid().as_raw()
                         && info.st_nlink == 1 =>
                 {
-                    match fs::unlinkat(&self.directory, name, AtFlags::empty()) {
+                    match fs::unlinkat(self.directory(), name, AtFlags::empty()) {
                         Ok(()) => removed += 1,
                         Err(Errno::NOENT) => {}
                         Err(_) => errors += 1,
@@ -119,7 +130,7 @@ impl ArchiveWorkspace {
                 .map(char::from)
                 .collect();
             let name = format!("{TEMP_PREFIX}{random}");
-            match fs::openat(&self.directory, &name, flags, mode) {
+            match fs::openat(self.directory(), &name, flags, mode) {
                 Ok(fd) => {
                     return Ok(WorkspaceFile { file: fd.into(), name, workspace: self.clone() })
                 }
@@ -153,7 +164,7 @@ pub(super) struct WorkspaceFile {
 
 impl Drop for WorkspaceFile {
     fn drop(&mut self) {
-        match fs::unlinkat(&self.workspace.directory, &self.name, AtFlags::empty()) {
+        match fs::unlinkat(self.workspace.directory(), &self.name, AtFlags::empty()) {
             Ok(()) | Err(Errno::NOENT) => {}
             Err(err) => log::warn!("Cannot unlink private archive package {}: {err}", self.name),
         }
@@ -223,6 +234,35 @@ mod tests {
         assert!(ArchiveWorkspace::start(db.path(), false)?.is_none());
         assert!(!stale.exists());
         assert!(workspace.is_dir());
+        Ok(())
+    }
+
+    /// A child forked by another thread holds the workspace's lock description
+    /// until its exec. A workspace released here must start again and sweep
+    /// its abandoned files, while a live workspace here is refused at once.
+    #[test]
+    fn released_archive_workspace_outlasts_a_forked_child_descriptor() -> Result<()> {
+        use rtos_block::owner_lock::{fork_holding_descriptors, RELEASE_WAIT, TEST_FORK_HOLD};
+        let db = tempfile::tempdir()?;
+        let owner = ArchiveWorkspace::start(db.path(), true)?.unwrap();
+        let started = std::time::Instant::now();
+        assert!(ArchiveWorkspace::start(db.path(), true).is_err());
+        assert!(started.elapsed() < RELEASE_WAIT, "a live workspace here was waited for");
+        let workspace = db.path().join("tmp").join(WORKSPACE);
+        let stale = workspace.join("tmpXXXXstale0");
+        fs::write(&stale, b"abandoned")?;
+        let child = fork_holding_descriptors(TEST_FORK_HOLD)?;
+        // The release sweeps once; leave a file abandoned after it.
+        drop(owner);
+        fs::write(&stale, b"abandoned again")?;
+        // Red control: one unguarded attempt, as before, is refused.
+        let probe = File::open(&workspace)?;
+        assert!(matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(probe);
+        let restarted = ArchiveWorkspace::start(db.path(), false);
+        assert!(child.join().map_err(|_| error!("fork thread panicked"))??.success());
+        assert!(restarted?.is_none(), "a forked child's descriptor refused a released workspace");
+        assert!(!stale.exists(), "the restarted workspace skipped its sweep");
         Ok(())
     }
 
