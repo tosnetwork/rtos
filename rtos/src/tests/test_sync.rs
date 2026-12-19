@@ -30,9 +30,7 @@ use crate::{
 #[cfg(feature = "telemetry")]
 use crate::{collator_test_bundle::create_engine_telemetry, engine_traits::EngineTelemetry};
 use adnl::DhtSearchPolicy;
-use rtos_api::ton::ton_node::broadcast::{
-    BlockBroadcast, ExternalMessageBroadcast, NewShardBlockBroadcast,
-};
+use rtos_api::ton::ton_node::broadcast::ExternalMessageBroadcast;
 use rtos_block::{AccountIdPrefixFull, ConfigParams, KeyId, UInt256};
 use std::{
     borrow::Borrow,
@@ -473,18 +471,9 @@ async fn test_sync() -> Result<()> {
             }
         }
 
-        fn process_block_broadcast(self: Arc<Self>, _broadcast: BlockBroadcast, _src: Arc<KeyId>) {}
-
         async fn process_ext_msg_broadcast(
             &self,
             _broadcast: ExternalMessageBroadcast,
-            _src: Arc<KeyId>,
-        ) {
-        }
-
-        fn process_new_shard_block_broadcast(
-            self: Arc<Self>,
-            _broadcast: NewShardBlockBroadcast,
             _src: Arc<KeyId>,
         ) {
         }

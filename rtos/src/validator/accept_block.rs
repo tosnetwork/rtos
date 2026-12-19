@@ -71,7 +71,7 @@ pub async fn accept_block(
     validator_set: ValidatorSet,
     signatures_variant: BlockSignaturesVariant,
     _approve_signatures: Vec<CryptoSignaturePair>, // is not actually used by t-node
-    send_block_broadcast: bool,
+    locally_generated: bool,
     engine: Arc<dyn EngineOperations>,
 ) -> Result<()> {
     let block_descr = fmt_block_id_short(&id);
@@ -101,7 +101,7 @@ pub async fn accept_block(
     let mut timeout = 50;
     let mut attempt = 0;
     const MAX_ATTEMPTS: usize = 100;
-    let (handle, block, proof, signatures_out) = loop {
+    let (handle, block, _proof, signatures_out) = loop {
         match accept_block_routine(
             &id,
             block_opt.clone(),
@@ -159,46 +159,23 @@ pub async fn accept_block(
             .await?
             {
                 // TopBlockDescrStuff now handles both Ordinary and Simplex signature verification
-                let tbd_stuff = Arc::new(TopBlockDescrStuff::new(
-                    tbd,
-                    block.id(),
-                    is_fake,
-                    send_block_broadcast,
-                )?);
+                let tbd_stuff =
+                    Arc::new(TopBlockDescrStuff::new(tbd, block.id(), is_fake, locally_generated)?);
                 tbd_stuff.validate(&last_mc_state)?;
 
-                let engine = engine.clone();
                 let cc_seqno = validator_set.catchain_seqno();
-
-                // NOTE: `process_shard_block` is called from `send_top_shard_block_description`,
-                // so in case with a single collator we need to wait until this broadcast
-                // will be processed. Otherwise there are data races, which are acceptable
-                // for multiple collators per session.
-                #[cfg(feature = "xp25")]
-                macro_rules! spawn_resend(($expr:expr) => { $expr };);
-                #[cfg(not(feature = "xp25"))]
-                macro_rules! spawn_resend(($expr:expr) => { tokio::spawn(async move { $expr }); };);
-
-                let block_descr = block_descr.clone();
-                spawn_resend!({
-                    log::trace!(target: "validator", "({}): accept_block: sending shard block description broadcast", block_descr);
-                    if let Err(e) =
-                        engine.send_top_shard_block_description(tbd_stuff, cc_seqno, false).await
-                    {
-                        log::warn!(
-                            target: "validator",
-                            "({}): accept_block: error while sending shard block description broadcast: {}",
-                            block_descr,
-                            e
-                        );
-                    } else {
-                        log::trace!(
-                            target: "validator",
-                            "({}): accept_block: sent shard block description broadcast",
-                            block_descr,
-                        );
-                    }
-                });
+                // As in the reference accepter, the description stays local:
+                // it enters this node's shard-block pool and is never sent.
+                if let Err(e) =
+                    engine.register_top_shard_block_description(tbd_stuff, cc_seqno).await
+                {
+                    log::warn!(
+                        target: "validator",
+                        "({}): accept_block: error while registering shard block description: {}",
+                        block_descr,
+                        e
+                    );
+                }
             }
         } else {
             log::debug!(
@@ -207,29 +184,6 @@ pub async fn accept_block(
                 block_descr
             );
         }
-    }
-
-    if send_block_broadcast {
-        log::debug!(target: "validator", "({}): accept_block: build block broadcasts", block_descr);
-        let engine = engine.clone();
-        let block_descr = block_descr.clone();
-
-        // Clone signatures_out for use in the spawned task
-        // Uses V1 format for Ordinary signatures (backward compatible)
-        // Uses V2 format for Simplex signatures (full SignatureSet with session context)
-        tokio::spawn(async move {
-            log::trace!(target: "validator", "({}): accept_block: sending block broadcast", block_descr);
-            if let Err(e) = engine.send_block_broadcast(&block, &proof, &signatures_out).await {
-                log::warn!(
-                    target: "validator",
-                    "({}): accept_block: error while sending block broadcast: {}",
-                    block_descr,
-                    e
-                );
-            } else {
-                log::trace!(target: "validator", "({}): accept_block: sent block broadcast", block_descr);
-            }
-        });
     }
 
     log::debug!(target: "validator", "({}): accept_block: done", block_descr);
@@ -1113,21 +1067,8 @@ impl AcceptedSessionBlock {
         }
     }
     /// A separately retryable dissemination effect, never part of persistence.
-    pub async fn publish_shard_description(
-        &self,
-        engine: Arc<dyn EngineOperations>,
-        locally_generated: bool,
-    ) -> Result<()> {
-        if let Some((tbd, cc_seqno)) =
-            self.shard_description(engine.clone(), locally_generated).await?
-        {
-            engine.send_top_shard_block_description(tbd, cc_seqno, false).await?;
-        }
-        Ok(())
-    }
-
-    /// Admit finalized shard data to the local MC collator independently of
-    /// whether this protocol broadcasts legacy shard descriptions.
+    /// Admit finalized shard data to the local MC collator. As in the
+    /// reference accepter, the description is never sent to the network.
     pub(crate) async fn register_shard_description(
         &self,
         engine: Arc<dyn EngineOperations>,
@@ -1181,7 +1122,7 @@ pub async fn accept_session_block(
     validator_set: ValidatorSet,
     finality: consensus_common::SessionFinality,
     context: Option<rtos_api::pq_finality::PqSessionContext>,
-    send_block_broadcast: bool,
+    locally_generated: bool,
     engine: Arc<dyn EngineOperations>,
 ) -> Result<()> {
     use consensus_common::SessionFinality;
@@ -1202,7 +1143,7 @@ pub async fn accept_session_block(
             validator_set,
             carrier,
             vec![],
-            send_block_broadcast,
+            locally_generated,
             engine,
         )
         .await;
@@ -1230,14 +1171,10 @@ pub async fn accept_session_block(
     }
     let accepted =
         accept_pq_session_block(id, data, prev, finality, context, engine.clone()).await?;
-    // Legacy callers keep their existing dissemination behavior. The v2 path
-    // consumes the accepted result separately so transport failure cannot undo it.
+    // As in the reference accepter, nothing is broadcast here: a final shard
+    // block's description only enters the local shard-block pool.
     if accepted.is_final() {
-        accepted.publish_shard_description(engine.clone(), send_block_broadcast).await?;
-        if send_block_broadcast {
-            let carrier = accepted.final_carrier()?;
-            engine.send_block_broadcast(accepted.block(), accepted.proof(), &carrier).await?;
-        }
+        accepted.register_shard_description(engine.clone(), locally_generated).await?;
     }
     Ok(())
 }

@@ -11,8 +11,8 @@ use crate::{
     engine_traits::EngineOperations,
     network::{
         check_block_candidate_data, decompress_and_check_candidate_data,
-        decompress_block_broadcast, decompress_block_broadcast_v2, node_network::NetworkContext,
-        overlay_client::OverlayClient, overlay_relay::BroadcastSource,
+        node_network::NetworkContext, overlay_client::OverlayClient,
+        overlay_relay::BroadcastSource, removed_from_reference_schema,
     },
     types::owned_tasks::OwnedTasks,
 };
@@ -361,6 +361,15 @@ impl FastSyncOverlayClient {
         broadcast: Broadcast,
         received_bytes: usize,
     ) -> Result<()> {
+        if removed_from_reference_schema(&broadcast) {
+            log::debug!(
+                "Dropped a broadcast absent from the reference schema from {src} \
+                    in fast sync overlay {} {}",
+                self.shard,
+                self.id
+            );
+            return Ok(());
+        }
         // The relays forward the broadcast as this node encodes it.
         let relayed = matches!(
             broadcast,
@@ -390,9 +399,6 @@ impl FastSyncOverlayClient {
                     self.received_for_test.lock().unwrap().1.insert(received_id);
                 }
             }
-            Broadcast::TonNode_BlockBroadcast(broadcast) => {
-                self.engine.clone().process_block_broadcast(broadcast, src.clone())
-            }
             Broadcast::TonNode_ExternalMessageBroadcast(_broadcast) => log::warn!(
                 "ExternalMessageBroadcast from {src} is not allowed \
                     in fast sync overlay {} {}",
@@ -404,21 +410,10 @@ impl FastSyncOverlayClient {
                 self.shard,
                 self.id
             ),
-            Broadcast::TonNode_NewShardBlockBroadcast(broadcast) => {
-                self.engine.clone().process_new_shard_block_broadcast(broadcast, src.clone())
-            }
-            Broadcast::TonNode_BlockBroadcastCompressed(broadcast) => {
-                match decompress_block_broadcast(broadcast, self.client.network_context().stack.overlay.wire_profile()) {
-                    Err(e) => log::error!("Error decompressing block broadcast: {e}"),
-                    Ok(b) => self.engine.clone().process_block_broadcast(b, src.clone()),
-                }
-            }
-            Broadcast::TonNode_BlockBroadcastCompressedV2(broadcast) => {
-                match decompress_block_broadcast_v2(broadcast) {
-                    Err(e) => log::error!("Error decompressing block broadcast V2: {e}"),
-                    Ok(b) => self.engine.clone().process_block_broadcast_v2(b, src.clone()),
-                }
-            }
+            Broadcast::TonNode_BlockBroadcast(_)
+            | Broadcast::TonNode_BlockBroadcastCompressed(_)
+            | Broadcast::TonNode_BlockBroadcastCompressedV2(_)
+            | Broadcast::TonNode_NewShardBlockBroadcast(_) => {} // dropped above
             Broadcast::TonNode_NewBlockCandidateBroadcast(broadcast) => {
                 log::debug!(
                     "NewBlockCandidateBroadcast {} (overlay {}) received from {src}",
@@ -481,12 +476,13 @@ impl FastSyncOverlayClient {
         Ok(())
     }
 
+    /// Sends a broadcast; the result is the number of peers it was handed to.
     pub async fn send_broadcast(
         &self,
         data: &TaggedByteSlice<'_>,
         flags: u32,
         method: AdnlSendMethod,
-    ) -> Result<()> {
+    ) -> Result<u32> {
         match self
             .client
             .broadcast(data, None, flags | OverlayNode::FLAG_BCAST_ANY_SENDER, method)
@@ -503,7 +499,7 @@ impl FastSyncOverlayClient {
                 #[cfg(not(feature = "telemetry"))]
                 log::debug!("sent broadcast in {} to {} nodes", self.id, info.send_to);
 
-                Ok(())
+                Ok(info.send_to)
             }
             Err(e) => {
                 log::warn!("Error sending broadcast: {}", e);
@@ -512,11 +508,13 @@ impl FastSyncOverlayClient {
         }
     }
 
+    /// Sends a two-step broadcast; the result is the number of peers it was
+    /// handed to.
     pub async fn send_twostep_broadcast(
         &self,
         data: &TaggedByteSlice<'_>,
         flags: u32,
-    ) -> Result<()> {
+    ) -> Result<u32> {
         match self
             .client
             .broadcast_twostep(data, None, flags | OverlayNode::FLAG_BCAST_ANY_SENDER)
@@ -533,7 +531,7 @@ impl FastSyncOverlayClient {
                 #[cfg(not(feature = "telemetry"))]
                 log::debug!("sent twostep broadcast in {} to {} nodes", self.id, info.send_to);
 
-                Ok(())
+                Ok(info.send_to)
             }
             Err(e) => {
                 log::warn!("Error sending twostep broadcast: {}", e);

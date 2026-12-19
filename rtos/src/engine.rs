@@ -22,7 +22,7 @@ use crate::{
     full_node::{
         apply_block::{self, apply_block},
         counters::TpsCounter,
-        shard_client::{start_masterchain_client, start_shards_client, SHARD_BROADCAST_WINDOW},
+        shard_client::{start_masterchain_client, start_shards_client},
     },
     internal_db::{
         InternalDb, InternalDbConfig, ARCHIVES_GC_BLOCK, LAST_APPLIED_MC_BLOCK, PSS_KEEPER_MC_BLOCK,
@@ -35,10 +35,7 @@ use crate::{
         node_network::NodeNetwork,
     },
     rpc_server::RpcServer,
-    shard_blocks::{
-        resend_top_shard_blocks_worker, save_top_shard_blocks_worker, ShardBlockProcessingResult,
-        ShardBlocksPool,
-    },
+    shard_blocks::{save_top_shard_blocks_worker, ShardBlocksPool},
     shard_state::ShardStateStuff,
     shard_states_keeper::ShardStatesKeeper,
     startup_sync,
@@ -59,7 +56,6 @@ use crate::{
 use adnl::telemetry::{Metric, MetricBuilder, TelemetryItem, TelemetryPrinter};
 use adnl::DhtSearchPolicy;
 use catchain::SessionId;
-use rtos_api::ton::ton_node::broadcast::NewShardBlockBroadcast;
 use rtos_block::{
     error, fail, time_checker, BlockIdExt, Cell, ConfigParams, OutMsgQueue, Result, ShardIdent,
     UInt256, UnixTime, SHARD_FULL,
@@ -1555,10 +1551,6 @@ impl Engine {
         self.stopper.clone().wait_stop().await
     }
 
-    pub(crate) fn ingress_tasks(&self) -> &Arc<crate::types::owned_tasks::OwnedTasks> {
-        &self.ingress_tasks
-    }
-
     pub fn stopper(&self) -> &Stopper {
         &self.stopper
     }
@@ -2943,73 +2935,6 @@ impl Engine {
         (metrics, engine_telemetry)
     }
 
-    pub async fn process_new_shard_block(
-        self: Arc<Self>,
-        broadcast: NewShardBlockBroadcast,
-    ) -> Result<BlockIdExt> {
-        let id = broadcast.block.block;
-        let cc_seqno = broadcast.block.cc_seqno as u32;
-        let data = broadcast.block.data;
-
-        // check only
-        let result = self
-            .shard_blocks
-            .process_shard_block_raw(&id, cc_seqno, data, false, true, self.deref())
-            .await?;
-        let ShardBlockProcessingResult::MightBeAdded(tbd) = result else {
-            log::trace!("Skipped new shard block broadcast {} because it is already known", id);
-            return Ok(id);
-        };
-
-        let (mc_seqno, _created_by) = tbd.top_block_mc_seqno_and_creator()?;
-        let shard_client_mc_block_id = self
-            .load_shard_client_mc_block_id()?
-            .ok_or_else(|| error!("INTERNAL ERROR: No shard client MC block set after boot"))?;
-        if shard_client_mc_block_id.seq_no() + SHARD_BROADCAST_WINDOW < mc_seqno {
-            log::debug!(
-                "Skipped new shard block broadcast {} because it refers to master block {}, but shard client is on {}",
-                id, mc_seqno, shard_client_mc_block_id.seq_no()
-            );
-            return Ok(id);
-        }
-
-        self.ingress_tasks.clone().spawn("top shard state/apply", {
-            let id = id.clone();
-            async move {
-                // just passively waiting for 1s...
-                if let Err(e) = self.clone().wait_state(&id, Some(1_000), false).await {
-                    log::error!(
-                        "Error in wait_state after top-block-broadcast false {}: {}",
-                        id,
-                        e
-                    );
-                    // ...and then allow to download needed blocks forced
-                    if let Err(e) = self.clone().wait_state(&id, Some(10_000), true).await {
-                        log::error!(
-                            "Error in wait_state after top-block-broadcast true {}: {}",
-                            id,
-                            e
-                        );
-                        return;
-                    }
-                }
-
-                // if we are validator and in sync, add tsbd to list for collator
-                if self.is_validator() && matches!(self.check_sync().await, Ok(true)) {
-                    if let Err(e) = self
-                        .shard_blocks
-                        .process_shard_block(&id, cc_seqno, || Ok(tbd.clone()), false, self.deref())
-                        .await
-                    {
-                        log::error!("Error in process_shard_block after wait_state {}: {}", id, e);
-                    }
-                }
-            }
-        })?;
-
-        Ok(id)
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn create_download_context<'a, T>(
         &'a self,
@@ -3989,9 +3914,6 @@ pub async fn run(
                     );
                 }
             }
-
-            // top shard blocks
-            resend_top_shard_blocks_worker(engine.clone())?;
 
             overlays_router.special_update_fastsync_overlays().await?;
             engine.enable_publication_worker().await?;

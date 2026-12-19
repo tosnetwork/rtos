@@ -602,7 +602,6 @@ async fn engine_owned_drain_real_service_recovery_loops_exit_before_database_shu
     keeper.clone().start_workers(engine.clone(), absent.clone(), not_masterchain).unwrap();
     let master = start_masterchain_client(engine.clone(), absent.clone()).unwrap();
     let shards = start_shards_client(engine.clone(), absent.clone()).unwrap();
-    resend_top_shard_blocks_worker(engine.clone()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while keeper.worker_retry_counts.iter().any(|count| count.load(Ordering::Relaxed) == 0) {
             tokio::task::yield_now().await;
