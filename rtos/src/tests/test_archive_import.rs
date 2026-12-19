@@ -70,6 +70,7 @@ fn import_config(dir: &Path, archives_path: PathBuf) -> ImportConfig {
         global_config_path: PathBuf::from(GLOBAL_CONFIG_PATH),
         skip_validation: false,
         move_files: false,
+        binding_report_path: None,
     }
 }
 
@@ -164,6 +165,156 @@ async fn test_import_and_verify() -> Result<()> {
     let db = open_db(dir.path()).await?;
     fixture.assert_imported(&db, 4).await?;
     db.stop_storage().await.unwrap();
+    Ok(())
+}
+
+fn read_binding_report(path: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn report_id(id: &BlockIdExt) -> serde_json::Value {
+    serde_json::json!({
+        "workchain": id.shard().workchain_id(),
+        "shard": format!("{:016X}", id.shard().shard_prefix_with_tag()),
+        "seqno": id.seq_no(),
+        "root_hash": format!("{:X}", id.root_hash()),
+        "file_hash": format!("{:X}", id.file_hash()),
+    })
+}
+
+/// The binding report names every authenticated masterchain block with the
+/// shard tops it commits, and every admitted shard block with the first
+/// masterchain block whose tops reach it through the recorded predecessors.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binding_report_records_each_block_and_its_masterchain_reference() -> Result<()> {
+    init_test_log();
+    let fixture = Fixture::new();
+    let dir = tempfile::tempdir()?;
+    let archives = dir.path().join("archives");
+    fixture.prepare(dir.path(), &archives).await?;
+    let report_path = dir.path().join("binding.jsonl");
+    let mut config = fixture.config(dir.path(), archives);
+    config.binding_report_path = Some(report_path.clone());
+    let node_db = run_import(config).await?;
+    wait_for_db_release(node_db).await;
+    let records = read_binding_report(&report_path);
+
+    let of_kind = |kind: &str| -> Vec<&serde_json::Value> {
+        records.iter().filter(|r| r["kind"] == kind).collect()
+    };
+    let masterchain = of_kind("masterchain");
+    let shards = of_kind("shard");
+    assert_eq!(masterchain.len() + shards.len(), records.len(), "only the two record kinds");
+    let mc_ids: Vec<_> = masterchain.iter().map(|r| r["id"].clone()).collect();
+    let expected_mc: Vec<_> = (1..=4).map(|seq| report_id(&fixture.id(seq, false))).collect();
+    assert_eq!(mc_ids, expected_mc, "every authenticated masterchain block, in order");
+    let mut shard_ids: Vec<_> = shards.iter().map(|r| r["id"].clone()).collect();
+    shard_ids.sort_by_key(|id| id["seqno"].as_u64());
+    let expected_shards: Vec<_> = (1..=4).map(|seq| report_id(&fixture.id(seq, true))).collect();
+    assert_eq!(shard_ids, expected_shards, "every admitted workchain block");
+
+    // A group's masterchain records precede the shard records bound to them.
+    for (index, record) in records.iter().enumerate() {
+        if record["kind"] == "shard" {
+            let mc_ref = record["mc_ref_seq_no"].as_u64().unwrap();
+            assert!(
+                masterchain.iter().any(|mc| mc["id"]["seqno"].as_u64() == Some(mc_ref)
+                    && records[..index].contains(mc)),
+                "shard record {index} precedes its masterchain reference"
+            );
+        }
+    }
+
+    // Recompute the references from the recorded tops and predecessors.
+    let prevs: std::collections::HashMap<String, Vec<serde_json::Value>> = shards
+        .iter()
+        .map(|r| (r["id"].to_string(), r["prevs"].as_array().unwrap().clone()))
+        .collect();
+    let mut first_reference = std::collections::HashMap::new();
+    for mc in &masterchain {
+        let seqno = mc["id"]["seqno"].as_u64().unwrap();
+        for top in mc["shard_tops"].as_array().unwrap() {
+            let mut current = top.clone();
+            while let Some(parents) = prevs.get(&current.to_string()) {
+                if first_reference.contains_key(&current.to_string()) {
+                    break;
+                }
+                first_reference.insert(current.to_string(), seqno);
+                current = parents[0].clone();
+            }
+        }
+    }
+    for record in &shards {
+        assert_eq!(
+            first_reference.get(&record["id"].to_string()).copied(),
+            record["mc_ref_seq_no"].as_u64(),
+            "reference of {}",
+            record["id"]
+        );
+    }
+
+    // The persisted handles carry the same references.
+    let db = open_db(dir.path()).await?;
+    for seq in 1..=4 {
+        let id = fixture.id(seq, true);
+        let handle = db.load_block_handle(&id)?.expect("imported workchain block");
+        assert_eq!(
+            Some(handle.masterchain_ref_seq_no() as u64),
+            first_reference.get(&report_id(&id).to_string()).copied(),
+            "stored reference of {id}"
+        );
+    }
+    db.stop_storage().await.unwrap();
+    Ok(())
+}
+
+/// When a group's shard blocks do not bind, the report keeps that group's
+/// authenticated masterchain context and records none of its shard blocks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn binding_report_keeps_the_refusing_context_without_unbound_shard_blocks() -> Result<()> {
+    init_test_log();
+    let fixture = Fixture::new();
+    let dir = tempfile::tempdir()?;
+    let archives = dir.path().join("archives");
+    fixture.prepare(dir.path(), &archives).await?;
+    // Drop the second group's workchain package: its masterchain blocks still
+    // name workchain tops that no package holds.
+    let removed = archives.join("archive.00003.0:8000000000000000.pack");
+    let held = dir.path().join("held-out.pack");
+    std::fs::rename(&removed, &held)?;
+    let report_path = dir.path().join("binding.jsonl");
+    let mut config = fixture.config(dir.path(), archives);
+    config.binding_report_path = Some(report_path.clone());
+    let error = match run_import(config).await {
+        Ok(_) => panic!("a masterchain top without its shard block must be refused"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("Shard chain break"), "{error:#}");
+    let records = read_binding_report(&report_path);
+    let ids = |kind: &str| -> Vec<serde_json::Value> {
+        records.iter().filter(|r| r["kind"] == kind).map(|r| r["id"].clone()).collect()
+    };
+    assert_eq!(
+        ids("masterchain"),
+        (1..=4).map(|seq| report_id(&fixture.id(seq, false))).collect::<Vec<_>>(),
+        "the refusing group's authenticated context is kept"
+    );
+    assert_eq!(
+        ids("shard"),
+        (1..=2).map(|seq| report_id(&fixture.id(seq, true))).collect::<Vec<_>>(),
+        "only the first group's shard blocks were bound"
+    );
+    let last_tops = records
+        .iter()
+        .rev()
+        .find(|r| r["kind"] == "masterchain")
+        .map(|r| r["shard_tops"].clone())
+        .unwrap();
+    assert_eq!(last_tops, serde_json::json!([report_id(&fixture.id(4, true))]));
     Ok(())
 }
 
