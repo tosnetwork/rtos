@@ -1450,6 +1450,14 @@ pub trait EngineOperations: Sync + Send {
         unimplemented!()
     }
 
+    /// Inbound external message limits of the last applied masterchain
+    /// state's configuration (ConfigParam 43). Without such a state the
+    /// node is not ready to admit external messages.
+    async fn ext_msg_limits(&self) -> Result<crate::ext_messages::ExtMsgLimits> {
+        let state = self.load_last_applied_mc_state().await?;
+        Ok(crate::ext_messages::ExtMsgLimits::from_config(state.config_params()?))
+    }
+
     async fn redirect_external_message(&self, message_data: &[u8]) -> Result<()> {
         unimplemented!()
     }

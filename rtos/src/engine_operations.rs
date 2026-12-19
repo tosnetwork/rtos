@@ -20,7 +20,7 @@ use crate::{
         ValidatorListOutcome,
     },
     error::NodeError,
-    ext_messages::{create_ext_message, EXT_MESSAGES_TRACE_TARGET},
+    ext_messages::{create_ext_message, MessagesPool, EXT_MESSAGES_TRACE_TARGET},
     full_node::shard_client::{process_block_broadcast, process_block_broadcast_v2},
     internal_db::{
         BlockResult, DESTROYED_VALIDATOR_SESSIONS, INITIAL_MC_BLOCK, LAST_APPLIED_MC_BLOCK,
@@ -1345,8 +1345,13 @@ impl EngineOperations for Engine {
             );
         } else {
             let bytes_len = broadcast.message.data.len();
-            let result =
-                self.external_messages().new_message_raw(&broadcast.message.data, self.now());
+            let result = admit_ext_msg_broadcast(
+                self,
+                self.external_messages(),
+                &broadcast.message.data,
+                self.now(),
+            )
+            .await;
             match result {
                 Err(e) => {
                     log::error!(
@@ -1441,37 +1446,7 @@ impl EngineOperations for Engine {
     }
 
     async fn redirect_external_message(&self, message_data: &[u8]) -> Result<()> {
-        if !self.check_sync().await? {
-            fail!("Can't process external message because node is out of sync");
-        }
-        match create_ext_message(message_data) {
-            Err(e) => {
-                let err = format!(
-                    "Can't deserialize external message with len {}: {}",
-                    message_data.len(),
-                    e,
-                );
-                log::warn!(target: EXT_MESSAGES_TRACE_TARGET, "{}", &err);
-                fail!("{}", err);
-            }
-            Ok((id, message)) => {
-                match redirect_external_message(self, message, id.clone(), message_data).await {
-                    Err(e) => {
-                        let err = format!("Can't redirect external message {:x}: {}", id, e,);
-                        log::error!(target: EXT_MESSAGES_TRACE_TARGET, "{}", &err);
-                        fail!("{}", err);
-                    }
-                    Ok(_) => {
-                        log::debug!(
-                            target: EXT_MESSAGES_TRACE_TARGET,
-                            "Redirected external message {:x}",
-                            id,
-                        );
-                        return Ok(());
-                    }
-                }
-            }
-        }
+        admit_and_redirect_external_message(self, message_data).await
     }
 
     async fn get_archive_id(&self, mc_seq_no: u32, shard: &ShardIdent) -> Option<u64> {
@@ -1997,6 +1972,51 @@ impl EngineOperations for Engine {
     fn is_archival_mode(&self) -> bool {
         self.db().is_archival_mode()
     }
+}
+
+/// Pool admission of an external message broadcast, under the limits of the
+/// last applied masterchain state (ConfigParam 43).
+pub(crate) async fn admit_ext_msg_broadcast(
+    engine: &dyn EngineOperations,
+    pool: &MessagesPool,
+    data: &[u8],
+    now: u32,
+) -> Result<()> {
+    let limits = engine.ext_msg_limits().await?;
+    pool.new_message_raw(data, now, limits)
+}
+
+/// Admission of an external message a client submits (LiteServer
+/// `sendMessage` and the JSON-RPC send methods): the node must be in sync,
+/// and the message is parsed under the limits of the last applied
+/// masterchain state (ConfigParam 43) before it is pooled and broadcast.
+pub(crate) async fn admit_and_redirect_external_message(
+    engine: &dyn EngineOperations,
+    message_data: &[u8],
+) -> Result<()> {
+    if !engine.check_sync().await? {
+        fail!("Can't process external message because node is out of sync");
+    }
+    let limits = engine.ext_msg_limits().await?;
+    let (id, message) = match create_ext_message(message_data, limits) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            let err = format!(
+                "Can't deserialize external message with len {}: {}",
+                message_data.len(),
+                e
+            );
+            log::warn!(target: EXT_MESSAGES_TRACE_TARGET, "{}", &err);
+            fail!("{}", err);
+        }
+    };
+    if let Err(e) = redirect_external_message(engine, message, id.clone(), message_data).await {
+        let err = format!("Can't redirect external message {:x}: {}", id, e);
+        log::error!(target: EXT_MESSAGES_TRACE_TARGET, "{}", &err);
+        fail!("{}", err);
+    }
+    log::debug!(target: EXT_MESSAGES_TRACE_TARGET, "Redirected external message {:x}", id);
+    Ok(())
 }
 
 async fn redirect_external_message(
