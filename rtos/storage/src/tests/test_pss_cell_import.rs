@@ -355,3 +355,102 @@ async fn pss_streamed_state_recovers_staged_and_published_cuts() -> Result<()> {
     }
     Ok(())
 }
+
+async fn collect_target(states: &ShardStateDb) -> Result<()> {
+    states.in_queue.fetch_add(1, Ordering::Relaxed);
+    states
+        .storer
+        .send(StateCommand::Work(Job::DeleteState(id(TARGET)), None))
+        .map_err(|_| error!("state writer stopped"))?;
+    states.sync_pending().await
+}
+
+/// Every way an import can end, crossed with what must hold afterwards.
+///
+/// An import ends committed, refused for a root that is not the verified
+/// block's (including another block's root), refused because its producer
+/// failed after staging cells, or cut by a kill after staging, after
+/// publication, and again in the middle of the cleanup that follows. For each
+/// end, the stored cells and counters must equal the committed or the baseline
+/// snapshot, survive a reopen, accept a retried import exactly once, and give
+/// every cell back when the state is collected, also across a reopen.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pss_import_end_state_matrix_recovers_and_reclaims() -> Result<()> {
+    let graph = graph()?;
+    for case in
+        ["committed", "foreign_root", "other_block_root", "producer_failed", "staged", "published"]
+    {
+        let dir = tempfile::tempdir()?;
+        let expected = match case {
+            "staged" | "published" => {
+                crash_at(dir.path(), case).await?;
+                crash_at(dir.path(), "cleanup").await?;
+                if case == "published" {
+                    COMMITTED
+                } else {
+                    BASELINE
+                }
+            }
+            _ => {
+                let (db, states) = open(dir.path())?;
+                seed(&states, &graph).await?;
+                let staged = graph.clone();
+                let outcome = match case {
+                    "committed" => apply(&states, &graph).await.map(|_| ()),
+                    "foreign_root" => states
+                        .import_verified_pss(&id(TARGET), UInt256::from([0x5a; 32]), move |i| {
+                            stage_parts(i, &staged)
+                        })
+                        .await
+                        .map(|_| ()),
+                    "other_block_root" => states
+                        .import_verified_pss(&id(TARGET), graph[0].repr_hash().clone(), move |i| {
+                            stage_parts(i, &staged)
+                        })
+                        .await
+                        .map(|_| ()),
+                    _ => states
+                        .import_verified_pss(&id(TARGET), graph[6].repr_hash().clone(), move |i| {
+                            stage_parts(i, &staged)?;
+                            fail!("producer failed after staging")
+                        })
+                        .await
+                        .map(|_| ()),
+                };
+                let expected = match (case, outcome) {
+                    ("committed", Ok(())) => COMMITTED,
+                    ("committed", Err(e)) => return Err(e),
+                    ("producer_failed", Err(e)) => {
+                        assert!(e.to_string().contains("producer failed after staging"), "{e}");
+                        BASELINE
+                    }
+                    (_, Err(e)) => {
+                        assert!(e.to_string().contains("differs from its verified block"), "{e}");
+                        BASELINE
+                    }
+                    (case, Ok(())) => fail!("{case}: import must be refused"),
+                };
+                assert_snapshot(&db, &states, &graph, expected)?;
+                close(db, states).await?;
+                expected
+            }
+        };
+        let (db, states) = open(dir.path())?;
+        assert_snapshot(&db, &states, &graph, expected)?;
+        apply(&states, &graph).await?;
+        states
+            .import_verified_pss(&id(TARGET), graph[6].repr_hash().clone(), |_| {
+                fail!("a committed state must not run its producer again")
+            })
+            .await?;
+        assert_snapshot(&db, &states, &graph, COMMITTED)?;
+        collect_target(&states).await?;
+        assert_snapshot(&db, &states, &graph, BASELINE)?;
+        close(db, states).await?;
+        let (db, states) = open(dir.path())?;
+        assert_snapshot(&db, &states, &graph, BASELINE)?;
+        close(db, states).await?;
+    }
+    Ok(())
+}
