@@ -14,12 +14,20 @@ use std::sync::atomic::AtomicUsize;
 struct RecordingEngine {
     unsynced: AtomicBool,
     processed: AtomicUsize,
+    last_mc_state: std::sync::Mutex<Option<Arc<crate::shard_state::ShardStateStuff>>>,
 }
 
 #[async_trait::async_trait]
 impl EngineOperations for RecordingEngine {
     async fn check_sync(&self) -> Result<bool> {
         Ok(!self.unsynced.load(Ordering::SeqCst))
+    }
+    async fn load_last_applied_mc_state(&self) -> Result<Arc<crate::shard_state::ShardStateStuff>> {
+        self.last_mc_state
+            .lock()
+            .map_err(|_| error!("poisoned"))?
+            .clone()
+            .ok_or_else(|| error!("not ready: no applied masterchain state"))
     }
     async fn process_ext_msg_broadcast(
         &self,
@@ -57,6 +65,7 @@ struct Setup {
 
 fn setup() -> Setup {
     let engine = Arc::new(RecordingEngine::default());
+    engine.set_param43(Param43::Absent);
     let disabled = Arc::new(AtomicBool::new(false));
     let active = Arc::new(AtomicBool::new(true));
     let messages = ShardExtMessages::new(engine.clone(), disabled.clone());
@@ -67,6 +76,14 @@ fn setup() -> Setup {
         rtos_api::WireProfile::T0,
     );
     Setup { engine, disabled, active, messages, check }
+}
+
+use crate::ext_msg_limits_tests::{authenticated_mc_state, Param43};
+
+impl RecordingEngine {
+    fn set_param43(&self, param43: Param43) {
+        *self.last_mc_state.lock().unwrap() = Some(authenticated_mc_state(param43).unwrap());
+    }
 }
 
 fn peer() -> Arc<KeyId> {
@@ -161,4 +178,45 @@ async fn only_external_message_broadcasts_are_checked() {
         .unwrap();
     assert!(s.check.check_broadcast(&peer(), &other).await.is_err());
     assert!(s.check.check_broadcast(&peer(), b"garbage").await.is_err());
+}
+
+/// The broadcast entry admits under ConfigParam 43 of the last applied
+/// masterchain state: a message above its size or at its depth is refused
+/// and never processed, a message within it is processed, a BOC with a
+/// second root is refused, and without an applied state nothing is admitted.
+#[tokio::test]
+async fn broadcast_admission_follows_the_last_applied_param43() {
+    let s = setup();
+    let message = external_message(10);
+    let size = u32::try_from(message.len()).unwrap();
+    s.engine.set_param43(Param43::Limits { max_size: size - 1, max_depth: 512 });
+    let error = s.check.check_broadcast(&peer(), &wire(&message)).await.unwrap_err().to_string();
+    assert!(error.contains("too large"), "{error}");
+    assert_eq!(s.engine.processed.load(Ordering::SeqCst), 0);
+
+    let message = external_message(11);
+    let depth = rtos_block::read_single_root_boc(&message).unwrap().repr_depth();
+    s.engine.set_param43(Param43::Limits { max_size: size, max_depth: depth });
+    let error = s.check.check_broadcast(&peer(), &wire(&message)).await.unwrap_err().to_string();
+    assert!(error.contains("too deep"), "{error}");
+    assert_eq!(s.engine.processed.load(Ordering::SeqCst), 0);
+
+    let message = external_message(12);
+    s.engine.set_param43(Param43::Limits { max_size: size, max_depth: depth + 1 });
+    s.check.check_broadcast(&peer(), &wire(&message)).await.unwrap();
+    assert_eq!(s.engine.processed.load(Ordering::SeqCst), 1);
+
+    let two = rtos_block::write_boc_multi(vec![
+        rtos_block::read_single_root_boc(external_message(13)).unwrap(),
+        rtos_block::read_single_root_boc(external_message(14)).unwrap(),
+    ])
+    .unwrap();
+    s.engine.set_param43(Param43::Absent);
+    let error = s.check.check_broadcast(&peer(), &wire(&two)).await.unwrap_err().to_string();
+    assert!(error.contains("at most 1 allowed"), "{error}");
+
+    *s.engine.last_mc_state.lock().unwrap() = None;
+    let error = s.check.check_broadcast(&peer(), &wire(&external_message(15))).await.unwrap_err();
+    assert!(error.to_string().contains("not ready"), "{error}");
+    assert_eq!(s.engine.processed.load(Ordering::SeqCst), 1);
 }
