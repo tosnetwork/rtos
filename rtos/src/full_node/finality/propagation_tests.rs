@@ -137,7 +137,10 @@ async fn propagation_authenticated_normal_finality_applies_by_mc_and_reopens() {
             0,
             false,
         );
-        assert!(!plan.block_targets.public);
+        assert_eq!(
+            plan.targets_for(PropagationKind::Block),
+            crate::validator::propagation::TargetSet::NONE
+        );
         // A durable exact target that disappeared cannot silently fan out or
         // become acknowledged as delivered by another current overlay.
         let missing = PropagationDestination {
@@ -259,7 +262,7 @@ async fn propagation_authenticated_normal_finality_applies_by_mc_and_reopens() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn propagation_authenticated_approval_uses_block_fec_and_plans_its_finality() {
+async fn propagation_authenticated_approval_sends_its_finality_and_no_block() {
     let pair = Pair::with_propagation_profile("included", false, true).await;
     let result = std::panic::AssertUnwindSafe(async {
         let fixture: serde_json::Value =
@@ -291,24 +294,29 @@ async fn propagation_authenticated_approval_uses_block_fec_and_plans_its_finalit
             0,
             false,
         );
-        assert!(plan.block_targets.public);
         // The reference block accepter broadcasts the approve set of a
-        // finalized shard ancestor as its finality.
+        // finalized shard ancestor as its finality, and no full block, even
+        // from the creator.
         assert_eq!(plan.finality_targets, crate::validator::propagation::TargetSet::ALL);
         let destinations =
             pair.provider.resolve_propagation_targets(pair.shard.id(), &plan).await.unwrap();
-        let public = destinations
-            .iter()
-            .find(|destination| {
-                destination.kind == PropagationKind::Block
-                    && destination.target == PropagationTarget::Public
-            })
-            .expect("normal resolver must freeze the public block destination");
-        let plan = plan.for_destination(public).unwrap();
-        let outcome = pair.provider.propagate_accepted_session_block(&accepted, &plan).await;
-        assert!(sent(&outcome, PropagationKind::Block), "{outcome:?}");
-        assert!(!outcome.receipts.iter().any(|r| r.kind == PropagationKind::Finality));
-        assert!(!outcome.needs_retry(), "{outcome:?}");
+        assert!(
+            !destinations.iter().any(|destination| destination.kind == PropagationKind::Block),
+            "{destinations:?}"
+        );
+        for kind in [PropagationKind::Candidate, PropagationKind::Finality] {
+            let public = destinations
+                .iter()
+                .find(|destination| {
+                    destination.kind == kind && destination.target == PropagationTarget::Public
+                })
+                .expect("normal resolver must freeze the public destination");
+            let exact = plan.for_destination(public).unwrap();
+            let outcome = pair.provider.propagate_accepted_session_block(&accepted, &exact).await;
+            assert!(sent(&outcome, kind), "{outcome:?}");
+            assert!(!outcome.receipts.iter().any(|r| r.kind == PropagationKind::Block));
+            assert!(!outcome.needs_retry(), "{outcome:?}");
+        }
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 if pair
@@ -323,7 +331,7 @@ async fn propagation_authenticated_approval_uses_block_fec_and_plans_its_finalit
             }
         })
         .await
-        .expect("authenticated approval block must arrive through normal public FEC");
+        .expect("an approval's candidate and approve-set finality must reach the receiver");
         let handle = pair.receiver.load_block_handle(pair.shard.id()).unwrap().unwrap();
         assert!(!handle.is_applied(), "notarization cannot imply MC inclusion");
         assert_eq!(
@@ -380,7 +388,7 @@ async fn propagation_authenticated_finalize_candidate_fallback_keeps_partial_del
         let outcome = pair.provider.propagate_accepted_session_block(&accepted, &plan).await;
         assert!(sent(&outcome, PropagationKind::Candidate), "{outcome:?}");
         assert!(outcome.needs_retry(), "a failed fast-sync send is retried: {outcome:?}");
-        assert!(!sent(&outcome, PropagationKind::Block));
+        assert!(!outcome.receipts.iter().any(|r| r.kind == PropagationKind::Block));
         // The approve set of a finalized shard ancestor is its finality broadcast.
         assert!(
             outcome.receipts.iter().any(|r| r.kind == PropagationKind::Finality),

@@ -10,9 +10,9 @@
 use crate::{
     engine_traits::EngineOperations,
     network::{
-        check_block_candidate_data, check_sync_for_listen_bcasts,
-        decompress_and_check_candidate_data, decompress_block_broadcast,
-        decompress_block_broadcast_v2, node_network::NetworkContext, overlay_client::OverlayClient,
+        check_block_candidate_data, decompress_and_check_candidate_data,
+        decompress_block_broadcast, decompress_block_broadcast_v2, node_network::NetworkContext,
+        overlay_client::OverlayClient, overlay_relay::BroadcastSource,
     },
     types::owned_tasks::OwnedTasks,
 };
@@ -23,12 +23,13 @@ use adnl::{
 };
 use rtos_api::{
     ton::{
-        overlay::membercertificate::MemberCertificate, pub_::publickey::Overlay as OverlayKey,
-        ton_node::Broadcast,
+        overlay::membercertificate::MemberCertificate,
+        pub_::publickey::Overlay as OverlayKey,
+        ton_node::{broadcast::BlockFinalityBroadcast, Broadcast},
     },
     BoxedSerialize, IntoBoxed, WireProfile,
 };
-use rtos_block::{fail, KeyId, KeyOption, Result, ShardIdent, ValidatorDescr};
+use rtos_block::{fail, BlockIdExt, KeyId, KeyOption, Result, ShardIdent, ValidatorDescr};
 use std::sync::Arc;
 
 const MAX_FAST_SYNC_OVERLAY_CLIENTS: usize = 5;
@@ -70,6 +71,10 @@ pub struct FastSyncOverlayClient {
     use_twostep: bool,
     pub(super) propagation_signer: Option<Arc<dyn KeyOption>>,
     tasks: Arc<OwnedTasks>,
+    /// The router whose relays forward what this overlay receives.
+    relay_router: std::sync::OnceLock<
+        std::sync::Weak<crate::network::full_node_overlays::FullNodeOverlaysRouter>,
+    >,
     #[cfg(test)]
     received_for_test: std::sync::Mutex<(
         std::collections::HashSet<rtos_block::BlockIdExt>,
@@ -152,6 +157,7 @@ impl FastSyncOverlayClient {
             use_twostep,
             propagation_signer: key.cloned(),
             tasks: Arc::new(OwnedTasks::child(owner, cancellation_token)),
+            relay_router: std::sync::OnceLock::new(),
             #[cfg(test)]
             received_for_test: Default::default(),
             #[cfg(test)]
@@ -232,15 +238,9 @@ impl FastSyncOverlayClient {
                 if self.engine.check_stop() || self.tasks.cancellation().is_cancelled() {
                     break;
                 }
-                if !check_sync_for_listen_bcasts(self.engine.as_ref()) {
-                    log::debug!(
-                        "Node is not synced, pause processing broadcasts for fast sync overlay {} {}",
-                        self.shard,
-                        self.id
-                    );
-                    tokio::select! { _ = self.tasks.cancellation().cancelled() => break, _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {} }
-                    continue;
-                }
+                // As in the reference fast-sync overlay, broadcasts are
+                // processed whether or not the node is synced; a pause would
+                // fill the bounded queue and drop Plumtree deliveries.
                 let broadcast = tokio::select! { biased; _ = self.tasks.cancellation().cancelled() => break, result = self.client.wait_broadcast(&mut subscription) => result };
                 match broadcast {
                     Err(e) => {
@@ -289,14 +289,94 @@ impl FastSyncOverlayClient {
         Ok(())
     }
 
+    pub(crate) fn set_relay_router(
+        &self,
+        router: std::sync::Weak<crate::network::full_node_overlays::FullNodeOverlaysRouter>,
+    ) {
+        // Set once at creation; a repeated set keeps the first router.
+        let _ = self.relay_router.set(router);
+    }
+
+    fn relay_router(
+        &self,
+    ) -> Option<Arc<crate::network::full_node_overlays::FullNodeOverlaysRouter>> {
+        self.relay_router.get().and_then(std::sync::Weak::upgrade)
+    }
+
+    /// As the reference fast-sync overlay, every received candidate is
+    /// offered to the custom relay and, when enabled, the public relay.
+    async fn relay_candidate(
+        &self,
+        id: &BlockIdExt,
+        catchain_seqno: u32,
+        validator_set_hash: u32,
+        data: &[u8],
+        bytes: &[u8],
+    ) {
+        if bytes.is_empty() {
+            return;
+        }
+        if let Some(router) = self.relay_router() {
+            let outcome = router
+                .relay_received_candidate(
+                    BroadcastSource::FastSyncOverlay,
+                    true,
+                    id,
+                    catchain_seqno,
+                    validator_set_hash,
+                    data,
+                    bytes,
+                )
+                .await;
+            log::trace!("Fast-sync overlay {} candidate {id} relay: {outcome:?}", self.id);
+        }
+    }
+
+    async fn relay_finality(&self, broadcast: &BlockFinalityBroadcast, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if let Some(router) = self.relay_router() {
+            match router
+                .relay_received_finality(BroadcastSource::FastSyncOverlay, true, broadcast, bytes)
+                .await
+            {
+                Ok(outcome) => log::trace!(
+                    "Fast-sync overlay {} finality {} relay: {outcome:?}",
+                    self.id,
+                    broadcast.id
+                ),
+                Err(error) => log::debug!(
+                    "Fast-sync overlay {} finality {} relay: {error}",
+                    self.id,
+                    broadcast.id
+                ),
+            }
+        }
+    }
+
     async fn process_broadcast(
         &self,
         src: &Arc<KeyId>,
         broadcast: Broadcast,
         received_bytes: usize,
     ) -> Result<()> {
+        // The relays forward the broadcast as this node encodes it.
+        let relayed = matches!(
+            broadcast,
+            Broadcast::TonNode_BlockFinalityBroadcast(_)
+                | Broadcast::TonNode_NewBlockCandidateBroadcast(_)
+                | Broadcast::TonNode_NewBlockCandidateBroadcastCompressed(_)
+        );
+        let raw = if relayed && self.relay_router().is_some() {
+            self.client.network_context().stack.overlay.wire_profile().serialize(&broadcast)?
+        } else {
+            Vec::new()
+        };
+        let raw = raw.as_slice();
         match broadcast {
             Broadcast::TonNode_BlockFinalityBroadcast(broadcast) => {
+                self.relay_finality(&broadcast, raw).await;
                 #[cfg(test)]
                 let received_id = broadcast.id.clone();
                 #[cfg(test)]
@@ -346,6 +426,14 @@ impl FastSyncOverlayClient {
                     self.id
                 );
                 check_block_candidate_data(&broadcast)?;
+                self.relay_candidate(
+                    &broadcast.id,
+                    broadcast.catchain_seqno as u32,
+                    broadcast.validator_set_hash as u32,
+                    &broadcast.data,
+                    raw,
+                )
+                .await;
                 self.engine.cache_block_candidate(
                     &broadcast.id,
                     broadcast.catchain_seqno as u32,
@@ -363,6 +451,14 @@ impl FastSyncOverlayClient {
                     self.id
                 );
                 let data = decompress_and_check_candidate_data(&broadcast)?;
+                self.relay_candidate(
+                    &broadcast.id,
+                    broadcast.catchain_seqno as u32,
+                    broadcast.validator_set_hash as u32,
+                    &data,
+                    raw,
+                )
+                .await;
                 self.engine.cache_block_candidate(
                     &broadcast.id,
                     broadcast.catchain_seqno as u32,

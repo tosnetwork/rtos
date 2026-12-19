@@ -548,6 +548,15 @@ fn build_command() -> clap::Command {
                      any validator issuer",
                 ),
         )
+        .arg(
+            clap::Arg::new("public_rebroadcast")
+                .long("public-rebroadcast")
+                .action(clap::ArgAction::SetTrue)
+                .help(
+                    "relay block candidates and verified finality received on fast-sync or \
+                     custom overlays to the public overlay",
+                ),
+        )
         .arg(clap::Arg::new("shadow").long("shadow").action(clap::ArgAction::SetTrue).help(
             "run as a non-signing shadow node: a configured consensus key is refused \
                      before any key file is read, and the node never signs",
@@ -903,6 +912,7 @@ fn run_node() -> i32 {
 
     config.set_shard_overlay_certificate_policy(certificate_policy);
     config.set_shadow(matches.get_flag("shadow"));
+    config.set_public_rebroadcast(matches.get_flag("public_rebroadcast"));
     if let Some(seconds) = state_ttl {
         config.set_state_ttl(seconds);
     }
