@@ -1926,8 +1926,9 @@ async fn test_cold_boot_key_block_walk_continues_past_recent_key_blocks() {
     // retried up to the bound and the walk still reaches the newest one.
     let (walked, _) = boot_walk_at(5, u32::MAX / 2, 1).await;
     assert_eq!(walked, all);
-    // Inside the sync window the walk ends before asking for more.
-    let (walked, calls) = boot_walk_at(0, first + 60, 1).await;
-    assert_eq!(walked, all[..2]);
-    assert_eq!(calls, 1);
+    // A key block inside the sync window ends the walk before any request.
+    let anchor = fixture_key_block_utime(&monitor.proofs[0]);
+    let (walked, calls) = boot_walk_at(0, anchor + 60, 1).await;
+    assert_eq!(walked, all[..1]);
+    assert_eq!(calls, 0);
 }
