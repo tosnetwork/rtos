@@ -129,6 +129,10 @@ the journal. The order of every decision is intent, anchor, signature.
 | A second holder of the same anchor on the host | Refused by the anchor's advisory lock |
 | No randomness for the fencing token | The journal does not open |
 
+A refused journal stays refused: deleting the session database is a restore
+to an empty journal and is refused the same way. The validator signs again in
+the next session, whose journal has a new binding and a new anchor.
+
 This detects local restores. Restoring the journal and its anchor together,
 or running a copy on another host, is cross-host fencing and is not detected
 here. Test stores built from a seed have no anchor directory.
