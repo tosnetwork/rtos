@@ -9,9 +9,9 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use super::consensus::{
-    BlockHash, BlockPayloadPtr, ConsensusNode, PublicKey, PublicKeyHash, SessionNode,
-};
+#[cfg(test)]
+use super::consensus::SessionNode;
+use super::consensus::{BlockHash, BlockPayloadPtr, ConsensusNode, PublicKey, PublicKeyHash};
 use crate::{engine_traits::EngineOperations, shard_state::ShardStateStuff};
 #[cfg(test)]
 use rtos_api::ton::engine::validator::validator::groupmember::GroupMember;
@@ -108,6 +108,8 @@ pub fn validatordescr_to_consensus_node(descr: &ValidatorDescr) -> Result<Consen
     })
 }
 
+/// The catchain session node of a validator; only test builds run catchain.
+#[cfg(test)]
 pub fn validatordescr_to_session_node(descr: &ValidatorDescr) -> Result<SessionNode> {
     Ok(SessionNode {
         adnl_id: get_adnl_id(descr)?,

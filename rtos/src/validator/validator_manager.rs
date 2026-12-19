@@ -3237,7 +3237,8 @@ impl ValidatorManagerImpl {
             // The test emulator carries Simplex options but runs no Simplex session.
             let simplex_protocol = match &consensus_options {
                 ConsensusOptions::Simplex(options) => Some(options.protocol),
-                _ => None,
+                #[cfg(test)]
+                ConsensusOptions::Catchain(_) | ConsensusOptions::Emulator(_) => None,
             };
             // Every Simplex validator group, of every protocol, is admitted
             // from this authenticated snapshot as the validator custody
@@ -3335,6 +3336,7 @@ impl ValidatorManagerImpl {
                             ConsensusOptions::Simplex(_) => "simplex",
                             #[cfg(test)]
                             ConsensusOptions::Emulator(_) => "emulator",
+                            #[cfg(test)]
                             ConsensusOptions::Catchain(_) => "catchain",
                         };
                         let Some((transport_key, signer)) = self.admit_session_group(
@@ -3544,7 +3546,10 @@ impl ValidatorManagerImpl {
                     continue;
                 }
             };
-            let ConsensusOptions::Simplex(options) = &consensus_options else {
+            // Only test builds have a non-Simplex group.
+            #[cfg_attr(not(test), allow(irrefutable_let_patterns))]
+            let ConsensusOptions::Simplex(options) = &consensus_options
+            else {
                 continue;
             };
             let protocol = options.protocol;
@@ -4108,7 +4113,8 @@ impl ValidatorManagerImpl {
                         vsubset.list(),
                         SessionAdmission::Validator(&selected),
                     )?),
-                    _ => None,
+                    #[cfg(test)]
+                    ConsensusOptions::Catchain(_) | ConsensusOptions::Emulator(_) => None,
                 };
                 if authenticated
                     .as_ref()
@@ -4154,6 +4160,7 @@ impl ValidatorManagerImpl {
                         ConsensusOptions::Simplex(_) => "simplex",
                         #[cfg(test)]
                         ConsensusOptions::Emulator(_) => "emulator",
+                        #[cfg(test)]
                         ConsensusOptions::Catchain(_) => "catchain",
                     };
                     log::info!(target: "validator_manager",

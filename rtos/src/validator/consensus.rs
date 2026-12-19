@@ -86,6 +86,7 @@ pub use consensus_common::{
 // =============================================================================
 
 /// Catchain session pointer type
+#[cfg(test)]
 pub type CatchainSessionPtr = validator_session::SessionPtr;
 
 /// Catchain session options
@@ -99,6 +100,7 @@ pub type CatchainSessionStats = validator_session::ValidatorSessionStats;
 // =============================================================================
 pub use simplex::SimplexSession;
 /// Catchain-specific session trait (extends consensus_common::Session)
+#[cfg(test)]
 pub use validator_session::Session as CatchainSession;
 
 /// Simplex session pointer type
@@ -207,9 +209,12 @@ impl SimplexSession for EmulatorSimplexSessionAdapter {
 /// Catchain session options that only test code can create.
 ///
 /// TOS networks run Simplex on the masterchain and on shards, and production
-/// group creation refuses a shard without a Simplex configuration. The
-/// constructor is test-only, so a production path that builds a catchain
-/// session does not compile.
+/// group creation refuses a shard without a Simplex configuration. The type,
+/// the `ConsensusOptions::Catchain` variant and every catchain session
+/// constructor are compiled only into test builds, so a production build has
+/// no path into the catchain validator-session state machine (including its
+/// own `2t/3 + 1` cutoff, which has no counterpart in the reference
+/// implementation).
 ///
 /// If catchain is ever re-enabled, a nonzero `catchain_max_blocks_coeff` must
 /// be set in ConfigParam 29 first (decision 43): with 0 the block height a
@@ -217,16 +222,18 @@ impl SimplexSession for EmulatorSimplexSessionAdapter {
 /// peers' memory for the whole session. The per-creator delivery gap recorded
 /// beside decision 43 (some creators not reaching some nodes) must be resolved
 /// first as well.
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct TestOnlyCatchainOptions(CatchainSessionOptions);
 
+#[cfg(test)]
 impl TestOnlyCatchainOptions {
-    #[cfg(test)]
     pub fn new(options: CatchainSessionOptions) -> Self {
         Self(options)
     }
 }
 
+#[cfg(test)]
 impl std::ops::Deref for TestOnlyCatchainOptions {
     type Target = CatchainSessionOptions;
     fn deref(&self) -> &CatchainSessionOptions {
@@ -243,6 +250,7 @@ impl std::ops::Deref for TestOnlyCatchainOptions {
 pub enum ConsensusOptions {
     /// Catchain-based validator session options. Only tests can construct
     /// them: see [`TestOnlyCatchainOptions`].
+    #[cfg(test)]
     Catchain(TestOnlyCatchainOptions),
     /// Simplex-based consensus options
     Simplex(SimplexSessionOptions),
@@ -255,6 +263,7 @@ impl ConsensusOptions {
     /// Get the consensus type from the options variant
     pub fn consensus_type(&self) -> ConsensusType {
         match self {
+            #[cfg(test)]
             ConsensusOptions::Catchain(_) => ConsensusType::Catchain,
             ConsensusOptions::Simplex(_) => ConsensusType::Simplex,
             #[cfg(test)]
@@ -265,6 +274,7 @@ impl ConsensusOptions {
     /// Get catchain options if this is a catchain configuration
     pub fn as_catchain(&self) -> Option<&CatchainSessionOptions> {
         match self {
+            #[cfg(test)]
             ConsensusOptions::Catchain(opts) => Some(&opts.0),
             ConsensusOptions::Simplex(_) => None,
             #[cfg(test)]
@@ -275,6 +285,7 @@ impl ConsensusOptions {
     /// Get simplex options if this is a simplex configuration
     pub fn as_simplex(&self) -> Option<&SimplexSessionOptions> {
         match self {
+            #[cfg(test)]
             ConsensusOptions::Catchain(_) => None,
             ConsensusOptions::Simplex(opts) => Some(opts),
             #[cfg(test)]
@@ -285,6 +296,7 @@ impl ConsensusOptions {
     /// Check if accelerated consensus is enabled (catchain-specific)
     pub fn is_accelerated_consensus_enabled(&self) -> bool {
         match self {
+            #[cfg(test)]
             ConsensusOptions::Catchain(opts) => opts.accelerated_consensus_enabled,
             ConsensusOptions::Simplex(_) => false,
             #[cfg(test)]
@@ -299,6 +311,7 @@ impl ConsensusOptions {
     /// for accelerated Catchain consensus.
     pub fn is_pipeline_context_enabled(&self) -> bool {
         match self {
+            #[cfg(test)]
             ConsensusOptions::Catchain(opts) => opts.accelerated_consensus_enabled,
             ConsensusOptions::Simplex(_) => false,
             #[cfg(test)]
@@ -317,6 +330,7 @@ impl Default for ConsensusOptions {
 impl Debug for ConsensusOptions {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(test)]
             ConsensusOptions::Catchain(opts) => {
                 write!(f, "ConsensusOptions::Catchain({:?})", opts.0)
             }
@@ -337,6 +351,7 @@ impl Debug for ConsensusOptions {
 /// while providing access to implementation-specific session pointers.
 pub enum SessionInner {
     /// Catchain-based validator session
+    #[cfg(test)]
     Catchain(CatchainSessionPtr),
     /// Simplex-based consensus session
     Simplex(SimplexSessionPtr),
@@ -349,6 +364,7 @@ impl SessionInner {
     /// Get session as common Session trait reference
     fn as_common_session(&self) -> &dyn consensus_common::Session {
         match self {
+            #[cfg(test)]
             SessionInner::Catchain(s) => s.as_ref() as &dyn consensus_common::Session,
             SessionInner::Simplex(s) => s.as_ref() as &dyn consensus_common::Session,
             #[cfg(test)]
@@ -359,6 +375,7 @@ impl SessionInner {
     /// Get the consensus type
     fn get_consensus_type(&self) -> ConsensusType {
         match self {
+            #[cfg(test)]
             SessionInner::Catchain(_) => ConsensusType::Catchain,
             SessionInner::Simplex(_) => ConsensusType::Simplex,
             #[cfg(test)]
@@ -380,7 +397,10 @@ impl SessionHolder {
     pub(crate) fn namespace_drained(&self) -> bool {
         match &self.inner {
             SessionInner::Simplex(session) => session.namespace_drained(),
-            _ => self.inner.as_common_session().threads_drained(),
+            #[cfg(test)]
+            SessionInner::Catchain(_) | SessionInner::Emulator(_) => {
+                self.inner.as_common_session().threads_drained()
+            }
         }
     }
 
@@ -390,11 +410,13 @@ impl SessionHolder {
     ) -> Option<consensus_common::StorageTeardownReceipt> {
         match &self.inner {
             SessionInner::Simplex(session) => session.storage_teardown_receipt(),
-            _ => None,
+            #[cfg(test)]
+            SessionInner::Catchain(_) | SessionInner::Emulator(_) => None,
         }
     }
 
     /// Create a new catchain session holder
+    #[cfg(test)]
     pub fn catchain(session: CatchainSessionPtr) -> Self {
         SessionHolder { inner: SessionInner::Catchain(session) }
     }
@@ -417,8 +439,10 @@ impl SessionHolder {
 
     /// Get catchain session pointer for catchain-specific operations
     /// Returns None if this is not a catchain session
+    #[cfg(test)]
     pub fn get_catchain_session(&self) -> Option<CatchainSessionPtr> {
         match &self.inner {
+            #[cfg(test)]
             SessionInner::Catchain(s) => Some(s.clone()),
             SessionInner::Simplex(_) => None,
             #[cfg(test)]
@@ -430,6 +454,7 @@ impl SessionHolder {
     /// Returns None if this is not a simplex session
     pub fn get_simplex_session(&self) -> Option<SimplexSessionPtr> {
         match &self.inner {
+            #[cfg(test)]
             SessionInner::Catchain(_) => None,
             SessionInner::Simplex(s) => Some(s.clone()),
             #[cfg(test)]
@@ -462,6 +487,7 @@ impl SessionHolder {
             SessionInner::Simplex(s) => s.notify_mc_finalized(applied_top),
             #[cfg(test)]
             SessionInner::Emulator(s) => s.notify_mc_finalized(applied_top),
+            #[cfg(test)]
             SessionInner::Catchain(_) => {}
         }
     }
@@ -504,6 +530,7 @@ impl consensus_common::Session for SessionHolder {
 impl Display for SessionHolder {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match &self.inner {
+            #[cfg(test)]
             SessionInner::Catchain(s) => write!(f, "{}", s),
             SessionInner::Simplex(s) => write!(f, "{}", s),
             #[cfg(test)]
@@ -540,6 +567,7 @@ impl ConsensusFactory {
     /// catchain-specific configuration including accelerated consensus settings.
     ///
     /// Returns a `SessionHolderPtr` for direct access to `SessionHolder` methods.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn create_catchain_based_session(
         base_options: &TestOnlyCatchainOptions,
@@ -773,6 +801,7 @@ impl ConsensusFactory {
     }
 
     /// Configure catchain-specific options for accelerated consensus
+    #[cfg(test)]
     pub fn configure_catchain_options(
         mut options: CatchainSessionOptions,
         node_count: usize,
@@ -826,8 +855,9 @@ impl ConsensusFactory {
 
     /// Create a catchain-based consensus session
     #[allow(clippy::too_many_arguments)]
-    /// Reached only from `create_catchain_based_session`, whose options only
-    /// tests can construct.
+    /// Reached only from `create_catchain_based_session`, which exists only
+    /// in test builds.
+    #[cfg(test)]
     fn create_catchain_session(
         options: &CatchainSessionOptions,
         session_id: &SessionId,
