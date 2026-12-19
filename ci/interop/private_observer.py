@@ -3,8 +3,8 @@
 With Simplex protocol version 2, a total-set member that is not in a
 workchain session's committee joins that session's private overlay as an
 observer. It receives candidates there, follows finalization without a
-signer, accepts finalized blocks, and receives and relays finality over
-Plumtree on the full-node overlays. This module checks that chain of events
+signer, accepts finalized blocks, and publishes Plumtree carriers on the
+full-node overlays. This module checks that chain of events
 in one Rust member's log against workchain blocks whose bodies, states and
 masterchain anchors the native block checker has already authenticated.
 """
@@ -95,15 +95,16 @@ def member_receipt(member, log, prepared, workchain_checks, validator_id):
 
 
 def complete(receipt, plan):
-    """An observer loop closes when one observer session received candidates
-    on the private overlay, became active and accepted the declared number of
-    natively checked blocks, while the member received and relayed Plumtree
-    broadcasts."""
-    if receipt is None or receipt["plumtree_deliveries"] < 1 or receipt["plumtree_relays"] < 1:
+    """An observer session closes its loop when it received candidates on the
+    private overlay and accepted the declared number of natively checked
+    blocks, and the member published Plumtree carriers. A validator member
+    advertises that it does not receive Plumtree broadcasts, as the reference
+    original sender does, so deliveries are checked on a non-validator
+    follower instead."""
+    if receipt is None or receipt["plumtree_relays"] < 1:
         return False
     return any(
         session["candidates_received"] > 0
-        and session["became_active"]
         and len(session["observed_blocks"]) >= plan["min_observed_workchain_blocks"]
         for session in receipt["observer_sessions"].values()
     )

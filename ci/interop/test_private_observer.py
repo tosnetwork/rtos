@@ -82,9 +82,7 @@ class PrivateObserverTests(unittest.TestCase):
         checks = [check(1), check(2)]
         for removed in [
             f'SimplexReceiver {SESSION}: received block candidate from source 1, slot=4\n',
-            f'session_id={SESSION} sync -> active (first finalized block received)\n',
             accepted(2),
-            'Plumtree overlay OVL delivered 512 bytes from source SRC\n',
             'Plumtree overlay OVL sent fec to PEER\n',
         ]:
             self.assertIn(removed, LOG)

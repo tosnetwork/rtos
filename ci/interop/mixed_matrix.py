@@ -610,6 +610,7 @@ async def run(args, root, snapshot, artifacts):
             for i in range(member_count)
         }
         workload = workload_task = None
+        follower = None
         try:
             for i in range(args.cpp_count, member_count):
                 directory = root / f"rust-{i}"
@@ -688,6 +689,10 @@ async def run(args, root, snapshot, artifacts):
                     },
                 )
             write(root / "rpc-endpoints.json", dict(zip(endpoint_names, endpoints)))
+            if observer_plan is not None:
+                follower = await start_plumtree_follower(
+                    args, root, network, global_config, tcp_used, udp_used
+                )
             if rust_nodes:
                 first_prepared = json.loads(
                     (rust_nodes[0]["directory"] / "validator-prepared.json").read_text()
@@ -1121,6 +1126,10 @@ async def run(args, root, snapshot, artifacts):
                         observer_receipts = private_observer_receipts(
                             rust_nodes, workchain_checks, root
                         )
+                        observer_receipts["follower"] = follower_receipt(
+                            follower, observations
+                        )
+                        write(root / "private-observer.json", observer_receipts)
                     if (
                         set(creators) == set(expected_creators)
                         and (
@@ -1128,8 +1137,11 @@ async def run(args, root, snapshot, artifacts):
                             or (
                                 any(
                                     complete_observer(receipt, observer_plan)
-                                    for receipt in observer_receipts.values()
+                                    for member, receipt in observer_receipts.items()
+                                    if member != "follower"
                                 )
+                                and observer_receipts["follower"]["plumtree_deliveries"] > 0
+                                and observer_receipts["follower"]["common_masterchain_block"]
                                 if observer_plan is not None
                                 else set(workchain_creators) == set(expected_creators)
                             )
@@ -1209,6 +1221,9 @@ async def run(args, root, snapshot, artifacts):
             if workload_task is not None:
                 workload_task.cancel()
                 await asyncio.gather(workload_task, return_exceptions=True)
+            if follower is not None:
+                follower_code = await stop_rust(follower)
+                write(root / "follower-shutdown.json", {"code": follower_code})
             codes = await asyncio.gather(
                 *(stop_rust(node) for node in rust_nodes), return_exceptions=True
             )
@@ -1225,6 +1240,83 @@ async def run(args, root, snapshot, artifacts):
                 raise RuntimeError(
                     "At least one owned Rust process did not shut down normally"
                 )
+
+
+async def start_plumtree_follower(args, root, network, global_config, tcp_used, udp_used):
+    """Start one Rust full node outside every validator set. Validators
+    publish Plumtree broadcasts only to members that receive them, so this
+    node is the receiver that closes the public/fast-sync Plumtree loop."""
+    directory = root / "rust-follower"
+    directory.mkdir()
+    (directory / "zero").mkdir()
+    for state in [network.zerostate.masterchain, network.zerostate.shardchain]:
+        shutil.copyfile(
+            state.file, directory / "zero" / (state.file_hash.hex() + ".boc")
+        )
+    shutil.copyfile(global_config, directory / "global.json")
+    address = f"127.0.0.1:{reserve_port(socket.SOCK_STREAM, tcp_used)}"
+    write(
+        directory / "default_config.json",
+        {
+            "log_config_name": "node-log.yml",
+            "ton_global_config_name": "global.json",
+            "internal_db_path": str(directory / "node_db"),
+            "ip_address": f"127.0.0.1:{reserve_port(socket.SOCK_DGRAM, udp_used)}",
+            "ip_address_quic": f"127.0.0.1:{reserve_port(socket.SOCK_DGRAM, udp_used)}",
+            "boot_from_zerostate": True,
+            "restore_db": True,
+            "archival_mode": None,
+            "json_rpc_server": {"address": address},
+        },
+    )
+    (directory / "node-log.yml").write_text(
+        "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\n"
+        "root:\n  level: info\n  appenders: [console]\n"
+        "loggers:\n  plumtree:\n    level: debug\n"
+    )
+    log = (directory / "node.log").open("w")
+    try:
+        process = await asyncio.create_subprocess_exec(
+            str(args.rust_node),
+            "--configs",
+            str(directory),
+            "--zerostate",
+            str(directory / "zero"),
+            "--initial-sync-disabled",
+            cwd=directory,
+            stdout=log,
+            stderr=log,
+            env={**os.environ, "TOKIO_WORKER_THREADS": "2"},
+            start_new_session=True,
+        )
+    finally:
+        log.close()
+    return {
+        "index": "follower",
+        "directory": directory,
+        "process": process,
+        "endpoint": "http://" + address + "/jsonRPC",
+    }
+
+
+def follower_receipt(follower, observations):
+    """The follower received Plumtree broadcasts and reached a masterchain
+    block that every validator endpoint also reported."""
+    from private_observer import PLUMTREE_DELIVERED
+
+    text = (follower["directory"] / "node.log").read_text(errors="replace")
+    try:
+        reply = rpc(follower["endpoint"], "getMasterchainInfo")
+    except Exception as error:  # an unavailable endpoint keeps the loop open
+        return {"plumtree_deliveries": len(PLUMTREE_DELIVERED.findall(text)),
+                "rpc_error": str(error), "common_masterchain_block": None}
+    last = identity(reply["last"])
+    common = all(last in items for items in observations)
+    return {
+        "plumtree_deliveries": len(PLUMTREE_DELIVERED.findall(text)),
+        "masterchain_seqno": last[2],
+        "common_masterchain_block": common,
+    }
 
 
 def private_observer_receipts(rust_nodes, workchain_checks, root):
