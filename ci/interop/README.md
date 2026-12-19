@@ -259,11 +259,23 @@ states on every endpoint, the run requires `private-observer.json` to show:
   created by the observer;
 - Plumtree carriers published by that member;
 - Plumtree deliveries on the follower, which also reached a masterchain block
-  that every validator endpoint reported.
+  that every validator endpoint reported. Each delivery is attributed to its
+  signer: no delivery may be unattributed, some must be Rust-signed and, with
+  native validators, some must be native-signed.
 
-The node log keeps Plumtree deliveries and sends at debug level under the
-`plumtree` target. Attributing each delivery to a native or Rust source is
-not part of this check.
+With `--cpp-count 2` the observer is native. Its receipt in
+`private-observer.json` comes from its consensus directory, which the native
+node names `...<cc>.<session>.observer.<key>`, and from its session-logs: each
+accepted block's slot gives its leader, and each Rust committee member logs
+its own index in the session. The receipt is complete when the native
+observer accepted at least two blocks led by Rust members.
+
+The node log keeps Plumtree deliveries, sends and local publications at debug
+level under the `plumtree` target. A delivery and a publication name the same
+source. A source that a Rust node published is Rust; the only other publishers
+are the native validators, which sign with one source per public overlay, so
+any other source is native unless there are more of them than that, or the
+follower published it itself.
 
 ## Two-implementation network peers
 
