@@ -32,8 +32,16 @@ async fn historical_closing_first_cold_full_canonical_recovers_without_source_ru
         let config = first.config_params().unwrap();
         let cc = pair.master.block().unwrap().read_info().unwrap().gen_catchain_seqno();
         let creator = config.validator_set().unwrap().list()[0].validator_id().unwrap();
-        let (target, target_root, row) =
-            chain::successor(&signer, pair.master.id(), first.root_cell(), false, 0, cc, &creator);
+        let shards = advanced_workchain_shards(&pair);
+        let (target, target_root, row) = chain::successor_with_shards(
+            &signer,
+            pair.master.id(),
+            first.root_cell(),
+            cc,
+            &creator,
+            &shards,
+            |_| {},
+        );
         let target_block = fixture_block(&row);
         let target_proof =
             BlockProofStuff::deserialize(&target, decode(&row["proof_boc"]), false).unwrap();
@@ -181,7 +189,7 @@ async fn historical_closing_first_cold_full_canonical_recovers_without_source_ru
             });
             assert!(engine.db().test_contains_dynamic_state_record(id).unwrap());
         }
-        engine.shard_states_keeper().test_retire_history_state(&target);
+        collect_below_floor(engine, &head, &[&target]);
         tokio::time::timeout(Duration::from_secs(20), async {
             while engine.db().test_contains_dynamic_state_record(&target).unwrap() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
