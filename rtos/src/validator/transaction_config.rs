@@ -34,7 +34,9 @@ impl ExecutionRules {
     }
 }
 
-fn from_chain(config: &ConfigParams, is_masterchain: bool) -> Result<BlockchainConfig> {
+/// The transaction part of [`ExecutionRules`]. The collator and the validator
+/// take it only through [`ExecutionRules::from_chain`]; tests read it alone.
+pub(super) fn from_chain(config: &ConfigParams, is_masterchain: bool) -> Result<BlockchainConfig> {
     BlockchainConfig::with_params_for_shard(
         config.capabilities(),
         config.global_version(),
