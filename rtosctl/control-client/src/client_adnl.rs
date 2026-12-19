@@ -1094,22 +1094,32 @@ mod lite_answer_tests {
     fn config_answer(
         with_param: bool,
     ) -> (BlockIdExt, ton::lite_server::configinfo::ConfigInfo, String) {
-        let mut config = ConfigParams::default();
         let param = ConfigParam15 {
             validators_elected_for: 65536,
             elections_start_before: 32768,
             elections_end_before: 8192,
             stake_held_for: 4096,
         };
-        if with_param {
-            config.set_config(ConfigParamEnum::ConfigParam15(param)).unwrap();
-        } else {
-            config.set_config(ConfigParamEnum::ConfigParam16(Default::default())).unwrap();
-        }
-        let expected = if with_param {
-            rtos_block_json::serialize_config_param(&config, 15).unwrap()
-        } else {
-            String::new()
+        proven_config_answer(15, with_param.then_some(ConfigParamEnum::ConfigParam15(param)))
+    }
+
+    /// A configuration answer for parameter `index` proved as the lite server
+    /// proves it; the configuration holds `param`, or only parameter 16 when
+    /// `param` is `None`.
+    fn proven_config_answer(
+        index: u32,
+        param: Option<ConfigParamEnum>,
+    ) -> (BlockIdExt, ton::lite_server::configinfo::ConfigInfo, String) {
+        let mut config = ConfigParams::default();
+        let expected = match param {
+            Some(param) => {
+                config.set_config(param).unwrap();
+                rtos_block_json::serialize_config_param(&config, index).unwrap()
+            }
+            None => {
+                config.set_config(ConfigParamEnum::ConfigParam16(Default::default())).unwrap();
+                String::new()
+            }
         };
         let extra = McStateExtra { config, ..Default::default() };
         let mut state = ShardStateUnsplit::with_ident(ShardIdent::masterchain());
@@ -1118,7 +1128,7 @@ mod lite_answer_tests {
         let usage = UsageTree::with_params(root.clone(), true);
         let used = ShardStateUnsplit::construct_from_cell(usage.root_cell()).unwrap();
         let config = used.read_custom().unwrap().unwrap().config;
-        let key = rtos_block::SliceData::load_builder(15u32.write_to_new_cell().unwrap()).unwrap();
+        let key = rtos_block::SliceData::load_builder(index.write_to_new_cell().unwrap()).unwrap();
         let subtrees: HashSet<UInt256> = config
             .config_params
             .get(key)
@@ -1173,5 +1183,53 @@ mod lite_answer_tests {
         // An answer for another block.
         let error = config_param_from_proof(&other.id, &info, 15).unwrap_err().to_string();
         assert!(error.contains("not the requested"), "{error}");
+    }
+
+    /// The next validator set the elections runner reads: parameter 36 from
+    /// the proof bound to the reference block, parsed as the provider parses
+    /// it. Only a proven configuration without it means "no next set"; any
+    /// other proof failure is an error, never "no next set".
+    #[test]
+    fn next_validator_set_is_read_only_from_a_proven_configuration() {
+        use crate::config_params::parse_config_param_36;
+        use rtos_block::{ConfigParam36, SigPubKey, ValidatorDescr, ValidatorSet};
+        let set = ValidatorSet::new(
+            100,
+            200,
+            1,
+            vec![
+                ValidatorDescr::with_params(SigPubKey::with_bytes([3; 32]), 7, None),
+                ValidatorDescr::with_params(
+                    SigPubKey::with_bytes([4; 32]),
+                    9,
+                    Some(UInt256::from([5; 32])),
+                ),
+            ],
+        )
+        .unwrap();
+        let param = ConfigParamEnum::ConfigParam36(ConfigParam36 { next_validators: set.clone() });
+        let (reference, info, _) = proven_config_answer(36, Some(param));
+        let bytes = config_param_from_proof(&reference, &info, 36).unwrap().unwrap();
+        assert_eq!(parse_config_param_36(&bytes).unwrap(), set);
+
+        let (absent_reference, absent, _) = proven_config_answer(36, None);
+        assert!(config_param_from_proof(&absent_reference, &absent, 36).unwrap().is_none());
+
+        // A proof of another configuration, a missing state or configuration
+        // proof, or an answer for another block is an error.
+        let mut swapped = info.clone();
+        swapped.config_proof = absent.config_proof.clone();
+        let mut unproven = info.clone();
+        unproven.state_proof.clear();
+        let mut empty = absent.clone();
+        empty.config_proof.clear();
+        for (reference, answer) in [
+            (&reference, &swapped),
+            (&reference, &unproven),
+            (&absent_reference, &empty),
+            (&absent_reference, &info),
+        ] {
+            assert!(config_param_from_proof(reference, answer, 36).is_err());
+        }
     }
 }

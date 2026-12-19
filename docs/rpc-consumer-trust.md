@@ -70,7 +70,7 @@ absence into an error.
 |---|---|---|
 | Elections runner: stake and wallet balances (`rtosctl/service/src/elections/providers/default.rs`, `account`) | `getAccountState` | Error. The runner tries the next configured node. A balance above `u64::MAX` saturates; it no longer wraps. |
 | Elections runner: parameters 15, 16, 17 and 34 (`default.rs`) | `getConfigParams` | Error. The runner tries the next node and otherwise stops this tick. |
-| Elections runner: next set, parameter 36 (`default.rs`, `get_next_vset`) | `getConfigParams` | Error. Before this change, every error, including a transport failure or a bad proof, became "no next validator set". |
+| Elections runner: next set, parameter 36 (`default.rs`, `get_next_vset`) | `getConfigParams` | Error. The runner tries the next node. Only a proven configuration without parameter 36 means "no next set". When no node gives a proven answer, the next set is unknown: each node keeps its last proven "elected" state and reports the gap as its last error. Tests: `next_validator_set_is_read_only_from_a_proven_configuration` (control client) and `next_validator_set_failure_is_not_absence` (runner). |
 | Voting task: parameter 34 (`rtosctl/service/src/voting/voting_provider.rs`) | `getConfigParams` | Error. The task tries the next node. |
 | `get_blockchain_config` | `getConfigAll` | Returns the raw proofs to its caller. Nothing in the workspace calls it. |
 
