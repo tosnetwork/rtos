@@ -93,6 +93,10 @@ impl ConsensusKeyStore {
         getrandom::getrandom(seed.as_mut()).map_err(|_| Error::Randomness)?;
         Self::from_seed_for_suite(algorithm_id, seed.as_ref(), expire_at)
     }
+    #[cfg(test)]
+    pub(crate) fn secret_for_test(&self) -> &SecretKey {
+        &self.secret
+    }
     pub fn consensus_key(&self) -> &PqConsensusKey {
         &self.key
     }
@@ -197,11 +201,11 @@ pub(crate) fn native_sign(
     })
 }
 
-fn os_random(bytes: &mut [u8]) -> Result<(), Error> {
+pub(crate) fn os_random(bytes: &mut [u8]) -> Result<(), Error> {
     getrandom::getrandom(bytes).map_err(|_| Error::Randomness)
 }
 
-fn native_sign_with(
+pub(crate) fn native_sign_with(
     message: &[u8],
     context: &[u8],
     secret: &SecretKey,

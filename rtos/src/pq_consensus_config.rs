@@ -347,6 +347,11 @@ impl PqCustodyShared {
     pub fn is_empty(&self) -> bool {
         self.read(PqConsensusCustody::is_empty)
     }
+    /// Set the directory of the signing journals' rollback anchors.
+    pub fn set_signing_anchor_dir(&self, directory: PathBuf) {
+        let mut custody = self.custody.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        custody.set_signing_anchor_dir(directory);
+    }
     pub fn usable_key_ids(&self, now: u32) -> Vec<[u8; 32]> {
         self.read(|custody| custody.usable_key_ids(&self.validator_id, now))
     }
@@ -485,7 +490,13 @@ pub fn load_pq_consensus_from_dir(
     };
     let config_json: Value = serde_json::from_slice(&bytes)
         .map_err(|e| error!("cannot parse {}: {e}", path.display()))?;
-    load_pq_consensus(&config_json, now)
+    let loaded = load_pq_consensus(&config_json, now)?;
+    if let Some(loaded) = &loaded {
+        // Signing journals live in the session databases; their rollback
+        // anchors live here, so restoring an old database cannot sign again.
+        loaded.custody.set_signing_anchor_dir(simplex::prepare_signing_anchor_dir(configs_dir)?);
+    }
+    Ok(loaded)
 }
 
 /// The refusal a shadow node gives for a configured consensus key section.

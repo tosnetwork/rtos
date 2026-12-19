@@ -126,3 +126,6 @@ mod tests;
 
 #[cfg(test)]
 mod signing_domain_tests;
+
+#[cfg(test)]
+mod signer_fault_tests;
