@@ -314,6 +314,7 @@ class RoundtripDeployment:
         if rounds <= 0:
             return
         sends = []
+        started = time.time()
         async with asyncio.timeout_at(deadline):
             for index in range(rounds):
                 for route, sender, blueprint, amount in routes:
@@ -330,7 +331,15 @@ class RoundtripDeployment:
                             "seqno": seqno,
                         }
                     )
-        write(self.root / f"{label}.json", {"rounds": rounds, "sends": sends})
+        write(
+            self.root / f"{label}.json",
+            {
+                "rounds": rounds,
+                "sends": sends,
+                "started_at_unix": started,
+                "finished_at_unix": time.time(),
+            },
+        )
 
     def execution_logs(self):
         checked, _directory = self.evidence
