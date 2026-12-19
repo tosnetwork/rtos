@@ -533,9 +533,11 @@ fn build_tree_with_depth(depth: u16) -> Cell {
     c.unwrap()
 }
 
+/// One serialized cell: (d1, d2, stored hashes/depths, data, reference indices).
+type RawCell = (u8, u8, Vec<u8>, Vec<u8>, Vec<u16>);
+
 /// A single-root bag with 2-byte references and no index or checksum.
-/// `cells` holds (d1, d2, stored hashes/depths, data, reference indices).
-fn raw_bag(cells: &[(u8, u8, Vec<u8>, Vec<u8>, Vec<u16>)]) -> Vec<u8> {
+fn raw_bag(cells: &[RawCell]) -> Vec<u8> {
     let mut body = vec![];
     for (d1, d2, stored, data, refs) in cells {
         body.extend_from_slice(&[*d1, *d2]);
