@@ -970,6 +970,35 @@ consumed reference offset even when its result has no references. The old
 maximum stack index of 255 applies before version 4 only. These checks cover
 historical profiles as well as active-version behavior and are not a release gate.
 
+### VM differential fuzz
+
+`vm_differential_fuzz.py run --reference-cli <clean CLI> --target-cli <vm conformance
+example> --family bigint --family celldag --family control --seed S --cases N --out <new dir>`
+generates contexts from (family, seed, index) only and compares every effect of the
+native reference with the target at versions 16 and 17. The families are integers of
+uniformly drawn bit length and bits (not edge samples) through arithmetic, division,
+shift and fits instructions; random cell DAGs up to the 1024 depth limit, as cells,
+slices and c4, walked by cell, slice, hash, depth and size instructions; and random
+nesting of inline and referenced continuations through every conditional, loop,
+call, jump, exception and control-register family. Gas limits run from 0 to 1M.
+
+The accepted set is: no mismatch, refusals included, over three 300,000-case
+campaigns per family (seeds 10, 11 and 12; 2.7M contexts). Seed 10 ran before the
+left-shift fix below and found only that divergence. The divergences the campaigns
+found are fixed and frozen as `vm-differential-regressions.jsonl`
+(`regressions --mismatches <run>/<family>-mismatches.jsonl ...`). That file holds the
+original contexts and authored siblings:
+- Division with a quotient and a remainder converts and checks each requested
+  result on its own, quotient first. A remainder-only form never checks the
+  quotient.
+- IFBITJMP and IFNBITJMP check for two operands before the continuation type.
+- A left shift of zero by 260 or more overflows, as the native five-word integer does.
+
+`vm-differential-fuzz.jsonl` is a frozen 150-case sample per family from seed 7.
+The `conformance` example test runs both files. Contexts deeper than 1024 cells are
+not generated: the native cell cannot represent them, so the reference refuses them
+while the bag-of-cells reader here accepts up to 2048.
+
 ### Publication custody fixture
 
 `generate_publication_fixture.py --cpp-build <pinned-TOS-Ninja-build> --out <empty-directory>`
