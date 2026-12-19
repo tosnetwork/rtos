@@ -17,7 +17,7 @@ use crate::{
         CollatorConfig, CollatorTestBundlesGeneralConfig, TonNodeConfig, ValidatorManagerConfig,
     },
     confirmed_blocks::{ConfirmedBlockEvent, ConfirmedBlockEvents, ConfirmedBlockSource},
-    engine_traits::{EngineAlloc, EngineOperations, PrivateOverlayOperations},
+    engine_traits::{EngineAlloc, EngineOperations, PrivateOverlayOperations, Stoppable},
     ext_messages::MessagesPool,
     full_node::{
         apply_block::{self, apply_block},
@@ -50,13 +50,10 @@ use crate::{
         validator_manager::{start_validator_manager_with_startup_gate, ValidationStatus},
     },
 };
-use crate::engine_traits::Stoppable;
 #[cfg(feature = "telemetry")]
 use crate::{
-    engine_traits::EngineTelemetry,
-    full_node::telemetry::FullNodeTelemetry,
-    network::telemetry::FullNodeNetworkTelemetry,
-    validator::telemetry::CollatorValidatorTelemetry,
+    engine_traits::EngineTelemetry, full_node::telemetry::FullNodeTelemetry,
+    network::telemetry::FullNodeNetworkTelemetry, validator::telemetry::CollatorValidatorTelemetry,
 };
 #[cfg(feature = "telemetry")]
 use adnl::telemetry::{Metric, MetricBuilder, TelemetryItem, TelemetryPrinter};

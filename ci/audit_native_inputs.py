@@ -12,7 +12,8 @@ them against docs/native-build-inputs.md:
 * no environment variable a build script consulted (compiler, flags, library
   directory overrides) was set;
 * each binary needs only the recorded shared libraries, carries no RPATH or
-  RUNPATH, and imports only the recorded dynamic-loader functions.
+  RUNPATH, imports only the recorded dynamic-loader functions, and contains
+  none of the `RTOS_*` environment variables that test and harness hooks read.
 
 Usage: audit_native_inputs.py --log build.log --target-dir /target \
            --binary path [--binary path ...] [--json out.json]
@@ -159,7 +160,11 @@ def elf_view(binary):
         ["readelf", "-p", ".interp", binary], check=False, capture_output=True, text=True
     ).stdout
     interpreter = re.findall(r"\]\s+(\S+)", interp)
+    hooks = sorted(
+        {m.group(0).decode() for m in re.finditer(rb"RTOS_[A-Z0-9_]{3,}", Path(binary).read_bytes())}
+    )
     return {
+        "test_hooks": hooks,
         "needed": needed,
         "rpath_runpath": paths,
         "dl_imports": imports,
@@ -174,6 +179,8 @@ def check_binary(name, view):
             problems.append(f"{name}: unrecorded runtime library {lib}")
     if view["rpath_runpath"]:
         problems.append(f"{name}: carries RPATH/RUNPATH {view['rpath_runpath']}")
+    for hook in view.get("test_hooks", []):
+        problems.append(f"{name}: carries test hook variable {hook}")
     for symbol in view["dl_imports"]:
         if symbol not in DL_IMPORTS:
             problems.append(f"{name}: unrecorded dynamic loader import {symbol}")

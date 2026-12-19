@@ -138,7 +138,7 @@ reqwest = { version = "0.12.24" }
 tokio = { features = ['macros', 'test-util'], version = '1.40' }
 
 [features]
-default = ['telemetry', 'rtos_block/export_key', 'validator_session/export_key', 'jemalloc']
+default = ['telemetry', 'rtos_block/export_key', 'jemalloc']
 jemalloc = ['tikv-jemallocator', 'tikv-jemalloc-ctl']
 cell_counter = ['rtos_block/cell_counter']
 ci_run = []

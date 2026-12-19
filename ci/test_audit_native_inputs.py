@@ -85,6 +85,7 @@ def main():
         ({**view, "needed": ["libc.so.6", "libtcmalloc.so.4"]}, "unrecorded runtime library"),
         ({**view, "rpath_runpath": ["$ORIGIN/lib"]}, "RPATH/RUNPATH"),
         ({**view, "dl_imports": ["dlsym", "dlvsym"]}, "dynamic loader import dlvsym"),
+        ({**view, "test_hooks": ["RTOS_CRASH_CUT"]}, "test hook variable RTOS_CRASH_CUT"),
     ]:
         found = audit.check_binary("bad", bad)
         if not any(fragment in item for item in found):

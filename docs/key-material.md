@@ -65,6 +65,14 @@ nor drops secrets, and writes no plaintext. The test
 (`secrets-vault/src/tests/storage/file_json_migration.rs`) checks this with
 seeds that are hashes of fixed public labels.
 
+Private keys leave a process only through the explicit export paths
+(`engine.validator.exportPrivateKey` and
+`engine.validator.exportAllPrivateKeys` for authorised control clients, and vault
+reads).
+The release build no longer enables `validator_session/export_key`, which wrote
+each validator session's expanded private key to the debug log; see
+[release-profile.md](release-profile.md).
+
 ## Private key literals in the tree
 
 Every literal below is a test or example key. Each was already published in the

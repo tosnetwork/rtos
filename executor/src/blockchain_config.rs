@@ -178,6 +178,65 @@ mod tests {
         Ok(())
     }
 
+    /// An explicitly chosen version or capability mask, as tools and isolated
+    /// tests select, applies to that one configuration: it changes neither the
+    /// standalone default nor the prices and limits, which come only from the
+    /// configuration parameters.
+    #[test]
+    fn explicit_version_selection_changes_neither_defaults_nor_prices() -> Result<()> {
+        fn prices(config: &BlockchainConfig) -> Vec<String> {
+            let storage = |config: &BlockchainConfig| {
+                [(false, 86_400), (true, 86_400), (false, 31_536_000), (true, 31_536_000)]
+                    .into_iter()
+                    .map(|(mc, now)| {
+                        config.storage_prices.calc_storage_fees(1_000, 100_000, 0, now, mc)
+                    })
+                    .map(|fee| format!("{fee:?}"))
+                    .collect::<Vec<_>>()
+            };
+            let mut out = vec![
+                format!("{:?}", config.get_gas_config(true)),
+                format!("{:?}", config.get_gas_config(false)),
+                format!("{:?}", config.get_fwd_prices(true)),
+                format!("{:?}", config.get_fwd_prices(false)),
+                format!("{:?}", config.size_limits_config()),
+            ];
+            out.extend(storage(config));
+            out
+        }
+        let default = BlockchainConfig::default();
+        let default_view = (default.global_version(), default.capabilites(), prices(&default));
+        assert_eq!((default_view.0, default_view.1), (16, 0x1ee));
+
+        let row: Value = serde_json::from_str(
+            include_str!("tests/data/conformance/txn/fixtures/storage-hash-version-boundary.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )?;
+        let raw_config = base64_decode(row["context"]["config"].as_str().unwrap())?;
+        let config = ConfigParams::with_root(read_single_root_boc(raw_config)?)?;
+        let from_chain = BlockchainConfig::with_config(config.clone())?;
+        let chain_prices = prices(&from_chain);
+        for (version, capabilities) in [(19, u64::MAX), (SUPPORTED_VERSION as i32 + 1, 0), (1, 0)] {
+            let explicit = BlockchainConfig::with_params(capabilities, version, config.clone())?;
+            assert_eq!(explicit.global_version(), version);
+            assert_eq!(explicit.capabilites(), capabilities);
+            assert_eq!(prices(&explicit), chain_prices, "v{version} changed prices or limits");
+            // The chain configuration and the default are unchanged afterwards.
+            assert_eq!(
+                BlockchainConfig::with_config(config.clone())?.global_version(),
+                from_chain.global_version()
+            );
+            let default = BlockchainConfig::default();
+            assert_eq!(
+                (default.global_version(), default.capabilites(), prices(&default)),
+                default_view
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn calc_storage_fees_rounds_after_summing_intervals() {
         let prices = AccStoragePrices {
