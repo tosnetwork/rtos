@@ -32,6 +32,24 @@ const PERSISTENT_CACHE_SIZE: usize = 10000000;
 const TEMP_CACHE_SIZE: usize = 10000;
 const MAX_DELAY: std::time::Duration = std::time::Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
+/// The catchain session's decision and rejection cutoffs for `total_weight`:
+/// strictly more than two thirds (`floor(2t/3) + 1`) and strictly more than
+/// one third (`floor(t/3) + 1`).
+///
+/// This catchain state machine runs only in test builds of the validator
+/// (the Simplex quorum `3 * signed >= 2 * total` decides every production
+/// certificate), and the reference implementation has no counterpart. The
+/// values are computed without intermediate overflow: `floor(2t/3)` equals
+/// `t - ceil(t/3)`, which never exceeds `t`.
+pub(crate) fn catchain_cutoff_weights(
+    total_weight: ValidatorWeight,
+) -> (ValidatorWeight, ValidatorWeight) {
+    let third = total_weight / 3;
+    let ceil_third = third.saturating_add(ValidatorWeight::from(!total_weight.is_multiple_of(3)));
+    let two_thirds = total_weight.saturating_sub(ceil_third);
+    (two_thirds.saturating_add(1), third.saturating_add(1))
+}
+
 /*
     SessionOptions default
 */
@@ -588,7 +606,7 @@ impl SessionDescriptionImpl {
 
         //initialize sources
 
-        let mut total_weight = 0;
+        let mut total_weight: ValidatorWeight = 0;
         let mut sources = Vec::new();
         let mut rev_sources = HashMap::new();
 
@@ -605,11 +623,10 @@ impl SessionDescriptionImpl {
             rev_sources.insert(source.id.clone(), node_index as u32);
             sources.push(source);
 
-            total_weight += node.weight;
+            total_weight = total_weight.saturating_add(node.weight);
         }
 
-        let cutoff_weight = total_weight * 2 / 3 + 1;
-        let reverse_cutoff_weight = total_weight / 3 + 1;
+        let (cutoff_weight, reverse_cutoff_weight) = catchain_cutoff_weights(total_weight);
 
         let self_idx = match rev_sources.get(local_id) {
             Some(source) => *source,
@@ -712,3 +729,7 @@ impl SessionDescriptionImpl {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/test_cutoff_weights.rs"]
+mod test_cutoff_weights;

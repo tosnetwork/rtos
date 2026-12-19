@@ -52,8 +52,10 @@ reads a key from the source tree or the build.
 | Node secrets vault (`VAULT_URL`, `secrets-vault/src/vault_block.rs`, `rtos/src/config.rs`) | vault secrets under `private_keys` and `validator_keys` | `file://` AES-256-GCM JSON (format v2) or `hashicorp://` Transit and KV v2 |
 | Control query `engine.validator.importPrivateKey` (`rtos/src/network/control.rs`) | TL `pk.ed25519` 32-byte seed from an authorised control client | the node's key ring and vault |
 | Post-quantum consensus key files (`pq-consensus/src/key_file.rs`) | 32-byte ML-DSA-44 seed, or `TOSPQ\x02\x05\x00` / `TOSPQ\x02\x06\x00` header plus 32-byte seed for ML-DSA-65/87; owner-only file in a directory not writable by group or others | the file itself; never an ADNL or wallet key-ring entry |
-| `rtosctl key import --private-key <base64>` (`rtosctl/commands/src/commands/rtosctl/key_cmd.rs`) | 32-byte Ed25519 seed | the rtosctl vault |
-| `secrets-vault-cli import` (`secrets-vault/cli/import.rs`) | 32-byte Ed25519 seed, or raw bytes for algorithm `none` | the selected vault |
+| `rtosctl key import --private-key-file <path or ->` (`rtosctl/commands/src/commands/rtosctl/key_cmd.rs`) | 32-byte Ed25519 seed, base64 | the rtosctl vault |
+| `secrets-vault-cli import --data-file <path or ->` (`secrets-vault/cli/import.rs`) | 32-byte Ed25519 seed, or raw bytes for algorithm `none`, hex | the selected vault |
+| `crypto gen dht --key-file`, `crypto get adnl-id --secret-file` (`rtos/bin/crypto.rs`) | 32-byte Ed25519 seed, base64 | nowhere; the key is used once |
+| `console --key <file>`, console `importpk <file>` (`rtos/bin/console.rs`) | TL `pk.ed25519` key file | nowhere, or the node through `engine.validator.importPrivateKey` |
 | Generation: `secrets-vault-cli generate`, control `engine.validator.generateKeyPair`, `generate_consensus_key_file` | operating-system randomness | as above |
 
 Vault file migration (`FileJsonStorage::migrate`, `secrets-vault-cli migrate`)
@@ -69,9 +71,138 @@ Private keys leave a process only through the explicit export paths
 (`engine.validator.exportPrivateKey` and
 `engine.validator.exportAllPrivateKeys` for authorised control clients, and vault
 reads).
-The release build no longer enables `validator_session/export_key`, which wrote
-each validator session's expanded private key to the debug log; see
-[release-profile.md](release-profile.md).
+The `validator_session/export_key` feature, which wrote each validator
+session's expanded private key to the debug log, is gone; no build logs a
+session key. See [release-profile.md](release-profile.md).
+
+## Secrets on the command line, in logs and in formatted output
+
+`rtos/src/tests/test_secret_io_guard.rs` checks the tables below against the
+workspace sources.
+
+**Command line.** No program accepts a private key, seed, vault secret, API
+token or API key as an argument, where every local user can read it from the
+process table. Each takes a file instead, with `-` for standard input:
+
+| Program | Argument |
+|---|---|
+| `crypto gen dht` | `--key-file` |
+| `crypto get adnl-id` | `--secret-file` |
+| `rtosctl key import` | `--private-key-file` |
+| `rtosctl config`, `automation`, `api`, `vote` | `--token-file`, or the `RTOSCTL_API_TOKEN` environment variable |
+| `rtosctl config ton-http-api set`, `add` | `--api-key-file` |
+| `secrets-vault-cli import` | `--data-file` |
+
+The vault URL, which holds the file vault's master key or the HashiCorp
+token, is read from `VAULT_URL` (and `FROM_VAULT_URL` for copies) or from a
+configuration file, never from an argument. Passwords are read from a prompt
+or with `--password-stdin`. The arguments that used to carry a secret
+(`crypto --key`, `crypto --secret`, `rtosctl --private-key`, `--token` and
+`--api-key`) stay refused by name.
+
+Every argument whose name contains a secret word (private, secret, seed, key,
+token, password, master, mnemonic, API key) is listed here with what it
+actually carries:
+
+<!-- secret-args:begin -->
+| Source | Argument | Carries |
+|---|---|---|
+| `rtos/bin/console.rs` | `key` | path of the client's private key file |
+| `rtos/bin/crypto.rs` | `key-file` | path of the private key, or `-` |
+| `rtos/bin/crypto.rs` | `secret-file` | path of the private key, or `-` |
+| `rtosctl/commands/src/commands/rtosctl/auth_cmd.rs` | `password-stdin` | flag: read the password from standard input |
+| `rtosctl/commands/src/commands/rtosctl/automation_cmd.rs` | `token-file` | path of the API token, or `-` |
+| `rtosctl/commands/src/commands/rtosctl/config_cmd.rs` | `token-file` | path of the API token, or `-` |
+| `rtosctl/commands/src/commands/rtosctl/config_node_cmd.rs` | `control-client-secret-name` | name of a vault entry |
+| `rtosctl/commands/src/commands/rtosctl/config_ton_http_api_cmd.rs` | `api-key-file` | path of the API key, or `-` |
+| `rtosctl/commands/src/commands/rtosctl/config_wallet_cmd.rs` | `secret-name` | name of a vault entry |
+| `rtosctl/commands/src/commands/rtosctl/key_cmd.rs` | `private-key-file` | path of the private key, or `-` |
+| `rtosctl/commands/src/commands/rtosctl/service_api_cmd.rs` | `password-stdin` | flag: read the password from standard input |
+| `rtosctl/commands/src/commands/rtosctl/service_api_cmd.rs` | `token-file` | path of the API token, or `-` |
+| `rtosctl/commands/src/commands/rtosctl/vote_cmd.rs` | `token-file` | path of the API token, or `-` |
+| `secrets-vault/cli/main.rs` | `secret-id` | name of a vault entry |
+| `secrets-vault/cli/main.rs` | `secret_ids` | names of vault entries |
+| `secrets-vault/cli/main.rs` | `show-private` | flag: print extractable private keys (an explicit output, below) |
+<!-- secret-args:end -->
+
+Programs that read `std::env::args` themselves take no secret:
+
+<!-- argv-parsers:begin -->
+| Source | Arguments |
+|---|---|
+| `rtos/bin/adnl_ping.rs` | public key, address, global configuration path, local configuration path |
+| `rtos/bin/adnl_resolve.rs` | ADNL id, global configuration path |
+| `rtos/bin/archive_recovery_check.rs` | paths and flags |
+| `rtos/bin/benchmark.rs` | paths and counts |
+| `rtos/bin/dhtscan.rs` | flags, bind address, global configuration path |
+<!-- argv-parsers:end -->
+
+**Key-loading call sites.** Every production file that builds a key from
+private bytes, a seed or a key file:
+
+<!-- key-loaders:begin -->
+| Source | Key material |
+|---|---|
+| `adnl/src/adnl/client.rs` | client key from an ADNL client configuration |
+| `adnl/src/adnl/node.rs` | node ADNL keys from the node configuration |
+| `adnl/src/adnl/server.rs` | control and lite server keys from the node configuration |
+| `adnl/src/adnl/wire_keys.rs` | a TL private key received by an authorised control query |
+| `block/src/crypto.rs` | Ed25519 key constructors (primitive) |
+| `pq-consensus/src/custody.rs` | consensus key files named by the node configuration |
+| `pq-consensus/src/key_file.rs` | consensus key file reader and writer |
+| `pq-consensus/src/store.rs` | ML-DSA store from a seed (primitive) |
+| `rtos/bin/console.rs` | client key file and `importpk` key file |
+| `rtos/bin/crypto.rs` | `--key-file` and `--secret-file` |
+| `rtos/bin/interop_validator_prepare.rs` | public test seeds derived from fixed labels (interop test tool) |
+| `rtos/catchain/src/utils.rs` | hex keys from a session replay log; no build writes one |
+| `rtos/consensus-common/src/utils.rs` | hex keys from a session replay log; no build writes one |
+| `rtos/simplex/src/isolated_signing.rs` | consensus key files of the isolated signing test feature |
+| `rtos/simplex/src/isolated_signing/schedule.rs` | consensus key files of the isolated signing test feature |
+| `rtos/src/config.rs` | node configuration keys, the node vault and `engine.validator.importPrivateKey` |
+| `rtos/src/pq_consensus_config.rs` | consensus key files named by the node configuration |
+| `rtosctl/commands/src/commands/rtosctl/key_cmd.rs` | `rtosctl key import --private-key-file` |
+| `rtosctl/common/src/app_config.rs` | control client key from the rtosctl vault |
+| `rtosctl/service/src/auth/user_store.rs` | Argon2 password hashes stored in the rtosctl vault |
+| `secrets-vault/cli/import.rs` | `secrets-vault-cli import --data-file` |
+| `secrets-vault/cli/migrate.rs` | master key from `VAULT_URL` |
+| `secrets-vault/src/crypto/key_material.rs` | symmetric key constructor (primitive) |
+| `secrets-vault/src/crypto/master_key.rs` | master key constructor (primitive) |
+| `secrets-vault/src/types/secret.rs` | vault secret constructors (primitive) |
+| `secrets-vault/src/vault_block.rs` | vault secret to key ring key (primitive) |
+| `secrets-vault/src/vault_builder.rs` | master key and HashiCorp token from `VAULT_URL` |
+<!-- key-loaders:end -->
+
+**Explicit outputs.** A production line that reads private key bytes and
+prints or encodes them within a few lines is one of these:
+
+<!-- secret-outputs:begin -->
+| Source | Output |
+|---|---|
+| `rtos/consensus-common/src/adnl_overlay.rs` | none: registers the key with QUIC and logs only its id |
+| `rtos/src/network/full_node_overlays.rs` | none: registers fast-sync keys with QUIC and logs only the key id and the error |
+| `secrets-vault/cli/utils.rs` | `secrets-vault-cli list --full --show-private`, on request |
+<!-- secret-outputs:end -->
+
+`crypto gen key` prints the key it generates; the control queries
+`engine.validator.exportPrivateKey` and `exportAllPrivateKeys` answer
+authorised clients. Neither writes to a log.
+
+**Formatted output.** The TL constructors `pk.ed25519`, `pk.aes`, `pk.unenc`,
+`adnl.proxy.fast` and `adnl.proxyToFastHash` print only their name under
+`Debug` (`tl/rtos_api/tl/codegen.json`, `redacted_debug`), so logging a
+control query such as `engine.validator.importPrivateKey`, which the control
+server does at debug level, prints no key. Consensus key stores, custody,
+session signers, network private keys and vault key containers implement
+neither `Debug` nor `Display`. Vault secrets, protected memory, key ring keys
+and exported keys print only their kind or id. A derived `Debug` on a struct
+with a secret-named field is listed with the reason it prints no secret:
+
+<!-- debug-secret-fields:begin -->
+| Type | Source | Why nothing secret is printed |
+|---|---|---|
+| `SecretNode` | `secrets-vault/src/storage/file_json.rs` | holds AES-256-GCM ciphertext only |
+| `VaultKeyOption` | `secrets-vault/src/vault_block.rs` | `Secret` prints its variant, `ProtectedMemory` prints `[PROTECTED]` |
+<!-- debug-secret-fields:end -->
 
 ## Private key literals in the tree
 

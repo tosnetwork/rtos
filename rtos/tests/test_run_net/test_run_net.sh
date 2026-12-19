@@ -191,7 +191,7 @@ do
     KEYTAG=$(grep "pvt_key" $TEST_ROOT/tmp/config$N.json | head -n1 | cut -c 23-66)
 
     PORT=$(( 3000 + $N ))
-    ./crypto gen dht --addr $NOWIP:$PORT --key $KEYTAG >> $TEST_ROOT/tmp/ton-global.config.json
+    printf '%s' "$KEYTAG" | ./crypto gen dht --addr $NOWIP:$PORT --key-file - >> $TEST_ROOT/tmp/ton-global.config.json
     
     if [ ! $N -eq $NODES ]
     then

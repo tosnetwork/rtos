@@ -87,6 +87,10 @@ mod history_authority_ledger_tests;
 mod capability_source_ledger_tests;
 
 #[cfg(test)]
+#[path = "tests/test_secret_io_guard.rs"]
+mod secret_io_guard_tests;
+
+#[cfg(test)]
 #[path = "tests/test_panic_free_defaults.rs"]
 mod panic_free_defaults_tests;
 

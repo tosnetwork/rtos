@@ -16,7 +16,7 @@ use super::{
         get_hash, BlockHash, BlockPayloadPtr, CandidateObservedFlags, CollationParentHint,
         ConsensusOptions, ConsensusOverlayManagerPtr, ConsensusType,
         EnsureCandidateAvailabilityOptions, PrivateKey, PublicKey, PublicKeyHash, ResolverPurpose,
-        Session, SessionHolderPtr, SessionId, SessionListener, SessionListenerPtr, SessionNode,
+        Session, SessionHolderPtr, SessionId, SessionListener, SessionListenerPtr,
         ValidatorBlockCandidate, ValidatorBlockCandidateCallback,
         ValidatorBlockCandidateDecisionCallback,
     },
@@ -32,7 +32,7 @@ use crate::{
         state_resolver_cache::{ResolverBackend, StateResolverCache},
         validator_utils::{
             get_adnl_id, prevs_to_string, validator_query_candidate_to_validator_block_candidate,
-            validatordescr_to_session_node, ValidatorListHash,
+            ValidatorListHash,
         },
     },
 };
@@ -764,6 +764,8 @@ impl ValidatorGroupImpl {
         listener: SessionListenerPtr,
     ) -> Result<SessionHolderPtr> {
         use super::consensus::ConsensusFactory;
+        #[cfg(test)]
+        use super::{consensus::SessionNode, validator_utils::validatordescr_to_session_node};
 
         let block_sync_params_with_identity = g
             .block_sync_overlay_params
@@ -771,10 +773,10 @@ impl ValidatorGroupImpl {
             .map(|p| p.with_identity(g.shard.clone(), g.session_id.clone()));
 
         let db_root = format!("{}/catchains", g.engine.db_root_dir()?);
-        let is_masterchain = g.shard.is_masterchain();
-
         match &g.consensus_options {
+            #[cfg(test)]
             ConsensusOptions::Catchain(catchain_options) => {
+                let is_masterchain = g.shard.is_masterchain();
                 let nodes: Vec<SessionNode> = g
                     .validator_set
                     .list()
@@ -1236,7 +1238,10 @@ impl ValidatorGroup {
         if &runtime.pin().zerostate != self.engine.zerostate_id()? {
             fail!("Authenticated runtime differs from the engine network anchor");
         }
-        let ConsensusOptions::Simplex(options) = &self.consensus_options else {
+        // Only test builds have a non-Simplex group.
+        #[cfg_attr(not(test), allow(irrefutable_let_patterns))]
+        let ConsensusOptions::Simplex(options) = &self.consensus_options
+        else {
             fail!("Authenticated Simplex runtime requires Simplex options");
         };
         if runtime.session_id() != &self.session_id
@@ -1449,6 +1454,7 @@ impl ValidatorGroup {
             ConsensusOptions::Simplex(_) => true,
             #[cfg(test)]
             ConsensusOptions::Emulator(_) => true,
+            #[cfg(test)]
             ConsensusOptions::Catchain(_) => false,
         }
     }
@@ -2283,7 +2289,10 @@ impl ValidatorGroup {
         if self.stop_requested.is_cancelled() {
             fail!("Candidate relay rejected after group stop");
         }
-        let ConsensusOptions::Simplex(options) = &self.consensus_options else {
+        // Only test builds have a non-Simplex group.
+        #[cfg_attr(not(test), allow(irrefutable_let_patterns))]
+        let ConsensusOptions::Simplex(options) = &self.consensus_options
+        else {
             fail!("Authenticated candidate requires a Simplex group");
         };
         let block = super::candidate_authentication::verify_candidate_for_relay(
@@ -2647,6 +2656,7 @@ impl ValidatorGroup {
         let last_collation_time = self.last_collation_time.clone();
         let is_collating = self.is_collating.clone();
         let max_precollated_blocks = match &self.consensus_options {
+            #[cfg(test)]
             ConsensusOptions::Catchain(opts) => {
                 opts.accelerated_consensus_max_precollated_blocks as usize
             }
