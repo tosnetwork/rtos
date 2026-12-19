@@ -87,6 +87,10 @@ mod history_authority_ledger_tests;
 mod capability_source_ledger_tests;
 
 #[cfg(test)]
+#[path = "tests/test_authentication_level_ledger.rs"]
+mod authentication_level_ledger_tests;
+
+#[cfg(test)]
 #[path = "tests/test_secret_io_guard.rs"]
 mod secret_io_guard_tests;
 
