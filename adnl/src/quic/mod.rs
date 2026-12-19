@@ -7,6 +7,7 @@
  *
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
+pub mod budget;
 mod rate_limiter;
 mod runtime;
 mod stat;
@@ -597,6 +598,8 @@ pub struct QuicNode {
     transport_errors: Arc<TransportErrors>,
     /// Rate limiting configuration for inbound QUIC connections.
     rate_limit_config: QuicRateLimitConfig,
+    /// Inbound connections, streams and stream bytes, per source and in total.
+    inbound_budget: Arc<budget::InboundBudget>,
 }
 
 impl QuicNode {
@@ -672,6 +675,24 @@ impl QuicNode {
         runtime_handle: tokio::runtime::Handle,
         rate_limit_config: Option<QuicRateLimitConfig>,
     ) -> Arc<Self> {
+        Self::with_inbound_budget(
+            subscribers,
+            cancellation_token,
+            runtime_handle,
+            rate_limit_config,
+            budget::InboundBudget::default(),
+        )
+    }
+
+    /// As `new`, with inbound connection, stream and byte budgets other than
+    /// the defaults (`budget::MAX_INBOUND_*`).
+    pub fn with_inbound_budget(
+        subscribers: Vec<Arc<dyn Subscriber>>,
+        cancellation_token: tokio_util::sync::CancellationToken,
+        runtime_handle: tokio::runtime::Handle,
+        rate_limit_config: Option<QuicRateLimitConfig>,
+        inbound_budget: budget::InboundBudget,
+    ) -> Arc<Self> {
         static CRYPTO_INIT: Once = Once::new();
         CRYPTO_INIT.call_once(|| {
             rustls::crypto::ring::default_provider()
@@ -696,6 +717,7 @@ impl QuicNode {
             key_cmd_tx,
             transport_errors: TransportErrors::new(),
             rate_limit_config: rate_limit_config.unwrap_or_default(),
+            inbound_budget: Arc::new(inbound_budget),
         });
         // Pre-register Prometheus counters so they appear in the exporter
         // output before the first event
@@ -1607,6 +1629,7 @@ impl QuicNode {
             global_rate_limiter,
             self.transport_errors.clone(),
             self.tasks.clone(),
+            self.inbound_budget.clone(),
         );
 
         let state = Arc::new(EndpointState { endpoint, active_identity, registered_keys });
@@ -1754,6 +1777,7 @@ impl QuicNode {
         bind_addr: SocketAddr,
         msg_stats: Arc<MsgStats>,
         tasks: Arc<QuicTasks>,
+        budget: Arc<budget::InboundBudget>,
     ) {
         let addr = incoming.remote_address();
 
@@ -1855,7 +1879,7 @@ impl QuicNode {
 
         let bi_loop = async {
             loop {
-                let (send, recv) = match conn_bi.accept_bi().await {
+                let (mut send, mut recv) = match conn_bi.accept_bi().await {
                     Ok(streams) => streams,
                     Err(e) => {
                         log::warn!(target: TARGET, "QUIC accept bi-stream from {addr}: {e}");
@@ -1863,10 +1887,19 @@ impl QuicNode {
                     }
                 };
                 streams_bi.fetch_add(1, Ordering::Relaxed);
+                // A stream gets state only with a slot of the stream budget.
+                let Some(slot) = budget.streams.try_reserve(addr, 1) else {
+                    log::debug!(target: TARGET, "QUIC stream budget of {addr} is full, resetting");
+                    let _ = recv.stop(0u32.into());
+                    let _ = send.reset(0u32.into());
+                    continue;
+                };
                 let subscribers = subs_bi.clone();
                 let peers = peers_bi.clone();
                 let stats = stats_bi.clone();
+                let bytes = budget.bytes.clone();
                 tasks.spawn("inbound bidirectional stream", async move {
+                    let _slot = slot;
                     if let Err(e) = Self::process_incoming_stream(
                         recv,
                         send,
@@ -1874,6 +1907,7 @@ impl QuicNode {
                         &peers,
                         addr,
                         &stats,
+                        &bytes,
                     )
                     .await
                     {
@@ -1885,7 +1919,7 @@ impl QuicNode {
 
         let uni_loop = async {
             loop {
-                let recv = match conn_uni.accept_uni().await {
+                let mut recv = match conn_uni.accept_uni().await {
                     Ok(stream) => stream,
                     Err(e) => {
                         log::warn!(target: TARGET, "QUIC accept uni-stream from {addr}: {e}");
@@ -1893,13 +1927,26 @@ impl QuicNode {
                     }
                 };
                 streams_uni.fetch_add(1, Ordering::Relaxed);
+                let Some(slot) = budget.streams.try_reserve(addr, 1) else {
+                    log::debug!(target: TARGET, "QUIC stream budget of {addr} is full, stopping");
+                    let _ = recv.stop(0u32.into());
+                    continue;
+                };
                 let subscribers = subs_uni.clone();
                 let peers = peers_uni.clone();
                 let stats = stats_uni.clone();
+                let bytes = budget.bytes.clone();
                 tasks.spawn("inbound unidirectional stream", async move {
-                    if let Err(e) =
-                        Self::process_incoming_uni_stream(recv, &subscribers, &peers, addr, &stats)
-                            .await
+                    let _slot = slot;
+                    if let Err(e) = Self::process_incoming_uni_stream(
+                        recv,
+                        &subscribers,
+                        &peers,
+                        addr,
+                        &stats,
+                        &bytes,
+                    )
+                    .await
                     {
                         log::warn!(target: TARGET, "QUIC process uni-stream from {addr}: {e}");
                     }
@@ -1948,6 +1995,53 @@ impl QuicNode {
         );
     }
 
+    /// Read a peer stream to its end, at most `limit` bytes. Every chunk is
+    /// charged to the stream bytes budget of `addr` before it is buffered; a
+    /// chunk past the budget stops the stream. Returns the payload and its
+    /// charge, which the caller holds until the payload is handled.
+    async fn read_bounded(
+        recv: &mut quinn::RecvStream,
+        limit: usize,
+        bytes: &Arc<budget::SourceBudget>,
+        addr: SocketAddr,
+    ) -> Result<(Vec<u8>, Option<budget::Reservation>)> {
+        const CHUNK: usize = 64 << 10;
+        let mut buf = Vec::new();
+        let mut charge: Option<budget::Reservation> = None;
+        while let Some(chunk) =
+            recv.read_chunk(CHUNK, true).await.map_err(|e| error!("QUIC read from {addr}: {e}"))?
+        {
+            let len = chunk.bytes.len();
+            if buf.len().checked_add(len).is_none_or(|total| total > limit) {
+                let _ = recv.stop(0u32.into());
+                fail!("QUIC stream from {addr} is longer than {limit} bytes")
+            }
+            let reserved = match charge.as_mut() {
+                Some(charge) => charge.grow(len),
+                None => {
+                    charge = bytes.try_reserve(addr, len);
+                    charge.is_some()
+                }
+            };
+            if !reserved {
+                let _ = recv.stop(0u32.into());
+                fail!("QUIC stream byte budget of {addr} is exhausted")
+            }
+            buf.extend_from_slice(&chunk.bytes);
+        }
+        Ok((buf, charge))
+    }
+
+    /// Inbound connections, streams and buffered stream bytes in use, each
+    /// with the number of sources holding them.
+    pub fn inbound_budget_usage(&self) -> [(usize, usize); 3] {
+        [
+            self.inbound_budget.connections.usage(),
+            self.inbound_budget.streams.usage(),
+            self.inbound_budget.bytes.usage(),
+        ]
+    }
+
     fn local_key_state(&self, src: &Arc<KeyId>) -> Result<Arc<LocalKeyState>> {
         self.local_keys
             .get(src)
@@ -1962,15 +2056,18 @@ impl QuicNode {
         peers: &AdnlPeers,
         addr: SocketAddr,
         msg_stats: &MsgStats,
+        bytes: &Arc<budget::SourceBudget>,
     ) -> Result<()> {
         log::debug!(target: TARGET, "process_incoming_stream from {addr}: reading data...");
-        let buf = match tokio::time::timeout(
+        // The payload's bytes stay charged until it has been handled.
+        let (buf, _charge) = match tokio::time::timeout(
             Duration::from_secs(5),
-            recv.read_to_end(Self::MAX_WIRE_MESSAGE_BYTES), // Payload plus bounded TL envelope
+            // Payload plus bounded TL envelope
+            Self::read_bounded(&mut recv, Self::MAX_WIRE_MESSAGE_BYTES, bytes, addr),
         )
         .await
         {
-            Ok(result) => result.map_err(|e| error!("QUIC read from {addr}: {e}"))?,
+            Ok(result) => result?,
             Err(_) => {
                 log::warn!(
                     target: TARGET,
@@ -2070,14 +2167,15 @@ impl QuicNode {
         peers: &AdnlPeers,
         addr: SocketAddr,
         msg_stats: &MsgStats,
+        bytes: &Arc<budget::SourceBudget>,
     ) -> Result<()> {
-        let buf = match tokio::time::timeout(
+        let (buf, _charge) = match tokio::time::timeout(
             Duration::from_secs(5),
-            recv.read_to_end(Self::MAX_WIRE_MESSAGE_BYTES),
+            Self::read_bounded(&mut recv, Self::MAX_WIRE_MESSAGE_BYTES, bytes, addr),
         )
         .await
         {
-            Ok(result) => result.map_err(|e| error!("QUIC uni read from {addr}: {e}"))?,
+            Ok(result) => result?,
             Err(_) => {
                 log::warn!(
                     target: TARGET,
@@ -2549,6 +2647,7 @@ impl QuicNode {
         mut global_rate_limiter: Option<RateLimiter>,
         transport_errors: Arc<TransportErrors>,
         tasks: Arc<QuicTasks>,
+        budget: Arc<budget::InboundBudget>,
     ) {
         log::info!(
             target: TARGET,
@@ -2582,6 +2681,20 @@ impl QuicNode {
                             continue;
                         };
                         let addr = incoming.remote_address();
+                        // The connection holds a slot of the inbound connection
+                        // budget, in total and of its source, from the handshake
+                        // until it closes.
+                        let Some(slot) = budget.connections.try_reserve(addr, 1) else {
+                            log::debug!(
+                                target: TARGET,
+                                "Refusing QUIC connection from {addr} on {bind_addr}: \
+                                inbound connection budget is full"
+                            );
+                            transport_errors.rate_limited_global.inc();
+                            incoming.refuse();
+                            continue;
+                        };
+                        let budget = budget.clone();
                         log::debug!(target: TARGET, "Accept in QUIC server on {bind_addr} from {addr}");
                         let delayed = if Self::DELAYED_ACCEPT_ENABLED
                             && !Self::ip_allow_fast(&ip_conn_count, addr.ip())
@@ -2640,6 +2753,7 @@ impl QuicNode {
                             };
                             let connection_tasks = tasks.clone();
                             tasks.spawn("connection handler", async move {
+                                let _slot = slot;
                                 let reservation = reservation;
                                 tokio::select! {
                                     _ = token.cancelled() => {
@@ -2656,18 +2770,21 @@ impl QuicNode {
                                     }
                                     _ = Self::handle_connection(
                                         incoming, ai, rk, ib, ipc, subs, bind_addr, stats, connection_tasks,
+                                        budget,
                                     ) => {}
                                 }
                             });
                         } else {
                             let connection_tasks = tasks.clone();
                             tasks.spawn("connection handler", async move {
+                                let _slot = slot;
                                 tokio::select! {
                                     _ = token.cancelled() => {
                                         log::debug!(target: TARGET, "QUIC connection handler for {addr} cancelled");
                                     }
                                     _ = Self::handle_connection(
                                         incoming, ai, rk, ib, ipc, subs, bind_addr, stats, connection_tasks,
+                                        budget,
                                     ) => {}
                                 }
                             });
