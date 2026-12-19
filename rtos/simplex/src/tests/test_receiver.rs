@@ -2438,7 +2438,7 @@ fn classical_target_receiver_real_candidate_repair_for_protocols_zero_one() {
 }
 
 #[path = "test_authenticated_receiver.rs"]
-mod authenticated_receiver;
+pub(crate) mod authenticated_receiver;
 
 #[test]
 fn test_receiver_certificate_ingress_boundary_reopens_after_progress() {

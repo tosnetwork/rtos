@@ -13,8 +13,8 @@ use crate::block::BlockStuff;
 use adnl::common::add_unbound_object_to_map_with_update;
 use lockfree::map::{Insertion, Map, Preview};
 use rtos_block::{
-    fail, read_boc, types::UInt256, Deserializable, HashmapAugType, InMsg, Message, Result,
-    ShardIdent, UnixTime,
+    fail, types::UInt256, BocReader, ConfigParams, Deserializable, HashmapAugType, InMsg, Message,
+    Result, ShardIdent, UnixTime, MAX_SAFE_DEPTH,
 };
 use std::sync::{
     atomic::{AtomicU32, AtomicU64, Ordering},
@@ -27,8 +27,6 @@ use tokio::sync::mpsc;
 mod tests;
 
 const LIMIT_MEMPOOL_PER_ADDRESS: u32 = 256;
-const MAX_EXTERNAL_MESSAGE_DEPTH: u16 = 512;
-pub const MAX_EXTERNAL_MESSAGE_SIZE: usize = 65535;
 const MESSAGE_LIFETIME: u32 = 600; // seconds
 const MESSAGE_MAX_GENERATIONS: u8 = 3;
 // home_seqno value before a keeper's order slot is published. u32::MAX is never
@@ -360,8 +358,8 @@ impl MessagesPool {
         self.min_timestamp.store(now, Ordering::Relaxed);
     }
 
-    pub fn new_message_raw(&self, data: &[u8], now: u32) -> Result<()> {
-        let (id, message) = create_ext_message(data)?;
+    pub fn new_message_raw(&self, data: &[u8], now: u32, limits: ExtMsgLimits) -> Result<()> {
+        let (id, message) = create_ext_message(data, limits)?;
         let message = Arc::new(message);
         self.new_message(&id, message, now)?;
         Ok(())
@@ -784,24 +782,67 @@ impl Iterator for MessagePoolIter {
     }
 }
 
+/// Size and depth limits of an inbound external message: the
+/// `max_ext_msg_size` and `max_ext_msg_depth` fields of ConfigParam 43 of the
+/// last applied masterchain state, as the reference node admits them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtMsgLimits {
+    pub max_size: u32,
+    pub max_depth: u16,
+}
+
+impl Default for ExtMsgLimits {
+    /// The reference defaults, used when ConfigParam 43 is absent.
+    fn default() -> Self {
+        Self { max_size: 65535, max_depth: 512 }
+    }
+}
+
+impl ExtMsgLimits {
+    /// Limits of a masterchain configuration. As in the reference, an absent
+    /// or unreadable ConfigParam 43 yields the defaults.
+    pub fn from_config(config: &ConfigParams) -> Self {
+        match config.size_limits_config() {
+            Ok(limits) => {
+                Self { max_size: limits.max_ext_msg_size, max_depth: limits.max_ext_msg_depth }
+            }
+            Err(error) => {
+                log::warn!(
+                    target: EXT_MESSAGES_TRACE_TARGET,
+                    "ConfigParam 43 is unreadable, using default external message limits: {error}"
+                );
+                Self::default()
+            }
+        }
+    }
+}
+
 /// Check-only verdict on a broadcast external message: the size, BOC shape,
 /// depth and inbound header this node requires before any pool decision.
 /// It neither adds the message to the pool nor approves its relay by itself.
-pub fn check_external_message(data: &[u8]) -> Result<UInt256> {
-    create_ext_message(data).map(|(id, _)| id)
+pub fn check_external_message(data: &[u8], limits: ExtMsgLimits) -> Result<UInt256> {
+    create_ext_message(data, limits).map(|(id, _)| id)
 }
 
-pub fn create_ext_message(data: &[u8]) -> Result<(UInt256, Message)> {
-    if data.len() > MAX_EXTERNAL_MESSAGE_SIZE {
-        fail!("External message is too large: {}", data.len())
+/// Parse an inbound external message under `limits`. The size is checked
+/// before decoding, and the BOC is read with at most one root, so a BOC
+/// that declares more is refused at its header before any root or cell is
+/// decoded.
+pub fn create_ext_message(data: &[u8], limits: ExtMsgLimits) -> Result<(UInt256, Message)> {
+    let max_size = usize::try_from(limits.max_size).unwrap_or(usize::MAX);
+    if data.len() > max_size {
+        fail!("External message is too large: {} > {}", data.len(), max_size)
     }
 
-    let read_result = read_boc(data)?;
+    let read_result = BocReader::new()
+        .set_max_roots(1)
+        .set_max_cell_depth(limits.max_depth.min(MAX_SAFE_DEPTH))
+        .read(data)?;
     let root = read_result.withdraw_single_root()?;
     if root.level() != 0 {
         fail!("External message must have zero level, but has {}", root.level())
     }
-    if root.repr_depth() >= MAX_EXTERNAL_MESSAGE_DEPTH {
+    if root.repr_depth() >= limits.max_depth {
         fail!("External message {:x} is too deep: {}", root.repr_hash(), root.repr_depth())
     }
     let message = Message::construct_from_cell(root.clone())?;

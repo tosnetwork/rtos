@@ -691,7 +691,8 @@ impl ShardExtMessages {
         if !self.engine.check_sync().await? {
             fail!("node not synced");
         }
-        crate::ext_messages::check_external_message(&message.message.data)?;
+        let limits = self.engine.ext_msg_limits().await?;
+        crate::ext_messages::check_external_message(&message.message.data, limits)?;
         self.engine.process_ext_msg_broadcast(message, src.clone()).await;
         Ok(())
     }
