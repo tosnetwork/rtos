@@ -97,16 +97,32 @@ impl CustodyLifecycle {
     /// Every test case uses seeds of its own: a retired key stays retired for
     /// the rest of the process.
     fn new(seed: u8) -> Result<Self> {
-        let store = |byte: u8| -> Result<Arc<rtos_pq_consensus::ConsensusKeyStore>> {
-            Ok(Arc::new(rtos_pq_consensus::ConsensusKeyStore::from_seed(&[byte; 32], 0)?))
+        Self::with_seeds(|offset| [seed.wrapping_add(offset); 32])
+    }
+
+    /// Keys of their own for row `row` of a table run under `role`, apart
+    /// from every single-byte seed of the other cases.
+    fn for_row(row: u8, role: FixtureRole) -> Result<Self> {
+        Self::with_seeds(|offset| {
+            let mut seed = [0x4c; 32];
+            seed[1] = row;
+            seed[2] = role as u8;
+            seed[3] = offset;
+            seed
+        })
+    }
+
+    /// `seed(0)` and `seed(1)` are the committee's keys, `seed(2)` the
+    /// outside descriptor's key and identity, `seed(3)` its transport key.
+    fn with_seeds(seed: impl Fn(u8) -> [u8; 32]) -> Result<Self> {
+        let store = |offset: u8| -> Result<Arc<rtos_pq_consensus::ConsensusKeyStore>> {
+            Ok(Arc::new(rtos_pq_consensus::ConsensusKeyStore::from_seed(&seed(offset), 0)?))
         };
         Ok(Self {
-            committee: vec![store(seed)?, store(seed.wrapping_add(1))?],
-            outside: store(seed.wrapping_add(2))?,
-            outside_id: UInt256::from([seed.wrapping_add(2); 32]),
-            outside_transport: Ed25519KeyOption::<ZeroizingBytes>::from_private_key(
-                &[seed.wrapping_add(3); 32],
-            )?,
+            committee: vec![store(0)?, store(1)?],
+            outside: store(2)?,
+            outside_id: UInt256::from(seed(2)),
+            outside_transport: Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&seed(3))?,
         })
     }
 
@@ -347,18 +363,30 @@ fn group_of(manager: &ValidatorManagerImpl, session: &UInt256) -> Option<Arc<Val
         })
 }
 
-async fn run_authenticated_manager_observer_lifecycle(
+/// Lifecycle fixtures run one at a time: their history preparations and
+/// retained-history writers draw on process-wide capacity, and a fixture that
+/// asserts on one exact refusal must not see another fixture's contention.
+static LIFECYCLE_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// One node of the lifecycle fixture: its real ADNL stack, configuration
+/// handler and engine adapter, whose governing state is built from the
+/// fixture's configuration and then changed by `mutate`, under its own
+/// identity as a state with that configuration would be.
+struct LifecycleNode {
+    bootstrap: EmulatorNetworkBootstrap,
+    engine: Arc<BootstrapTestEngine>,
+    adnl: Arc<adnl::node::AdnlNode>,
+    handler: Arc<crate::config::NodeConfigHandler>,
+    state: Arc<ShardStateStuff>,
+}
+
+async fn lifecycle_node(
+    fixture: &CustodyLifecycle,
     seed: u8,
     role: FixtureRole,
-    fail_initial_sink: bool,
-    admission_race: Option<u32>,
-    idle_retry: bool,
-    current_retry: Option<bool>,
-) -> Result<()> {
+    mutate: fn(&mut rtos_block::ConfigParams) -> Result<()>,
+) -> Result<LifecycleNode> {
     use adnl::{node::AdnlNode, DhtNode, NetworkStack, OverlayNode, RldpNode};
-    let _ = env_logger::builder().is_test(true).try_init();
-    eprintln!("manager lifecycle: begin role={role:?} admission_race={admission_race:?}");
-    let fixture = CustodyLifecycle::new(seed)?;
     let mut bootstrap = EmulatorNetworkBootstrap::build(2)?;
     fixture.configure(&mut bootstrap)?;
     // The node's ADNL identity is its own transport key: the outside
@@ -408,10 +436,46 @@ async fn run_authenticated_manager_observer_lifecycle(
     if role == FixtureRole::Observer {
         network.transport_keys.push(bootstrap.validators[0].adnl_key.clone());
     }
-    let state = engine.build_masterchain_state(&bootstrap, 0)?;
+    // The governing state carries the changed configuration under its own
+    // identity; an unchanged configuration keeps the built state's identity.
+    let built = engine.build_masterchain_state(&bootstrap, 0)?;
+    let mut raw = built.state()?.clone();
+    let mut extra = raw.read_custom()?.ok_or_else(|| error!("no masterchain extra"))?;
+    mutate(&mut extra.config)?;
+    raw.write_custom(Some(&extra))?;
+    let cell = raw.serialize()?;
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        0,
+        cell.repr_hash().clone(),
+        UInt256::calc_file_hash(&rtos_block::write_boc(&cell)?),
+    );
+    let state = ShardStateStuff::from_state(
+        id,
+        raw,
+        #[cfg(feature = "telemetry")]
+        &engine.telemetry,
+        &engine.allocated,
+    )?;
     bootstrap.zerostate_id = state.block_id().clone();
     engine.init_mc_block_id = state.block_id().clone();
-    let engine = Arc::new(engine);
+    Ok(LifecycleNode { bootstrap, engine: Arc::new(engine), adnl, handler, state })
+}
+
+async fn run_authenticated_manager_observer_lifecycle(
+    seed: u8,
+    role: FixtureRole,
+    fail_initial_sink: bool,
+    admission_race: Option<u32>,
+    idle_retry: bool,
+    current_retry: Option<bool>,
+) -> Result<()> {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let _serial = LIFECYCLE_FIXTURE.lock().await;
+    eprintln!("manager lifecycle: begin role={role:?} admission_race={admission_race:?}");
+    let fixture = CustodyLifecycle::new(seed)?;
+    let LifecycleNode { mut bootstrap, engine, adnl, handler, state } =
+        lifecycle_node(&fixture, seed, role, |_| Ok(())).await?;
     let mut manager = ValidatorManagerImpl::create(
         engine.clone(),
         tokio::runtime::Handle::current(),
@@ -1098,5 +1162,349 @@ async fn replaced_observer_admission_records_only_an_orphaned_namespace() -> Res
     assert!(manager.retiring_groups.iter().any(|(_, _, generation)| generation
         .as_ref()
         .is_some_and(|(ns, _)| ns == &record.namespace)));
+    Ok(())
+}
+
+/// Every regular file under `root` with the hash of its content. A file that
+/// disappears while it is walked is left out.
+fn file_tree(
+    root: &std::path::Path,
+) -> Result<std::collections::BTreeMap<std::path::PathBuf, UInt256>> {
+    fn walk(
+        path: &std::path::Path,
+        out: &mut std::collections::BTreeMap<std::path::PathBuf, UInt256>,
+    ) -> Result<()> {
+        let entries = match std::fs::read_dir(path) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                walk(&entry.path(), out)?;
+            } else {
+                match std::fs::read(entry.path()) {
+                    Ok(bytes) => {
+                        out.insert(entry.path(), UInt256::calc_file_hash(&bytes));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, &mut out)?;
+    Ok(out)
+}
+
+/// What one manager pass under a governing configuration left behind.
+struct AdmissionWrites {
+    /// Files the pass created or changed under the node's database root.
+    written: Vec<std::path::PathBuf>,
+    /// The namespace of every live group the pass created, and whether its
+    /// session is masterchain.
+    namespaces: Vec<(std::path::PathBuf, bool)>,
+    /// Consensus signatures every custody store of the fixture produced.
+    signatures: u64,
+}
+
+/// One manager pass of the lifecycle node under `mutate`, as `role`. A pass
+/// that creates groups is given time until every group runs its session.
+async fn admission_writes(
+    row: u8,
+    role: FixtureRole,
+    mutate: fn(&mut rtos_block::ConfigParams) -> Result<()>,
+) -> Result<AdmissionWrites> {
+    let fixture = CustodyLifecycle::for_row(row, role)?;
+    let seed = 0x30u8.wrapping_add(row);
+    let LifecycleNode { engine, adnl, handler, state, .. } =
+        lifecycle_node(&fixture, seed, role, mutate).await?;
+    let mut manager = ValidatorManagerImpl::create(
+        engine.clone(),
+        tokio::runtime::Handle::current(),
+        ValidatorManagerConfig::default(),
+    );
+    let root = std::path::PathBuf::from(&engine.db_root);
+    let result = async {
+        engine.install_masterchain_state(state.clone(), None)?;
+        let before = file_tree(&root)?;
+        // An unadmitted configuration may make the pass fail; what counts is
+        // what it leaves behind.
+        if let Err(error) = run_until_sessions(&mut manager, &engine, &state).await {
+            eprintln!("admission writes row {row} {role:?}: {error}");
+        }
+        let groups = live_groups(&manager);
+        // A pass without groups has nothing asynchronous left; a short settle
+        // still lets any stray writer show itself.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let catchains = format!("{}/catchains", engine.db_root);
+        let mut namespaces = Vec::new();
+        for group in &groups {
+            let runtime =
+                group.authenticated_runtime().ok_or_else(|| error!("group without runtime"))?;
+            namespaces.push((
+                std::path::PathBuf::from(runtime.runtime_directory(&catchains)?),
+                runtime.shard().is_masterchain(),
+            ));
+        }
+        let after = file_tree(&root)?;
+        let written = after
+            .iter()
+            .filter(|(path, hash)| before.get(*path) != Some(*hash))
+            .map(|(path, _)| path.clone())
+            .collect();
+        let signatures = fixture
+            .committee
+            .iter()
+            .chain(std::iter::once(&fixture.outside))
+            .map(|store| store.consensus_signatures_produced())
+            .sum();
+        Ok::<_, anyhow::Error>(AdmissionWrites { written, namespaces, signatures })
+    }
+    .await;
+    stop_lifecycle_node(manager, &adnl, &handler).await?;
+    result
+}
+
+/// Manager passes on `state` until every live group runs its session, as the
+/// manager's own loop retries a group whose materialization was deferred.
+async fn run_until_sessions(
+    manager: &mut ValidatorManagerImpl,
+    engine: &Arc<BootstrapTestEngine>,
+    state: &Arc<ShardStateStuff>,
+) -> Result<()> {
+    let handle = engine
+        .load_block_handle(state.block_id())?
+        .ok_or_else(|| error!("governing state handle absent"))?;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let mut last = update_with_history_retry(manager, state.clone()).await;
+        loop {
+            let mut ready = true;
+            for group in live_groups(manager) {
+                ready &= group.snapshot().await.has_engine;
+            }
+            if ready {
+                return last;
+            }
+            let generation = engine.namespace_registry.generation();
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                next = manager.wait_next_mc_or_materialization_retry(&handle, generation) => {
+                    anyhow::ensure!(next?.is_some(), "manager stopped");
+                }
+            }
+            last = update_with_history_retry(manager, state.clone()).await;
+        }
+    })
+    .await
+    .map_err(|e| error!("groups never ran their sessions: {e}"))?
+}
+
+/// Stops every group of `manager`, then the node's network and scheduler.
+async fn stop_lifecycle_node(
+    mut manager: ValidatorManagerImpl,
+    adnl: &Arc<adnl::node::AdnlNode>,
+    handler: &Arc<crate::config::NodeConfigHandler>,
+) -> Result<()> {
+    let ids =
+        manager.current_sessions.keys().chain(manager.future_sessions.keys()).cloned().collect();
+    let stopped = match manager.stop_and_remove_sessions(&ids).await {
+        Ok(()) => manager.stop_validation().await,
+        Err(error) => Err(error),
+    };
+    drop(manager);
+    let drained = adnl.stop_checked().await;
+    let scheduler_stopped = handler.stop_and_wait().await;
+    stopped?;
+    drained?;
+    scheduler_stopped
+}
+
+/// No unadmitted governing configuration lets a pass of the manager write
+/// authenticated state: no session namespace, manifest, session database or
+/// signing journal, and no consensus signature. The unchanged configuration
+/// is the control, through the same fixture: its groups run real sessions,
+/// which write their namespaces, so an empty write set below is a refusal and
+/// not a fixture that never writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unadmitted_governing_configs_write_no_authenticated_state() -> Result<()> {
+    use crate::validator::admission_cases::{cases, Scope};
+    let _ = env_logger::builder().is_test(true).try_init();
+    let _serial = LIFECYCLE_FIXTURE.lock().await;
+    let cases = cases();
+    let control: fn(&mut rtos_block::ConfigParams) -> Result<()> = |_| Ok(());
+    let table = std::iter::once(("control", None, control))
+        .chain(cases.iter().map(|case| (case.name, Some(case.scope), case.mutate)));
+    for (row, (name, scope, mutate)) in table.enumerate() {
+        let row = u8::try_from(row)?;
+        for role in [FixtureRole::Validator, FixtureRole::Observer] {
+            let writes = admission_writes(row, role, mutate).await?;
+            let consensus = writes
+                .written
+                .iter()
+                .filter(|path| path.components().any(|part| part.as_os_str() == "consensus"))
+                .collect::<Vec<_>>();
+            eprintln!(
+                "admission writes {name} {role:?}: {} groups, {} files written ({} under \
+                 consensus), {} signatures",
+                writes.namespaces.len(),
+                writes.written.len(),
+                consensus.len(),
+                writes.signatures
+            );
+            match scope {
+                None => {
+                    // Current masterchain and shard sessions, and for a
+                    // validator its future ones: each one's manifest is
+                    // written, and a validator's signing journal owner.
+                    let expected = match role {
+                        FixtureRole::Validator => 4,
+                        FixtureRole::Observer => 2,
+                    };
+                    anyhow::ensure!(
+                        writes.namespaces.len() == expected,
+                        "control {role:?}: {} groups",
+                        writes.namespaces.len()
+                    );
+                    for (namespace, _) in &writes.namespaces {
+                        anyhow::ensure!(
+                            writes.written.contains(&namespace.join("session-runtime.json")),
+                            "control {role:?}: {} has no manifest written",
+                            namespace.display()
+                        );
+                        anyhow::ensure!(
+                            (role == FixtureRole::Validator)
+                                == writes.written.contains(&namespace.join("signer.owner")),
+                            "control {role:?}: {} signing journal owner",
+                            namespace.display()
+                        );
+                    }
+                }
+                Some(Scope::MasterchainOnly) => {
+                    anyhow::ensure!(
+                        writes.namespaces.iter().all(|(_, masterchain)| !masterchain),
+                        "{name} {role:?}: a masterchain group exists"
+                    );
+                    for path in &consensus {
+                        anyhow::ensure!(
+                            writes
+                                .namespaces
+                                .iter()
+                                .any(|(namespace, _)| path.starts_with(namespace)),
+                            "{name} {role:?}: {} is outside every admitted shard namespace",
+                            path.display()
+                        );
+                    }
+                }
+                Some(Scope::Everywhere | Scope::ManagerOnly) => {
+                    anyhow::ensure!(
+                        writes.written.is_empty(),
+                        "{name} {role:?}: wrote {:?}",
+                        writes.written
+                    );
+                    anyhow::ensure!(
+                        writes.namespaces.is_empty(),
+                        "{name} {role:?}: {} groups",
+                        writes.namespaces.len()
+                    );
+                    anyhow::ensure!(writes.signatures == 0, "{name} {role:?}: signed");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The four session entries derive one identity and one set of options from
+/// one governing state. The manager's current and future validator groups and
+/// its observer groups are the live entries. Each session's recorded locator
+/// is then re-derived by the backfill authentication of a retired session and
+/// by the historical request's bounded derivation. Both must rebuild the
+/// manager's runtime to the last field (coordinates, recovery anchor, profile,
+/// committee, members, role and signing context) and its session options.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn session_entries_derive_one_identity_and_options_from_one_formula() -> Result<()> {
+    use crate::{
+        history_read_budget::{HistoryReadBudget, HistoryReadLimits},
+        validator::retired_session_auth::{
+            authenticate_retired_session, derive_historical, recovery_record_of,
+        },
+    };
+    let _ = env_logger::builder().is_test(true).try_init();
+    let _serial = LIFECYCLE_FIXTURE.lock().await;
+    for (row, role) in [(0xf0, FixtureRole::Validator), (0xf1, FixtureRole::Observer)] {
+        let fixture = CustodyLifecycle::for_row(row, role)?;
+        let LifecycleNode { engine, adnl, handler, state, .. } =
+            lifecycle_node(&fixture, row, role, |_| Ok(())).await?;
+        let mut manager = ValidatorManagerImpl::create(
+            engine.clone(),
+            tokio::runtime::Handle::current(),
+            ValidatorManagerConfig::default(),
+        );
+        let result = async {
+            engine.install_masterchain_state(state.clone(), None)?;
+            run_until_sessions(&mut manager, &engine, &state).await?;
+            let entries = manager
+                .current_sessions
+                .values()
+                .map(|group| ("current", group))
+                .chain(manager.future_sessions.values().map(|group| ("future", group)))
+                .chain(manager.observer_groups.values().map(|group| ("observer", group)))
+                .collect::<Vec<_>>();
+            let expected = match role {
+                FixtureRole::Validator => ["current", "current", "future", "future"].as_slice(),
+                FixtureRole::Observer => ["observer", "observer"].as_slice(),
+            };
+            let mut kinds = entries.iter().map(|(kind, _)| *kind).collect::<Vec<_>>();
+            kinds.sort_unstable();
+            anyhow::ensure!(kinds == expected, "{role:?}: entries {kinds:?}");
+            for (kind, group) in entries {
+                let runtime = group
+                    .authenticated_runtime()
+                    .ok_or_else(|| error!("{kind} group has no runtime"))?;
+                let options = group
+                    .simplex_options()
+                    .ok_or_else(|| error!("{kind} group has no Simplex options"))?;
+                let live = (format!("{runtime:?}"), format!("{options:?}"));
+                let what = format!("{role:?} {kind} {}", runtime.shard());
+                let record = recovery_record_of(engine.as_ref(), runtime, &state)?;
+                let backfill = authenticate_retired_session(engine.as_ref(), &record).await?;
+                anyhow::ensure!(
+                    format!("{:?}", backfill.runtime()) == live.0,
+                    "{what}: the backfill runtime differs:\n{:?}\n{}",
+                    backfill.runtime(),
+                    live.0
+                );
+                anyhow::ensure!(
+                    format!("{:?}", backfill.options()) == live.1,
+                    "{what}: the backfill options differ:\n{:?}\n{}",
+                    backfill.options(),
+                    live.1
+                );
+                let budget = HistoryReadBudget::new(HistoryReadLimits::default());
+                let (historical, historical_options) =
+                    derive_historical(engine.as_ref(), &record, &budget).await?;
+                anyhow::ensure!(
+                    format!("{historical:?}") == live.0,
+                    "{what}: the historical runtime differs:\n{historical:?}\n{}",
+                    live.0
+                );
+                anyhow::ensure!(
+                    format!("{historical_options:?}") == live.1,
+                    "{what}: the historical options differ:\n{historical_options:?}\n{}",
+                    live.1
+                );
+                eprintln!("one formula: {what}: session {:x}", runtime.session_id());
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        stop_lifecycle_node(manager, &adnl, &handler).await?;
+        result?;
+    }
     Ok(())
 }

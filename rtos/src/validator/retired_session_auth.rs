@@ -545,6 +545,68 @@ fn authenticated_start_parents(
         .collect()
 }
 
+/// The locator a node records for a session it runs under `runtime`, started
+/// on the governing state `start`: what the backfill and the historical
+/// entries are later given to re-derive that session.
+#[cfg(test)]
+pub(crate) fn recovery_record_of(
+    engine: &dyn EngineOperations,
+    runtime: &AuthenticatedSessionRuntime,
+    start: &ShardStateStuff,
+) -> Result<SessionRecoveryRecord> {
+    let root = PathBuf::from(engine.db_root_dir()?).join("catchains");
+    Ok(SessionRecoveryRecord {
+        pin: runtime.pin().clone(),
+        binding: runtime
+            .recovery_binding()
+            .ok_or_else(|| error!("runtime has no recovery anchor"))?
+            .clone(),
+        protocol: runtime.protocol(),
+        carrier_version: runtime.carrier_version(),
+        wire_profile: runtime.wire_profile(),
+        profile: runtime.profile().clone(),
+        session_id: runtime.session_id().clone(),
+        local_adnl: rtos_block::UInt256::from(*runtime.local_adnl().data()),
+        local_validator_index: match runtime.local_role() {
+            LocalRole::Validator(index) => Some(index),
+            LocalRole::Observer => None,
+        },
+        start_masterchain: start.block_id().clone(),
+        prev_blocks: authenticated_start_parents(start, runtime.shard())?,
+        namespace: PathBuf::from(
+            runtime.runtime_directory(root.to_str().ok_or_else(|| error!("Invalid DB root"))?)?,
+        ),
+    })
+}
+
+/// The historical request's derivation of `record`: the identity derivation
+/// and option decoding it runs under its read budget, over the authenticated
+/// governing state it prepares.
+#[cfg(test)]
+pub(crate) async fn derive_historical(
+    engine: &dyn EngineOperations,
+    record: &SessionRecoveryRecord,
+    budget: &Arc<crate::history_read_budget::HistoryReadBudget>,
+) -> Result<(AuthenticatedSessionRuntime, simplex::SessionOptions)> {
+    let verified =
+        authenticate_recovered_state(engine, &record.binding.governing_masterchain).await?;
+    let (runtime, _, decoded) = derive_identity(
+        engine,
+        &record.pin,
+        &record.binding,
+        &record.local_adnl,
+        &verified,
+        Some(budget),
+    )?;
+    let decoded = decoded.ok_or_else(|| error!("Missing bounded identity config"))?;
+    let options = super::validator_manager::build_historical_simplex_options_decoded(
+        &decoded,
+        &record.binding.coordinates.shard,
+    )?;
+    options.validate_authenticated(&runtime)?;
+    Ok((runtime, options))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
