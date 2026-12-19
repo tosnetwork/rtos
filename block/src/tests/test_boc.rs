@@ -687,7 +687,11 @@ fn test_boc_writer_stack() -> Result<()> {
 
     let now = std::time::Instant::now();
     let mut data = Vec::new();
-    BocWriterStack::write(&mut data, Path::new("../target"), root, MAX_DEPTH, storage, &|| false)?;
+    // A private temp dir: the writer must not depend on a workspace `target`
+    // directory that only exists after some other suite created it.
+    let temp_dir = tempfile::tempdir()?;
+    BocWriterStack::write(&mut data, temp_dir.path(), root, MAX_DEPTH, storage, &|| false)?;
+    assert_eq!(std::fs::read_dir(temp_dir.path())?.count(), 0, "temp boc file was not removed");
     let serialize_time = now.elapsed().as_millis();
 
     println!("total cells {}", cells_count);
