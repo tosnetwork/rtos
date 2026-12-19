@@ -63,7 +63,9 @@ def run(cli, rows, jobs):
     for chunk, effects in zip(chunks, results, strict=True):
         for row, effect in zip(chunk, effects, strict=True):
             if "harness_error" in effect:
-                raise SystemExit(f"{row['id']}: reference refused {effect['harness_error']}")
+                raise SystemExit(
+                    f"{row['id']}: reference refused {effect['harness_error']}"
+                )
             out[row["id"]] = effects_text(effect)
     return out
 
@@ -103,9 +105,13 @@ def main():
         differs = [row for row in rows if node[row["id"]] != native[row["id"]]]
         for row in differs:
             if "/none/" not in row["id"]:
-                raise SystemExit(f"{row['id']}: node path differs for an existing account")
+                raise SystemExit(
+                    f"{row['id']}: node path differs for an existing account"
+                )
         args.node_path_output.write_text(
-            "".join(f"{row['id']}\t{row['digest']}\t{node[row['id']]}\n" for row in differs)
+            "".join(
+                f"{row['id']}\t{row['digest']}\t{node[row['id']]}\n" for row in differs
+            )
         )
 
 
