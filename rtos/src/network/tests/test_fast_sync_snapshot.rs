@@ -112,6 +112,7 @@ impl Fixture {
             candidate_relays: Default::default(),
             fast_sync_refresh: tokio::sync::Mutex::new(()),
             fast_sync_refresh_gate: std::sync::Mutex::new(None),
+            fail_fast_sync_sends: AtomicBool::new(false),
             monitor_min_split_for_fast_sync: AtomicU8::new(0),
             last_known_keyblock_id: tokio::sync::Mutex::new(None),
             actual_monitor_min_split: AtomicU8::new(0),
