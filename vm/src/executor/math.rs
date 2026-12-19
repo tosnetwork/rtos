@@ -617,25 +617,34 @@ where
         }
     }
 
-    let res = res.and_then(|(q, r)| match (IntegerData::from(q), IntegerData::from(r)) {
-        (Ok(q), Ok(r)) => Some((q, r)),
-        _ => None,
-    });
-
+    // Each requested result is checked on its own as it is pushed, quotient
+    // first: a quotient that does not fit does not affect a requested
+    // remainder, and an unrequested quotient is never checked.
     let (q, r) = match res {
-        Some((q, r)) => (q, r),
-        None => {
-            on_integer_overflow!(T)?;
-            (IntegerData::nan(), IntegerData::nan())
-        }
+        Some((q, r)) => (Some(q), Some(r)),
+        None => (None, None),
     };
-
     if mode.need_quotient() {
-        engine.cc.stack.push(StackItem::int(q));
+        push_division_result::<T>(engine, q)?;
     }
     if mode.need_remainder() {
-        engine.cc.stack.push(StackItem::int(r));
+        push_division_result::<T>(engine, r)?;
     }
+    Ok(())
+}
+
+fn push_division_result<T: OperationBehavior>(
+    engine: &mut Engine,
+    value: Option<num::BigInt>,
+) -> Status {
+    let value = match value.map(IntegerData::from) {
+        Some(Ok(value)) => value,
+        _ => {
+            on_integer_overflow!(T)?;
+            IntegerData::nan()
+        }
+    };
+    engine.cc.stack.push(StackItem::int(value));
     Ok(())
 }
 
@@ -913,6 +922,11 @@ where
         Ok(shift) => {
             if RIGHT {
                 v1.shr::<T>(shift)?
+            } else if shift >= LSHIFT_ZERO_OVERFLOW && v1.is_zero() {
+                // The native integer keeps 52-bit words and refuses a shift
+                // that would need more than five of them, even for zero.
+                on_integer_overflow!(T)?;
+                IntegerData::nan()
             } else {
                 v1.shl::<T>(shift)?
             }
@@ -922,6 +936,10 @@ where
     engine.cc.stack.drop(0)?;
     Ok(())
 }
+
+/// Shift from which the native left shift of zero overflows: one word plus
+/// `shift / 52` more words must fit in the five words of a 257-bit integer.
+const LSHIFT_ZERO_OVERFLOW: usize = 5 * 52;
 
 // (x y - x-y)
 pub(super) fn execute_sub<T>(engine: &mut Engine) -> Status

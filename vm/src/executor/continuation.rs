@@ -1311,6 +1311,10 @@ fn execute_ifbit_mask(engine: &mut Engine, name: &'static str, how: u8) -> Statu
     if how.bit(REF) {
         fetch_reference(engine, CC)?;
     } else {
+        // Both operands must be present before the continuation is type-checked.
+        if engine.cc.stack.depth() < 2 {
+            fail!(ExceptionCode::StackUnderflow);
+        }
         fetch_stack(engine, 1)?;
         engine.cmd.var(0).as_continuation()?;
     }
