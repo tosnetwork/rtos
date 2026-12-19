@@ -1607,10 +1607,25 @@ impl ElectionRunner {
 
         if self.nodes.is_empty() {
             tracing::warn!("get vset: no nodes configured");
-        } else if let Some(e) = last_err {
+            self.snapshot_cache.last_validator_set = None;
+            return;
+        }
+        if let Some(e) = last_err {
             tracing::warn!("get vset: all nodes failed (last error: {})", e);
         }
-        self.snapshot_cache.last_validator_set = None;
+        // Parameter 34 is mandatory, so a failed read never proves "no
+        // validator set". Keep the last proven set while its term lasts; a
+        // failed read must not turn an elected node into a non-validator.
+        // Once the term has ended the cached set no longer describes the
+        // chain and is dropped.
+        let still_current = self
+            .snapshot_cache
+            .last_validator_set
+            .as_ref()
+            .is_some_and(|vset| u64::from(vset.utime_until()) > time_format::now());
+        if !still_current {
+            self.snapshot_cache.last_validator_set = None;
+        }
     }
 
     async fn refresh_next_validator_set(&mut self) {

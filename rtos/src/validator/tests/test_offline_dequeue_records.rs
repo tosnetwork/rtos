@@ -103,6 +103,20 @@ fn contexts(name: &str) -> HashMap<String, Request> {
         .collect()
 }
 
+/// Every row of a family: its fixture id, the reference's effects and the request.
+pub(super) fn family_contexts(name: &str) -> Vec<(String, Value, Request)> {
+    let (rows, blobs) = family(name);
+    rows.iter()
+        .map(|r| {
+            (
+                r["metadata"]["fixture_id"].as_str().unwrap().to_string(),
+                r["effects"].clone(),
+                request(&r["context"], &blobs),
+            )
+        })
+        .collect()
+}
+
 async fn rejection(request: Request) -> String {
     match run(request).await.unwrap() {
         Outcome::Accepted(_) => panic!("candidate accepted"),

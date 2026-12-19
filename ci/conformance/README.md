@@ -255,6 +255,20 @@ the old fixture's traversal-order mutation rejection is no longer a valid
 negative control after these corrections. Account storage
 facts preserve the original slice and reference order, after native structural,
 address and logical-time checks, without canonicalizing its encoding.
+The `boc-depth-limit` codec family pins the native cell depth limit: every
+cell, at every level, is at most 1024 deep, including the depths stored in a
+pruned branch and the stored depths of a cell carrying its hashes. Its 16 rows
+are ordinary chains of depth 1023 to 2049, Merkle proofs whose root has depth
+1024 or 1025, Merkle proofs over a pruned branch storing depth 1023 to 2048
+(the proof root has depth 1), a leaf storing depth 0 or 1025, and depth-1024
+and 1025 chains whose root carries its stored hash. Native accepts exactly the
+rows within 1024 and refuses the rest at the bag. Regenerate with
+`boc_depth_limit_reference.py --reference-cli <clean CLI> --target-cli
+<codec_conformance example> --out <new file>`; it refuses to write when any
+verdict differs. Before the limit was aligned, the target accepted seven rows
+native refuses: chains of depth 1025, 1026 and 2048, the depth-1025 proof root,
+the proofs over pruned branches storing 1025 and 2048, and the depth-1025 chain
+with a stored root hash.
 The ignored example test `export_constructed_state_codec_contexts` writes new
 state-schema inputs to `RTOS_CODEC_CONTEXTS_OUT`. Fill effects only with the
 clean pinned C++ CLI. These generated schema validators do not perform the
