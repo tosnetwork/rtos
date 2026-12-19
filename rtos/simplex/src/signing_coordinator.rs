@@ -1405,6 +1405,10 @@ mod rollback_tests;
 #[path = "tests/test_signer_faults.rs"]
 mod signer_fault_tests;
 
+#[cfg(test)]
+#[path = "tests/test_cross_purpose_matrix.rs"]
+mod cross_purpose_tests;
+
 fn candidate_hash_data(candidate: &CandidateData, b: &SigningBinding) -> Result<Vec<u8>> {
     Ok(match candidate {
         CandidateData::Consensus_Empty(c) => utils::build_candidate_hash_data_bytes_empty(

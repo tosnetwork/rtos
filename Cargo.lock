@@ -5195,6 +5195,8 @@ dependencies = [
  "rtos_api",
  "rtos_block",
  "rtos_pq_consensus",
+ "rtos_pq_crypto",
+ "rtos_vm",
  "serde",
  "serde_json",
  "simplex",
