@@ -270,6 +270,22 @@ accepted block's slot gives its leader, and each Rust committee member logs
 its own index in the session. The receipt is complete when the native
 observer accepted at least two blocks led by Rust members.
 
+`testnet-v17-private-observer-rotation.json` is the same network with a
+60 s shard catchain lifetime, so workchain sessions rotate during the run and
+each one has its own observer. Besides everything above, the run (same
+command, `--cpp-count 1`, a longer `--timeout`) requires
+`observer-rotation.json` to show:
+
+- Rust observers that closed the loop in at least two distinct workchain
+  sessions;
+- a Rust member that closed an observer loop in session cc, logged that
+  observer's retirement, and accepted natively checked blocks of a later
+  session that it started as a validator or observer;
+- a Rust observer that the driver stopped by the stop signal right after it
+  first closed a loop and started again on the same database, which closed
+  an observer loop again after the restart (the driver writes a restart mark
+  into its log, and the receipt reads only the log after it).
+
 The node log keeps Plumtree deliveries, sends and local publications at debug
 level under the `plumtree` target. A delivery and a publication name the same
 source. A source that a Rust node published is Rust; the only other publishers
@@ -748,6 +764,38 @@ fails closed; nothing is relaxed. The catalog remains unintegrated, and this
 selection is not itself a live recovery qualification. The finite
 93dce run covers one original WC Final on retained ecb Rust/TOS ed8; it does not
 grant current-TOS or all-Approval-set recovery qualification.
+
+### Mixed leader and vote-role matrix
+
+`testnet-v17-role-matrix.json` (and the same frozen Genesis pinned to TOS
+`5e1418b6` in `testnet-v17-role-matrix-5e1418b6.json`) runs `mixed_matrix.py
+--cpp-count 2` with members 0/1 native and 2/3 Rust at weights 20/30/25/15
+(quorum 60 of 90; neither implementation finalizes alone). After the usual
+creator phase, `role_matrix_fixture.py`:
+
+- checks every authenticated final certificate against the leader schedule
+  `order[slot / slots_per_leader_window % n]`, where the block checker reports
+  the verified session order; an empty candidate is checked at its parent slot;
+- requires every verified final weight to be the session-weighted sum of
+  distinct signers, at or above the weighted quorum;
+- stalls native member 1 (live weight exactly 60) and then Rust member 2 (65)
+  with SIGSTOP: both native logs must skip-certify every slot of a whole window
+  led by the stalled member, without its signature, the live Rust members must
+  broadcast Skip for those slots, and a later window must finalize; the member
+  must then sign and lead again;
+- pauses members 1 and 2 (35 of 90 live) for 12 seconds of held finality, then
+  requires fresh authenticated blocks from all four leaders after resume;
+- applies whole-loopback 300 ms delay, 100% duplication and reordering, each for
+  12 seconds: blocks finalized meanwhile pass the native checks, duplication and
+  reordering keep finality, and full rotation resumes after each;
+- joins every native `Obtained certificate` line and every Rust
+  `broadcast_vote` trace to the verified order: each member must appear as leader
+  and as Notarize, Finalize and Skip signer in both native views, and each Rust
+  member must broadcast all three vote kinds.
+
+A served final certificate may carry another valid quorum than the one the
+native pool logged first; the receipt records each such case. This scenario
+does not inject an invalid candidate or a slow signature verification.
 
 ### Funded workchain deployment matrix
 

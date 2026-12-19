@@ -5,11 +5,16 @@ import unittest
 from pathlib import Path
 
 from private_observer import (
+    RESTART_MARK,
     attribute_deliveries,
     complete,
     member_receipt,
     native_complete,
     native_member_receipt,
+    restart_candidate,
+    restart_receipt,
+    rotation_complete,
+    rotation_receipt,
 )
 from quorum_profile import matrix_committee_size, private_observer_plan
 
@@ -226,6 +231,87 @@ class PrivateObserverTests(unittest.TestCase):
                 self.assertIsNone(receipt['common_masterchain_seqno'])
         finally:
             mixed_matrix.rpc = original
+
+    def test_rotation_plan_is_a_separate_declared_case(self):
+        rotation = {**PLAN, 'min_observer_sessions': 2, 'restart_observer': True}
+        value = profile(private_observer=dict(rotation), shard_valgroup_lifetime=60)
+        self.assertEqual(private_observer_plan(value), rotation)
+        bad = [
+            profile(private_observer={**PLAN, 'min_observer_sessions': 2}, shard_valgroup_lifetime=60),
+            profile(private_observer={**rotation, 'min_observer_sessions': 1}, shard_valgroup_lifetime=60),
+            profile(private_observer={**rotation, 'restart_observer': 1}, shard_valgroup_lifetime=60),
+            profile(private_observer=dict(rotation)),
+            profile(private_observer=dict(rotation), shard_valgroup_lifetime=10),
+            profile(private_observer=dict(rotation), shard_valgroup_lifetime=60.0),
+            profile(shard_valgroup_lifetime=60),
+        ]
+        for value in bad:
+            with self.assertRaises(ValueError, msg=json.dumps(value)):
+                private_observer_plan(value)
+
+    def test_rotation_requires_two_sessions_retirement_later_blocks_and_restart(self):
+        plan = {**PLAN, 'min_observer_sessions': 2, 'restart_observer': True}
+        other = 'cd' * 32
+        later = 'ef' * 32
+
+        def observer(cc, session):
+            return (f'SESSION_LIFECYCLE: create_observer shard=0:8000000000000000 '
+                    f'cc_seqno={cc} session_id={session} local_key=KEY\n'
+                    f'SimplexReceiver {session}: received block candidate from source 1, slot=4\n')
+
+        retired = (f'SESSION_LIFECYCLE: observer_retired shard=0:8000000000000000 '
+                   f'session_id={SESSION} local_key=KEY\n')
+        validator = (f'SESSION_LIFECYCLE: create_current shard=0:8000000000000000 cc_seqno=3 '
+                     f'session_id={later} consensus=simplex local_key=KEY\n')
+        checks = [check(1), check(2), check(3, cc=3), check(1, cc=4), check(2, cc=4)]
+        # Member 3 observes cc 2, is restarted, observes cc 2 again, retires
+        # it and validates cc 3; member 2 observes cc 4.
+        log3 = (observer(2, SESSION) + accepted(1) + 'Plumtree overlay OVL sent fec to PEER\n'
+                + RESTART_MARK + '3\n' + observer(2, SESSION) + accepted(1) + accepted(2)
+                + retired + validator + accepted(3))
+        log2 = observer(4, other) + accepted(1) + accepted(2) + 'Plumtree overlay OVL sent fec to PEER\n'
+        logs = {'3': log3, '2': log2}
+        receipts = {m: member_receipt(int(m), log, PREPARED, checks, OBSERVER_ID)
+                    for m, log in logs.items()}
+        self.assertEqual(restart_candidate(receipts['3'], plan), 2)
+        self.assertIsNone(restart_candidate(None, plan))
+        rotations = {m: rotation_receipt(m, log, checks) for m, log in logs.items()}
+        self.assertEqual(rotations['3']['sessions']['2']['retired'], True)
+        self.assertEqual(rotations['3']['sessions']['3'],
+                         {'session_id': later, 'observer': False, 'retired': False,
+                          'accepted_blocks': [3]})
+        restarts = {'3': restart_receipt(3, log3, checks, OBSERVER_ID)}
+        self.assertIsNone(restart_receipt(2, log2, checks, OBSERVER_ID))
+        self.assertEqual(restarts['3']['observer_sessions_before'], [2])
+        self.assertEqual(
+            [b['seqno'] for b in restarts['3']['observer_sessions_after']['2']['observed_blocks']],
+            [1, 2])
+        self.assertTrue(rotation_complete(receipts, rotations, restarts, plan))
+        # Each missing link keeps the rotation case open.
+        self.assertFalse(rotation_complete({'3': receipts['3']}, rotations, restarts, plan))
+        unretired = {**rotations, '3': rotation_receipt('3', log3.replace(retired, ''), checks)}
+        self.assertFalse(rotation_complete(receipts, unretired, restarts, plan))
+        idle = {**rotations, '3': rotation_receipt('3', log3.replace(accepted(3), ''), checks)}
+        self.assertFalse(rotation_complete(receipts, idle, restarts, plan))
+        self.assertFalse(rotation_complete(receipts, rotations, {}, plan))
+        short = log3.replace(RESTART_MARK + '3\n' + observer(2, SESSION) + accepted(1) + accepted(2),
+                             RESTART_MARK + '3\n' + observer(2, SESSION) + accepted(1))
+        self.assertFalse(rotation_complete(
+            receipts, rotations, {'3': restart_receipt(3, short, checks, OBSERVER_ID)}, plan))
+        # A native receipt never counts as a Rust observer session.
+        native = {'2': {'language': 'cpp', 'observer_sessions': {}}, '3': receipts['3']}
+        self.assertFalse(rotation_complete(native, rotations, restarts, plan))
+
+    def test_committed_rotation_profile_is_frozen_and_declared(self):
+        base = json.loads(Path(__file__).with_name('testnet-v17-private-observer.json').read_text())
+        value = json.loads(
+            Path(__file__).with_name('testnet-v17-private-observer-rotation.json').read_text())
+        self.assertEqual(private_observer_plan(value)['min_observer_sessions'], 2)
+        self.assertEqual(matrix_committee_size(value, 1), 4)
+        changed = {k for k in set(base) | set(value) if base.get(k) != value.get(k)}
+        self.assertEqual(changed, {'shard_valgroup_lifetime', 'private_observer',
+                                   'expected_zerostate'})
+        self.assertEqual(value['expected_workchain_zerostate'], base['expected_workchain_zerostate'])
 
     def test_committed_profile_is_frozen_and_declared(self):
         value = json.loads(Path(__file__).with_name('testnet-v17-private-observer.json').read_text())

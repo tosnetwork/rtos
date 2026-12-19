@@ -120,6 +120,53 @@ async def child_checked(command, log_path, cwd=None):
         raise RuntimeError(f"Program exited {code}; see {log_path}")
 
 
+async def launch_rust(args, directory, i, restart=False):
+    """Start a prepared Rust member. A restart appends to its log, after a
+    mark the observer receipt splits on, and reuses its database."""
+    log = (directory / "node.log").open("a" if restart else "w")
+    try:
+        if restart:
+            from private_observer import RESTART_MARK
+
+            log.write(f"{RESTART_MARK}{i}\n")
+            log.flush()
+        process = await asyncio.create_subprocess_exec(
+            str(args.rust_node),
+            "--configs",
+            str(directory),
+            "--zerostate",
+            str(directory / "zero"),
+            "--initial-sync-disabled",
+            cwd=directory,
+            stdout=log,
+            stderr=log,
+            env={**os.environ, "TOKIO_WORKER_THREADS": "2"},
+            start_new_session=True,
+        )
+    finally:
+        log.close()
+    try:
+        start_ticks = Path(f"/proc/{process.pid}/stat").read_text().split()[21]
+    except FileNotFoundError:
+        await process.wait()
+        raise RuntimeError(
+            f"Rust {i} exited {process.returncode} during startup; see its node.log"
+        )
+    return process, start_ticks
+
+
+async def restart_observer(args, node):
+    """Stop a Rust observer by the stop signal and start it again on the
+    same database and configuration."""
+    code = await stop_rust(node)
+    if code != 0:
+        raise RuntimeError(f"Rust {node['index']} stopped with {code} before its restart")
+    node["process"], node["start_ticks"] = await launch_rust(
+        args, node["directory"], node["index"], restart=True
+    )
+    node["restarted"] = time.monotonic()
+
+
 async def stop_rust(node):
     process = node["process"]
     if process.returncode is None:
@@ -371,6 +418,10 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
                 "  validator:\n    level: debug\n"
                 "  rtos::full_node::apply_block:\n    level: debug\n"
             )
+    elif getattr(args, "role_matrix", None) is not None:
+        # Each own vote broadcast names its session, kind and slot.
+        with (directory / "node-log.yml").open("a") as stream:
+            stream.write("loggers:\n  simplex::session_processor:\n    level: trace\n")
     elif getattr(args, "private_observer", None) is not None:
         with (directory / "node-log.yml").open("a") as stream:
             stream.write(
@@ -472,6 +523,8 @@ async def run(args, root, snapshot, artifacts):
         expected_weights = matrix_weights(profile, args.cpp_count)
         configure_auth_namespace(network.config, profile)
         network.config.shard_validators = profile["shard_validators"]
+        if profile.get("shard_valgroup_lifetime") is not None:
+            network.config.shard_valgroup_lifetime = profile["shard_valgroup_lifetime"]
         network.config.global_id = profile["global_id"]
         network.config.global_version = profile["global_version"]
         suites = profile.get("validator_consensus_algorithms")
@@ -617,32 +670,7 @@ async def run(args, root, snapshot, artifacts):
                 address, _prepared = await prepare_rust(
                     args, directory, i, network, global_config, tcp_used, udp_used
                 )
-                log = (directory / "node.log").open("w")
-                try:
-                    process = await asyncio.create_subprocess_exec(
-                        str(args.rust_node),
-                        "--configs",
-                        str(directory),
-                        "--zerostate",
-                        str(directory / "zero"),
-                        "--initial-sync-disabled",
-                        cwd=directory,
-                        stdout=log,
-                        stderr=log,
-                        env={**os.environ, "TOKIO_WORKER_THREADS": "2"},
-                        start_new_session=True,
-                    )
-                finally:
-                    log.close()
-                try:
-                    start_ticks = (
-                        Path(f"/proc/{process.pid}/stat").read_text().split()[21]
-                    )
-                except FileNotFoundError:
-                    await process.wait()
-                    raise RuntimeError(
-                        f"Rust {i} exited {process.returncode} during startup; see its node.log"
-                    )
+                process, start_ticks = await launch_rust(args, directory, i)
                 rust_nodes.append(
                     {
                         "index": i,
@@ -766,6 +794,7 @@ async def run(args, root, snapshot, artifacts):
             workchain_keys, workchain_creators = set(), {}
             workchain_checks = []
             observer_receipts = {}
+            rotation_receipts = None
             workchain_history_cache = {}
             masterchain_history_cache = {}
             historical_masterchain_checks = set()
@@ -1130,6 +1159,11 @@ async def run(args, root, snapshot, artifacts):
                             follower, observations, rust_nodes, args.cpp_count
                         )
                         write(root / "private-observer.json", observer_receipts)
+                        if observer_plan.get("min_observer_sessions") is not None:
+                            rotation_receipts = await observer_rotation(
+                                args, rust_nodes, observer_receipts, workchain_checks,
+                                observer_plan, root,
+                            )
                     if (
                         set(creators) == set(expected_creators)
                         and (
@@ -1145,6 +1179,10 @@ async def run(args, root, snapshot, artifacts):
                                     observer_receipts["follower"], args.cpp_count
                                 )
                                 and observer_receipts["follower"]["common_masterchain_block"]
+                                and (
+                                    observer_plan.get("min_observer_sessions") is None
+                                    or rotation_receipts["complete"]
+                                )
                                 if observer_plan is not None
                                 else set(workchain_creators) == set(expected_creators)
                             )
@@ -1174,7 +1212,29 @@ async def run(args, root, snapshot, artifacts):
                                 profile,
                                 deadline,
                             )
+                        role_matrix = None
+                        if getattr(args, "role_matrix", None) is not None:
+                            from role_matrix_fixture import exercise_role_matrix
+
+                            role_matrix = await exercise_role_matrix(
+                                args,
+                                root,
+                                members,
+                                cpp_nodes,
+                                endpoints,
+                                lite_configs,
+                                rust_nodes,
+                                zero,
+                                base64.b64encode(generated.file.read_bytes()).decode(),
+                                artifacts,
+                                profile,
+                            )
                         return {
+                            **(
+                                {"role_matrix": role_matrix}
+                                if role_matrix is not None
+                                else {}
+                            ),
                             **(
                                 {workload.result_key: workload.verified}
                                 if workload is not None
@@ -1212,6 +1272,11 @@ async def run(args, root, snapshot, artifacts):
                             **(
                                 {"private_observer": observer_receipts}
                                 if observer_plan is not None
+                                else {}
+                            ),
+                            **(
+                                {"observer_rotation": rotation_receipts}
+                                if rotation_receipts is not None
                                 else {}
                             ),
                             "mixed_validator_qualified": False,
@@ -1409,6 +1474,44 @@ def private_observer_receipts(rust_nodes, workchain_checks, root, cpp_nodes=()):
     return receipts
 
 
+async def observer_rotation(args, rust_nodes, receipts, workchain_checks, plan, root):
+    """Restart the first Rust member that closed an observer loop, once, and
+    collect each Rust member's sessions in order and its loop after the
+    restart."""
+    from private_observer import (
+        restart_candidate,
+        restart_receipt,
+        rotation_complete,
+        rotation_receipt,
+    )
+
+    if plan.get("restart_observer") and not any("restarted" in n for n in rust_nodes):
+        for node in rust_nodes:
+            if restart_candidate(receipts.get(str(node["index"])), plan) is not None:
+                await restart_observer(args, node)
+                break
+    rotations, restarts = {}, {}
+    for node in rust_nodes:
+        member = str(node["index"])
+        log = (node["directory"] / "node.log").read_text(errors="replace")
+        rotations[member] = rotation_receipt(member, log, workchain_checks)
+        restart = restart_receipt(
+            node["index"], log, workchain_checks,
+            base64.b64encode(
+                hashlib.sha256(f"n6-validator-id-{node['index']}".encode()).digest()
+            ).decode(),
+        )
+        if restart is not None:
+            restarts[member] = restart
+    result = {
+        "rotations": rotations,
+        "restarts": restarts,
+        "complete": rotation_complete(receipts, rotations, restarts, plan),
+    }
+    write(root / "observer-rotation.json", result)
+    return result
+
+
 def complete_observer(receipt, plan):
     from private_observer import complete, native_complete
 
@@ -1527,6 +1630,17 @@ def main():
             "The private observer case requires certificates and workchain states, "
             "one or two native members and no workchain creator history or workload"
         )
+    from role_matrix_fixture import role_matrix_plan
+
+    args.role_matrix = role_matrix_plan(profile, args.cpp_count)
+    if (
+        args.role_matrix is not None
+        and not args.prepare_genesis_only
+        and (not args.verify_certificates or not args.verify_workchain)
+    ):
+        raise SystemExit(
+            "The role matrix requires certificates and workchain state checks"
+        )
     matrix_weights(profile, args.cpp_count)
     matrix_threshold_plan(profile, args.cpp_count)
     if (
@@ -1592,6 +1706,9 @@ def main():
         artifacts[str(mc_helper)] = digest(mc_helper)
     helper = Path(__file__).with_name("quorum_profile.py")
     artifacts[str(helper)] = digest(helper)
+    if args.role_matrix is not None:
+        role_helper = Path(__file__).with_name("role_matrix_fixture.py")
+        artifacts[str(role_helper)] = digest(role_helper)
     if profile.get("threshold_fault") is not None:
         fault_helper = Path(__file__).with_name("threshold_fault_fixture.py")
         artifacts[str(fault_helper)] = digest(fault_helper)

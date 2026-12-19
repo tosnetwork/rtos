@@ -463,6 +463,146 @@ fn pending_verified_upgrade_is_atomic_and_does_not_renew_equal_strength() {
     assert!(store.admit(id, peer(4), classical(false), 4096, false, now).is_err());
 }
 
+/// Received Final and Approval carriers of one block, in either order, from
+/// the same or different senders, on every overlay a carrier arrives on and
+/// with every relay setting. The pending cache keeps one carrier of each role
+/// while authentication waits, an accepted Final clears the block and an
+/// accepted Approval leaves a pending Final in place. The receive relays
+/// treat the two carriers as independent finality: each is relayed to custom
+/// overlays at once and to public only after verification, once, and only
+/// when it arrived on a fast-sync or custom overlay with public rebroadcast
+/// on, whatever the pending cache holds.
+#[test]
+fn pending_carriers_and_receive_relays_cover_every_role_and_source() {
+    use crate::network::overlay_relay::{finality_key, BroadcastSource, ReceiveRelays};
+    let (block, _, _, _, final_carrier) = node_fixture("current", "finalize");
+    let (_, _, _, _, notar) = node_fixture("current", "notarize");
+    let id = block.id().clone();
+    let final_set = evidence(&final_carrier);
+    let approval = NetworkSignatureSet::PostQuantum(
+        PqNetworkSignatureSet::from_approval(&PqApproval::from_notarization_fields(notar).unwrap())
+            .unwrap(),
+    );
+    assert!(final_set.is_final() && !approval.is_final());
+    let key = |set: &NetworkSignatureSet| {
+        let bytes = match set {
+            NetworkSignatureSet::PostQuantum(value) => {
+                WireProfile::T0.serialize(&value.to_node().into_boxed()).unwrap()
+            }
+            NetworkSignatureSet::Classical(_) => panic!("fixture carriers are post-quantum"),
+        };
+        finality_key(&id, &bytes).unwrap()
+    };
+    let (final_key, approval_key) = (key(&final_set), key(&approval));
+    assert_ne!(final_key, approval_key, "the two carriers are distinct finality");
+    let carriers = [("final", &final_set, final_key), ("approval", &approval, approval_key)];
+    let now = Instant::now();
+    let mut cases = 0;
+    for first_final in [true, false] {
+        for same_peer in [true, false] {
+            let (first, second) =
+                if first_final { (carriers[0], carriers[1]) } else { (carriers[1], carriers[0]) };
+            let second_peer = if same_peer { peer(1) } else { peer(2) };
+            let mut store = PendingFinality::default();
+            let a = store.admit(id.clone(), peer(1), first.1.clone(), 4096, false, now).unwrap();
+            let b =
+                store.admit(id.clone(), second_peer.clone(), second.1.clone(), 4096, false, now);
+            let b = b.unwrap();
+            assert_eq!(store.entries[&id].len(), 2, "one pending carrier of each role");
+            // A second carrier of a role the sender already has pending is refused.
+            assert!(store.admit(id.clone(), peer(1), first.1.clone(), 4096, false, now).is_err());
+            let (final_generation, approval_generation) = if first_final { (a, b) } else { (b, a) };
+            // The same admissions, with the approval accepted first.
+            let mut approval_first = PendingFinality::default();
+            let a2 = approval_first
+                .admit(id.clone(), peer(1), first.1.clone(), 4096, false, now)
+                .unwrap();
+            let b2 = approval_first
+                .admit(id.clone(), second_peer.clone(), second.1.clone(), 4096, false, now)
+                .unwrap();
+            assert_eq!((a2, b2), (a, b));
+            approval_first.complete(&id, approval_generation, true);
+            assert_eq!(
+                approval_first.entries.get(&id).map(|items| items.len()),
+                Some(1),
+                "an accepted approval leaves the final pending"
+            );
+            assert!(approval_first.entries[&id][0].signatures.is_final());
+            store.complete(&id, final_generation, true);
+            assert!(!store.entries.contains_key(&id), "an accepted final clears the block");
+
+            for (name, _, carrier_key) in carriers {
+                for source in [
+                    BroadcastSource::PublicOverlay,
+                    BroadcastSource::FastSyncOverlay,
+                    BroadcastSource::CustomOverlay,
+                ] {
+                    for to_custom in [true, false] {
+                        for has_custom in [true, false] {
+                            for rebroadcast in [true, false] {
+                                let case = format!(
+                                    "{name} first_final={first_final} same_peer={same_peer} \
+                                     {source:?} to_custom={to_custom} has_custom={has_custom} \
+                                     rebroadcast={rebroadcast}"
+                                );
+                                let mut relays = ReceiveRelays::default();
+                                let offered = relays.offer_finality(
+                                    rebroadcast,
+                                    has_custom,
+                                    source,
+                                    to_custom,
+                                    carrier_key,
+                                );
+                                assert!(!offered.public, "{case}: public before verification");
+                                assert_eq!(offered.custom, to_custom && has_custom, "{case}");
+                                let public = rebroadcast
+                                    && matches!(
+                                        source,
+                                        BroadcastSource::FastSyncOverlay
+                                            | BroadcastSource::CustomOverlay
+                                    );
+                                assert_eq!(
+                                    relays.offer_verified_finality(rebroadcast, carrier_key),
+                                    public,
+                                    "{case}"
+                                );
+                                // Each relay takes one carrier once.
+                                let again = relays.offer_finality(
+                                    rebroadcast,
+                                    has_custom,
+                                    source,
+                                    to_custom,
+                                    carrier_key,
+                                );
+                                assert!(!again.custom, "{case}");
+                                assert!(!relays.offer_verified_finality(rebroadcast, carrier_key));
+                                // The other carrier is independent finality.
+                                let other =
+                                    if carrier_key == final_key { approval_key } else { final_key };
+                                let independent = relays.offer_finality(
+                                    rebroadcast,
+                                    has_custom,
+                                    source,
+                                    to_custom,
+                                    other,
+                                );
+                                assert_eq!(independent.custom, to_custom && has_custom, "{case}");
+                                assert_eq!(
+                                    relays.offer_verified_finality(rebroadcast, other),
+                                    public,
+                                    "{case}"
+                                );
+                                cases += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 2 * 2 * 2 * 3 * 2 * 2 * 2);
+}
+
 fn wire(id: &BlockIdExt, signatures: &NetworkSignatureSet) -> BlockFinalityBroadcast {
     BlockFinalityBroadcast {
         id: id.clone(),

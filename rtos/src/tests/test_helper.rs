@@ -1137,20 +1137,10 @@ impl EngineOperations for TestEngine {
         self.db.load_full_node_state(SHARD_CLIENT_MC_BLOCK)
     }
 
-    async fn send_block_broadcast(
-        &self,
-        _block: &BlockStuff,
-        _proof: &BlockProofStuff,
-        _signatures: &BlockSignaturesVariant,
-    ) -> Result<()> {
-        Ok(())
-    }
-
-    async fn send_top_shard_block_description(
+    async fn register_top_shard_block_description(
         &self,
         _tbd: Arc<TopBlockDescrStuff>,
         _cc_seqno: u32,
-        _resend: bool,
     ) -> Result<()> {
         Ok(())
     }

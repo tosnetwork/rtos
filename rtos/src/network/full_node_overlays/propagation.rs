@@ -203,6 +203,42 @@ fn fast_sync_member_flags(plumtree: bool, validator: bool, masterchain: bool) ->
     (local, permanent)
 }
 
+/// The destinations a plan without a resolved destination fans out to: each
+/// planned kind on the public overlay, on the shard's fast-sync overlay when
+/// it exists and on every custom overlay this node sends the shard's blocks
+/// to, in name order, then the local shard description.
+pub(crate) fn plan_destinations(
+    plan: &PropagationPlan,
+    mut custom: Vec<String>,
+    fast_sync: bool,
+) -> Vec<PropagationDestination> {
+    custom.sort();
+    custom.dedup();
+    let mut destinations = Vec::new();
+    for kind in [PropagationKind::Candidate, PropagationKind::Finality] {
+        let targets = plan.targets_for(kind);
+        if targets.public {
+            destinations.push(PropagationDestination { kind, target: PropagationTarget::Public });
+        }
+        if targets.fast_sync && fast_sync {
+            destinations.push(PropagationDestination { kind, target: PropagationTarget::FastSync });
+        }
+        if targets.custom {
+            destinations.extend(custom.iter().cloned().map(|name| PropagationDestination {
+                kind,
+                target: PropagationTarget::Custom(name),
+            }));
+        }
+    }
+    if plan.send_shard_description {
+        destinations.push(PropagationDestination {
+            kind: PropagationKind::ShardDescription,
+            target: PropagationTarget::ShardDescription,
+        });
+    }
+    destinations
+}
+
 /// The tosNode.blockFinalityBroadcast of an accepted block and its transport
 /// identity. As in the reference block accepter, a shard block carries the set
 /// it was accepted with, the notarization (approve) set of a finalized
@@ -242,38 +278,13 @@ impl FullNodeOverlaysRouter {
         if let Some(destination) = plan.destination() {
             return Ok(vec![destination.clone()]);
         }
-        let mut names: Vec<_> = self
+        let names: Vec<_> = self
             .custom_overlays
             .iter()
             .filter(|guard| guard.val().sends_blocks_to(id.shard()))
             .map(|guard| guard.key().clone())
             .collect();
-        names.sort();
-        let mut destinations = Vec::new();
-        for kind in [PropagationKind::Candidate, PropagationKind::Finality] {
-            let targets = plan.targets_for(kind);
-            if targets.public {
-                destinations
-                    .push(PropagationDestination { kind, target: PropagationTarget::Public });
-            }
-            if targets.fast_sync && self.fast_sync_overlay(id.shard()).is_some() {
-                destinations
-                    .push(PropagationDestination { kind, target: PropagationTarget::FastSync });
-            }
-            if targets.custom {
-                destinations.extend(names.iter().cloned().map(|name| PropagationDestination {
-                    kind,
-                    target: PropagationTarget::Custom(name),
-                }));
-            }
-        }
-        if plan.send_shard_description {
-            destinations.push(PropagationDestination {
-                kind: PropagationKind::ShardDescription,
-                target: PropagationTarget::ShardDescription,
-            });
-        }
-        Ok(destinations)
+        Ok(plan_destinations(plan, names, self.fast_sync_overlay(id.shard()).is_some()))
     }
 
     async fn propagate_wire(
@@ -297,10 +308,6 @@ impl FullNodeOverlaysRouter {
             #[cfg(feature = "telemetry")]
             tag: u32::from_le_bytes(bytes[..4].try_into().unwrap()),
         };
-        let status = |r: Result<()>| match r {
-            Ok(()) => PropagationStatus::Sent,
-            Err(error) => PropagationStatus::Failed(format!("{error:#}")),
-        };
         // Without a QUIC sender the overlays run without Plumtree, and the
         // reference overlay drops a Plumtree broadcast; nothing is retried.
         let no_sender = plumtree && self.network.context().stack.quic.is_none();
@@ -316,6 +323,10 @@ impl FullNodeOverlaysRouter {
         }
         if targets.public && !no_sender {
             let result: Result<PlumtreePublication> = async {
+                #[cfg(test)]
+                if self.fail_public_sends.load(Ordering::Relaxed) {
+                    rtos_block::fail!("Injected public send failure");
+                }
                 let client = self.overlay_client(id.shard()).await?;
                 if plumtree {
                     self.propagation_config
@@ -331,7 +342,7 @@ impl FullNodeOverlaysRouter {
                 } else {
                     self.send_public_broadcast(&client, &tagged, PublicBroadcastKind::Block)
                         .await
-                        .map(|()| PlumtreePublication::Sent)
+                        .map(handed_to)
                 }
             }
             .await;
@@ -351,15 +362,9 @@ impl FullNodeOverlaysRouter {
                             .ok_or_else(|| error!("No fast-sync transport signer"))?;
                         client.client().broadcast_plumtree(signer, simple_id, bytes).await
                     } else if client.use_twostep() {
-                        client
-                            .send_twostep_broadcast(&tagged, 0)
-                            .await
-                            .map(|()| PlumtreePublication::Sent)
+                        client.send_twostep_broadcast(&tagged, 0).await.map(handed_to)
                     } else {
-                        client
-                            .send_broadcast(&tagged, 0, AdnlSendMethod::Fast)
-                            .await
-                            .map(|()| PlumtreePublication::Sent)
+                        client.send_broadcast(&tagged, 0, AdnlSendMethod::Fast).await.map(handed_to)
                     }
                 }
                 .await;
@@ -380,7 +385,7 @@ impl FullNodeOverlaysRouter {
             {
                 let receipt = match self.custom_overlays.get(name) {
                     Some(guard) if guard.val().sends_blocks_to(id.shard()) => {
-                        status(guard.val().send_propagation_broadcast(&tagged).await)
+                        self.custom_send_status(guard.val(), &tagged).await
                     }
                     _ => PropagationStatus::Deferred(
                         "Resolved custom overlay is absent or no longer matches this shard".into(),
@@ -399,7 +404,7 @@ impl FullNodeOverlaysRouter {
                     outcome.record(
                         kind,
                         PropagationTarget::Custom(guard.key().clone()),
-                        status(client.send_propagation_broadcast(&tagged).await),
+                        self.custom_send_status(client, &tagged).await,
                     );
                 }
             }
@@ -412,6 +417,18 @@ impl FullNodeOverlaysRouter {
             }
         }
         outcome
+    }
+
+    async fn custom_send_status(
+        &self,
+        client: &CustomOverlayClient,
+        tagged: &TaggedByteSlice<'_>,
+    ) -> PropagationStatus {
+        #[cfg(test)]
+        if self.fail_custom_sends.load(Ordering::Relaxed) {
+            return PropagationStatus::Failed("Injected custom send failure".into());
+        }
+        plumtree_status(client.send_propagation_broadcast(tagged).await.map(handed_to))
     }
 
     /// Records `id` as a delivered candidate relay, as a relay whose every
@@ -482,7 +499,7 @@ impl FullNodeOverlaysRouter {
                         plan.destination(),
                     )
                     .await;
-                if plan.destination().is_none() && outcome.attempted() && !outcome.needs_retry() {
+                if plan.destination().is_none() && outcome.settles_candidate() {
                     cache.record_sent(candidate.block().id().clone());
                 }
                 outcome
@@ -577,8 +594,10 @@ impl FullNodeOverlaysRouter {
                 }
             }
         }
-        // Separate effects: a failed block/finality send must not silently omit
-        // the legacy shard-description operation or erase its own result.
+        // Separate effects: a failed candidate/finality send must not silently
+        // omit the shard-description registration or erase its own result. As
+        // in the reference accepter, the description only enters the local
+        // shard-block pool; it is never sent to the network.
         if plan.send_shard_description {
             if accepted.block().id().shard().is_masterchain() || !accepted.is_final() {
                 outcome.record(
@@ -590,7 +609,7 @@ impl FullNodeOverlaysRouter {
                 );
             } else {
                 let result = accepted
-                    .publish_shard_description(self.engine.clone(), plan.locally_generated)
+                    .register_shard_description(self.engine.clone(), plan.locally_generated)
                     .await;
                 outcome.record(
                     PropagationKind::ShardDescription,
@@ -778,6 +797,17 @@ impl FullNodeOverlaysRouter {
 
 /// A Plumtree publication with no eligible receiver is complete, as the
 /// reference overlay forwards it to nobody; only a failed send is retried.
+/// A publication on a carrier that reports how many peers it was handed to:
+/// none is the same outcome as a Plumtree publication without an eligible
+/// receiver, never a send.
+fn handed_to(peers: u32) -> PlumtreePublication {
+    if peers == 0 {
+        PlumtreePublication::NoEligibleReceiver
+    } else {
+        PlumtreePublication::Sent
+    }
+}
+
 fn plumtree_status(result: Result<PlumtreePublication>) -> PropagationStatus {
     match result {
         Ok(PlumtreePublication::Sent) => PropagationStatus::Sent,
@@ -848,6 +878,322 @@ mod tests {
             PropagationStatus::Failed(reason) if reason.contains("retired during send")
         ));
     }
+    /// FEC, simple and two-step carriers report how many peers took the
+    /// broadcast. Only a handoff to at least one peer is a send; handing it
+    /// to nobody is the no-receiver outcome and a refusal stays a failure.
+    #[test]
+    fn counted_carrier_status_is_sent_only_after_a_handoff() {
+        for peers in [1u32, 2, 5, u32::MAX] {
+            assert_eq!(plumtree_status(Ok(handed_to(peers))), PropagationStatus::Sent, "{peers}");
+        }
+        assert_eq!(plumtree_status(Ok(handed_to(0))), PropagationStatus::NoReceiver);
+        let refused: Result<u32> = Err(error!("Injected send failure"));
+        let status = plumtree_status(refused.map(handed_to));
+        assert!(matches!(&status, PropagationStatus::Failed(_)), "{status:?}");
+        assert!(!status.completed());
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Role {
+        Creator,
+        Validator,
+        PrivateObserver,
+    }
+
+    /// The destinations the reference sends one accepted block to. The relay
+    /// and the accepter run on validators and on observers of a private
+    /// overlay alike, so the role selects nothing: both send to every custom
+    /// overlay that sends the shard's blocks, the shard's fast-sync overlay
+    /// when present, and public. A candidate the shared deduplicator holds is
+    /// not relayed again; finality never consults it. A masterchain block is
+    /// accepted only with its final set, and only a shard block with a final
+    /// set in a session without Plumtree keeps a local description.
+    fn reference_destinations(
+        protocol: SimplexProtocol,
+        mc: bool,
+        is_final: bool,
+        candidate_held: bool,
+        custom: &[&str],
+        fast_sync: bool,
+    ) -> Vec<PropagationDestination> {
+        let mut destinations = Vec::new();
+        let mut modes = |kind| {
+            destinations.push(PropagationDestination { kind, target: PropagationTarget::Public });
+            if fast_sync {
+                destinations
+                    .push(PropagationDestination { kind, target: PropagationTarget::FastSync });
+            }
+            let mut names: Vec<_> = custom.iter().map(|name| name.to_string()).collect();
+            names.sort();
+            names.dedup();
+            for name in names {
+                destinations
+                    .push(PropagationDestination { kind, target: PropagationTarget::Custom(name) });
+            }
+        };
+        if !candidate_held {
+            modes(PropagationKind::Candidate);
+        }
+        if !(mc && !is_final) {
+            modes(PropagationKind::Finality);
+        }
+        if !protocol.enable_plumtree_broadcast() && is_final && !mc {
+            destinations.push(PropagationDestination {
+                kind: PropagationKind::ShardDescription,
+                target: PropagationTarget::ShardDescription,
+            });
+        }
+        destinations
+    }
+
+    fn block_id(seqno: u32, mc: bool) -> BlockIdExt {
+        BlockIdExt::with_params(
+            if mc {
+                ShardIdent::masterchain()
+            } else {
+                ShardIdent::with_tagged_prefix(0, 1 << 63).unwrap()
+            },
+            seqno,
+            UInt256::from([1; 32]),
+            UInt256::from([2; 32]),
+        )
+    }
+
+    /// One accepted block, for every protocol, role, chain and carrier
+    /// (Final or Approval), with the shared candidate cache holding or not
+    /// holding it, and with any set of custom and fast-sync overlays: the
+    /// planned destinations are the reference destinations, each one
+    /// round-trips through an exact retry plan, and any other destination is
+    /// refused. Then, for every destination, a failed send keeps exactly that
+    /// destination pending, settles no candidate when it is a candidate
+    /// destination, and leaves finality on its own course.
+    #[test]
+    fn accepted_block_destinations_match_the_reference_for_every_role_and_carrier() {
+        let customs: [&[&str]; 4] = [&[], &["a"], &["b", "a"], &["a", "a"]];
+        let mut cases = 0u32;
+        for protocol in [
+            SimplexProtocol::Private,
+            SimplexProtocol::BlockSync,
+            SimplexProtocol::PrivateObserversPlumtree,
+        ] {
+            for role in [Role::Creator, Role::Validator, Role::PrivateObserver] {
+                for mc in [true, false] {
+                    for is_final in [true, false] {
+                        for candidate_held in [false, true] {
+                            for custom in customs {
+                                for fast_sync in [false, true] {
+                                    let case = format!(
+                                        "{protocol:?} {role:?} mc={mc} final={is_final} \
+                                         held={candidate_held} custom={custom:?} \
+                                         fast_sync={fast_sync}"
+                                    );
+                                    check_destinations(
+                                        &case,
+                                        protocol,
+                                        role,
+                                        mc,
+                                        is_final,
+                                        candidate_held,
+                                        custom,
+                                        fast_sync,
+                                    );
+                                    cases += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 3 * 3 * 2 * 2 * 2 * 4 * 2);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_destinations(
+        case: &str,
+        protocol: SimplexProtocol,
+        role: Role,
+        mc: bool,
+        is_final: bool,
+        candidate_held: bool,
+        custom: &[&str],
+        fast_sync: bool,
+    ) {
+        let id = block_id(10, mc);
+        // The candidate cache is the one the relay and the accepter share.
+        let mut cache = CandidateRelayDeduplicator::default();
+        if candidate_held {
+            cache.record_sent(id.clone());
+        }
+        let plan = PropagationPlan::for_acceptance(
+            protocol,
+            &id,
+            role == Role::Creator,
+            10,
+            cache.contains(&id),
+            is_final,
+        );
+        assert_eq!(plan.locally_generated, role == Role::Creator, "{case}");
+        let names: Vec<String> = custom.iter().map(|name| name.to_string()).collect();
+        let destinations = plan_destinations(&plan, names.clone(), fast_sync);
+        let reference =
+            reference_destinations(protocol, mc, is_final, candidate_held, custom, fast_sync);
+        let local_description = PropagationDestination {
+            kind: PropagationKind::ShardDescription,
+            target: PropagationTarget::ShardDescription,
+        };
+        // A masterchain plan may carry the description intent; the accepted
+        // block makes none, as the reference makes none for the masterchain.
+        let wire: Vec<_> =
+            destinations.iter().filter(|d| !(mc && **d == local_description)).cloned().collect();
+        assert_eq!(wire, reference, "{case}");
+        assert!(destinations.iter().all(|d| d.kind != PropagationKind::Block), "{case}");
+        // Finality does not depend on the candidate cache.
+        let unheld = PropagationPlan::for_acceptance(
+            protocol,
+            &id,
+            role == Role::Creator,
+            10,
+            false,
+            is_final,
+        );
+        assert_eq!(plan.finality_targets, unheld.finality_targets, "{case}");
+        // Every destination round-trips through an exact retry plan, and a
+        // retry plan admits nothing else.
+        let others = [
+            PropagationTarget::Public,
+            PropagationTarget::FastSync,
+            PropagationTarget::Custom("a".into()),
+            PropagationTarget::ShardDescription,
+        ];
+        for destination in &destinations {
+            // An exact plan resolves to its saved destination, never by
+            // re-expanding a custom name over the overlays present later.
+            let exact = plan.for_destination(destination).unwrap();
+            assert_eq!(exact.destination(), Some(destination), "{case}");
+            assert_eq!(
+                exact.for_destination(destination).unwrap().destination(),
+                Some(destination)
+            );
+            for kind in [
+                PropagationKind::Candidate,
+                PropagationKind::Finality,
+                PropagationKind::Block,
+                PropagationKind::ShardDescription,
+            ] {
+                for target in &others {
+                    let other = PropagationDestination { kind, target: target.clone() };
+                    if &other != destination {
+                        assert!(exact.for_destination(&other).is_err(), "{case} {other:?}");
+                    }
+                }
+            }
+        }
+        for kind in [PropagationKind::Candidate, PropagationKind::Finality] {
+            for target in &others {
+                let candidate = PropagationDestination { kind, target: target.clone() };
+                let planned = match target {
+                    PropagationTarget::Public => plan.targets_for(kind).public,
+                    PropagationTarget::FastSync => plan.targets_for(kind).fast_sync,
+                    PropagationTarget::Custom(_) => plan.targets_for(kind).custom,
+                    PropagationTarget::ShardDescription => false,
+                };
+                assert_eq!(
+                    plan.for_destination(&candidate).is_ok(),
+                    planned,
+                    "{case} {candidate:?}"
+                );
+            }
+        }
+        // One failing destination at a time: it alone stays pending, no
+        // completed one does, and a candidate is settled in the cache only
+        // when every candidate destination completed.
+        for failing in std::iter::once(None).chain(destinations.iter().map(Some)) {
+            for completed in [PropagationStatus::Sent, PropagationStatus::NoReceiver] {
+                let mut outcome = PropagationOutcome::default();
+                for destination in &destinations {
+                    let status = if Some(destination) == failing {
+                        PropagationStatus::Failed("injected".into())
+                    } else {
+                        completed.clone()
+                    };
+                    outcome.record(destination.kind, destination.target.clone(), status);
+                }
+                let pending: Vec<_> = outcome
+                    .receipts
+                    .iter()
+                    .filter(|receipt| !receipt.status.completed())
+                    .map(|receipt| PropagationDestination {
+                        kind: receipt.kind,
+                        target: receipt.target.clone(),
+                    })
+                    .collect();
+                assert_eq!(pending, failing.cloned().into_iter().collect::<Vec<_>>(), "{case}");
+                assert_eq!(outcome.needs_retry(), failing.is_some(), "{case}");
+                let candidate: Vec<_> = outcome
+                    .receipts
+                    .iter()
+                    .filter(|receipt| receipt.kind == PropagationKind::Candidate)
+                    .cloned()
+                    .collect();
+                let relay = PropagationOutcome { receipts: candidate.clone() };
+                let candidate_failed =
+                    failing.is_some_and(|d| d.kind == PropagationKind::Candidate);
+                assert_eq!(
+                    relay.settles_candidate(),
+                    !candidate.is_empty() && !candidate_failed,
+                    "{case} failing={failing:?}"
+                );
+            }
+        }
+    }
+
+    /// Red control for the fan-out: a custom overlay never appears as a
+    /// candidate or finality destination of a plan whose targets exclude
+    /// it, and a missing fast-sync overlay is never a destination.
+    #[test]
+    fn plan_destinations_never_add_an_unplanned_mode() {
+        let plan = PropagationPlan::for_event(
+            SimplexProtocol::PrivateObserversPlumtree,
+            PropagationEvent::CandidateReceived,
+            &block_id(10, false),
+            true,
+            false,
+            10,
+            false,
+        );
+        let destinations = plan_destinations(&plan, vec!["a".into()], false);
+        assert_eq!(
+            destinations,
+            vec![
+                PropagationDestination {
+                    kind: PropagationKind::Candidate,
+                    target: PropagationTarget::Public
+                },
+                PropagationDestination {
+                    kind: PropagationKind::Candidate,
+                    target: PropagationTarget::Custom("a".into())
+                },
+            ]
+        );
+        let nothing = PropagationPlan::for_event(
+            SimplexProtocol::Private,
+            PropagationEvent::Finalized,
+            &block_id(10, false),
+            false,
+            true,
+            10,
+            false,
+        );
+        assert_eq!(
+            plan_destinations(&nothing, vec!["a".into()], true),
+            vec![PropagationDestination {
+                kind: PropagationKind::ShardDescription,
+                target: PropagationTarget::ShardDescription
+            }],
+            "an empty candidate keeps only the local description"
+        );
+    }
+
     fn carrier_of(kind: &str, role: &str) -> BlockSignaturesSimplexPq {
         let data: serde_json::Value =
             serde_json::from_str(include_str!("../../../../tl/rtos_api/tests/data/live-pq.json"))
