@@ -1220,10 +1220,18 @@ impl State {
                             last_mc,
                             candidate_already_sent,
                         );
+                        // A finalized ancestor accepted with its approve set
+                        // still sends that set as its finality, as the
+                        // reference accepter does; only a shard description
+                        // needs a final set.
                         if !accepted.is_final() {
-                            plan.block_targets = crate::validator::propagation::TargetSet::NONE;
-                            plan.finality_targets = crate::validator::propagation::TargetSet::NONE;
                             plan.send_shard_description = false;
+                            // The reference finalizes a masterchain block
+                            // only with its final certificate.
+                            if accepted.block().id().shard().is_masterchain() {
+                                plan.finality_targets =
+                                    crate::validator::propagation::TargetSet::NONE;
+                            }
                         }
                         self.propagate_live(accepted, plan);
                         completion.finish(Ok(()));

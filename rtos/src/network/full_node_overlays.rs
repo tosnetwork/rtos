@@ -164,6 +164,9 @@ pub struct FullNodeOverlaysRouter {
     certificate_refresh_started: AtomicBool,
     ext_messages: std::sync::Mutex<std::collections::HashMap<ShardIdent, Arc<ShardExtMessages>>>,
     ext_messages_broadcast_disabled: Arc<AtomicBool>,
+    this: std::sync::Weak<Self>,
+    pub(crate) receive_relays: parking_lot::Mutex<crate::network::overlay_relay::ReceiveRelays>,
+    pub(crate) public_rebroadcast: bool,
 }
 
 /// What a public shard broadcast carries; it decides the wire flags.
@@ -230,8 +233,10 @@ impl FullNodeOverlaysRouter {
         // change of it with its persistence.
         let ext_messages_broadcast_disabled =
             network.config_handler().ext_messages_broadcast_disabled_flag();
+        let public_rebroadcast = network.config_handler().public_rebroadcast();
         let endpoint = network.shard_certificate_endpoint().clone();
-        let router = Arc::new(Self {
+        let router = Arc::new_cyclic(|this| Self {
+            this: this.clone(),
             tasks,
             #[cfg(test)]
             init_gate: std::sync::Mutex::new(None),
@@ -264,6 +269,8 @@ impl FullNodeOverlaysRouter {
             certificate_refresh_started: AtomicBool::new(false),
             ext_messages: Default::default(),
             ext_messages_broadcast_disabled,
+            receive_relays: Default::default(),
+            public_rebroadcast,
         });
         endpoint.bind(&router)?;
         Ok(router)
@@ -960,13 +967,15 @@ impl FullNodeOverlaysRouter {
                             Ok(None)
                         } else {
                             log::info!("Creating custom overlay \"{}\"", config.name);
-                            Ok(Some(CustomOverlayClient::new(
+                            let client = CustomOverlayClient::new(
                                 config,
                                 self.tasks.cancellation().child_token(),
                                 self.network.context().stack.clone(),
                                 self.engine.clone(),
                                 self.tasks.clone(),
-                            )?))
+                            )?;
+                            client.set_relay_router(self.this.clone());
+                            Ok(Some(client))
                         }
                     },
                 )?;

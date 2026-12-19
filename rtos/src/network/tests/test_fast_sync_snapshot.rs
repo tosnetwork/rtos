@@ -88,7 +88,8 @@ impl Fixture {
             applied: std::sync::RwLock::new(None),
         });
         let tasks = Arc::new(OwnedTasks::new(network.cancellation_token().child_token()));
-        let router = Arc::new(FullNodeOverlaysRouter {
+        let router = Arc::new_cyclic(|this| FullNodeOverlaysRouter {
+            this: this.clone(),
             tasks: tasks.clone(),
             init_gate: Default::default(),
             public_generations: Default::default(),
@@ -125,6 +126,8 @@ impl Fixture {
             certificate_refresh_started: AtomicBool::new(false),
             ext_messages: Default::default(),
             ext_messages_broadcast_disabled: Arc::new(AtomicBool::new(false)),
+            receive_relays: Default::default(),
+            public_rebroadcast: false,
         });
         Ok(Self { router, engine, bootstrap })
     }

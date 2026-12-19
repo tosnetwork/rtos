@@ -14,21 +14,23 @@ pub struct TargetSet {
 impl TargetSet {
     pub const NONE: Self = Self { public: false, fast_sync: false, custom: false };
     pub const ALL: Self = Self { public: true, fast_sync: true, custom: true };
-    pub const AUXILIARY: Self = Self { public: false, fast_sync: true, custom: true };
     pub const CUSTOM: Self = Self { public: false, fast_sync: false, custom: true };
 }
 
+/// The consensus events that start a propagation. The reference relays a
+/// candidate on CandidateReceived, which its block producer also publishes
+/// for its own candidates, so there is no separate generated-candidate event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PropagationEvent {
-    CandidateGenerated,
     CandidateReceived,
     Finalized,
 }
 
+/// What one event sends. No full block broadcast is ever planned: the
+/// reference accepter sends finality instead, for every session version.
 #[derive(Clone, Debug)]
 pub struct PropagationPlan {
     pub candidate_targets: TargetSet,
-    pub block_targets: TargetSet,
     pub finality_targets: TargetSet,
     pub send_shard_description: bool,
     pub protocol: SimplexProtocol,
@@ -43,7 +45,7 @@ impl PropagationPlan {
     pub fn targets_for(&self, kind: PropagationKind) -> TargetSet {
         match kind {
             PropagationKind::Candidate => self.candidate_targets,
-            PropagationKind::Block => self.block_targets,
+            PropagationKind::Block => TargetSet::NONE,
             PropagationKind::Finality => self.finality_targets,
             PropagationKind::ShardDescription => TargetSet::NONE,
         }
@@ -73,7 +75,6 @@ impl PropagationPlan {
         }
         let mut plan = self.clone();
         plan.candidate_targets = TargetSet::NONE;
-        plan.block_targets = TargetSet::NONE;
         plan.finality_targets = TargetSet::NONE;
         plan.send_shard_description = false;
         let selected = match &destination.target {
@@ -84,7 +85,8 @@ impl PropagationPlan {
         };
         match destination.kind {
             PropagationKind::Candidate => plan.candidate_targets = selected,
-            PropagationKind::Block => plan.block_targets = selected,
+            // Unreachable: no plan admits a block destination above.
+            PropagationKind::Block => rtos_block::fail!("Block broadcasts are never planned"),
             PropagationKind::Finality => plan.finality_targets = selected,
             PropagationKind::ShardDescription => plan.send_shard_description = true,
         }
@@ -96,10 +98,19 @@ impl PropagationPlan {
     /// means a local validator owns the candidate's verified leader index; an
     /// observer must always supply false. Empty consensus candidates have no block.
     ///
-    /// Mirrors the reference block accepter: with Plumtree broadcasts every
-    /// finalized block inside the recency window gets a finality broadcast,
-    /// whether it was accepted with a final set or, as a finalized ancestor,
-    /// with its notarization (approve) set.
+    /// Mirrors the reference consensus for every session version:
+    /// - the candidate relay sends a candidate to custom, fast-sync and public
+    ///   on CandidateReceived, and again on FinalizeBlock while its seqno is
+    ///   above `last_mc - 4` (a recovery for a missed CandidateReceived);
+    /// - the block accepter sends finality to custom, fast-sync and public on
+    ///   every FinalizeBlock not older than `last_mc - 2`, whether the block
+    ///   carries a final set or, as a finalized ancestor, its notarization
+    ///   (approve) set;
+    /// - no full block is broadcast, and only a session without Plumtree
+    ///   keeps its local shard description.
+    ///
+    /// `candidate_already_sent` only suppresses the candidate: the shared
+    /// relay deduplicator decides that, never the finality.
     pub fn for_event(
         protocol: SimplexProtocol,
         event: PropagationEvent,
@@ -109,12 +120,10 @@ impl PropagationPlan {
         last_mc_finalized_seqno: u32,
         candidate_already_sent: bool,
     ) -> Self {
-        let v2 = protocol.enable_plumtree_broadcast();
         let mut plan = Self {
             candidate_targets: TargetSet::NONE,
-            block_targets: TargetSet::NONE,
             finality_targets: TargetSet::NONE,
-            send_shard_description: !v2,
+            send_shard_description: !protocol.enable_plumtree_broadcast(),
             protocol,
             locally_generated: is_creator,
             exact_destination: None,
@@ -122,34 +131,25 @@ impl PropagationPlan {
         if !nonempty {
             return plan;
         }
-        let candidate_recent =
-            last_mc_finalized_seqno < 4 || id.seq_no() > last_mc_finalized_seqno - 4;
-        if !candidate_already_sent
-            && ((v2
-                && (event == PropagationEvent::CandidateReceived
-                    || (event == PropagationEvent::Finalized && candidate_recent)))
-                || (!v2
-                    && event == PropagationEvent::CandidateGenerated
-                    && !id.shard().is_masterchain()))
-        {
-            plan.candidate_targets = if v2 { TargetSet::ALL } else { TargetSet::AUXILIARY };
+        let seqno = id.seq_no();
+        // Reference relay: skip when last_mc >= 2 and seqno + 4 <= last_mc.
+        let candidate_recent = last_mc_finalized_seqno < 2
+            || seqno.checked_add(4).is_none_or(|limit| limit > last_mc_finalized_seqno);
+        let candidate = match event {
+            PropagationEvent::CandidateReceived => true,
+            PropagationEvent::Finalized => candidate_recent,
+        };
+        if candidate && !candidate_already_sent {
+            plan.candidate_targets = TargetSet::ALL;
         }
         if event != PropagationEvent::Finalized {
             return plan;
         }
-        if last_mc_finalized_seqno >= 2 && id.seq_no() < last_mc_finalized_seqno - 2 {
-            return plan;
-        }
-        plan.block_targets = TargetSet::CUSTOM;
-        if is_creator {
-            plan.block_targets.public = true;
-            plan.block_targets.fast_sync = !v2;
-        }
-        if v2 {
+        // Reference accepter: no finality when last_mc >= 2 and seqno < last_mc - 2.
+        let finality_recent =
+            last_mc_finalized_seqno.checked_sub(2).is_none_or(|floor| seqno >= floor);
+        if finality_recent {
             plan.finality_targets = TargetSet::ALL;
-        } else if candidate_already_sent {
-            plan.block_targets.fast_sync = false;
-            plan.block_targets.custom = false;
         }
         plan
     }
@@ -352,7 +352,7 @@ mod tests {
             target: PropagationTarget::Custom("old-name".into()),
         };
         let retry = plan.for_destination(&destination).unwrap();
-        assert_eq!(retry.block_targets, TargetSet::NONE);
+        assert_eq!(retry.targets_for(PropagationKind::Block), TargetSet::NONE);
         assert_eq!(retry.candidate_targets, TargetSet::NONE);
         assert_eq!(retry.finality_targets, TargetSet::CUSTOM);
         assert_eq!(retry.destination(), Some(&destination));
@@ -407,129 +407,163 @@ mod tests {
         assert!(outcome.needs_retry());
     }
 
-    /// The reference block accepter: with Plumtree broadcasts the finality
-    /// mode is custom|fast_sync|public on every FinalizeBlock inside the
-    /// recency window, whatever signature set the block carries, a leader's
-    /// block goes to custom|public, and no shard description is sent.
-    #[test]
-    fn propagation_v2_creator_observer_and_approval_modes() {
-        for creator in [true, false] {
-            for mc in [true, false] {
-                let plan = PropagationPlan::for_event(
-                    SimplexProtocol::PrivateObserversPlumtree,
-                    PropagationEvent::Finalized,
-                    &id(10, mc),
-                    true,
-                    creator,
-                    10,
-                    false,
-                );
-                assert_eq!(plan.candidate_targets, TargetSet::ALL);
-                assert_eq!(
-                    plan.block_targets,
-                    TargetSet { public: creator, fast_sync: false, custom: true }
-                );
-                assert_eq!(plan.finality_targets, TargetSet::ALL);
-                assert!(!plan.send_shard_description);
-            }
+    /// The reference rules, written from the native sources of 298be03e:
+    /// - `CandidateBroadcastRelayImpl` (validator/consensus/bridge.cpp) relays
+    ///   a non-empty candidate with custom|fast_sync|public on
+    ///   CandidateReceived and on FinalizeBlock unless
+    ///   `last_mc >= 2 && seqno + 4 <= last_mc`, for every session version;
+    /// - `BlockAccepterImpl` (validator/consensus/block-accepter.cpp) sends
+    ///   finality with custom|fast_sync|public unless
+    ///   `last_mc >= 2 && seqno < last_mc - 2`, keeps a shard description only
+    ///   without Plumtree, and sends no block broadcast.
+    fn native(
+        protocol: SimplexProtocol,
+        event: PropagationEvent,
+        seqno: u32,
+        nonempty: bool,
+        last_mc: u32,
+    ) -> (TargetSet, TargetSet, bool) {
+        let shard_description = !protocol.enable_plumtree_broadcast();
+        if !nonempty {
+            return (TargetSet::NONE, TargetSet::NONE, shard_description);
         }
-        // Older than last_mc - 2: nothing but the candidate recovery.
-        let stale = PropagationPlan::for_event(
-            SimplexProtocol::PrivateObserversPlumtree,
-            PropagationEvent::Finalized,
-            &id(7, false),
-            true,
-            true,
-            10,
-            false,
-        );
-        assert_eq!(stale.block_targets, TargetSet::NONE);
-        assert_eq!(stale.finality_targets, TargetSet::NONE);
-        // Exactly last_mc - 2 is still recent.
-        let boundary = PropagationPlan::for_event(
-            SimplexProtocol::PrivateObserversPlumtree,
-            PropagationEvent::Finalized,
-            &id(8, false),
-            true,
-            false,
-            10,
-            false,
-        );
-        assert_eq!(boundary.finality_targets, TargetSet::ALL);
-        assert_eq!(boundary.block_targets, TargetSet::CUSTOM);
-    }
-    #[test]
-    fn propagation_v0_v1_generated_candidate_and_block_modes() {
-        for protocol in [SimplexProtocol::Private, SimplexProtocol::BlockSync] {
-            for mc in [true, false] {
-                let plan = PropagationPlan::for_event(
-                    protocol,
-                    PropagationEvent::CandidateGenerated,
-                    &id(10, mc),
-                    true,
-                    true,
-                    10,
-                    false,
-                );
-                assert_eq!(
-                    plan.candidate_targets,
-                    if mc { TargetSet::NONE } else { TargetSet::AUXILIARY }
-                );
-                assert_eq!(plan.finality_targets, TargetSet::NONE);
+        let candidate = match event {
+            PropagationEvent::CandidateReceived => TargetSet::ALL,
+            PropagationEvent::Finalized => {
+                if last_mc >= 2 && u64::from(seqno) + 4 <= u64::from(last_mc) {
+                    TargetSet::NONE
+                } else {
+                    TargetSet::ALL
+                }
             }
-            let plan = PropagationPlan::for_event(
-                protocol,
-                PropagationEvent::Finalized,
-                &id(10, false),
-                true,
-                true,
-                10,
-                true,
-            );
-            assert_eq!(
-                plan.block_targets,
-                TargetSet { public: true, fast_sync: false, custom: false }
-            );
-            assert_eq!(plan.finality_targets, TargetSet::NONE);
-            assert!(plan.send_shard_description);
-        }
-    }
-    #[test]
-    fn propagation_candidate_recovery_and_block_staleness_are_distinct() {
-        let plan = |seq, last, event| {
-            PropagationPlan::for_event(
-                SimplexProtocol::PrivateObserversPlumtree,
-                event,
-                &id(seq, false),
-                true,
-                true,
-                last,
-                false,
-            )
         };
-        assert_eq!(plan(6, 10, PropagationEvent::Finalized).candidate_targets, TargetSet::NONE);
-        assert_eq!(plan(7, 10, PropagationEvent::Finalized).candidate_targets, TargetSet::ALL);
-        assert_eq!(plan(7, 10, PropagationEvent::Finalized).block_targets, TargetSet::NONE);
-        assert_eq!(plan(8, 10, PropagationEvent::Finalized).finality_targets, TargetSet::ALL);
-        assert_eq!(
-            plan(u32::MAX, u32::MAX, PropagationEvent::Finalized).candidate_targets,
-            TargetSet::ALL
-        );
-        assert_eq!(
-            plan(1, 10, PropagationEvent::CandidateReceived).candidate_targets,
-            TargetSet::ALL
-        );
-        let empty = PropagationPlan::for_event(
-            SimplexProtocol::PrivateObserversPlumtree,
-            PropagationEvent::CandidateReceived,
-            &id(10, false),
-            false,
-            true,
-            10,
-            false,
-        );
-        assert_eq!(empty.candidate_targets, TargetSet::NONE);
+        let finality = match event {
+            PropagationEvent::CandidateReceived => TargetSet::NONE,
+            PropagationEvent::Finalized => {
+                if last_mc >= 2 && seqno < last_mc - 2 {
+                    TargetSet::NONE
+                } else {
+                    TargetSet::ALL
+                }
+            }
+        };
+        (candidate, finality, shard_description)
     }
+
+    /// Every protocol version, event, chain, creator role and recency
+    /// position, against the native rules: candidates and finality reach
+    /// all three modes, no block broadcast is ever planned, and the creator
+    /// role changes nothing on the wire.
+    #[test]
+    fn propagation_plan_matrix_matches_native_rules() {
+        let mut cases = 0u32;
+        for protocol in [
+            SimplexProtocol::Private,
+            SimplexProtocol::BlockSync,
+            SimplexProtocol::PrivateObserversPlumtree,
+        ] {
+            for event in [PropagationEvent::CandidateReceived, PropagationEvent::Finalized] {
+                for mc in [true, false] {
+                    for creator in [true, false] {
+                        for nonempty in [true, false] {
+                            for last_mc in [0, 1, 2, 3, 4, 5, 10, 100, u32::MAX] {
+                                for delta in [-6i64, -5, -4, -3, -2, -1, 0, 1, 2] {
+                                    let Ok(seqno) = u32::try_from(i64::from(last_mc) + delta)
+                                    else {
+                                        continue;
+                                    };
+                                    let plan = PropagationPlan::for_event(
+                                        protocol,
+                                        event,
+                                        &id(seqno, mc),
+                                        nonempty,
+                                        creator,
+                                        last_mc,
+                                        false,
+                                    );
+                                    let (candidate, finality, description) =
+                                        native(protocol, event, seqno, nonempty, last_mc);
+                                    let case = format!(
+                                        "{protocol:?} {event:?} mc={mc} creator={creator} \
+                                         nonempty={nonempty} seqno={seqno} last_mc={last_mc}"
+                                    );
+                                    assert_eq!(plan.candidate_targets, candidate, "{case}");
+                                    assert_eq!(plan.finality_targets, finality, "{case}");
+                                    assert_eq!(
+                                        plan.targets_for(PropagationKind::Block),
+                                        TargetSet::NONE,
+                                        "{case}"
+                                    );
+                                    assert_eq!(plan.send_shard_description, description, "{case}");
+                                    assert_eq!(plan.locally_generated, creator, "{case}");
+                                    // A candidate the relay already sent is not
+                                    // sent again; the finality is unaffected.
+                                    let sent = PropagationPlan::for_event(
+                                        protocol,
+                                        event,
+                                        &id(seqno, mc),
+                                        nonempty,
+                                        creator,
+                                        last_mc,
+                                        true,
+                                    );
+                                    assert_eq!(sent.candidate_targets, TargetSet::NONE, "{case}");
+                                    assert_eq!(sent.finality_targets, finality, "{case}");
+                                    cases += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cases > 1500, "{cases}");
+    }
+
+    /// Fixed points of the recency windows, independent of the oracle: the
+    /// candidate recovery covers seqno > last_mc - 4, the finality
+    /// seqno >= last_mc - 2, and a block destination is never admitted.
+    #[test]
+    fn propagation_recency_boundaries_and_no_block_destination() {
+        for protocol in [SimplexProtocol::Private, SimplexProtocol::PrivateObserversPlumtree] {
+            let plan = |seq| {
+                PropagationPlan::for_event(
+                    protocol,
+                    PropagationEvent::Finalized,
+                    &id(seq, false),
+                    true,
+                    true,
+                    10,
+                    false,
+                )
+            };
+            assert_eq!(plan(6).candidate_targets, TargetSet::NONE);
+            assert_eq!(plan(7).candidate_targets, TargetSet::ALL);
+            assert_eq!(plan(7).finality_targets, TargetSet::NONE);
+            assert_eq!(plan(8).finality_targets, TargetSet::ALL);
+            assert_eq!(plan(u32::MAX).candidate_targets, TargetSet::ALL);
+            let receive = PropagationPlan::for_event(
+                protocol,
+                PropagationEvent::CandidateReceived,
+                &id(1, true),
+                true,
+                false,
+                10,
+                false,
+            );
+            assert_eq!(receive.candidate_targets, TargetSet::ALL);
+            assert_eq!(receive.finality_targets, TargetSet::NONE);
+            for target in [PropagationTarget::Public, PropagationTarget::FastSync] {
+                assert!(plan(10)
+                    .for_destination(&PropagationDestination {
+                        kind: PropagationKind::Block,
+                        target,
+                    })
+                    .is_err());
+            }
+        }
+    }
+
     /// The native deduplicator that CandidateReceived and FinalizeBlock share
     /// (`CandidateRelayDeduplicator::should_relay`) relays an id it does not
     /// hold and remembers it; a lookup does not refresh an entry. The fixture
