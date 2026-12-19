@@ -1291,10 +1291,6 @@ impl EngineOperations for BootstrapTestEngine {
         Ok(&self.db_root)
     }
 
-    fn produce_shard_hashes_enabled(&self) -> bool {
-        true
-    }
-
     #[cfg(feature = "telemetry")]
     fn engine_telemetry(&self) -> &Arc<crate::engine_traits::EngineTelemetry> {
         &self.telemetry

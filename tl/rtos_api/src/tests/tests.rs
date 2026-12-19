@@ -155,3 +155,30 @@ fn bounded_bytes_charge_all_fields_and_preserve_legacy_decoder() {
     assert_eq!(de.read_bare::<crate::ton::bytes>().unwrap(), vec![1, 2, 3]);
     assert_eq!(de.read_bare::<crate::ton::bytes>().unwrap(), vec![4, 5, 6]);
 }
+
+/// `TLObject`'s `Default`, `PartialEq` and `Hash` never panic: the default is
+/// the TL `boolFalse`, equality and hashing follow the boxed serialization,
+/// and a structure deriving them over an object field works.
+#[test]
+fn tl_object_default_eq_and_hash_follow_the_serialization() {
+    use crate::{AnyBoxedSerialize, TLObject};
+    use std::{
+        collections::hash_map::DefaultHasher,
+        hash::{Hash, Hasher},
+    };
+    let hash = |object: &TLObject| {
+        let mut state = DefaultHasher::new();
+        object.hash(&mut state);
+        state.finish()
+    };
+    let default = TLObject::default();
+    assert!(default.is::<bool>());
+    assert!(default == false.into_tl_object());
+    let nop = crate::ton::adnl::Message::Adnl_Message_Nop.into_tl_object();
+    assert!(nop == crate::ton::adnl::Message::Adnl_Message_Nop.into_tl_object());
+    assert!(nop != default);
+    assert_eq!(hash(&nop), hash(&crate::ton::adnl::Message::Adnl_Message_Nop.into_tl_object()));
+    assert_ne!(hash(&nop), hash(&default));
+    let object = crate::ton::TestObject::default();
+    assert!(object == crate::ton::TestObject::default());
+}

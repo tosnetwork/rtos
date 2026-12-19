@@ -1904,7 +1904,7 @@ impl SessionImpl {
         _session_listener: SessionListenerPtr,
         _replay_listener: SessionReplayListenerPtr,
     ) -> Result<SessionPtr> {
-        unimplemented!("SessionImpl::create_replay: log replay not implemented yet")
+        Err(crate::LogReplayUnsupported.into())
     }
 }
 

@@ -444,7 +444,7 @@ pub async fn process_block_broadcast(
         .await
         .map_err(|e| error!("INTERNAL ERROR: can't load last mc state: {}", e))?;
 
-    let proof = BlockProofStuff::deserialize(&broadcast.id, broadcast.proof, !is_master)?;
+    let proof = BlockProofStuff::deserialize_broadcast(&broadcast.id, broadcast.proof, !is_master)?;
     let (virt_block, _) = proof.virtualize_block()?;
     let block_info = virt_block.read_info()?;
     let prev_key_block_seqno = block_info.prev_key_block_seqno();
@@ -775,7 +775,7 @@ async fn process_block_broadcast_v2_inner(
         .await
         .map_err(|e| error!("INTERNAL ERROR: can't load last mc state: {}", e))?;
 
-    let proof = BlockProofStuff::deserialize(&broadcast.id, broadcast.proof, !is_master)?;
+    let proof = BlockProofStuff::deserialize_broadcast(&broadcast.id, broadcast.proof, !is_master)?;
     let (virt_block, _) = proof.virtualize_block()?;
     let block_info = virt_block.read_info()?;
     let prev_key_block_seqno = block_info.prev_key_block_seqno();

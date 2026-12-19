@@ -78,6 +78,18 @@ mod disk_full_persistent_files_tests;
 #[path = "tests/test_merkle_consumer_ledger.rs"]
 mod merkle_consumer_ledger_tests;
 
+#[cfg(test)]
+#[path = "tests/test_panic_free_defaults.rs"]
+mod panic_free_defaults_tests;
+
+#[cfg(test)]
+#[path = "tests/test_boc_budget_ledger.rs"]
+mod boc_budget_ledger_tests;
+
+#[cfg(test)]
+#[path = "tests/test_ext_msg_limits.rs"]
+pub(crate) mod ext_msg_limits_tests;
+
 pub(crate) mod history_read_budget;
 
 mod repair_lease_binding;

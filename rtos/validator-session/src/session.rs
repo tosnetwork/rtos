@@ -510,8 +510,8 @@ impl Session for SessionImpl {
 */
 
 impl fmt::Display for SessionImpl {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!();
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ValidatorSession {}", self.session_id.to_hex_string())
     }
 }
 

@@ -94,6 +94,10 @@ use std::{
 #[path = "tests/test_helper.rs"]
 pub mod test_helper;
 
+#[cfg(test)]
+#[path = "tests/test_ext_msg_limits.rs"]
+pub(crate) mod ext_msg_limits_tests;
+
 #[cfg(all(feature = "jemalloc", not(feature = "trace_alloc"), not(windows)))]
 #[global_allocator]
 static GLOBAL_JEMALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;

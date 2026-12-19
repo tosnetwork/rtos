@@ -19,14 +19,15 @@ use std::{cmp::min, time::Instant};
 
 #[test]
 fn test_create_ext_message_big_data() {
-    let big_data = [0; MAX_EXTERNAL_MESSAGE_SIZE + 6];
-    create_ext_message(&big_data).expect_err("it must return error");
+    let big_data = [0; 65535 + 6];
+    create_ext_message(&big_data, ExtMsgLimits::default()).expect_err("it must return error");
 }
 
 #[test]
 fn test_create_ext_message_bad_data() {
     let big_data = [0; 100];
-    create_ext_message(&big_data).expect_err("it must not accept wrong format BOC");
+    create_ext_message(&big_data, ExtMsgLimits::default())
+        .expect_err("it must not accept wrong format BOC");
 }
 
 #[test]
@@ -38,7 +39,8 @@ fn test_create_ext_message_bad_boc_roots() {
     let mut data = vec![];
     boc.write(&mut data).unwrap();
 
-    create_ext_message(&data).expect_err("it must accept BOC only with one root");
+    create_ext_message(&data, ExtMsgLimits::default())
+        .expect_err("it must accept BOC only with one root");
 }
 
 #[test]
@@ -55,7 +57,8 @@ fn test_create_ext_message_bad_boc_level() {
 
     let data = write_boc(&cell1).unwrap();
 
-    create_ext_message(&data).expect_err("it must accept BOC only with one root");
+    create_ext_message(&data, ExtMsgLimits::default())
+        .expect_err("it must accept BOC only with one root");
 }
 
 #[test]
@@ -70,7 +73,8 @@ fn test_create_ext_message_bad_boc_depth() {
     let cell = root.into_cell().unwrap();
     let data = write_boc(&cell).unwrap();
 
-    create_ext_message(&data).expect_err("it must accept BOC only with correct depth size");
+    create_ext_message(&data, ExtMsgLimits::default())
+        .expect_err("it must accept BOC only with correct depth size");
 }
 
 #[test]
@@ -80,7 +84,8 @@ fn test_create_ext_message_bad_boc_cells() {
     let cell1 = root1.into_cell().unwrap();
     let data = write_boc(&cell1).unwrap();
 
-    create_ext_message(&data).expect_err("it must accept BOC only with external inbound message");
+    create_ext_message(&data, ExtMsgLimits::default())
+        .expect_err("it must accept BOC only with external inbound message");
 }
 
 #[test]
@@ -89,7 +94,8 @@ fn test_create_ext_message_bad_message_format() {
     let b = msg.serialize().unwrap();
     let data = write_boc(&b).unwrap();
 
-    create_ext_message(&data).expect_err("it must accept BOC only with external inbound message");
+    create_ext_message(&data, ExtMsgLimits::default())
+        .expect_err("it must accept BOC only with external inbound message");
 }
 
 #[test]
@@ -98,7 +104,7 @@ fn test_create_ext_message() {
     let b = msg.serialize().unwrap();
     let data = write_boc(&b).unwrap();
 
-    create_ext_message(&data).unwrap();
+    create_ext_message(&data, ExtMsgLimits::default()).unwrap();
 }
 
 #[test]

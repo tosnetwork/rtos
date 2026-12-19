@@ -756,6 +756,31 @@ impl RawCandidate {
         Self { id, parent_id, leader, block: CandidateBlockData::NonEmpty(block), signature }
     }
 
+    /// Refuse a candidate whose block data exceeds `max_block_size` or whose
+    /// collated data exceeds `max_collated_data_size`, each on its own, as the
+    /// reference `Candidate::deserialize` does. The payload bound used while
+    /// decoding covers both together, so it would admit oversized collated
+    /// data next to a small block.
+    pub fn check_body_limits(
+        &self,
+        max_block_size: usize,
+        max_collated_data_size: usize,
+    ) -> Result<()> {
+        if let CandidateBlockData::NonEmpty(body) = &self.block {
+            if body.data.len() > max_block_size || body.collated_data.len() > max_collated_data_size
+            {
+                fail!(
+                    "Too big candidate with data_size={} (max {}), collated_data_size={} (max {})",
+                    body.data.len(),
+                    max_block_size,
+                    body.collated_data.len(),
+                    max_collated_data_size
+                )
+            }
+        }
+        Ok(())
+    }
+
     /// Create a new empty RawCandidate
     ///
     /// Empty blocks are used for finalization recovery when the chain is behind.
