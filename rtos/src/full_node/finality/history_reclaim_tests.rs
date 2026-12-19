@@ -80,7 +80,7 @@ fn retain_source_debt(
         UInt256::calc_file_hash(&bytes),
     );
     let config = ConfigParams::construct_from_cell(
-        read_single_root_boc(&decode(&fixture["config_boc"])).unwrap(),
+        read_single_root_boc(decode(&fixture["config_boc"])).unwrap(),
     )
     .unwrap();
     let (committee, _) = config
