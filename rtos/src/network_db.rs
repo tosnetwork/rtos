@@ -15,7 +15,7 @@ const MAGIC: &[u8] = b"RTOS-NETWORK-DB-v1\n";
 /// Held for the engine lifetime. The OS releases the advisory lock on exit.
 /// It serializes participating RTOS starts, not unrelated database utilities.
 pub struct DbNetworkBinding {
-    _lock: File,
+    _lock: rtos_block::owner_lock::OwnedLock,
 }
 
 impl DbNetworkBinding {
@@ -43,9 +43,11 @@ impl DbNetworkBinding {
             .create(true)
             .truncate(false)
             .open(directory.join(LOCK))?;
-        lock.try_lock().map_err(|e| {
-            error!("Database network binding is already in use or cannot be locked: {e}")
-        })?;
+        // A released binding can still look held while a child forked by any
+        // thread keeps a duplicate descriptor; the shared helper waits that out.
+        let lock = rtos_block::owner_lock::try_own(lock)
+            .map_err(|e| error!("Database network binding cannot be locked: {e}"))?
+            .ok_or_else(|| error!("Database network binding is already in use"))?;
         let binding_path = directory.join(BINDING);
         let binding = match OpenOptions::new().read(true).write(true).open(&binding_path) {
             Ok(mut file) => {
@@ -151,6 +153,28 @@ mod tests {
             assert!(!path.exists());
         }
     }
+    /// A child forked by another thread holds the binding's lock description
+    /// until its exec. A restart in this process after the binding is dropped
+    /// must still bind, while a live binding here is still refused at once.
+    #[test]
+    fn released_binding_outlasts_a_forked_child_descriptor() {
+        use rtos_block::owner_lock::{fork_holding_descriptors, RELEASE_WAIT, TEST_FORK_HOLD};
+        let dir = tempfile::tempdir().unwrap();
+        let held = DbNetworkBinding::acquire(dir.path(), &anchor()).unwrap();
+        let started = std::time::Instant::now();
+        assert!(DbNetworkBinding::acquire(dir.path(), &anchor()).is_err());
+        assert!(started.elapsed() < RELEASE_WAIT, "a live binding here was waited for");
+        let child = fork_holding_descriptors(TEST_FORK_HOLD).unwrap();
+        drop(held);
+        // Red control: one unguarded attempt, as before, is refused.
+        let probe = File::open(dir.path().join(LOCK)).unwrap();
+        assert!(matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(probe);
+        let rebound = DbNetworkBinding::acquire(dir.path(), &anchor());
+        assert!(child.join().unwrap().unwrap().success());
+        assert!(rebound.is_ok(), "a forked child's descriptor refused a released binding");
+    }
+
     #[test]
     fn lock_is_released_after_process_death_without_losing_binding() {
         use std::{
