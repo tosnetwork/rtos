@@ -65,6 +65,10 @@ fn main() {
                 .action(ArgAction::SetTrue)
                 .help("Unsupported: imported node data requires proof validation"),
         )
+        .arg(Arg::new("binding-report").long("binding-report").help(
+            "Write a JSON Lines record of every authenticated masterchain block with its \
+                    shard tops and every bound shard block with its masterchain reference",
+        ))
         .arg(Arg::new("copy").long("copy").action(ArgAction::SetTrue).help(
             "Copy source .pack files instead of moving them. Use for keeping original \
                     files or when source and destination are on different filesystems.",
@@ -89,6 +93,7 @@ fn main() {
         global_config_path: PathBuf::from(matches.get_one::<String>("global-config").unwrap()),
         skip_validation: matches.get_flag("skip-validation"),
         move_files: !matches.get_flag("copy"),
+        binding_report_path: matches.get_one::<String>("binding-report").map(PathBuf::from),
     };
 
     let rt = tokio::runtime::Builder::new_multi_thread()
