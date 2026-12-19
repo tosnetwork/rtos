@@ -2127,6 +2127,42 @@ mod transport_tests {
         }
     }
 
+    /// A publication with an eligible receiver whose send fails is an error.
+    /// It is neither a send nor the no-receiver outcome, so the caller keeps
+    /// it for a retry; the no-receiver outcome is reserved for a publication
+    /// that has no eligible member at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn publication_to_an_unreachable_eligible_receiver_fails() {
+        let (a, b, id) = pair().await;
+        let mut remote = b.subscriptions.lock().unwrap().pop().unwrap();
+        a.overlay.set_member_flags(&id, 0, 0).unwrap();
+        assert_eq!(a.overlay.get_overlay(&id, "test").unwrap().plumtree_neighbours().len(), 1);
+        // The receiver stays eligible; only the sender's transport is gone.
+        a.quic.shutdown_and_wait().await.unwrap();
+        let published = a
+            .overlay
+            .broadcast_plumtree(
+                &id,
+                &a.key,
+                Certificate::Overlay_EmptyCertificate,
+                0,
+                Some([161; 32]),
+                b"eligible receiver behind a failed transport",
+            )
+            .await;
+        assert!(published.is_err(), "a failed send must not complete: {published:?}");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), remote.recv()).await.is_err(),
+            "nothing reached the receiver"
+        );
+        for local in [&a, &b] {
+            let generation = local.overlay.overlay_generation(&id).unwrap();
+            local.overlay.delete_private_overlay_checked(&generation).await.unwrap();
+            local.quic.shutdown_and_wait().await.unwrap();
+            local.overlay.adnl.stop_checked().await.unwrap();
+        }
+    }
+
     /// The reference delivers a publication to the source's own consumer
     /// fire-and-forget. A local consumer that cannot take it (absent or
     /// backlogged) does not fail the publication or its sends.

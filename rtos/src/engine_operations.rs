@@ -21,7 +21,6 @@ use crate::{
     },
     error::NodeError,
     ext_messages::{create_ext_message, MessagesPool, EXT_MESSAGES_TRACE_TARGET},
-    full_node::shard_client::{process_block_broadcast, process_block_broadcast_v2},
     internal_db::{
         BlockResult, DESTROYED_VALIDATOR_SESSIONS, INITIAL_MC_BLOCK, LAST_APPLIED_MC_BLOCK,
         LAST_ROTATION_MC_BLOCK, SHARD_CLIENT_MC_BLOCK,
@@ -42,13 +41,11 @@ use catchain::{
     PrivateKey,
 };
 use rtos_api::ton::{
-    engine::validator::customoverlay::CustomOverlay,
-    ton_node::broadcast::{BlockBroadcast, ExternalMessageBroadcast, NewShardBlockBroadcast},
+    engine::validator::customoverlay::CustomOverlay, ton_node::broadcast::ExternalMessageBroadcast,
 };
 use rtos_block::{
-    error, fail, AccountIdPrefixFull, BlockIdExt, BlockSignaturesVariant, BocFlags, BocWriter,
-    Cell, CellsFactory, ConfigParams, CryptoSignaturePair, KeyId, Message, OutMsgQueue, Result,
-    ShardIdent, UInt256,
+    error, fail, AccountIdPrefixFull, BlockIdExt, BocFlags, BocWriter, Cell, CellsFactory,
+    ConfigParams, CryptoSignaturePair, KeyId, Message, OutMsgQueue, Result, ShardIdent, UInt256,
 };
 use std::{collections::HashSet, ops::Deref, sync::Arc};
 use storage::{block_handle_db::BlockHandle, types::PersistentStatePartId};
@@ -1262,29 +1259,6 @@ impl EngineOperations for Engine {
         mc_overlay.download_next_key_blocks_ids(block_id, 5).await
     }
 
-    fn process_block_broadcast(self: Arc<Self>, broadcast: BlockBroadcast, src: Arc<KeyId>) {
-        // because of ALL blocks-broadcasts received in one task - spawn for each block
-        log::debug!("Processing block broadcast {} from {}", broadcast.id, src);
-        let engine = self.clone() as Arc<dyn EngineOperations>;
-        let tasks = self.ingress_tasks().clone();
-        let _ = tasks.spawn("process_block_broadcast", async move {
-            let id = broadcast.id.clone();
-            match process_block_broadcast(&engine, broadcast).await {
-                Err(e) => {
-                    log::error!(
-                        "Error while processing block broadcast {} from {}: {:?}",
-                        id,
-                        src,
-                        e
-                    )
-                }
-                Ok(_block_opt) => {
-                    log::trace!("Processed block broadcast {} from {}", id, src);
-                }
-            }
-        });
-    }
-
     async fn process_block_finality_broadcast(
         self: Arc<Self>,
         broadcast: rtos_api::ton::ton_node::broadcast::BlockFinalityBroadcast,
@@ -1302,33 +1276,6 @@ impl EngineOperations for Engine {
         #[cfg(test)]
         observed.test_finality_received_ids.lock().unwrap().insert(received_id);
         Ok(())
-    }
-
-    fn process_block_broadcast_v2(
-        self: Arc<Self>,
-        broadcast: crate::network::BlockBroadcastV2,
-        src: Arc<KeyId>,
-    ) {
-        // V2 broadcast processing - spawn for async processing
-        log::debug!("Processing block broadcast V2 {} from {}", broadcast.id, src);
-        let engine = self.clone() as Arc<dyn EngineOperations>;
-        let tasks = self.ingress_tasks().clone();
-        let _ = tasks.spawn("process_block_broadcast_v2", async move {
-            let id = broadcast.id.clone();
-            match process_block_broadcast_v2(&engine, broadcast).await {
-                Err(e) => {
-                    log::error!(
-                        "Error while processing block broadcast V2 {} from {}: {:?}",
-                        id,
-                        src,
-                        e
-                    )
-                }
-                Ok(_block_opt) => {
-                    log::trace!("Processed block broadcast V2 {} from {}", id, src);
-                }
-            }
-        });
     }
 
     async fn process_ext_msg_broadcast(
@@ -1369,35 +1316,6 @@ impl EngineOperations for Engine {
                 }
             }
         }
-    }
-
-    fn process_new_shard_block_broadcast(
-        self: Arc<Self>,
-        broadcast: NewShardBlockBroadcast,
-        src: Arc<KeyId>,
-    ) {
-        let id = broadcast.block.block.clone();
-        log::trace!("Processing new shard block broadcast {} from {}", id, src);
-        let tasks = self.ingress_tasks().clone();
-        let _ = tasks.spawn("process_new_shard_block_broadcast", async move {
-            match self.clone().process_new_shard_block(broadcast).await {
-                Err(e) => {
-                    log::warn!(
-                        "Couldn't process new shard block broadcast {} from {}: {}",
-                        id,
-                        src,
-                        e
-                    );
-                    #[cfg(feature = "telemetry")]
-                    self.full_node_telemetry().bad_top_block_broadcast();
-                }
-                Ok(id) => {
-                    log::trace!("Processed new shard block broadcast {} from {}", id, src);
-                    #[cfg(feature = "telemetry")]
-                    self.full_node_telemetry().good_top_block_broadcast(&id);
-                }
-            }
-        });
     }
 
     async fn persist_downloaded_state(&self, handle: &Arc<BlockHandle>) -> Result<()> {
@@ -1696,19 +1614,6 @@ impl EngineOperations for Engine {
         }
     }
 
-    async fn send_block_broadcast(
-        &self,
-        block: &BlockStuff,
-        proof: &BlockProofStuff,
-        signatures: &BlockSignaturesVariant,
-    ) -> Result<()> {
-        log::trace!("send_block_broadcast {}", block.id());
-        self.overlays_router()?.send_block_broadcast(block, proof, signatures).await?;
-        #[cfg(feature = "telemetry")]
-        self.full_node_telemetry().sent_block_broadcast();
-        Ok(())
-    }
-
     async fn register_top_shard_block_description(
         &self,
         tbd: Arc<TopBlockDescrStuff>,
@@ -1717,26 +1622,6 @@ impl EngineOperations for Engine {
         self.shard_blocks()
             .process_shard_block(tbd.proof_for(), cc_seqno, || Ok(tbd.clone()), false, self)
             .await?;
-        Ok(())
-    }
-
-    async fn send_top_shard_block_description(
-        &self,
-        tbd: Arc<TopBlockDescrStuff>,
-        cc_seqno: u32,
-        is_resend: bool,
-    ) -> Result<()> {
-        if !is_resend {
-            let id = tbd.proof_for();
-            if let Err(e) = self.register_top_shard_block_description(tbd.clone(), cc_seqno).await {
-                log::error!("Can't add own shard top block {}: {}", id, e);
-            }
-        }
-
-        self.overlays_router()?.send_top_shard_block_description(tbd).await?;
-
-        #[cfg(feature = "telemetry")]
-        self.full_node_telemetry().sent_top_block_broadcast();
         Ok(())
     }
 
