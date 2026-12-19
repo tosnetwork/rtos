@@ -1985,6 +1985,33 @@ impl ReceiverImpl {
             candidate.slot()
         );
 
+        // C++ parity (`Candidate::deserialize` with the overlay source): a
+        // candidate broadcast is accepted only from the leader of its slot.
+        // Checked before the signature and before the candidate enters the
+        // resolver cache, so a member can neither plant a candidate for a slot
+        // it does not lead nor have it served to peers.
+        let Ok(broadcast_slot) = u32::try_from(*candidate.slot()) else {
+            log::warn!(
+                "SimplexReceiver {}: MISBEHAVIOR: negative candidate slot {} from source {}",
+                self.session_id.to_hex_string(),
+                candidate.slot(),
+                source_idx
+            );
+            return;
+        };
+        let expected_leader = self.slot_leader_index(crate::block::SlotIndex(broadcast_slot));
+        if source_idx != expected_leader {
+            log::warn!(
+                "SimplexReceiver {}: MISBEHAVIOR: candidate broadcast source {} does not match \
+                 expected leader {} of slot {}",
+                self.session_id.to_hex_string(),
+                source_idx,
+                expected_leader,
+                broadcast_slot
+            );
+            return;
+        }
+
         // Extract common fields and compute hash based on variant type
         // Empty blocks use different TL type for hash (candidateHashDataEmpty vs candidateHashDataOrdinary)
         let (slot, signature, candidate_hash): (i32, &[u8], UInt256) = match &candidate {

@@ -713,8 +713,13 @@ fn run_receiver_test<F>(
 
     // Send broadcasts from each receiver
     log::info!("Sending {} broadcasts from each receiver...", config.broadcasts_per_receiver);
-    for slot in 0..config.broadcasts_per_receiver {
+    // A candidate broadcast is accepted only from the leader of its slot, so
+    // each receiver broadcasts in its own leader windows.
+    let window = crate::receiver::ReceiverSettings::default().slots_per_leader_window;
+    let rotation = window * config.receiver_count as u32;
+    for index in 0..config.broadcasts_per_receiver {
         for receiver in &receivers {
+            let slot = (index / window) * rotation + receiver.idx * window + index % window;
             receiver.send_broadcast(slot);
         }
         if config.send_delay_ms > 0 {
