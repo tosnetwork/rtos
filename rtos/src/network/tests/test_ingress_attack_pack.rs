@@ -5,7 +5,8 @@
 
 use super::*;
 use crate::full_node::shard_client::admit_broadcast_signature_count;
-use rtos_block::{BuilderData, ShardIdent, UInt256};
+use rtos_api::ton::ton_node::signature_set::signatureset::Ordinary as TlOrdinary;
+use rtos_block::{write_boc, BuilderData, ShardIdent, UInt256};
 use std::time::{Duration, Instant};
 
 fn signatures(count: usize) -> Vec<BlockSignature> {
