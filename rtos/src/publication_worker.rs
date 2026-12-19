@@ -1395,7 +1395,7 @@ impl State {
                     match result {
                         Ok(outcome) => {
                             for receipt in outcome.receipts {
-                                if !matches!(receipt.status, PropagationStatus::Sent) {
+                                if !receipt.status.completed() {
                                     log::debug!("Live propagation {} {:?}/{:?}: {:?}", accepted.block().id(), receipt.kind, receipt.target, receipt.status);
                                 }
                             }
@@ -2035,7 +2035,7 @@ impl State {
                 let sent = outcome.receipts.iter().any(|receipt| {
                     receipt.kind == destination.kind
                         && receipt.target == destination.target
-                        && receipt.status == PropagationStatus::Sent
+                        && receipt.status.completed()
                 });
                 self.retry_after.lock().unwrap().insert(
                     (entry.id.0, effect.clone()),

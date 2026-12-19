@@ -1915,6 +1915,89 @@ mod transport_tests {
         );
     }
 
+    /// The reference overlay forwards a publication to no peer when every
+    /// member signs DoNotReceivePlumtreeBroadcasts (validators do), and treats
+    /// that as done. The publication completes as a no-op: the source still
+    /// delivers it locally, the opted-out peer receives nothing, and a later
+    /// publication reaches the peer once it accepts Plumtree again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn publication_without_eligible_receiver_completes_as_noop() {
+        let (a, b, id) = pair().await;
+        let mut local = a.subscriptions.lock().unwrap().pop().unwrap();
+        let mut remote = b.subscriptions.lock().unwrap().pop().unwrap();
+        // b has not advertised itself; a assumes the permanent default flags,
+        // as the reference does for fast-sync validators.
+        a.overlay.set_member_flags(&id, 0, OverlayNode::MEMBER_DO_NOT_RECEIVE_PLUMTREE).unwrap();
+        assert!(a.overlay.get_overlay(&id, "test").unwrap().plumtree_neighbours().is_empty());
+        let quiet = b"publication with every peer opted out";
+        let published = a
+            .overlay
+            .broadcast_plumtree(
+                &id,
+                &a.key,
+                Certificate::Overlay_EmptyCertificate,
+                0,
+                Some([141; 32]),
+                quiet,
+            )
+            .await
+            .expect("no eligible receiver is a completed no-op, not a failure");
+        assert_eq!(published, super::super::PlumtreePublication::NoEligibleReceiver);
+        let delivered = tokio::time::timeout(Duration::from_secs(5), local.recv())
+            .await
+            .expect("the source delivers its own publication locally")
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivered.data, quiet);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), remote.recv()).await.is_err(),
+            "an opted-out peer must receive nothing"
+        );
+        // Once the peer accepts Plumtree again a publication is really sent.
+        a.overlay.set_member_flags(&id, 0, 0).unwrap();
+        let heard = b"publication with an eligible peer";
+        let published = a
+            .overlay
+            .broadcast_plumtree(
+                &id,
+                &a.key,
+                Certificate::Overlay_EmptyCertificate,
+                0,
+                Some([142; 32]),
+                heard,
+            )
+            .await
+            .unwrap();
+        assert_eq!(published, super::super::PlumtreePublication::Sent);
+        let received = tokio::time::timeout(Duration::from_secs(5), remote.recv())
+            .await
+            .expect("an eligible peer receives the publication")
+            .unwrap()
+            .unwrap();
+        assert_eq!(received.data, heard);
+
+        // A refused publication is still an error, never a no-op.
+        let unknown = OverlayShortId::from_data([143; 32]);
+        assert!(a
+            .overlay
+            .broadcast_plumtree(
+                &unknown,
+                &a.key,
+                Certificate::Overlay_EmptyCertificate,
+                0,
+                Some([144; 32]),
+                heard,
+            )
+            .await
+            .is_err());
+        for local in [&a, &b] {
+            let generation = local.overlay.overlay_generation(&id).unwrap();
+            local.overlay.delete_private_overlay_checked(&generation).await.unwrap();
+            local.quic.shutdown_and_wait().await.unwrap();
+            local.overlay.adnl.stop_checked().await.unwrap();
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn overlay_retirement_releases_real_quic_stream_credit_wait() {
         let (a, b, id) = pair().await;

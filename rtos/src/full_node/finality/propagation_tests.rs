@@ -45,6 +45,17 @@ async fn governing_session(pair: &Pair) -> PqSessionContext {
     .unwrap()
 }
 
+fn no_receiver(
+    outcome: &crate::validator::propagation::PropagationOutcome,
+    kind: PropagationKind,
+) -> bool {
+    outcome.receipts.iter().any(|r| {
+        r.kind == kind
+            && r.target == PropagationTarget::FastSync
+            && r.status == PropagationStatus::NoReceiver
+    })
+}
+
 fn sent(
     outcome: &crate::validator::propagation::PropagationOutcome,
     kind: PropagationKind,
@@ -363,9 +374,12 @@ async fn propagation_authenticated_finalize_candidate_fallback_keeps_partial_del
             0,
             false,
         );
+        // A real fast-sync send failure leaves the delivery partial.
+        let router = pair.provider.overlays_router().unwrap();
+        router.fail_fast_sync_sends.store(true, std::sync::atomic::Ordering::Relaxed);
         let outcome = pair.provider.propagate_accepted_session_block(&accepted, &plan).await;
         assert!(sent(&outcome, PropagationKind::Candidate), "{outcome:?}");
-        assert!(outcome.needs_retry(), "the fast overlay has no observer peers: {outcome:?}");
+        assert!(outcome.needs_retry(), "a failed fast-sync send is retried: {outcome:?}");
         assert!(!sent(&outcome, PropagationKind::Block));
         // The approve set of a finalized shard ancestor is its finality broadcast.
         assert!(
@@ -401,6 +415,23 @@ async fn propagation_authenticated_finalize_candidate_fallback_keeps_partial_del
             PropagationStatus::Skipped(reason) if reason == "Candidate already relayed")),
             "partial publication must not poison the shared receive/finalize cache: {duplicate:?}"
         );
+        // Without the failure the fast overlay still has no observer peers. As
+        // in the reference, a publication with no eligible receiver completes:
+        // it is not retried and the shared cache remembers the candidate.
+        router.fail_fast_sync_sends.store(false, std::sync::atomic::Ordering::Relaxed);
+        // A same-carrier republish inside one second is rate limited.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let completed = pair.provider.propagate_accepted_session_block(&accepted, &plan).await;
+        assert!(sent(&completed, PropagationKind::Candidate), "{completed:?}");
+        assert!(no_receiver(&completed, PropagationKind::Candidate), "{completed:?}");
+        assert!(no_receiver(&completed, PropagationKind::Finality), "{completed:?}");
+        assert!(!completed.needs_retry(), "{completed:?}");
+        assert!(router.candidate_relayed(pair.shard.id()).await);
+        let again = pair
+            .provider
+            .relay_validated_candidate(&accepted.candidate_relay().unwrap(), &receive_plan)
+            .await;
+        assert!(candidate_skipped(&again), "{again:?}");
         assert!(!pair
             .receiver
             .load_block_handle(pair.shard.id())
@@ -480,8 +511,9 @@ async fn propagation_receive_and_finalize_share_one_candidate_relay_domain() {
         assert!(!outcome.receipts.iter().any(|r| r.kind == PropagationKind::Candidate));
         assert!(!router.candidate_relayed(&id).await);
 
-        // Failed: the fast overlay has no peers, so both events deliver only in
+        // Failed: a fast-sync send fails, so both events deliver only in
         // part, stay retryable and are not remembered by either.
+        router.fail_fast_sync_sends.store(true, std::sync::atomic::Ordering::Relaxed);
         let outcome = pair.provider.propagate_accepted_session_block(&accepted, &finalize).await;
         assert!(sent(&outcome, PropagationKind::Candidate) && outcome.needs_retry(), "{outcome:?}");
         let outcome = router.relay_validated_candidate(&candidate, &receive).await;
@@ -1077,6 +1109,13 @@ async fn publication_retired_transport_accepts_and_restored_authority_resumes_fr
                     "blocked intent changed across actual DB reopen"
                 );
                 initialize_spool_router(&restored).await;
+                // Isolated public/fast Plumtree has no eligible receiver, which
+                // completes a target; a failing fast-sync send keeps one pending.
+                restored
+                    .overlays_router()
+                    .unwrap()
+                    .fail_fast_sync_sends
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 restored.enable_publication_worker().await.unwrap();
                 let ready = tokio::time::timeout(Duration::from_secs(15), async {
                     loop {
@@ -1095,10 +1134,7 @@ async fn publication_retired_transport_accepts_and_restored_authority_resumes_fr
                 .await
                 .expect("restored real authority did not resolve original routing intent");
                 assert!(!ready.record.effects.is_empty());
-                assert!(
-                    !ready.pending.is_empty(),
-                    "isolated fast/public Plumtree has no outbound neighbours"
-                );
+                assert!(!ready.pending.is_empty(), "the failing fast-sync target stays pending");
                 assert_eq!(ready.record.created_at_unix_secs, blocked.record.created_at_unix_secs);
                 assert_eq!(ready.record.block_data, blocked.record.block_data);
                 assert_eq!(ready.record.carrier, blocked.record.carrier);
