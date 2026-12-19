@@ -143,3 +143,31 @@ The faults a signature can meet are covered at two layers:
 | Deadline or clock lost mid-sign | The computed signature is withheld and the key retired | |
 | Destruction | The secret buffer is wiped before the allocator frees it, whether the store ended unused, after signing, after a fault, retired, or removed from custody | A fenced anchor poisons before any signature |
 | Use after destruction | A retired key signs no purpose, cannot be loaded again, cannot be installed; a removed key is not selected | A retired key yields no signer for a new session |
+
+## Cross-purpose replay
+
+One validator signs for seven purposes with two keys: its ML-DSA consensus
+key for candidates, votes, finality, election stakes and configuration votes,
+and an Ed25519 key for its wallet and transport. A signature made for one
+purpose is refused by every other purpose's production verifier
+(`rtos/simplex/src/tests/test_cross_purpose_matrix.rs`), which also proves
+the separation that refuses each cell. The test uses one Ed25519 key for both
+wallet and transport, the worst reuse an operator could make.
+
+| Signed \ verifier | candidate | vote | finality | election | config-vote | wallet | transport |
+|---|---|---|---|---|---|---|---|
+| candidate | accepted | TL constructor | TL constructor | ML-DSA context | ML-DSA context | key type | key type |
+| vote | TL constructor | accepted | TL constructor | ML-DSA context | ML-DSA context | key type | key type |
+| finality | TL constructor | TL constructor | accepted | ML-DSA context | ML-DSA context | key type | key type |
+| election | ML-DSA context | ML-DSA context | ML-DSA context | accepted | ML-DSA context | key type | key type |
+| config-vote | ML-DSA context | ML-DSA context | ML-DSA context | ML-DSA context | accepted | key type | key type |
+| wallet | key type | key type | key type | key type | key type | accepted | message structure |
+| transport | key type | key type | key type | key type | key type | message structure | accepted |
+
+The candidate, vote and finality signatures share the Simplex context and are
+told apart only by the TL constructor inside `consensus.dataToSign`
+(`consensus.candidateId`, a notarize or skip vote, a finalize vote). A
+finalize vote is the finality evidence itself, so the vote verifier reads it
+as a finalize vote, never as a notarization. Election and configuration votes
+are verified on chain by `PQCHECKSIG_MLDSA44` with the contract's context, and
+the wallet by `CHKSIGNU` over the body's cell hash.
