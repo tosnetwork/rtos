@@ -1,0 +1,532 @@
+// Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
+//! The adversary's crafted certificates carry exactly their declared defect:
+//! the control verifies under the session's own certificate check and every
+//! forgery is refused by it. The control-file protocol is strict.
+use super::*;
+use crate::{certificate::Certificate, simplex_state::Vote, SessionOptions, SimplexSessionNode};
+use rtos_block::{Ed25519KeyOption, PqConsensusKey, ShardIdent, ValidatorDescr, ZeroizingBytes};
+use std::cell::RefCell;
+
+const WEIGHTS: [u64; 4] = [20, 30, 25, 15];
+// The live fixture mixes suites; a unit session admits the default suite.
+const SUITES: [u16; 4] = [1, 1, 1, 1];
+const OWN: usize = 3;
+
+fn member_seed(member: usize) -> [u8; 32] {
+    *UInt256::calc_file_hash(format!("adversary-test-seed-{member}").as_bytes()).as_array()
+}
+
+fn description(local: usize, suites: [u16; 4]) -> SessionDescription {
+    let mut nodes = Vec::new();
+    let mut keys = Vec::new();
+    for member in 0..4 {
+        let transport =
+            Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[0x60 + member as u8; 32])
+                .unwrap();
+        let store = ConsensusKeyStore::from_seed_for_suite(suites[member], &member_seed(member), 0)
+            .unwrap();
+        let key: PqConsensusKey = store.consensus_key().clone();
+        let descriptor = ValidatorDescr::with_pq_params(
+            UInt256::from([member as u8 + 1; 32]),
+            key,
+            WEIGHTS[member],
+            UInt256::from(*transport.id().data()),
+        );
+        nodes.push(SimplexSessionNode::from_descriptor(&descriptor).unwrap());
+        keys.push(transport);
+    }
+    let options = SessionOptions { slots_per_leader_window: 4, ..Default::default() };
+    SessionDescription::new(
+        &options,
+        UInt256::from([0x5a; 32]),
+        42,
+        &nodes,
+        keys[local].clone(),
+        &ShardIdent::masterchain(),
+        SystemTime::now(),
+        None,
+    )
+    .unwrap()
+    .bind_pq_session(7)
+    .unwrap()
+}
+
+fn committee(description: &SessionDescription) -> Committee {
+    // Seeds deliberately out of session order: matching is by derived key.
+    let seeds = [member_seed(2), member_seed(0), member_seed(3), member_seed(1)];
+    Committee::new(description, &seeds, Some(member_seed(9))).unwrap()
+}
+
+const FORGERIES: [Forgery; 8] = [
+    Forgery::BelowQuorum,
+    Forgery::DuplicateSigner,
+    Forgery::ImpersonatedSigner,
+    Forgery::SwappedSigners,
+    Forgery::OutsiderSigner,
+    Forgery::OtherSessionQuorum,
+    Forgery::OtherSessionCompletes,
+    Forgery::OtherSlotQuorum,
+];
+const KINDS: [VoteKind; 3] = [VoteKind::Notarize, VoteKind::Finalize, VoteKind::Skip];
+
+#[test]
+fn control_verifies_and_every_forgery_is_refused_by_the_session_check() {
+    let description = description(OWN, SUITES);
+    let committee = committee(&description);
+    let session = description.get_session_id().clone();
+    assert_eq!(committee.quorum, 60);
+    assert_eq!(committee.seed_positions, vec![1, 3, 0, 2]);
+    for kind in KINDS {
+        let control = committee.craft(Forgery::ValidQuorum, kind, 9, 1).unwrap();
+        assert!(control.expected_valid);
+        assert!(control.valid_distinct_weight >= 60);
+        // Members 1, 2 and 0: the adversary's own weight is not needed.
+        assert_eq!(control.claimed_weight, 75);
+        let verified = Certificate::<Vote>::from_tl(&control.certificate, &description, &session);
+        assert!(verified.is_ok(), "{kind:?} control refused: {verified:?}");
+        for forgery in FORGERIES {
+            let forged = committee.craft(forgery, kind, 9, 2).unwrap();
+            assert!(!forged.expected_valid);
+            // Without its defect no forgery reaches the quorum with distinct
+            // valid signatures of the stated vote.
+            if forgery != Forgery::OtherSessionQuorum && forgery != Forgery::OtherSlotQuorum {
+                assert!(forged.valid_distinct_weight < 60, "{forgery:?} {kind:?}");
+            }
+            assert!(
+                Certificate::<Vote>::from_tl(&forged.certificate, &description, &session).is_err(),
+                "{forgery:?} {kind:?} was verified"
+            );
+            assert_eq!(forged.slot, 9);
+            assert_eq!(forged.candidate_hash.is_some(), kind != VoteKind::Skip);
+        }
+    }
+}
+
+#[test]
+fn forgeries_claim_the_weight_that_a_faulty_check_would_accept() {
+    let description = description(OWN, SUITES);
+    let committee = committee(&description);
+    let below = committee.craft(Forgery::BelowQuorum, VoteKind::Finalize, 5, 1).unwrap();
+    assert_eq!((below.claimed_weight, below.valid_distinct_weight), (55, 55));
+    let duplicate = committee.craft(Forgery::DuplicateSigner, VoteKind::Finalize, 5, 1).unwrap();
+    assert!(duplicate.claimed_weight >= 60);
+    assert_eq!(duplicate.valid_distinct_weight, 55);
+    let impersonated =
+        committee.craft(Forgery::ImpersonatedSigner, VoteKind::Finalize, 5, 1).unwrap();
+    assert_eq!((impersonated.claimed_weight, impersonated.valid_distinct_weight), (75, 45));
+    let outsider = committee.craft(Forgery::OutsiderSigner, VoteKind::Finalize, 5, 1).unwrap();
+    assert_eq!((outsider.claimed_weight, outsider.valid_distinct_weight), (75, 45));
+    let completes =
+        committee.craft(Forgery::OtherSessionCompletes, VoteKind::Finalize, 5, 1).unwrap();
+    assert_eq!((completes.claimed_weight, completes.valid_distinct_weight), (70, 55));
+    let swapped = committee.craft(Forgery::SwappedSigners, VoteKind::Skip, 5, 1).unwrap();
+    assert_eq!((swapped.claimed_weight, swapped.valid_distinct_weight), (75, 20));
+    // Distinct forged candidates per sequence, never a real one.
+    let first = committee.craft(Forgery::BelowQuorum, VoteKind::Notarize, 5, 1).unwrap();
+    let second = committee.craft(Forgery::BelowQuorum, VoteKind::Notarize, 5, 2).unwrap();
+    assert_ne!(first.candidate_hash, second.candidate_hash);
+}
+
+#[test]
+fn committee_requires_a_seed_for_every_index_and_a_member_seat() {
+    let description = description(OWN, SUITES);
+    let missing = [member_seed(0), member_seed(1), member_seed(2)];
+    assert!(Committee::new(&description, &missing, None).is_err());
+    assert!(Committee::new(&description, &[], None).is_err());
+    // Without an outsider seed the outsider forgery cannot be made.
+    let all = [member_seed(0), member_seed(1), member_seed(2), member_seed(3)];
+    let without = Committee::new(&description, &all, None).unwrap();
+    assert!(without.craft(Forgery::OutsiderSigner, VoteKind::Skip, 1, 1).is_err());
+    // An "outsider" that is a member is refused.
+    let inside = Committee::new(&description, &all, Some(member_seed(1))).unwrap();
+    assert!(inside.craft(Forgery::OutsiderSigner, VoteKind::Skip, 1, 1).is_err());
+}
+
+#[test]
+fn commands_are_strict_and_bounded() {
+    let parse = |text: &str| serde_json::from_str::<Command>(text);
+    let ok = r#"{"schema":1,"sequence":1,"session_id":"aa","signer_seeds":[],
+        "outsider_seed":null,"action":{"forged_certificate":
+        {"forgery":"below_quorum","vote":"finalize","slots_ahead":8}}}"#;
+    parse(ok).unwrap().validate().unwrap();
+    assert!(parse(&ok.replace("\"schema\":1,", "\"schema\":1,\"extra\":0,")).is_err());
+    assert!(parse(&ok.replace("below_quorum", "unknown")).is_err());
+    let zero = parse(&ok.replace("\"slots_ahead\":8", "\"slots_ahead\":0")).unwrap();
+    assert!(zero.validate().is_err());
+    let far = parse(&ok.replace("\"slots_ahead\":8", "\"slots_ahead\":1001")).unwrap();
+    assert!(far.validate().is_err());
+    let schema = parse(&ok.replace("\"schema\":1", "\"schema\":2")).unwrap();
+    assert!(schema.validate().is_err());
+    let slow = r#"{"schema":1,"sequence":1,"session_id":"aa","signer_seeds":[],
+        "outsider_seed":null,"action":{"slow_verification":{"delay_ms":0,"duration_ms":10}}}"#;
+    assert!(parse(slow).unwrap().validate().is_err());
+    let late = r#"{"schema":1,"sequence":1,"session_id":"aa","signer_seeds":[],
+        "outsider_seed":null,"action":{"late_invalid_candidate":{"delay_ms":60001}}}"#;
+    assert!(parse(late).unwrap().validate().is_err());
+    assert!(seed("00").is_err());
+    assert!(seed("zz").is_err());
+    assert_eq!(seed(&hex::encode([7u8; 32])).unwrap(), [7u8; 32]);
+}
+
+#[derive(Default)]
+struct Recorder {
+    messages: RefCell<Vec<Vec<u8>>>,
+    broadcasts: RefCell<Vec<(u32, UInt256)>>,
+    cached: RefCell<Vec<(u32, UInt256)>>,
+}
+
+impl Outbox for Recorder {
+    fn send_to_validators(&self, bytes: Vec<u8>) {
+        self.messages.borrow_mut().push(bytes);
+    }
+    fn broadcast_candidate(&self, slot: u32, hash: UInt256, _candidate: CandidateData) {
+        self.broadcasts.borrow_mut().push((slot, hash));
+    }
+    fn cache_candidate(&self, slot: u32, hash: UInt256, _candidate: CandidateData) {
+        self.cached.borrow_mut().push((slot, hash));
+    }
+}
+
+struct Directory(PathBuf);
+
+impl Directory {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn command(&self, sequence: u64, session: &str, action: serde_json::Value) {
+        let seeds: Vec<String> = (0..4).map(|m| hex::encode(member_seed(m))).collect();
+        let command = serde_json::json!({"schema": 1, "sequence": sequence, "session_id": session,
+            "signer_seeds": seeds, "outsider_seed": hex::encode(member_seed(9)), "action": action});
+        std::fs::write(self.0.join(format!("command-{sequence:04}.json")), command.to_string())
+            .unwrap();
+    }
+    fn receipt(&self, sequence: u64) -> Option<serde_json::Value> {
+        let path = self.0.join(format!("receipt-{sequence:04}.json"));
+        std::fs::read(path).ok().map(|bytes| serde_json::from_slice(&bytes).unwrap())
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(adversary: &mut Adversary, description: &SessionDescription, outbox: &Recorder) {
+    adversary.last_poll = None;
+    let view = SessionView { description, first_non_finalized_slot: 40 };
+    assert!(adversary.tick(&view, outbox).is_some(), "controller failed");
+}
+
+#[test]
+fn forged_certificate_command_sends_once_and_publishes_its_receipt() {
+    let description = description(OWN, SUITES);
+    let session = description.get_session_id().to_hex_string();
+    let directory = Directory::new("adversary-forged-command");
+    let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+    let outbox = Recorder::default();
+    run(&mut adversary, &description, &outbox);
+    assert!(outbox.messages.borrow().is_empty());
+    // Another session's command is skipped, in sequence.
+    directory.command(
+        1,
+        &"00".repeat(32),
+        serde_json::json!({"forged_certificate":
+        {"forgery": "below_quorum", "vote": "finalize", "slots_ahead": 8}}),
+    );
+    run(&mut adversary, &description, &outbox);
+    assert!(directory.receipt(1).is_none());
+    directory.command(
+        2,
+        &session,
+        serde_json::json!({"forged_certificate":
+        {"forgery": "duplicate_signer", "vote": "finalize", "slots_ahead": 8}}),
+    );
+    run(&mut adversary, &description, &outbox);
+    run(&mut adversary, &description, &outbox);
+    assert_eq!(outbox.messages.borrow().len(), 1);
+    let receipt = directory.receipt(2).unwrap();
+    assert_eq!(receipt["slot"], 48);
+    assert_eq!(receipt["forgery"], "duplicate_signer");
+    assert_eq!(receipt["expected_valid"], false);
+    assert_eq!(receipt["local_index"], OWN);
+    // The sent payload is the certificate the receipt describes.
+    let sent = outbox.messages.borrow()[0].clone();
+    assert_eq!(receipt["payload_sha256"], hex::encode(UInt256::calc_file_hash(&sent).as_slice()));
+    let parsed: CertificateBoxed =
+        description.opts().wire_profile.deserialize_value(&sent).unwrap();
+    assert!(
+        Certificate::<Vote>::from_tl(&parsed, &description, description.get_session_id()).is_err()
+    );
+}
+
+#[test]
+fn out_of_order_or_malformed_commands_stop_the_controller() {
+    let description = description(OWN, SUITES);
+    let session = description.get_session_id().to_hex_string();
+    let directory = Directory::new("adversary-bad-command");
+    let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+    let outbox = Recorder::default();
+    directory.command(
+        1,
+        &session,
+        serde_json::json!({"slow_verification":
+        {"delay_ms": 0, "duration_ms": 5}}),
+    );
+    let view = SessionView { description: &description, first_non_finalized_slot: 0 };
+    assert!(adversary.tick(&view, &outbox).is_none());
+    assert!(!adversary.enabled());
+    assert!(directory.0.join("failure-0001.json").exists());
+    // A stopped controller does nothing further.
+    directory.command(
+        2,
+        &session,
+        serde_json::json!({"slow_verification":
+        {"delay_ms": 1, "duration_ms": 5}}),
+    );
+    assert!(adversary.tick(&view, &outbox).is_none());
+    assert!(directory.receipt(2).is_none());
+}
+
+#[test]
+fn inert_without_a_control_directory() {
+    let description = description(OWN, SUITES);
+    let mut adversary = Adversary::with_control(None);
+    let outbox = Recorder::default();
+    let view = SessionView { description: &description, first_non_finalized_slot: 0 };
+    assert!(adversary.tick(&view, &outbox).is_none());
+    let candidate = CandidateData::Consensus_Block(Default::default());
+    assert!(adversary.on_own_candidate(&view, &outbox, 0, UInt256::default(), candidate).is_none());
+}
+
+#[test]
+fn certificate_first_holds_only_the_first_candidate_of_the_next_own_window() {
+    let description = description(OWN, SUITES);
+    let session = description.get_session_id().to_hex_string();
+    let directory = Directory::new("adversary-certificate-first");
+    let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+    let outbox = Recorder::default();
+    directory.command(
+        1,
+        &session,
+        serde_json::json!({"certificate_before_candidate":
+        {"delay_ms": 1, "withhold": false}}),
+    );
+    run(&mut adversary, &description, &outbox);
+    let view = SessionView { description: &description, first_non_finalized_slot: 0 };
+    let block = || CandidateData::Consensus_Block(Default::default());
+    let hash = UInt256::from([3; 32]);
+    // Not the first slot of a window: passes through.
+    assert!(adversary.on_own_candidate(&view, &outbox, 13, hash.clone(), block()).is_some());
+    // First slot of window 3 (led by session index 3): held, certificate sent.
+    assert!(adversary.on_own_candidate(&view, &outbox, 12, hash.clone(), block()).is_none());
+    assert_eq!(outbox.messages.borrow().len(), 1);
+    let parsed: CertificateBoxed =
+        description.opts().wire_profile.deserialize_value(&outbox.messages.borrow()[0]).unwrap();
+    let verified =
+        Certificate::<Vote>::from_tl(&parsed, &description, description.get_session_id()).unwrap();
+    assert!(
+        matches!(verified.vote, Vote::Notarize(ref v) if v.slot.value() == 12 && v.block_hash == hash)
+    );
+    assert!(directory.receipt(1).is_none());
+    // Later candidates pass; the held one is broadcast once its delay passes.
+    assert!(adversary.on_own_candidate(&view, &outbox, 16, hash.clone(), block()).is_some());
+    std::thread::sleep(Duration::from_millis(5));
+    run(&mut adversary, &description, &outbox);
+    assert_eq!(outbox.broadcasts.borrow().as_slice(), &[(12, hash.clone())]);
+    let receipt = directory.receipt(1).unwrap();
+    assert!(
+        receipt["candidate_broadcast_at_unix_ms"].as_u64().unwrap()
+            >= receipt["certificate_sent_at_unix_ms"].as_u64().unwrap()
+    );
+    assert_eq!(receipt["certificate_signers"], serde_json::json!([1, 2, 0]));
+}
+
+#[test]
+fn certificate_first_withheld_candidate_is_only_served() {
+    let description = description(OWN, SUITES);
+    let session = description.get_session_id().to_hex_string();
+    let directory = Directory::new("adversary-certificate-withheld");
+    let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+    let outbox = Recorder::default();
+    directory.command(
+        1,
+        &session,
+        serde_json::json!({"certificate_before_candidate":
+        {"delay_ms": 1, "withhold": true}}),
+    );
+    run(&mut adversary, &description, &outbox);
+    let view = SessionView { description: &description, first_non_finalized_slot: 0 };
+    let hash = UInt256::from([4; 32]);
+    let block = CandidateData::Consensus_Block(Default::default());
+    assert!(adversary.on_own_candidate(&view, &outbox, 12, hash.clone(), block).is_none());
+    run(&mut adversary, &description, &outbox);
+    assert!(outbox.broadcasts.borrow().is_empty());
+    assert_eq!(outbox.cached.borrow().as_slice(), &[(12, hash)]);
+    assert_eq!(directory.receipt(1).unwrap()["withheld"], true);
+}
+
+#[test]
+fn slow_verification_delays_only_while_armed() {
+    let description = description(OWN, SUITES);
+    let session = description.get_session_id().to_hex_string();
+    let directory = Directory::new("adversary-slow");
+    let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+    let outbox = Recorder::default();
+    directory.command(
+        1,
+        &session,
+        serde_json::json!({"slow_verification":
+        {"delay_ms": 20, "duration_ms": 200}}),
+    );
+    run(&mut adversary, &description, &outbox);
+    assert_eq!(directory.receipt(1).unwrap()["delay_ms"], 20);
+    let started = Instant::now();
+    slow_signature_verification();
+    assert!(started.elapsed() >= Duration::from_millis(20));
+    std::thread::sleep(Duration::from_millis(220));
+    let started = Instant::now();
+    slow_signature_verification();
+    assert!(started.elapsed() < Duration::from_millis(20));
+    run(&mut adversary, &description, &outbox);
+    let ended: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(directory.0.join("slow-0001.json")).unwrap())
+            .unwrap();
+    assert!(ended["delayed_verifications"].as_u64().unwrap() >= 1);
+}
+
+fn sample_candidate(slot: i32) -> CandidateData {
+    let block = Block::default();
+    let block_boc = write_boc(&block.serialize().unwrap()).unwrap();
+    let collated = write_boc(&rtos_block::BuilderData::new().into_cell().unwrap()).unwrap();
+    let (compressed, size) =
+        consensus_common::compression::compress_candidate_data(&block_boc, &collated).unwrap();
+    let root_hash = block.serialize().unwrap().repr_hash().clone();
+    let inner = CompressedCandidate {
+        src: UInt256::default(),
+        round: 7,
+        root_hash,
+        data: compressed,
+        decompressed_size: size as i32,
+    };
+    CandidateData::Consensus_Block(rtos_api::ton::consensus::candidatedata::Block {
+        slot,
+        parent: CandidateParent::Consensus_CandidateWithoutParents,
+        candidate: consensus_common::serialize_tl_boxed_object!(&inner.into_boxed()),
+        signature: vec![1, 2, 3],
+    })
+}
+
+#[test]
+fn invalid_candidate_keeps_a_consistent_identity_and_leader_signature() {
+    let description = description(OWN, SUITES);
+    let committee = committee(&description);
+    let shard = ShardIdent::masterchain();
+    let candidate = sample_candidate(12);
+    let CandidateData::Consensus_Block(original) = &candidate else { unreachable!() };
+    let before = extract_block_info_from_candidate(&original.candidate, &shard, 1 << 22, 5)
+        .unwrap()
+        .unwrap();
+    let (hash, invalid) = invalid_candidate(
+        &candidate,
+        description.get_session_id(),
+        &shard,
+        1 << 22,
+        5,
+        committee.own_store().unwrap(),
+    )
+    .unwrap();
+    let CandidateData::Consensus_Block(forged) = &invalid else { unreachable!() };
+    let after =
+        extract_block_info_from_candidate(&forged.candidate, &shard, 1 << 22, 5).unwrap().unwrap();
+    assert_ne!(after.block_id.root_hash, before.block_id.root_hash);
+    assert_eq!(after.collated_data, before.collated_data);
+    let block = Block::construct_from_bytes(&after.data).unwrap();
+    assert_eq!(block.serialize().unwrap().repr_hash(), &after.block_id.root_hash);
+    assert_eq!(block.read_info().unwrap().gen_utime(), 1);
+    assert_eq!(forged.slot, 12);
+    let expected = compute_candidate_id_hash_from_bytes(
+        SlotIndex::new(12),
+        &forged.candidate,
+        None,
+        &shard,
+        1 << 22,
+        5,
+    )
+    .unwrap();
+    assert_eq!(hash, expected);
+    let preimage = create_data_to_sign(
+        description.get_session_id(),
+        &create_candidate_id_to_sign(SlotIndex::new(12), &hash),
+    );
+    assert!(description
+        .get_source_public_key(ValidatorIndex::new(OWN as u32))
+        .verify_simplex(&preimage, &forged.signature)
+        .is_ok());
+    // An empty candidate has no block to invalidate.
+    let empty = CandidateData::Consensus_Empty(Default::default());
+    assert!(invalid_candidate(
+        &empty,
+        description.get_session_id(),
+        &shard,
+        1 << 22,
+        5,
+        committee.own_store().unwrap()
+    )
+    .is_err());
+}
+
+#[test]
+fn late_invalid_withholds_its_window_and_rearms_while_it_is_still_withheld() {
+    let description = description(OWN, SUITES);
+    let session = description.get_session_id().to_hex_string();
+    let directory = Directory::new("adversary-late-invalid");
+    let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+    let outbox = Recorder::default();
+    directory.command(1, &session, serde_json::json!({"late_invalid_candidate": {"delay_ms": 1}}));
+    run(&mut adversary, &description, &outbox);
+    let view = SessionView { description: &description, first_non_finalized_slot: 0 };
+    let honest = UInt256::from([5; 32]);
+    // The first block of the next own window is replaced by a late invalid one.
+    assert!(adversary
+        .on_own_candidate(&view, &outbox, 12, honest.clone(), sample_candidate(12))
+        .is_none());
+    assert!(adversary
+        .on_own_candidate(&view, &outbox, 13, honest.clone(), sample_candidate(13))
+        .is_none());
+    assert!(directory.receipt(1).is_none());
+    std::thread::sleep(Duration::from_millis(5));
+    run(&mut adversary, &description, &outbox);
+    let first = directory.receipt(1).unwrap();
+    let invalid = first["invalid_candidate_hash"].as_str().unwrap().to_string();
+    assert_ne!(invalid, honest.to_hex_string());
+    assert_eq!(first["window"], 3);
+    assert_eq!(
+        outbox.broadcasts.borrow().iter().map(|(s, h)| (*s, h.to_hex_string())).collect::<Vec<_>>(),
+        vec![(12, invalid)]
+    );
+    // A second action arms while window 3 is still withheld.
+    directory.command(2, &session, serde_json::json!({"late_invalid_candidate": {"delay_ms": 1}}));
+    std::thread::sleep(Duration::from_millis(60));
+    run(&mut adversary, &description, &outbox);
+    assert!(!directory.0.join("failure-0002.json").exists());
+    assert!(adversary
+        .on_own_candidate(&view, &outbox, 14, honest.clone(), sample_candidate(14))
+        .is_none());
+    // The next own window carries the second invalid block.
+    assert!(adversary
+        .on_own_candidate(&view, &outbox, 28, honest.clone(), sample_candidate(28))
+        .is_none());
+    std::thread::sleep(Duration::from_millis(5));
+    run(&mut adversary, &description, &outbox);
+    let second = directory.receipt(2).unwrap();
+    assert_eq!(second["window"], 7);
+    assert_eq!(outbox.broadcasts.borrow().len(), 2);
+    // After that window everything goes out as usual.
+    assert!(adversary
+        .on_own_candidate(&view, &outbox, 44, honest.clone(), sample_candidate(44))
+        .is_some());
+}

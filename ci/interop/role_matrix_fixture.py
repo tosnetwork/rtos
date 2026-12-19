@@ -143,10 +143,10 @@ def loopback_command(record, *argv):
     return completed.stdout
 
 
-async def impair_loopback(record, mode):
+async def impair_loopback(record, mode, modes=LOOPBACK_MODES):
     """Impair every loopback packet inside the fixture's own network namespace."""
     require_namespace()
-    if mode not in LOOPBACK_MODES:
+    if mode not in modes:
         raise ValueError("Loopback impairment must be one declared mode")
     existing = json.loads(
         await asyncio.to_thread(
@@ -159,7 +159,7 @@ async def impair_loopback(record, mode):
         loopback_command,
         record,
         *("tc", "qdisc", "add", "dev", "lo", "root", "handle", "1:", "netem"),
-        *("limit", "100000", *LOOPBACK_MODES[mode]),
+        *("limit", "100000", *modes[mode]),
     )
     return True
 

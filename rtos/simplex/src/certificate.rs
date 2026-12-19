@@ -481,6 +481,8 @@ impl<T: ToTlUnsignedVote> Certificate<T> {
         for signature in &signatures {
             let validator_idx = signature.validator_idx;
             let validator_key = desc.get_source_public_key(validator_idx);
+            #[cfg(any(test, feature = "isolated-consensus-signing"))]
+            crate::adversary_test_control::slow_signature_verification();
             if validator_key.verify_simplex(&vote_bytes, &signature.signature).is_err() {
                 fail!("Invalid vote signature for validator {}", validator_idx)
             }
@@ -617,6 +619,8 @@ impl Certificate<Vote> {
         for sig in &signatures {
             step()?;
             let (validator_key, _) = authority(sig.validator_idx);
+            #[cfg(any(test, feature = "isolated-consensus-signing"))]
+            crate::adversary_test_control::slow_signature_verification();
             if validator_key.verify_simplex(&vote_bytes, &sig.signature).is_err() {
                 fail!("Invalid vote signature for validator {}", sig.validator_idx)
             }

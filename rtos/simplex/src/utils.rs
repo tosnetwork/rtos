@@ -194,6 +194,8 @@ pub fn check_session_signature(
     signature: &[u8],
     public_key: &impl consensus_common::SimplexSignatureVerifier,
 ) -> bool {
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    crate::adversary_test_control::slow_signature_verification();
     let data_to_sign = create_data_to_sign(session_id, data);
     public_key.verify_simplex(&data_to_sign, signature).is_ok()
 }
@@ -841,6 +843,8 @@ pub fn verify_vote_signature(
     // Wrap in consensus.dataToSign(session_id, vote_data) - matches C++ types.cpp
     let data_to_sign = create_data_to_sign(session_id, &vote_data);
 
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    crate::adversary_test_control::slow_signature_verification();
     // Verify the session-wrapped data
     public_key.verify_simplex(&data_to_sign, &inner.signature).is_ok()
 }
