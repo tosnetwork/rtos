@@ -24,11 +24,11 @@ const OPENERS: &[&str] = &[
     "check_account_proof(",
 ];
 
-fn workspace_root() -> PathBuf {
+pub(crate) fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
-fn is_test_path(relative: &str) -> bool {
+pub(crate) fn is_test_path(relative: &str) -> bool {
     let name = relative.rsplit('/').next().unwrap_or(relative);
     relative.split('/').any(|part| matches!(part, "tests" | "examples" | "benches" | "target"))
         || name.starts_with("test_")
@@ -36,7 +36,7 @@ fn is_test_path(relative: &str) -> bool {
         || name == "tests.rs"
 }
 
-fn source_files(dir: &Path, root: &Path, out: &mut Vec<(String, PathBuf)>) {
+pub(crate) fn source_files(dir: &Path, root: &Path, out: &mut Vec<(String, PathBuf)>) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -54,7 +54,7 @@ fn source_files(dir: &Path, root: &Path, out: &mut Vec<(String, PathBuf)>) {
 }
 
 /// Production lines of a file: items under `#[cfg(test)]` are dropped.
-fn production_lines(text: &str) -> Vec<&str> {
+pub(crate) fn production_lines(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut lines = text.lines();
     while let Some(line) = lines.next() {
@@ -77,7 +77,7 @@ fn production_lines(text: &str) -> Vec<&str> {
     out
 }
 
-fn enclosing_fn(line: &str) -> Option<String> {
+pub(crate) fn enclosing_fn(line: &str) -> Option<String> {
     let at = line.find("fn ")?;
     if at > 0 && line.as_bytes()[at - 1].is_ascii_alphanumeric() {
         return None;

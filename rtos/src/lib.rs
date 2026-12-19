@@ -79,6 +79,10 @@ mod disk_full_persistent_files_tests;
 mod merkle_consumer_ledger_tests;
 
 #[cfg(test)]
+#[path = "tests/test_history_authority_ledger.rs"]
+mod history_authority_ledger_tests;
+
+#[cfg(test)]
 #[path = "tests/test_panic_free_defaults.rs"]
 mod panic_free_defaults_tests;
 

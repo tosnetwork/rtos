@@ -361,6 +361,108 @@ async fn archive_drain_bad_proof_and_wrong_pin_do_not_write_first_block() {
     }
 }
 
+/// A database applied flag is a cache entry. Before the archive loop skips an
+/// already applied masterchain block and moves the applied cursor to it, the
+/// block's stored proof must authenticate from the pinned history. A flag set
+/// over a forged proof, or over an unsigned proof link, refuses and leaves the cursor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn archive_applied_flag_cannot_move_the_cursor_without_history_authority() {
+    #[derive(Clone, Copy, Debug)]
+    enum Cached {
+        Authentic,
+        ForgedSignature,
+        UnsignedLink,
+    }
+    for cached in [Cached::Authentic, Cached::ForgedSignature, Cached::UnsignedLink] {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        let engine = prepare(dir.path(), &fixture, false).await;
+        let ops: Arc<dyn EngineOperations> = engine.clone();
+        let package = maps(dir.path()).await;
+        let id = fixture.id(1, false);
+        let entry = package.blocks.get(&id).unwrap();
+        let block = entry.block.clone().unwrap();
+        let handle = engine.store_block(&block).await.unwrap().to_non_created().unwrap();
+        let handle = match cached {
+            Cached::UnsignedLink => {
+                // A structurally valid proof link carries no signatures at all.
+                let link = crate::validator::accept_block::create_new_proof_link(&block).unwrap();
+                engine.store_block_proof(&id, Some(handle), &link).await.unwrap();
+                engine.load_block_handle(&id).unwrap().unwrap()
+            }
+            Cached::Authentic | Cached::ForgedSignature => {
+                let mut proof = entry.proof.clone().unwrap();
+                if matches!(cached, Cached::ForgedSignature) {
+                    let root = read_single_root_boc(proof.data()).unwrap();
+                    let mut forged = BlockProof::construct_from_cell(root).unwrap();
+                    let Some(BlockSignaturesVariant::SimplexPq(signatures)) =
+                        forged.signatures.as_mut()
+                    else {
+                        panic!("fixture must carry PQ signatures")
+                    };
+                    signatures.signatures[0].signature[0] ^= 1;
+                    proof = Arc::new(BlockProofStuff::new(forged, false).unwrap());
+                }
+                engine.store_block_proof(&id, Some(handle), &proof).await.unwrap();
+                engine.load_block_handle(&id).unwrap().unwrap()
+            }
+        };
+        assert!(engine.set_applied(&handle, 1).await.unwrap());
+        drop(handle);
+        let result = import_first(ops.clone(), package, fixture.id(0, false)).await;
+        let cursor = engine.load_last_applied_mc_block_id().unwrap().unwrap();
+        match cached {
+            Cached::Authentic => {
+                result.unwrap();
+                assert_eq!(cursor.as_ref(), &id);
+            }
+            Cached::ForgedSignature | Cached::UnsignedLink => {
+                assert!(result.is_err(), "{cached:?} applied flag moved the cursor");
+                assert_eq!(cursor.as_ref(), &fixture.id(0, false), "{cached:?}");
+            }
+        }
+        drop(ops);
+        stop(engine.clone()).await;
+    }
+}
+
+/// Warm-boot recovery re-downloads a missing block body with its proof. The
+/// peer's reply is written only after the proof authenticates from the pin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn warm_recovery_download_is_stored_only_after_history_authentication() {
+    for forged in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        let engine = prepare(dir.path(), &fixture, false).await;
+        let package = maps(dir.path()).await;
+        let id = fixture.id(1, false);
+        let entry = package.blocks.get(&id).unwrap();
+        let block = entry.block.clone().unwrap();
+        let mut proof = entry.proof.clone().unwrap();
+        if forged {
+            let root = read_single_root_boc(proof.data()).unwrap();
+            let mut tampered = BlockProof::construct_from_cell(root).unwrap();
+            let Some(BlockSignaturesVariant::SimplexPq(signatures)) = tampered.signatures.as_mut()
+            else {
+                panic!("fixture must carry PQ signatures")
+            };
+            signatures.signatures[0].signature[0] ^= 1;
+            proof = Arc::new(BlockProofStuff::new(tampered, false).unwrap());
+        }
+        let result =
+            crate::boot::store_recovery_download(engine.as_ref(), &id, &block, &proof).await;
+        if forged {
+            assert!(result.is_err(), "a forged recovery proof was stored");
+            assert!(engine.load_block_handle(&id).unwrap().is_none());
+        } else {
+            result.unwrap();
+            let handle = engine.load_block_handle(&id).unwrap().unwrap();
+            assert!(handle.has_data() && handle.has_proof());
+        }
+        stop(engine.clone()).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn archive_drain_shutdown_rejects_authenticated_but_unaccepted_block() {
     let dir = tempfile::tempdir().unwrap();

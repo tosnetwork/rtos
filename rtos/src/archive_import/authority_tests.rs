@@ -261,3 +261,93 @@ async fn archive_authority_native_import_and_resume() -> Result<()> {
     }
     Ok(())
 }
+
+fn shard_id(shard: u64, seq_no: u32, tag: u8) -> BlockIdExt {
+    BlockIdExt::with_params(
+        ShardIdent::with_tagged_prefix(0, shard).unwrap(),
+        seq_no,
+        UInt256::from([tag; 32]),
+        UInt256::from([tag.wrapping_add(1); 32]),
+    )
+}
+
+fn shard_entry(id: &BlockIdExt, prevs: Vec<BlockIdExt>) -> (BlockIdExt, ProcessedEntry) {
+    (
+        id.clone(),
+        ProcessedEntry {
+            block_id: id.clone(),
+            gen_utime: 0,
+            end_lt: 0,
+            mc_ref_seq_no: 0,
+            is_key_block: false,
+            proof_offset: 0,
+            block_offset: 0,
+            prevs,
+            state_update_new: Cell::default(),
+        },
+    )
+}
+
+fn refused(result: Result<Vec<ProcessedEntry>>) -> Error {
+    match result {
+        Ok(entries) => panic!("{} unbound shard entries were admitted", entries.len()),
+        Err(error) => error,
+    }
+}
+
+/// Archive shard blocks are admitted only when an authenticated masterchain
+/// block names them as a shard top, directly or through their exact
+/// predecessor chain down to a block an earlier group committed. Each admitted
+/// block takes the first masterchain block that covers it as its reference.
+#[test]
+fn archive_shard_blocks_bind_to_authenticated_masterchain_tops() {
+    let full = ShardIdent::with_tagged_prefix(0, rtos_block::SHARD_FULL).unwrap();
+    let committed = shard_id(rtos_block::SHARD_FULL, 10, 1);
+    let first = shard_id(rtos_block::SHARD_FULL, 11, 2);
+    let second = shard_id(rtos_block::SHARD_FULL, 12, 3);
+    let blocks = || -> HashMap<BlockIdExt, ProcessedEntry> {
+        [shard_entry(&first, vec![committed.clone()]), shard_entry(&second, vec![first.clone()])]
+            .into_iter()
+            .collect()
+    };
+    let prev: HashSet<BlockIdExt> = [committed.clone()].into_iter().collect();
+
+    // Accepted: MC 101 names `first`, MC 102 names `second`.
+    let tops = vec![(102, vec![second.clone()]), (101, vec![first.clone()])];
+    let entries = validate_shard_and_assign_mc_refs(&full, tops, blocks(), prev.clone()).unwrap();
+    let refs: Vec<_> = entries.iter().map(|e| (e.block_id.seq_no, e.mc_ref_seq_no)).collect();
+    assert_eq!(refs, vec![(11, 101), (12, 102)]);
+
+    // A block no authenticated top reaches is refused, not stored on the side.
+    let tops = vec![(101, vec![first.clone()])];
+    let error = refused(validate_shard_and_assign_mc_refs(&full, tops, blocks(), prev.clone()));
+    assert!(error.to_string().contains("not reachable"), "{error:#}");
+
+    // A top whose chain does not reach committed history is refused.
+    let tops = vec![(102, vec![second.clone()])];
+    let error = refused(validate_shard_and_assign_mc_refs(&full, tops, blocks(), HashSet::new()));
+    assert!(error.to_string().contains("Shard chain break"), "{error:#}");
+
+    // A forged block with the right coordinates but another hash is not the top.
+    let forged = shard_id(rtos_block::SHARD_FULL, 12, 9);
+    let mut substituted = blocks();
+    substituted.remove(&second);
+    substituted.extend([shard_entry(&forged, vec![first.clone()])]);
+    let tops = vec![(102, vec![second.clone()])];
+    assert!(validate_shard_and_assign_mc_refs(&full, tops, substituted, prev.clone()).is_err());
+
+    // Parents of a merge must be committed by masterchain blocks themselves.
+    let left = shard_id(0x4000_0000_0000_0000, 11, 4);
+    let right = shard_id(0xc000_0000_0000_0000, 11, 5);
+    let merged = shard_id(rtos_block::SHARD_FULL, 12, 6);
+    let merge_blocks: HashMap<_, _> = [
+        shard_entry(&left, vec![committed.clone()]),
+        shard_entry(&right, vec![committed.clone()]),
+        shard_entry(&merged, vec![left.clone(), right.clone()]),
+    ]
+    .into_iter()
+    .collect();
+    let tops = vec![(102, vec![merged.clone()])];
+    let error = refused(validate_shard_and_assign_mc_refs(&full, tops, merge_blocks, prev));
+    assert!(error.to_string().contains("not committed by MC"), "{error:#}");
+}
