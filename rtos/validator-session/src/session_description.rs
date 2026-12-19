@@ -45,7 +45,7 @@ pub(crate) fn catchain_cutoff_weights(
     total_weight: ValidatorWeight,
 ) -> (ValidatorWeight, ValidatorWeight) {
     let third = total_weight / 3;
-    let ceil_third = third.saturating_add(ValidatorWeight::from(total_weight % 3 != 0));
+    let ceil_third = third.saturating_add(ValidatorWeight::from(!total_weight.is_multiple_of(3)));
     let two_thirds = total_weight.saturating_sub(ceil_third);
     (two_thirds.saturating_add(1), third.saturating_add(1))
 }
