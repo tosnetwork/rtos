@@ -540,38 +540,9 @@ impl SourceIoGate {
         let _ = self.release.recv(); // disconnected test owner must never strand a writer
     }
 }
-/// How long an unowned lock may stay contended before it counts as held by
-/// another process. A child forked by any thread duplicates the lock's open
-/// file description and keeps it until its exec closes the close-on-exec
-/// descriptor, so a released owner can briefly look held.
-const OWNER_RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-const OWNER_RELEASE_POLL_MAX: std::time::Duration = std::time::Duration::from_millis(50);
-
-/// Lock files owned in this process, by device and inode. A live in-process
-/// owner is refused at once; only contention without one here is waited out.
-static LOCAL_OWNERS: Mutex<std::collections::BTreeSet<(u64, u64)>> =
-    Mutex::new(std::collections::BTreeSet::new());
-
-fn local_owners() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<(u64, u64)>> {
-    // The set is only inserted into and removed from, so a poisoned guard
-    // still holds a consistent set.
-    LOCAL_OWNERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Unregisters the in-process owner before the lock file closes, so a waiter
-/// never sees an unlocked file that is still registered as owned.
-struct LocalOwner((u64, u64));
-impl Drop for LocalOwner {
-    fn drop(&mut self) {
-        local_owners().remove(&self.0);
-    }
-}
-
 pub(crate) struct PendingFinalityStore {
     directory: PathBuf,
-    // Field order is drop order: unregister, then release the lock.
-    _owner: LocalOwner,
-    _lock: File,
+    _lock: crate::owner_lock::OwnedLock,
     mutation: Mutex<()>,
     #[cfg(test)]
     scan_metadata_gate: Mutex<Option<SourceIoGate>>,
@@ -636,37 +607,13 @@ impl PendingFinalityStore {
         let intents = Arc::new(crate::finality_recovery::FinalityIntentStore::new(
             directory.parent().ok_or_else(|| error!("Missing source namespace"))?,
         ));
-        let owner = {
-            use std::os::unix::fs::MetadataExt;
-            let metadata = lock.metadata()?;
-            (metadata.dev(), metadata.ino())
-        };
-        let started = std::time::Instant::now();
-        let mut pause = std::time::Duration::from_millis(1);
-        let owner = loop {
-            {
-                let mut owners = local_owners();
-                if owners.contains(&owner) {
-                    return Ok(None);
-                }
-                match lock.try_lock() {
-                    Ok(()) => {
-                        owners.insert(owner);
-                        break LocalOwner(owner);
-                    }
-                    Err(std::fs::TryLockError::WouldBlock) => {}
-                    Err(error) => return Err(error!("Source finality ownership: {error}")),
-                }
-            }
-            if started.elapsed() >= OWNER_RELEASE_WAIT {
-                return Ok(None);
-            }
-            std::thread::sleep(pause);
-            pause = pause.saturating_mul(2).min(OWNER_RELEASE_POLL_MAX);
+        let Some(lock) = crate::owner_lock::try_own(lock)
+            .map_err(|error| error!("Source finality ownership: {error}"))?
+        else {
+            return Ok(None);
         };
         Ok(Some(Arc::new(Self {
             directory,
-            _owner: owner,
             _lock: lock,
             mutation: Mutex::new(()),
             #[cfg(test)]
@@ -2166,7 +2113,6 @@ pub(crate) mod tests {
     /// A live in-process owner must still be refused without waiting.
     #[test]
     fn source_finality_scan_ignores_forked_child_reference_to_released_owner() {
-        use std::os::unix::process::CommandExt;
         let temp = crate::authenticated_fixture::TestDirectory::new();
         let (runtime, draft) = fixture();
         let namespace =
@@ -2187,38 +2133,16 @@ pub(crate) mod tests {
         let started = std::time::Instant::now();
         assert!(scan_pending_finality(temp.path()).unwrap().is_empty(), "live owner admitted");
         assert!(
-            started.elapsed() < OWNER_RELEASE_WAIT,
+            started.elapsed() < crate::owner_lock::RELEASE_WAIT,
             "a live in-process owner must be refused without waiting for release"
         );
 
-        // Another thread forks while this one still owns the namespace. The
-        // child holds a duplicate of every descriptor, including the
-        // close-on-exec lock, until its exec runs. spawn() returns only after
-        // that exec, so the fork must come from a different thread.
-        let (mut forked, signal) = std::io::pipe().unwrap();
-        let spawner = std::thread::spawn(move || {
-            use std::io::Write;
-            let mut command = std::process::Command::new("/bin/sh");
-            command.args(["-c", "exit 0"]);
-            // SAFETY: the closure only writes to a pipe and sleeps; both are
-            // async-signal-safe system calls.
-            unsafe {
-                command.pre_exec(move || {
-                    (&signal).write_all(&[1])?;
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                    Ok(())
-                });
-            }
-            command.spawn()?.wait()
-        });
-        {
-            use std::io::Read;
-            let mut byte = [0u8; 1];
-            forked.read_exact(&mut byte).unwrap();
-        }
+        // Another thread forks while this one still owns the namespace; the
+        // child keeps the close-on-exec lock until its exec runs.
+        let child = crate::owner_lock::fork_holding_descriptors();
         drop(held);
         let recovered = scan_pending_finality(temp.path()).unwrap();
-        assert!(spawner.join().unwrap().unwrap().success());
+        assert!(child.join().unwrap().unwrap().success());
         assert_eq!(recovered.len(), 1, "a forked child's descriptor hid released retained work");
         recovered.into_iter().next().unwrap().acknowledge(UInt256::from([3; 32])).unwrap();
         assert!(scan_pending_finality(temp.path()).unwrap().is_empty());
