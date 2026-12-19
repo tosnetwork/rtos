@@ -111,7 +111,7 @@ impl VotingProvider for VotingProviderImpl {
     }
 
     async fn get_current_vset(&mut self) -> anyhow::Result<ValidatorSet> {
-        let bytes = self.client.get_config_param(34).await?;
+        let bytes = self.client.get_config_param(34).await?.require_proof()?;
         control_client::config_params::parse_config_param_34(&bytes)
     }
 

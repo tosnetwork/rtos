@@ -115,7 +115,7 @@ impl ElectionsProvider for DefaultElectionsProvider {
         Ok(ValidatorConfig { keys })
     }
     async fn election_parameters(&mut self) -> anyhow::Result<ConfigParam15> {
-        let bytes = self.client.get_config_param(15).await?;
+        let bytes = self.client.get_config_param(15).await?.require_proof()?;
         parse_config_param_15(&bytes)
     }
     async fn send_boc(&mut self, msg_boc: &[u8]) -> anyhow::Result<()> {
@@ -125,28 +125,28 @@ impl ElectionsProvider for DefaultElectionsProvider {
         self.client.sign(&SignRq { key_hash: key_id, data }).await
     }
     async fn account(&mut self, address: &str) -> anyhow::Result<Account> {
-        let account = self.client.get_account_state(address).await?;
+        let account = self.client.get_account_state(address).await?.require_proof()?;
         Ok(Account::new(account))
     }
     async fn export_public_key(&mut self, key_id: &[u8]) -> anyhow::Result<Vec<u8>> {
         self.client.export_key_pub(key_id).await
     }
     async fn get_current_vset(&mut self) -> anyhow::Result<ValidatorSet> {
-        let bytes = self.client.get_config_param(34).await?;
+        let bytes = self.client.get_config_param(34).await?.require_proof()?;
         parse_config_param_34(&bytes)
     }
     async fn config_param_16(&mut self) -> anyhow::Result<ConfigParam16> {
-        let bytes = self.client.get_config_param(16).await?;
+        let bytes = self.client.get_config_param(16).await?.require_proof()?;
         parse_config_param_16(&bytes)
     }
     async fn config_param_17(&mut self) -> anyhow::Result<ConfigParam17> {
-        let bytes = self.client.get_config_param(17).await?;
+        let bytes = self.client.get_config_param(17).await?.require_proof()?;
         parse_config_param_17(&bytes)
     }
     async fn get_next_vset(&mut self) -> anyhow::Result<Option<ValidatorSet>> {
         // Only a configuration proven to hold no parameter 36 has no next
         // set; a failed or unproven answer is an error, not "no next set".
-        match self.client.get_config_param_opt(36).await? {
+        match self.client.get_config_param_opt(36).await?.require_proof()? {
             Some(bytes) => Ok(Some(parse_config_param_36(&bytes)?)),
             None => Ok(None),
         }

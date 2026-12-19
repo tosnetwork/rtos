@@ -11,7 +11,7 @@ use base64::Engine;
 use clap::{Args, Subcommand};
 use common::app_config::AppConfig;
 use control_client::{
-    client_adnl::{ControlClientAdnl, VerifiedLiteAnswer},
+    client_adnl::{ControlClientAdnl, LiteAnswer},
     client_api::Account,
 };
 use rtos_block::{BlockIdExt, GetRepresentationHash, ShardIdent, Transaction, UInt256};
@@ -178,7 +178,7 @@ fn transaction_json(
     }))
 }
 
-fn keep_raw<T>(answer: &VerifiedLiteAnswer<T>, path: Option<&Path>) -> anyhow::Result<()> {
+fn keep_raw<T>(answer: &LiteAnswer<T>, path: Option<&Path>) -> anyhow::Result<()> {
     if let Some(path) = path {
         std::fs::write(path, &answer.raw)
             .with_context(|| format!("cannot write the answer bytes to {}", path.display()))?;
@@ -221,7 +221,8 @@ impl LiteCmd {
                 serde_json::json!({
                     "reference": block_text(&reference),
                     "address": address,
-                    "account": account_json(&answer.value),
+                    "account": account_json(answer.value.value()),
+                    "level": answer.value.level().to_string(),
                     "answer_bytes": answer.raw.len(),
                 })
             }
@@ -231,7 +232,8 @@ impl LiteCmd {
                 keep_raw(&answer, raw.as_deref())?;
                 serde_json::json!({
                     "address": address,
-                    "transaction": transaction_json(&block, &answer.value)?,
+                    "transaction": transaction_json(&block, answer.value.value())?,
+                    "level": answer.value.level().to_string(),
                     "answer_bytes": answer.raw.len(),
                 })
             }
@@ -242,12 +244,20 @@ impl LiteCmd {
                 keep_raw(&answer, raw.as_deref())?;
                 let list = answer
                     .value
+                    .value()
                     .iter()
-                    .map(|(block, transaction)| transaction_json(block, transaction))
+                    .map(|entry| {
+                        Ok(serde_json::json!({
+                            "transaction":
+                                transaction_json(entry.claimed_block.value(), &entry.transaction)?,
+                            "block_level": entry.claimed_block.level().to_string(),
+                        }))
+                    })
                     .collect::<anyhow::Result<Vec<_>>>()?;
                 serde_json::json!({
                     "address": address,
                     "transactions": list,
+                    "level": answer.value.level().to_string(),
                     "answer_bytes": answer.raw.len(),
                 })
             }
@@ -257,6 +267,7 @@ impl LiteCmd {
                 keep_raw(&answer, raw.as_deref())?;
                 let values = answer
                     .value
+                    .value()
                     .iter()
                     .map(|(param, value)| {
                         let value = match value {
@@ -270,6 +281,7 @@ impl LiteCmd {
                 serde_json::json!({
                     "reference": block_text(&reference),
                     "params": values,
+                    "level": answer.value.level().to_string(),
                     "answer_bytes": answer.raw.len(),
                 })
             }
