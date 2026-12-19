@@ -545,3 +545,427 @@ fn quorum_shapes_have_the_documented_boundaries() {
     check(&[7, 4, 3, 3, 3], &[1, 2, 3, 4], false);
     assert!(rtos_block::has_quorum(14, 21) && !rtos_block::has_quorum(13, 21));
 }
+
+// ---------------------------------------------------------------------------
+// Native differential: the reference verifier's verdict on the same bytes
+// ---------------------------------------------------------------------------
+//
+// `data/certificate-quorum-native.json` holds wire certificates built from
+// the matrix above and the verdict `Certificate<Vote>::from_tl` of the pinned
+// reference gives each (ci/conformance/simplex_certificate_reference.py).
+// Signing is hedged, so the fixture keeps the signature bytes; each case
+// names its committee, vote and signature entries, and the SHA-256 of the
+// certificate bytes the reference judged. The replay rebuilds exactly those
+// bytes, checks the digest, and requires the Rust verdict to equal the
+// reference verdict.
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const NATIVE_FIXTURE: &str = include_str!("data/certificate-quorum-native.json");
+
+/// Shapes whose foreign-slot, foreign-block and next-session signatures are
+/// also judged by the reference; the other shapes reuse the shared pool only.
+const NATIVE_FOREIGN_SHAPES: [&str; 3] = ["four equal", "blocking third", "elector scale"];
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct NativeMember {
+    algorithm_id: u16,
+    public_key: String,
+    key_id: String,
+    weight: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct NativeCommittee {
+    tag: u8,
+    weights: Vec<u64>,
+    catchain_seqno: u32,
+    session: String,
+    members: Vec<NativeMember>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct NativeEntry {
+    who: i32,
+    signature: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mutation: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct NativeCase {
+    name: String,
+    committee: String,
+    role: String,
+    slot: u32,
+    hash: u8,
+    signatures: Vec<NativeEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    certificate_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+struct NativeFixture {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reference_commit: Option<String>,
+    committees: BTreeMap<String, NativeCommittee>,
+    signatures: Vec<String>,
+    cases: Vec<NativeCase>,
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Notarize => "notarize",
+        Role::Finalize => "finalize",
+        Role::Skip => "skip",
+    }
+}
+
+fn role_from_name(name: &str) -> Role {
+    match name {
+        "notarize" => Role::Notarize,
+        "finalize" => Role::Finalize,
+        "skip" => Role::Skip,
+        other => panic!("unknown role {other}"),
+    }
+}
+
+fn native_committee(tag: u8, weights: &[u64], catchain_seqno: u32) -> NativeCommittee {
+    let committee = make_committee(tag, weights);
+    let runtime = runtime_with_committee(
+        committee.members.clone(),
+        ShardIdent::masterchain(),
+        catchain_seqno,
+    );
+    let members = committee
+        .stores
+        .iter()
+        .zip(weights)
+        .map(|(store, weight)| {
+            let key = store.consensus_key();
+            NativeMember {
+                algorithm_id: key.algorithm_id,
+                public_key: hex::encode(&key.public_key),
+                key_id: hex::encode(key.key_id.as_slice()),
+                weight: *weight,
+            }
+        })
+        .collect();
+    NativeCommittee {
+        tag,
+        weights: weights.to_vec(),
+        catchain_seqno,
+        session: hex::encode(runtime.session_id().as_slice()),
+        members,
+    }
+}
+
+/// Collects signatures into the shared pool and cases into the fixture.
+struct NativeBuilder {
+    fixture: NativeFixture,
+}
+
+impl NativeBuilder {
+    fn pool(&mut self, signatures: &[Vec<u8>]) -> Vec<usize> {
+        signatures
+            .iter()
+            .map(|signature| {
+                self.fixture
+                    .signatures
+                    .push(base64::engine::general_purpose::STANDARD.encode(signature));
+                self.fixture.signatures.len() - 1
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn case(
+        &mut self,
+        name: String,
+        committee: &str,
+        role: Role,
+        slot: u32,
+        hash: u8,
+        signatures: Vec<NativeEntry>,
+    ) {
+        self.fixture.cases.push(NativeCase {
+            name: name.replace(' ', "-"),
+            committee: committee.to_owned(),
+            role: role_name(role).to_owned(),
+            slot,
+            hash,
+            signatures,
+            certificate_sha256: None,
+            native: None,
+        });
+    }
+}
+
+fn entries(pool: &[usize], signers: &[usize]) -> Vec<NativeEntry> {
+    signers
+        .iter()
+        .map(|&i| NativeEntry { who: i as i32, signature: pool[i], mutation: None })
+        .collect()
+}
+
+/// The cases the reference judges: every subset in both orders, and every
+/// malformed and rotated variant of the wire matrix.
+fn native_cases() -> NativeFixture {
+    let mut builder = NativeBuilder {
+        fixture: NativeFixture {
+            reference_commit: None,
+            committees: BTreeMap::new(),
+            signatures: Vec::new(),
+            cases: Vec::new(),
+        },
+    };
+    for (name, weights) in shapes() {
+        let base = name.to_owned();
+        let next = format!("{name}/next session");
+        let other = format!("{name}/other committee");
+        builder.fixture.committees.insert(base.clone(), native_committee(0x31, &weights, 7));
+        builder.fixture.committees.insert(next.clone(), native_committee(0x31, &weights, 8));
+        builder.fixture.committees.insert(other.clone(), native_committee(0x52, &weights, 7));
+        let committee = make_committee(0x31, &weights);
+        let session =
+            UInt256::from_slice(&hex::decode(&builder.fixture.committees[&base].session).unwrap());
+        let next_session =
+            UInt256::from_slice(&hex::decode(&builder.fixture.committees[&next].session).unwrap());
+        let n = weights.len();
+        let everyone: Vec<usize> = (0..n).collect();
+        let minimal = minimal_quorum(&committee);
+        let hash = UInt256::from([0x42; 32]);
+
+        let mut own = BTreeMap::new();
+        for role in ROLES {
+            let signatures = sign_all(&committee, &session, &unsigned(role, SLOT, &hash));
+            own.insert(role_name(role), builder.pool(&signatures));
+        }
+        for role in ROLES {
+            let pool = own[role_name(role)].clone();
+            let label = |case: &str| format!("{name}/{}/{case}", role_name(role));
+            for signers in subsets(n) {
+                let mut reversed = signers.clone();
+                reversed.reverse();
+                for (order, tag) in [(&signers, "asc"), (&reversed, "desc")] {
+                    let set: Vec<String> = order.iter().map(|i| i.to_string()).collect();
+                    builder.case(
+                        label(&format!("subset-{tag}-[{}]", set.join(","))),
+                        &base,
+                        role,
+                        SLOT,
+                        0x42,
+                        entries(&pool, order),
+                    );
+                }
+            }
+            let mut duplicate = entries(&pool, &minimal);
+            duplicate.push(duplicate[0].clone());
+            builder.case(label("duplicate"), &base, role, SLOT, 0x42, duplicate);
+            for who in [n as i32, i32::MAX, -1] {
+                let mut bad = entries(&pool, &everyone);
+                bad.push(NativeEntry { who, signature: pool[0], mutation: None });
+                builder.case(label(&format!("index-{who}")), &base, role, SLOT, 0x42, bad);
+            }
+            for position in 0..n {
+                for mutation in ["flip0", "empty"] {
+                    let mut bad = entries(&pool, &everyone);
+                    bad[position].mutation = Some(mutation.to_owned());
+                    builder.case(
+                        label(&format!("{mutation}-{position}")),
+                        &base,
+                        role,
+                        SLOT,
+                        0x42,
+                        bad,
+                    );
+                }
+            }
+            for foreign in ROLES.into_iter().filter(|other| *other != role) {
+                let signed = entries(&own[role_name(foreign)], &everyone);
+                builder.case(
+                    label(&format!("signed-as-{}", role_name(foreign))),
+                    &base,
+                    role,
+                    SLOT,
+                    0x42,
+                    signed,
+                );
+            }
+            builder.case(
+                label("full/next-session"),
+                &next,
+                role,
+                SLOT,
+                0x42,
+                entries(&pool, &everyone),
+            );
+            builder.case(
+                label("full/other-committee"),
+                &other,
+                role,
+                SLOT,
+                0x42,
+                entries(&pool, &everyone),
+            );
+
+            if NATIVE_FOREIGN_SHAPES.contains(&name) {
+                let other_slot = sign_all(&committee, &session, &unsigned(role, SLOT + 1, &hash));
+                let other_slot = builder.pool(&other_slot);
+                builder.case(
+                    label("signed-for-another-slot"),
+                    &base,
+                    role,
+                    SLOT,
+                    0x42,
+                    entries(&other_slot, &everyone),
+                );
+                if role != Role::Skip {
+                    let other_block = sign_all(
+                        &committee,
+                        &session,
+                        &unsigned(role, SLOT, &UInt256::from([0x43; 32])),
+                    );
+                    let other_block = builder.pool(&other_block);
+                    builder.case(
+                        label("signed-for-another-block"),
+                        &base,
+                        role,
+                        SLOT,
+                        0x42,
+                        entries(&other_block, &everyone),
+                    );
+                }
+                let next_signatures =
+                    sign_all(&committee, &next_session, &unsigned(role, SLOT, &hash));
+                let next_signatures = builder.pool(&next_signatures);
+                builder.case(
+                    label("own-next-session"),
+                    &next,
+                    role,
+                    SLOT,
+                    0x42,
+                    entries(&next_signatures, &everyone),
+                );
+                builder.case(
+                    label("next-session-certificate"),
+                    &base,
+                    role,
+                    SLOT,
+                    0x42,
+                    entries(&next_signatures, &everyone),
+                );
+            }
+        }
+    }
+    builder.fixture
+}
+
+/// The wire certificate a case names, exactly as the reference received it.
+fn materialize(fixture: &NativeFixture, case: &NativeCase) -> CertificateBoxed {
+    let vote = unsigned(role_from_name(&case.role), case.slot, &UInt256::from([case.hash; 32]));
+    let signatures: Vec<(i32, Vec<u8>)> = case
+        .signatures
+        .iter()
+        .map(|entry| {
+            let mut signature = base64::engine::general_purpose::STANDARD
+                .decode(&fixture.signatures[entry.signature])
+                .unwrap();
+            match entry.mutation.as_deref() {
+                None => {}
+                Some("flip0") => signature[0] ^= 1,
+                Some("empty") => signature.clear(),
+                Some(other) => panic!("unknown mutation {other}"),
+            }
+            (entry.who, signature)
+        })
+        .collect();
+    certificate(&vote, &signatures)
+}
+
+/// Writes the cases and the reference probe input when
+/// `RTOS_NATIVE_CERTIFICATE_CASES` names a new directory. Run by
+/// ci/conformance/simplex_certificate_reference.py.
+#[test]
+#[ignore]
+fn generate_native_certificate_cases() {
+    let Some(dir) = std::env::var_os("RTOS_NATIVE_CERTIFICATE_CASES") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir(&dir).unwrap();
+    let fixture = native_cases();
+    let mut input = String::new();
+    for case in &fixture.cases {
+        let committee = &fixture.committees[&case.committee];
+        let bytes = rtos_api::serialize_boxed(&materialize(&fixture, case)).unwrap();
+        input.push_str(&format!("case {}\nsession {}\n", case.name, committee.session));
+        for member in &committee.members {
+            input.push_str(&format!(
+                "member {} {} {} {}\n",
+                member.algorithm_id, member.public_key, member.key_id, member.weight
+            ));
+        }
+        input.push_str(&format!("cert {}\nend\n", hex::encode(bytes)));
+    }
+    std::fs::write(dir.join("probe-input.txt"), input).unwrap();
+    std::fs::write(dir.join("cases.json"), serde_json::to_string_pretty(&fixture).unwrap())
+        .unwrap();
+}
+
+#[test]
+fn wire_certificate_verdicts_match_the_reference_verifier() {
+    let fixture: NativeFixture = serde_json::from_str(NATIVE_FIXTURE).unwrap();
+    assert_eq!(
+        fixture.reference_commit.as_deref(),
+        Some(include_str!("../../../../ci/conformance/VECTOR_REFERENCE").trim())
+    );
+    // Every committee is the one the matrix builds: same keys, same session.
+    let mut runtimes = BTreeMap::new();
+    for (name, committee) in &fixture.committees {
+        let rebuilt = native_committee(committee.tag, &committee.weights, committee.catchain_seqno);
+        assert_eq!(&rebuilt, committee, "committee {name}");
+        let members = make_committee(committee.tag, &committee.weights).members;
+        runtimes.insert(
+            name.clone(),
+            runtime_with_committee(members, ShardIdent::masterchain(), committee.catchain_seqno),
+        );
+    }
+    let (mut accepted, mut refused) = (0usize, 0usize);
+    for case in &fixture.cases {
+        let certificate = materialize(&fixture, case);
+        let bytes = rtos_api::serialize_boxed(&certificate).unwrap();
+        assert_eq!(
+            Some(hex::encode(rtos_block::sha256_digest(&bytes))),
+            case.certificate_sha256,
+            "{}: bytes differ from those the reference judged",
+            case.name
+        );
+        let native = match case.native.as_deref() {
+            Some("accept") => true,
+            Some(verdict) if verdict.starts_with("refuse") => false,
+            other => panic!("{}: no reference verdict ({other:?})", case.name),
+        };
+        assert_eq!(
+            accepts(&runtimes[&case.committee], &certificate),
+            native,
+            "{}: Rust verdict differs from the reference ({:?})",
+            case.name,
+            case.native
+        );
+        if native {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The fixture covers the whole case list the matrix defines, in order.
+    let names: Vec<String> = fixture.cases.iter().map(|case| case.name.clone()).collect();
+    let expected: Vec<String> = native_cases().cases.into_iter().map(|case| case.name).collect();
+    assert_eq!(names, expected, "fixture case list differs from the matrix");
+    assert!(accepted > 0 && refused > 0, "accepted {accepted} refused {refused}");
+}
