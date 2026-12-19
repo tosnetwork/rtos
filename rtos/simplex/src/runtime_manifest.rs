@@ -9,7 +9,7 @@ use std::{
 };
 
 pub(crate) struct RuntimeManifest {
-    _locked: File,
+    _locked: crate::owner_lock::OwnedLock,
 }
 impl RuntimeManifest {
     fn bytes(runtime: &AuthenticatedSessionRuntime) -> Result<Vec<u8>> {
@@ -56,8 +56,11 @@ impl RuntimeManifest {
             true
         };
         let path = directory.join("session-runtime.json");
-        let mut file = OpenOptions::new().read(true).write(true).create_new(fresh).open(&path)?;
-        file.try_lock().map_err(|e| error!("Session runtime namespace already owned: {e}"))?;
+        let mut owned = crate::owner_lock::try_own(
+            OpenOptions::new().read(true).write(true).create_new(fresh).open(&path)?,
+        )?
+        .ok_or_else(|| error!("Session runtime namespace already owned"))?;
+        let file = owned.file_mut();
         if fresh {
             file.write_all(&expected)?;
             file.sync_all()?;
@@ -72,12 +75,12 @@ impl RuntimeManifest {
                 fail!("Durable runtime database is missing; implicit empty recovery is forbidden");
             }
             let mut bytes = Vec::new();
-            (&mut file).take((1 << 20) + 1).read_to_end(&mut bytes)?;
+            file.take((1 << 20) + 1).read_to_end(&mut bytes)?;
             if bytes != expected {
                 fail!("Durable session runtime binding mismatch");
             }
         }
-        Ok(Self { _locked: file })
+        Ok(Self { _locked: owned })
     }
     /// Locks an existing namespace for retirement preparation without ever
     /// provisioning: a missing or symlinked manifest or database is refused.
@@ -106,12 +109,10 @@ impl RuntimeManifest {
             }
             Err(e) => return Err(failed(e)),
         }
-        let mut file = File::open(&path).map_err(failed)?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Err(RetirementRefusal::Busy),
-            Err(e) => return Err(failed(e)),
-        }
+        let mut owned = crate::owner_lock::try_own(File::open(&path).map_err(failed)?)
+            .map_err(failed)?
+            .ok_or(RetirementRefusal::Busy)?;
+        let file = owned.file_mut();
         let database = directory.join(runtime.session_id().to_hex_string());
         existing_directory(&database)?;
         let current = database.join("CURRENT");
@@ -129,11 +130,11 @@ impl RuntimeManifest {
         }
         charge.read(Bucket::Manifest, usize::try_from(length).map_err(failed)?)?;
         let mut bytes = Vec::new();
-        (&mut file).take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes).map_err(failed)?;
+        file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes).map_err(failed)?;
         if bytes != expected {
             return Err(RetirementRefusal::Manifest("runtime binding mismatch".into()));
         }
-        Ok((Self { _locked: file }, rtos_block::UInt256::calc_file_hash(&bytes)))
+        Ok((Self { _locked: owned }, rtos_block::UInt256::calc_file_hash(&bytes)))
     }
     /// The namespace of a validator that signs with its custody signer, as the
     /// reference node opens its consensus database: an existing namespace is
