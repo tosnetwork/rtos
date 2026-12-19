@@ -10,8 +10,8 @@
 use crate::commands::{
     rtosctl::{
         auth_cmd::AuthCmd, automation_cmd::AutomationCmd, config_cmd::ConfigCmd,
-        deploy_cmd::DeployCmd, key_cmd::KeyCmd, service_api_cmd::ApiCmd, service_cmd::ServiceCmd,
-        vote_cmd::VoteCmd,
+        deploy_cmd::DeployCmd, key_cmd::KeyCmd, lite_cmd::LiteCmd, service_api_cmd::ApiCmd,
+        service_cmd::ServiceCmd, vote_cmd::VoteCmd,
     },
     ton_http_api::get_config_param_cmd::GetConfigParamCmd,
 };
@@ -39,6 +39,9 @@ pub enum Commands {
     // Key management
     #[command(name = "key")]
     Key(KeyCmd),
+    // Proof-checked lite queries at a trusted block
+    #[command(name = "lite")]
+    Lite(LiteCmd),
     // Start as service
     #[command(name = "service")]
     Service(ServiceCmd),

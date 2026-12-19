@@ -402,12 +402,29 @@ impl ControlClientAdnl {
     }
 }
 
+/// A verified lite answer together with the exact answer bytes the node sent,
+/// in the network wire profile, so that another verifier can check the same
+/// reply.
+#[derive(Debug, Clone)]
+pub struct VerifiedLiteAnswer<T> {
+    pub value: T,
+    pub raw: Vec<u8>,
+}
+
 /// Account, configuration and message queries go to the node's lite-server
 /// path on the control port: a `liteServer.query` whose function and answer
 /// are encoded in the network wire profile, as the reference engine and its
 /// lite-server clients exchange them.
 impl ControlClientAdnl {
     async fn lite_query<Q, A>(&mut self, function: &Q) -> anyhow::Result<A>
+    where
+        Q: rtos_api::BoxedSerialize + std::fmt::Debug,
+        A: rtos_api::AnyBoxedSerialize,
+    {
+        Ok(self.lite_query_raw(function).await?.0)
+    }
+
+    async fn lite_query_raw<Q, A>(&mut self, function: &Q) -> anyhow::Result<(A, Vec<u8>)>
     where
         Q: rtos_api::BoxedSerialize + std::fmt::Debug,
         A: rtos_api::AnyBoxedSerialize,
@@ -437,7 +454,7 @@ impl ControlClientAdnl {
             }
             Err(object) => object,
         };
-        downcast::<A>(object)
+        Ok((downcast::<A>(object)?, answer))
     }
 
     async fn last_masterchain_block(&mut self) -> anyhow::Result<BlockIdExt> {
@@ -447,17 +464,125 @@ impl ControlClientAdnl {
     }
 
     async fn lite_account_state(&mut self, address: &str) -> anyhow::Result<Account> {
+        let reference = self.last_masterchain_block().await?;
+        Ok(self.account_state_at(&reference, address).await?.value)
+    }
+
+    /// The state of the account at `address` in the masterchain block
+    /// `reference`, which the caller already trusts, such as a historical
+    /// block from an authenticated archive. The account is accepted only from
+    /// the proofs bound to `reference`, as for the latest block.
+    pub async fn account_state_at(
+        &mut self,
+        reference: &BlockIdExt,
+        address: &str,
+    ) -> anyhow::Result<VerifiedLiteAnswer<Account>> {
+        anyhow::ensure!(
+            reference.shard().is_masterchain(),
+            "the reference block {reference} is not a masterchain block"
+        );
         let address = MsgAddressInt::from_str(address)
             .map_err(|e| anyhow::anyhow!("bad account address {address}: {e}"))?;
-        let reference = self.last_masterchain_block().await?;
-        let id = reference.clone();
         let account = ton::lite_server::accountid::AccountId {
             workchain: address.workchain_id(),
             id: UInt256::from_slice(&address.address().get_bytestring(0)),
         };
-        let query = ton::rpc::lite_server::GetAccountState { id, account };
-        let state: ton::lite_server::AccountState = self.lite_query(&query).await?;
-        account_from_lite_state(&address, &reference, &state.only())
+        let query = ton::rpc::lite_server::GetAccountState { id: reference.clone(), account };
+        let (state, raw): (ton::lite_server::AccountState, _) = self.lite_query_raw(&query).await?;
+        let value = account_from_lite_state(&address, reference, &state.only())?;
+        Ok(VerifiedLiteAnswer { value, raw })
+    }
+
+    /// The configuration parameters `params` of the masterchain block
+    /// `reference`, which the caller already trusts, each `None` when the
+    /// proven configuration holds no such parameter. Every value comes from
+    /// the configuration proof bound to `reference`.
+    pub async fn config_params_at(
+        &mut self,
+        reference: &BlockIdExt,
+        params: &[u32],
+    ) -> anyhow::Result<VerifiedLiteAnswer<Vec<(u32, Option<Vec<u8>>)>>> {
+        anyhow::ensure!(
+            reference.shard().is_masterchain(),
+            "the reference block {reference} is not a masterchain block"
+        );
+        anyhow::ensure!(!params.is_empty(), "no configuration parameter was requested");
+        let param_list = params
+            .iter()
+            .map(|param| {
+                i32::try_from(*param).map_err(|_| anyhow::anyhow!("id value does not fit into i32"))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let query =
+            ton::rpc::lite_server::GetConfigParams { mode: 0, id: reference.clone(), param_list };
+        let (info, raw): (ton::lite_server::ConfigInfo, _) = self.lite_query_raw(&query).await?;
+        let value = config_params_from_proof(reference, &info.only(), params)?;
+        Ok(VerifiedLiteAnswer { value, raw })
+    }
+
+    /// The transaction of the account at `address` with logical time `lt` in
+    /// `block`, which the caller already trusts. The transaction is accepted
+    /// only from the block proof bound to `block`; an answer without a
+    /// transaction is an error, never a proven absence.
+    pub async fn transaction_at(
+        &mut self,
+        block: &BlockIdExt,
+        address: &str,
+        lt: u64,
+    ) -> anyhow::Result<VerifiedLiteAnswer<rtos_block::Transaction>> {
+        let address = MsgAddressInt::from_str(address)
+            .map_err(|e| anyhow::anyhow!("bad account address {address}: {e}"))?;
+        anyhow::ensure!(
+            block.shard().contains_address(&address)?,
+            "block {block} cannot hold account {address}"
+        );
+        let account = ton::lite_server::accountid::AccountId {
+            workchain: address.workchain_id(),
+            id: UInt256::from_slice(&address.address().get_bytestring(0)),
+        };
+        let lt_wire =
+            i64::try_from(lt).map_err(|_| anyhow::anyhow!("logical time {lt} is out of range"))?;
+        let query =
+            ton::rpc::lite_server::GetOneTransaction { id: block.clone(), account, lt: lt_wire };
+        let (info, raw): (ton::lite_server::TransactionInfo, _) =
+            self.lite_query_raw(&query).await?;
+        let value = transaction_from_proof(block, &address, lt, &info.only())?;
+        Ok(VerifiedLiteAnswer { value, raw })
+    }
+
+    /// Up to `count` transactions of the account at `address`, newest first,
+    /// starting from the transaction with logical time `lt` and hash `hash`,
+    /// which the caller already trusts, for example from a proven account
+    /// state. Every transaction must be the one its successor names, so the
+    /// whole list is bound to the starting hash.
+    pub async fn transactions_from(
+        &mut self,
+        address: &str,
+        lt: u64,
+        hash: &UInt256,
+        count: u32,
+    ) -> anyhow::Result<VerifiedLiteAnswer<Vec<(BlockIdExt, rtos_block::Transaction)>>> {
+        anyhow::ensure!(count > 0, "at least one transaction must be requested");
+        let address = MsgAddressInt::from_str(address)
+            .map_err(|e| anyhow::anyhow!("bad account address {address}: {e}"))?;
+        let account = ton::lite_server::accountid::AccountId {
+            workchain: address.workchain_id(),
+            id: UInt256::from_slice(&address.address().get_bytestring(0)),
+        };
+        let lt_wire =
+            i64::try_from(lt).map_err(|_| anyhow::anyhow!("logical time {lt} is out of range"))?;
+        let count_wire =
+            i32::try_from(count).map_err(|_| anyhow::anyhow!("count {count} is out of range"))?;
+        let query = ton::rpc::lite_server::GetTransactions {
+            count: count_wire,
+            account,
+            lt: lt_wire,
+            hash: hash.clone(),
+        };
+        let (list, raw): (ton::lite_server::TransactionList, _) =
+            self.lite_query_raw(&query).await?;
+        let value = transactions_from_chain(&address, lt, hash, count, &list.only())?;
+        Ok(VerifiedLiteAnswer { value, raw })
     }
 
     async fn lite_config(
@@ -524,6 +649,106 @@ fn proven_state(
         "the state proof is not a proof of the block's state"
     );
     proof.virtualize()
+}
+
+/// The transaction a `liteServer.transactionInfo` answer proves for the
+/// account `address` at logical time `lt` in `block`: the proof must be a
+/// Merkle proof of `block` whose header names the same shard and sequence
+/// number, and whose account block references exactly the answered
+/// transaction.
+fn transaction_from_proof(
+    block: &BlockIdExt,
+    address: &MsgAddressInt,
+    lt: u64,
+    answer: &ton::lite_server::transactioninfo::TransactionInfo,
+) -> anyhow::Result<rtos_block::Transaction> {
+    anyhow::ensure!(
+        &answer.id == block,
+        "the answer is for block {}, not the requested {block}",
+        answer.id
+    );
+    anyhow::ensure!(!answer.proof.is_empty(), "the answer carries no block proof");
+    anyhow::ensure!(
+        !answer.transaction.is_empty(),
+        "the node reports no transaction {lt} of {address} in block {block}"
+    );
+    let proof_root = rtos_block::read_single_root_boc(&answer.proof)?;
+    let proof = rtos_block::MerkleProof::construct_from_cell(proof_root)?;
+    anyhow::ensure!(proof.hash == block.root_hash, "the proof is not a proof of block {block}");
+    let header: rtos_block::Block = proof.virtualize()?;
+    let info = header.read_info()?;
+    anyhow::ensure!(
+        info.seq_no() == block.seq_no() && info.shard() == block.shard(),
+        "the proven block header names a block other than {block}"
+    );
+    let root = rtos_block::read_single_root_boc(&answer.transaction)?;
+    let transaction = rtos_block::Transaction::construct_from_cell(root)?;
+    anyhow::ensure!(
+        transaction.logical_time() == lt,
+        "the answer holds transaction {}, not the requested {lt}",
+        transaction.logical_time()
+    );
+    anyhow::ensure!(
+        transaction.account_id() == address.address(),
+        "the answer holds a transaction of another account"
+    );
+    rtos_block::check_transaction_proof(&proof, &transaction, &block.root_hash)?;
+    Ok(transaction)
+}
+
+/// The transactions a `liteServer.transactionList` answer holds, checked as a
+/// chain from the trusted starting point `lt`/`hash`: each transaction must
+/// have exactly the expected hash and logical time, belong to `address`, and
+/// come from a block of a shard that can hold the account. The next expected
+/// transaction is the one the current transaction names as its predecessor.
+fn transactions_from_chain(
+    address: &MsgAddressInt,
+    lt: u64,
+    hash: &UInt256,
+    count: u32,
+    answer: &ton::lite_server::transactionlist::TransactionList,
+) -> anyhow::Result<Vec<(BlockIdExt, rtos_block::Transaction)>> {
+    anyhow::ensure!(!answer.ids.is_empty(), "the answer holds no transaction");
+    anyhow::ensure!(
+        u32::try_from(answer.ids.len()).is_ok_and(|len| len <= count),
+        "the answer holds {} transactions, more than the requested {count}",
+        answer.ids.len()
+    );
+    let roots = rtos_block::read_boc(&answer.transactions)?.roots;
+    anyhow::ensure!(
+        roots.len() == answer.ids.len(),
+        "the answer holds {} transactions for {} block ids",
+        roots.len(),
+        answer.ids.len()
+    );
+    let account = address.address();
+    let mut expected_lt = lt;
+    let mut expected_hash = hash.clone();
+    let mut chain = Vec::with_capacity(roots.len());
+    for (block, root) in answer.ids.iter().zip(roots) {
+        anyhow::ensure!(
+            root.repr_hash() == &expected_hash,
+            "transaction {expected_lt} of the chain has a hash other than its successor names"
+        );
+        let transaction = rtos_block::Transaction::construct_from_cell(root)?;
+        anyhow::ensure!(
+            transaction.logical_time() == expected_lt,
+            "the chain holds transaction {} where {expected_lt} was expected",
+            transaction.logical_time()
+        );
+        anyhow::ensure!(
+            transaction.account_id() == account,
+            "the chain holds a transaction of another account"
+        );
+        anyhow::ensure!(
+            block.shard().contains_address(address)?,
+            "transaction {expected_lt} is attributed to block {block}, which cannot hold the account"
+        );
+        expected_lt = transaction.prev_trans_lt();
+        expected_hash = transaction.prev_trans_hash().clone();
+        chain.push((block.clone(), transaction));
+    }
+    Ok(chain)
 }
 
 fn proof_roots(bytes: &[u8], what: &str) -> anyhow::Result<Vec<Cell>> {
@@ -613,6 +838,18 @@ fn config_param_from_proof(
     info: &ton::lite_server::configinfo::ConfigInfo,
     param: u32,
 ) -> anyhow::Result<Option<Vec<u8>>> {
+    let mut values = config_params_from_proof(reference, info, &[param])?;
+    Ok(values.pop().and_then(|(_, value)| value))
+}
+
+/// Each of `params` from one configuration answer for `reference`, bound once
+/// to the reference block's state; a parameter is `None` only when the proven
+/// configuration holds no such parameter.
+fn config_params_from_proof(
+    reference: &BlockIdExt,
+    info: &ton::lite_server::configinfo::ConfigInfo,
+    params: &[u32],
+) -> anyhow::Result<Vec<(u32, Option<Vec<u8>>)>> {
     anyhow::ensure!(
         &info.id == reference,
         "the answer is for block {}, not the requested {reference}",
@@ -629,10 +866,15 @@ fn config_param_from_proof(
     let state = proven_state(&config_proof, &state_hash)?;
     let config =
         state.read_custom()?.context("the configuration proof holds no masterchain state")?.config;
-    if config.config(param)?.is_none() {
-        return Ok(None);
-    }
-    Ok(Some(rtos_block_json::serialize_config_param(&config, param)?.into_bytes()))
+    params
+        .iter()
+        .map(|&param| {
+            if config.config(param)?.is_none() {
+                return Ok((param, None));
+            }
+            Ok((param, Some(rtos_block_json::serialize_config_param(&config, param)?.into_bytes())))
+        })
+        .collect()
 }
 
 #[async_trait::async_trait]
@@ -1160,6 +1402,56 @@ mod lite_answer_tests {
         assert!(expected.contains("65536"), "{expected}");
     }
 
+    /// Several parameters read from one answer are each bound to the
+    /// reference state: present ones carry their value, absent ones are
+    /// `None`, and the whole answer is refused when it is bound to another
+    /// block or state.
+    #[test]
+    fn several_config_params_come_from_one_proof_bound_to_the_reference() {
+        let (reference, info, expected) = config_answer(true);
+        let values = config_params_from_proof(&reference, &info, &[15, 16]).unwrap();
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0].0, 15);
+        assert_eq!(values[0].1.as_deref().map(String::from_utf8_lossy), Some(expected.into()));
+        assert_eq!(values[1], (16, None));
+        let (_, other, _) = config_answer(false);
+        let error = config_params_from_proof(&other.id, &info, &[15, 16]).unwrap_err().to_string();
+        assert!(error.contains("not the requested"), "{error}");
+        let mut swapped = info.clone();
+        swapped.config_proof = other.config_proof.clone();
+        let error =
+            config_params_from_proof(&reference, &swapped, &[15, 16]).unwrap_err().to_string();
+        assert!(error.contains("not a proof of the block's state"), "{error}");
+    }
+
+    /// A historical query names a masterchain reference and at least one
+    /// parameter; anything else is refused before any request is sent.
+    #[tokio::test]
+    async fn historical_queries_require_a_masterchain_reference() {
+        use adnl::common::Timeouts;
+        use rtos_block::{Ed25519KeyOption, ZeroizingBytes};
+        let unreachable = "192.0.2.1:12345".parse().unwrap();
+        let timeouts = Timeouts::with_duration(std::time::Duration::from_secs(30));
+        let server_key = Ed25519KeyOption::<ZeroizingBytes>::generate().unwrap();
+        let config = AdnlClientConfig::new(None, unreachable, server_key, timeouts);
+        let mut client = ControlClientAdnl::new(config, 1);
+        let shard_block = account_answer(&address(), 1, true).answer.shardblk;
+        let started = std::time::Instant::now();
+        let error = client
+            .account_state_at(&shard_block, &address().to_string())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not a masterchain block"), "{error}");
+        let error = client.config_params_at(&shard_block, &[15]).await.unwrap_err().to_string();
+        assert!(error.contains("not a masterchain block"), "{error}");
+        let (reference, _, _) = config_answer(true);
+        let error = client.config_params_at(&reference, &[]).await.unwrap_err().to_string();
+        assert!(error.contains("no configuration parameter"), "{error}");
+        assert!(client.adnl.is_none(), "no connection was attempted");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
     #[test]
     fn only_a_proven_configuration_shows_a_parameter_absent() {
         let (reference, info, _) = config_answer(false);
@@ -1231,5 +1523,173 @@ mod lite_answer_tests {
         ] {
             assert!(config_param_from_proof(reference, answer, 36).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod history_answer_tests {
+    //! Answers captured from a node serving a history built by archive
+    //! import: transaction 673000001 of one workchain account from shard block
+    //! (0,4000000000000000,603), and the newest page of that account's
+    //! transaction list. Every negative case changes one part of a real
+    //! answer and keeps the rest as the node sent it.
+    use super::*;
+    use rtos_block::{BocWriter, GetRepresentationHash, ShardIdent};
+
+    const ONE_TRANSACTION: &[u8] = include_bytes!("test_data/archive_history/one_transaction.tl");
+    const TRANSACTION_PAGE: &[u8] = include_bytes!("test_data/archive_history/transaction_page.tl");
+    const ACCOUNT: &str = "0:0202A9715594F2BED466BA3463DF56E5758C391FC29F50676B727B8F17E7BE99";
+    const TRANSACTION_LT: u64 = 673_000_001;
+    const TRANSACTION_HASH: &str =
+        "963B6E8FC93D1E4ADAD2A02129D9D7BC4CDEEFD196773770407D696B6DAEA250";
+    const NEWEST_LT: u64 = 1_050_000_001;
+    const NEWEST_HASH: &str = "B82128F26AE980F8E93F2BDEBD1D2199BB89A1E339B4CF2C81859297508190F9";
+
+    fn hash(hex: &str) -> UInt256 {
+        UInt256::from_str(hex).unwrap()
+    }
+
+    fn address() -> MsgAddressInt {
+        MsgAddressInt::from_str(ACCOUNT).unwrap()
+    }
+
+    fn block_603() -> BlockIdExt {
+        BlockIdExt::with_params(
+            ShardIdent::with_tagged_prefix(0, 0x4000_0000_0000_0000).unwrap(),
+            603,
+            hash("DD37451CF7DBCF70924C5C1EF4D88A2CD6C888E2F05841D0B68BB4AF8819296B"),
+            hash("CCAC6F13C3F3D8329A4236C62EB43DC481ED5BE5085CAA9A27B7F77E85FC2159"),
+        )
+    }
+
+    fn one_transaction() -> ton::lite_server::transactioninfo::TransactionInfo {
+        let object = WireProfile::T0.deserialize(ONE_TRANSACTION).unwrap();
+        downcast::<ton::lite_server::TransactionInfo>(object).unwrap().only()
+    }
+
+    fn page() -> ton::lite_server::transactionlist::TransactionList {
+        let object = WireProfile::T0.deserialize(TRANSACTION_PAGE).unwrap();
+        downcast::<ton::lite_server::TransactionList>(object).unwrap().only()
+    }
+
+    fn boc(roots: Vec<Cell>) -> Vec<u8> {
+        BocWriter::with_roots(roots).unwrap().write_to_vec().unwrap()
+    }
+
+    #[test]
+    fn a_historical_transaction_is_accepted_from_its_block_proof() {
+        let transaction =
+            transaction_from_proof(&block_603(), &address(), TRANSACTION_LT, &one_transaction())
+                .unwrap();
+        assert_eq!(transaction.hash().unwrap(), hash(TRANSACTION_HASH));
+        assert_eq!(transaction.logical_time(), TRANSACTION_LT);
+    }
+
+    #[test]
+    fn a_transaction_answer_for_another_block_is_refused() {
+        let mut answer = one_transaction();
+        answer.id.seq_no += 1;
+        assert!(transaction_from_proof(&block_603(), &address(), TRANSACTION_LT, &answer).is_err());
+
+        // The node names the requested block, but the proof is of another one.
+        let mut other = block_603();
+        other.root_hash = hash(TRANSACTION_HASH);
+        let mut answer = one_transaction();
+        answer.id = other.clone();
+        assert!(transaction_from_proof(&other, &address(), TRANSACTION_LT, &answer).is_err());
+    }
+
+    #[test]
+    fn a_transaction_of_another_time_or_account_is_refused() {
+        let answer = one_transaction();
+        let block = block_603();
+        assert!(transaction_from_proof(&block, &address(), TRANSACTION_LT + 1, &answer).is_err());
+        let neighbour = MsgAddressInt::from_str(
+            "0:0300000000000000000000000000000000000000000000000000000000000000",
+        )
+        .unwrap();
+        assert!(block.shard().contains_address(&neighbour).unwrap());
+        assert!(transaction_from_proof(&block, &neighbour, TRANSACTION_LT, &answer).is_err());
+    }
+
+    #[test]
+    fn an_answer_without_its_transaction_or_proof_is_refused() {
+        let mut answer = one_transaction();
+        answer.transaction.clear();
+        assert!(transaction_from_proof(&block_603(), &address(), TRANSACTION_LT, &answer).is_err());
+        let mut answer = one_transaction();
+        answer.proof.clear();
+        assert!(transaction_from_proof(&block_603(), &address(), TRANSACTION_LT, &answer).is_err());
+    }
+
+    #[test]
+    fn a_transaction_the_proof_does_not_hold_is_refused() {
+        // A real transaction of the same account from another block, sent
+        // with this block's proof and claimed for its own logical time.
+        let list = page();
+        let foreign = rtos_block::read_boc(&list.transactions).unwrap().roots.remove(0);
+        let foreign_lt =
+            rtos_block::Transaction::construct_from_cell(foreign.clone()).unwrap().logical_time();
+        let mut answer = one_transaction();
+        answer.transaction = boc(vec![foreign]);
+        assert!(transaction_from_proof(&block_603(), &address(), foreign_lt, &answer).is_err());
+    }
+
+    #[test]
+    fn a_transaction_chain_is_bound_to_its_starting_hash() {
+        let chain = transactions_from_chain(&address(), NEWEST_LT, &hash(NEWEST_HASH), 16, &page())
+            .unwrap();
+        assert_eq!(chain.len(), 16);
+        assert_eq!(chain[0].1.hash().unwrap(), hash(NEWEST_HASH));
+        for pair in chain.windows(2) {
+            assert_eq!(pair[0].1.prev_trans_hash(), &pair[1].1.hash().unwrap());
+            assert_eq!(pair[0].1.prev_trans_lt(), pair[1].1.logical_time());
+            assert!(pair[0].0.shard().contains_address(&address()).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_chain_with_another_start_or_a_broken_link_is_refused() {
+        let start = hash(NEWEST_HASH);
+        assert!(
+            transactions_from_chain(&address(), NEWEST_LT, &hash(TRANSACTION_HASH), 16, &page())
+                .is_err()
+        );
+        assert!(transactions_from_chain(&address(), NEWEST_LT + 1, &start, 16, &page()).is_err());
+        assert!(transactions_from_chain(&address(), NEWEST_LT, &start, 15, &page()).is_err());
+        assert!(transactions_from_chain(&address(), NEWEST_LT, &start, 0, &page()).is_err());
+
+        // One transaction left out of the middle of the chain.
+        let mut gapped = page();
+        let mut roots = rtos_block::read_boc(&gapped.transactions).unwrap().roots;
+        roots.remove(5);
+        gapped.ids.remove(5);
+        gapped.transactions = boc(roots);
+        assert!(transactions_from_chain(&address(), NEWEST_LT, &start, 16, &gapped).is_err());
+
+        // Two neighbours swapped.
+        let mut swapped = page();
+        let mut roots = rtos_block::read_boc(&swapped.transactions).unwrap().roots;
+        roots.swap(3, 4);
+        swapped.transactions = boc(roots);
+        assert!(transactions_from_chain(&address(), NEWEST_LT, &start, 16, &swapped).is_err());
+
+        // A transaction attributed to a block of a shard that cannot hold
+        // the account.
+        let mut misplaced = page();
+        misplaced.ids[0].shard_id =
+            ShardIdent::with_tagged_prefix(0, 0xc000_0000_0000_0000).unwrap();
+        assert!(transactions_from_chain(&address(), NEWEST_LT, &start, 16, &misplaced).is_err());
+
+        // Fewer block ids than transactions.
+        let mut short = page();
+        short.ids.pop();
+        assert!(transactions_from_chain(&address(), NEWEST_LT, &start, 16, &short).is_err());
+
+        // An empty list.
+        let mut empty = page();
+        empty.ids.clear();
+        empty.transactions = boc(Vec::new());
+        assert!(transactions_from_chain(&address(), NEWEST_LT, &start, 16, &empty).is_err());
     }
 }

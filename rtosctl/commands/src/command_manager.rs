@@ -53,6 +53,11 @@ impl CommandManager {
                 cmd.run().await?;
                 Ok(None)
             }
+            // Proof-checked lite queries
+            Commands::Lite(cmd) => {
+                cmd.run().await?;
+                Ok(None)
+            }
             // Service
             Commands::Service(cmd) => Ok(Some(cmd.run(cancellation_ctx).await?)),
             // Voting
