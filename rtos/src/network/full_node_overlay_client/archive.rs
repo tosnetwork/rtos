@@ -148,6 +148,7 @@ impl FullNodeOverlayClient {
     pub(super) async fn download_demand_archive(
         &self,
         request: &adnl::common::TaggedTlObject,
+        (shard, mc_seq_no): (&ShardIdent, u32),
         workspace: Option<&Arc<ArchiveWorkspace>>,
         attempt_deadline: Option<tokio::time::Instant>,
     ) -> Result<Option<ArchiveDownload>> {
@@ -161,15 +162,24 @@ impl FullNodeOverlayClient {
             fail!("Archive request deadline expired");
         }
         let provider = if self.uses_native_archive_transport() {
-            let (peer, _) = tokio::time::timeout_at(
+            let peer = tokio::time::timeout_at(
                 deadline,
-                self.client.choose_peer(Some(&self.active_peers)),
+                self.client.choose_archive_peer(shard, mc_seq_no),
             )
             .await??;
             let peer_id = peer.id().clone();
-            self.probe_archive_provider(peer, request, deadline).await.inspect_err(|_| {
-                self.active_peers.remove(&peer_id);
-            })?
+            let provider = self
+                .probe_archive_provider(peer.clone(), request, deadline)
+                .await
+                .inspect_err(|_| {
+                    self.active_peers.remove(&peer_id);
+                })?;
+            if provider.is_none() {
+                // The reference steers the following archive requests for
+                // this range to other peers for a while.
+                peer.note_archive_miss(shard, mc_seq_no, std::time::Instant::now());
+            }
+            provider
         } else {
             let metadata = self.client.send_adnl_query(
                 request,
@@ -268,6 +278,9 @@ impl FullNodeOverlayClient {
                 let result = async {
                     let limits = archive_slice_limits();
                     if self.uses_native_archive_transport() {
+                        crate::network::heavy_request_pacer::heavy_request_pacer()
+                            .pace(peer.id())
+                            .await;
                         let raw = self
                             .query_archive_via_quic(
                                 &peer,

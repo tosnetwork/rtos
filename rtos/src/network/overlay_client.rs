@@ -691,6 +691,23 @@ impl OverlayClient {
         }
     }
 
+    /// Pick a peer for an archive request for `shard` at `seqno`, as the
+    /// reference picks an archive provider: a weighted random neighbour,
+    /// leaving out those that recently reported no archive for that range
+    /// while another neighbour remains.
+    pub async fn choose_archive_peer(
+        &self,
+        shard: &rtos_block::ShardIdent,
+        seqno: u32,
+    ) -> Result<Arc<Neighbour>> {
+        if let Some(n) = self.ctx.neighbours_manager.choose_archive_neighbour(shard, seqno) {
+            Ok(n)
+        } else {
+            tokio::time::sleep(Duration::from_millis(TIMEOUT_NO_NEIGHBOURS)).await;
+            fail!("Neighbour is not found ({} in list)", self.ctx.neighbours_manager.count())
+        }
+    }
+
     // use this function if request size and answer size < 768 bytes (send query via ADNL)
     pub async fn send_adnl_query<D: rtos_api::AnyBoxedSerialize>(
         &self,

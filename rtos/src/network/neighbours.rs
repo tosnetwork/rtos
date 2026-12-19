@@ -1,6 +1,7 @@
 use crate::types::owned_tasks::OwnedTasks;
 /*
  * RTOS project modifications (2026-10-10): project and crate naming.
+ * RTOS project modifications (2026-12-19): archive-miss hint for archive provider choice.
  * Copyright (C) 2019-2024 EverX. All Rights Reserved.
  * Modifications Copyright (C) 2025-2026 RSquad Blockchain Lab.
  *
@@ -20,7 +21,7 @@ use rtos_api::{
     ton::{rpc::ton_node::GetCapabilities, ton_node::Capabilities},
     AnyBoxedSerialize,
 };
-use rtos_block::{error, fail, KeyId, Result};
+use rtos_block::{error, fail, KeyId, Result, ShardIdent};
 use std::{
     cmp::min,
     fmt::{Display, Formatter},
@@ -47,6 +48,30 @@ enum NextBlocksBatch {
     Refused,
 }
 
+/// How long an archive miss steers archive requests away from a neighbour.
+pub(crate) const ARCHIVE_MISS_TTL: Duration = Duration::from_secs(30);
+/// Masterchain seqnos, from the missed one on, that a miss covers.
+pub(crate) const ARCHIVE_MISS_SPAN: u32 = 4096;
+
+/// A neighbour answered that it has no archive for `shard` at `first`. A node
+/// that has dropped old history usually lacks the archives just after it too,
+/// so the miss covers the next ARCHIVE_MISS_SPAN seqnos until `until`.
+#[derive(Clone, Debug)]
+pub(crate) struct ArchiveMiss {
+    shard: ShardIdent,
+    first: u32,
+    until: Instant,
+}
+
+impl ArchiveMiss {
+    pub(crate) fn covers(&self, shard: &ShardIdent, seqno: u32, now: Instant) -> bool {
+        &self.shard == shard
+            && seqno >= self.first
+            && seqno - self.first < ARCHIVE_MISS_SPAN
+            && now < self.until
+    }
+}
+
 #[derive(Debug)]
 pub struct Neighbour {
     id: Arc<KeyId>,
@@ -62,6 +87,7 @@ pub struct Neighbour {
     // One counter for every query outcome, whatever its transport: a failure
     // adds one, a success takes one off down to zero.
     unreliability: AtomicU32,
+    archive_miss: Mutex<Option<ArchiveMiss>>,
 }
 
 pub struct Neighbours {
@@ -122,7 +148,26 @@ impl Neighbour {
             all_attempts: AtomicU64::new(0),
             fail_attempts: AtomicU64::new(0),
             unreliability: AtomicU32::new(0),
+            archive_miss: Mutex::new(None),
         }
+    }
+
+    /// Records that this neighbour has no archive for `shard` at `seqno`.
+    pub(crate) fn note_archive_miss(&self, shard: &ShardIdent, seqno: u32, now: Instant) {
+        let Some(until) = now.checked_add(ARCHIVE_MISS_TTL) else {
+            return;
+        };
+        *self.archive_miss.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(ArchiveMiss { shard: shard.clone(), first: seqno, until });
+    }
+
+    /// Whether a recorded miss covers an archive request for `shard` at `seqno`.
+    pub(crate) fn archive_missed(&self, shard: &ShardIdent, seqno: u32, now: Instant) -> bool {
+        self.archive_miss
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|miss| miss.covers(shard, seqno, now))
     }
 
     pub fn unreliability(&self) -> u32 {
@@ -316,6 +361,26 @@ pub(crate) fn choose_from(
         }
     }
     best
+}
+
+/// The neighbour for an archive request for `shard` at `seqno`: the weighted
+/// choice of `choose_from`, leaving out neighbours with a miss that covers the
+/// request while another eligible neighbour has none. A miss can also mean a
+/// package not yet published, so the last eligible peers are never excluded.
+pub(crate) fn choose_archive_provider(
+    neighbours: &[Arc<Neighbour>],
+    shard: &ShardIdent,
+    seqno: u32,
+    now: Instant,
+    rng: &mut impl Rng,
+) -> Option<Arc<Neighbour>> {
+    let missed = |n: &Arc<Neighbour>| n.archive_missed(shard, seqno, now);
+    let prefer_alternatives = neighbours.iter().any(|n| is_eligible(n, (0, 0)) && !missed(n));
+    if !prefer_alternatives {
+        return choose_from(neighbours, (0, 0), rng);
+    }
+    let alternatives: Vec<_> = neighbours.iter().filter(|n| !missed(n)).cloned().collect();
+    choose_from(&alternatives, (0, 0), rng)
 }
 
 /// The neighbour a full list gives up for a new peer: its most unreliable
@@ -522,6 +587,16 @@ impl Neighbours {
 
     pub fn choose_neighbour(&self) -> Result<Option<Arc<Neighbour>>> {
         self.choose_neighbour_with_version(0, 0)
+    }
+
+    /// A neighbour for an archive request, steered by recorded archive misses.
+    pub(crate) fn choose_archive_neighbour(
+        &self,
+        shard: &ShardIdent,
+        seqno: u32,
+    ) -> Option<Arc<Neighbour>> {
+        let peers: Vec<_> = self.get_peers_iter().collect();
+        choose_archive_provider(&peers, shard, seqno, Instant::now(), &mut rand::thread_rng())
     }
 
     /// A weighted random neighbour among those advertising at least
