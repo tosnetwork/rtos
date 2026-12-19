@@ -12,6 +12,11 @@
 //! Tests that a two-node session correctly triggers the validation callback.
 //! Node 0 generates a block, Node 1 receives it and triggers on_candidate.
 
+// These suites run post-quantum custody sessions, whose validator namespaces
+// are provisioned through the integration-test-support feature:
+//   cargo test -p simplex --features integration-test-support
+#![cfg(feature = "integration-test-support")]
+
 use colored::Colorize;
 use rand::Rng;
 use rtos_block::{
@@ -33,24 +38,25 @@ use std::{
 
 include!("../../../common/src/info.rs");
 
+mod pq_support;
+
 fn session_start_args(
     shard: &ShardIdent,
     initial_block_seqno: u32,
 ) -> (Vec<BlockIdExt>, BlockIdExt) {
-    (
-        vec![BlockIdExt::with_params(
+    // The masterchain start anchor is the pinned zerostate; a masterchain
+    // session starting at seqno 1 builds on that zerostate itself.
+    let prev = if shard.is_masterchain() && initial_block_seqno <= 1 {
+        pq_support::zerostate()
+    } else {
+        BlockIdExt::with_params(
             shard.clone(),
             initial_block_seqno.saturating_sub(1),
             UInt256::default(),
             UInt256::default(),
-        )],
-        BlockIdExt::with_params(
-            ShardIdent::masterchain(),
-            0,
-            UInt256::default(),
-            UInt256::default(),
-        ),
-    )
+        )
+    };
+    (vec![prev], pq_support::zerostate())
 }
 
 /*
@@ -159,8 +165,9 @@ impl SessionListener for ValidationTestListener {
         let file_hash = UInt256::from_slice(&sha256_digest(&block_data));
         let collated_file_hash = UInt256::from_slice(&sha256_digest(&collated_data_bytes));
 
-        // root_hash can be anything (it's extracted from the TL structure)
-        let root_hash = file_hash.clone();
+        // Durable source finality checks that the block id names its body: the
+        // root hash is the body's root cell hash and the file hash its digest.
+        let root_hash = rtos_block::read_single_root_boc(&block_data).unwrap().repr_hash().clone();
 
         log::debug!(
             "ValidationTestListener[{}]::on_generate_slot: slot={}, seqno={}",
@@ -343,20 +350,17 @@ fn run_validation_test() {
     let private_key_1 =
         Ed25519KeyOption::<ZeroizingBytes>::generate().expect("Failed to generate private key 1");
 
-    let node_0 = SessionNode {
-        adnl_id: private_key_0.id().clone(),
-        public_key: private_key_0.clone(),
-        weight: 1,
-    };
-    let node_1 = SessionNode {
-        adnl_id: private_key_1.id().clone(),
-        public_key: private_key_1.clone(),
-        weight: 1,
-    };
-    let nodes = vec![node_0, node_1];
+    // Both nodes are post-quantum committee members with custodied consensus
+    // keys; their transport keys stay the ones generated above.
+    let committee = pq_support::PqCommittee::new(
+        TEST_NAME,
+        vec![private_key_0.clone(), private_key_1.clone()],
+        ShardIdent::masterchain(),
+        1,
+    );
 
     // Create overlay manager with 2 nodes
-    let overlay_manager = SessionFactory::create_in_process_overlay_manager(2);
+    let overlay_manager = pq_support::authenticated(pq_support::in_process_overlay_manager(2));
 
     // Generate session ID
     let rand_name: String = rand::thread_rng()
@@ -366,17 +370,15 @@ fn run_validation_test() {
         .collect();
     let db_path_0 = format!("{}/{}_{}_node0", DB_PATH, TEST_NAME, rand_name);
     let db_path_1 = format!("{}/{}_{}_node1", DB_PATH, TEST_NAME, rand_name);
-    let mut rng = rand::thread_rng();
-    let session_id: UInt256 = UInt256::from(rng.gen::<[u8; 32]>());
 
     // Session options - fast timing for quick test
-    let session_opts = SessionOptions {
+    let session_opts = committee.options(&SessionOptions {
         proto_version: 0,
         target_rate: Duration::from_millis(500),
         first_block_timeout: Duration::from_millis(1000),
         slots_per_leader_window: 1,
         ..Default::default()
-    };
+    });
 
     // Create listeners with tracking
     let collation_requested_0 = Arc::new(AtomicBool::new(false));
@@ -423,36 +425,28 @@ fn run_validation_test() {
     let initial_block_seqno = 1; // First block seqno=1 (seqno 0 is zerostate)
 
     // Create session for node 0 (leader for first slot)
-    let session_0 = SessionFactory::create_session(
-        &session_opts,
-        &session_id,
-        &shard,
-        nodes.clone(),
-        &private_key_0,
-        db_path_0,
-        overlay_manager.clone(),
-        Arc::downgrade(&session_listener_0),
-        None,
-        0,
-    )
-    .expect("Failed to create session 0");
+    let session_0 = committee
+        .create_session(
+            0,
+            &session_opts,
+            db_path_0,
+            overlay_manager.clone(),
+            Arc::downgrade(&session_listener_0),
+        )
+        .expect("Failed to create session 0");
     let (prev_blocks_0, min_masterchain_block_id_0) =
         session_start_args(&shard, initial_block_seqno);
     session_0.start(prev_blocks_0, min_masterchain_block_id_0);
 
-    let session_1 = SessionFactory::create_session(
-        &session_opts,
-        &session_id,
-        &shard,
-        nodes.clone(),
-        &private_key_1,
-        db_path_1,
-        overlay_manager.clone(),
-        Arc::downgrade(&session_listener_1),
-        None,
-        0,
-    )
-    .expect("Failed to create session 1");
+    let session_1 = committee
+        .create_session(
+            1,
+            &session_opts,
+            db_path_1,
+            overlay_manager.clone(),
+            Arc::downgrade(&session_listener_1),
+        )
+        .expect("Failed to create session 1");
     let (prev_blocks_1, min_masterchain_block_id_1) =
         session_start_args(&shard, initial_block_seqno);
     session_1.start(prev_blocks_1, min_masterchain_block_id_1);
