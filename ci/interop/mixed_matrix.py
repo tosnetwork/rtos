@@ -539,6 +539,7 @@ async def run(args, root, snapshot, artifacts):
     network_dir.mkdir()
     rust_nodes = []
     cpp_nodes = []
+    cpp_options = []
     endpoint_names, endpoints = [], []
     lite_configs = []
     async with Network(
@@ -663,7 +664,9 @@ async def run(args, root, snapshot, artifacts):
             if suites is not None:
                 # The isolated rehearsal starts at the frozen v17 zerostate.
                 node_args.append("--skip-key-sync")
-            await node.run(StartOptions(threads=2, verbosity=3, args=node_args))
+            options = StartOptions(threads=2, verbosity=3, args=node_args)
+            await node.run(options)
+            cpp_options.append(options)
             cpp_nodes.append(node)
             endpoint_names.append(f"cpp-{i}")
             endpoints.append("http://" + address + "/jsonRPC")
@@ -1279,10 +1282,22 @@ async def run(args, root, snapshot, artifacts):
                                 artifacts,
                                 profile,
                             )
+                        performance = None
+                        if getattr(args, "performance_window", None) is not None:
+                            from leader_window_perf import exercise_performance_window
+
+                            performance = await exercise_performance_window(
+                                args, root, cpp_nodes, cpp_options, rust_nodes, profile
+                            )
                         return {
                             **(
                                 {"role_matrix": role_matrix}
                                 if role_matrix is not None
+                                else {}
+                            ),
+                            **(
+                                {"performance_restart_recovery": performance}
+                                if performance is not None
                                 else {}
                             ),
                             **(
@@ -1675,7 +1690,10 @@ def main():
             profile.get("global_version") == 16
             or (
                 profile.get("global_version") == 17
-                and profile.get("role_matrix") is not None
+                and (
+                    profile.get("role_matrix") is not None
+                    or profile.get("performance_window") is not None
+                )
             )
         )
         or profile.get("economics") != "cpp-local-test-default"
@@ -1707,6 +1725,17 @@ def main():
     from role_matrix_fixture import role_matrix_plan
 
     args.role_matrix = role_matrix_plan(profile, args.cpp_count)
+    from leader_window_perf import performance_plan
+
+    args.performance_window = performance_plan(profile, args.cpp_count)
+    if args.performance_window is not None and not args.prepare_genesis_only and (
+        not args.verify_certificates
+        or not args.verify_workchain
+        or not args.deploy_roundtrip
+    ):
+        raise SystemExit(
+            "The performance window requires certificates, workchain states and the roundtrip load"
+        )
     from adversary_fixture import adversary_plan
 
     args.adversary_matrix = adversary_plan(profile, args.cpp_count)
@@ -1798,6 +1827,10 @@ def main():
     if args.role_matrix is not None:
         role_helper = Path(__file__).with_name("role_matrix_fixture.py")
         artifacts[str(role_helper)] = digest(role_helper)
+    if args.performance_window is not None:
+        for name in ["leader_window_perf.py", "role_matrix_fixture.py"]:
+            helper = Path(__file__).with_name(name)
+            artifacts[str(helper)] = digest(helper)
     if profile.get("threshold_fault") is not None:
         fault_helper = Path(__file__).with_name("threshold_fault_fixture.py")
         artifacts[str(fault_helper)] = digest(fault_helper)
