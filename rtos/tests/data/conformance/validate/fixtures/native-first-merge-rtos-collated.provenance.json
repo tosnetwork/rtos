@@ -1,0 +1,49 @@
+{
+  "reference_commit": "298be03e35034100f0fa155f99f80365347f639b",
+  "source_network": {
+    "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
+    "profile": "Isolated ordinary native C++ profile with global ID 130231 and ConfigParam 5 fee burning of one third. The workchain splits and merges organically at maximum depth one.",
+    "archives": {
+      "archive.00000.0_8000000000000000.pack": "1f181a7d5f33a54c8c65a5f1af2d6dc58c7882916dc1501919e15b92645e0013",
+      "archive.00000.pack": "d697f898ea01d28fe415d9f62ee0344499541dd2096dbcdd1549f61a4d7f22b7",
+      "archive.00100.0_8000000000000000.pack": "fbc6d046e17d851ea8538c4a4a84a217d2cfc9919f14b0529dcf75bc008502dc",
+      "archive.00100.pack": "cff98040df7bba8f96b9f6171b03be39f4397fa7c87e265b9270a1552bfa9cdf",
+      "basestate0.boc": "543b1e78b16c95d57f7e34b0609de216c44c1c46e3ea79f8f284d00e7301b58c",
+      "zerostate.boc": "5901de0b1015d324f0abec81d9a9eaeb10fec690d0e7eec3b3b99ff4fd17dee5"
+    },
+    "native_first_slot_block": "(0,8000000000000000,218):552978DE0BA186DE0AC38768D8CDDB73B7342F6F64AEFA345F35D684768812D5:383D67ABD9E07A0144ACB23AC84E865E6C326783258A4A8E5F46DF2C2E750EB2",
+    "note": "The native first after-merge block is Simplex slot 0 of the new shard session. Its collation deadline equals the slot start, so it processed no ordinary message although the governing MC102 exported one; the next block delivered it."
+  },
+  "full_states": {
+    "tool": "read-only native graph export (states mode) built from the pinned validate exporter of the source network commit; every state is reached by applying the archived Merkle updates from the zero states",
+    "tool_sha256": "eeafa7a49e46f88ccc5ab915d3200a8572f4002f157ac705204fc1241bf7ba81",
+    "states": [
+      "(-1,8000000000000000,98)",
+      "(-1,8000000000000000,99)",
+      "(-1,8000000000000000,102)",
+      "(0,4000000000000000,217)",
+      "(0,c000000000000000,217)"
+    ]
+  },
+  "collation": {
+    "collator": "RTOS Collator, full state update, native logical-time layout, Simplex settings from ConfigParam 30",
+    "prev": [
+      "(0,4000000000000000,217)",
+      "(0,c000000000000000,217)"
+    ],
+    "masterchain": "(-1,8000000000000000,102)",
+    "now_ms": 1796297568128,
+    "now_note": "the native collation start of the archived first-slot block",
+    "rand_seed": "0707070707070707070707070707070707070707070707070707070707070707",
+    "external_message": "te6ccgEBAgEA3wABz4gAJqcGyhMmEyOLDFcrI3culLEcszVWJzgLFuSl2V6ZgxwA7A4Qt1Bcecb8zvLyT4uNkCP0COx+4neM5otA0rz32SqiuaTFJTQx0a3kFWwcKfnnjMnSThCGFXdDu6Jy46VIcAAAAAAMAQDjSAAmpwbKEyYTI4sMVysjdy6UsRyzNVYnOAsW5KXZXpmDHQAE1ODZQmTCZHFhiuVkbuXSliOWZqrE5wFi3JS7K9MwY45iWgAAAAAAAAAAAAAAAAAAAAAAACkqJ6mQMzS5OboQNrK5M7KQMrw6Mrk3MLZA",
+    "external_note": "WalletV1 transfer of 10,000,000 nanotomis to itself with seqno 0, signed by the deterministic recipient key of the source network driver (SHA-256 of 'rtos-positive-merge-receiver-130231')",
+    "generator": "cargo test --release -p rtos --lib generate_first_merge_contexts -- --ignored, with FIRST_MERGE_CONTEXT (the native context with complete states), FIRST_MERGE_NOW_MS, FIRST_MERGE_EXTERNAL and FIRST_MERGE_OUT"
+  },
+  "mutations": {
+    "transaction_fees_plus_one": "total_fees of the last transaction of the first account plus one; the account-block augmentation is recomputed",
+    "fees_collected_plus_one": "ValueFlow fees_collected plus one",
+    "created_over_limit": "ValueFlow created and fees_collected each plus one, so only the creation reward exceeds the configured amount"
+  },
+  "creation": "conformance.py create --reference conformance-ref-cli --harness validate --family native-first-merge-rtos-collated --source replay",
+  "contexts_sha256": "5019da35b5007226be6f56791ae6fc50fc9920056dde0e35f8db9dc7a0469f88"
+}

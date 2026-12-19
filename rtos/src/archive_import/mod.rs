@@ -24,7 +24,7 @@ use crate::{
 };
 #[cfg(feature = "telemetry")]
 use crate::{collator_test_bundle::create_engine_telemetry, engine_traits::EngineTelemetry};
-use ingester::{Ingester, LastGroupState};
+use ingester::{BindingReport, Ingester, LastGroupState};
 use rtos_block::{
     error, AccountIdPrefixFull, BlockIdExt, Result, ShardIdent, UInt256, WorkchainDescr,
     MASTERCHAIN_ID, SHARD_FULL,
@@ -72,6 +72,10 @@ pub struct ImportConfig {
     pub global_config_path: PathBuf,
     pub skip_validation: bool,
     pub move_files: bool,
+    /// Optional JSON Lines file that receives every authenticated
+    /// masterchain block with its shard tops and every bound shard block
+    /// with its masterchain reference, as the import admits them.
+    pub binding_report_path: Option<PathBuf>,
 }
 
 fn read_wc_zerostates_from_config(mc_zerostate: &ShardStateStuff) -> Result<Vec<BlockIdExt>> {
@@ -412,6 +416,10 @@ pub async fn run_import(config: ImportConfig) -> Result<Arc<RocksDb>> {
     )
     .await?;
 
+    let binding_report = match &config.binding_report_path {
+        Some(path) => Some(Arc::new(BindingReport::create(path)?)),
+        None => None,
+    };
     let ingester = Ingester::new(
         archive_manager,
         block_handle_storage,
@@ -422,6 +430,7 @@ pub async fn run_import(config: ImportConfig) -> Result<Arc<RocksDb>> {
         next2_block_db,
         config.move_files,
         config.skip_validation,
+        binding_report,
     );
 
     let total = groups.len();

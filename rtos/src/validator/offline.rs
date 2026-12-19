@@ -164,3 +164,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/test_offline_v17_candidates.rs"]
 mod v17_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_first_merge.rs"]
+mod first_merge_tests;

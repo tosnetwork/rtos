@@ -58,7 +58,7 @@ fn id(v: &Value) -> BlockIdExt {
     )
 }
 
-fn request(context: &Value, blobs: &Map<String, Value>) -> Request {
+pub(super) fn request(context: &Value, blobs: &Map<String, Value>) -> Request {
     let collated = context.get("collated_data").map(|v| boc(v, blobs)).unwrap_or_default();
     let states = context["states"]
         .as_array()
