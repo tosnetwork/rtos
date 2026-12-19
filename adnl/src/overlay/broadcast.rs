@@ -50,7 +50,7 @@ use rtos_block::{base64_encode, error, fail, sha256_digest, KeyId, KeyOption, Re
 #[cfg(feature = "telemetry")]
 use std::sync::atomic::AtomicU32;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fmt::{Display, Formatter},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -199,6 +199,95 @@ pub(crate) enum OwnedBroadcast {
 
 /// Parts of one ordinary FEC broadcast that wait for its application check.
 const MAX_HELD_PARTS: usize = 4096;
+
+/// FEC broadcasts one overlay decodes at once. Each holds a decoder of up to
+/// its declared size until it completes or times out.
+pub(crate) const MAX_FEC_RECEIVES: usize = 256;
+/// Bytes the FEC broadcasts one overlay decodes may declare together.
+pub(crate) const MAX_FEC_RECEIVE_BYTES: usize = 512 << 20;
+/// One source holds at most an eighth of either budget, as the reference node
+/// divides its shared budgets, so one source cannot keep the others out.
+pub(crate) const FEC_RECEIVE_SOURCE_SHARE: usize = 8;
+
+/// The source an FEC broadcast is charged to: its signing key, or one shared
+/// bucket for every source that needs an application check, as the reference
+/// node charges every unauthorized source to one limiter.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FecReceiveSource {
+    Key([u8; 32]),
+    Unauthorized,
+}
+
+/// FEC broadcasts being decoded in one overlay: in total and per source.
+#[derive(Default)]
+pub(crate) struct FecReceiveLedger {
+    state: Mutex<FecReceiveState>,
+}
+
+#[derive(Default)]
+struct FecReceiveState {
+    receives: usize,
+    bytes: usize,
+    sources: HashMap<FecReceiveSource, (usize, usize)>,
+}
+
+impl FecReceiveLedger {
+    /// Charge a new decoder of `bytes` to `source`, unless the overlay or the
+    /// source would pass its share of `MAX_FEC_RECEIVES` or
+    /// `MAX_FEC_RECEIVE_BYTES`.
+    pub(crate) fn try_charge(
+        self: &Arc<Self>,
+        source: FecReceiveSource,
+        bytes: usize,
+    ) -> Option<FecReceiveCharge> {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let receives = state.receives.checked_add(1).filter(|n| *n <= MAX_FEC_RECEIVES)?;
+        let total = state.bytes.checked_add(bytes).filter(|n| *n <= MAX_FEC_RECEIVE_BYTES)?;
+        let (held, held_bytes) = state.sources.get(&source).copied().unwrap_or((0, 0));
+        let held =
+            held.checked_add(1).filter(|n| *n <= MAX_FEC_RECEIVES / FEC_RECEIVE_SOURCE_SHARE)?;
+        let held_bytes = held_bytes
+            .checked_add(bytes)
+            .filter(|n| *n <= MAX_FEC_RECEIVE_BYTES / FEC_RECEIVE_SOURCE_SHARE)?;
+        state.receives = receives;
+        state.bytes = total;
+        state.sources.insert(source.clone(), (held, held_bytes));
+        Some(FecReceiveCharge { ledger: self.clone(), source, bytes })
+    }
+
+    /// Decoders and declared bytes in flight, and the sources holding them.
+    #[cfg(test)]
+    pub(crate) fn usage(&self) -> (usize, usize, usize) {
+        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.receives, state.bytes, state.sources.len())
+    }
+}
+
+/// One decoder's share of its overlay's FEC receive budget, returned on drop.
+pub(crate) struct FecReceiveCharge {
+    ledger: Arc<FecReceiveLedger>,
+    source: FecReceiveSource,
+    bytes: usize,
+}
+
+impl Drop for FecReceiveCharge {
+    fn drop(&mut self) {
+        let mut state = self.ledger.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.receives = state.receives.saturating_sub(1);
+        state.bytes = state.bytes.saturating_sub(self.bytes);
+        let empty = match state.sources.get_mut(&self.source) {
+            Some((held, bytes)) => {
+                *held = held.saturating_sub(1);
+                *bytes = bytes.saturating_sub(self.bytes);
+                *held == 0
+            }
+            None => false,
+        };
+        if empty {
+            state.sources.remove(&self.source);
+        }
+    }
+}
 
 struct HeldPart {
     buf: Vec<u8>,
@@ -702,6 +791,7 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
         ctx: &BroadcastRecvContext,
         bcast_id: &BroadcastId,
         bcast: &T,
+        charge: FecReceiveCharge,
     ) -> Result<OwnedBroadcast> {
         let bcast_type = Self::broadcast_type();
         let Some(fec_type) = bcast.fec_type() else {
@@ -715,6 +805,8 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
         let src_key_id = src_key.id().clone();
         let tasks = overlay.tasks.clone();
         tasks.spawn_cancelable("overlay FEC transfer", async move {
+            // The decoder's share of the overlay's FEC budget, held while it decodes.
+            let charge = charge;
             let mut received = false;
             let mut packets = 0;
             let mut extra: Option<Vec<u8>> = None;
@@ -819,6 +911,9 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
                 }
                 break;
             }
+            // Decoding is over: completed, refused or timed out.
+            drop(decoder);
+            drop(charge);
             if received {
                 if let Some(transfer) = overlay.owned_broadcasts.get(&bcast_id_recv) {
                     if let Some(transfer) = Self::unwrap_transfer(transfer.val()) {
@@ -1140,6 +1235,23 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
             if let Some(transfer) = ctx.overlay.owned_broadcasts.get(bcast_id) {
                 break transfer;
             }
+            // A new broadcast needs a decoder: charge it to its source first.
+            let source = if verdict == BroadcastCheckResult::NeedCheck {
+                FecReceiveSource::Unauthorized
+            } else {
+                FecReceiveSource::Key(*src_key.id().data())
+            };
+            let Some(charge) = ctx.overlay.fec_receives.try_charge(source, bcast.data_size())
+            else {
+                log::debug!(
+                    target: TARGET,
+                    "{bcast_type} broadcast {} from {peer} refused: FEC receive budget of \
+                    overlay {} or of its source is full",
+                    base64_encode(bcast_id),
+                    ctx.overlay.overlay_id
+                );
+                return Ok(None);
+            };
             if !add_unbound_object_to_map(&ctx.overlay.owned_broadcasts, *bcast_id, || {
                 Ok(OwnedBroadcast::WillBeRecv(bcast_type.clone()))
             })? {
@@ -1154,7 +1266,7 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
                     base64_encode(bcast_id)
                 );
             }
-            let transfer = Self::create_transfer(ctx, bcast_id, &bcast);
+            let transfer = Self::create_transfer(ctx, bcast_id, &bcast, charge);
             if transfer.is_err() {
                 ctx.overlay.owned_broadcasts.remove(bcast_id);
             }
@@ -2882,3 +2994,7 @@ mod privacy_tests;
 #[cfg(test)]
 #[path = "broadcast_send_tests.rs"]
 mod send_tests;
+
+#[cfg(test)]
+#[path = "broadcast_fec_budget_tests.rs"]
+mod fec_budget_tests;

@@ -5036,3 +5036,67 @@ mod native_completed_churn_tests;
 
 #[path = "native_outbound_cycles_tests.rs"]
 mod native_outbound_cycles_tests;
+
+/// Legacy (v1) transfers that are opened and never finished. One peer holds
+/// at most `MAX_V1_INBOUND_PER_PEER` of them alive, each also holds a slot of
+/// `MAX_V1_INBOUND_TRANSFERS`, and the peer is served again once the
+/// abandoned ones are retired (expiry after 10 s, then the 20 s ID tail).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn legacy_inbound_transfers_are_bounded_per_peer_and_recover() {
+    use rtos_api::{ton::rldp, IntoBoxed, RldpChunk};
+    let (_reply, _packets, nodes, rldps, peers) = pair().await;
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let message = vec![7u8; 64 << 10];
+        let mut encoder = crate::RaptorqEncoder::with_data(&message, None);
+        let mut seqno = 0;
+        let symbol = encoder.encode(&mut seqno).unwrap();
+        let reverse = AdnlPeers::with_keys(peers.other().clone(), peers.local().clone());
+        let part = |n: u32| {
+            let mut id = [0u8; 32];
+            id[..4].copy_from_slice(&n.to_le_bytes());
+            id[31] = 0x11;
+            let chunk = RldpChunk {
+                transfer_id: UInt256::from(id),
+                fec_type: encoder.params().clone().into_boxed(),
+                part: 0,
+                total_size: message.len() as i64,
+                data: symbol.clone(),
+                seqno: 0,
+            };
+            serialize_boxed(&rldp::messagepart::MessagePart(chunk).into_boxed()).unwrap()
+        };
+        let per_peer = RldpNode::MAX_V1_INBOUND_PER_PEER;
+        for n in 0..(per_peer as u32 + 64) {
+            let _ = rldps[1].try_consume_custom(&part(n), &reverse).await;
+        }
+        let peer = rldps[1].get_peer(reverse.local(), reverse.other(), false, None).await.unwrap();
+        let active = peer.inbound_active.lock().unwrap().len();
+        let alive = rldps[1].v1_inbound.load(Ordering::Acquire);
+        println!("EVIDENCE rldp_v1 active_per_peer={active} alive={alive} sent={}", per_peer + 64);
+        assert_eq!(active, per_peer);
+        assert_eq!(alive, per_peer);
+        // The abandoned transfers expire; the peer may open new ones.
+        tokio::time::timeout(Duration::from_secs(45), async {
+            while !peer.inbound_active.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("abandoned legacy transfers expire");
+        let _ = rldps[1].try_consume_custom(&part(100_000), &reverse).await;
+        let active = peer.inbound_active.lock().unwrap().len();
+        let alive = rldps[1].v1_inbound.load(Ordering::Acquire);
+        println!("EVIDENCE rldp_v1 active_after_expiry_and_one_new={active} alive={alive}");
+        assert_eq!(active, 1, "the peer is served again");
+        assert_eq!(alive, 1, "every abandoned transfer returned its slot");
+    })
+    .catch_unwind()
+    .await;
+    let stopped = futures::future::join_all(nodes.iter().map(|node| node.stop_checked())).await;
+    for result in stopped {
+        result.unwrap();
+    }
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}

@@ -3726,3 +3726,68 @@ async fn send_message_admission_follows_the_last_applied_param43() -> Result<()>
     assert_eq!(send(Param43::Limits { max_size: 1 << 20, max_depth: 512 }, big).await?, (1, 1, 1));
     Ok(())
 }
+
+/// A client holds at most an eighth of the pending-query budget (four times
+/// the parallel query capacity); the next query is answered at once with a refusal.
+/// Other clients are served, and an answered query returns its share.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_pending_queries_are_bounded_per_client() -> Result<()> {
+    use rtos_api::{ton::rpc::lite_server::WaitMasterchainSeqno, Constructor};
+    let (engine, _block_tx) = WaitRegistryTestEngine::new("client_shares").await;
+    let engine = Arc::new(engine);
+    let runtime = tokio::runtime::Handle::current();
+    // Sixteen parallel queries: 64 pending queries in all, eight a client.
+    let subscriber = LiteServerQuerySubscriber::new(runtime, engine.clone(), 8, 8, 1)?;
+    let inner_query = serialize_boxed(&GetTime.into_tl_object())?;
+    let mut data = Vec::new();
+    data.extend_from_slice(&WaitMasterchainSeqno::constructor_const().to_le_bytes());
+    data.extend_from_slice(&99i32.to_le_bytes());
+    data.extend_from_slice(&400i32.to_le_bytes());
+    data.extend_from_slice(&inner_query);
+    let peers = |client: u8| {
+        AdnlPeers::with_keys(KeyId::from_data([0u8; 32]), KeyId::from_data([client; 32]))
+    };
+    // Pending (true) or answered at once (false).
+    let send = |client: u8| {
+        let subscriber = &subscriber;
+        let data = data.clone();
+        async move {
+            let query = Query { data: data.into() };
+            match subscriber.try_consume_query(query.into_tl_object(), &peers(client)).await? {
+                QueryResult::Consumed(QueryAnswer::Pending(handle)) => Ok(Some(handle)),
+                QueryResult::Consumed(QueryAnswer::Ready(Some(Answer::Object(obj)))) => {
+                    let debug = format!("{:?}", obj.object);
+                    assert!(debug.contains("651"), "refusal answer, got {debug}");
+                    Ok(None)
+                }
+                _ => fail!("unexpected answer"),
+            }
+        }
+    };
+    let mut pending = Vec::new();
+    let mut refused = 0;
+    for _ in 0..11 {
+        match send(1).await? {
+            Some(handle) => pending.push(handle),
+            None => refused += 1,
+        }
+    }
+    let other = send(2).await?;
+    let usage = subscriber.context.client_shares.usage();
+    println!(
+        "EVIDENCE liteserver client_pending={} client_refused={refused} \
+        other_client_pending={} usage={usage:?}",
+        pending.len(),
+        other.is_some()
+    );
+    assert_eq!(pending.len(), 8);
+    assert_eq!(refused, 3);
+    assert!(other.is_some(), "another client is served");
+    assert_eq!(usage, (9, 2));
+    for handle in pending.into_iter().chain(other) {
+        handle.await??;
+    }
+    assert_eq!(subscriber.context.client_shares.usage(), (0, 0));
+    assert!(send(1).await?.is_some(), "an answered query returns its share");
+    Ok(())
+}

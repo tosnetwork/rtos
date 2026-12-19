@@ -9,6 +9,7 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
+use crate::budget::SourceBudget;
 #[cfg(feature = "telemetry")]
 use crate::telemetry::{Metric, MetricBuilder, TelemetryItem, TelemetryPrinter};
 use crate::{
@@ -304,6 +305,9 @@ struct AdnlServerThread {
 }
 
 impl AdnlServerThread {
+    /// Answers one connection may have in flight before its next frame is read.
+    const MAX_PENDING_ANSWERS: usize = 64;
+
     fn get_query_print_id(query_id: &QueryId) -> String {
         format!(
             "query {:02x}{:02x}{:02x}{:02x}",
@@ -405,6 +409,7 @@ impl AdnlServerThread {
         async fn process_query(
             query: AdnlQueryMessage,
             thread: &mut AdnlServerThread,
+            pending: &mut usize,
             answer_sender: tokio::sync::mpsc::UnboundedSender<AnswerContext>,
             #[cfg(feature = "telemetry")] telemetry: &Arc<AdnlServerTelemetry>,
             #[cfg(feature = "telemetry")] processed_ok: &mut bool,
@@ -423,6 +428,7 @@ impl AdnlServerThread {
                 (Some(answer), _) => {
                     #[cfg(feature = "telemetry")]
                     let telemetry = telemetry.clone();
+                    *pending = pending.saturating_add(1);
                     tokio::spawn(async move {
                         let query_id =
                             AdnlServerThread::get_query_print_id(query.query_id.as_slice());
@@ -502,9 +508,14 @@ impl AdnlServerThread {
 
         let (answer_sender, mut answer_reader) =
             tokio::sync::mpsc::unbounded_channel::<AnswerContext>();
+        // Queries of this connection still being answered. At the limit no
+        // further frame is read until one is answered, so a client that keeps
+        // asking holds at most this many answers in flight.
+        let mut pending: usize = 0;
         loop {
             tokio::select! {
                 result = answer_reader.recv() => {
+                    pending = pending.saturating_sub(1);
                     #[cfg(feature = "telemetry")]
                     let mut processed_ok = false;
                     let result = process_delayed_answer(
@@ -530,7 +541,7 @@ impl AdnlServerThread {
                     }
                     continue;
                 }
-                result = thread.recv() => {
+                result = thread.recv(), if pending < Self::MAX_PENDING_ANSWERS => {
                     result?;
                 }
             }
@@ -551,6 +562,7 @@ impl AdnlServerThread {
                     let result = process_query(
                         query,
                         &mut thread,
+                        &mut pending,
                         answer_sender.clone(),
                         #[cfg(feature = "telemetry")]
                         &telemetry,
@@ -636,19 +648,28 @@ impl AdnlServerThread {
         stream: tokio::net::TcpStream,
         config: &AdnlServerConfig,
         subscribers: Arc<Vec<Arc<dyn Subscriber>>>,
+        connections: &Arc<SourceBudget>,
         #[cfg(feature = "telemetry")] telemetry: Arc<AdnlServerTelemetry>,
     ) {
-        let anonymous_id = match stream.peer_addr() {
-            Ok(address) => anonymous_peer_id(&address),
+        let address = match stream.peer_addr() {
+            Ok(address) => address,
             Err(error) => {
                 log::warn!(target: TARGET, "ADNL server cannot read the peer address: {error}");
                 return;
             }
         };
+        // A connection holds a slot of the server's connection budget, in
+        // total and of its source, until it closes.
+        let Some(slot) = connections.try_reserve(address, 1) else {
+            log::debug!(target: TARGET, "ADNL server refuses {address}: connection limit");
+            return;
+        };
+        let anonymous_id = anonymous_peer_id(&address);
         let stream = AdnlStream::from_stream_with_timeouts(stream, config.timeouts());
         let clients = config.clients.clone();
         let key = config.server_key.clone();
         tokio::spawn(async move {
+            let _slot = slot;
             #[cfg(feature = "telemetry")]
             telemetry.connections.fetch_add(1, Ordering::Relaxed);
             let mut metrics = AdnlServerThreadMetrics { messages: 0 };
@@ -710,6 +731,15 @@ impl AdnlServer {
     #[cfg(feature = "telemetry")]
     const PERIOD_MEASURE_NANO: u64 = 1000000000;
     const TIMEOUT_SHUTDOWN_MS: u64 = 100;
+    /// Connections one server holds at once, and the part of them one source
+    /// (an IPv4 address or an IPv6 /64) may hold: the reference external
+    /// server's 1024-connection and 64-per-source limits.
+    pub const MAX_CONNECTIONS: usize = 1024;
+    pub const MAX_CONNECTIONS_PER_SOURCE: usize = 64;
+
+    fn connection_budget() -> Arc<SourceBudget> {
+        SourceBudget::with_share(Self::MAX_CONNECTIONS, Self::MAX_CONNECTIONS_PER_SOURCE)
+    }
 
     /// Listen to connections
     pub async fn listen(
@@ -842,6 +872,7 @@ impl AdnlServer {
             .local_addr()?
             .as_socket()
             .ok_or_else(|| error!("ADNL server listener has no IP endpoint"))?;
+        let connections = Self::connection_budget();
         tokio::spawn(async move {
             loop {
                 let socket = tokio::select! {
@@ -885,6 +916,7 @@ impl AdnlServer {
                     stream,
                     &config,
                     subscribers.clone(),
+                    &connections,
                     #[cfg(feature = "telemetry")]
                     telemetry.clone(),
                 );
@@ -903,6 +935,7 @@ impl AdnlServer {
     ) -> Result<SocketAddr> {
         let listener = tokio::net::TcpListener::bind(config.address).await?;
         let local_addr = listener.local_addr()?;
+        let connections = Self::connection_budget();
         tokio::spawn(async move {
             let mut incoming =
                 tokio_stream::wrappers::TcpListenerStream::new(listener).take_until_if(tripwire);
@@ -925,6 +958,7 @@ impl AdnlServer {
                             stream,
                             &config,
                             subscribers.clone(),
+                            &connections,
                             #[cfg(feature = "telemetry")]
                             telemetry.clone(),
                         );
