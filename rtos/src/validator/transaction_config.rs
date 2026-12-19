@@ -1,9 +1,40 @@
 // Copyright 2026 TOS Blockchain Teams. SPDX-License-Identifier: GPL-3.0-only
 //! Transaction execution is governed by authenticated chain configuration.
-use rtos_block::{ConfigParams, Result};
+use rtos_block::{BlockLimits, Coins, ConfigParams, FundamentalSmcAddresses, Result, ShardIdent};
 use rtos_executor::BlockchainConfig;
 
-pub(super) fn from_chain(config: &ConfigParams, is_masterchain: bool) -> Result<BlockchainConfig> {
+/// The execution rules a block producer and a block validator both derive
+/// from the authenticated masterchain configuration, as the native
+/// `FetchConfigParams` serves both. Each rule has exactly one source here, so
+/// a missing or malformed parameter fails, or defaults, identically on both
+/// paths.
+pub(super) struct ExecutionRules {
+    /// Gas, forward and storage prices, size limits, version and capabilities.
+    pub(super) transaction: BlockchainConfig,
+    pub(super) block_limits: BlockLimits,
+    /// Fundamental smart contracts; only a masterchain block has them.
+    pub(super) special_contracts: FundamentalSmcAddresses,
+    /// The block creation fee the block's value flow must declare.
+    pub(super) creation_reward: Coins,
+}
+
+impl ExecutionRules {
+    pub(super) fn from_chain(config: &ConfigParams, shard: &ShardIdent) -> Result<Self> {
+        config.validate_local_workchain_execution(shard.workchain_id())?;
+        let is_masterchain = shard.is_masterchain();
+        let transaction = from_chain(config, is_masterchain)?;
+        let block_limits = config.block_limits(is_masterchain)?;
+        let special_contracts = if is_masterchain {
+            config.fundamental_smc_addr()?
+        } else {
+            FundamentalSmcAddresses::default()
+        };
+        let creation_reward = super::validator_utils::block_creation_reward(config, shard)?;
+        Ok(Self { transaction, block_limits, special_contracts, creation_reward })
+    }
+}
+
+fn from_chain(config: &ConfigParams, is_masterchain: bool) -> Result<BlockchainConfig> {
     BlockchainConfig::with_params_for_shard(
         config.capabilities(),
         config.global_version(),

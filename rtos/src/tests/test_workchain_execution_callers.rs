@@ -1,7 +1,8 @@
 // Copyright 2026 TOS Blockchain Teams. SPDX-License-Identifier: GPL-3.0-only
 use super::*;
 use rtos_block::{
-    BinTreeType, Block, BuilderData, ConfigParam12, IBitstring, WorkchainFormat, WorkchainFormat1,
+    BinTreeType, Block, BuilderData, ConfigParam12, ConfigParams, IBitstring, WorkchainFormat,
+    WorkchainFormat1,
 };
 
 async fn execution_bundle(kind: &str, transition: bool) -> Result<CollatorTestBundle> {
@@ -404,5 +405,194 @@ async fn execution_collator_malformed_descriptors() -> Result<()> {
         .to_string();
         assert!(error.contains(expected), "{kind}: {error}");
     }
+    Ok(())
+}
+
+/// A bundle whose zerostate configuration was changed by `edit`.
+async fn config_bundle(
+    edit: impl FnOnce(&mut ConfigParams) -> Result<()>,
+) -> Result<CollatorTestBundle> {
+    let (mut state, _, _) =
+        construct_from_file::<ShardStateUnsplit>("src/tests/static/zerostate.boc")?;
+    let mut extra = state.read_custom()?.unwrap();
+    edit(&mut extra.config)?;
+    state.write_custom(Some(&extra))?;
+    state.update_config_smc()?;
+    let file = tempfile::NamedTempFile::new()?;
+    std::fs::write(file.path(), rtos_block::write_boc(&state.serialize()?)?)?;
+    CollatorTestBundle::build_with_zero_state(
+        file.path().to_str().unwrap(),
+        &["src/tests/static/basestate0.boc"],
+    )
+    .await
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ConfigEdit {
+    Absent,
+    Malformed,
+    CreateFees,
+}
+
+fn apply_edit(config: &mut ConfigParams, index: u32, edit: ConfigEdit) -> Result<()> {
+    match edit {
+        ConfigEdit::Absent => {
+            config.config_params.remove(index.write_to_bitstring()?)?;
+            // Keep the configuration itself valid: a parameter the network
+            // declares mandatory (ConfigParam9) cannot be left out.
+            if let Some(ConfigParamEnum::ConfigParam9(mut mandatory)) = config.config(9)? {
+                mandatory.mandatory_params.remove(&index)?;
+                config.set_config(ConfigParamEnum::ConfigParam9(mandatory))?;
+            }
+        }
+        ConfigEdit::Malformed => {
+            // A value of no TL-B type the parameter admits: a single byte
+            // without the references every execution parameter's value has.
+            let value = BuilderData::with_raw(vec![0xff], 8)?.into_cell()?;
+            config.set_config(ConfigParamEnum::ConfigParamAny(index, value))?;
+        }
+        ConfigEdit::CreateFees => {
+            config.set_config(ConfigParamEnum::ConfigParam14(rtos_block::ConfigParam14 {
+                block_create_fees: rtos_block::BlockCreateFees {
+                    masterchain_block_fee: 19.into(),
+                    basechain_block_fee: 11.into(),
+                },
+            }))?;
+        }
+    }
+    Ok(())
+}
+
+/// Every execution parameter of the masterchain configuration, absent or
+/// malformed, through the real collator and the real validator. A collated
+/// block must pass validation under the same configuration; a configuration
+/// the collator refuses must be refused by the validator with the same rule,
+/// before anything specific to the candidate is checked. A default taken on
+/// one path only would make the two outcomes differ.
+#[tokio::test]
+async fn execution_rule_matrix_collator_and_validator_agree() -> Result<()> {
+    use ConfigEdit::*;
+    // (parameter, edit, Ok(creation fee, None if the zerostate's) or Err(the refusing rule))
+    let rows: &[(u32, ConfigEdit, std::result::Result<Option<u64>, &str>)] = &[
+        (5, Absent, Ok(None)),
+        (5, Malformed, Err("`#ff` while parsing `rtos_block::config_params::BurningConfig`")),
+        (14, Absent, Ok(Some(0))),
+        (14, Malformed, Err("`#ff` while parsing `rtos_block::config_params::BlockCreateFees`")),
+        (14, CreateFees, Ok(Some(19))),
+        (18, Absent, Err("Storage prices not found")),
+        (18, Malformed, Err("not enough bits to read 6 > 5")),
+        (20, Absent, Err("Gas prices not found")),
+        (20, Malformed, Err("`#ff` while parsing `rtos_block::config_params::GasLimitsPrices`")),
+        (21, Absent, Err("Gas prices not found")),
+        (21, Malformed, Err("`#ff` while parsing `rtos_block::config_params::GasLimitsPrices`")),
+        (22, Absent, Err("BlockLimits not found")),
+        (22, Malformed, Err("`#ff` while parsing `rtos_block::config_params::BlockLimits`")),
+        // ConfigParam23 is no execution rule of a masterchain block, but it
+        // is a fixed mandatory parameter: a configuration without it is
+        // refused as invalid before execution rules apply.
+        (24, Absent, Err("Forward prices not found")),
+        (24, Malformed, Err("`#ff` while parsing `rtos_block::config_params::MsgForwardPrices`")),
+        (25, Absent, Err("Forward prices not found")),
+        (25, Malformed, Err("`#ff` while parsing `rtos_block::config_params::MsgForwardPrices`")),
+        (31, Absent, Ok(None)),
+        (31, Malformed, Err("not enough references to drain")),
+        (43, Absent, Ok(None)),
+        // A malformed ConfigParam43 already stops the test bundle from
+        // loading the zerostate, before either path can read it.
+    ];
+    let baseline = Arc::new(config_bundle(|_| Ok(())).await?);
+    let (accepted, _) = collate_execution(
+        baseline.clone(),
+        ShardIdent::masterchain(),
+        baseline.index.prev_blocks.clone(),
+        true,
+    )
+    .await?;
+    let zerostate_fee =
+        Block::construct_from_bytes(&accepted.data)?.read_value_flow()?.created.coins;
+    let mut failures = Vec::new();
+    for &(index, edit, expected) in rows {
+        let row = format!("CP{index} {edit:?}");
+        let bundle = Arc::new(config_bundle(|config| apply_edit(config, index, edit)).await?);
+        let collated = collate_execution(
+            bundle.clone(),
+            ShardIdent::masterchain(),
+            bundle.index.prev_blocks.clone(),
+            false,
+        )
+        .await;
+        let observed = match collated {
+            Ok((candidate, _)) => {
+                let fee =
+                    Block::construct_from_bytes(&candidate.data)?.read_value_flow()?.created.coins;
+                let validated = validate_execution_candidate(
+                    bundle.clone(),
+                    candidate,
+                    bundle.index.prev_blocks.clone(),
+                )
+                .await;
+                let verdict = match &validated {
+                    Ok(()) => "accepted".to_owned(),
+                    Err(error) => format!("refused: {error:#}"),
+                };
+                match (expected, validated) {
+                    (Ok(expected_fee), Ok(())) => {
+                        let expected_fee =
+                            expected_fee.map_or(zerostate_fee, rtos_block::Coins::from);
+                        if fee != expected_fee {
+                            failures.push(format!("{row}: creation fee {fee}, not {expected_fee}"));
+                        }
+                    }
+                    (_, Err(error)) => failures
+                        .push(format!("{row}: validator refused the collated block: {error:#}")),
+                    (Err(rule), Ok(())) => {
+                        failures.push(format!("{row}: collated and validated, not refused: {rule}"))
+                    }
+                }
+                format!("collated, creation fee {fee} | validator: {verdict}")
+            }
+            Err(error) => {
+                let collator = format!("{error:#}");
+                // The validator reads the same masterchain state, and with it
+                // the edited configuration, for an otherwise valid block.
+                let mut substituted = config_bundle(|_| Ok(())).await?;
+                let edited = bundle.load_state(&bundle.index.last_mc_state).await?;
+                let reference = substituted.index.last_mc_state.clone();
+                let state = ShardStateStuff::from_state(
+                    reference.clone(),
+                    edited.state()?.clone(),
+                    #[cfg(feature = "telemetry")]
+                    &substituted.telemetry,
+                    &substituted.allocated,
+                )?;
+                substituted.states.insert(reference, state);
+                let substituted = Arc::new(substituted);
+                let validator = match validate_execution_candidate(
+                    substituted.clone(),
+                    accepted.clone(),
+                    substituted.index.prev_blocks.clone(),
+                )
+                .await
+                {
+                    Ok(()) => "accepted".to_owned(),
+                    Err(error) => format!("{error:#}"),
+                };
+                match expected {
+                    Ok(_) => failures.push(format!("{row}: collator refused: {collator}")),
+                    Err(rule) => {
+                        for (path, outcome) in [("collator", &collator), ("validator", &validator)]
+                        {
+                            if !outcome.contains(rule) {
+                                failures.push(format!("{row}: {path} gave {outcome}, not {rule}"));
+                            }
+                        }
+                    }
+                }
+                format!("collator: {collator} | validator: {validator}")
+            }
+        };
+        println!("{row}: {observed}");
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
     Ok(())
 }
