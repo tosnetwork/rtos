@@ -1,7 +1,7 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::validator::propagation::*;
-use adnl::PlumtreeConfig;
+use adnl::{PlumtreeConfig, PlumtreePublication};
 use consensus_common::simplex_protocol::SimplexProtocol;
 use rtos_api::{pq_finality::PqNetworkSignatureSet, WireProfile};
 use rtos_block::{
@@ -341,7 +341,7 @@ impl FullNodeOverlaysRouter {
             }
         }
         if targets.public && !no_sender {
-            let result: Result<()> = async {
+            let result: Result<PlumtreePublication> = async {
                 let client = self.overlay_client(id.shard()).await?;
                 if plumtree {
                     self.propagation_config
@@ -355,15 +355,21 @@ impl FullNodeOverlaysRouter {
                     let source = self.public_outbound_source(&client, bytes.len(), true)?;
                     client.overlay_client().broadcast_plumtree(&source, simple_id, bytes).await
                 } else {
-                    self.send_public_broadcast(&client, &tagged, PublicBroadcastKind::Block).await
+                    self.send_public_broadcast(&client, &tagged, PublicBroadcastKind::Block)
+                        .await
+                        .map(|()| PlumtreePublication::Sent)
                 }
             }
             .await;
-            outcome.record(kind, PropagationTarget::Public, status(result));
+            outcome.record(kind, PropagationTarget::Public, plumtree_status(result));
         }
         if targets.fast_sync && !no_sender {
             let receipt = if let Some(client) = self.fast_sync_overlay(id.shard()) {
-                let result: Result<()> = async {
+                let result: Result<PlumtreePublication> = async {
+                    #[cfg(test)]
+                    if self.fail_fast_sync_sends.load(Ordering::Relaxed) {
+                        rtos_block::fail!("Injected fast-sync send failure");
+                    }
                     if plumtree {
                         let signer = client
                             .propagation_signer
@@ -371,13 +377,19 @@ impl FullNodeOverlaysRouter {
                             .ok_or_else(|| error!("No fast-sync transport signer"))?;
                         client.client().broadcast_plumtree(signer, simple_id, bytes).await
                     } else if client.use_twostep() {
-                        client.send_twostep_broadcast(&tagged, 0).await
+                        client
+                            .send_twostep_broadcast(&tagged, 0)
+                            .await
+                            .map(|()| PlumtreePublication::Sent)
                     } else {
-                        client.send_broadcast(&tagged, 0, AdnlSendMethod::Fast).await
+                        client
+                            .send_broadcast(&tagged, 0, AdnlSendMethod::Fast)
+                            .await
+                            .map(|()| PlumtreePublication::Sent)
                     }
                 }
                 .await;
-                status(result)
+                plumtree_status(result)
             } else {
                 if destination.is_some() {
                     PropagationStatus::Deferred("Resolved fast-sync overlay is unavailable".into())
@@ -625,6 +637,16 @@ impl FullNodeOverlaysRouter {
     }
 }
 
+/// A Plumtree publication with no eligible receiver is complete, as the
+/// reference overlay forwards it to nobody; only a failed send is retried.
+fn plumtree_status(result: Result<PlumtreePublication>) -> PropagationStatus {
+    match result {
+        Ok(PlumtreePublication::Sent) => PropagationStatus::Sent,
+        Ok(PlumtreePublication::NoEligibleReceiver) => PropagationStatus::NoReceiver,
+        Err(error) => PropagationStatus::Failed(format!("{error:#}")),
+    }
+}
+
 pub(crate) fn failed_selected(
     kind: PropagationKind,
     targets: TargetSet,
@@ -674,6 +696,18 @@ mod tests {
     };
     fn carrier() -> BlockSignaturesSimplexPq {
         carrier_of("ordinary", "finalize")
+    }
+    #[test]
+    fn plumtree_publication_status_keeps_retry_for_real_failures() {
+        assert_eq!(plumtree_status(Ok(PlumtreePublication::Sent)), PropagationStatus::Sent);
+        assert_eq!(
+            plumtree_status(Ok(PlumtreePublication::NoEligibleReceiver)),
+            PropagationStatus::NoReceiver
+        );
+        assert!(matches!(
+            plumtree_status(Err(error!("Plumtree overlay retired during send"))),
+            PropagationStatus::Failed(reason) if reason.contains("retired during send")
+        ));
     }
     fn carrier_of(kind: &str, role: &str) -> BlockSignaturesSimplexPq {
         let data: serde_json::Value =
@@ -968,17 +1002,18 @@ mod configuration_tests {
                             b"configuration transport probe",
                         )
                         .await;
-                    let error = sent
-                        .expect_err("an isolated overlay has no outbound neighbours")
-                        .to_string();
-                    assert!(
-                        error.contains(if protocol >= 2 {
-                            "no outbound neighbour"
-                        } else {
-                            "disabled"
-                        }),
-                        "typed protocol must select actual transport activation: {error}"
-                    );
+                    // An isolated overlay has no eligible receiver: with
+                    // Plumtree active that is a completed no-op, as in the
+                    // reference; without it the transport is disabled.
+                    if protocol >= 2 {
+                        assert_eq!(
+                            sent.expect("typed protocol must activate the actual transport"),
+                            PlumtreePublication::NoEligibleReceiver
+                        );
+                    } else {
+                        let error = sent.expect_err("Plumtree is disabled").to_string();
+                        assert!(error.contains("disabled"), "{error}");
+                    }
                 }
                 if protocol == 2 && binding_mode == 0 {
                     let other = bootstrap
@@ -1016,13 +1051,18 @@ mod configuration_tests {
                         .clone()
                         .unwrap();
                     assert_ne!(signer.id(), new_signer.id());
-                    assert!(replacement
-                        .overlay_client()
-                        .broadcast_plumtree(&new_signer, Some([94; 32]), b"replacement generation")
-                        .await
-                        .expect_err("replacement still has no outbound neighbours")
-                        .to_string()
-                        .contains("no outbound neighbour"));
+                    assert_eq!(
+                        replacement
+                            .overlay_client()
+                            .broadcast_plumtree(
+                                &new_signer,
+                                Some([94; 32]),
+                                b"replacement generation"
+                            )
+                            .await
+                            .expect("replacement publishes; it still has no receiver"),
+                        PlumtreePublication::NoEligibleReceiver
+                    );
                 }
                 Ok::<_, anyhow::Error>(())
             })
