@@ -48,7 +48,8 @@ impl GetConfigParamCmd {
         let config = rpc_client
             .get_config_param(self.id)
             .await
-            .map_err(|e| anyhow::anyhow!("Failed to get config param: {}", e))?;
+            .map_err(|e| anyhow::anyhow!("Failed to get config param: {}", e))?
+            .accept_unproven();
         let mut builder = BuilderData::new();
         config.write_to_cell(&mut builder)?;
         let json_param = serialize_known_config_param(

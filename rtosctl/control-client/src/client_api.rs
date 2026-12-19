@@ -7,7 +7,7 @@
  *
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use common::serde_utils;
+use common::{auth_level::Leveled, serde_utils};
 use rtos_block::AccountStatus;
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -138,13 +138,19 @@ pub struct EngineValidatorAdnlAddress {
 
 #[async_trait::async_trait]
 pub trait ClientAPI: Send + Sync {
-    async fn get_account_state(&mut self, address: &str) -> anyhow::Result<Account>;
-    async fn get_blockchain_config(&mut self) -> anyhow::Result<BlockchainConfigInfo>;
+    /// The account, proven against the node's reported newest masterchain
+    /// block. A missing proof is an `AuthFailure::Unauthenticatable` error.
+    async fn get_account_state(&mut self, address: &str) -> anyhow::Result<Leveled<Account>>;
+    /// The two raw proofs of the full configuration, unchecked.
+    async fn get_blockchain_config(&mut self) -> anyhow::Result<Leveled<BlockchainConfigInfo>>;
+    /// The node's own engine configuration, not chain data.
     async fn get_validator_config(&mut self) -> anyhow::Result<EngineValidatorConfig>;
-    async fn get_config_param(&mut self, id: u32) -> anyhow::Result<Vec<u8>>;
+    /// The parameter, proven against the node's reported newest masterchain
+    /// block; a proven absence is an error.
+    async fn get_config_param(&mut self, id: u32) -> anyhow::Result<Leveled<Vec<u8>>>;
     /// The parameter, or `None` only when the answer proves it absent. Every
     /// other failure is an error, never `None`.
-    async fn get_config_param_opt(&mut self, id: u32) -> anyhow::Result<Option<Vec<u8>>>;
+    async fn get_config_param_opt(&mut self, id: u32) -> anyhow::Result<Leveled<Option<Vec<u8>>>>;
 
     async fn sign(&mut self, rq: &SignRq) -> anyhow::Result<Vec<u8>>;
     async fn generate_key_pair(&mut self) -> anyhow::Result<Vec<u8>>;

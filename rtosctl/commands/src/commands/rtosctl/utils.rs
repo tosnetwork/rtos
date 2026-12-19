@@ -107,7 +107,7 @@ pub const MASTER_WALLET_RESERVED_NAME: &str = "master_wallet";
 
 /// `max_stake_factor` from masterchain config param 17 as a float multiplier (e.g. `3.0`).
 pub async fn fetch_network_max_factor(rpc_client: &ClientJsonRpc) -> anyhow::Result<f32> {
-    extract_max_factor(rpc_client.get_config_param(17).await?)
+    extract_max_factor(rpc_client.get_config_param(17).await?.accept_unproven())
 }
 
 /// TOSCore nominator (two pools): slot index from `--pool-even` / `--pool-odd` (`0` = even round, `1` = odd).
@@ -248,7 +248,7 @@ pub async fn wallet_info(
     vault: Arc<SecretVault>,
 ) -> anyhow::Result<(MsgAddressInt, GetWalletInformationRes, Secret)> {
     let (wallet_address, secret) = wallet_address(wallet_cfg, vault).await?;
-    let wallet_info = rpc_client.get_wallet_information(&wallet_address).await?;
+    let wallet_info = rpc_client.get_wallet_information(&wallet_address).await?.accept_unproven();
 
     Ok((wallet_address, wallet_info, secret))
 }
@@ -330,7 +330,7 @@ pub async fn wait_for_deploy(
         if verbose {
             println!("\n{}: {}...", "Wait for deploy".bold(), address);
         }
-        let info = rpc_client.get_address_information(address).await?;
+        let info = rpc_client.get_address_information(address).await?.accept_unproven();
         let deployed = info.state == AccountState::Active;
         if deployed && verbose {
             println!("\n{}: {}", "Deployed".bold(), address);
@@ -348,7 +348,7 @@ pub async fn wait_for_seqno_change(
     max_wait: tokio::time::Duration,
 ) -> anyhow::Result<()> {
     poll_until(cancellation_ctx, max_wait, "Transaction timeout expired", async || {
-        let info = rpc_client.get_wallet_information(address).await?;
+        let info = rpc_client.get_wallet_information(address).await?.accept_unproven();
         Ok(info.seqno != initial_seqno)
     })
     .await

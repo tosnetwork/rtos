@@ -183,7 +183,11 @@ impl RuntimeConfigStore {
         rpc_client: &ClientJsonRpc,
         elections: &ElectionsConfig,
     ) -> anyhow::Result<()> {
-        match rpc_client.get_config_param(17).await.and_then(extract_max_factor) {
+        match rpc_client
+            .get_config_param(17)
+            .await
+            .and_then(|param| extract_max_factor(param.accept_unproven()))
+        {
             Ok(network_max_factor) => elections.validate(Some(network_max_factor)),
             Err(e) => {
                 tracing::warn!(
