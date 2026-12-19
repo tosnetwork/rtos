@@ -1650,6 +1650,12 @@ def main():
         help="Require a funded MC-WC-MC roundtrip with joint transaction and state proof",
     )
     parser.add_argument(
+        "--roundtrip-traffic",
+        type=int,
+        default=0,
+        help="After the roundtrip, repeat both cross-workchain transfers this many times",
+    )
+    parser.add_argument(
         "--masterchain-creator-history",
         action="store_true",
         help="Recover missed MC creators from native finality witnesses and all endpoint states",
@@ -1691,14 +1697,27 @@ def main():
         member_count != 4
         or args.cpp_count < 1
         or profile.get("global_id") != 3
-        or profile.get("global_version") != 16
+        # Version 17 is admitted only for the frozen role-matrix Genesis, so
+        # the cross-validation matrix carries real MC/WC message traffic.
+        or not (
+            profile.get("global_version") == 16
+            or (
+                profile.get("global_version") == 17
+                and profile.get("role_matrix") is not None
+            )
+        )
         or profile.get("economics") != "cpp-local-test-default"
         or not args.verify_certificates
         or not args.verify_workchain
     ):
         raise SystemExit(
-            "WC deployment requires a four-member isolated local v16 fixture and Final/full states"
+            "WC deployment requires a four-member isolated local v16 fixture "
+            "(or the v17 role matrix) and Final/full states"
         )
+    if args.roundtrip_traffic < 0 or args.roundtrip_traffic > 64 or (
+        args.roundtrip_traffic and not args.deploy_roundtrip
+    ):
+        parser.error("--roundtrip-traffic takes 0..64 and requires --deploy-roundtrip")
     require_history_scope(args, member_count)
     args.private_observer = private_observer_plan(profile)
     if args.private_observer is not None and not args.prepare_genesis_only and (

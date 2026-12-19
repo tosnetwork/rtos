@@ -886,6 +886,51 @@ received.
 The scenario does not exercise a validator-set change; old-group and observer
 permissions across a rotation use the rotation fixture.
 
+### Two-way candidate validation matrix
+
+The role matrix also admits `--deploy-roundtrip` (the only version 17 Genesis
+that does). `--roundtrip-traffic N` then repeats both transfers of the
+roundtrip N times after its proof, one confirmed send at a time: an external
+message to the MC wallet that pays the WC wallet, and an external message to
+the WC wallet that pays the MC wallet. Spread over many slots, every leader of
+both implementations includes externals and cross-workchain messages.
+
+```sh
+"$CPP_PYTHON" ci/interop/run_network_namespace.py "$CPP_PYTHON" ci/interop/mixed_matrix.py \
+  --snapshot "$CPP_SNAPSHOT" --genesis-profile ci/interop/testnet-v17-role-matrix.json \
+  --cpp-count 2 --rust-node "$RUST_NODE" --validator-preparer "$VALIDATOR_PREPARER" \
+  --block-checker "$BLOCK_CHECKER" --rust-revision "$RUST_REVISION" \
+  --verify-certificates --verify-workchain --masterchain-creator-history \
+  --deploy-roundtrip --roundtrip-traffic 12 --output "$RUN" --timeout 360
+python3 ci/interop/cross_validation_matrix.py --run "$RUN" \
+  --exporter "$CPP_BUILD/test/conformance/conformance-validate-export" \
+  --cpp-validator "$CPP_BUILD/test/conformance/conformance-ref-cli" \
+  --rust-validator target/release/examples/validate_conformance \
+  --printer target/release/print --output "$MATRIX" \
+  --require-kind rust/workchain/external --require-kind rust/masterchain/cross_workchain
+```
+
+`cross_validation_matrix.py` replays the finished run offline. The reference
+exporter rebuilds every finalized MC and WC candidate's validation context
+from a native member's archive packages; the reference and the Rust
+`ValidateQuery` validate the same context lines and must print identical
+verdicts. The contexts rebuilt from a Rust member's archive must name the
+same candidates and inputs; only the collated data may differ (shard top
+descriptions come from each archive's own proof links), and those contexts
+must be accepted by both as well. Each block is attributed to the
+implementation of its creator and classified as empty, with transactions,
+externals, internal or cross-workchain messages. For each producer and chain,
+two genuine candidates (messages first) are corrupted with every applicable
+defect of the exporter's table; both validators must refuse each one with the
+same reason class. `--require-kind IMPLEMENTATION/CHAIN/KIND` makes a block
+kind mandatory. The exporter and reference validator must be built from the
+run's C++ revision.
+
+Corrupted contexts carry Merkle proofs of only what the reference read
+before it refused. A validator that checks in another order meets a pruned
+cell instead, so the matrix also compares the order of the checks; the
+`mixed-v17-cross-validation` validate family keeps those rows.
+
 ### Funded workchain deployment matrix
 
 `matrix4-deployment-mixed` depends on `matrix4-deployment-control`. Both require
