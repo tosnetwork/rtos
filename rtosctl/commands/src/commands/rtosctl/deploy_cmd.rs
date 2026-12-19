@@ -445,8 +445,11 @@ impl DeployPoolCmd {
                 println!("Update pool info [{}/{}] ...", i + 1, deploy_targets.len());
             }
 
-            let pool_info =
-                rpc_client.get_address_information(pool_address).await.map_err(set_err)?;
+            let pool_info = rpc_client
+                .get_address_information(pool_address)
+                .await
+                .map_err(set_err)?
+                .accept_unproven();
             res.borrow_mut().account_state = pool_info.state.clone();
             target_result.account_state = pool_info.state.clone();
 
@@ -466,8 +469,12 @@ impl DeployPoolCmd {
                 return Err(set_err(anyhow::anyhow!("Task cancelled")));
             }
 
-            let current_balance =
-                rpc_client.get_address_information(&wallet_address).await.map_err(set_err)?.balance;
+            let current_balance = rpc_client
+                .get_address_information(&wallet_address)
+                .await
+                .map_err(set_err)?
+                .accept_unproven()
+                .balance;
             if current_balance < amount_to_send_nano {
                 return Err(set_err(anyhow::anyhow!(
                     "Wallet '{}' balance {:.4}_TOS is too low",
