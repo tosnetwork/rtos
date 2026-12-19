@@ -14,6 +14,7 @@ from leader_window_perf import (
     compare_groups,
     exec_compare,
     member_id,
+    merged_metrics,
     native_candidates,
     native_collations,
     performance_plan,
@@ -177,6 +178,19 @@ class MetricTests(unittest.TestCase):
         self.assertTrue(groups[0]["finalize_exceeds"])
         self.assertLess(groups[0]["skip_points"], 0)
         self.assertFalse(groups[0]["skip_exceeds"])
+
+    def test_views_pool_without_cross_view_intervals(self):
+        # Two native views of the same slots, 0.4 s apart, the second view
+        # 1 ms later: every interval stays within one view.
+        first = [cert(3, "Finalize", slot, "VVVV", 1 + slot * 0.4) for slot in range(16)]
+        second = [cert(3, "Finalize", slot, "VVVV", 1.001 + slot * 0.4) for slot in range(16)]
+        views = [view(first), view(second)]
+        pooled = merged_metrics(views, 0, 10 ** 12)
+        # Slot 0 (Rust-led) has no predecessor in either view.
+        for lang, intervals in (("cpp", 16), ("rust", 14)):
+            self.assertEqual(pooled[lang]["slots"], 16)
+            self.assertEqual(pooled[lang]["finalize_interval_s"]["count"], intervals)
+            self.assertAlmostEqual(pooled[lang]["finalize_interval_s"]["median"], 0.4, places=3)
 
     def test_skip_rate_threshold_is_two_points(self):
         lines = []
