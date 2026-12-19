@@ -57,9 +57,33 @@ def matrix_committee_size(profile, cpp_count):
         raise ValueError('Matrix validator_count must be exactly 3, 4 or 6')
     if type(cpp_count) is not int or not 0 <= cpp_count <= count:
         raise ValueError('CPP count must be within the declared active committee')
+    if private_observer_plan(profile) is not None:
+        if count != 4 or profile.get('shard_validators') != count - 1:
+            raise ValueError('Private observer case requires four members and three shard validators')
+        return count
     if profile.get('shard_validators') != count:
         raise ValueError('Full active matrix requires shard_validators == validator_count')
     return count
+
+
+def private_observer_plan(profile):
+    """A declared private-observer case: one total-set member observes each
+    workchain session, which requires the v2 protocol (observers in the
+    private overlay, Plumtree on the full-node overlays)."""
+    plan = profile.get('private_observer')
+    if plan is None:
+        return None
+    expected = {'min_observed_workchain_blocks': 2}
+    if type(plan) is not dict or set(plan) != set(expected):
+        raise ValueError('Private observer case requires the complete declared plan')
+    if any(type(plan[key]) is not int or plan[key] != value for key, value in expected.items()):
+        raise ValueError('Private observer plan differs from the declared case')
+    if profile.get('consensus', {}).get('protocol_version') != 2:
+        raise ValueError('Private observer case requires Simplex protocol version 2')
+    if any(profile.get(key) is not None for key in
+           ['threshold_fault', 'observer_budget', 'weighted_quorum_pause', 'initial_probe_pause']):
+        raise ValueError('Private observer case must be a separate declared case')
+    return dict(plan)
 
 
 def matrix_weights(profile, cpp_count):
