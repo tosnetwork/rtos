@@ -4137,7 +4137,7 @@ async fn next_validator_set_failure_is_not_absence() {
         let snapshot = store.get();
         let participant = &snapshot.our_participants[0];
         (
-            participant.status.clone(),
+            participant.status,
             participant.elected,
             snapshot.validators.controlled_nodes[0].last_error.clone(),
         )
