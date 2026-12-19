@@ -315,12 +315,15 @@ fn native_set(algorithms: &[u16], seed: u8) -> ValidatorSet {
     ValidatorSet::new(1, 2, 1, validators).unwrap()
 }
 
+/// The validator sets of a case: each config index and its members' algorithms.
+type SetLayout = Vec<(u32, Vec<u16>)>;
+
 struct PolicyCase {
     name: String,
     version: u32,
     suites: Option<u8>,
     retirement: Option<(u64, u8, bool)>,
-    sets: Vec<(u32, Vec<u16>)>,
+    sets: SetLayout,
 }
 
 impl PolicyCase {
@@ -353,7 +356,7 @@ fn algorithm_name(algorithm: u16) -> String {
 /// layouts and every per-member algorithm combination a set can carry.
 fn native_policy_cases() -> Vec<PolicyCase> {
     const SUITES: [u16; 3] = [MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID];
-    let mut layouts: Vec<(String, Vec<(u32, Vec<u16>)>)> = Vec::new();
+    let mut layouts: Vec<(String, SetLayout)> = Vec::new();
     // Every ordered algorithm triple of the current set.
     for a in SUITES {
         for b in SUITES {
