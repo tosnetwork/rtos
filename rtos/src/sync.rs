@@ -980,6 +980,16 @@ async fn import_mc_blocks(
         last_mc_block_id = id;
         if let Some(handle) = sync_context.engine.load_block_handle(last_mc_block_id)? {
             if handle.is_applied() {
+                // An applied flag is a cache entry, not authority: the block is
+                // authenticated from the pinned history before it moves the cursor.
+                if handle.id() != last_mc_block_id.as_ref() {
+                    fail!("Cached archive handle identity mismatch");
+                }
+                crate::block_proof::check_applied_masterchain(
+                    sync_context.engine.as_ref(),
+                    last_mc_block_id,
+                )
+                .await?;
                 log::debug!(target: TARGET, "Skipped already applied MC block {last_mc_block_id}");
                 sync_context.engine.save_last_applied_mc_block_id(last_mc_block_id)?;
                 continue;
