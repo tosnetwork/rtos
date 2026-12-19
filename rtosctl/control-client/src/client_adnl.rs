@@ -412,6 +412,10 @@ pub struct LiteAnswer<T> {
     pub raw: Vec<u8>,
 }
 
+/// Configuration parameters by number, each `None` when the proven
+/// configuration holds no such parameter.
+pub type ConfigValues = Vec<(u32, Option<Vec<u8>>)>;
+
 /// A transaction of a list bound by a hash chain to a trusted transaction,
 /// with the block the node attributes it to. The protocol carries no proof
 /// of that block, so the block id is only the node's claim.
@@ -548,7 +552,7 @@ impl ControlClientAdnl {
         &mut self,
         reference: &BlockIdExt,
         params: &[u32],
-    ) -> anyhow::Result<LiteAnswer<Vec<(u32, Option<Vec<u8>>)>>> {
+    ) -> anyhow::Result<LiteAnswer<ConfigValues>> {
         anyhow::ensure!(
             reference.shard().is_masterchain(),
             "the reference block {reference} is not a masterchain block"
@@ -690,7 +694,7 @@ fn leveled_config_params(
     info: &ton::lite_server::configinfo::ConfigInfo,
     params: &[u32],
     trust: AnchorTrust,
-) -> anyhow::Result<Leveled<Vec<(u32, Option<Vec<u8>>)>>> {
+) -> anyhow::Result<Leveled<ConfigValues>> {
     let value = checked(config_params_from_proof(reference, info, params))?;
     Ok(Leveled::proven(value, Anchor::Block(reference.clone()), trust))
 }
