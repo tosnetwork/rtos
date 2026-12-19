@@ -161,6 +161,9 @@ class ForgeryJudgeTest(unittest.TestCase):
             judge_forgeries(self.sent()[:1], texts, verdicts, 6)
 
 
+CHILD_HASH = "0c" * 32
+
+
 class CertificateFirstJudgeTest(unittest.TestCase):
     def receipt(self):
         return {
@@ -182,12 +185,28 @@ class CertificateFirstJudgeTest(unittest.TestCase):
             ]
         )
 
+    def honest(self, slot=24, hash_=HASH):
+        return (
+            f"Session {OTHER[:8]} FINALIZED: slot=s{slot}, hash={hash_[:8]} - recorded"
+        )
+
+    def judge(self, text, honest=None, verdicts=""):
+        return judge_certificate_first(
+            self.receipt(),
+            {"cpp-0": text},
+            {},
+            self.honest() if honest is None else honest,
+            verdicts,
+        )
+
     def test_the_early_certificate_resolves_to_its_candidate(self):
-        verdict = judge_certificate_first(self.receipt(), {"cpp-0": self.text()}, {})
+        verdict = self.judge(self.text())
         self.assertEqual(verdict["native"]["cpp-0"]["notarization_signers"], [0, 1, 2])
+        self.assertEqual(len(verdict["honest_rust_finalized"]), 1)
 
     def test_a_served_candidate_may_be_finalized_through_its_child(self):
         hash64 = base64.b64encode(bytes.fromhex(HASH)).decode()
+        child64 = base64.b64encode(bytes.fromhex(CHILD_HASH)).decode()
         text = "\n".join(
             [
                 self.text().split("\n")[0],
@@ -198,27 +217,39 @@ class CertificateFirstJudgeTest(unittest.TestCase):
                     3,
                     "BusRuntime.h:238",
                 ),
+                native(
+                    2,
+                    "Published event tos::validator::consensus::CandidateReceived@0x2"
+                    f"{{candidate=Candidate{{id={{25, {child64}, ?}}, parent={{24, {hash64}, ?}}}}",
+                    3,
+                    "BusRuntime.h:238",
+                ),
             ]
         )
-        verdict = judge_certificate_first(self.receipt(), {"cpp-0": text}, {})
+        verdict = self.judge(text, self.honest(25, CHILD_HASH))
         self.assertIsNone(verdict["native"]["cpp-0"]["final_certificate_at"])
         self.assertEqual(
             verdict["native"]["cpp-0"]["finalized_block_at"], STAMP.format(3)
         )
-        with self.assertRaisesRegex(RuntimeError, "did not finalize"):
-            judge_certificate_first(
-                self.receipt(), {"cpp-0": self.text().split("\n")[0]}, {}
-            )
+        with self.assertRaisesRegex(
+            RuntimeError, "did not finalize the early-certified"
+        ):
+            self.judge(self.text().split("\n")[0])
+        with self.assertRaisesRegex(RuntimeError, "Rust member did not finalize"):
+            self.judge(text, self.honest(25, BAD))
 
     def test_another_candidate_or_an_earlier_certificate_fails(self):
         with self.assertRaisesRegex(RuntimeError, "another candidate"):
-            judge_certificate_first(
-                self.receipt(),
-                {"cpp-0": self.text() + "\n" + self.text(BAD).split("\n")[0]},
-                {},
-            )
+            self.judge(self.text() + "\n" + self.text(BAD).split("\n")[0])
         with self.assertRaisesRegex(RuntimeError, "early notarization"):
-            judge_certificate_first(self.receipt(), {"cpp-0": self.text(second=0)}, {})
+            self.judge(self.text(second=0))
+
+    def test_an_honest_rust_refusal_fails(self):
+        refusal = rust(
+            2, "on_certificate: REJECTED from source_idx=Some(v001): x", OTHER
+        )
+        with self.assertRaisesRegex(RuntimeError, "refused the early certificate"):
+            self.judge(self.text(), verdicts=refusal)
 
 
 class LateInvalidJudgeTest(unittest.TestCase):

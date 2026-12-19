@@ -262,9 +262,18 @@ def judge_forgeries(sent, native_texts, rust_text, spacing):
     return verdicts
 
 
-def judge_certificate_first(receipt, native_texts, rust_votes_of_members):
+CHILD = re.compile(
+    r"CandidateReceived@\S+\{candidate=Candidate\{id=\{(\d+), ([A-Za-z0-9+/=]+), "
+)
+
+
+def judge_certificate_first(
+    receipt, native_texts, rust_votes_of_members, honest_text, honest_verdicts
+):
     """The early certificate was obtained by every native node, which resolved
-    the same candidate; nothing else was certified for that slot."""
+    the same candidate; nothing else was certified for that slot. The honest
+    Rust member refused nothing meanwhile and finalized the candidate or a
+    child the native nodes received on top of it."""
     slot, wanted = receipt["slot"], receipt["candidate_hash"]
     cc, session_hex = receipt["catchain_seqno"], receipt["session_id"]
     sent = native_time(receipt["certificate_sent_at_unix_ms"] / 1000)
@@ -309,6 +318,36 @@ def judge_certificate_first(receipt, native_texts, rust_votes_of_members):
             v for v in votes if v["session_hex"] == session_hex and v["slot"] == slot
         ]
         verdict["rust"][str(member)] = sorted({v["kind"] for v in own})
+    end = native_time(receipt["certificate_sent_at_unix_ms"] / 1000 + 5)
+    refused = [
+        r["line"]
+        for r in rust_lines(
+            honest_verdicts, "on_certificate: REJECTED from", session_hex
+        )
+        if r["time"] is not None and sent <= r["time"] < end
+    ]
+    if refused:
+        raise RuntimeError("The honest Rust member refused the early certificate")
+    parent = f"parent={{{slot}, {b64(wanted)}, "
+    accepted = {(slot, wanted)}
+    for text in native_texts.values():
+        for r in native_lines(text, "CandidateReceived@", cc):
+            child = CHILD.search(r["line"])
+            if child and parent in r["line"]:
+                accepted.add(
+                    (int(child.group(1)), base64.b64decode(child.group(2)).hex())
+                )
+    finalized = [
+        line.strip()
+        for line in honest_text.splitlines()
+        if f"Session {session_hex[:8]} FINALIZED: slot=s" in line
+        and any(f"slot=s{s}, hash={h[:8]} " in line for s, h in accepted)
+    ]
+    if not finalized:
+        raise RuntimeError(
+            "The honest Rust member did not finalize the early candidate"
+        )
+    verdict["honest_rust_finalized"] = finalized
     return verdict
 
 
@@ -947,7 +986,13 @@ async def exercise_adversary_matrix(
     )
     rust_vote_views = {i: rust_votes(text) for i, text in rust_texts.items()}
     receipt["certificate_first_verdicts"] = [
-        judge_certificate_first(item["receipt"], native_texts, rust_vote_views)
+        judge_certificate_first(
+            item["receipt"],
+            native_texts,
+            rust_vote_views,
+            rust_texts[honest],
+            verdict_text(honest),
+        )
         for item in receipt["certificate_first"]
     ]
     receipt["late_invalid_verdicts"] = [
