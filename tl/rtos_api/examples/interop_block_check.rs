@@ -859,7 +859,31 @@ fn check_request(value: &Value, depth: u8) -> Result<Value> {
                 .iter()
                 .map(|pair| base64_encode(pair.validator_id.as_slice()))
                 .collect();
+            // The verified session identity commits to this ordered subset, which
+            // the leader schedule indexes by slot window.
+            let session_validators = context
+                .validators()
+                .iter()
+                .map(|member| {
+                    Ok(json!({"validator_id":base64_encode(member.validator_id()?.as_slice()),
+                        "weight":member.weight}))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            // An empty candidate finalizes an earlier block, so only an ordinary
+            // candidate's slot is the slot in which the block was proposed.
+            let candidate_data: rtos_api::ton::consensus::CandidateHashData =
+                rtos_api::WireProfile::T0.deserialize_typed(&carrier.candidate)?;
+            let (candidate_kind, empty_parent_slot) = match &candidate_data {
+                rtos_api::ton::consensus::CandidateHashData::Consensus_CandidateHashDataOrdinary(
+                    _,
+                ) => ("ordinary", Value::Null),
+                rtos_api::ton::consensus::CandidateHashData::Consensus_CandidateHashDataEmpty(
+                    value,
+                ) => ("empty", json!(value.parent.slot)),
+            };
             certificates.push(json!({"source":source["name"], "validator_ids":validator_ids, "verified_weight":verified.weight(),
+                "session_validators":session_validators, "candidate_kind":candidate_kind,
+                "empty_parent_slot":empty_parent_slot,
                 "session_id":base64_encode(verified.session_id().as_slice()), "slot":verified.slot(),
                 "candidate_hash":candidate_hash.to_hex_string(),
                 "final_certificate_checked":true}));

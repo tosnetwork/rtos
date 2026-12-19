@@ -21,7 +21,8 @@
     "weighted_quorum_fixture.py",
     "workchain_deployment_fixture.py",
     "workchain_history_fixture.py",
-    "roundtrip_fixture.py"
+    "roundtrip_fixture.py",
+    "role_matrix_fixture.py"
   ],
   "scenarios": [
     {
@@ -546,6 +547,15 @@
         "matrix4-roundtrip-control"
       ],
       "execution": "matrix_v1"
+    },
+    {
+      "id": "role-matrix-mixed",
+      "driver": "role_matrix_fixture.py",
+      "scope": "2 C++ / 2 Rust, unequal 20/30/25/15 weights: every finalized block on the verified leader schedule; every member as leader and Notarize/Finalize/Skip signer in native certificate logs and Rust own votes; C++ and Rust leader stalls skip a whole window; below-quorum standstill holds then recovers; 300 ms loopback delay only slows progress. Run via mixed_matrix.py with testnet-v17-role-matrix.json",
+      "depends_on": [
+        "matrix4-cpp2"
+      ],
+      "execution": "unintegrated"
     }
   ]
 }
