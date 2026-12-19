@@ -740,7 +740,6 @@ impl Engine {
     const MASK_STOP: u32 = 0x80000000;
     const TIMEOUT_STOP_MS: u64 = 1000;
     const CANDIDATES_CACHE_SIZE: usize = 128;
-    #[cfg(feature = "telemetry")]
     const TIMEOUT_TELEMETRY_SEC: u64 = 30;
     pub(crate) const MAX_MONITOR_MIN_SPLIT: u8 = 6;
     const STORAGE_DICTS_CACHE_SIZE: u64 = 1 << 24;
