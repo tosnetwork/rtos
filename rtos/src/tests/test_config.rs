@@ -21,6 +21,7 @@ fn make_test_config_handler() -> NodeConfigHandler {
         validator_keys: Arc::new(ValidatorKeys::new()),
         consensus_transport_bindings: Vec::new(),
         shard_overlay_certificate_policy: Default::default(),
+        public_rebroadcast: false,
         ext_messages: Arc::default(),
     }
 }

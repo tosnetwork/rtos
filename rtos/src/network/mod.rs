@@ -21,12 +21,13 @@ pub mod liteserver;
 pub mod neighbours;
 pub mod node_network;
 pub mod overlay_client;
+pub mod overlay_relay;
 mod reference_tl;
 pub mod shard_overlay_certificates;
 #[cfg(feature = "telemetry")]
 pub mod telemetry;
 
-use crate::{block::BlockStuff, block_proof::BlockProofStuff, engine_traits::EngineOperations};
+use crate::{block::BlockStuff, block_proof::BlockProofStuff};
 use rtos_api::{
     pq_finality::PqNetworkSignatureSet,
     serialize_boxed,
@@ -324,7 +325,13 @@ pub(crate) fn build_block_broadcast_compressed_v2(
     })
 }
 
-pub(crate) fn check_sync_for_listen_bcasts(engine: &dyn EngineOperations) -> bool {
+/// Whether the last applied masterchain block is under 20 minutes old. The
+/// broadcast listeners no longer pause on it; tests use it to check that a
+/// fixture's chain time makes the node count as synced.
+#[cfg(test)]
+pub(crate) fn check_sync_for_listen_bcasts(
+    engine: &dyn crate::engine_traits::EngineOperations,
+) -> bool {
     if let Ok(Some(id)) = engine.load_last_applied_mc_block_id() {
         if let Ok(Some(handle)) = engine.load_block_handle(&id) {
             return handle.gen_utime() + 20 * 60 > engine.now();

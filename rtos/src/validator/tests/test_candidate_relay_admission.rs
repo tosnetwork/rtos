@@ -228,7 +228,7 @@ async fn unauthenticated_candidate_evidence_triggers_no_group_send() {
     assert_eq!(harness.engine.relayed(), vec![good.block_id.clone()]);
     let plan = harness.engine.relays.lock().unwrap()[0].1.clone();
     assert_eq!(plan.candidate_targets, TargetSet::ALL);
-    assert_eq!(plan.block_targets, TargetSet::NONE);
+    assert_eq!(plan.targets_for(PropagationKind::Block), TargetSet::NONE);
     assert_eq!(plan.finality_targets, TargetSet::NONE);
     assert!(plan.destination().is_none());
     assert!(harness.remembered());

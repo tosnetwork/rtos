@@ -1132,6 +1132,17 @@ async fn resolve_peer_ips(
     for peer in new_peers {
         let peer_key: Arc<dyn KeyOption> = peer.id().try_into()?;
         if ctx.neighbours_manager.contains_overlay_peer(peer_key.id()) {
+            // As the reference updates a known peer from every node list it
+            // receives, a newer signed advertisement replaces the stored one:
+            // its flags and freshness decide whether the peer receives
+            // Plumtree broadcasts. The ordinary admission checks still apply.
+            if let Err(error) = ctx.overlay_node().add_public_peer_from_known_adnl(&peer, &ctx.id) {
+                log::debug!(
+                    "{}: advertisement refresh of known peer {} refused: {error}",
+                    ctx.id,
+                    peer_key.id()
+                );
+            }
             continue;
         }
         ctx_resolve.add_node(peer, peer_key, true)?;

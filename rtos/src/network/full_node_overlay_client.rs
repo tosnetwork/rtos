@@ -14,9 +14,8 @@ use crate::{
     engine_traits::EngineOperations,
     history_read_budget::{HistoryReadBudget, NetworkGraphReservation},
     network::{
-        check_block_candidate_data, check_sync_for_listen_bcasts,
-        decompress_and_check_candidate_data, decompress_block_broadcast,
-        decompress_block_broadcast_v2,
+        check_block_candidate_data, decompress_and_check_candidate_data,
+        decompress_block_broadcast, decompress_block_broadcast_v2,
         neighbours::{Neighbour, NextBlocksReply},
         overlay_client::OverlayClient,
         MAX_COMPRESSED_SIZE,
@@ -987,17 +986,9 @@ impl FullNodeOverlayClient {
                     log::warn!("Overlay client {} is dead", self.shard());
                     return;
                 }
-                if !check_sync_for_listen_bcasts(self.engine.as_ref()) {
-                    log::debug!(
-                        "Node is not synced, pause processing broadcasts for shard {}",
-                        self.shard()
-                    );
-                    tokio::select! {
-                        _ = self.tasks.cancellation().cancelled() => break,
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
-                    }
-                    continue;
-                }
+                // The reference shard overlay processes every broadcast while
+                // the shard is active, synced or not: pausing would leave the
+                // bounded broadcast queue full and drop Plumtree deliveries.
                 #[cfg(test)]
                 {
                     let gate = self.test_consumer_gate.lock().unwrap().clone();
