@@ -2003,6 +2003,7 @@ declare_counted!(
         received: AtomicUsize,
         total: usize,
         updated: UpdatedAt,
+        _charge: TransferCharge,
     }
 );
 
@@ -2011,22 +2012,26 @@ type ChannelsRecv = lockfree::map::Map<ChannelId, Subchannel>;
 type ChannelsSend = lockfree::map::Map<Arc<KeyId>, Arc<AdnlChannel>>;
 type TransferId = [u8; 32];
 
-/// Largest message the reference node reassembles from parts
-/// (`Adnl::huge_packet_max_size() + 128`).
-pub const MAX_PART_TRANSFER_SIZE: usize = 8 * 1024 + 128;
-/// Most part transfers this node reassembles at once, over all peers. Each
-/// holds at most `MAX_PART_TRANSFER_SIZE` bytes and expires
-/// `TIMEOUT_TRANSFER_SEC` after its last part, so the whole store is bounded
-/// and frees itself.
+/// Largest message this node reassembles from parts: the same 16 MiB
+/// ceiling that bounds a decompressed message. The reference node accepts at
+/// most 8,320 bytes, but nodes of this implementation send larger messages
+/// to each other in parts.
+pub const MAX_PART_TRANSFER_SIZE: usize = 16 << 20;
+/// Most part transfers this node reassembles at once, over all peers.
 pub const MAX_PART_TRANSFERS: u64 = 8192;
+/// Most bytes all open part transfers may declare together. A part must lie
+/// inside its declared total, so this bounds the memory of the whole store.
+/// Each transfer releases its share when it completes or expires
+/// (`TIMEOUT_TRANSFER_SEC` after its last part).
+pub const MAX_PART_TRANSFER_BYTES: usize = 128 << 20;
 
-/// Admission of one received message part, before anything is stored. The
-/// rules follow the reference node: a zero hash is refused, a declared total
-/// above `MAX_PART_TRANSFER_SIZE` (a negative one reads as unsigned) is
-/// refused, a part must lie inside the declared total, and a part of a known
-/// transfer must declare the same total. A new transfer is refused while
-/// `live` transfers fill the budget. Returns the declared total and the part
-/// offset.
+/// Admission of one received message part, before anything is stored. A
+/// zero hash is refused, as in the reference node. So are a declared total
+/// above `MAX_PART_TRANSFER_SIZE` (a negative one reads as unsigned), a part
+/// outside its declared total, and a part that declares another total than
+/// its transfer. A new transfer is refused while the open transfers fill the
+/// count (`live`) or byte (`live_bytes`) budget. Returns the declared total and
+/// the part offset.
 pub fn admit_message_part(
     hash: &[u8; 32],
     total_size: i32,
@@ -2034,6 +2039,7 @@ pub fn admit_message_part(
     data_len: usize,
     known_total: Option<usize>,
     live: u64,
+    live_bytes: usize,
 ) -> Result<(usize, usize)> {
     if hash.iter().all(|byte| *byte == 0) {
         fail!("ADNL message part with a zero hash")
@@ -2053,12 +2059,36 @@ pub fn admit_message_part(
             fail!("ADNL message part declares total {total}, its transfer {known}")
         }
         Some(_) => {}
-        None if live >= MAX_PART_TRANSFERS => {
-            fail!("ADNL part transfer budget of {MAX_PART_TRANSFERS} is exhausted")
+        None => {
+            if live >= MAX_PART_TRANSFERS {
+                fail!("ADNL part transfer budget of {MAX_PART_TRANSFERS} transfers is exhausted")
+            }
+            if live_bytes.saturating_add(total) > MAX_PART_TRANSFER_BYTES {
+                fail!("ADNL part transfer budget of {MAX_PART_TRANSFER_BYTES} bytes is exhausted")
+            }
         }
-        None => {}
     }
     Ok((total, offset))
+}
+
+/// The share of `MAX_PART_TRANSFER_BYTES` one open transfer holds; released
+/// when the transfer is dropped.
+struct TransferCharge {
+    bytes: usize,
+    live: Arc<AtomicUsize>,
+}
+
+impl TransferCharge {
+    fn new(bytes: usize, live: &Arc<AtomicUsize>) -> Self {
+        live.fetch_add(bytes, Ordering::Relaxed);
+        Self { bytes, live: live.clone() }
+    }
+}
+
+impl Drop for TransferCharge {
+    fn drop(&mut self) {
+        self.live.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 #[cfg(feature = "telemetry")]
@@ -2340,9 +2370,8 @@ pub struct AdnlNode {
     stop: Arc<Stopper>,
     tasks: Arc<AdnlTasks>,
     transfers: Arc<lockfree::map::Map<TransferId, Arc<Transfer>>>,
-    /// The part transfer each peer has in progress. As in the reference
-    /// node, a peer has one: a new transfer from it replaces the previous.
-    transfer_owners: Arc<lockfree::map::Map<Arc<KeyId>, TransferId>>,
+    /// Bytes the open part transfers declare together.
+    transfer_bytes: Arc<AtomicUsize>,
     #[cfg(feature = "telemetry")]
     telemetry: Telemetry,
     allocated: AdnlAlloc,
@@ -2513,7 +2542,7 @@ impl AdnlNode {
             stop: Arc::new(Stopper::new()),
             tasks: AdnlTasks::new(),
             transfers: Arc::new(lockfree::map::Map::new()),
-            transfer_owners: Arc::new(lockfree::map::Map::new()),
+            transfer_bytes: Arc::new(AtomicUsize::new(0)),
             #[cfg(feature = "telemetry")]
             telemetry,
             allocated,
@@ -4126,6 +4155,7 @@ impl AdnlNode {
                 part.data.len(),
                 known_total,
                 self.allocated.transfers.load(Ordering::Relaxed),
+                self.transfer_bytes.load(Ordering::Relaxed),
             )?;
             let added = add_counted_object_to_map(&self.transfers, transfer_id.clone(), || {
                 let transfer = Transfer {
@@ -4133,6 +4163,7 @@ impl AdnlNode {
                     received: AtomicUsize::new(0),
                     total,
                     updated: UpdatedAt::new(),
+                    _charge: TransferCharge::new(total, &self.transfer_bytes),
                     counter: self.allocated.transfers.clone().into(),
                 };
                 #[cfg(feature = "telemetry")]
@@ -4144,14 +4175,6 @@ impl AdnlNode {
             })?;
             if let Some(transfer) = self.transfers.get(transfer_id) {
                 if added {
-                    let owner = peers.other().clone();
-                    if let Some(previous) = self.transfer_owners.insert(owner.clone(), *transfer_id)
-                    {
-                        if previous.val() != transfer_id {
-                            self.transfers.remove(previous.val());
-                        }
-                    }
-                    let owners_wait = self.transfer_owners.clone();
                     let transfers_wait = self.transfers.clone();
                     let transfer_wait = transfer.val().clone();
                     let transfer_id_wait = transfer_id.clone();
@@ -4164,7 +4187,6 @@ impl AdnlNode {
                             if transfer_wait.updated.is_expired(Self::TIMEOUT_TRANSFER_SEC)
                                 || transfers_wait.get(&transfer_id_wait).is_none()
                             {
-                                owners_wait.remove_with(&owner, |(_, id)| id == &transfer_id_wait);
                                 if transfers_wait.remove(&transfer_id_wait).is_some() {
                                     log::info!(
                                         target: TARGET,
