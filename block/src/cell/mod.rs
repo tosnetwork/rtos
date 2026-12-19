@@ -65,9 +65,14 @@ impl std::fmt::Display for CellDepthLimitExceeded {
 }
 impl std::error::Error for CellDepthLimitExceeded {}
 
-// recommended maximum depth, this value is safe for stack. Use custom stack size
-// to use bigger depths (see `test_max_depth`).
-pub const MAX_SAFE_DEPTH: u16 = 2048;
+/// Consensus maximum cell depth. Every cell construction path (BOC
+/// deserialization, builder finalization, storage loading) refuses a cell
+/// whose depth at any level, including the depths stored in a pruned branch,
+/// exceeds this value. The native reference applies the same limit to every
+/// data cell it creates and reports "Depth is too big". A larger caller
+/// supplied limit is clamped to this value, so no path can accept a cell the
+/// reference refuses.
+pub const MAX_SAFE_DEPTH: u16 = 1024;
 
 #[derive(
     Debug,
@@ -1694,8 +1699,8 @@ impl Cell {
             let hash_count = hashes_count(raw);
             for i in 0..hash_count {
                 let d = depth(raw, i);
-                if d > MAX_DEPTH {
-                    fail!("stored depth {} at index {} exceeds MAX_DEPTH", d, i);
+                if d > MAX_SAFE_DEPTH {
+                    return Err(CellDepthLimitExceeded { depth: d, limit: MAX_SAFE_DEPTH }.into());
                 }
             }
         }
@@ -1735,8 +1740,10 @@ impl Cell {
                     let mut off = 1 + 1 + (lvl as usize) * SHA256_SIZE;
                     for _ in 0..lvl {
                         let d = ((cell_data[off] as u16) << 8) | (cell_data[off + 1] as u16);
-                        if d > MAX_DEPTH {
-                            fail!("pruned branch depth {} exceeds MAX_DEPTH", d);
+                        if d > MAX_SAFE_DEPTH {
+                            return Err(
+                                CellDepthLimitExceeded { depth: d, limit: MAX_SAFE_DEPTH }.into()
+                            );
                         }
                         off += DEPTH_SIZE;
                     }
@@ -1874,6 +1881,8 @@ impl Cell {
     ) -> Result<()> {
         // Parse d1 directly — DataCell::buf() requires store_hashes=true in d1,
         // which may not be the case yet.
+        // No caller may widen the consensus cell depth limit.
+        let max_depth = max_depth.min(MAX_SAFE_DEPTH);
         let d1 = *d1_ptr;
         let d2 = *d1_ptr.add(1);
         let level_mask = LevelMask::with_mask(d1 >> LEVELMASK_D1_OFFSET);
@@ -1927,13 +1936,11 @@ impl Cell {
             let mut child_hashes = smallvec::SmallVec::<[&UInt256; MAX_REFERENCES_COUNT]>::new();
             for r_idx in 0..refs_count {
                 let (child_hash, child_depth) = refs.hash_depth(r_idx, i + is_merkle as usize);
-                cur_depth = max(cur_depth, child_depth + 1);
+                cur_depth = max(cur_depth, child_depth.saturating_add(1));
                 if cur_depth > max_depth {
-                    return Err(CellDepthLimitExceeded {
-                        depth: cur_depth,
-                        limit: max_depth.min(MAX_DEPTH),
-                    }
-                    .into());
+                    return Err(
+                        CellDepthLimitExceeded { depth: cur_depth, limit: max_depth }.into()
+                    );
                 }
                 hasher.update(child_depth.to_be_bytes());
                 child_hashes.push(child_hash);
