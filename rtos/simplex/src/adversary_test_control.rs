@@ -164,7 +164,8 @@ enum Action {
     SlowVerification { delay_ms: u64, duration_ms: u64 },
 }
 
-#[derive(Deserialize, Debug)]
+// No Debug: the command carries signing seeds.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Command {
     schema: u32,
