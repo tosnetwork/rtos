@@ -97,6 +97,7 @@ enum Commands {
         signature: HexBytes,
     },
     Migrate {},
+    #[cfg(all(feature = "file-storage-json", feature = "hashicorp-storage"))]
     CopyFileToHashicorp {
         /// Conflict policy when destination already has a secret with the same id
         #[arg(long, default_value = "fail")]
@@ -148,6 +149,7 @@ async fn main() {
             verify::execute(&secret_id, data.0.as_slice(), signature.0.as_slice()).await
         }
         Commands::Migrate {} => migrate::execute().await,
+        #[cfg(all(feature = "file-storage-json", feature = "hashicorp-storage"))]
         Commands::CopyFileToHashicorp { on_conflict, dry_run, continue_on_error } => {
             let on_conflict: copy_file_to_hashicorp::OnConflict = match on_conflict.parse() {
                 Ok(v) => v,
