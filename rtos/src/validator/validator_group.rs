@@ -1436,6 +1436,14 @@ impl ValidatorGroup {
         self.general_session_info.catchain_seqno
     }
 
+    #[cfg(test)]
+    pub(crate) fn simplex_options(&self) -> Option<&simplex::SessionOptions> {
+        match &self.consensus_options {
+            ConsensusOptions::Simplex(options) => Some(options),
+            ConsensusOptions::Catchain(_) | ConsensusOptions::Emulator(_) => None,
+        }
+    }
+
     pub fn is_simplex(&self) -> bool {
         match &self.consensus_options {
             ConsensusOptions::Simplex(_) => true,
