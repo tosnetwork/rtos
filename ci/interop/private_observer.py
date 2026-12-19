@@ -24,7 +24,7 @@ PLUMTREE_RELAYED = re.compile(r"Plumtree overlay (\S+) sent (simple|fec|ihave) t
 def accepted_pattern(seqno, root_hash):
     root = base64.b64decode(root_hash).hex()
     return re.compile(
-        r"ValidatorGroup::on_block_finalized: accepted block_id=\(0:8000000000000000, "
+        r"state_resolver_cache.prune_finalized finalized=\(0:8000000000000000, "
         + str(seqno)
         + r", rh "
         + root
