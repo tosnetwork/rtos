@@ -229,7 +229,7 @@ impl World {
         .0;
         let identity = ValidatorIdentity::from_descriptor(&runtime.committee()[1]).unwrap();
         let db =
-            crate::database::SimplexDb::open(&directory.path().join("ns"), "production").unwrap();
+            crate::database::SimplexDb::open(directory.path().join("ns"), "production").unwrap();
         let coordinator = SessionSigner::from_custody_match(
             &custody,
             &UInt256::from(VALIDATOR),
@@ -251,7 +251,7 @@ impl World {
             }
             .into_boxed(),
             block: crate::pq_fixture::block_id("empty"),
-            signature: vec![].into(),
+            signature: vec![],
         }
         .into_boxed();
         let candidate = coordinator.candidate(unsigned).unwrap();
@@ -306,7 +306,7 @@ impl World {
             id: (&ed25519).try_into().unwrap(),
             addr_list: address_list,
             version: 1_700_000_000,
-            signature: vec![].into(),
+            signature: vec![],
         };
         let transport_message = rtos_api::serialize_boxed(&node.clone().into_boxed()).unwrap();
         let transport_signature = node.clone().sign(&ed25519).unwrap().signature.to_vec();
@@ -426,9 +426,8 @@ impl World {
                         decode_exact::<UnsignedVote>(&session_data(self, bytes).unwrap()).unwrap()
                     }
                 };
-                let vote =
-                    simplex::vote::Vote { vote: unsigned, signature: signature.to_vec().into() }
-                        .into_boxed();
+                let vote = simplex::vote::Vote { vote: unsigned, signature: signature.to_vec() }
+                    .into_boxed();
                 utils::verify_vote_signature(&vote, session, &self.identity)
             }
             Finality => {
@@ -474,7 +473,7 @@ impl World {
                         node
                     }
                 };
-                node.signature = signature.to_vec().into();
+                node.signature = signature.to_vec();
                 let Ok(key) = Arc::<dyn KeyOption>::try_from(&node.id) else {
                     return false;
                 };

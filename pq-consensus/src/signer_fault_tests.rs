@@ -111,7 +111,8 @@ fn the_secret_is_wiped_before_its_memory_is_freed_however_the_store_ends() {
     let address = plain.as_ptr() as usize;
     assert_eq!(watch_free(address, || drop(plain)), NOT_WIPED, "the probe sees unwiped bytes");
 
-    let cases: [(&str, fn(&ConsensusKeyStore)); 5] = [
+    type Prepare = fn(&ConsensusKeyStore);
+    let cases: [(&str, Prepare); 5] = [
         ("unused", |_| {}),
         ("after signing every purpose", |store| {
             for context in CONTEXTS {

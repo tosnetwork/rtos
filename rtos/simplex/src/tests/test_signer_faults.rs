@@ -65,14 +65,13 @@ fn assert_signs(held: &Held, vote: &Vote, signed: &simplex::vote::Vote) {
         .unwrap()
         .verify_simplex(&preimage, &signed.signature)
         .unwrap();
-    for other in [skip()] {
-        let other = utils::serialize_unsigned_vote(&utils::vote_to_tl_unsigned(&other).unwrap());
-        let preimage = utils::create_data_to_sign(held.runtime.session_id(), &other);
-        assert!(ValidatorIdentity::from_descriptor(&held.runtime.committee()[1])
-            .unwrap()
-            .verify_simplex(&preimage, &signed.signature)
-            .is_err());
-    }
+    // The same signature is not a skip vote of the slot.
+    let other = utils::serialize_unsigned_vote(&utils::vote_to_tl_unsigned(&skip()).unwrap());
+    let preimage = utils::create_data_to_sign(held.runtime.session_id(), &other);
+    assert!(ValidatorIdentity::from_descriptor(&held.runtime.committee()[1])
+        .unwrap()
+        .verify_simplex(&preimage, &signed.signature)
+        .is_err());
 }
 
 #[test]
@@ -83,7 +82,7 @@ fn a_cut_at_every_signing_boundary_releases_nothing_wrong() {
         std::fs::create_dir(&anchors).unwrap();
         let held = held(0xc0 + index as u8, 0, &anchors);
         let db =
-            crate::database::SimplexDb::open(&directory.path().join("ns"), "production").unwrap();
+            crate::database::SimplexDb::open(directory.path().join("ns"), "production").unwrap();
         let coordinator = open(&held, &db).unwrap();
         *coordinator.fail_at.lock().unwrap() = Some(boundary);
         let before = held.store.consensus_signatures_produced();
@@ -126,7 +125,7 @@ fn a_custody_refusal_drops_one_decision_without_poisoning_or_a_signature() {
         (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
             + 3600) as u32;
     let held = held(0xc8, deadline, &anchors);
-    let db = crate::database::SimplexDb::open(&directory.path().join("ns"), "production").unwrap();
+    let db = crate::database::SimplexDb::open(directory.path().join("ns"), "production").unwrap();
     let coordinator = open(&held, &db).unwrap();
     let notarize = Vote::Notarize(crate::simplex_state::NotarizeVote {
         slot: SlotIndex::new(3),
@@ -156,7 +155,7 @@ fn a_fenced_anchor_poisons_before_any_signature() {
     let anchors = directory.path().join("anchors");
     std::fs::create_dir(&anchors).unwrap();
     let held = held(0xc9, 0, &anchors);
-    let db = crate::database::SimplexDb::open(&directory.path().join("ns"), "production").unwrap();
+    let db = crate::database::SimplexDb::open(directory.path().join("ns"), "production").unwrap();
     let coordinator = open(&held, &db).unwrap();
     let anchor = std::fs::read_dir(&anchors)
         .unwrap()
