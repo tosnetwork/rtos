@@ -1751,6 +1751,9 @@ struct BootWalkEngine {
     failures: std::sync::atomic::AtomicUsize,
     calls: std::sync::atomic::AtomicUsize,
     handles: storage::block_handle_db::BlockHandleStorage,
+    // Wall clock the walk sees, and the most ids one reply carries.
+    now: u32,
+    per_reply: usize,
 }
 
 #[async_trait::async_trait]
@@ -1764,9 +1767,8 @@ impl crate::engine_traits::EngineOperations for BootWalkEngine {
     fn check_stop(&self) -> bool {
         false
     }
-    // Far after the fixture: the walk ends only when peers stop advertising.
     fn now(&self) -> u32 {
-        u32::MAX / 2
+        self.now
     }
     fn load_block_handle(
         &self,
@@ -1785,7 +1787,21 @@ impl crate::engine_traits::EngineOperations for BootWalkEngine {
             self.failures.store(left - 1, Ordering::SeqCst);
             rtos_block::fail!("deadline has elapsed");
         }
-        Ok(self.advertised.iter().filter(|next| next.seq_no > id.seq_no).cloned().collect())
+        Ok(self
+            .advertised
+            .iter()
+            .filter(|next| next.seq_no > id.seq_no)
+            .take(self.per_reply)
+            .cloned()
+            .collect())
+    }
+    // The overlay refresh at the end of the walk is best effort.
+    async fn download_block(
+        &self,
+        id: &rtos_block::BlockIdExt,
+        _limit: Option<u32>,
+    ) -> rtos_block::Result<(crate::block::BlockStuff, BlockProofStuff)> {
+        rtos_block::fail!("No block {id} in the boot walk fixture")
     }
     async fn download_block_proof(
         &self,
@@ -1819,6 +1835,16 @@ impl crate::engine_traits::EngineOperations for BootWalkEngine {
 }
 
 async fn boot_walk(failures: usize) -> (Vec<u32>, usize) {
+    // Far after the fixture: the walk ends only when peers stop advertising.
+    boot_walk_at(failures, u32::MAX / 2, usize::MAX).await
+}
+
+fn fixture_key_block_utime(proof: &BlockProofStuff) -> u32 {
+    let (block, _) = proof.virtualize_block().unwrap();
+    block.read_info().unwrap().gen_utime()
+}
+
+async fn boot_walk_at(failures: usize, now: u32, per_reply: usize) -> (Vec<u32>, usize) {
     let (monitor, _) = monitor_fixture();
     let engine = BootWalkEngine {
         pin: monitor.pin.clone(),
@@ -1827,6 +1853,8 @@ async fn boot_walk(failures: usize) -> (Vec<u32>, usize) {
         failures: failures.into(),
         calls: 0.into(),
         handles: crate::collator_test_bundle::create_block_handle_storage(None).unwrap(),
+        now,
+        per_reply,
     };
     let (block, _) = engine.proofs[0].virtualize_block().unwrap();
     let anchor = engine
@@ -1863,4 +1891,44 @@ async fn test_cold_boot_key_block_walk_survives_failed_id_requests() {
     let (stuck, calls) = boot_walk(usize::MAX).await;
     assert_eq!(stuck, all[..1]);
     assert_eq!(calls, 100);
+}
+
+/// Peers that return one key block id per reply while the chain is young: the
+/// walk must go on to the newest key block, as the reference does, and not
+/// stop at the first key block younger than two key-block steps. Stopping
+/// there picks a persistent state older than the history peers keep.
+#[tokio::test]
+async fn test_cold_boot_key_block_walk_continues_past_recent_key_blocks() {
+    let (monitor, _) = monitor_fixture();
+    let all: Vec<u32> = monitor.proofs.iter().map(|proof| proof.id().seq_no).collect();
+    let first = fixture_key_block_utime(&monitor.proofs[1]);
+    let newest = fixture_key_block_utime(&monitor.proofs[2]);
+    assert!(newest >= first);
+    // Every walked key block is younger than two days but older than the
+    // one-hour sync window, so only an empty reply ends the walk.
+    let now = newest + 2 * 3600;
+    let step = 86400;
+    assert!(now - first < 2 * step);
+    let (walked, calls) = boot_walk_at(0, now, 1).await;
+    assert_eq!(walked, all);
+    // Two advancing replies and the empty reply that reports the tip.
+    assert_eq!(calls, 3);
+    // A failed request gets one fresh retry before a recent key block counts
+    // as the tip: one failure at the (recent) anchor is retried and the walk
+    // goes on; a second one ends the walk at the anchor, as in the reference.
+    let (walked, calls) = boot_walk_at(1, now, 1).await;
+    assert_eq!(walked, all);
+    assert_eq!(calls, 4);
+    let (walked, calls) = boot_walk_at(2, now, 1).await;
+    assert_eq!(walked, all[..1]);
+    assert_eq!(calls, 2);
+    // Far from the chain's present no key block is recent: failures are
+    // retried up to the bound and the walk still reaches the newest one.
+    let (walked, _) = boot_walk_at(5, u32::MAX / 2, 1).await;
+    assert_eq!(walked, all);
+    // A key block inside the sync window ends the walk before any request.
+    let anchor = fixture_key_block_utime(&monitor.proofs[0]);
+    let (walked, calls) = boot_walk_at(0, anchor + 60, 1).await;
+    assert_eq!(walked, all[..1]);
+    assert_eq!(calls, 0);
 }

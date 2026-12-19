@@ -503,7 +503,10 @@ async fn capabilities_answer_matches_the_reference_shard() {
 
 // ------------------------------------------------------------ A3-07 neighbours
 
-use crate::network::neighbours::{choose_from, replacement_victim, selection_weight, Neighbour};
+use crate::network::neighbours::{
+    choose_archive_provider, choose_from, replacement_victim, selection_weight, Neighbour,
+    ARCHIVE_MISS_SPAN, ARCHIVE_MISS_TTL,
+};
 
 fn neighbour(byte: u8, unreliability: u32, major: i32, minor: i32) -> Arc<Neighbour> {
     let n = Arc::new(Neighbour::new(rtos_block::KeyId::from_data([byte; 32]), 2000));
@@ -643,6 +646,68 @@ fn neighbour_selection_matches_the_reference_distribution() {
             assert!(diff < 0.006, "{name}: neighbour {i} sampled {count} vs {observed}");
         }
     }
+}
+
+/// The reference's archive-miss hint: a peer that answered archiveNotFound
+/// for a shard and seqno is left out of archive requests for that shard and
+/// the next ARCHIVE_MISS_SPAN seqnos for ARCHIVE_MISS_TTL, while another
+/// eligible peer has no such miss. Without it, a node far behind picks the
+/// peers that dropped that history again and again.
+#[test]
+fn archive_provider_choice_skips_recent_misses_like_the_reference() {
+    use rand::SeedableRng;
+    let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+    let master = rtos_block::ShardIdent::masterchain();
+    let base = rtos_block::ShardIdent::full(rtos_block::BASE_WORKCHAIN_ID);
+    let now = std::time::Instant::now();
+    let peers: Vec<_> = (0..6u8).map(|i| neighbour(i + 1, 0, 3, 2)).collect();
+    let keeper = peers[5].clone();
+    let seqno = 1_793_025u32;
+    for peer in &peers[..5] {
+        peer.note_archive_miss(&master, seqno, now);
+    }
+    let draws = 2000;
+    let chosen = |shard: &rtos_block::ShardIdent,
+                  seqno: u32,
+                  at: std::time::Instant,
+                  rng: &mut rand::rngs::StdRng| {
+        (0..draws)
+            .filter(|_| {
+                let n = choose_archive_provider(&peers, shard, seqno, at, rng).unwrap();
+                Arc::ptr_eq(&n, &keeper)
+            })
+            .count()
+    };
+    // Only the peer that has the history is asked inside the miss range.
+    assert_eq!(chosen(&master, seqno, now, &mut rng), draws);
+    assert_eq!(chosen(&master, seqno + ARCHIVE_MISS_SPAN - 1, now, &mut rng), draws);
+    // Outside the range, for another shard, or once the miss expires, every
+    // peer is eligible again: about one draw in six goes to the keeper.
+    let later = now + ARCHIVE_MISS_TTL;
+    for (shard, at_seqno, at) in [
+        (&master, seqno + ARCHIVE_MISS_SPAN, now),
+        (&master, seqno - 1, now),
+        (&base, seqno, now),
+        (&master, seqno, later),
+    ] {
+        let hits = chosen(shard, at_seqno, at, &mut rng);
+        assert!(hits > draws / 10 && hits < draws / 4, "{hits}");
+    }
+    // A miss never excludes the last eligible peers: when every peer missed,
+    // the plain weighted choice applies.
+    keeper.note_archive_miss(&master, seqno, now);
+    let hits = chosen(&master, seqno, now, &mut rng);
+    assert!(hits > draws / 10 && hits < draws / 4, "{hits}");
+    // As in the reference, unreliability is weighed only among the peers left
+    // after the miss filter: an unreliable peer without a miss is chosen over
+    // a reliable one that missed.
+    let pair = vec![neighbour(9, 0, 3, 2), neighbour(10, 20, 3, 2)];
+    pair[0].note_archive_miss(&master, seqno, now);
+    for _ in 0..100 {
+        let n = choose_archive_provider(&pair, &master, seqno, now, &mut rng).unwrap();
+        assert!(Arc::ptr_eq(&n, &pair[1]));
+    }
+    assert!(choose_archive_provider(&[], &master, seqno, now, &mut rng).is_none());
 }
 
 #[test]

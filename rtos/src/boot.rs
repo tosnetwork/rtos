@@ -1,6 +1,7 @@
 /*
  * RTOS project modifications (2026-10-10): project and crate naming.
- * RTOS project modifications (2026-12-19): retry failed key block id requests during boot.
+ * RTOS project modifications (2026-12-19): retry failed key block id requests during boot;
+ * walk key blocks to the reported tip before choosing the persistent state.
  * Copyright (C) 2019-2024 EverX. All Rights Reserved.
  * Modifications Copyright (C) 2025-2026 RSquad Blockchain Lab.
  *
@@ -174,10 +175,21 @@ pub(crate) async fn get_key_blocks(
     let mut key_blocks = vec![handle.clone()];
     let mut stuck_count = 0;
     let mut failed_count = 0usize;
+    // The reference allows one fresh peer selection after a failed request at
+    // a cursor before it treats a recent key block as the tip; only progress
+    // restores that allowance.
+    let mut retried = false;
     let init_block_seqno = history.id().seq_no;
     'main_loop: loop {
         if engine.check_stop() {
             fail!("Boot was stopped");
+        }
+        // Checked before every request, as the reference does: a key block
+        // inside the sync window ends the walk at once.
+        if let Some(last) = key_blocks.last() {
+            if key_block_age(engine, last)? < engine.sync_blocks_before() {
+                return finish_key_block_walk(engine, &history, key_blocks).await;
+            }
         }
         log::info!(target: "boot", "download_next_key_blocks_ids {}", handle.id());
         // this information is not trusted
@@ -195,6 +207,10 @@ pub(crate) async fn get_key_blocks(
                 if failed_count >= MAX_RETRIES {
                     return Ok(key_blocks);
                 }
+                if retried && key_block_walk_at_recent_tip(engine, &key_blocks)? {
+                    return finish_key_block_walk(engine, &history, key_blocks).await;
+                }
+                retried = true;
                 futures_timer::Delay::new(KEY_BLOCK_IDS_RETRY_DELAY).await;
                 continue 'main_loop;
             }
@@ -205,23 +221,29 @@ pub(crate) async fn get_key_blocks(
                     log::info!(target: "boot", "last key block is {}", block_id);
                     ids
                 } else {
+                    // No newer key block: the newest one is the tip if it is
+                    // recent. An old tip is asked again, since a newer key
+                    // block must exist.
                     stuck_count += 1;
                     if let Some(handle) = key_blocks.last() {
-                        let utime = handle.gen_utime();
                         log::info!(
                             target: "boot",
                             "Stuck {} times on last key block time diff: {}",
-                            stuck_count, engine.now() - utime
+                            stuck_count, key_block_age(engine, handle)?
                         );
+                    }
+                    if key_block_walk_at_recent_tip(engine, &key_blocks)? {
+                        return finish_key_block_walk(engine, &history, key_blocks).await;
                     }
                     if stuck_count >= MAX_RETRIES {
                         return Ok(key_blocks);
-                    } else {
-                        continue 'main_loop;
                     }
+                    futures_timer::Delay::new(KEY_BLOCK_IDS_RETRY_DELAY).await;
+                    continue 'main_loop;
                 }
             }
         };
+        let walked_before = key_blocks.len();
         for block_id in &ids {
             if block_id.seq_no() == 0 {
                 log::warn!("somebody sent next key block with zero state {}", block_id);
@@ -263,6 +285,7 @@ pub(crate) async fn get_key_blocks(
                         // }
                         key_blocks.push(handle.clone());
                         history = proof;
+                        retried = false;
                     }
                     Err(err) => {
                         log::warn!(target: "boot", "cannot get block proof link for {}: {}", block_id, err);
@@ -277,32 +300,64 @@ pub(crate) async fn get_key_blocks(
             log::info!(target: "boot", "id: {}, utime: {}, now: {}", handle.id(), utime, engine.now());
             CHECK!(utime != 0);
             CHECK!(utime < engine.now());
-            if (engine.sync_blocks_before() > engine.now() - utime)
-                || (2 * engine.key_block_utime_step() > engine.now() - utime)
-            {
-                if history.id().seq_no != 0 {
-                    let p = &history;
-                    log::info!(target: "boot", "downloading last known block to update overlays: {}", p.id());
-                    match engine.download_block(&p.id(), Some(5)).await {
-                        Ok((block, _)) => {
-                            block.verify_expected_id(history.id())?;
-                            let config = block.read_config_params()?;
-                            admit_initial_config(block.id(), &config)?;
-                            engine.update_public_overlays(block.id(), &config).await?;
-                        }
-                        Err(err) => {
-                            log::warn!(target: "boot", "cannot download block {}, skipping overlays update: {}", p.id(), err);
-                        }
-                    }
-                } else {
-                    let config = history.config()?;
-                    admit_initial_config(history.id(), &config)?;
-                    engine.update_public_overlays(handle.id(), &config).await?;
-                };
-                return Ok(key_blocks);
+        }
+        if key_blocks.len() == walked_before {
+            // Nothing usable in the reply: pace the next request.
+            futures_timer::Delay::new(KEY_BLOCK_IDS_RETRY_DELAY).await;
+        }
+        // A reply that advanced the walk never ends it here, even when the new
+        // key block is recent: the walk goes on until peers report no newer key
+        // block. Stopping at the first key block younger than two key-block
+        // steps, as the upstream code did, can pick a persistent state older
+        // than the history peers keep.
+    }
+}
+
+fn key_block_age(engine: &dyn EngineOperations, handle: &BlockHandle) -> Result<u32> {
+    let utime = handle.gen_utime();
+    CHECK!(utime != 0);
+    Ok(engine.now().saturating_sub(utime))
+}
+
+/// Whether the newest walked key block is recent enough to be the tip once
+/// peers report nothing newer.
+fn key_block_walk_at_recent_tip(
+    engine: &dyn EngineOperations,
+    key_blocks: &[Arc<BlockHandle>],
+) -> Result<bool> {
+    let Some(last) = key_blocks.last() else {
+        return Ok(false);
+    };
+    let window = engine.key_block_utime_step().saturating_mul(2);
+    Ok(key_block_age(engine, last)? < window)
+}
+
+async fn finish_key_block_walk(
+    engine: &dyn EngineOperations,
+    history: &BootstrapAuthority,
+    key_blocks: Vec<Arc<BlockHandle>>,
+) -> Result<Vec<Arc<BlockHandle>>> {
+    let handle =
+        key_blocks.last().ok_or_else(|| error!("INTERNAL ERROR: key block walk is empty"))?;
+    if history.id().seq_no != 0 {
+        log::info!(target: "boot", "downloading last known block to update overlays: {}", history.id());
+        match engine.download_block(history.id(), Some(5)).await {
+            Ok((block, _)) => {
+                block.verify_expected_id(history.id())?;
+                let config = block.read_config_params()?;
+                admit_initial_config(block.id(), &config)?;
+                engine.update_public_overlays(block.id(), &config).await?;
+            }
+            Err(err) => {
+                log::warn!(target: "boot", "cannot download block {}, skipping overlays update: {}", history.id(), err);
             }
         }
+    } else {
+        let config = history.config()?;
+        admit_initial_config(history.id(), &config)?;
+        engine.update_public_overlays(handle.id(), &config).await?;
     }
+    Ok(key_blocks)
 }
 
 /// choose correct masterchain state
