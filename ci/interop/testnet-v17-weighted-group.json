@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "cpp_revision": "298be03e35034100f0fa155f99f80365347f639b",
+  "global_id": 3,
+  "global_version": 17,
+  "genesis_time": 1792180800,
+  "genesis_wallet_seed_label": "rtos-interop-v17-weighted-group-wallet",
+  "bootstrap_validator_set_valid_for": 2000000000,
+  "shard_validators": 6,
+  "validator_count": 6,
+  "validator_weights": {
+    "0": 8,
+    "1": 6,
+    "2": 6,
+    "3": 6,
+    "4": 4,
+    "5": 30
+  },
+  "economics": "cpp-local-test-default",
+  "validator_consensus_algorithms": [
+    1,
+    5,
+    6,
+    1,
+    5,
+    6
+  ],
+  "consensus": {
+    "target_block_rate_ms": 400,
+    "slots_per_leader_window": 4,
+    "first_block_timeout_ms": 1000,
+    "max_leader_window_desync": 250,
+    "protocol_version": 2,
+    "use_quic": true
+  },
+  "expected_zerostate": {
+    "workchain": -1,
+    "shard": "-9223372036854775808",
+    "seqno": 0,
+    "root_hash": "2gM+gMhz4q0ehJqKNYHT6nkVbjK1S1uyb3cvh+s9wb0=",
+    "file_hash": "+6WTBQxaykgaM2XjgqmwFp/LLPjmnWBMHU+pLLfOaJ8=",
+    "@type": "tosNode.blockIdExt"
+  },
+  "expected_workchain_zerostate": {
+    "workchain": 0,
+    "shard": "-9223372036854775808",
+    "seqno": 0,
+    "root_hash": "8biqDnQdr1iiwlnkrD33BDxNKZYWUSptWgPwnMkdBEs=",
+    "file_hash": "xzDVh4DUX3RLsOWGAnkIbd3fWtf7VpiXxiJ1T7R3Ofo=",
+    "@type": "tosNode.blockIdExt"
+  },
+  "auth_network_tag": "564c59ce3f4a4bb62f8ad155893fae274dd1046e39ac93d2b16b21f44ddb6825",
+  "weighted_group": {
+    "high_weight_member": 5,
+    "minority_live": [
+      0,
+      1,
+      5
+    ],
+    "minority_min_certificates": 3,
+    "majority_pause": [
+      5
+    ],
+    "settle_seconds": 4,
+    "observe_seconds": 12,
+    "recovery_seconds": 120,
+    "empty_delay_ms": 150,
+    "empty_seconds": 30,
+    "phase_budget_seconds": 900
+  }
+}
