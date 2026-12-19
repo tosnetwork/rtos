@@ -455,21 +455,30 @@ impl Clone for TLObject {
     }
 }
 
+/// Generated TL structures derive `Default`, so an object field needs one.
+/// The default is the inert TL `boolFalse`, never a panic.
 impl Default for TLObject {
     fn default() -> Self {
-        unimplemented!()
+        TLObject(Box::new(false))
     }
 }
 
+/// Two objects are equal when both serialize, boxed, to the same bytes. An
+/// object that cannot be serialized equals nothing.
 impl PartialEq for TLObject {
-    fn eq(&self, _other: &Self) -> bool {
-        unimplemented!()
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0.boxed_serialized_bytes(), other.0.boxed_serialized_bytes()) {
+            (Ok(left), Ok(right)) => left == right,
+            _ => false,
+        }
     }
 }
 
+/// Hashes the boxed serialization, consistent with `PartialEq`. An object
+/// that cannot be serialized hashes as the empty byte string.
 impl Hash for TLObject {
-    fn hash<H: Hasher>(&self, _state: &mut H) {
-        unimplemented!()
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.boxed_serialized_bytes().unwrap_or_default().hash(state)
     }
 }
 

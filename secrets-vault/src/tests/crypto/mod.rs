@@ -11,3 +11,4 @@ mod aes_gcm;
 mod default_impl;
 mod key_material;
 mod master_key;
+mod symmetric_key_in_memory;

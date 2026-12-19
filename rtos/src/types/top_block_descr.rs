@@ -1189,3 +1189,7 @@ fn get_ref_shard_blocks(tbd: &TopBlockDescr) -> Result<Vec<(BlockIdExt, u64)>> {
 
     Ok(ref_shard_blocks)
 }
+
+#[cfg(test)]
+#[path = "tests/test_top_block_descr.rs"]
+mod tests;

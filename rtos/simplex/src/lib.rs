@@ -922,6 +922,19 @@ impl SessionCreationFailure {
     }
 }
 
+/// A Simplex session has no log replay. A request for one is refused with
+/// this error rather than a panic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogReplayUnsupported;
+
+impl std::fmt::Display for LogReplayUnsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Simplex session log replay is not supported")
+    }
+}
+
+impl std::error::Error for LogReplayUnsupported {}
+
 pub struct SessionFactory;
 
 impl SessionFactory {

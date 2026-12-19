@@ -185,6 +185,21 @@ pub(super) mod tests {
         assert!(verify_candidate_for_relay(&runtime, &evidence, size - 1, 0).is_err());
     }
 
+    /// Collated data one byte over `max_collated_size` is refused for its size
+    /// before any binding is checked; at the size it reaches the body
+    /// commitment check, which this altered body fails.
+    #[test]
+    fn candidate_relay_authentication_refuses_oversized_collated_data() {
+        let (runtime, evidence) = fixture();
+        let size = evidence.data.data().len();
+        let mut changed = evidence.clone();
+        changed.collated_data = ConsensusCommonFactory::create_block_payload(vec![1]);
+        let over = verify_candidate_for_relay(&runtime, &changed, size, 0).unwrap_err();
+        assert!(over.to_string().contains("exceeds session limits"), "{over}");
+        let at = verify_candidate_for_relay(&runtime, &changed, size, 1).unwrap_err();
+        assert!(at.to_string().contains("body commitment mismatch"), "{at}");
+    }
+
     #[test]
     fn candidate_relay_authentication_rejects_wrong_author_session_and_signature() {
         let (runtime, evidence) = fixture();
