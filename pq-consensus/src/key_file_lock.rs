@@ -1,10 +1,10 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::KeyFileError;
+use rtos_block::owner_lock::{lock_unowned_within, RELEASE_WAIT};
 use std::{
     collections::HashMap,
     fs::{File, Metadata},
-    io,
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     sync::{Arc, Mutex, OnceLock, Weak},
 };
@@ -29,13 +29,15 @@ pub(super) fn acquire(file: &File, metadata: &Metadata) -> Result<Arc<File>, Key
     }
 
     let holder = file.try_clone().map_err(|_| KeyFileError::LockFailed)?;
-    // SAFETY: the descriptor is valid and remains open until the final store drops.
-    if unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return if io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock {
-            Err(KeyFileError::AlreadyLocked)
-        } else {
-            Err(KeyFileError::LockFailed)
-        };
+    // No signer in this process holds the file, so contention is either a
+    // child forked by any thread that still keeps a duplicate of a released
+    // lock until its exec, or another process. The first ends within the wait;
+    // a holder in another process outlasts it and is refused. The record of
+    // signers stays locked meanwhile, so none can appear here for this file.
+    match lock_unowned_within(&holder, RELEASE_WAIT) {
+        Ok(true) => {}
+        Ok(false) => return Err(KeyFileError::AlreadyLocked),
+        Err(_) => return Err(KeyFileError::LockFailed),
     }
     let holder = Arc::new(holder);
     locks.insert(identity, Arc::downgrade(&holder));
