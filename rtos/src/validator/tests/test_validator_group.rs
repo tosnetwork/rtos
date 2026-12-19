@@ -1804,3 +1804,6 @@ async fn test_mc_validation_parent_group_stop_cancels_live_and_ready_waits() {
         .await
         .is_err());
 }
+
+#[path = "test_candidate_relay_admission.rs"]
+mod candidate_relay_admission;

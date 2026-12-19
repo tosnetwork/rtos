@@ -60,6 +60,19 @@ pub fn runtime_with_total_set(
     key_seqno: u32,
     new_catchain_ids: bool,
 ) -> (Arc<AuthenticatedSessionRuntime>, crate::PrivateKey, crate::SessionOptions) {
+    runtime_on_network(members, total, transport, shard, key_seqno, new_catchain_ids, -239)
+}
+
+/// As `runtime_with_total_set`, on the network `global_id`.
+pub fn runtime_on_network(
+    members: Vec<ValidatorDescr>,
+    total: Vec<ValidatorDescr>,
+    transport: crate::PrivateKey,
+    shard: ShardIdent,
+    key_seqno: u32,
+    new_catchain_ids: bool,
+    global_id: i32,
+) -> (Arc<AuthenticatedSessionRuntime>, crate::PrivateKey, crate::SessionOptions) {
     let selected = SimplexConfig { protocol_version: 2, ..Default::default() };
     let selected_cell = selected.serialize().unwrap();
     let mut wrapper = BuilderData::new();
@@ -88,7 +101,7 @@ pub fn runtime_with_total_set(
     let runtime = Arc::new(
         AuthenticatedSessionRuntime::from_authenticated_config(
             SessionNetworkPin {
-                global_id: -239,
+                global_id,
                 zerostate: BlockIdExt::with_params(
                     ShardIdent::masterchain(),
                     0,
