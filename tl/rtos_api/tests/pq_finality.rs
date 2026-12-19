@@ -63,22 +63,23 @@ fn final_signatures_match_independent_preimage_and_exact_quorum() {
 
 #[test]
 fn roles_context_and_all_signers_are_verified() {
+    // A well-formed signature that does not verify is a verdict, like the
+    // reference "pq signatures: invalid signature": it must not be classified
+    // as malformed input or a backend failure.
+    fn assert_invalid_signature(error: rtos_block::Error) {
+        assert!(error.to_string().contains("invalid PQ Simplex signature"), "{error}");
+        assert_eq!(consensus_refusal(&error), None, "{error}");
+    }
     let context = fixture::context(&fixture::config());
     for (role, domain) in [("notarize", DOMAIN), ("finalize", "TOS-AUTH-ML-DSA-44-v1")] {
-        assert!(context
-            .verify_final(&fixture::signed(&[1], role, domain))
-            .unwrap_err()
-            .to_string()
-            .contains("invalid final signature"));
+        assert_invalid_signature(
+            context.verify_final(&fixture::signed(&[1], role, domain)).unwrap_err(),
+        );
     }
     // A valid quorum cannot conceal an extra invalid signature.
     let mut carrier = fixture::signed(&[1, 0], "finalize", DOMAIN);
     carrier.signatures[1].signature[0] ^= 1;
-    assert!(context
-        .verify_final(&carrier)
-        .unwrap_err()
-        .to_string()
-        .contains("invalid final signature"));
+    assert_invalid_signature(context.verify_final(&carrier).unwrap_err());
 }
 
 #[test]

@@ -578,5 +578,85 @@ fn production_rollback_child() {
     db.close(None).unwrap();
 }
 
+/// The Simplex-domain preimages the production journal signs are the native
+/// reference's bytes: its `dataToSign` over the boxed unsigned notarize,
+/// finalize and skip votes and over the boxed candidate id, for the pinned
+/// session. Reference signatures over them, in all three suites, verify with
+/// the production session verifier and nowhere else.
+#[test]
+fn production_simplex_preimages_match_the_reference_and_its_signatures_verify() {
+    let data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../pq-consensus/src/testdata/signing-domains.json"
+    ))
+    .unwrap();
+    let hex_of = |value: &serde_json::Value| hex::decode(value.as_str().unwrap()).unwrap();
+    let inputs = &data["inputs"];
+    let mut binding = SigningBinding::production(&runtime(&node(0xdd, 0).store)).unwrap();
+    binding.session = hex_of(&inputs["session_id"]).try_into().unwrap();
+    let vote_slot = SlotIndex::new(inputs["vote_slot"].as_u64().unwrap() as u32);
+    let vote_hash = UInt256::from_slice(&hex_of(&inputs["vote_hash"]));
+    let candidate = Decision {
+        kind: 3,
+        slot: inputs["candidate_slot"].as_u64().unwrap() as u32,
+        hash: Some(hex_of(&inputs["candidate_hash"]).try_into().unwrap()),
+        unsigned: Vec::new(),
+    };
+    let notarize = Vote::Notarize(crate::simplex_state::NotarizeVote {
+        slot: vote_slot,
+        block_hash: vote_hash.clone(),
+    });
+    let finalize = Vote::Finalize(crate::simplex_state::FinalizeVote {
+        slot: vote_slot,
+        block_hash: vote_hash,
+    });
+    let skip = Vote::Skip(crate::simplex_state::SkipVote { slot: vote_slot });
+    let decisions = [
+        ("simplex_notarize", vote_decision(&notarize).unwrap()),
+        ("simplex_finalize", vote_decision(&finalize).unwrap()),
+        ("simplex_skip", vote_decision(&skip).unwrap()),
+        ("simplex_candidate", candidate),
+    ];
+    let cases = data["cases"].as_array().unwrap();
+    let simplex: Vec<_> = cases.iter().filter(|case| case["domain"] == "simplex").collect();
+    assert_eq!(simplex.len(), decisions.len());
+    let mut verified = 0;
+    for (name, decision) in &decisions {
+        let case = simplex.iter().find(|case| case["name"] == *name).unwrap();
+        let reference = hex_of(&case["preimage"]);
+        let preimage = SigningCoordinator::preimage(&binding, decision).unwrap();
+        assert_eq!(preimage, reference, "{name}: the production preimage is the reference's");
+        for suite in data["suites"].as_array().unwrap() {
+            // The descriptor check rederives the key id from the public key.
+            let key = rtos_block::PqConsensusKey {
+                algorithm_id: suite["algorithm"].as_u64().unwrap() as u16,
+                key_id: UInt256::from_slice(&hex_of(&suite["key_id"])),
+                public_key: hex_of(&suite["public_key"]),
+            };
+            let identity =
+                ValidatorIdentity::from_descriptor(&rtos_block::ValidatorDescr::with_pq_params(
+                    UInt256::from(VALIDATOR),
+                    key,
+                    1,
+                    UInt256::from([7; 32]),
+                ))
+                .unwrap();
+            let signature = hex_of(&suite["reference_signatures"][*name]);
+            identity.verify_simplex(&preimage, &signature).unwrap();
+            let mut other_session = binding.clone();
+            other_session.session[0] ^= 1;
+            let elsewhere = SigningCoordinator::preimage(&other_session, decision).unwrap();
+            assert!(identity.verify_simplex(&elsewhere, &signature).is_err(), "{name}");
+            // The same reference key's election and configuration-vote
+            // signatures are not Simplex signatures over any of these.
+            for other in ["election_stake", "config_vote"] {
+                let foreign = hex_of(&suite["reference_signatures"][other]);
+                assert!(identity.verify_simplex(&preimage, &foreign).is_err(), "{name} {other}");
+            }
+            verified += 1;
+        }
+    }
+    assert_eq!(verified, 4 * 3);
+}
+
 #[path = "test_journal_storage_faults.rs"]
 mod storage_faults;
