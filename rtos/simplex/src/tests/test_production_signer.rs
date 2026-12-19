@@ -658,5 +658,154 @@ fn production_simplex_preimages_match_the_reference_and_its_signatures_verify() 
     assert_eq!(verified, 4 * 3);
 }
 
+/// Every production verifier of a Simplex signature checks the same preimage in
+/// the same context: the vote check the Receiver, the consensus controller and
+/// startup recovery run (`utils::verify_vote_signature`), the certificate
+/// check every certificate consumer runs (`Certificate::from_tl`), the
+/// notarization check of session processing and startup recovery
+/// (`NotarCert::from_tl_signatures`), and the candidate check of the Receiver
+/// and startup recovery (`utils::check_candidate_signature`). Each accepts the
+/// native reference's signature for its signer, and each refuses it under
+/// another session, under another source of the same set, and when the set
+/// holds another key at the signer's index.
+#[test]
+fn receiver_and_consumers_verify_the_same_preimage_and_context() {
+    use crate::{
+        block::ValidatorIndex,
+        certificate::{Certificate, NotarCert, VoteSignature},
+        session_description::SessionDescription,
+        simplex_state::{FinalizeVote, NotarizeVote, SkipVote},
+        utils,
+    };
+    use rtos_api::{ton::consensus::simplex::vote::Vote as TlVote, IntoBoxed};
+    use rtos_block::{Ed25519KeyOption, KeyOption, ValidatorDescr, ZeroizingBytes};
+
+    let data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../pq-consensus/src/testdata/signing-domains.json"
+    ))
+    .unwrap();
+    let hex_of = |value: &serde_json::Value| hex::decode(value.as_str().unwrap()).unwrap();
+    let inputs = &data["inputs"];
+    let session = UInt256::from_slice(&hex_of(&inputs["session_id"]));
+    let mut flipped = hex_of(&inputs["session_id"]);
+    flipped[0] ^= 1;
+    let other_session = UInt256::from_slice(&flipped);
+    let vote_slot = SlotIndex::new(inputs["vote_slot"].as_u64().unwrap() as u32);
+    let vote_hash = UInt256::from_slice(&hex_of(&inputs["vote_hash"]));
+    let candidate_slot = SlotIndex::new(inputs["candidate_slot"].as_u64().unwrap() as u32);
+    let candidate_hash = UInt256::from_slice(&hex_of(&inputs["candidate_hash"]));
+    let notarize = NotarizeVote { slot: vote_slot, block_hash: vote_hash.clone() };
+    let votes = [
+        ("simplex_notarize", Vote::Notarize(notarize.clone())),
+        (
+            "simplex_finalize",
+            Vote::Finalize(FinalizeVote { slot: vote_slot, block_hash: vote_hash }),
+        ),
+        ("simplex_skip", Vote::Skip(SkipVote { slot: vote_slot })),
+    ];
+    let suites = data["suites"].as_array().unwrap();
+    let key_of = |suite: &serde_json::Value| rtos_block::PqConsensusKey {
+        algorithm_id: suite["algorithm"].as_u64().unwrap() as u16,
+        key_id: UInt256::from_slice(&hex_of(&suite["key_id"])),
+        public_key: hex_of(&suite["public_key"]),
+    };
+    // Index 0 carries enough weight to certify alone; index 1 does not.
+    let set = |first: &serde_json::Value, second: &serde_json::Value| {
+        let local = Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[0x71; 32]).unwrap();
+        let peer = Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[0x72; 32]).unwrap();
+        let nodes: Vec<_> = [(first, 10, VALIDATOR, local.id()), (second, 1, [3; 32], peer.id())]
+            .into_iter()
+            .map(|(suite, weight, id, adnl)| {
+                crate::SimplexSessionNode::from_descriptor(&ValidatorDescr::with_pq_params(
+                    UInt256::from(id),
+                    key_of(suite),
+                    weight,
+                    UInt256::from(*adnl.data()),
+                ))
+                .unwrap()
+            })
+            .collect();
+        SessionDescription::new(
+            &crate::SessionOptions::default(),
+            session.clone(),
+            0,
+            &nodes,
+            local,
+            &rtos_block::ShardIdent::masterchain(),
+            std::time::SystemTime::now(),
+            None,
+        )
+        .unwrap()
+    };
+    let (signer, other) = (ValidatorIndex::new(0), ValidatorIndex::new(1));
+    let mut checked = 0;
+    for (i, suite) in suites.iter().enumerate() {
+        let foreign_suite = &suites[(i + 1) % suites.len()];
+        let own = set(suite, foreign_suite);
+        let foreign = set(foreign_suite, suite);
+        let signature = |name: &str| hex_of(&suite["reference_signatures"][name]);
+        for (name, vote) in &votes {
+            let signature = signature(name);
+            let tl_vote =
+                TlVote { vote: utils::vote_to_tl_unsigned(vote).unwrap(), signature }.into_boxed();
+            let verify = |session: &UInt256, desc: &SessionDescription, index| {
+                utils::verify_vote_signature(&tl_vote, session, desc.get_source_public_key(index))
+            };
+            assert!(verify(&session, &own, signer), "{name}: vote check accepts");
+            assert!(!verify(&other_session, &own, signer), "{name}: other session");
+            assert!(!verify(&session, &own, other), "{name}: other source");
+            assert!(!verify(&session, &foreign, signer), "{name}: other set");
+
+            let certificate = |index| {
+                let signature = tl_vote.signature().clone();
+                Certificate::new(vote.clone(), vec![VoteSignature::new(index, signature)])
+                    .to_tl()
+                    .unwrap()
+            };
+            let consumed = |session: &UInt256, desc: &SessionDescription, index| {
+                Certificate::<Vote>::from_tl(&certificate(index), desc, session)
+            };
+            consumed(&session, &own, signer).unwrap();
+            for (case, refused) in [
+                ("other session", consumed(&other_session, &own, signer)),
+                ("other source", consumed(&session, &own, other)),
+                ("other set", consumed(&session, &foreign, signer)),
+            ] {
+                let error = refused.expect_err(case).to_string();
+                assert!(error.contains("Invalid vote signature"), "{name} {case}: {error}");
+            }
+            checked += 1;
+        }
+
+        let notarization = |session: &UInt256, desc: &SessionDescription, index| {
+            let set = Certificate::new(
+                notarize.clone(),
+                vec![VoteSignature::new(index, signature("simplex_notarize"))],
+            )
+            .to_tl_vote_signature_set();
+            NotarCert::from_tl_signatures(&set, notarize.clone(), desc, session)
+        };
+        notarization(&session, &own, signer).unwrap();
+        assert!(notarization(&other_session, &own, signer).is_err());
+        assert!(notarization(&session, &own, other).is_err());
+        assert!(notarization(&session, &foreign, signer).is_err());
+
+        let candidate = |session: &UInt256, desc: &SessionDescription, index| {
+            utils::check_candidate_signature(
+                session,
+                candidate_slot,
+                &candidate_hash,
+                &signature("simplex_candidate"),
+                desc.get_source_public_key(index),
+            )
+        };
+        assert!(candidate(&session, &own, signer));
+        assert!(!candidate(&other_session, &own, signer));
+        assert!(!candidate(&session, &own, other));
+        assert!(!candidate(&session, &foreign, signer));
+    }
+    assert_eq!(checked, 3 * suites.len());
+}
+
 #[path = "test_journal_storage_faults.rs"]
 mod storage_faults;
