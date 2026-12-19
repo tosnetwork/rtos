@@ -148,7 +148,11 @@ impl SigningAnchor {
     /// Open the anchor of the journal `binding` in `directory`, whose journal
     /// holds `journal_sequence` as its highest sequence (0 when empty), and
     /// take a new fencing epoch.
-    pub(crate) fn open(directory: &Path, binding: &[u8; 32], journal_sequence: u64) -> Result<Self> {
+    pub(crate) fn open(
+        directory: &Path,
+        binding: &[u8; 32],
+        journal_sequence: u64,
+    ) -> Result<Self> {
         let binding = hex::encode(binding);
         let metadata = std::fs::metadata(directory).map_err(|e| {
             error!("signing anchor directory {} is unavailable: {e}", directory.display())
@@ -164,8 +168,9 @@ impl SigningAnchor {
             .truncate(false)
             .open(&lock_path)
             .map_err(|e| error!("cannot open signing anchor lock {}: {e}", lock_path.display()))?;
-        let holder = crate::owner_lock::try_own(lock)?
-            .ok_or_else(|| error!("another coordinator holds the anchor of this signing journal"))?;
+        let holder = crate::owner_lock::try_own(lock)?.ok_or_else(|| {
+            error!("another coordinator holds the anchor of this signing journal")
+        })?;
         let path = directory.join(format!("{binding}.anchor"));
         let (epoch, sequence) = match read_record(&path)? {
             Some(record) => {
@@ -183,9 +188,8 @@ impl SigningAnchor {
                  snapshot of the session database never signs again"
             );
         }
-        let ahead = sequence
-            .checked_add(1)
-            .ok_or_else(|| error!("signing anchor sequence exhausted"))?;
+        let ahead =
+            sequence.checked_add(1).ok_or_else(|| error!("signing anchor sequence exhausted"))?;
         if journal_sequence > ahead {
             fail!(
                 "the signing anchor is older than its journal (anchor sequence {sequence}, \
@@ -193,8 +197,7 @@ impl SigningAnchor {
                  never restores signing authority"
             );
         }
-        let epoch =
-            epoch.checked_add(1).ok_or_else(|| error!("signing anchor epoch exhausted"))?;
+        let epoch = epoch.checked_add(1).ok_or_else(|| error!("signing anchor epoch exhausted"))?;
         let token = fresh_token(directory)?;
         let record = AnchorRecord {
             binding: binding.clone(),
@@ -285,7 +288,9 @@ pub(crate) static ANCHOR_FAULT: Mutex<Option<(PathBuf, &'static str)>> = Mutex::
 fn fault_armed(path: &Path, point: &str) -> bool {
     ANCHOR_FAULT
         .lock()
-        .map(|fault| fault.as_ref().is_some_and(|(armed, at)| *at == point && path.starts_with(armed)))
+        .map(|fault| {
+            fault.as_ref().is_some_and(|(armed, at)| *at == point && path.starts_with(armed))
+        })
         .unwrap_or(false)
 }
 

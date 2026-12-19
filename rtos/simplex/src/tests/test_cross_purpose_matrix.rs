@@ -46,9 +46,12 @@ use rtos_api::{
     Signing,
 };
 use rtos_block::{
-    IBitstring, BuilderData, Cell, Ed25519KeyOption, KeyOption, PqConsensusKey, SliceData, ZeroizingBytes,
+    BuilderData, Cell, Ed25519KeyOption, IBitstring, KeyOption, PqConsensusKey, SliceData,
+    ZeroizingBytes,
 };
-use rtos_pq_consensus::{ConsensusKeyStore, PqConsensusCustody, CONFIG_VOTE_CONTEXT, ELECTION_CONTEXT};
+use rtos_pq_consensus::{
+    ConsensusKeyStore, PqConsensusCustody, CONFIG_VOTE_CONTEXT, ELECTION_CONTEXT,
+};
 use rtos_pq_crypto::{elector, SIMPLEX_CONTEXT};
 use rtos_vm::{
     executor::{gas::gas_state::Gas, Engine},
@@ -80,7 +83,8 @@ impl Purpose {
         }
     }
 }
-const PURPOSES: [Purpose; 7] = [Candidate, VoteP, Finality, Election, ConfigVote, Wallet, Transport];
+const PURPOSES: [Purpose; 7] =
+    [Candidate, VoteP, Finality, Election, ConfigVote, Wallet, Transport];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Layer {
@@ -157,7 +161,8 @@ fn bytes_cell(bytes: &[u8]) -> Cell {
 /// Run one VM instruction over `stack`; `true` only for a clean exit with a
 /// true flag. Any VM exception refuses.
 fn run_vm(opcode: &[u8], stack: Stack) -> bool {
-    let code = BuilderData::with_raw(opcode.to_vec(), opcode.len() * 8).unwrap().into_cell().unwrap();
+    let code =
+        BuilderData::with_raw(opcode.to_vec(), opcode.len() * 8).unwrap().into_cell().unwrap();
     let Ok(mut engine) = Engine::with_capabilities(0).setup_checked(
         code,
         SaveList::new(),
@@ -169,12 +174,10 @@ fn run_vm(opcode: &[u8], stack: Stack) -> bool {
     };
     engine.set_block_version(16);
     match engine.execute() {
-        Ok(0) => engine
-            .stack()
-            .get(0)
-            .ok()
-            .and_then(|item| item.as_integer_value(-1i64..=0i64).ok())
-            == Some(-1),
+        Ok(0) => {
+            engine.stack().get(0).ok().and_then(|item| item.as_integer_value(-1i64..=0i64).ok())
+                == Some(-1)
+        }
         _ => false,
     }
 }
@@ -216,12 +219,17 @@ impl World {
             crate::SimplexSessionNode::from_descriptor(&super::tests::custody_descriptor(&store))
                 .unwrap();
         let members = nodes.iter().map(|node| node.descriptor.clone().unwrap()).collect();
-        let runtime =
-            runtime_with_members_at_key(members, keys[1].clone(), ShardIdent::masterchain(), 0, true)
-                .0;
+        let runtime = runtime_with_members_at_key(
+            members,
+            keys[1].clone(),
+            ShardIdent::masterchain(),
+            0,
+            true,
+        )
+        .0;
         let identity = ValidatorIdentity::from_descriptor(&runtime.committee()[1]).unwrap();
-        let db = crate::database::SimplexDb::open(&directory.path().join("ns"), "production")
-            .unwrap();
+        let db =
+            crate::database::SimplexDb::open(&directory.path().join("ns"), "production").unwrap();
         let coordinator = SessionSigner::from_custody_match(
             &custody,
             &UInt256::from(VALIDATOR),
@@ -264,8 +272,7 @@ impl World {
         // Vote and finality: notarize and finalize votes for that candidate.
         let vote = |vote: Vote| {
             let signed = coordinator.vote(&vote).unwrap();
-            let message =
-                session_preimage(&runtime, &utils::serialize_unsigned_vote(&signed.vote));
+            let message = session_preimage(&runtime, &utils::serialize_unsigned_vote(&signed.vote));
             (signed.signature.to_vec(), message)
         };
         let (vote_signature, vote_message) = vote(Vote::Notarize(NotarizeVote {
@@ -419,20 +426,23 @@ impl World {
                         decode_exact::<UnsignedVote>(&session_data(self, bytes).unwrap()).unwrap()
                     }
                 };
-                let vote = simplex::vote::Vote { vote: unsigned, signature: signature.to_vec().into() }
-                    .into_boxed();
+                let vote =
+                    simplex::vote::Vote { vote: unsigned, signature: signature.to_vec().into() }
+                        .into_boxed();
                 utils::verify_vote_signature(&vote, session, &self.identity)
             }
             Finality => {
                 let message = match claimed {
-                    None => rtos_api::pq_finality::build_simplex_vote_data(
-                        session,
-                        self.slot,
-                        &self.candidate_tl,
-                        true,
-                    )
-                    .unwrap()
-                    .data_to_sign,
+                    None => {
+                        rtos_api::pq_finality::build_simplex_vote_data(
+                            session,
+                            self.slot,
+                            &self.candidate_tl,
+                            true,
+                        )
+                        .unwrap()
+                        .data_to_sign
+                    }
                     Some(bytes) => bytes.to_vec(),
                 };
                 rtos_api::pq_finality::verify_simplex_signature(&self.pq_key, &message, signature)
@@ -575,8 +585,18 @@ fn the_matrix_sees_a_missing_separation() {
     // Without the ML-DSA context, the election signature verifies as a
     // configuration vote over the bytes it was made for.
     let signature = world.signature(Election);
-    assert!(!vm_mldsa44(world.message(Election), CONFIG_VOTE_CONTEXT, signature, &world.pq_key.public_key));
-    assert!(vm_mldsa44(world.message(Election), ELECTION_CONTEXT, signature, &world.pq_key.public_key));
+    assert!(!vm_mldsa44(
+        world.message(Election),
+        CONFIG_VOTE_CONTEXT,
+        signature,
+        &world.pq_key.public_key
+    ));
+    assert!(vm_mldsa44(
+        world.message(Election),
+        ELECTION_CONTEXT,
+        signature,
+        &world.pq_key.public_key
+    ));
     // Without the constructor check, the finality signature verifies over
     // its bytes under the Simplex context.
     let signature = world.signature(Finality);

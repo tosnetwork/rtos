@@ -77,7 +77,11 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
 }
 /// The public signing entry point of `context`.
-fn sign_public(store: &ConsensusKeyStore, context: &[u8], message: &[u8]) -> Result<Vec<u8>, Error> {
+fn sign_public(
+    store: &ConsensusKeyStore,
+    context: &[u8],
+    message: &[u8],
+) -> Result<Vec<u8>, Error> {
     let signature = match context {
         SIMPLEX_CONTEXT => store.sign_consensus(message),
         ELECTION_CONTEXT => store.sign_election(message),
@@ -115,14 +119,20 @@ fn the_secret_is_wiped_before_its_memory_is_freed_however_the_store_ends() {
             }
         }),
         ("after an entropy failure", |store| {
-            let _ = store.sign_within_deadline(b"m", SIMPLEX_CONTEXT, || Some(now()), |m, c, s| {
-                native_sign_with(m, c, s, |_| Err(Error::Randomness), |_, _, _, _, _| 0)
-            });
+            let _ = store.sign_within_deadline(
+                b"m",
+                SIMPLEX_CONTEXT,
+                || Some(now()),
+                |m, c, s| native_sign_with(m, c, s, |_| Err(Error::Randomness), |_, _, _, _, _| 0),
+            );
         }),
         ("after a backend refusal", |store| {
-            let _ = store.sign_within_deadline(b"m", ELECTION_CONTEXT, || Some(now()), |m, c, s| {
-                native_sign_with(m, c, s, os_random, |_, _, _, _, _| -1)
-            });
+            let _ = store.sign_within_deadline(
+                b"m",
+                ELECTION_CONTEXT,
+                || Some(now()),
+                |m, c, s| native_sign_with(m, c, s, os_random, |_, _, _, _, _| -1),
+            );
         }),
         ("after retirement", |store| {
             assert!(store.expired_at(u64::MAX));
@@ -155,21 +165,26 @@ fn entropy_failure_returns_nothing_for_every_purpose_and_the_key_stays_correct()
     let store = ConsensusKeyStore::from_seed(&[0x70; 32], 0).unwrap();
     for context in CONTEXTS {
         let entered = Cell::new(false);
-        let result = store.sign_within_deadline(b"no entropy", context, || Some(now()), |m, c, s| {
-            native_sign_with(
-                m,
-                c,
-                s,
-                |random| {
-                    random[..16].fill(0x33);
-                    Err(Error::Randomness)
-                },
-                |_, _, _, _, _| {
-                    entered.set(true);
-                    0
-                },
-            )
-        });
+        let result = store.sign_within_deadline(
+            b"no entropy",
+            context,
+            || Some(now()),
+            |m, c, s| {
+                native_sign_with(
+                    m,
+                    c,
+                    s,
+                    |random| {
+                        random[..16].fill(0x33);
+                        Err(Error::Randomness)
+                    },
+                    |_, _, _, _, _| {
+                        entered.set(true);
+                        0
+                    },
+                )
+            },
+        );
         assert_eq!(result, Err(Error::Randomness));
         assert!(!entered.get(), "the backend never runs without randomness");
         let signature = sign_public(&store, context, b"after an entropy failure").unwrap();
@@ -183,21 +198,28 @@ fn signer_refusal_returns_no_partial_bytes_for_every_purpose() {
     let store = ConsensusKeyStore::from_seed(&[0x71; 32], 0).unwrap();
     for context in CONTEXTS {
         for code in [-1, -4, 1, i32::MIN] {
-            let result = store.sign_within_deadline(b"refused", context, || Some(now()), |m, c, s| {
-                native_sign_with(m, c, s, os_random, |out, _, _, _, _| {
-                    out.fill(0x55);
-                    code
-                })
-            });
+            let result = store.sign_within_deadline(
+                b"refused",
+                context,
+                || Some(now()),
+                |m, c, s| {
+                    native_sign_with(m, c, s, os_random, |out, _, _, _, _| {
+                        out.fill(0x55);
+                        code
+                    })
+                },
+            );
             assert_eq!(result, Err(Error::Backend(code)));
         }
         let signature = sign_public(&store, context, b"after refusals").unwrap();
         assert_verifies_only_as(&store, context, b"after refusals", &signature);
     }
     let counted = store.consensus_signatures_produced();
-    let result = store.sign_consensus_with(b"refused", || Some(now()), |m, c, s| {
-        native_sign_with(m, c, s, os_random, |_, _, _, _, _| -1)
-    });
+    let result = store.sign_consensus_with(
+        b"refused",
+        || Some(now()),
+        |m, c, s| native_sign_with(m, c, s, os_random, |_, _, _, _, _| -1),
+    );
     assert_eq!(result, Err(Error::Backend(-1)));
     assert_eq!(store.consensus_signatures_produced(), counted, "a refusal counts nothing");
 }
@@ -207,12 +229,17 @@ fn cancellation_by_unwinding_out_of_a_signature_leaves_no_output() {
     let store = ConsensusKeyStore::from_seed(&[0x72; 32], 0).unwrap();
     for context in CONTEXTS {
         let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            store.sign_within_deadline(b"cancelled", context, || Some(now()), |m, c, s| {
-                native_sign_with(m, c, s, os_random, |out, _, _, _, _| {
-                    out.fill(0x77);
-                    panic!("cancelled while signing");
-                })
-            })
+            store.sign_within_deadline(
+                b"cancelled",
+                context,
+                || Some(now()),
+                |m, c, s| {
+                    native_sign_with(m, c, s, os_random, |out, _, _, _, _| {
+                        out.fill(0x77);
+                        panic!("cancelled while signing");
+                    })
+                },
+            )
         }));
         assert!(output.is_err(), "the cancellation reaches the caller, not a signature");
         let signature = sign_public(&store, context, b"after a cancellation").unwrap();
@@ -227,7 +254,8 @@ fn a_deadline_or_clock_lost_while_signing_discards_the_signature_and_destroys_au
         for context in CONTEXTS {
             // Each case uses its own key: a crossed deadline retires the
             // identity for the rest of the process.
-            let seed = seed.wrapping_add(CONTEXTS.iter().position(|c| *c == context).unwrap() as u8 * 8);
+            let seed =
+                seed.wrapping_add(CONTEXTS.iter().position(|c| *c == context).unwrap() as u8 * 8);
             let deadline = now() + 3600;
             let store = ConsensusKeyStore::from_seed(&[seed; 32], deadline as u32).unwrap();
             let calls = Cell::new(0u32);

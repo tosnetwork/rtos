@@ -238,11 +238,14 @@ fn restored_database_backup_never_notarizes_another_block() {
     db.close(None).unwrap();
     drop(db);
     // Unanchored, the same restored journal would notarize another block.
-    let unanchored = Node { store: node.store.clone(), custody: {
-        let mut custody = PqConsensusCustody::default();
-        custody.install(UInt256::from(VALIDATOR), node.store.clone(), 0, 0).unwrap();
-        custody
-    } };
+    let unanchored = Node {
+        store: node.store.clone(),
+        custody: {
+            let mut custody = PqConsensusCustody::default();
+            custody.install(UInt256::from(VALIDATOR), node.store.clone(), 0, 0).unwrap();
+            custody
+        },
+    };
     let (db, coordinator) = open(&unanchored, &live);
     let coordinator = coordinator.unwrap();
     assert!(coordinator.vote(&notarize(2, OTHER_HASH)).is_ok(), "the counterexample is real");
@@ -398,9 +401,11 @@ fn anchor_entropy_failure_opens_nothing() {
     let result = SigningAnchor::open(&anchors, &[9; 32], 0);
     *ANCHOR_FAULT.lock().unwrap() = None;
     assert!(result.err().unwrap().to_string().contains("no randomness"));
-    assert!(std::fs::read_dir(&anchors)
+    assert!(std::fs::read_dir(&anchors).unwrap().all(|entry| !entry
         .unwrap()
-        .all(|entry| !entry.unwrap().path().to_string_lossy().ends_with(".anchor")));
+        .path()
+        .to_string_lossy()
+        .ends_with(".anchor")));
     let anchor = SigningAnchor::open(&anchors, &[9; 32], 0).unwrap();
     assert_eq!(anchor.epoch(), 1);
 }
