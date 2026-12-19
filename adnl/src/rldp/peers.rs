@@ -18,7 +18,8 @@ struct Entry {
 }
 #[derive(Default)]
 struct State {
-    v1: BTreeMap<Key, Arc<RldpPeer>>,
+    /// Legacy peers and when each was last used.
+    v1: BTreeMap<Key, (Arc<RldpPeer>, Instant)>,
     v2: BTreeMap<Key, Entry>,
     retiring: BTreeMap<Key, CancellationToken>,
     order: BTreeMap<Arc<KeyId>, BTreeSet<(Instant, Arc<KeyId>)>>,
@@ -180,7 +181,7 @@ impl PeerTable {
     }
     fn close(&self) {
         let mut state = self.state.lock().unwrap();
-        for peer in state.v1.values() {
+        for (peer, _) in state.v1.values() {
             peer.close(&self.transfers);
         }
         for entry in state.v2.values() {
@@ -206,11 +207,32 @@ impl PeerTable {
         {
             let mut state = self.state.lock().unwrap();
             if !v2 {
-                if let Some(peer) = state.v1.get(&key) {
+                let now = Instant::now();
+                if let Some((peer, used)) = state.v1.get_mut(&key) {
+                    *used = now;
                     return Ok(peer.clone());
                 }
+                if state.v1.len() >= Self::MAX_CONNECTIONS {
+                    // As many legacy peers as native connections. Make room
+                    // by retiring the least recently used peer that has been
+                    // idle for the native idle time and has no transfer left.
+                    let victim = state
+                        .v1
+                        .iter()
+                        .filter(|(_, (peer, used))| {
+                            now.saturating_duration_since(*used) >= Self::IDLE
+                                && peer.registrations.lock().is_ok_and(|ids| ids.is_empty())
+                        })
+                        .min_by_key(|(_, (_, used))| *used)
+                        .map(|(key, _)| key.clone());
+                    let Some((peer, _)) = victim.and_then(|victim| state.v1.remove(&victim)) else {
+                        fail!("RLDP legacy peer table is full ({} peers)", Self::MAX_CONNECTIONS)
+                    };
+                    peer.close(&self.transfers);
+                    self.evicted.fetch_add(1, Ordering::Relaxed);
+                }
                 let peer = self.create(None, local, remote)?;
-                state.v1.insert(key, peer.clone());
+                state.v1.insert(key, (peer.clone(), now));
                 return Ok(peer);
             }
             if let Some(peer) = state.refresh(&key, expires) {

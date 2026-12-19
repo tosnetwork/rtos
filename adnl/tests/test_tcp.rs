@@ -149,3 +149,73 @@ fn tcp_ephemeral_listener_reports_actual_endpoint_for_client() {
         result.unwrap();
     });
 }
+
+/// Whether the server closed `stream` at once instead of waiting for the
+/// client's handshake.
+#[cfg(feature = "server")]
+async fn closed_at_once(stream: &mut tokio::net::TcpStream) -> bool {
+    use tokio::io::AsyncReadExt;
+    let mut byte = [0u8; 1];
+    matches!(
+        tokio::time::timeout(Duration::from_millis(300), stream.read(&mut byte)).await,
+        Ok(Ok(0)) | Ok(Err(_))
+    )
+}
+
+/// One source holds at most `MAX_CONNECTIONS_PER_SOURCE` connections; the
+/// next is closed before anything is read from it. Other sources are served,
+/// and a closed connection returns its slot.
+#[cfg(feature = "server")]
+#[test]
+fn tcp_connections_are_bounded_per_source() {
+    let rt = init_test();
+    rt.block_on(async {
+        let mut server_config: serde_json::Value =
+            serde_json::from_str(ADNL_SERVER_CONFIG).unwrap();
+        server_config["address"] = "0.0.0.0:4931".into();
+        let server = AdnlServer::listen(
+            AdnlServerConfig::from_json(&server_config.to_string()).unwrap(),
+            vec![],
+            #[cfg(feature = "telemetry")]
+            "bounded test server",
+        )
+        .await
+        .unwrap();
+        let share = AdnlServer::MAX_CONNECTIONS_PER_SOURCE;
+        let connect = |ip: &'static str| async move {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.bind(format!("{ip}:0").parse().unwrap()).unwrap();
+            socket.connect("127.0.0.1:4931".parse().unwrap()).await.unwrap()
+        };
+        let mut held = Vec::new();
+        for _ in 0..share {
+            held.push(connect("127.0.0.1").await);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut over = connect("127.0.0.1").await;
+        let over_closed = closed_at_once(&mut over).await;
+        let mut other = connect("127.0.0.2").await;
+        let other_closed = closed_at_once(&mut other).await;
+        let mut held_closed = 0;
+        for stream in held.iter_mut().take(4) {
+            if closed_at_once(stream).await {
+                held_closed += 1;
+            }
+        }
+        println!(
+            "EVIDENCE adnl_tcp share={share} over_share_closed={over_closed} \
+            other_source_closed={other_closed} held_closed={held_closed}"
+        );
+        held.truncate(share - 1);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut again = connect("127.0.0.1").await;
+        let again_closed = closed_at_once(&mut again).await;
+        println!("EVIDENCE adnl_tcp after_release_closed={again_closed}");
+        drop(held);
+        server.shutdown().await;
+        assert!(over_closed, "the connection past the share is closed");
+        assert!(!other_closed, "another source is served");
+        assert_eq!(held_closed, 0);
+        assert!(!again_closed, "a released slot is used again");
+    });
+}

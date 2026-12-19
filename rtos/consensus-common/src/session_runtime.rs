@@ -113,6 +113,8 @@ pub struct AuthenticatedSessionRuntime {
     committee: Vec<ValidatorDescr>,
     members: Vec<PublicKeyHash>,
     current_total_set: Vec<PublicKeyHash>,
+    // Param29 `new_catchain_ids`; without it two-step uses legacy relays.
+    new_catchain_ids: bool,
     local_role: LocalRole,
     local_adnl: PublicKeyHash,
     pq_context: Option<PqSessionContext>,
@@ -261,6 +263,7 @@ impl AuthenticatedSessionRuntime {
             committee,
             members: members.into_iter().collect(),
             current_total_set,
+            new_catchain_ids: carrier.new_catchain_ids,
             local_role,
             local_adnl,
             pq_context,
@@ -320,6 +323,7 @@ impl AuthenticatedSessionRuntime {
             committee,
             members,
             current_total_set,
+            new_catchain_ids,
             local_role,
             local_adnl
         );
@@ -455,6 +459,11 @@ impl AuthenticatedSessionRuntime {
     pub fn current_total_set(&self) -> &[PublicKeyHash] {
         &self.current_total_set
     }
+    /// First-hop relays for two-step broadcasts in this session's private
+    /// overlay, or `None` for the legacy relay set (every member).
+    pub fn twostep_relays(&self) -> Option<Vec<PublicKeyHash>> {
+        crate::twostep_relay_snapshot(self.new_catchain_ids, &self.current_total_set, &self.members)
+    }
     pub fn local_role(&self) -> LocalRole {
         self.local_role
     }
@@ -574,6 +583,60 @@ mod tests {
         assert_eq!(observer.session_id(), &expected.session_id);
         assert_eq!(observer.profile(), &expected.config_hash);
         assert!(observer.pq_context().is_some());
+    }
+    #[test]
+    fn twostep_relays_are_the_current_total_set_and_exclude_observers() {
+        let (pin, mut config, nodes) = fixture();
+        let shard = ShardIdent::masterchain();
+        let subset = vec![nodes[2].clone(), nodes[0].clone()];
+        let observer_key = KeyId::from_data([99; 32]);
+        let runtime = |config: &ConfigParams, local: PublicKeyHash| {
+            AuthenticatedSessionRuntime::from_authenticated_config(
+                pin.clone(),
+                config,
+                coords(&shard),
+                subset.clone(),
+                local,
+            )
+            .unwrap()
+        };
+        // Param29 without new_catchain_ids: legacy relays, as CPP.
+        assert!(!config.consensus_config().unwrap().new_catchain_ids);
+        assert_eq!(runtime(&config, observer_key.clone()).twostep_relays(), None);
+        let mut carrier = config.consensus_config().unwrap();
+        carrier.new_catchain_ids = true;
+        config.set_config(ConfigParamEnum::ConfigParam29(carrier)).unwrap();
+        let mut total: Vec<_> = nodes.iter().map(|n| n.adnl_addr().unwrap()).collect();
+        total.sort();
+        for local in [observer_key.clone(), nodes[2].adnl_addr().unwrap()] {
+            let observer = local == observer_key;
+            let runtime = runtime(&config, local);
+            let relays = runtime.twostep_relays().unwrap();
+            // The whole current set relays, not just the session subset, and
+            // the observer, a member of the overlay, never does.
+            assert_eq!(relays, total);
+            assert_eq!(runtime.members().contains(&observer_key), observer);
+            assert!(!relays.contains(&observer_key));
+        }
+    }
+    #[test]
+    fn twostep_relay_snapshot_falls_back_to_legacy_relays() {
+        let ids: Vec<_> = (1..=4u8).map(|i| KeyId::from_data([i; 32])).collect();
+        let members = ids[..3].to_vec();
+        assert_eq!(
+            crate::twostep_relay_snapshot(true, &ids[..2], &members),
+            Some(ids[..2].to_vec())
+        );
+        // Duplicates collapse; the order is canonical.
+        let reversed = vec![ids[1].clone(), ids[0].clone(), ids[1].clone()];
+        assert_eq!(
+            crate::twostep_relay_snapshot(true, &reversed, &members),
+            Some(ids[..2].to_vec())
+        );
+        assert_eq!(crate::twostep_relay_snapshot(false, &ids[..2], &members), None);
+        assert_eq!(crate::twostep_relay_snapshot(true, &[], &members), None);
+        assert_eq!(crate::twostep_relay_snapshot(true, &ids, &members), None);
+        assert_eq!(crate::twostep_relay_snapshot(true, &ids[..1], &[]), None);
     }
     #[test]
     fn authenticated_runtime_rejects_unknown_protocol_and_invalid_pin_or_duplicate_committee() {

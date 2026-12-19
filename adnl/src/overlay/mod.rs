@@ -145,6 +145,8 @@ pub enum PlumtreePublication {
 
 const TARGET: &str = "overlay";
 const TARGET_BROADCAST: &str = "overlay_broadcast";
+/// Two-step first hops: the relays an origin chose and arrivals from origins.
+pub(crate) const TARGET_TWOSTEP: &str = "overlay_twostep";
 
 /*
 pub fn build_overlay_node_info(
@@ -458,6 +460,9 @@ enum OverlayType {
         bcast_check: Option<Arc<dyn BroadcastCheck>>,
         fixed_member_list: bool,
         twostep_enabled: bool,
+        // Peers that receive the first hop of a two-step broadcast. Empty
+        // means every member does: the legacy relay set.
+        twostep_relays: HashSet<Arc<KeyId>>,
     },
     // Overlay with externally certified members
     CertifiedMembers {
@@ -617,6 +622,8 @@ declare_counted!(
         nodes: lockfree::map::Map<Arc<KeyId>, NodeObject>,
         overlay_id: Arc<OverlayShortId>,
         owned_broadcasts: lockfree::map::Map<BroadcastId, OwnedBroadcast>,
+        // FEC broadcasts being decoded, per source and in total
+        fec_receives: Arc<broadcast::FecReceiveLedger>,
         plumtree: OnceLock<PlumtreeTransport>,
         // Configured overlay.node member flags of this node, and the flags
         // assumed for a permanent member that has not advertised itself
@@ -909,6 +916,19 @@ impl Overlay {
         neighbours
     }
 
+    /// First-hop recipients of a two-step broadcast this node originates.
+    /// A private overlay with a relay snapshot sends only to its members, as
+    /// CPP `is_twostep_intermediate_node`; rebroadcasts use every member.
+    pub(crate) fn select_broadcast_twostep_intermediates(&self) -> Vec<Arc<KeyId>> {
+        let mut neighbours = self.select_broadcast_twostep_neighbours(None);
+        if let OverlayType::Private { twostep_relays, .. } = &self.overlay_type {
+            if !twostep_relays.is_empty() {
+                neighbours.retain(|node| twostep_relays.contains(node));
+            }
+        }
+        neighbours
+    }
+
     pub(crate) fn serialize_broadcast(&self, bcast: &Broadcast) -> Result<Vec<u8>> {
         // In semi-private overlays we use special message prefix (without certificate)
         let mut buf = self.overlay_type.bcast_prefix().unwrap_or(self.message_prefix.clone());
@@ -917,18 +937,22 @@ impl Overlay {
     }
 
     fn calc_broadcast_twostep_neighbours(&self) -> u32 {
-        let root_adnl_ids = match &self.overlay_type {
-            OverlayType::CertifiedMembers { root_adnl_ids, .. } => Some(root_adnl_ids),
-            // Private overlays: count all known_peers
-            OverlayType::Private { .. } => None,
+        let (root_adnl_ids, relays) = match &self.overlay_type {
+            OverlayType::CertifiedMembers { root_adnl_ids, .. } => (Some(root_adnl_ids), None),
+            // Private overlays: count the first-hop relays, or every known peer
+            OverlayType::Private { twostep_relays, .. } => {
+                (None, Some(twostep_relays).filter(|relays| !relays.is_empty()))
+            }
             OverlayType::Public => return self.neighbours.count(),
         };
         let mut count = 0u32;
         let mut iter = None;
         let mut neighbour = self.known_peers.next(&mut iter);
         while let Some(node) = neighbour {
-            if root_adnl_ids.map_or(true, |root_adnl_ids| root_adnl_ids.contains(&node)) {
-                count += 1;
+            if root_adnl_ids.is_none_or(|root_adnl_ids| root_adnl_ids.contains(&node))
+                && relays.is_none_or(|relays| relays.contains(&node))
+            {
+                count = count.saturating_add(1);
             }
             neighbour = self.known_peers.next(&mut iter);
         }
@@ -2056,8 +2080,54 @@ impl OverlayNode {
             bcast_check,
             fixed_member_list: false,
             twostep_enabled: true,
+            twostep_relays: HashSet::new(),
         };
         self.add_typed_private_overlay(overlay_type, params, peers)
+    }
+
+    /// Private overlay whose two-step first hop goes only to `relays`, the
+    /// current total validator set. Rebroadcasts still reach every member, so
+    /// observers receive the data without acting as first-hop relays. An
+    /// empty set, or one naming a peer outside `peers` other than the local
+    /// node, keeps the legacy relay set: every member.
+    pub fn add_private_overlay_with_twostep_relays(
+        &self,
+        params: OverlayParams,
+        overlay_key: &Arc<dyn KeyOption>,
+        peers: &[Arc<KeyId>],
+        use_quic: bool,
+        bcast_check: Option<Arc<dyn BroadcastCheck>>,
+        relays: &[Arc<KeyId>],
+    ) -> Result<bool> {
+        let twostep_relays = Self::checked_twostep_relays(overlay_key.id(), peers, relays);
+        let overlay_type = OverlayType::Private {
+            key: overlay_key.clone(),
+            use_quic,
+            bcast_check,
+            fixed_member_list: false,
+            twostep_enabled: true,
+            twostep_relays,
+        };
+        self.add_typed_private_overlay(overlay_type, params, peers)
+    }
+
+    fn checked_twostep_relays(
+        local: &Arc<KeyId>,
+        peers: &[Arc<KeyId>],
+        relays: &[Arc<KeyId>],
+    ) -> HashSet<Arc<KeyId>> {
+        let mut checked = HashSet::with_capacity(relays.len());
+        for relay in relays {
+            if relay != local && !peers.contains(relay) {
+                log::error!(
+                    target: TARGET,
+                    "Two-step relays name non-member {relay}; using legacy relays"
+                );
+                return HashSet::new();
+            }
+            checked.insert(relay.clone());
+        }
+        checked
     }
 
     /// Fixed members with ordinary broadcast source rules. Membership still
@@ -2099,6 +2169,7 @@ impl OverlayNode {
             bcast_check: None,
             fixed_member_list: true,
             twostep_enabled,
+            twostep_relays: HashSet::new(),
         };
         self.add_typed_private_overlay_with_rules(overlay_type, params, peers, Some(rules))
     }
@@ -2392,6 +2463,23 @@ impl OverlayNode {
                 .await?;
         }
         let neighbours = overlay.calc_broadcast_twostep_neighbours();
+        if log::log_enabled!(target: TARGET_TWOSTEP, log::Level::Debug) {
+            let snapshot = match &overlay.overlay_type {
+                OverlayType::Private { twostep_relays, .. } if !twostep_relays.is_empty() => {
+                    "current-total-set"
+                }
+                _ => "legacy",
+            };
+            let relays = overlay.select_broadcast_twostep_intermediates();
+            let relays: Vec<String> = relays.iter().map(|id| id.to_string()).collect();
+            log::debug!(
+                target: TARGET_TWOSTEP,
+                "two-step origin overlay={overlay_id} relays={} members={} snapshot={snapshot} to=[{}]",
+                neighbours,
+                overlay.select_broadcast_twostep_neighbours(None).len(),
+                relays.join(",")
+            );
+        }
         let big_data = data.object.len() >= Self::MIN_BYTES_FEC_TWO_STEPS_BROADCAST;
         let reliable = self.wire_profile == rtos_api::WireProfile::T0
             || big_data
@@ -3012,6 +3100,7 @@ impl OverlayNode {
             overlay_id: params.overlay_id.clone(),
             overlay_type,
             owned_broadcasts: lockfree::map::Map::new(),
+            fec_receives: Arc::new(broadcast::FecReceiveLedger::default()),
             plumtree: OnceLock::new(),
             member_flags: AtomicU32::new(0),
             permanent_member_flags: AtomicU32::new(0),

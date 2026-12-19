@@ -1436,3 +1436,65 @@ async fn token_getter_uses_pinned_masterchain_identifier() {
     assert_eq!(response["contract_type"], "jetton_master");
     assert_eq!(response["total_supply"], 0);
 }
+
+/// Send a GET on `stream` and return whether an HTTP response came back.
+async fn http_answers(stream: &mut tokio::net::TcpStream) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let request = b"GET /no-such-path HTTP/1.1\r\nHost: test\r\n\r\n";
+    if stream.write_all(request).await.is_err() {
+        return false;
+    }
+    let mut reply = [0u8; 12];
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), stream.read_exact(&mut reply))
+            .await,
+        Ok(Ok(_))
+    ) && reply.starts_with(b"HTTP/1.1")
+}
+
+async fn connect_from(ip: &str, server: std::net::SocketAddr) -> tokio::net::TcpStream {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(format!("{ip}:0").parse().unwrap()).unwrap();
+    socket.connect(server).await.unwrap()
+}
+
+/// One source holds at most its share of the server's connections; the next
+/// is closed before a request is read. Another source is served, and a
+/// closed connection returns its slot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_connections_are_bounded_per_source() {
+    assert_eq!(RpcServer::MAX_CONNECTIONS_PER_SOURCE, RpcServer::MAX_CONNECTIONS / 8);
+    let account = gen_test_account();
+    let engine: Arc<dyn EngineOperations> =
+        Arc::new(MockEngine::new(vec![make_master_state(&account)]));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let connections = adnl::budget::SourceBudget::with_share(8, 2);
+    let server = Box::new(
+        RpcServer::start_with_budget(listener, engine, connections.clone()).await.unwrap(),
+    );
+    let mut first = connect_from("127.0.0.1", address).await;
+    let mut second = connect_from("127.0.0.1", address).await;
+    assert!(http_answers(&mut first).await);
+    assert!(http_answers(&mut second).await);
+    let mut third = connect_from("127.0.0.1", address).await;
+    let third_served = http_answers(&mut third).await;
+    let mut other = connect_from("127.0.0.2", address).await;
+    let other_served = http_answers(&mut other).await;
+    let usage = connections.usage();
+    println!(
+        "EVIDENCE rpc third_from_source_served={third_served} other_source_served={other_served} \
+        usage={usage:?}"
+    );
+    drop(first);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let mut again = connect_from("127.0.0.1", address).await;
+    let again_served = http_answers(&mut again).await;
+    println!("EVIDENCE rpc after_release_served={again_served}");
+    drop((second, third, other, again));
+    server.shutdown().await;
+    assert!(!third_served, "the connection past the share is closed");
+    assert!(other_served, "another source is served");
+    assert_eq!(usage, (3, 2));
+    assert!(again_served, "a released slot is used again");
+}

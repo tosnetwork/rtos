@@ -2704,3 +2704,158 @@ async fn quic_owned_shutdown_joins_real_query_and_message_subscribers() {
         let _rebound = UdpSocket::bind(address).unwrap();
     }
 }
+
+// ===========================================================================
+// Inbound budgets: connections, streams and stream bytes per source
+// ===========================================================================
+
+/// A raw client endpoint on 127.0.0.1 at `port`, known to `server`.
+fn raw_client(server: &Arc<QuicNode>, port: u16) -> quinn::Endpoint {
+    let key = ed25519_generate_private_key().unwrap().to_bytes();
+    let (_, cfg) = AdnlNodeConfig::from_ip_address_and_private_keys(
+        &format!("127.0.0.1:{port}"),
+        vec![(key, KEY_TAG)],
+    )
+    .unwrap();
+    let key_id = cfg.key_by_tag(KEY_TAG).unwrap().id().clone();
+    let bind: SocketAddr = format!("127.0.0.1:{}", port + QuicNode::OFFSET_PORT).parse().unwrap();
+    server.add_peer_key(key_id, bind).unwrap();
+    let udp = UdpSocket::bind(bind).unwrap();
+    udp.set_nonblocking(true).unwrap();
+    let runtime: Arc<dyn quinn::Runtime> = Arc::new(quinn::TokioRuntime);
+    let mut endpoint =
+        quinn::Endpoint::new(quinn::EndpointConfig::default(), None, udp, runtime).unwrap();
+    endpoint.set_default_client_config(build_raw_quinn_client(&key));
+    endpoint
+}
+
+async fn raw_ping(conn: &quinn::Connection, value: i64) -> Option<i64> {
+    let wire = make_ping_wire(value);
+    let (mut send, mut recv) = conn.open_bi().await.ok()?;
+    send.write_all(&wire).await.ok()?;
+    send.finish().ok()?;
+    let reply = tokio::time::timeout(Duration::from_secs(3), recv.read_to_end(1 << 20)).await;
+    match reply {
+        Ok(Ok(bytes)) if !bytes.is_empty() => Some(parse_pong_wire(&bytes)),
+        _ => None,
+    }
+}
+
+/// One source holds at most its share of connections, open streams and
+/// buffered stream bytes; what it releases is served again. The budgets are
+/// small here; the defaults are `adnl::budget::MAX_INBOUND_*`, an eighth of
+/// each per source.
+#[test]
+fn test_quic_inbound_budgets_per_source() {
+    use adnl::budget::{InboundBudget, SourceBudget};
+    init_test_log();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        const SERVER_PORT: u16 = 7460;
+        const BYTES_SHARE: usize = 64 << 10;
+        let key = ed25519_generate_private_key().unwrap().to_bytes();
+        let (_, cfg) = AdnlNodeConfig::from_ip_address_and_private_keys(
+            &format!("127.0.0.1:{SERVER_PORT}"),
+            vec![(key, KEY_TAG)],
+        )
+        .unwrap();
+        let server_key_id = cfg.key_by_tag(KEY_TAG).unwrap().id().clone();
+        let server_bind: SocketAddr =
+            format!("127.0.0.1:{}", SERVER_PORT + QuicNode::OFFSET_PORT).parse().unwrap();
+        let token = CancellationToken::new();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let sub = Arc::new(TestSubscriber { key_id: server_key_id.clone(), msg_tx: tx })
+            as Arc<dyn Subscriber>;
+        let budget = InboundBudget {
+            connections: SourceBudget::with_share(8, 2),
+            streams: SourceBudget::with_share(64, 3),
+            bytes: SourceBudget::with_share(1 << 20, BYTES_SHARE),
+        };
+        let server = QuicNode::with_inbound_budget(
+            vec![sub],
+            token.clone(),
+            tokio::runtime::Handle::current(),
+            Some(QuicRateLimitConfig::disabled()),
+            budget,
+        );
+        server.add_key(&key, &server_key_id, server_bind).unwrap();
+        let hex = hex::encode(server_key_id.data());
+        let sni = format!("{}.{}.adnl", &hex[..32], &hex[32..]);
+
+        // Connections: two from this source, the third is refused.
+        let endpoints: Vec<_> = (0..3).map(|i| raw_client(&server, SERVER_PORT + 1 + i)).collect();
+        let first = endpoints[0].connect(server_bind, &sni).unwrap().await.unwrap();
+        let second = endpoints[1].connect(server_bind, &sni).unwrap().await.unwrap();
+        let third = tokio::time::timeout(
+            Duration::from_secs(5),
+            endpoints[2].connect(server_bind, &sni).unwrap(),
+        )
+        .await;
+        let third_refused = !matches!(third, Ok(Ok(_)));
+        let [connections, _, _] = server.inbound_budget_usage();
+        println!("EVIDENCE quic connections_in_use={connections:?} third_refused={third_refused}");
+        assert!(third_refused, "a source holds two connections");
+        assert_eq!(connections, (2, 1));
+        assert_eq!(raw_ping(&first, 1).await, Some(1));
+
+        // Streams: three stalled streams hold the source's share; a fourth
+        // stream is reset until the stalled ones time out.
+        let mut stalled = Vec::new();
+        for _ in 0..3 {
+            let (mut send, recv) = first.open_bi().await.unwrap();
+            send.write_all(b"partial").await.unwrap();
+            stalled.push((send, recv));
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let [_, streams, _] = server.inbound_budget_usage();
+        let refused_ping = raw_ping(&second, 2).await;
+        println!("EVIDENCE quic streams_in_use={streams:?} ping_while_full={refused_ping:?}");
+        assert_eq!(streams, (3, 1));
+        assert_eq!(refused_ping, None, "the source's streams are spent");
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let [_, streams, _] = server.inbound_budget_usage();
+        assert_eq!(streams, (0, 0), "stalled streams released their slots");
+        assert_eq!(raw_ping(&second, 3).await, Some(3), "streams recovered");
+        drop(stalled);
+
+        // Bytes: an unfinished stream holds most of the source's byte share;
+        // a second one that would pass the share is stopped, so the bytes
+        // the server buffers for the source stay within it.
+        let (mut big, _big_recv) = first.open_bi().await.unwrap();
+        big.write_all(&vec![0u8; BYTES_SHARE - 4096]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let (mut over, _over_recv) = first.open_bi().await.unwrap();
+        let _ = over.write_all(&vec![0u8; 16 << 10]).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let [_, _, bytes] = server.inbound_budget_usage();
+        let over_stopped = over.stopped().await.is_ok();
+        println!("EVIDENCE quic bytes_in_use={bytes:?} second_stream_stopped={over_stopped}");
+        assert!(bytes.0 <= BYTES_SHARE && bytes.0 >= BYTES_SHARE - 4096, "{bytes:?}");
+        assert!(over_stopped, "the stream past the share is stopped");
+        drop(big);
+        drop(over);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let [_, _, bytes] = server.inbound_budget_usage();
+        assert_eq!(bytes, (0, 0), "released when the streams end");
+        assert_eq!(raw_ping(&first, 5).await, Some(5));
+
+        // Connections recover once one closes.
+        first.close(0u32.into(), b"done");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let again = tokio::time::timeout(
+            Duration::from_secs(5),
+            endpoints[2].connect(server_bind, &sni).unwrap(),
+        )
+        .await;
+        let recovered = matches!(again, Ok(Ok(_)));
+        println!("EVIDENCE quic connection_after_close={recovered}");
+        assert!(recovered, "a closed connection returns its slot");
+
+        second.close(0u32.into(), b"done");
+        for endpoint in &endpoints {
+            endpoint.close(0u32.into(), b"done");
+        }
+        server.shutdown();
+        token.cancel();
+    });
+}

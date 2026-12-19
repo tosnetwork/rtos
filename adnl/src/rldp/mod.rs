@@ -411,6 +411,45 @@ enum InboundRegistration {
     Refused,
 }
 
+/// One alive legacy inbound transfer's share of `MAX_V1_INBOUND_TRANSFERS`.
+struct V1InboundSlot(Arc<std::sync::atomic::AtomicUsize>);
+
+impl V1InboundSlot {
+    fn reserve(alive: &Arc<std::sync::atomic::AtomicUsize>) -> Option<Self> {
+        alive
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.checked_add(1).filter(|count| *count <= RldpNode::MAX_V1_INBOUND_TRANSFERS)
+            })
+            .ok()?;
+        Some(Self(alive.clone()))
+    }
+}
+
+impl Drop for V1InboundSlot {
+    fn drop(&mut self) {
+        let _ = self
+            .0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| Some(count.saturating_sub(1)));
+    }
+}
+
+/// A legacy transfer of one peer, from its first part until its completed ID
+/// is retired; counted against `MAX_V1_INBOUND_PER_PEER` until dropped.
+struct V1InboundActive {
+    peer: Arc<RldpPeer>,
+    id: TransferId,
+}
+
+impl Drop for V1InboundActive {
+    fn drop(&mut self) {
+        lock_or_recover(&self.peer.inbound_active).remove(&self.id);
+    }
+}
+
+fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 struct BoundedReceive {
     limits: QueryResponseLimits,
     token: tokio_util::task::task_tracker::TaskTrackerToken,
@@ -431,6 +470,9 @@ pub struct RldpNode {
     stats: Arc<RldpStats>,
     subscribers: Arc<Vec<Arc<dyn Subscriber>>>,
     transfers: Arc<lockfree::map::Map<TransferId, RldpTransfer>>,
+    /// Legacy (v1) inbound transfers alive, from their first part until
+    /// their completed ID is retired.
+    v1_inbound: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(feature = "debug")]
     timestamp: Arc<AtomicPtr<Instant>>,
     #[cfg(feature = "telemetry")]
@@ -445,6 +487,14 @@ pub struct RldpNode {
 impl RldpNode {
     const MAX_PENDING_QUERIES: usize = 8192;
     const MAX_PENDING_QUERIES_PER_CONNECTION: usize = 256;
+    /// Legacy (v1) transfers of one peer alive at once, from the first part
+    /// until the completed ID is retired: the native per-connection limit of
+    /// open inbound transfers.
+    pub const MAX_V1_INBOUND_PER_PEER: usize = 256;
+    /// Legacy (v1) inbound transfers alive at once over all peers, including
+    /// completed ones whose ID is still retained: the native limit of active
+    /// receive decoders.
+    pub const MAX_V1_INBOUND_TRANSFERS: usize = 16384;
     const ACK_DELAY_MS: u64 = 1; // RLDPv2 confirmation delay
     const MAX_OUTBOUNDS_PER_PEER: u32 = 3;
     const SIZE_TRANSFER_WAVE: u32 = 10;
@@ -512,6 +562,7 @@ impl RldpNode {
             stats: Arc::new(RldpStats::default()),
             subscribers: Arc::new(subscribers),
             transfers,
+            v1_inbound: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(feature = "debug")]
             timestamp: Arc::new(AtomicPtr::new(Box::into_raw(timestamp))),
             #[cfg(feature = "telemetry")]
@@ -1026,6 +1077,7 @@ impl RldpNode {
         let rldp = if v2 { "RLDPv2" } else { "RLDPv1" };
         let transfer_map = peer.inbound_transfers.clone();
         let (queue_sender, queue_reader) = tokio::sync::mpsc::unbounded_channel();
+        let mut v1_slot = None;
         let inserted = {
             let mut ids = peer.registrations.lock().unwrap();
             if peer.closed.is_cancelled() {
@@ -1035,6 +1087,19 @@ impl RldpNode {
             // missing receiver creation while completion/retirement is excluded.
             if transfer_map.get(transfer_id).is_some() {
                 return Ok(InboundRegistration::Existing);
+            }
+            if !v2 {
+                // Legacy transfers have no native admission: bound the ones one
+                // peer is receiving, and all alive ones over all peers.
+                let mut active = lock_or_recover(&peer.inbound_active);
+                if !active.contains(transfer_id) && active.len() >= Self::MAX_V1_INBOUND_PER_PEER {
+                    return Ok(InboundRegistration::Refused);
+                }
+                let Some(slot) = V1InboundSlot::reserve(&self.v1_inbound) else {
+                    return Ok(InboundRegistration::Refused);
+                };
+                active.insert(*transfer_id);
+                v1_slot = Some((slot, V1InboundActive { peer: peer.clone(), id: *transfer_id }));
             }
             if v2 {
                 // A completed duplicate may have passed initial admission before
@@ -1118,6 +1183,9 @@ impl RldpNode {
         let expiry_peer = peer.clone();
         owner.spawn_admitted("RLDP inbound", token, async move {
             let _registration = registration;
+            // A legacy transfer counts against its peer and the node until its
+            // completed ID is retired at the end of this task.
+            let _v1_slot = v1_slot;
             tokio::select! {
                 biased;
                 _ = peer.closed.cancelled() => return,

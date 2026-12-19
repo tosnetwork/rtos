@@ -21,6 +21,17 @@ OBSERVER = re.compile(
     r"SESSION_LIFECYCLE: create_observer shard=0:8000000000000000 "
     r"cc_seqno=(\d+) session_id=([0-9a-f]+) local_key=(\S+)"
 )
+OBSERVER_RETIRED = re.compile(
+    r"SESSION_LIFECYCLE: observer_retired shard=0:8000000000000000 session_id=([0-9a-f]+) "
+)
+# Every way a workchain session starts on a node, as a validator or observer.
+SESSION_STARTED = re.compile(
+    r"SESSION_LIFECYCLE: (?:create_current|create_future|create_observer|promote|keep_current) "
+    r"shard=0:8000000000000000 cc_seqno=(\d+) session_id=([0-9a-f]+)"
+)
+# The driver writes this line into a member's log before it starts the
+# member again on the same database.
+RESTART_MARK = "INTEROP_DRIVER: restart member "
 PLUMTREE_DELIVERED = re.compile(r"Plumtree overlay (\S+) delivered (\d+) bytes from source")
 PLUMTREE_DELIVERED_SOURCE = re.compile(
     r"Plumtree overlay (\S+) delivered \d+ bytes from source (\S+)"
@@ -150,6 +161,125 @@ NATIVE_OBSERVER_DIR = re.compile(
 SESSION_INDEX = re.compile(
     r"Session ([0-9a-f]{64}) creating SessionDescription: nodes=\d+, local_idx=v(\d+)"
 )
+
+
+def observer_session(log, cc, session, observed):
+    """One observer session's loop in one stretch of a member's log."""
+    return {
+        "candidates_received": log.count(
+            f"SimplexReceiver {session}: received block candidate from source"
+        ),
+        "observed_blocks": [
+            block for block in observed
+            if block["catchain_seqno"] == cc
+            and accepted_pattern(block["seqno"], block["root_hash"]).search(log)
+        ],
+    }
+
+
+def session_closed(session, plan):
+    return (
+        session["candidates_received"] > 0
+        and len(session["observed_blocks"]) >= plan["min_observed_workchain_blocks"]
+    )
+
+
+def rotation_receipt(member, log, workchain_checks):
+    """The workchain sessions one Rust member ran, in order, and for each
+    observer session whether it was retired. Blocks of every later session
+    that the member accepted are counted from natively checked blocks."""
+    started = {}
+    for cc, session in SESSION_STARTED.findall(log):
+        started.setdefault(int(cc), session)
+    retired = set(OBSERVER_RETIRED.findall(log))
+    observers = {int(cc) for cc, _, _ in OBSERVER.findall(log)}
+    sessions = {}
+    for cc, session in sorted(started.items()):
+        accepted = [
+            check["block"]["seqno"]
+            for check in workchain_checks
+            if check["gen_catchain_seqno"] == cc
+            and accepted_pattern(check["block"]["seqno"], check["block"]["root_hash"]).search(log)
+        ]
+        sessions[str(cc)] = {
+            "session_id": session,
+            "observer": cc in observers,
+            "retired": session in retired,
+            "accepted_blocks": sorted(accepted),
+        }
+    return {"member": member, "sessions": sessions}
+
+
+def restart_receipt(member, log, workchain_checks, validator_id):
+    """The observer loop of one Rust member after the driver restarted it on
+    the same database: the stretch of its log after the restart mark must
+    show an observer session again, with candidates and accepted natively
+    checked blocks, created by no one but the session's committee."""
+    marker = RESTART_MARK + str(member)
+    if marker not in log:
+        return None
+    before, after = log.split(marker, 1)
+    observed = []
+    for check in workchain_checks:
+        if check["created_by"] == validator_id:
+            continue
+        block = check["block"]
+        observed.append({"seqno": block["seqno"], "root_hash": block["root_hash"],
+                         "catchain_seqno": check["gen_catchain_seqno"]})
+    sessions = {}
+    for cc, session, _ in OBSERVER.findall(after):
+        sessions[str(cc)] = {"session_id": session,
+                             **observer_session(after, int(cc), session, observed)}
+    observed_before = sorted({int(cc) for cc, _, _ in OBSERVER.findall(before)})
+    return {"member": member, "observer_sessions_before": observed_before,
+            "observer_sessions_after": sessions}
+
+
+def rotation_complete(receipts, rotations, restarts, plan):
+    """The multi-session plan: Rust observers closed the loop in at least
+    `min_observer_sessions` distinct workchain sessions; a Rust member that
+    closed an observer loop in session cc retired that observer and then ran
+    a later session in which it accepted natively checked blocks; and, when
+    declared, a restarted Rust observer closed the loop again after its
+    restart."""
+    closed = {}
+    for member, receipt in receipts.items():
+        if receipt is None or receipt.get("language") == "cpp" or member == "follower":
+            continue
+        for cc, session in receipt["observer_sessions"].items():
+            if session_closed(session, plan):
+                closed.setdefault(int(cc), set()).add(member)
+    if len(closed) < plan.get("min_observer_sessions", 1):
+        return False
+    rotated = False
+    for member, rotation in rotations.items():
+        sessions = {int(cc): item for cc, item in rotation["sessions"].items()}
+        for cc, members in closed.items():
+            if member not in members or not sessions.get(cc, {}).get("retired"):
+                continue
+            if any(later > cc and item["accepted_blocks"] for later, item in sessions.items()):
+                rotated = True
+    if not rotated:
+        return False
+    if plan.get("restart_observer"):
+        return any(
+            receipt is not None
+            and any(session_closed(item, plan)
+                    for item in receipt["observer_sessions_after"].values())
+            for receipt in restarts.values()
+        )
+    return True
+
+
+def restart_candidate(receipt, plan):
+    """The first observer session a Rust member has closed, if any: the
+    driver restarts that member while the session may still run."""
+    if receipt is None or receipt.get("language") == "cpp":
+        return None
+    for cc, session in sorted(receipt["observer_sessions"].items(), key=lambda i: int(i[0])):
+        if session_closed(session, plan):
+            return int(cc)
+    return None
 
 
 def native_member_receipt(member, consensus_dirs, session_logs, rust_logs):

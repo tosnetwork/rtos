@@ -9,6 +9,8 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
+use super::ingress::{Admitted, PartSource, RecvAdmission};
+pub use super::ingress::{IngressLimits, IngressStats};
 use super::tasks::AdnlTasks;
 #[cfg(feature = "telemetry")]
 use crate::telemetry::{TelemetryItem, TelemetryPrinter};
@@ -57,7 +59,7 @@ use std::{
     fmt::{self, Debug, Display, Formatter},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
-        atomic::{AtomicI32, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering},
         Arc, Condvar, Mutex,
     },
     time::{Duration, Instant},
@@ -687,6 +689,7 @@ pub struct AdnlNodeConfig {
     #[cfg(feature = "telemetry")]
     timeout_check_packet_processing_mcs: u64,
     timeout_expire_queued_packet_sec: u32,
+    ingress_limits: IngressLimits,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -767,6 +770,7 @@ impl AdnlNodeConfig {
             #[cfg(feature = "telemetry")]
             timeout_check_packet_processing_mcs: Self::DEFAULT_TIMEOUT_CHECK_PROCESSING_MCS,
             timeout_expire_queued_packet_sec: Self::DEFAULT_TIMEOUT_EXPIRE_QUEUED_PACKET_SEC,
+            ingress_limits: IngressLimits::default(),
         };
         for (key, tag) in keys {
             ret.add_key(key, tag)?;
@@ -812,6 +816,7 @@ impl AdnlNodeConfig {
             timeout_expire_queued_packet_sec: json_config
                 .timeout_expire_queued_packet_sec
                 .unwrap_or(Self::DEFAULT_TIMEOUT_EXPIRE_QUEUED_PACKET_SEC),
+            ingress_limits: IngressLimits::default(),
         };
         for key in json_config.keys.iter() {
             let data = get_key_option_factory().from_private_key_json(&key.data)?;
@@ -883,6 +888,11 @@ impl AdnlNodeConfig {
     }
 
     /// Set throughput (packets / ms)
+    /// Set the receive-path limits, before the node is created.
+    pub fn set_ingress_limits(&mut self, limits: IngressLimits) {
+        self.ingress_limits = limits;
+    }
+
     pub fn set_throughput(&mut self, throughput: u32) {
         self.throughput = throughput
     }
@@ -1059,6 +1069,11 @@ impl IpAddress {
         self.address as u16
     }
 
+    /// The address as a socket address.
+    pub fn socket_addr(&self) -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::from(self.ip())), self.port())
+    }
+
     /// Convert to UDP TL struct
     pub fn to_udp(&self) -> Udp {
         Udp { ip: self.ip() as i32, port: self.port() as i32 }
@@ -1107,6 +1122,11 @@ declare_counted!(
         address: AdnlNodeAddress,
         recv_state: PeerState,
         send_state: PeerState,
+        // Created by a received packet, not added by this node; counted
+        // against the inbound peer ceiling and evictable when idle.
+        inbound: AtomicBool,
+        // Node-relative second of the last packet from this peer.
+        last_recv_sec: AtomicU32,
     }
 );
 
@@ -1180,6 +1200,7 @@ declare_counted!(
     struct PacketBuffer {
         buf: Vec<u8>,
         expired_at: u32,
+        admitted: Admitted,
     }
 );
 
@@ -1544,6 +1565,10 @@ struct Peers {
     channels_send: Arc<ChannelsSend>,
     channels_wait: Arc<ChannelsSend>,
     map_of: lockfree::map::Map<Arc<KeyId>, Peer>,
+    /// Peers in `map_of` that received packets created.
+    inbound: AtomicUsize,
+    /// Node-relative second of the last idle-peer eviction scan.
+    eviction_scan_sec: AtomicU32,
 }
 
 impl Peers {
@@ -1551,6 +1576,8 @@ impl Peers {
         incinerator: &lockfree::map::SharedIncin<Arc<KeyId>, Arc<AdnlChannel>>,
     ) -> Arc<Self> {
         let ret = Peers {
+            inbound: AtomicUsize::new(0),
+            eviction_scan_sec: AtomicU32::new(0),
             map_of: lockfree::map::Map::new(),
             channels_send: Arc::new(lockfree::map::Map::with_incin(incinerator.clone())),
             channels_wait: Arc::new(lockfree::map::Map::with_incin(incinerator.clone())),
@@ -1738,7 +1765,9 @@ impl RecvPipeline {
         }
     }
 
-    fn put(self: &Arc<Self>, data: Vec<u8>) {
+    /// Queue a received datagram. `source` is its sender, `None` for a
+    /// datagram this node sent itself over loopback.
+    fn put(self: &Arc<Self>, data: Vec<u8>, source: Option<SocketAddr>) {
         if self.adnl.stop.is_stopped() {
             return;
         }
@@ -1746,24 +1775,13 @@ impl RecvPipeline {
         self.adnl.telemetry.recv_bytes.update(data.len() as u64);
         #[cfg(feature = "telemetry")]
         self.adnl.telemetry.recv_packets.update(1);
-        let data = PacketBuffer {
-            buf: data,
-            counter: self.adnl.allocated.packets.clone().into(),
-            expired_at: Version::get() as u32 + self.adnl.config.timeout_expire_queued_packet_sec,
-        };
-        #[cfg(feature = "telemetry")]
-        self.adnl
-            .telemetry
-            .allocated
-            .packets
-            .update(self.adnl.allocated.packets.load(Ordering::Relaxed));
-        let subchannel = match super::routing::route_datagram(
-            &data.buf,
-            |id| self.adnl.config.keys.get(&KeyId::from_data(*id)).map(|_| ()),
+        let (local, subchannel) = match super::routing::route_datagram(
+            &data,
+            |id| self.adnl.config.keys.get(&KeyId::from_data(*id)).map(|entry| entry.key().clone()),
             |id| self.adnl.channels_recv.get(id).map(|entry| entry.val().clone()),
         ) {
-            Ok(super::routing::Destination::Local(())) => Subchannel::None,
-            Ok(super::routing::Destination::Channel(subchannel)) => subchannel,
+            Ok(super::routing::Destination::Local(local)) => (Some(local), Subchannel::None),
+            Ok(super::routing::Destination::Channel(subchannel)) => (None, subchannel),
             Err(e) => {
                 log::trace!(target: TARGET, "Dropping inbound ADNL datagram: {e}");
                 #[cfg(feature = "telemetry")]
@@ -1771,6 +1789,29 @@ impl RecvPipeline {
                 return;
             }
         };
+        // Admission before the packet is queued: the queue's packet and byte
+        // limits, then the pre-authentication gate of a local identity.
+        let admitted = match self.adnl.admission.admit(data.len(), local.as_ref(), source) {
+            Ok(admitted) => admitted,
+            Err(reason) => {
+                log::trace!(target: TARGET, "Dropping inbound ADNL datagram: {reason}");
+                #[cfg(feature = "telemetry")]
+                self.adnl.telemetry.normal.proc_skipped.update(1);
+                return;
+            }
+        };
+        let data = PacketBuffer {
+            buf: data,
+            counter: self.adnl.allocated.packets.clone().into(),
+            expired_at: Version::get() as u32 + self.adnl.config.timeout_expire_queued_packet_sec,
+            admitted,
+        };
+        #[cfg(feature = "telemetry")]
+        self.adnl
+            .telemetry
+            .allocated
+            .packets
+            .update(self.adnl.allocated.packets.load(Ordering::Relaxed));
         if let Subchannel::Urgent(_) = &subchannel {
             self.urgent.put((data, subchannel));
         } else {
@@ -2071,17 +2112,37 @@ pub fn admit_message_part(
     Ok((total, offset))
 }
 
-/// The share of `MAX_PART_TRANSFER_BYTES` one open transfer holds; released
-/// when the transfer is dropped.
+/// Decrement a count without wrapping below zero.
+/// Take one unit of `count` unless it is at `limit`.
+fn reserve_count(count: &AtomicUsize, limit: usize) -> bool {
+    count
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+            held.checked_add(1).filter(|held| *held <= limit)
+        })
+        .is_ok()
+}
+
+fn release_count(count: &AtomicUsize) {
+    let _ =
+        count.try_update(Ordering::Relaxed, Ordering::Relaxed, |held| Some(held.saturating_sub(1)));
+}
+
+/// The share of `MAX_PART_TRANSFER_BYTES`, and of its source's part budget,
+/// one open transfer holds; released when the transfer is dropped.
 struct TransferCharge {
     bytes: usize,
     live: Arc<AtomicUsize>,
+    _source: Option<super::ingress::PartCharge>,
 }
 
 impl TransferCharge {
-    fn new(bytes: usize, live: &Arc<AtomicUsize>) -> Self {
+    fn new(
+        bytes: usize,
+        live: &Arc<AtomicUsize>,
+        source: Option<super::ingress::PartCharge>,
+    ) -> Self {
         live.fetch_add(bytes, Ordering::Relaxed);
-        Self { bytes, live: live.clone() }
+        Self { bytes, live: live.clone(), _source: source }
     }
 }
 
@@ -2372,6 +2433,7 @@ pub struct AdnlNode {
     transfers: Arc<lockfree::map::Map<TransferId, Arc<Transfer>>>,
     /// Bytes the open part transfers declare together.
     transfer_bytes: Arc<AtomicUsize>,
+    admission: Arc<RecvAdmission>,
     #[cfg(feature = "telemetry")]
     telemetry: Telemetry,
     allocated: AdnlAlloc,
@@ -2520,6 +2582,7 @@ impl AdnlNode {
             peers: Arc::new(AtomicU64::new(0)),
             transfers: Arc::new(AtomicU64::new(0)),
         };
+        let admission = RecvAdmission::new(config.ingress_limits.clone());
         let ret = Self {
             channels_incinerator: incinerator,
             channels_recv: Arc::new(lockfree::map::Map::new()),
@@ -2543,6 +2606,7 @@ impl AdnlNode {
             tasks: AdnlTasks::new(),
             transfers: Arc::new(lockfree::map::Map::new()),
             transfer_bytes: Arc::new(AtomicUsize::new(0)),
+            admission,
             #[cfg(feature = "telemetry")]
             telemetry,
             allocated,
@@ -2775,7 +2839,8 @@ impl AdnlNode {
                 };
                 #[cfg(feature = "telemetry")]
                 node.telemetry.packet_size.update(data.len() as u64);
-                recv.put(data.to_vec());
+                let data = data.to_vec();
+                recv.put(data, receiver.source());
             }
             node.stop.release(Self::MASK_RECV);
             log::warn!(target: TARGET, "Node socket receiver stopped");
@@ -2873,6 +2938,7 @@ impl AdnlNode {
                                     &peers,
                                     true,
                                     &AdnlSendMethodDetailed::FastNormal,
+                                    &PartSource::new(None, peers.other()),
                                 )
                                 .await
                             {
@@ -2881,7 +2947,7 @@ impl AdnlNode {
                             }
                         });
                     }
-                    LoopbackData::Packet(buf) => recv_pipeline.put(buf),
+                    LoopbackData::Packet(buf) => recv_pipeline.put(buf, None),
                 }
             }
             Self::graceful_close(queue_send_loopback_reader).await;
@@ -2978,6 +3044,17 @@ impl AdnlNode {
         &self.tasks
     }
 
+    /// Receive-path state the ingress limits bound.
+    pub fn ingress_stats(&self) -> IngressStats {
+        let mut stats = self.admission.stats();
+        stats.inbound_peers = self.peers.iter().fold(0usize, |sum, peers| {
+            sum.saturating_add(peers.val().inbound.load(Ordering::Relaxed))
+        });
+        stats.part_transfers = self.allocated.transfers.load(Ordering::Relaxed);
+        stats.part_bytes = self.transfer_bytes.load(Ordering::Relaxed);
+        stats
+    }
+
     /// Add key
     pub fn add_key(&self, key: Arc<dyn KeyOption>, tag: usize) -> Result<Arc<KeyId>> {
         let ret = self.config.add_key(key, tag)?;
@@ -3003,69 +3080,164 @@ impl AdnlNode {
         peer_ip_address_quic: Option<&IpAddress>,
         peer_key: &Arc<dyn KeyOption>,
     ) -> Result<Option<Arc<KeyId>>> {
+        self.add_peer_with_origin(local_key, peer_ip_address, peer_ip_address_quic, peer_key, false)
+    }
+
+    /// Add a peer a received packet introduced. Such peers are bounded per
+    /// local identity by `IngressLimits::max_inbound_peers`, as the reference
+    /// node bounds its peer pairs. When the ceiling is reached, peers created
+    /// this way that have been idle for `inbound_peer_idle_sec` make room;
+    /// peers this node added itself are never evicted or refused.
+    fn add_inbound_peer(
+        &self,
+        local_key: &Arc<KeyId>,
+        peer_ip_address: &IpAddress,
+        peer_ip_address_quic: Option<&IpAddress>,
+        peer_key: &Arc<dyn KeyOption>,
+    ) -> Result<Option<Arc<KeyId>>> {
+        self.add_peer_with_origin(local_key, peer_ip_address, peer_ip_address_quic, peer_key, true)
+    }
+
+    /// Delete idle packet-created peers of one local identity, at most once
+    /// a second. Returns how many were deleted.
+    fn evict_idle_inbound_peers(&self, peers: &Arc<Peers>) -> Result<usize> {
+        let now = self.elapsed_sec();
+        let last = peers.eviction_scan_sec.load(Ordering::Relaxed);
+        if last == now && now != 0
+            || peers
+                .eviction_scan_sec
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return Ok(0);
+        }
+        let idle = self.admission.limits().inbound_peer_idle_sec;
+        let mut evicted = 0;
+        for peer in peers.map_of.iter() {
+            let state = peer.val();
+            if !state.inbound.load(Ordering::Relaxed)
+                || now.saturating_sub(state.last_recv_sec.load(Ordering::Relaxed)) < idle
+            {
+                continue;
+            }
+            let key = peer.key().clone();
+            for channels in [&peers.channels_send, &peers.channels_wait] {
+                if let Some(channel) = channels.remove(&key) {
+                    self.drop_receive_subchannels(channel.val());
+                }
+            }
+            if self.delete_peer_from_peers(peers, &key)? {
+                evicted += 1;
+            }
+        }
+        if evicted > 0 {
+            log::info!(target: TARGET, "Evicted {evicted} idle inbound ADNL peers");
+        }
+        Ok(evicted)
+    }
+
+    fn add_peer_with_origin(
+        &self,
+        local_key: &Arc<KeyId>,
+        peer_ip_address: &IpAddress,
+        peer_ip_address_quic: Option<&IpAddress>,
+        peer_key: &Arc<dyn KeyOption>,
+        inbound: bool,
+    ) -> Result<Option<Arc<KeyId>>> {
         if peer_key.id() == local_key {
             return Ok(None);
         }
+        let peers = self.peers(local_key)?;
+        // A new packet-created peer takes its slot before it is inserted, so
+        // concurrent packets cannot pass the ceiling together.
+        let reserved = if inbound && peers.map_of.get(peer_key.id()).is_none() {
+            let limit = self.admission.limits().max_inbound_peers;
+            if !reserve_count(&peers.inbound, limit) {
+                self.evict_idle_inbound_peers(&peers)?;
+                if !reserve_count(&peers.inbound, limit) {
+                    self.admission.refused_inbound_peers.fetch_add(1, Ordering::Relaxed);
+                    fail!("Inbound ADNL peer limit of {limit} reached for {local_key}")
+                }
+            }
+            true
+        } else {
+            false
+        };
         let mut error = None;
         let mut ret = peer_key.id().clone();
-        let result =
-            self.peers(local_key)?.map_of.insert_with(ret.clone(), |key, inserted, found| {
-                if let Some((_, found)) = found {
-                    ret = key.clone();
-                    found.address.update(peer_ip_address, peer_ip_address_quic);
-                    lockfree::map::Preview::Discard
-                } else if inserted.is_some() {
-                    ret = key.clone();
-                    lockfree::map::Preview::Keep
-                } else {
-                    let address = AdnlNodeAddress::from_ip_addresses_and_key(
-                        peer_ip_address,
-                        peer_ip_address_quic,
-                        peer_key,
-                    );
-                    match address {
-                        Ok(address) => {
-                            #[cfg(feature = "telemetry")]
-                            let peers = AdnlPeers::with_keys(local_key.clone(), ret.clone());
-                            let peer = Peer {
-                                address,
-                                recv_state: PeerState::for_receive_with_reinit_date(
-                                    self.start_timestamp,
-                                    #[cfg(feature = "telemetry")]
-                                    self,
-                                    #[cfg(feature = "telemetry")]
-                                    &peers,
-                                    #[cfg(feature = "telemetry")]
-                                    None,
-                                ),
-                                send_state: PeerState::for_send(
-                                    #[cfg(feature = "telemetry")]
-                                    self,
-                                    #[cfg(feature = "telemetry")]
-                                    &peers,
-                                    #[cfg(feature = "telemetry")]
-                                    None,
-                                ),
-                                counter: self.allocated.peers.clone().into(),
-                            };
-                            #[cfg(feature = "telemetry")]
-                            self.telemetry
-                                .allocated
-                                .peers
-                                .update(self.allocated.peers.load(Ordering::Relaxed));
-                            lockfree::map::Preview::New(peer)
-                        }
-                        Err(err) => {
-                            error = Some(err);
-                            lockfree::map::Preview::Discard
-                        }
+        let result = peers.map_of.insert_with(ret.clone(), |key, inserted, found| {
+            if let Some((_, found)) = found {
+                ret = key.clone();
+                found.address.update(peer_ip_address, peer_ip_address_quic);
+                // A peer this node adds itself is protected from now on.
+                if !inbound && found.inbound.swap(false, Ordering::Relaxed) {
+                    release_count(&peers.inbound);
+                }
+                lockfree::map::Preview::Discard
+            } else if inserted.is_some() {
+                ret = key.clone();
+                lockfree::map::Preview::Keep
+            } else {
+                let address = AdnlNodeAddress::from_ip_addresses_and_key(
+                    peer_ip_address,
+                    peer_ip_address_quic,
+                    peer_key,
+                );
+                match address {
+                    Ok(address) => {
+                        #[cfg(feature = "telemetry")]
+                        let peers = AdnlPeers::with_keys(local_key.clone(), ret.clone());
+                        let peer = Peer {
+                            address,
+                            recv_state: PeerState::for_receive_with_reinit_date(
+                                self.start_timestamp,
+                                #[cfg(feature = "telemetry")]
+                                self,
+                                #[cfg(feature = "telemetry")]
+                                &peers,
+                                #[cfg(feature = "telemetry")]
+                                None,
+                            ),
+                            send_state: PeerState::for_send(
+                                #[cfg(feature = "telemetry")]
+                                self,
+                                #[cfg(feature = "telemetry")]
+                                &peers,
+                                #[cfg(feature = "telemetry")]
+                                None,
+                            ),
+                            inbound: AtomicBool::new(inbound),
+                            last_recv_sec: AtomicU32::new(self.elapsed_sec()),
+                            counter: self.allocated.peers.clone().into(),
+                        };
+                        #[cfg(feature = "telemetry")]
+                        self.telemetry
+                            .allocated
+                            .peers
+                            .update(self.allocated.peers.load(Ordering::Relaxed));
+                        lockfree::map::Preview::New(peer)
+                    }
+                    Err(err) => {
+                        error = Some(err);
+                        lockfree::map::Preview::Discard
                     }
                 }
-            });
+            }
+        });
+        let created = matches!(result, lockfree::map::Insertion::Created);
+        if reserved && !created {
+            release_count(&peers.inbound);
+        }
         if let Some(error) = error {
             return Err(error);
         }
-        if let lockfree::map::Insertion::Created = result {
+        if !inbound {
+            self.admission.trust(local_key, peer_ip_address.socket_addr());
+        }
+        if created {
+            if inbound && !reserved {
+                peers.inbound.fetch_add(1, Ordering::Relaxed);
+            }
             log::debug!(
                 target: TARGET,
                 "Added ADNL peer with IP {}, keyID {}, key {} to {}",
@@ -3510,6 +3682,8 @@ impl AdnlNode {
                         #[cfg(feature = "telemetry")]
                         Some(peer.send_state.telemetry.clone()),
                     ),
+                    inbound: AtomicBool::new(peer.inbound.load(Ordering::Relaxed)),
+                    last_recv_sec: AtomicU32::new(peer.last_recv_sec.load(Ordering::Relaxed)),
                     counter: self.allocated.peers.clone().into(),
                 };
                 #[cfg(feature = "telemetry")]
@@ -3704,6 +3878,7 @@ impl AdnlNode {
         method: &AdnlSendMethodDetailed,
         local_key: &Arc<KeyId>,
         channel: Option<&Arc<AdnlChannel>>,
+        admitted: &Admitted,
     ) -> Result<Option<Arc<KeyId>>> {
         fn check_signature(
             packet: &AdnlPacketContents,
@@ -3740,6 +3915,9 @@ impl AdnlNode {
                     fail!("Mismatch between ID and key inside packet")
                 }
             }
+            if !self.admission.admit_peer(admitted, other_key.data()) {
+                fail!("Too many unique peer IDs from {:?}", admitted.source())
+            }
             check_signature(packet, &key, true)?;
             if let Some(address) = &packet.address {
                 let address_reinit_date = if let Some(reinit_date) = reinit_date {
@@ -3755,7 +3933,7 @@ impl AdnlNode {
                     Some(address.reinit_date)
                 };
                 if let Some((adnl_addr, quic_addr)) = Self::parse_address_list(address)? {
-                    self.add_peer(local_key, &adnl_addr, quic_addr.as_ref(), &key)?;
+                    self.add_inbound_peer(local_key, &adnl_addr, quic_addr.as_ref(), &key)?;
                     (other_key, Cow::Borrowed("from-with-ip-address"), address_reinit_date, false)
                 } else {
                     let disposition = Cow::Owned(format!("from-without-ip-address {address:?}"));
@@ -3765,6 +3943,9 @@ impl AdnlNode {
                 (other_key, Cow::Borrowed("from-without-address"), None, false)
             }
         } else if let Some(id) = &packet.from_short {
+            if !self.admission.admit_peer(admitted, id.id.as_slice()) {
+                fail!("Too many unique peer IDs from {:?}", admitted.source())
+            }
             (KeyId::from_data(id.id.as_slice().clone()), Cow::Borrowed("from-short"), None, true)
         } else {
             fail!("No other key data inside packet: {:?}", packet)
@@ -3783,6 +3964,7 @@ impl AdnlNode {
         if check {
             check_signature(packet, &peer.address.key, false)?
         }
+        peer.last_recv_sec.store(self.elapsed_sec(), Ordering::Relaxed);
         if let (Some(dst_reinit_date), Some(reinit_date)) = (dst_reinit_date, reinit_date) {
             let local_reinit_date = peer.recv_state.reinit_date();
             let cmp_dst = dst_reinit_date.cmp(&local_reinit_date);
@@ -3995,6 +4177,9 @@ impl AdnlNode {
 
     fn delete_peer_from_peers(&self, peers: &Arc<Peers>, peer_key: &Arc<KeyId>) -> Result<bool> {
         let Some(_removed) = peers.map_of.remove(peer_key) else { return Ok(false) };
+        if _removed.val().inbound.swap(false, Ordering::Relaxed) {
+            release_count(&peers.inbound);
+        }
         #[cfg(feature = "telemetry")]
         {
             let removed = _removed.val();
@@ -4109,6 +4294,7 @@ impl AdnlNode {
         peers: &AdnlPeers,
         has_channel: bool,
         method: &AdnlSendMethodDetailed,
+        part_source: &PartSource,
     ) -> Result<()> {
         fn reply(
             node: &Arc<AdnlNode>,
@@ -4157,13 +4343,35 @@ impl AdnlNode {
                 self.allocated.transfers.load(Ordering::Relaxed),
                 self.transfer_bytes.load(Ordering::Relaxed),
             )?;
+            // A new transfer also takes its share of its source's part budget,
+            // so one source cannot hold the whole global budget.
+            let mut source_charge = if known_total.is_none() {
+                let limits = self.admission.limits();
+                let charge = self.admission.parts().try_charge(
+                    part_source.clone(),
+                    total,
+                    limits.part_source_transfers,
+                    limits.part_source_bytes,
+                );
+                if charge.is_none() {
+                    self.admission.refused_part_source.fetch_add(1, Ordering::Relaxed);
+                    fail!(
+                        "ADNL part budget of source {part_source:?} is exhausted ({} transfers, {} bytes)",
+                        limits.part_source_transfers,
+                        limits.part_source_bytes
+                    )
+                }
+                charge
+            } else {
+                None
+            };
             let added = add_counted_object_to_map(&self.transfers, transfer_id.clone(), || {
                 let transfer = Transfer {
                     data: lockfree::map::Map::new(),
                     received: AtomicUsize::new(0),
                     total,
                     updated: UpdatedAt::new(),
-                    _charge: TransferCharge::new(total, &self.transfer_bytes),
+                    _charge: TransferCharge::new(total, &self.transfer_bytes, source_charge.take()),
                     counter: self.allocated.transfers.clone().into(),
                 };
                 #[cfg(feature = "telemetry")]
@@ -4369,18 +4577,19 @@ impl AdnlNode {
             }
         }
         let pkt = deserialize_typed::<AdnlPacketContentsBoxed>(&packet.buf)?.only();
-        let other_key =
-            if let Some(key) = self.check_packet(&pkt, &method, &local_key, channel).await? {
-                key
+        let other_key = if let Some(key) =
+            self.check_packet(&pkt, &method, &local_key, channel, &packet.admitted).await?
+        {
+            key
+        } else {
+            #[cfg(feature = "telemetry")]
+            if method == AdnlSendMethodDetailed::FastUrgent {
+                self.telemetry.urgent.proc_invalid.update(1);
             } else {
-                #[cfg(feature = "telemetry")]
-                if method == AdnlSendMethodDetailed::FastUrgent {
-                    self.telemetry.urgent.proc_invalid.update(1);
-                } else {
-                    self.telemetry.normal.proc_invalid.update(1);
-                }
-                return Ok(());
-            };
+                self.telemetry.normal.proc_invalid.update(1);
+            }
+            return Ok(());
+        };
         if channel.is_none() {
             // Non-channeled packets involve heavy crypto: yield to let other tasks run
             tokio::task::yield_now().await;
@@ -4397,6 +4606,7 @@ impl AdnlNode {
                 dump.sender.send(DumpRecord { alive: true, key_id: other_key.clone(), msg })?;
             }
         }
+        let part_source = PartSource::new(packet.admitted.source(), &other_key);
         let peers = Arc::new(AdnlPeers::with_keys(local_key, other_key));
         #[cfg(feature = "telemetry")]
         if let Some(peer) = self.peers(peers.local())?.map_of.get(peers.other()) {
@@ -4408,7 +4618,7 @@ impl AdnlNode {
             #[allow(clippy::let_and_return)]
             let res = self
                 .clone()
-                .process_message(subscribers, msg, &peers, channel.is_some(), &method)
+                .process_message(subscribers, msg, &peers, channel.is_some(), &method, &part_source)
                 .await;
             #[cfg(feature = "telemetry")]
             self.telemetry.drop_check(chk);
@@ -4420,7 +4630,14 @@ impl AdnlNode {
                 let chk = self.telemetry.add_check(Telemetry::get_message_info(&msg))?;
                 res = self
                     .clone()
-                    .process_message(subscribers, msg, &peers, channel.is_some(), &method)
+                    .process_message(
+                        subscribers,
+                        msg,
+                        &peers,
+                        channel.is_some(),
+                        &method,
+                        &part_source,
+                    )
                     .await;
                 #[cfg(feature = "telemetry")]
                 self.telemetry.drop_check(chk);
