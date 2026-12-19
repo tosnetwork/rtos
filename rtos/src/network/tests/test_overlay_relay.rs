@@ -201,7 +201,10 @@ fn overlay_relay_finality_matrix_relays_public_only_after_verification() {
                     assert!(!again.custom && !again.public);
                     let expect_public =
                         public_rebroadcast && source != BroadcastSource::PublicOverlay;
-                    assert_eq!(relays.offer_verified_finality(public_rebroadcast, key), expect_public);
+                    assert_eq!(
+                        relays.offer_verified_finality(public_rebroadcast, key),
+                        expect_public
+                    );
                     assert!(
                         !relays.offer_verified_finality(public_rebroadcast, key),
                         "verified evidence goes to the public overlay once"

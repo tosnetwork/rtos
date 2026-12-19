@@ -153,6 +153,37 @@ impl PropagationPlan {
         }
         plan
     }
+
+    /// The plan of a block the state resolver finalized and this node
+    /// accepted. A shard block accepted with the notarization (approve) set
+    /// of a finalized ancestor still sends that set as its finality, as the
+    /// reference accepter does; only a shard description needs a final set,
+    /// and a masterchain block is finalized only with its final certificate.
+    pub fn for_acceptance(
+        protocol: SimplexProtocol,
+        id: &BlockIdExt,
+        is_creator: bool,
+        last_mc_finalized_seqno: u32,
+        candidate_already_sent: bool,
+        is_final: bool,
+    ) -> Self {
+        let mut plan = Self::for_event(
+            protocol,
+            PropagationEvent::Finalized,
+            id,
+            true,
+            is_creator,
+            last_mc_finalized_seqno,
+            candidate_already_sent,
+        );
+        if !is_final {
+            plan.send_shard_description = false;
+            if id.shard().is_masterchain() {
+                plan.finality_targets = TargetSet::NONE;
+            }
+        }
+        plan
+    }
 }
 
 /// Shared CandidateReceived/Finalize relay LRU (T0 candidate-relay-policy.h).
@@ -518,6 +549,84 @@ mod tests {
             }
         }
         assert!(cases > 1500, "{cases}");
+    }
+
+    /// Final and approval carriers of an accepted block, for every protocol,
+    /// chain and recency position: an approval of a shard block sends its
+    /// finality like a final set and only drops the shard description; a
+    /// masterchain approval sends no finality; the candidate rule is the
+    /// same for both carriers.
+    #[test]
+    fn propagation_acceptance_carriers_match_native_accepter() {
+        let mut cases = 0u32;
+        for protocol in [
+            SimplexProtocol::Private,
+            SimplexProtocol::BlockSync,
+            SimplexProtocol::PrivateObserversPlumtree,
+        ] {
+            for mc in [true, false] {
+                for is_final in [true, false] {
+                    for already_sent in [true, false] {
+                        for last_mc in [0, 1, 2, 5, 10, u32::MAX] {
+                            for delta in [-5i64, -3, -2, -1, 0, 1] {
+                                let Ok(seqno) = u32::try_from(i64::from(last_mc) + delta) else {
+                                    continue;
+                                };
+                                let plan = PropagationPlan::for_acceptance(
+                                    protocol,
+                                    &id(seqno, mc),
+                                    false,
+                                    last_mc,
+                                    already_sent,
+                                    is_final,
+                                );
+                                let (candidate, finality, description) = native(
+                                    protocol,
+                                    PropagationEvent::Finalized,
+                                    seqno,
+                                    true,
+                                    last_mc,
+                                );
+                                let case = format!(
+                                    "{protocol:?} mc={mc} final={is_final} sent={already_sent} \
+                                     seqno={seqno} last_mc={last_mc}"
+                                );
+                                let candidate =
+                                    if already_sent { TargetSet::NONE } else { candidate };
+                                assert_eq!(plan.candidate_targets, candidate, "{case}");
+                                let finality =
+                                    if mc && !is_final { TargetSet::NONE } else { finality };
+                                assert_eq!(plan.finality_targets, finality, "{case}");
+                                assert_eq!(
+                                    plan.send_shard_description,
+                                    description && is_final,
+                                    "{case}"
+                                );
+                                assert_eq!(
+                                    plan.targets_for(PropagationKind::Block),
+                                    TargetSet::NONE,
+                                    "{case}"
+                                );
+                                cases += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(cases > 300, "{cases}");
+        // The fixed point the oracle shares: a recent shard approval sends
+        // finality to every mode.
+        let approval = PropagationPlan::for_acceptance(
+            SimplexProtocol::PrivateObserversPlumtree,
+            &id(9, false),
+            true,
+            10,
+            false,
+            false,
+        );
+        assert_eq!(approval.finality_targets, TargetSet::ALL);
+        assert!(!approval.send_shard_description);
     }
 
     /// Fixed points of the recency windows, independent of the oracle: the

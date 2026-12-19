@@ -1211,28 +1211,14 @@ impl State {
                 .await;
                 match result {
                     Ok(accepted) => {
-                        let mut plan = PropagationPlan::for_event(
+                        let plan = PropagationPlan::for_acceptance(
                             protocol,
-                            PropagationEvent::Finalized,
                             accepted.block().id(),
-                            true,
                             locally_generated,
                             last_mc,
                             candidate_already_sent,
+                            accepted.is_final(),
                         );
-                        // A finalized ancestor accepted with its approve set
-                        // still sends that set as its finality, as the
-                        // reference accepter does; only a shard description
-                        // needs a final set.
-                        if !accepted.is_final() {
-                            plan.send_shard_description = false;
-                            // The reference finalizes a masterchain block
-                            // only with its final certificate.
-                            if accepted.block().id().shard().is_masterchain() {
-                                plan.finality_targets =
-                                    crate::validator::propagation::TargetSet::NONE;
-                            }
-                        }
                         self.propagate_live(accepted, plan);
                         completion.finish(Ok(()));
                     }
