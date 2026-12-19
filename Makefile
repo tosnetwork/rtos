@@ -168,7 +168,7 @@ key:
 	@cargo run $(config) --bin crypto -- gen key
 
 keyid:
-	@cargo run $(config) --bin crypto -- get adnl-id --secret $(what)
+	@cargo run $(config) --bin crypto -- get adnl-id --secret-file $(what)
 
 resolve:
 	@cargo run $(config) --bin adnl_resolve $(what)

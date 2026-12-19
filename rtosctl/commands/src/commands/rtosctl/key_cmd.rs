@@ -71,8 +71,10 @@ pub struct KeyAddCmd {
 pub struct KeyImportCmd {
     #[arg(short = 'n', long = "name")]
     name: String,
-    #[arg(short = 'k', long = "private-key")]
-    private_key: String,
+    /// File holding the base64 private key, or `-` for standard input. A
+    /// private key is never accepted on the command line.
+    #[arg(short = 'k', long = "private-key-file")]
+    private_key_file: String,
     #[arg(short = 'a', long = "algorithm", default_value = "ed25519")]
     algorithm: String,
     #[arg(short = 'e', long = "extractable")]
@@ -169,8 +171,9 @@ impl KeyAddCmd {
 impl KeyImportCmd {
     pub async fn run(&self, vault: &SecretVault) -> anyhow::Result<()> {
         let algo: Algorithm = self.algorithm.parse().context("Invalid algorithm")?;
+        let private_key = super::utils::read_secret_input(&self.private_key_file, "private key")?;
         let private_key_bytes =
-            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &self.private_key)
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &private_key)
                 .context("Invalid base64 private key")?;
         let secret_id = self.name.as_str().into();
         let metadata = Metadata::new(Some(&secret_id), algo, self.extractable);

@@ -29,14 +29,11 @@ pub struct VoteCmd {
     )]
     url: Option<String>,
 
-    #[arg(
-        long = "token",
-        env = "RTOSCTL_API_TOKEN",
-        value_name = "TOKEN",
-        help = "JWT token (nominator for read, operator for add/rm; env: RTOSCTL_API_TOKEN)",
-        global = true
-    )]
-    token: Option<String>,
+    /// File holding the service API token, or `-` for standard input. Without
+    /// it the token comes from RTOSCTL_API_TOKEN. A token is never accepted on
+    /// the command line.
+    #[arg(long = "token-file", value_name = "PATH", global = true)]
+    token_file: Option<String>,
 
     #[arg(
         short = 'c',
@@ -67,7 +64,8 @@ enum VoteAction {
 impl VoteCmd {
     pub async fn run(&self) -> anyhow::Result<()> {
         let base_url = resolve_service_url(self.url.as_deref(), Some(self.config.as_str()))?;
-        let token = self.token.as_deref();
+        let token = super::utils::resolve_api_token(self.token_file.as_deref())?;
+        let token = token.as_deref();
         match &self.action {
             VoteAction::Ls(cmd) => cmd.run(&base_url, token).await,
             VoteAction::Inspect(cmd) => cmd.run(&base_url, token).await,
