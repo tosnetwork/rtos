@@ -51,8 +51,16 @@ fn with_param8(config: &ConfigParams, version: u32, capabilities: u64) -> Result
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [path, root_hash, file_hash] = args.as_slice() else {
-        bail!("usage: target_network_txn_contexts <zerostate.boc> <root-hash-hex> <file-hash-hex>")
+    let (path, root_hash, file_hash, wallet, earlier) = match args.as_slice() {
+        [path, root_hash, file_hash] => (path, root_hash, file_hash, "1".repeat(64), None),
+        [path, root_hash, file_hash, wallet] => (path, root_hash, file_hash, wallet.clone(), None),
+        [path, root_hash, file_hash, wallet, earlier] => {
+            (path, root_hash, file_hash, wallet.clone(), Some(earlier.parse::<u32>()?))
+        }
+        _ => bail!(
+            "usage: target_network_txn_contexts <zerostate.boc> <root-hash-hex> <file-hash-hex> \
+             [<masterchain-wallet-account-hex> [<earlier-global-version>]]"
+        ),
     };
     let bytes = std::fs::read(path)?;
     ensure!(
@@ -65,6 +73,8 @@ fn main() -> Result<()> {
         "zero state root hash differs from the pinned root hash"
     );
     let state = ShardStateUnsplit::construct_from_cell(root)?;
+    // One hour after genesis: the network is live and its configuration is in force.
+    let now = state.gen_time().checked_add(3600).ok_or_else(|| anyhow!("gen_utime overflow"))?;
     let extra =
         state.read_custom()?.ok_or_else(|| anyhow!("zero state has no masterchain extra"))?;
     let config = extra.config;
@@ -76,7 +86,7 @@ fn main() -> Result<()> {
     };
     let config_addr = UInt256::from_slice(&config.config_address()?.get_bytestring(0));
     let elector_addr = UInt256::from_slice(&config.elector_address()?.get_bytestring(0));
-    let wallet = parse_hash(&"1".repeat(64))?;
+    let wallet = parse_hash(&wallet)?;
     let none = ShardAccount::with_params(&Account::default(), UInt256::default(), 0)?;
 
     let mc = |id: &UInt256| -> Result<MsgAddressInt> {
@@ -112,11 +122,17 @@ fn main() -> Result<()> {
     let capabilities = config.capabilities();
     let version = u32::try_from(version).map_err(|_| anyhow!("negative global version"))?;
     ensure!(capabilities & CAP_BOUNCE_MSG_BODY != 0, "pinned configuration lacks bounce bodies");
-    let previous = version.checked_sub(1).ok_or_else(|| anyhow!("no previous global version"))?;
+    // The version control runs the same contexts under an earlier global
+    // version; by default the previous one.
+    let previous = match earlier {
+        Some(earlier) => earlier,
+        None => version.checked_sub(1).ok_or_else(|| anyhow!("no previous global version"))?,
+    };
+    ensure!(previous < version, "the control version must be earlier than the pinned version");
     let variants = [
         ("authentic", None),
         ("control-without-bounce-body", Some((version, capabilities & !CAP_BOUNCE_MSG_BODY))),
-        ("control-previous-version", Some((previous, capabilities))),
+        ("control-earlier-version", Some((previous, capabilities))),
     ];
     for (variant, param8) in variants {
         let config = match param8 {
@@ -131,7 +147,7 @@ fn main() -> Result<()> {
             let mut context = json!({
                 "config": boc(config_root)?,
                 "shard_account": boc(&shard.serialize()?)?,
-                "now": 1_795_345_200u32,
+                "now": now,
                 "lt": 2_000_000u64,
                 "rand_seed": "5d".repeat(32),
             });
