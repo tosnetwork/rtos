@@ -172,6 +172,18 @@ async fn main() -> anyhow::Result<()> {
                     shard.workchain_id(),
                     cc,
                 )?;
+                // Only committee sessions are prepared. Under protocols 0 and 1
+                // a total-set member outside the committee is no member of the
+                // session's private overlay at all, so no runtime exists for it.
+                let mut in_committee = false;
+                for member in &committee {
+                    if member.adnl_addr()? == *transport.id() {
+                        in_committee = true;
+                    }
+                }
+                if !in_committee {
+                    continue;
+                }
                 let runtime = AuthenticatedSessionRuntime::from_authenticated_config(
                     SessionNetworkPin { global_id: state.global_id(), zerostate: zero.clone() },
                     config,

@@ -173,7 +173,7 @@ def run_exporter(exporter, packs, states, output, scratch, extra):
         str(output),
     ]
     with log.open("w") as stream:
-        code = subprocess.run(command, stdout=stream, stderr=stream).returncode
+        code = subprocess.run(command, stdout=stream, stderr=stream, check=False).returncode
     return code, log.read_text(errors="replace")
 
 
@@ -185,29 +185,67 @@ def read_contexts(path):
     return fixtures
 
 
+def chain_seqno(fixture_id):
+    """`<chain>-<seqno>` exporter ids, such as mc-12 or base-40."""
+    chain, _, seqno = fixture_id.rpartition("-")
+    if not chain or not seqno.isdigit():
+        raise ValueError(f"Unexpected context id {fixture_id!r}")
+    return chain, int(seqno)
+
+
+def state_blocks(context):
+    return [entry.get("block") for entry in context.get("states", [])]
+
+
 def compare_archive_contexts(native, rust):
     """Contexts from the two archives must name the same candidates and inputs.
 
     Only the collated data may differ: the exporter rebuilds a masterchain
     block's shard top descriptions from the proof links each archive kept.
+    For the same reason the prior-state proofs may be pruned differently, but
+    they must prove states of the same blocks.
     """
     native_ids = [f["fixture_id"] for f in native]
     rust_by_id = {f["fixture_id"]: f for f in rust}
-    if native_ids != [f["fixture_id"] for f in rust]:
-        missing = sorted(set(native_ids) ^ set(rust_by_id))
-        raise ValueError(f"The archives hold different candidates: {missing[:8]}")
-    collated, other = [], []
+    common = set(native_ids) & set(rust_by_id)
+    if not common:
+        raise ValueError("The archives hold no common candidate")
+    # A member stopped a moment later may have applied a few more blocks of a
+    # chain than the other did. Only such a trailing run may be one-sided.
+    tails = {"native_only_tail": [], "rust_only_tail": []}
+    for name, ids in (("native_only_tail", native_ids), ("rust_only_tail", list(rust_by_id))):
+        for fixture_id in ids:
+            if fixture_id in common:
+                continue
+            chain, seqno = chain_seqno(fixture_id)
+            if any(
+                chain_seqno(other)[0] == chain and chain_seqno(other)[1] > seqno
+                for other in common
+            ):
+                raise ValueError(
+                    f"The archives hold different candidates: {fixture_id} is not a trailing block"
+                )
+            tails[name].append(fixture_id)
+    collated, pruned, other = [], [], []
     for fixture in native:
+        if fixture["fixture_id"] not in common:
+            continue
         mine = fixture["context"]
         theirs = rust_by_id[fixture["fixture_id"]]["context"]
         fields = sorted(k for k in set(mine) | set(theirs) if mine.get(k) != theirs.get(k))
         if fields == ["collated_data"]:
             collated.append(fixture["fixture_id"])
+        elif "states" in fields and set(fields) <= {"collated_data", "states"} and state_blocks(mine) == state_blocks(
+            theirs
+        ):
+            pruned.append(fixture["fixture_id"])
         elif fields:
             other.append({"fixture_id": fixture["fixture_id"], "fields": fields})
     return {
-        "candidates": len(native_ids),
+        "candidates": len(common),
+        **tails,
         "collated_data_differs": collated,
+        "state_proofs_differ": pruned,
         "other_differences": other,
     }
 
@@ -216,7 +254,7 @@ def run_validator(command, contexts, log):
     payload = "".join(json.dumps(c["context"], sort_keys=True) + "\n" for c in contexts)
     with open(log, "w") as stream:
         result = subprocess.run(
-            command, input=payload, stdout=subprocess.PIPE, stderr=stream, text=True
+            command, input=payload, stdout=subprocess.PIPE, stderr=stream, text=True, check=False
         )
     if result.returncode:
         raise RuntimeError(f"{command[0]} exited {result.returncode}; see {log}")
@@ -274,6 +312,7 @@ def decode_summary(printer, block_b64, scratch):
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
+        check=False,
     )
     marker = result.stdout.find("Block: ")
     if marker < 0:
@@ -313,10 +352,12 @@ def applicable_mutations(record):
 def select_targets(records, per_cell):
     """Pick genuine candidates of each producer/chain cell to corrupt.
 
-    Blocks with outbound messages and transactions come first so the
-    message and transaction defects are reached; ties keep chain order.
+    Every key block after Genesis is a target: a configuration switch is
+    decided there. Then blocks with outbound messages and transactions come
+    first so the message and transaction defects are reached; ties keep
+    chain order.
     """
-    targets = []
+    targets = [r for r in records if r["key_block"] and r["seqno"] >= 2]
     for implementation in IMPLEMENTATIONS:
         for chain in CHAINS:
             cell = [
@@ -334,7 +375,7 @@ def select_targets(records, per_cell):
                     r["seqno"],
                 )
             )
-            targets += cell[:per_cell]
+            targets += [r for r in cell if not r["key_block"]][:per_cell]
     return targets
 
 
@@ -484,12 +525,13 @@ def main():
     if not contexts:
         raise SystemExit("No context exported")
     archive = compare_archive_contexts(contexts, read_contexts(rust_out))
-    if archive["collated_data_differs"]:
+    rebuilt = archive["collated_data_differs"] + archive["state_proofs_differ"]
+    if rebuilt:
         # Rebuilt shard top descriptions come from each archive's own proof
         # links. Where they differ, the Rust archive's contexts must get the
         # same verdict from both validators as well.
         rust_archive = {f["fixture_id"]: f for f in read_contexts(rust_out)}
-        extra = [rust_archive[i] for i in archive["collated_data_differs"]]
+        extra = [rust_archive[i] for i in rebuilt]
         cpp_extra = run_validator(
             [str(args.cpp_validator), "validate"], extra, scratch / "cpp-rust-archive.log"
         )
@@ -598,7 +640,10 @@ def main():
             "blocks": len(records),
             "archive_comparison": {
                 "candidates": archive["candidates"],
+                "native_only_tail": archive["native_only_tail"],
+                "rust_only_tail": archive["rust_only_tail"],
                 "collated_data_differs": len(archive["collated_data_differs"]),
+                "state_proofs_differ": archive["state_proofs_differ"],
                 "other_differences": archive["other_differences"],
                 "rust_archive_contexts_accepted_by_both": archive[
                     "rust_archive_contexts_accepted_by_both"

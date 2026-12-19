@@ -61,6 +61,11 @@ def matrix_committee_size(profile, cpp_count):
         if count != 4 or profile.get('shard_validators') != count - 1:
             raise ValueError('Private observer case requires four members and three shard validators')
         return count
+    from protocol_entry import protocol_entry_plan
+    if protocol_entry_plan(profile) is not None:
+        if count != 4:
+            raise ValueError('Protocol entry case requires four members')
+        return count
     if profile.get('shard_validators') != count:
         raise ValueError('Full active matrix requires shard_validators == validator_count')
     return count

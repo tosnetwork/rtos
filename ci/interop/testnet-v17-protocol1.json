@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "cpp_revision": "298be03e35034100f0fa155f99f80365347f639b",
+  "global_id": 3,
+  "global_version": 17,
+  "genesis_time": 1792180800,
+  "genesis_wallet_seed_label": "rtos-interop-v17-public-genesis-wallet",
+  "bootstrap_validator_set_valid_for": 2000000000,
+  "shard_validators": 3,
+  "shard_valgroup_lifetime": 60,
+  "protocol_entry": {
+    "protocol_version": 1,
+    "min_observed_workchain_blocks": 2
+  },
+  "economics": "cpp-local-test-default",
+  "validator_consensus_algorithms": [
+    1,
+    1,
+    5,
+    6
+  ],
+  "consensus": {
+    "target_block_rate_ms": 400,
+    "slots_per_leader_window": 4,
+    "first_block_timeout_ms": 1000,
+    "max_leader_window_desync": 250,
+    "protocol_version": 1,
+    "use_quic": true
+  },
+  "expected_zerostate": {
+    "workchain": -1,
+    "shard": "-9223372036854775808",
+    "seqno": 0,
+    "root_hash": "U/XL2WWhQDS9k7YLg1V+N6DrrCpTg7WFuwJrxc2U5eM=",
+    "file_hash": "YUghepLgLz6hT+EB97/YySHnl8cLEad++jLDzn1E49Q=",
+    "@type": "tosNode.blockIdExt"
+  },
+  "expected_workchain_zerostate": {
+    "workchain": 0,
+    "shard": "-9223372036854775808",
+    "seqno": 0,
+    "root_hash": "8biqDnQdr1iiwlnkrD33BDxNKZYWUSptWgPwnMkdBEs=",
+    "file_hash": "xzDVh4DUX3RLsOWGAnkIbd3fWtf7VpiXxiJ1T7R3Ofo=",
+    "@type": "tosNode.blockIdExt"
+  },
+  "auth_network_tag": "564c59ce3f4a4bb62f8ad155893fae274dd1046e39ac93d2b16b21f44ddb6825"
+}
