@@ -73,6 +73,9 @@ class RoleMatrixTests(unittest.TestCase):
             ("observe_seconds", 6),
             ("settle_seconds", 4.0),
             ("stall_members", [0, 2]),
+            ("loopback_impairments", ["delay"]),
+            ("loopback_impairments", ["delay", "duplicate", "loss"]),
+            ("loopback_impairments", [1, 2, 3]),
         ]:
             with self.assertRaises(ValueError):
                 role_matrix_plan(
@@ -297,6 +300,26 @@ class RoleMatrixTests(unittest.TestCase):
             compile_role_matrix(
                 entries, {"cpp-0": narrow}, {2: votes, 3: votes}, orders, 4, 2
             )
+        # Members 0 and 3 are half the count but 35 of 90 weight: no quorum.
+        light = "".join("V" if m in (0, 3) else "." for m in ORDER)
+        thin = native_certificates(native_line(1, "SkipVote{slot=5}", light))
+        compile_role_matrix(entries, {"cpp-0": thin}, {}, orders, 4, 2)
+        with self.assertRaises(RuntimeError):
+            compile_role_matrix(entries, {"cpp-0": thin}, {}, orders, 4, 2, WEIGHTS)
+
+    def test_final_weight_is_the_sum_of_distinct_signer_weights(self):
+        good = checked(9, ORDER[2], [0, 2, 3])
+        self.assertEqual(schedule_entries(good, MEMBER_OF, 4)[0]["verified_weight"], 60)
+        duplicate = copy.deepcopy(good)
+        cert = duplicate["verified_final_certificates"][0]
+        cert["validator_ids"].append(IDS[3])
+        cert["verified_weight"] += WEIGHTS[3]
+        counted = copy.deepcopy(good)
+        counted["verified_final_certificates"][0]["verified_weight"] = 3
+        short = checked(9, ORDER[2], [0, 3])
+        for bad in (duplicate, counted, short):
+            with self.assertRaises(RuntimeError):
+                schedule_entries(bad, MEMBER_OF, 4)
 
 
 if __name__ == "__main__":

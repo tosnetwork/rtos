@@ -59,6 +59,10 @@
     "observe_seconds": 12,
     "recovery_seconds": 120,
     "phase_budget_seconds": 600,
-    "slow_network_delay_ms": 300
+    "loopback_impairments": [
+      "delay",
+      "duplicate",
+      "reorder"
+    ]
   }
 }

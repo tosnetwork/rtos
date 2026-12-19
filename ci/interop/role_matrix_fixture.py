@@ -9,6 +9,10 @@ Notarize, Finalize and Skip signer. Two bounded leader stalls (one native, one
 Rust) require the survivors to skip the stalled leader's whole window and keep
 finalizing; a below-quorum standstill must hold finality and then recover with
 fresh authenticated blocks from every leader after the paused members resume.
+Whole-loopback delay, duplication and reordering follow: duplicated and
+reordered carriers must keep authenticated finality, a delay beyond the
+deadlines may only slow it, and every final weight must be the weighted sum of
+distinct signers.
 """
 
 import asyncio
@@ -48,7 +52,14 @@ ROLE_MATRIX_PLAN = {
     "observe_seconds": 12,
     "recovery_seconds": 120,
     "phase_budget_seconds": 600,
-    "slow_network_delay_ms": 300,
+    "loopback_impairments": ["delay", "duplicate", "reorder"],
+}
+# Every packet on the fixture's own loopback: a deadline-exceeding delay, a
+# duplicate of every packet, and reordering behind a 100 ms delay.
+LOOPBACK_MODES = {
+    "delay": ["delay", "300ms"],
+    "duplicate": ["duplicate", "100%"],
+    "reorder": ["delay", "100ms", "reorder", "50%", "gap", "3"],
 }
 VOTE_KINDS = ("notarize", "finalize", "skip")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -86,8 +97,10 @@ def role_matrix_plan(profile, cpp_count):
     for key, value in ROLE_MATRIX_PLAN.items():
         actual = plan[key]
         if isinstance(value, list):
-            if type(actual) is not list or any(type(i) is not int for i in actual):
-                raise ValueError("Role matrix members must be explicit integer indices")
+            if type(actual) is not list or any(
+                type(i) is not type(value[0]) for i in actual
+            ):
+                raise ValueError("Role matrix lists must be explicit typed entries")
         elif type(actual) is not int:
             raise ValueError("Role matrix timing must be explicit integer seconds")
         if actual != value:
@@ -130,11 +143,11 @@ def loopback_command(record, *argv):
     return completed.stdout
 
 
-async def impair_loopback(record, delay_ms):
-    """Delay every loopback packet inside the fixture's own network namespace."""
+async def impair_loopback(record, mode):
+    """Impair every loopback packet inside the fixture's own network namespace."""
     require_namespace()
-    if type(delay_ms) is not int or not 0 < delay_ms <= 1000:
-        raise ValueError("Loopback delay must be an explicit bounded millisecond count")
+    if mode not in LOOPBACK_MODES:
+        raise ValueError("Loopback impairment must be one declared mode")
     existing = json.loads(
         await asyncio.to_thread(
             loopback_command, record, "tc", "-j", "qdisc", "show", "dev", "lo"
@@ -145,25 +158,14 @@ async def impair_loopback(record, delay_ms):
     await asyncio.to_thread(
         loopback_command,
         record,
-        "tc",
-        "qdisc",
-        "add",
-        "dev",
-        "lo",
-        "root",
-        "handle",
-        "1:",
-        "netem",
-        "limit",
-        "100000",
-        "delay",
-        f"{delay_ms}ms",
+        *("tc", "qdisc", "add", "dev", "lo", "root", "handle", "1:", "netem"),
+        *("limit", "100000", *LOOPBACK_MODES[mode]),
     )
     return True
 
 
 async def restore_loopback(record, owned):
-    """Stop delaying, drain the queued packets, then remove the owned qdisc."""
+    """Stop impairing, drain the queued packets, then remove the owned qdisc."""
     if not owned:
         return {"packets": 0, "drops": 0}
     show = lambda: json.loads(
@@ -176,19 +178,8 @@ async def restore_loopback(record, owned):
     await asyncio.to_thread(
         loopback_command,
         record,
-        "tc",
-        "qdisc",
-        "change",
-        "dev",
-        "lo",
-        "root",
-        "handle",
-        "1:",
-        "netem",
-        "limit",
-        "100000",
-        "delay",
-        "0ms",
+        *("tc", "qdisc", "change", "dev", "lo", "root", "handle", "1:", "netem"),
+        *("limit", "100000"),
     )
     until = time.monotonic() + 5
     while True:
@@ -197,7 +188,7 @@ async def restore_loopback(record, owned):
             break
         if time.monotonic() >= until:
             raise RuntimeError(
-                "Delayed loopback packets did not drain before qdisc removal"
+                "Impaired loopback packets did not drain before qdisc removal"
             )
         await asyncio.sleep(0.02)
     await asyncio.to_thread(
@@ -303,6 +294,19 @@ def schedule_entries(checked, member_of, slots_per_window):
             raise RuntimeError(
                 f"Finalized MC{entry['seqno']} slot {slot} was created off the leader schedule"
             )
+        # Weight is the sum of distinct signers' session weights, never a count.
+        session_weight = {
+            m["validator_id"]: m["weight"] for m in cert["session_validators"]
+        }
+        if (
+            len(set(cert["validator_ids"])) != len(cert["validator_ids"])
+            or cert["verified_weight"]
+            != sum(session_weight[v] for v in cert["validator_ids"])
+            or cert["verified_weight"] < quorum_threshold(sum(session_weight.values()))
+        ):
+            raise RuntimeError(
+                "Verified final weight is not a distinct weighted quorum"
+            )
         entries.append(entry)
     return entries
 
@@ -356,8 +360,13 @@ def skipped_window(rows, orders, member, spw, quorum, weights, after, before):
     return None
 
 
-def compile_role_matrix(entries, native_views, rust_views, orders, count, cpp_count):
-    """Every member as leader and as Notarize/Finalize/Skip signer, in every view."""
+def compile_role_matrix(
+    entries, native_views, rust_views, orders, count, cpp_count, weights=None
+):
+    """Every member as leader and as Notarize/Finalize/Skip signer, in every view.
+
+    With `weights`, every native certificate must also reach the weighted quorum.
+    """
     matrix = {
         str(i): {
             "language": "cpp" if i < cpp_count else "rust",
@@ -383,6 +392,10 @@ def compile_role_matrix(entries, native_views, rust_views, orders, count, cpp_co
                 raise RuntimeError(
                     "Native certificate width differs from the verified session"
                 )
+            if weights is not None and sum(
+                weights[order[i]] for i in row["signers"]
+            ) < quorum_threshold(sum(weights.values())):
+                raise RuntimeError("A native certificate lacks the weighted quorum")
             for index in row["signers"]:
                 cell = matrix[str(order[index])][f"native_{row['kind']}"]
                 cell[name] = cell.get(name, 0) + 1
@@ -519,13 +532,14 @@ def analyze_roles(
             and row["catchain_seqno"] in orders
             and standstill["last_slot_before"] < row["slot"] <= last
         ]
-    slow = receipt.get("slow_network")
-    if slow is not None and "restored_at_native" in slow:
-        # Deadlines expired under delay: the timeout path only adds skips, and
-        # every block finalized meanwhile passed the same native checks.
-        window = (slow["armed_at_native"], slow["restored_at_native"])
-        for name, rows in native_views.items():
-            slow.setdefault("native_certificates_while_delayed", {})[name] = {
+    for phase in receipt.get("loopback", {}).values():
+        if "restored_at_native" not in phase:
+            continue
+        # Timeouts only add skips; every block finalized meanwhile passed the
+        # same native checks. Each native certificate counts distinct signers.
+        window = (phase["armed_at_native"], phase["restored_at_native"])
+        phase["native_certificates_while_impaired"] = {
+            name: {
                 kind: sorted(
                     {
                         row["slot"]
@@ -535,8 +549,10 @@ def analyze_roles(
                 )
                 for kind in VOTE_KINDS
             }
+            for name, rows in native_views.items()
+        }
     matrix, missing = compile_role_matrix(
-        entries, native_views, rust_views, orders, count, cpp_count
+        entries, native_views, rust_views, orders, count, cpp_count, weights
     )
     receipt.update(
         role_matrix=matrix,
@@ -858,56 +874,67 @@ async def exercise_role_matrix(
             raise RuntimeError("Recovered finality did not move past the stalled slots")
         receipt["standstill"] = standstill
         save()
-        slow = {"delay_ms": plan["slow_network_delay_ms"], "commands": []}
-        receipt["slow_network"] = slow
-        before = max(e["seqno"] for e in entries)
-        delayed = await impair_loopback(slow, plan["slow_network_delay_ms"])
-        try:
-            slow["armed_at_unix"] = time.time()
-            slow["armed_at_native"] = native_time(slow["armed_at_unix"])
-            end = time.monotonic() + plan["observe_seconds"]
-            slow["finalized_while_delayed"] = []
-            while time.monotonic() < end:
-                try:
-                    infos = await asyncio.wait_for(
-                        common(list(range(count)), floor), end - time.monotonic()
+        receipt["loopback"] = {}
+        for mode in plan["loopback_impairments"]:
+            phase = {"mode": mode, "netem": LOOPBACK_MODES[mode], "commands": []}
+            receipt["loopback"][mode] = phase
+            phase["seqno_before"] = floor
+            owned = await impair_loopback(phase, mode)
+            try:
+                phase["armed_at_unix"] = time.time()
+                phase["armed_at_native"] = native_time(phase["armed_at_unix"])
+                end = time.monotonic() + plan["observe_seconds"]
+                phase["finalized_while_impaired"] = []
+                while time.monotonic() < end:
+                    try:
+                        infos = await asyncio.wait_for(
+                            common(list(range(count)), floor), end - time.monotonic()
+                        )
+                    except TimeoutError:
+                        break
+                    floor = infos[0]["last"]["seqno"]
+                    checked, found = await check(infos, f"{mode}-{floor}")
+                    if not certified_by(found, []):
+                        raise RuntimeError(
+                            "A block finalized under impairment lacks an authenticated quorum"
+                        )
+                    if checked["gen_utime"] > phase["armed_at_unix"]:
+                        phase["finalized_while_impaired"].extend(found)
+            finally:
+                phase["statistics"] = await restore_loopback(phase, owned)
+                phase["restored_at_unix"] = time.time()
+                phase["restored_at_native"] = native_time(phase["restored_at_unix"])
+            if phase["statistics"]["packets"] == 0:
+                raise RuntimeError(
+                    "The loopback impairment carried no validator traffic"
+                )
+            # Duplicated and reordered carriers must not stop finality; a delay
+            # beyond the deadlines may only slow it.
+            if mode != "delay" and not phase["finalized_while_impaired"]:
+                raise RuntimeError(f"No authenticated finality under {mode} impairment")
+            until = time.monotonic() + plan["recovery_seconds"]
+            after = []
+            while (
+                len(
+                    {
+                        e["creator_member"]
+                        for e in after
+                        if e["candidate_kind"] == "ordinary"
+                    }
+                )
+                != count
+            ):
+                if time.monotonic() >= until:
+                    raise TimeoutError(
+                        f"Committee did not resume rotation after {mode}"
                     )
-                except TimeoutError:
-                    break
+                infos = await common(list(range(count)), floor)
                 floor = infos[0]["last"]["seqno"]
-                _, found = await check(infos, f"slow-{floor}")
-                if not certified_by(found, []):
-                    raise RuntimeError(
-                        "A block finalized under delay lacks an authenticated quorum"
-                    )
-                slow["finalized_while_delayed"].extend(found)
-        finally:
-            slow["statistics"] = await restore_loopback(slow, delayed)
-            slow["restored_at_unix"] = time.time()
-            slow["restored_at_native"] = native_time(slow["restored_at_unix"])
-        if slow["statistics"]["packets"] == 0:
-            raise RuntimeError("The loopback delay did not carry validator traffic")
-        until = time.monotonic() + plan["recovery_seconds"]
-        after = []
-        while (
-            len(
-                {
-                    e["creator_member"]
-                    for e in after
-                    if e["candidate_kind"] == "ordinary"
-                }
-            )
-            != count
-        ):
-            if time.monotonic() >= until:
-                raise TimeoutError("Committee did not resume full rotation after delay")
-            infos = await common(list(range(count)), floor)
-            floor = infos[0]["last"]["seqno"]
-            checked, found = await check(infos, f"slow-back-{floor}")
-            if checked["gen_utime"] > slow["restored_at_unix"]:
-                after.extend(found)
-        slow.update(seqno_before=before, rotation_after_restore=after)
-        save()
+                checked, found = await check(infos, f"{mode}-back-{floor}")
+                if checked["gen_utime"] > phase["restored_at_unix"]:
+                    after.extend(found)
+            phase["rotation_after_restore"] = after
+            save()
     finally:
         resume(sorted(stopped))
         receipt["all_resumed_at_unix"] = time.time()
