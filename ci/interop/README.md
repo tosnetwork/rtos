@@ -226,6 +226,66 @@ the reference revision. Run it against that revision's generated TL headers,
 `tl-utils`, `tl_api`, and `tdutils` libraries when updating the fixtures; retain
 the exact compiler command and library hashes with the run evidence.
 
+## Two-implementation network peers
+
+`net_peer/net-peer.cpp` runs the reference node's production ADNL, DHT, QUIC
+sender, overlay manager (with the validator engine's buffer limits) and RLDP2
+in one process. `adnl/examples/interop_net_peer.rs` composes the Rust ADNL
+node, DHT, T0 overlay node, QUIC transport and RLDP node the way the node
+network does, including its DHT discovery and address republication. Both take
+the same command line and only record observations as JSON lines; the drivers
+below compare them. Build the native peer against the pinned reference build
+(the checkout must be clean and at `ci/conformance/VECTOR_REFERENCE`):
+
+```sh
+python3 ci/interop/net_peer/build_net_peer.py \
+  --cpp-build "$CPP_BUILD" --out "$NET_PEER_BUILD"
+cargo build --release -p adnl --example interop_net_peer
+```
+
+The build writes `manifest.json` with every compiler command and the hashes of
+the peer source, the linked libraries and the executable. The reference node
+does not link RLDP2, so its sources are compiled from the same checkout.
+
+`net_peer_matrix.py` runs a native member, a Rust member, a Rust intruder that
+probes the native member and a native intruder that probes the Rust member, once
+with the native member and once with the Rust member as the only static DHT
+node. It requires, in both directions: the other implementation's ADNL address
+resolved from the DHT; its node found among the DHT-published nodes of the
+shard public overlay; `overlay.ping` over that overlay and over the fixed-member
+overlay answered; and pings over an overlay the target does not have, and from
+the intruder over the fixed-member overlay, never answered, each started only
+after the same target answered that sender over the public overlay. With
+`--controls`, each topology is rerun with the members admitting the intruders
+and with both members creating the same "wrong" overlay; a control passes only
+if exactly the checks of the violated rule fail.
+
+```sh
+python3 ci/interop/run_network_namespace.py python3 ci/interop/net_peer_matrix.py \
+  --cpp-peer "$NET_PEER_BUILD/net-peer" --rust-peer "$RUST_NET_PEER" \
+  --out "$OUT/dht-overlay" --scratch "$SCRATCH/dht-overlay" --controls
+```
+
+`rldp_cross_matrix.py` makes both peers query each other over RLDP2 after DHT
+discovery: answers from empty to 4 MiB at their exact answer limit (the
+`rldp.answer` envelope included) and one byte below it for both TL byte forms;
+a server delay inside the ten-second query deadline and one beyond it; the
+answer cases again under 10% loss and 5 ms delay on loopback; and a Rust RLDP v1
+query to the native peer. The reference removed RLDP v1, so that query must stay
+unanswered: v1 has no cross-implementation counterpart.
+
+```sh
+python3 ci/interop/run_network_namespace.py python3 ci/interop/rldp_cross_matrix.py \
+  --cpp-peer "$NET_PEER_BUILD/net-peer" --rust-peer "$RUST_NET_PEER" \
+  --out "$OUT/rldp" --scratch "$SCRATCH/rldp"
+```
+
+The T0 node network itself downloads over QUIC; its RLDP branches serve only
+non-T0 overlays, and the reference validator engine does not start RLDP2. These
+matrices therefore qualify the RLDP2 transport between implementations, not a
+T0 node path that uses it. `--scratch` holds the peers' databases and can be
+deleted after the run.
+
 ## Compare existing local nodes
 
 `local_compare.py` uses a public global network configuration and at least two
