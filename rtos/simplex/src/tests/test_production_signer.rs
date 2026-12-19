@@ -37,6 +37,26 @@ fn runtime_on(
 fn runtime(store: &ConsensusKeyStore) -> Arc<AuthenticatedSessionRuntime> {
     runtime_on(store, ShardIdent::masterchain(), 0)
 }
+/// The same committee and session coordinates on another network.
+fn runtime_on_network(
+    store: &ConsensusKeyStore,
+    global_id: i32,
+) -> Arc<AuthenticatedSessionRuntime> {
+    let (mut nodes, keys) = crate::pq_fixture::members();
+    nodes[1] = crate::SimplexSessionNode::from_descriptor(&super::tests::custody_descriptor(store))
+        .unwrap();
+    let members: Vec<_> = nodes.iter().map(|node| node.descriptor.clone().unwrap()).collect();
+    crate::authenticated_fixture::runtime_on_network(
+        members.clone(),
+        members,
+        keys[1].clone(),
+        ShardIdent::masterchain(),
+        0,
+        true,
+        global_id,
+    )
+    .0
+}
 fn signer(node: &Node, runtime: &AuthenticatedSessionRuntime) -> SessionSigner {
     SessionSigner::from_custody_match(
         &node.custody,
