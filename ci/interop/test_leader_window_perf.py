@@ -38,7 +38,7 @@ ORDER = [2, 0, 3, 1]
 
 def stamp(seconds):
     whole = int(seconds)
-    return f"2026-12-19 10:00:{whole:02d}.{int(round((seconds - whole) * 1e9)):09d}"
+    return f"2026-12-19 10:00:{whole:02d}.{round((seconds - whole) * 1e9):09d}"
 
 
 def cert(cc, kind, slot, bitmap, at):

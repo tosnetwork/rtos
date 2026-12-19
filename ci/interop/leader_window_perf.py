@@ -569,8 +569,7 @@ def sample(run, out, interval, idle_limit):
                 rss = int(re.search(r"VmRSS:\s+(\d+)", status).group(1)) if "VmRSS" in status else 0
                 rows.append({"time": time.time(), "pid": int(proc.name), "member": member,
                              "rss_kib": rss, "cpu_s": (int(stat[11]) + int(stat[12])) / tick})
-            for row in rows:
-                stream.write(json.dumps(row) + "\n")
+            stream.writelines(json.dumps(row) + "\n" for row in rows)
             stream.flush()
             if rows:
                 seen, idle = True, 0.0
