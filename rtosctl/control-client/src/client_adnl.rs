@@ -1597,6 +1597,14 @@ mod history_answer_tests {
         let mut answer = one_transaction();
         answer.id = other.clone();
         assert!(transaction_from_proof(&other, &address(), TRANSACTION_LT, &answer).is_err());
+
+        // The right root hash under another sequence number: the proven
+        // header names block 603, not the requested one.
+        let mut renumbered = block_603();
+        renumbered.seq_no = 604;
+        let mut answer = one_transaction();
+        answer.id = renumbered.clone();
+        assert!(transaction_from_proof(&renumbered, &address(), TRANSACTION_LT, &answer).is_err());
     }
 
     #[test]
