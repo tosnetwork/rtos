@@ -24,6 +24,31 @@ The default reader refuses a BOC whose header is inconsistent with its byte
 length before allocating cells, so its allocation is bounded by the bytes it
 is given; the byte bound is therefore the budget of every row that uses it.
 
+## Consensus cell depth limit
+
+Every cell construction path refuses a cell whose depth at any level exceeds
+`MAX_SAFE_DEPTH` (1024), exactly as the native reference refuses every data
+cell it creates ("Depth is too big"). This covers bag decoding (`read`,
+`stream_read`, `read_bounded`, `read_to_storage` and the helpers above),
+builder finalization and storage loading. The depths stored in a pruned branch
+and the stored depths of a cell that carries its hashes are held to the same
+limit, so a Merkle proof over a pruned branch claiming depth 1025 is refused
+even though the proof root itself has depth 1. A reader or budget configured
+with a larger depth (`BocReader::set_max_cell_depth`, `HistoryReadLimits`,
+`NetworkDownloadLimits`) is clamped to 1024; a smaller one still applies. No
+path keeps a higher limit: the native reference has no exception for proofs or
+Merkle updates. The refusal is the typed `CellDepthLimitExceeded`, which the
+history budget treats as a limit rather than replaceable syntax.
+
+Enforcing tests: `block/src/tests/test_boc.rs`
+(`boc_chain_depth_limit_matches_native`,
+`boc_pruned_branch_stored_depth_limit_matches_native`,
+`boc_stored_hash_depth_limit_matches_native`,
+`builder_finalize_cannot_widen_cell_depth_limit`),
+`rtos/src/history_read_budget.rs::history_budget_depth_limit_matches_native_even_when_widened`,
+and the native-verdict codec fixture family `boc-depth-limit`
+(`ci/conformance/boc_depth_limit_reference.py`).
+
 ## External message limits
 
 External messages follow the reference node: their size and depth limits
@@ -43,11 +68,11 @@ through `check_external_message`, and pool admission of a broadcast through
 
 | Entry | Input | Byte bound | Decoding bound | Enforcing test |
 |---|---|---|---|---|
-| `block/src/boc.rs::read_boc` | Bytes the caller holds | The caller's | BocReader default: depth `MAX_SAFE_DEPTH` (2048), at most 16384 roots, header counts checked against the byte length | `block/src/tests/test_boc.rs` |
-| `block/src/boc.rs::read_single_root_boc` | Bytes the caller holds | The caller's | BocReader default: depth `MAX_SAFE_DEPTH` (2048), at most 16384 roots, header counts checked against the byte length; exactly one root | `block/src/tests/test_boc.rs` |
+| `block/src/boc.rs::read_boc` | Bytes the caller holds | The caller's | BocReader default: depth `MAX_SAFE_DEPTH` (1024), at most 16384 roots, header counts checked against the byte length | `block/src/tests/test_boc.rs` |
+| `block/src/boc.rs::read_single_root_boc` | Bytes the caller holds | The caller's | BocReader default: depth `MAX_SAFE_DEPTH` (1024), at most 16384 roots, header counts checked against the byte length; exactly one root | `block/src/tests/test_boc.rs` |
 | `block/src/boc.rs::read_boc_root` | Bytes the caller holds | The caller's | Header plus the root cell only; one root, no references | `block/src/tests/test_boc.rs` |
-| `block/src/boc.rs::read_boc_file` | A local file | None (local file) | BocReader default: depth `MAX_SAFE_DEPTH` (2048), at most 16384 roots, header counts checked against the byte length | None dedicated: local input |
-| `block/src/boc.rs::read_single_root_boc_file` | A local file | None (local file) | BocReader default: depth `MAX_SAFE_DEPTH` (2048), at most 16384 roots, header counts checked against the byte length; exactly one root | None dedicated: local input |
+| `block/src/boc.rs::read_boc_file` | A local file | None (local file) | BocReader default: depth `MAX_SAFE_DEPTH` (1024), at most 16384 roots, header counts checked against the byte length | None dedicated: local input |
+| `block/src/boc.rs::read_single_root_boc_file` | A local file | None (local file) | BocReader default: depth `MAX_SAFE_DEPTH` (1024), at most 16384 roots, header counts checked against the byte length; exactly one root | None dedicated: local input |
 | `block/src/lib.rs::construct_from_bytes` | Bytes the caller holds | The caller's | As `read_single_root_boc` | As `read_single_root_boc` |
 | `block/src/lib.rs::construct_from_base64` | A string the caller holds | The caller's | As `read_single_root_boc` | As `read_single_root_boc` |
 | `block/src/lib.rs::construct_from_file` | A local file | None (local file) | As `read_single_root_boc` | None dedicated: local input |
