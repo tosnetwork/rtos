@@ -1741,3 +1741,126 @@ fn broadcast_proof_is_decoded_under_an_explicit_bounded_reader() {
         BlockProofStuff::deserialize_broadcast(key_block.id(), oversized, false).unwrap_err(),
     );
 }
+
+/// Cold boot key-block walk over the bootstrap fixture, with the first
+/// `failures` next-key-block-id requests failing as a timed-out peer does.
+struct BootWalkEngine {
+    pin: rtos_block::BlockIdExt,
+    proofs: Vec<BlockProofStuff>,
+    advertised: Vec<rtos_block::BlockIdExt>,
+    failures: std::sync::atomic::AtomicUsize,
+    calls: std::sync::atomic::AtomicUsize,
+    handles: storage::block_handle_db::BlockHandleStorage,
+}
+
+#[async_trait::async_trait]
+impl crate::engine_traits::EngineOperations for BootWalkEngine {
+    fn init_mc_block_id(&self) -> &rtos_block::BlockIdExt {
+        &self.pin
+    }
+    fn hardforks(&self) -> &[rtos_block::BlockIdExt] {
+        &[]
+    }
+    fn check_stop(&self) -> bool {
+        false
+    }
+    // Far after the fixture: the walk ends only when peers stop advertising.
+    fn now(&self) -> u32 {
+        u32::MAX / 2
+    }
+    fn load_block_handle(
+        &self,
+        _: &rtos_block::BlockIdExt,
+    ) -> rtos_block::Result<Option<std::sync::Arc<storage::block_handle_db::BlockHandle>>> {
+        Ok(None)
+    }
+    async fn download_next_key_blocks_ids(
+        &self,
+        id: &rtos_block::BlockIdExt,
+    ) -> rtos_block::Result<Vec<rtos_block::BlockIdExt>> {
+        use std::sync::atomic::Ordering;
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let left = self.failures.load(Ordering::SeqCst);
+        if left > 0 {
+            self.failures.store(left - 1, Ordering::SeqCst);
+            rtos_block::fail!("deadline has elapsed");
+        }
+        Ok(self.advertised.iter().filter(|next| next.seq_no > id.seq_no).cloned().collect())
+    }
+    async fn download_block_proof(
+        &self,
+        id: &rtos_block::BlockIdExt,
+        _link: bool,
+        _key: bool,
+    ) -> rtos_block::Result<BlockProofStuff> {
+        self.proofs
+            .iter()
+            .find(|proof| proof.id() == id)
+            .cloned()
+            .ok_or_else(|| rtos_block::error!("Missing boot walk fixture"))
+    }
+    async fn store_block_proof(
+        &self,
+        id: &rtos_block::BlockIdExt,
+        _: Option<std::sync::Arc<storage::block_handle_db::BlockHandle>>,
+        proof: &BlockProofStuff,
+    ) -> rtos_block::Result<crate::internal_db::BlockResult> {
+        let (block, _) = proof.virtualize_block()?;
+        let meta = storage::types::BlockMeta::from_block(&block)?;
+        let handle = self
+            .handles
+            .create_handle(id.clone(), meta, None)?
+            .ok_or_else(|| rtos_block::error!("handle exists"))?;
+        Ok(crate::internal_db::BlockResult::with_status(
+            handle,
+            crate::internal_db::DataStatus::Updated,
+        ))
+    }
+}
+
+async fn boot_walk(failures: usize) -> (Vec<u32>, usize) {
+    let (monitor, _) = monitor_fixture();
+    let engine = BootWalkEngine {
+        pin: monitor.pin.clone(),
+        advertised: monitor.advertised.clone(),
+        proofs: monitor.proofs.clone(),
+        failures: failures.into(),
+        calls: 0.into(),
+        handles: crate::collator_test_bundle::create_block_handle_storage(None).unwrap(),
+    };
+    let (block, _) = engine.proofs[0].virtualize_block().unwrap();
+    let anchor = engine
+        .handles
+        .create_handle(
+            engine.pin.clone(),
+            storage::types::BlockMeta::from_block(&block).unwrap(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+    let walked = crate::boot::get_key_blocks(&engine, anchor, None, Some(engine.proofs[0].clone()))
+        .await
+        .unwrap();
+    let seqnos = walked.iter().map(|handle| handle.id().seq_no).collect();
+    (seqnos, engine.calls.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn test_cold_boot_key_block_walk_survives_failed_id_requests() {
+    let (monitor, _) = monitor_fixture();
+    let all: Vec<u32> = monitor.proofs.iter().map(|proof| proof.id().seq_no).collect();
+    assert_eq!(all.len(), 3);
+    // Untouched: the walk reaches the newest advertised key block.
+    let (clean, _) = boot_walk(0).await;
+    assert_eq!(clean, all);
+    // Failed requests (timed-out or bad peers) are retried: the walk still
+    // reaches the newest key block instead of stopping at the anchor.
+    let (retried, calls) = boot_walk(3).await;
+    assert_eq!(retried, all);
+    assert!(calls > 3, "{calls}");
+    // A peer set that never answers still ends the walk at what is
+    // authenticated so far, after a bounded number of attempts.
+    let (stuck, calls) = boot_walk(usize::MAX).await;
+    assert_eq!(stuck, all[..1]);
+    assert_eq!(calls, 100);
+}

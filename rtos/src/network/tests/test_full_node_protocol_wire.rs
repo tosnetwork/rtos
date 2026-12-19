@@ -356,6 +356,52 @@ async fn native_persistent_state_retries_only_two_timeouts() {
     }
 }
 
+/// A serving node admits about 16 two-MiB parts a second from one source and
+/// drops the rest unanswered. Parts are paced below that, so a fast peer does
+/// not stall a large download at 32 MiB.
+#[tokio::test(start_paused = true)]
+async fn persistent_state_parts_are_paced_within_the_serving_allowance() {
+    use crate::full_node::state_helper::PART_REQUEST_INTERVAL;
+    use tokio::time::Instant;
+
+    let block = cpp_chain("small", 1, -1, &[(3, 5)])[1].0.clone();
+    let id = PersistentStatePartId::WholeState(block);
+    // 40 MiB and a tail: more parts than one second of allowance.
+    let state = state_bytes((40 << 20) + 7);
+    for profile in [rtos_api::WireProfile::T0, rtos_api::WireProfile::Legacy] {
+        let requests = std::sync::Mutex::new(Vec::new());
+        let mut dest = std::io::Cursor::new(Vec::new());
+        let result = crate::full_node::state_helper::download_slices(
+            &id,
+            state.len(),
+            &mut dest,
+            &|| Ok(()),
+            profile,
+            |offset, size, _attempt| {
+                requests.lock().unwrap().push(Instant::now());
+                let bytes = state[offset..offset + size].to_vec();
+                async move { Ok(bytes) }
+            },
+        )
+        .await;
+        result.unwrap();
+        assert_eq!(dest.into_inner(), state);
+        let requests = requests.into_inner().unwrap();
+        assert_eq!(requests.len(), 21);
+        for pair in requests.windows(2) {
+            assert!(pair[1] - pair[0] >= PART_REQUEST_INTERVAL, "{:?}", pair[1] - pair[0]);
+        }
+        // No one-second window holds more than half of the 16-part allowance.
+        for (index, start) in requests.iter().enumerate() {
+            let in_window = requests[index..]
+                .iter()
+                .take_while(|at| **at - *start < std::time::Duration::from_secs(1))
+                .count();
+            assert!(in_window <= 8, "{in_window} parts within one second");
+        }
+    }
+}
+
 /// A whole state over native QUIC using the reference fixture's small case.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wire_persistent_state_whole() {
