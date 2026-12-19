@@ -469,11 +469,14 @@ fn apply_edit(config: &mut ConfigParams, index: u32, edit: ConfigEdit) -> Result
 /// the collator refuses must be refused by the validator with the same rule,
 /// before anything specific to the candidate is checked. A default taken on
 /// one path only would make the two outcomes differ.
+/// (parameter, edit, Ok(creation fee, None if the zerostate's) or Err(the
+/// refusing rule)).
+type MatrixRow = (u32, ConfigEdit, std::result::Result<Option<u64>, &'static str>);
+
 #[tokio::test]
 async fn execution_rule_matrix_collator_and_validator_agree() -> Result<()> {
     use ConfigEdit::*;
-    // (parameter, edit, Ok(creation fee, None if the zerostate's) or Err(the refusing rule))
-    let rows: &[(u32, ConfigEdit, std::result::Result<Option<u64>, &str>)] = &[
+    let rows: &[MatrixRow] = &[
         (5, Absent, Ok(None)),
         (5, Malformed, Err("`#ff` while parsing `rtos_block::config_params::BurningConfig`")),
         (14, Absent, Ok(Some(0))),
