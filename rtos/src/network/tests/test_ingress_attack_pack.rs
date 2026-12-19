@@ -21,7 +21,7 @@ fn ordinary(count: usize) -> SignatureSet {
     SignatureSet::TonNode_SignatureSet_Ordinary(TlOrdinary {
         cc_seqno: 1,
         validator_set_hash: 2,
-        signatures: signatures(count).into(),
+        signatures: signatures(count),
     })
 }
 
