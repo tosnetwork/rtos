@@ -441,19 +441,34 @@ mod files {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("other-owner");
         let uid = unsafe { libc::geteuid() };
-        let system = Path::new("/etc/passwd");
-        let target = if fs::metadata(system).unwrap().uid() != uid {
-            // A public system file of another owner (also the case for root
-            // mapped into a user namespace): rejection happens at fstat owner
-            // checking, before any bytes are read or interpreted as a seed.
-            system
-        } else {
+        // A public system file: rejection happens at fstat owner checking,
+        // before any bytes are read or interpreted as a seed.
+        let system_file = Path::new("/etc/passwd");
+        let target = if uid == 0 {
             seed(&path, 103);
             let cpath = CString::new(path.as_os_str().as_bytes()).unwrap();
-            assert_eq!(unsafe { libc::chown(cpath.as_ptr(), 65534, 65534) }, 0);
-            path.as_path()
+            if unsafe { libc::chown(cpath.as_ptr(), 65534, 65534) } == 0 {
+                path.as_path()
+            } else {
+                // Root inside a user namespace cannot hand a file to an
+                // unmapped uid (EINVAL) or lacks CAP_CHOWN (EPERM). Any other
+                // error is a broken environment, not a reason to skip.
+                let errno = std::io::Error::last_os_error().raw_os_error();
+                assert!(
+                    matches!(errno, Some(libc::EINVAL) | Some(libc::EPERM)),
+                    "chown failed unexpectedly: {errno:?}"
+                );
+                system_file
+            }
+        } else {
+            system_file
         };
-        assert_ne!(fs::metadata(target).unwrap().uid(), uid);
+        assert_ne!(
+            fs::metadata(target).unwrap().uid(),
+            uid,
+            "unsupported environment: no file owned by another uid is available at {}",
+            target.display()
+        );
         assert!(matches!(
             load_consensus_key(target, 0),
             Err(Error::KeyFile(KeyFileError::WrongOwner))

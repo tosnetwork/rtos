@@ -459,7 +459,7 @@ fn test_compatibility_overlay() {
     })
 }
 
-#[ignore]
+#[ignore = "unsupported: manual diagnostic against external DHT peers from tests/config/testnet.json"]
 #[test]
 fn test_hang_broadcast_receive() {
     let (ctx_test, _, _) = init_overlay_compatibility_test(
@@ -481,7 +481,7 @@ fn test_hang_broadcast_receive() {
     }
 }
 
-#[ignore]
+#[ignore = "unsupported: endless manual loop against external DHT peers from tests/config/testnet.json"]
 #[test]
 fn test_hang_broadcast_send() {
     loop {
@@ -898,7 +898,7 @@ fn test_overlay_broadcast() {
     test_broadcast(5, run_propagation, Protocol::StreamSimple);
 }
 
-#[ignore]
+#[ignore = "unsupported: manual ping of external DHT peers, reads and writes a peer file in the cwd"]
 #[test]
 fn test_overlay_ping() {
     const FILE: &str = "ping";
@@ -1118,7 +1118,7 @@ fn node(src: &str, dst: &str, sync: Arc<AtomicU16>, mask: u16, wait: u16) -> Res
     Ok(())
 }
 
-#[ignore]
+#[ignore = "unsupported: manual nine-node soak that prints node failures instead of asserting"]
 #[test]
 fn test_network() {
     fn start(
@@ -1264,7 +1264,7 @@ fn test_stop() {
     })
 }
 
-#[ignore]
+#[ignore = "unsupported: lockfree map drop experiment that prints counts and asserts nothing"]
 #[test]
 fn test_drop() {
     fn remove(map: Arc<lockfree::map::Map<u8, Arc<u8>>>) {
