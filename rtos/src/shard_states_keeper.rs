@@ -48,6 +48,13 @@ use storage::{
 mod pss_spool;
 mod zerostate;
 
+/// Floor service iterations (about a second each) between retired-history
+/// reclamation passes while the floor stays put.
+#[cfg(not(test))]
+const HISTORY_RECLAIM_PERIOD: u32 = 60;
+#[cfg(test)]
+const HISTORY_RECLAIM_PERIOD: u32 = 1;
+
 pub(crate) struct StateReadLease {
     id: BlockIdExt,
     resolver: Arc<AllowStateGcSmartResolver>,
@@ -717,6 +724,10 @@ impl ShardStatesKeeper {
             0,
             Box::new(move || {
                 tokio::spawn(async move {
+                    // Retired-history reclamation follows the floor: at once
+                    // after it moves, otherwise periodically for new ACKs.
+                    let mut reclaimed_at: Option<BlockIdExt> = None;
+                    let mut reclaim_wait = 0u32;
                     loop {
                         if floor_engine.check_stop() {
                             return;
@@ -739,7 +750,33 @@ impl ShardStatesKeeper {
                         match result {
                             None => return,
                             Some(Err(e)) => log::warn!("state GC floor: {e}"),
-                            Some(Ok(())) => {}
+                            Some(Ok(())) => {
+                                let floor = floor_engine
+                                    .shard_states_keeper()
+                                    .cleanup_floor()
+                                    .map(|(id, _)| id);
+                                reclaim_wait = reclaim_wait.saturating_sub(1);
+                                if floor.is_some() && (floor != reclaimed_at || reclaim_wait == 0) {
+                                    reclaim_wait = HISTORY_RECLAIM_PERIOD;
+                                    match crate::retired_history::reclaim_capsules(&floor_engine)
+                                        .await
+                                    {
+                                        Ok(report) => {
+                                            reclaimed_at = floor;
+                                            if report != Default::default() {
+                                                log::info!("Retired history reclaimed: {report:?}");
+                                            }
+                                        }
+                                        Err(e) if crate::retired_history::is_retryable(&e) => {
+                                            log::debug!("Retired history reclamation busy: {e}")
+                                        }
+                                        Err(e) => {
+                                            reclaimed_at = floor;
+                                            log::warn!("Retired history reclamation: {e:#}")
+                                        }
+                                    }
+                                }
+                            }
                         }
                         for _ in 0..5 {
                             if floor_engine.check_stop() {

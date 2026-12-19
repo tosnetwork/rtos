@@ -208,7 +208,7 @@ impl SessionRecoveryRecord {
         }
         Ok(())
     }
-    fn from_runtime(
+    pub(crate) fn from_runtime(
         runtime: &AuthenticatedSessionRuntime,
         namespace: PathBuf,
         prev_blocks: Vec<BlockIdExt>,
@@ -738,7 +738,7 @@ impl FinalityIntentStore {
     // Called under the source mutation lock, before opening any intent temp.
     // This locator carries no certificate or authority. Engine still validates
     // both anchors and ordered parents; replay requires a verified DB FinalCert.
-    fn retain_session_start(&self, record: &SessionRecoveryRecord) -> Result<()> {
+    pub(crate) fn retain_session_start(&self, record: &SessionRecoveryRecord) -> Result<()> {
         let bytes = serde_json::to_vec(&record.start_disk()?)?;
         if bytes.len() as u64 > MAX_SESSION_START_BYTES {
             fail!("Session start exceeds bound");
@@ -1146,7 +1146,7 @@ pub fn locate_session_start(namespace: &std::path::Path) -> Result<Option<Sessio
     Ok(locate_session_context(namespace, false)?.0)
 }
 
-fn locate_session_context(
+pub(crate) fn locate_session_context(
     namespace: &std::path::Path,
     inspect_outputs: bool,
 ) -> Result<(Option<SessionRecoveryRecord>, bool)> {

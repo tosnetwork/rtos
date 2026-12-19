@@ -21,6 +21,8 @@ use std::{
 
 #[path = "finality_delivered.rs"]
 mod delivered;
+#[path = "history_debt_anchors.rs"]
+mod history_debt_anchors;
 #[path = "source_retirement.rs"]
 pub mod source_retirement;
 pub use delivered::{
@@ -29,6 +31,9 @@ pub use delivered::{
     DeliveredCompletion, DeliveredCompletionSink, DeliveredConfirmation, FinalityCloseRecovery,
     FinalityClosureBatch,
 };
+#[cfg(feature = "integration-test-support")]
+pub use history_debt_anchors::retain_session_start_for_test;
+pub use history_debt_anchors::{scan_history_debt_anchors, HistoryDebtAnchors};
 
 const MAX_RECORD_BYTES: u64 = 64 << 20;
 const MAX_TOTAL_BYTES: u64 = 128 << 20;
