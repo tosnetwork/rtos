@@ -480,7 +480,7 @@ impl OverlayClient {
         signer: &Arc<dyn KeyOption>,
         simple_id: Option<[u8; 32]>,
         data: &[u8],
-    ) -> Result<()> {
+    ) -> Result<adnl::PlumtreePublication> {
         let _admission = self.tasks.enter()?;
         self.ctx
             .overlay_node()

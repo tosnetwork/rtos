@@ -240,6 +240,10 @@ pub struct PropagationDestination {
 pub enum PropagationStatus {
     /// The transport accepted the send attempt, not an application acknowledgement.
     Sent,
+    /// The transport accepted the publication but no member is eligible to
+    /// receive it (every peer opted out of Plumtree broadcasts). The reference
+    /// overlay drops such a broadcast silently, so the attempt is complete.
+    NoReceiver,
     Skipped(String),
     Deferred(String),
     Failed(String),
@@ -308,7 +312,15 @@ impl PropagationOutcome {
         })
     }
     pub fn attempted(&self) -> bool {
-        self.receipts.iter().any(|r| matches!(r.status, PropagationStatus::Sent))
+        self.receipts.iter().any(|r| r.status.completed())
+    }
+}
+
+impl PropagationStatus {
+    /// The send attempt is finished: the transport took it, or it had no
+    /// eligible receiver. Neither is retried.
+    pub fn completed(&self) -> bool {
+        matches!(self, Self::Sent | Self::NoReceiver)
     }
 }
 
@@ -363,6 +375,36 @@ mod tests {
                 target: PropagationTarget::ShardDescription,
             })
             .is_err());
+    }
+
+    /// A target with no eligible receiver is a finished attempt, like a
+    /// send; only failed and deferred targets ask for a retry.
+    #[test]
+    fn propagation_no_receiver_completes_without_retry() {
+        let mut outcome = PropagationOutcome::default();
+        outcome.record(
+            PropagationKind::Candidate,
+            PropagationTarget::Public,
+            PropagationStatus::NoReceiver,
+        );
+        outcome.record(
+            PropagationKind::Candidate,
+            PropagationTarget::FastSync,
+            PropagationStatus::NoReceiver,
+        );
+        assert!(outcome.attempted());
+        assert!(!outcome.needs_retry());
+        assert!(PropagationStatus::NoReceiver.completed());
+        assert!(PropagationStatus::Sent.completed());
+        assert!(!PropagationStatus::Skipped("none".into()).completed());
+        assert!(!PropagationStatus::Deferred("later".into()).completed());
+        assert!(!PropagationStatus::Failed("refused".into()).completed());
+        outcome.record(
+            PropagationKind::Candidate,
+            PropagationTarget::Custom(String::new()),
+            PropagationStatus::Failed("refused".into()),
+        );
+        assert!(outcome.needs_retry());
     }
 
     /// The reference block accepter: with Plumtree broadcasts the finality

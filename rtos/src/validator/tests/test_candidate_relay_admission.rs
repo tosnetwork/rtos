@@ -298,3 +298,52 @@ async fn group_candidate_relay_retries_failures_and_suppresses_duplicates() {
     assert!(harness.remembered());
     harness.stop().await;
 }
+
+/// A relay whose every Plumtree target had no eligible receiver (all peers are
+/// validators signing DoNotReceivePlumtreeBroadcasts) is complete, as in the
+/// reference relay: it is remembered and never retried, while a real transport
+/// failure on another target still leaves the candidate eligible.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_candidate_relay_without_receivers_completes() {
+    let mut no_receiver = outcome(PropagationStatus::NoReceiver);
+    no_receiver.record(
+        PropagationKind::Candidate,
+        PropagationTarget::FastSync,
+        PropagationStatus::NoReceiver,
+    );
+    no_receiver.record(
+        PropagationKind::Candidate,
+        PropagationTarget::Custom(String::new()),
+        PropagationStatus::Skipped("No eligible custom overlay".into()),
+    );
+    let harness = Harness::start(vec![no_receiver]);
+    let good = harness.evidence.clone();
+    harness.deliver(good.clone());
+    harness.barrier().await;
+    assert_eq!(harness.engine.relayed().len(), 1);
+    assert!(harness.remembered(), "a relay with no eligible receiver is complete");
+    for _ in 0..3 {
+        harness.deliver(good.clone());
+    }
+    harness.barrier().await;
+    assert_eq!(harness.engine.relayed().len(), 1, "a completed no-op relay was retried");
+    harness.stop().await;
+
+    let mut partial = outcome(PropagationStatus::NoReceiver);
+    partial.record(
+        PropagationKind::Candidate,
+        PropagationTarget::FastSync,
+        PropagationStatus::Failed("transport refused".into()),
+    );
+    let harness = Harness::start(vec![partial]);
+    let good = harness.evidence.clone();
+    harness.deliver(good.clone());
+    harness.barrier().await;
+    assert_eq!(harness.engine.relayed().len(), 1);
+    assert!(!harness.remembered(), "a real send failure stays retryable");
+    harness.deliver(good);
+    harness.barrier().await;
+    assert_eq!(harness.engine.relayed().len(), 2);
+    assert!(harness.remembered());
+    harness.stop().await;
+}
