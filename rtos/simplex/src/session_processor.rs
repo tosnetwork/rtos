@@ -292,6 +292,10 @@ pub(crate) struct SessionProcessor {
     receiver: ReceiverPtr,
     /// SimplexState FSM - core consensus state machine
     simplex_state: SimplexState,
+    /// Kind and slot of every vote, certificate and candidate the Receiver
+    /// delivered, in arrival order.
+    #[cfg(test)]
+    delivered_for_test: Vec<(&'static str, u32)>,
 
     /// Per-session consensus controller (see [`crate::consensus_controller`]).
     /// Owns the finalization journal (finalized-head cursor + before-split map +
@@ -568,6 +572,8 @@ impl SessionProcessor {
             next_finality_retry: SystemTime::UNIX_EPOCH,
             receiver,
             simplex_state,
+            #[cfg(test)]
+            delivered_for_test: Vec::new(),
             // Consensus finalization aspect. Seeds the finalized-head + producer
             // finalization cursors from `initial_block_seqno - 1`: the block
             // *before* session start is treated as the finalized head, which is
@@ -1195,6 +1201,9 @@ impl SessionProcessor {
         candidate: CandidateData,
         notar_cert: Option<Vec<u8>>,
     ) {
+        #[cfg(test)]
+        self.delivered_for_test
+            .push(("candidate", u32::try_from(*candidate.slot()).unwrap_or(u32::MAX)));
         let outcome = self.with_candidate_backend(|c, b| {
             c.receive_candidate(source_idx, candidate, notar_cert, b)
         });
@@ -2762,6 +2771,8 @@ impl SessionProcessor {
     /// late / misbehaving / rejected votes do not drive the main loop.
     pub(crate) fn on_vote(&mut self, source_idx: u32, tl_vote: TlVoteBoxed, raw_vote: RawVoteData) {
         //check_execution_time!(30_000); //TODO: LK: restore during performance testing
+        #[cfg(test)]
+        self.record_delivery_for_test("vote", tl_vote.vote());
         let applied = self.with_consensus_backend(|consensus, backend| {
             consensus.on_vote(backend, source_idx, tl_vote, raw_vote)
         });
@@ -2866,6 +2877,8 @@ impl SessionProcessor {
         source_idx: impl Into<Option<u32>>,
         tl_certificate: Certificate,
     ) {
+        #[cfg(test)]
+        self.record_delivery_for_test("certificate", tl_certificate.vote());
         let verified = self.with_consensus_backend(|consensus, backend| {
             consensus.on_certificate(backend, source_idx.into(), tl_certificate)
         });
@@ -2881,6 +2894,8 @@ impl SessionProcessor {
         source_idx: Option<u32>,
         certificate: Certificate,
     ) {
+        #[cfg(test)]
+        self.record_delivery_for_test("certificate", certificate.vote());
         let verified = self.with_consensus_backend(|consensus, backend| {
             consensus.on_certificate_from_peer(backend, Some(peer), source_idx, certificate)
         });
@@ -4720,6 +4735,25 @@ impl SessionProcessor {
     /// Read access to the repair throttle map now owned by the controller.
     fn requested_candidates(&self) -> &HashMap<RawCandidateId, SystemTime> {
         self.candidate.requested_candidates()
+    }
+
+    fn record_delivery_for_test(
+        &mut self,
+        kind: &'static str,
+        vote: &rtos_api::ton::consensus::simplex::UnsignedVote,
+    ) {
+        let slot = crate::utils::tl_unsigned_to_vote(vote).map_or(u32::MAX, |vote| match vote {
+            Vote::Notarize(vote) => vote.slot.value(),
+            Vote::Finalize(vote) => vote.slot.value(),
+            Vote::Skip(vote) => vote.slot.value(),
+        });
+        self.delivered_for_test.push((kind, slot));
+    }
+
+    /// Kind and slot of every vote, certificate and candidate the Receiver
+    /// delivered to this processor.
+    pub(crate) fn delivered_for_test(&self) -> Vec<(&'static str, u32)> {
+        self.delivered_for_test.clone()
     }
 
     /// Skip-vote weight and skip-certificate presence the FSM holds for `slot`.

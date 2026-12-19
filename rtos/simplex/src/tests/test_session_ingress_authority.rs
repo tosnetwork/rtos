@@ -22,9 +22,7 @@ use rtos_api::{
     },
     IntoBoxed,
 };
-use rtos_block::{
-    Ed25519KeyOption, Result, ShardIdent, UInt256, ValidatorDescr, ZeroizingBytes,
-};
+use rtos_block::{Ed25519KeyOption, Result, ShardIdent, UInt256, ValidatorDescr, ZeroizingBytes};
 use rtos_pq_consensus::ConsensusKeyStore;
 use std::{
     sync::{Arc, Mutex},
@@ -101,12 +99,12 @@ impl Signer<'_> {
 }
 
 /// A running authenticated session receives, through the Receiver its overlay
-/// feeds, a skip vote, a skip certificate and a candidate from each of its
-/// validators. Signed by the session's own validator keys, each one reaches the
-/// session: the FSM counts the vote and holds the certificate, and the
-/// candidate is stored. Signed by another key set for the same validators, each
-/// one is refused: the FSM holds no weight and no certificate for its slot and
-/// no candidate is stored.
+/// feeds, a skip vote, a skip certificate and a candidate. Signed by the
+/// session's own validator keys, each one reaches the session: the FSM counts
+/// the vote and holds the certificate, and the candidate is stored. Signed by
+/// another key set at the same validator indices, each one is refused: the
+/// Receiver delivers neither the vote nor the candidate, and the session holds
+/// no vote weight, no certificate and no candidate for their slots.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn running_session_receiver_refuses_wrong_set_vote_certificate_and_candidate() {
     use adnl::{
@@ -126,7 +124,9 @@ async fn running_session_receiver_refuses_wrong_set_vote_certificate_and_candida
         )
     };
     let committee: Vec<_> = (0..2)
-        .map(|i| descriptor(i, &own[i as usize], &UInt256::from(*transport[i as usize].id().data())))
+        .map(|i| {
+            descriptor(i, &own[i as usize], &UInt256::from(*transport[i as usize].id().data()))
+        })
         .collect();
     // A non-validator member of the overlay that forwards certificates.
     let forwarder =
@@ -210,16 +210,18 @@ async fn running_session_receiver_refuses_wrong_set_vote_certificate_and_candida
             }));
             receive.recv_timeout(Duration::from_secs(10))
         };
-        let eventually = |what: &str, read: &dyn Fn() -> Box<dyn FnOnce(&mut SessionProcessor) -> bool + Send>| {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while Instant::now() < deadline {
-                if inspect(read())? {
-                    return Ok(());
+        let eventually =
+            |what: &str,
+             read: &dyn Fn() -> Box<dyn FnOnce(&mut SessionProcessor) -> bool + Send>| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while Instant::now() < deadline {
+                    if inspect(read())? {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
                 }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            anyhow::bail!("{what} never reached the session")
-        };
+                anyhow::bail!("{what} never reached the session")
+            };
         let slots = options.slots_per_leader_window;
         anyhow::ensure!(slots > 0);
         // Validator 0 leads even windows.
@@ -265,6 +267,23 @@ async fn running_session_receiver_refuses_wrong_set_vote_certificate_and_candida
             }),
         );
         receive.recv_timeout(Duration::from_secs(10))?;
+        let (send, receive) = std::sync::mpsc::channel();
+        queue.post_closure(Box::new(move |processor: &mut SessionProcessor| {
+            let _ = send.send(processor.delivered_for_test());
+        }));
+        let delivered = receive.recv_timeout(Duration::from_secs(10))?;
+        // The Receiver checks vote and candidate signatures itself and drops a
+        // refused one. Certificates are checked by the session's consensus
+        // controller, the first verifier on their path, as in the native pool.
+        for message in [("vote", 5), ("certificate", 7), ("candidate", own_candidate_slot)] {
+            anyhow::ensure!(delivered.contains(&message), "{message:?} was not delivered");
+        }
+        for message in [("vote", 6), ("candidate", other_candidate_slot)] {
+            anyhow::ensure!(
+                !delivered.contains(&message),
+                "the Receiver delivered {message:?} signed by another key set"
+            );
+        }
         let vote = inspect(Box::new(|p| p.skip_state_for_test(SlotIndex::new(6)).0 > 0))?;
         let certificate = inspect(Box::new(|p| p.skip_state_for_test(SlotIndex::new(8)).1))?;
         let candidate = inspect(Box::new(move |p| p.has_received_candidate_for_test(&other_id)))?;
