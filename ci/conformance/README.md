@@ -265,9 +265,10 @@ and 1025 chains whose root carries its stored hash. Native accepts exactly the
 rows within 1024 and refuses the rest at the bag. Regenerate with
 `boc_depth_limit_reference.py --reference-cli <clean CLI> --target-cli
 <codec_conformance example> --out <new file>`; it refuses to write when any
-verdict differs. Before the limit was aligned, the target accepted the six
-rows deeper than 1024 and up to 2048 (or any depth stored in a pruned branch)
-that native refuses.
+verdict differs. Before the limit was aligned, the target accepted seven rows
+native refuses: chains of depth 1025, 1026 and 2048, the depth-1025 proof root,
+the proofs over pruned branches storing 1025 and 2048, and the depth-1025 chain
+with a stored root hash.
 The ignored example test `export_constructed_state_codec_contexts` writes new
 state-schema inputs to `RTOS_CODEC_CONTEXTS_OUT`. Fill effects only with the
 clean pinned C++ CLI. These generated schema validators do not perform the
