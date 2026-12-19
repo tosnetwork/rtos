@@ -2,8 +2,10 @@
 //! Quorum reject matrix over every certificate role and committee shape.
 //!
 //! Each row is one committee (equal, skewed and elector-scale weights) and
-//! one role: the Notarize, Finalize and Skip wire certificates verified by
-//! `Certificate::<Vote>::from_authenticated_runtime`, and the Final and
+//! one role: the Notarize, Finalize and Skip wire certificates verified both
+//! by the live session path (`Certificate::<Vote>::from_tl` over the session
+//! description) and by `Certificate::<Vote>::from_authenticated_runtime`,
+//! which must agree, and the Final and
 //! Approval block signature carriers verified by the session's PQ context.
 //! For every subset of signers the verdict must equal the at-least-two-thirds
 //! predicate `3 * signed >= 2 * total`, computed here independently of the
@@ -14,6 +16,7 @@
 use crate::{
     authenticated_fixture::runtime_with_committee,
     certificate::Certificate,
+    session_description::SessionDescription,
     simplex_state::Vote,
     utils::{create_data_to_sign, serialize_unsigned_vote},
 };
@@ -36,7 +39,8 @@ use rtos_api::{
 };
 use rtos_block::{
     write_boc, Block, BlockIdExt, BlockInfo, BlockSignaturesSimplex, BlockSignaturesSimplexPq,
-    PqBlockSignaturePair, Serializable, ShardIdent, UInt256, ValidatorDescr,
+    Ed25519KeyOption, PqBlockSignaturePair, Serializable, ShardIdent, UInt256, ValidatorDescr,
+    ZeroizingBytes,
 };
 use rtos_pq_consensus::ConsensusKeyStore;
 use std::sync::Arc;
@@ -148,8 +152,48 @@ fn pick(signatures: &[Vec<u8>], signers: &[usize]) -> Vec<(i32, Vec<u8>)> {
     signers.iter().map(|&i| (i as i32, signatures[i].clone())).collect()
 }
 
+/// The live session's description of `runtime`, as an observer would hold it.
+fn live_description(runtime: &AuthenticatedSessionRuntime) -> SessionDescription {
+    let nodes = runtime
+        .committee()
+        .iter()
+        .map(crate::SimplexSessionNode::from_descriptor)
+        .collect::<rtos_block::Result<Vec<_>>>()
+        .unwrap();
+    let options = crate::SessionOptions {
+        protocol: runtime.protocol(),
+        proto_version: runtime.carrier_version(),
+        wire_profile: runtime.wire_profile(),
+        slots_per_leader_window: runtime.slots_per_leader_window(),
+        ..Default::default()
+    };
+    SessionDescription::new_with_runtime(
+        &options,
+        runtime.session_id().clone(),
+        1,
+        &nodes,
+        Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[0x71; 32]).unwrap(),
+        runtime.shard(),
+        std::time::SystemTime::now(),
+        None,
+        Some(runtime),
+    )
+    .unwrap()
+    .bind_pq_session(runtime.catchain_seqno())
+    .unwrap()
+}
+
+/// Both certificate entries must agree: the live path through the session
+/// description (receiver, controller and startup recovery) and the source
+/// history path through the authenticated runtime.
 fn accepts(runtime: &AuthenticatedSessionRuntime, certificate: &CertificateBoxed) -> bool {
-    Certificate::<Vote>::from_authenticated_runtime(certificate, runtime, &|| Ok(())).is_ok()
+    let history =
+        Certificate::<Vote>::from_authenticated_runtime(certificate, runtime, &|| Ok(())).is_ok();
+    let description = live_description(runtime);
+    let live =
+        Certificate::<Vote>::from_tl(certificate, &description, runtime.session_id()).is_ok();
+    assert_eq!(live, history, "live and history certificate verdicts differ");
+    history
 }
 
 fn wire_matrix(name: &str, weights: &[u64]) -> usize {
