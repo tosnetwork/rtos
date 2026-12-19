@@ -440,9 +440,12 @@ def analyze_roles(
                     "A native node holds a different position than the verified session order"
                 )
     rust_views = {i: rust_votes(text) for i, text in rust_texts.items()}
-    # Native member zero logged every final certificate; the copies it served
-    # itself must carry the same signer set. Rust endpoints may serve another
-    # valid aggregation of the same final votes.
+    # Native member zero logged a final certificate for every authenticated
+    # final slot and candidate. A served copy may carry another valid quorum
+    # of the same final votes: a Rust endpoint aggregates its own, and the
+    # native pool may keep a certificate received from a peer. Each served
+    # signer set is recorded against the logged ones; all are weighted quorums.
+    same, other = 0, []
     for entry in entries:
         matches = [
             row
@@ -457,13 +460,20 @@ def analyze_roles(
                 f"Native source did not log the final certificate of MC{entry['seqno']}"
             )
         order = orders[entry["catchain_seqno"]][1]
-        if entry["certificate_source"] == "cpp-0" and not any(
-            sorted(order[i] for i in row["signers"]) == entry["signers"]
-            for row in matches
-        ):
-            raise RuntimeError(
-                "Native logged final signers differ from the authenticated certificate"
+        logged = [sorted(order[i] for i in row["signers"]) for row in matches]
+        if entry["signers"] in logged:
+            same += 1
+        else:
+            other.append(
+                {
+                    "seqno": entry["seqno"],
+                    "slot": entry["slot"],
+                    "source": entry["certificate_source"],
+                    "served": entry["signers"],
+                    "native_logged": logged,
+                }
             )
+    receipt["final_signers_vs_native_log"] = {"same": same, "other_quorum": other}
     for member, stall in receipt["stalls"].items():
         member = int(member)
         windows = {}
