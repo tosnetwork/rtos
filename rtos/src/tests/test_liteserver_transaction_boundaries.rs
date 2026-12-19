@@ -547,12 +547,17 @@ async fn liteserver_transaction_decode_profile_boundaries() -> Result<()> {
             assert!(!error.message().as_str().unwrap().contains("negative"));
         }
     }
+    // A wrong-profile or unknown constructor is not a count precheck: the
+    // reference parser refuses the constructor itself.
     for constructor in [GetOneTransaction::constructor_const(), 0xdeadbeef] {
         let mut bytes = constructor.to_le_bytes().to_vec();
         bytes.extend_from_slice(&(-1_i32).to_le_bytes());
-        assert!(
-            raw_query(engine.clone(), bytes, WireProfile::T0).await.is_err(),
-            "wrong-profile or unknown constructor is not a count precheck"
+        let reply = raw_query(engine.clone(), bytes, WireProfile::T0).await?;
+        let error = reply.downcast::<ErrorEnum>().expect("a refused constructor is answered");
+        assert_eq!(*error.code(), 0);
+        assert_eq!(
+            error.message().as_str().unwrap(),
+            format!("Unknown constructor found 0x{constructor:08x} at 4")
         );
     }
     assert!(engine.lookups.lock().unwrap().is_empty());
