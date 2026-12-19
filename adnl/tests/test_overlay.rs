@@ -1882,9 +1882,15 @@ fn test_raptorq_large_symbol_size() {
 
 /// Verify that the RaptorQ encoder produces valid FEC symbols for large
 /// part_size values (>65535) that match the C++ TwostepFec behaviour.
+///
+/// The native sender asks for symbol `i` for neighbour `i`
+/// (`gen_symbol(i)` in the two-step sender), and the Rust sender advances
+/// its seqno the same way (`prepare_signed_part`). Symbols for neighbours
+/// beyond the source-symbol count are repair symbols, so this also checks
+/// that the repair-only tail decodes back to the original data.
 #[test]
 fn test_twostep_fec_encoder_large_symbols() {
-    let data = vec![0x42u8; 800 * 1024];
+    let data: Vec<u8> = (0..800 * 1024).map(|i: usize| (i % 251) as u8).collect();
     for neighbours in [5u32, 10, 20] {
         let k = ((neighbours as usize) * 2 - 2) / 3;
         let part_size = (data.len() + k - 1) / k;
@@ -1893,12 +1899,60 @@ fn test_twostep_fec_encoder_large_symbols() {
         let params = encoder.params().clone();
         assert_eq!(params.data_size, data.len() as i32);
         assert_eq!(params.symbol_size, part_size as i32);
+        let source_count = params.symbols_count as u32;
+        assert!(source_count < neighbours, "two-step must emit repair symbols");
 
-        // Generate one symbol per neighbour (like broadcast-twostep.cpp)
-        let mut seqno = 0u32;
-        for _ in 0..neighbours {
+        // Generate one symbol per neighbour, symbol id == neighbour index.
+        let mut symbols = Vec::new();
+        for index in 0..neighbours {
+            let mut seqno = index;
             let chunk = encoder.encode(&mut seqno).unwrap();
+            assert_eq!(seqno, index, "encoding symbol id must equal the requested id");
             assert_eq!(chunk.len(), part_size, "symbol size mismatch");
+            symbols.push((seqno, chunk));
         }
+
+        // Source symbols are the data itself, as in the native encoder.
+        for (seqno, chunk) in symbols.iter().take(source_count as usize) {
+            let start = *seqno as usize * part_size;
+            let end = std::cmp::min(start + part_size, data.len());
+            assert_eq!(&chunk[..end - start], &data[start..end], "source symbol {seqno}");
+        }
+
+        // The last `source_count` symbols (always including repair symbols)
+        // must reconstruct the object, as a receiver that lost the first
+        // neighbours' parts would.
+        let tail = symbols.len() - source_count as usize;
+        assert!(symbols[tail..].iter().any(|(seqno, _)| *seqno >= source_count));
+        let mut decoder = RaptorqDecoder::with_params(params.clone()).unwrap();
+        let mut decoded = None;
+        for (seqno, chunk) in &symbols[tail..] {
+            if let Some(result) = decoder.decode(*seqno, chunk) {
+                decoded = Some(result);
+                break;
+            }
+        }
+        assert_eq!(decoded.expect("tail decode must succeed"), data);
     }
+}
+
+/// A caller that keeps passing the id of the last source symbol after the
+/// source symbols are exhausted gets an error, never a repair symbol labelled
+/// with an id the native receiver would decode as different data.
+#[test]
+fn test_twostep_fec_encoder_rejects_stale_seqno() {
+    let data: Vec<u8> = (0..1000).map(|i: usize| (i % 251) as u8).collect();
+    let mut encoder = RaptorqEncoder::with_data(&data, Some(500));
+    assert_eq!(encoder.params().symbols_count, 2);
+    let mut seqno = 0u32;
+    encoder.encode(&mut seqno).unwrap();
+    assert_eq!(seqno, 0);
+    encoder.encode(&mut seqno).unwrap();
+    assert_eq!(seqno, 1);
+    let err = encoder.encode(&mut seqno).unwrap_err();
+    assert!(err.to_string().contains("repair symbol precedes source symbols"), "{err}");
+    assert_eq!(seqno, 1, "a rejected request must not move the seqno");
+    let mut seqno = 2u32;
+    encoder.encode(&mut seqno).unwrap();
+    assert_eq!(seqno, 2, "the first repair symbol carries the source-symbol count as id");
 }
