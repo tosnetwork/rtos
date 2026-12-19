@@ -192,6 +192,12 @@ pub(super) fn establish_floor(engine: &Arc<Engine>) {
     establish_floor_at(engine, 3);
 }
 
+/// The authenticated masterchain block of the fixture history at `seqno` (1..=4).
+pub(super) fn masterchain_id(seqno: usize) -> BlockIdExt {
+    let data = history();
+    fixture_block(&data["cases"].as_array().unwrap()[seqno - 1]).id().clone()
+}
+
 pub(super) fn workchain_zero_id() -> BlockIdExt {
     zero_id(&decode(&history()["wc_zerostate"]))
 }
