@@ -7,9 +7,13 @@ signer, accepts finalized blocks, and publishes Plumtree carriers on the
 full-node overlays. This module checks that chain of events
 in one Rust member's log against workchain blocks whose bodies, states and
 masterchain anchors the native block checker has already authenticated.
+When the observer is a native member, its consensus directories and
+session-logs show the same loop from the other side: the native observer
+accepting blocks that Rust members led.
 """
 
 import base64
+import json
 import re
 
 WORKCHAIN_SHARD = "0:8000000000000000"
@@ -138,6 +142,93 @@ def member_receipt(member, log, prepared, workchain_checks, validator_id):
         "plumtree_relays": len(relayed),
         "plumtree_overlays": sorted({overlay for overlay, _ in delivered}),
     }
+
+
+NATIVE_OBSERVER_DIR = re.compile(
+    r"consensus\.0\.-?\d+\.(\d+)\.([0-9A-Fa-f]{64})\.observer\.\S+"
+)
+SESSION_INDEX = re.compile(
+    r"Session ([0-9a-f]{64}) creating SessionDescription: nodes=\d+, local_idx=v(\d+)"
+)
+
+
+def native_member_receipt(member, consensus_dirs, session_logs, rust_logs):
+    """Observed workchain blocks of one native member, or None without an
+    observer session. The native node names an observer session's
+    consensus directory `...<cc>.<session>.observer.<key>`, and its
+    session-logs record each block that session accepted, by slot. The leader
+    of a slot is `(slot // slots_per_leader_window) % total_validators`. Rust
+    committee members log their own index in each session, so blocks led by a
+    Rust member are counted separately: they show that the native observer
+    accepted Rust-created candidates."""
+    observers = {}
+    for name in consensus_dirs:
+        match = NATIVE_OBSERVER_DIR.fullmatch(name)
+        if match:
+            observers[int(match.group(1))] = match.group(2).lower()
+    if not observers:
+        return None
+    by_id = {
+        base64.b64encode(bytes.fromhex(session)).decode(): (cc, session)
+        for cc, session in observers.items()
+    }
+    rust_index = {}
+    for rust_member, log in rust_logs.items():
+        for session, index in SESSION_INDEX.findall(log):
+            rust_index.setdefault(session, {})[int(index)] = rust_member
+    sessions = {
+        str(cc): {"session_id": session, "observer_index": None,
+                  "accepted_blocks": 0, "accepted_by_leader": {}, "rust_led_blocks": 0}
+        for cc, session in observers.items()
+    }
+    headers = {}
+    accepted = {cc: [] for cc in observers}
+    for line in session_logs.splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if record.get("@type") != "consensus.stats.events" or record.get("id") not in by_id:
+            continue
+        cc, _ = by_id[record["id"]]
+        for item in record.get("events", []):
+            event = item.get("event", {})
+            if event.get("@type") == "consensus.stats.id":
+                headers[cc] = event
+            elif event.get("@type") == "consensus.stats.blockAccepted":
+                accepted[cc].append(event["id"]["slot"])
+    for cc, session in observers.items():
+        header = headers.get(cc)
+        entry = sessions[str(cc)]
+        if header is None:
+            continue
+        entry["observer_index"] = header["idx"]
+        if header["idx"] != -1:
+            raise ValueError(f"Native {member} signs in a session it observes")
+        window, count = header["slots_per_leader_window"], header["total_validators"]
+        leaders = {}
+        for slot in accepted[cc]:
+            leader = (slot // window) % count
+            leaders[leader] = leaders.get(leader, 0) + 1
+        rust = rust_index.get(session, {})
+        entry["accepted_blocks"] = len(accepted[cc])
+        entry["accepted_by_leader"] = {
+            str(index): {"blocks": blocks, "member": rust.get(index)}
+            for index, blocks in sorted(leaders.items())
+        }
+        entry["rust_led_blocks"] = sum(
+            blocks for index, blocks in leaders.items() if index in rust
+        )
+    return {"member": member, "language": "cpp", "observer_sessions": sessions}
+
+
+def native_complete(receipt, plan):
+    """A native observer closes the cross-implementation loop when it
+    accepted at least the declared number of blocks led by Rust members."""
+    return receipt is not None and any(
+        session["rust_led_blocks"] >= plan["min_observed_workchain_blocks"]
+        for session in receipt["observer_sessions"].values()
+    )
 
 
 def complete(receipt, plan):
