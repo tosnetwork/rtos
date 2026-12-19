@@ -242,6 +242,21 @@ where
     }
 }
 
+/// A child forked by another thread holds both namespace locks of a scan
+/// until its exec. Releasing the scan must still let the next one in: the
+/// runtime manifest and the pending store are not owned by anyone here.
+#[test]
+fn source_retirement_scan_outlasts_a_forked_child_descriptor_of_a_released_scan() {
+    let fixture = released();
+    let scan = fixture.scan().unwrap();
+    assert!(matches!(fixture.scan(), Err(RetirementRefusal::Busy)), "a held scan was shared");
+    let child = crate::owner_lock::fork_holding_descriptors();
+    drop(scan);
+    let again = fixture.scan();
+    assert!(child.join().unwrap().unwrap().success());
+    assert!(again.is_ok(), "a forked child's descriptor kept a released namespace owned");
+}
+
 #[test]
 fn source_retirement_released_namespace_issues_locked_preparation() {
     let fixture = released();
