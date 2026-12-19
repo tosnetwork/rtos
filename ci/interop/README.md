@@ -798,6 +798,45 @@ native pool logged first; the receipt records each such case. This scenario
 does not inject an invalid candidate or a slow signature verification; the
 adversary matrix below does.
 
+### Leader-window performance window
+
+`testnet-v17-role-matrix-perf.json` uses the same Genesis as the role matrix.
+It replaces the role phases with a fixed performance plan and runs with
+`--cpp-count 2`, or `--cpp-count 4` for the all-native baseline. It requires
+`--verify-certificates --verify-workchain --deploy-roundtrip`, and a fixed
+`--roundtrip-traffic` load gives every leader cross-workchain candidates.
+`traffic.json` records the load's start and end times.
+
+After the creator phase, `leader_window_perf.py` copies each native log, then
+does 8 pairs of restarts. Each pair restarts native member 1 and Rust member 2,
+in alternating order. A restart is timed from the new process start to the
+first certificate in native member 0's log that carries the member's
+signature. The result is `performance/restart-recovery.json`.
+
+`leader_window_perf.py sample --run DIR --output FILE` polls `/proc` for each
+member's RSS and CPU time while the run is alive.
+
+`leader_window_perf.py analyze` measures, inside the traffic window:
+
+- finalize intervals and skip rates for each leader's language, with the
+  leader taken from the verified session order;
+- the candidate time after the parent and the notarize time after the
+  candidate;
+- MC collation time: the native collator's start-to-candidate span against the
+  Rust `ASYNC COLLATED ... TIME`;
+- with `--resources`, peak RSS and CPU per member.
+
+The window is split into 3 time groups (collation uses seqno thirds). A metric
+fails only when at least 2 of the 3 groups exceed its threshold:
+
+| Metric | Threshold |
+|---|---|
+| Rust-leader finalize interval | at most 110% of the native one |
+| Skip rate | at most 2 percentage points above native |
+| Collation | median ratio at most 1.25 and p95 ratio at most 1.50 |
+| Peak RSS | at most 1.5× |
+| Restart recovery | at most 2× native and at most 120 s |
+
 ### Malicious member and network fault matrix
 
 `testnet-v17-adversary-matrix.json` (and `testnet-v17-adversary-matrix-5e1418b6.json`
