@@ -865,3 +865,195 @@ async fn tos_unicast_delivers_inner_payload_and_transport_source_after_membershi
         .collect();
     assert_eq!(*app.0.lock().unwrap(), expected);
 }
+
+#[derive(Default)]
+struct AddressedEdge {
+    sent: std::sync::Mutex<Vec<(Arc<KeyId>, Vec<u8>)>>,
+}
+#[async_trait::async_trait]
+impl OverlayBroadcastTransport for AddressedEdge {
+    fn has_peer(&self, _: &[u8; 32], _: &[u8; 32]) -> bool {
+        true
+    }
+    async fn send_message(
+        &self,
+        data: &[u8],
+        peers: &AdnlPeers,
+        _: BroadcastTransportMethod,
+    ) -> Result<()> {
+        self.sent.lock().unwrap().push((peers.other().clone(), data.to_vec()));
+        Ok(())
+    }
+}
+impl AddressedEdge {
+    async fn wait_for(&self, count: usize) -> Vec<(Arc<KeyId>, Vec<u8>)> {
+        let wait = async {
+            loop {
+                let sent = self.sent.lock().unwrap().clone();
+                if sent.len() >= count {
+                    break sent;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), wait).await.unwrap()
+    }
+}
+
+/// Destinations of every first hop a two-step origin sends, with its carrier.
+async fn twostep_first_hops(
+    seed: u8,
+    peers: &[Arc<KeyId>],
+    relays: &[Arc<KeyId>],
+    size: usize,
+) -> (Vec<Arc<KeyId>>, Vec<Broadcast>) {
+    let (adnl, node, source) = node(seed).await;
+    let edge = Arc::new(AddressedEdge::default());
+    node.install_broadcast_transport(edge.clone()).unwrap();
+    let id = OverlayShortId::from_data([seed; 32]);
+    assert!(node
+        .add_private_overlay_with_twostep_relays(
+            OverlayParams::with_id_only(&id),
+            &source,
+            peers,
+            false,
+            None,
+            relays,
+        )
+        .unwrap());
+    let generation = node.overlay_generation(&id).unwrap();
+    let bytes = vec![7u8; size];
+    let data = TaggedByteSlice {
+        object: &bytes,
+        #[cfg(feature = "telemetry")]
+        tag: 0,
+    };
+    let info = node.broadcast_twostep(&id, &data, None, 0, Vec::new()).await.unwrap();
+    // Both carriers send one first-hop packet per destination.
+    let packets = edge.wait_for(info.send_to as usize).await;
+    node.delete_private_overlay_checked(&generation).await.unwrap();
+    adnl.stop_checked().await.unwrap();
+    let mut dsts: Vec<_> = packets.iter().map(|(dst, _)| dst.clone()).collect();
+    dsts.sort_unstable_by(|a, b| a.data().cmp(b.data()));
+    (dsts, packets.iter().map(|(_, packet)| broadcast_payload(packet)).collect())
+}
+
+fn sorted(ids: &[Arc<KeyId>]) -> Vec<Arc<KeyId>> {
+    let mut ids = ids.to_vec();
+    ids.sort_unstable_by(|a, b| a.data().cmp(b.data()));
+    ids
+}
+
+#[tokio::test]
+async fn twostep_first_hop_reaches_current_total_set_and_never_observers() {
+    let current = (0..5).map(|i| key(100 + i).id().clone()).collect::<Vec<_>>();
+    let observers = (0..2).map(|i| key(110 + i).id().clone()).collect::<Vec<_>>();
+    let members = current.iter().chain(&observers).cloned().collect::<Vec<_>>();
+    // FEC carrier: k derives from the five relays, one part per relay.
+    let (dsts, carriers) = twostep_first_hops(120, &members, &current, 2000).await;
+    assert_eq!(dsts, sorted(&current));
+    let mut seqnos = Vec::new();
+    for carrier in carriers {
+        match carrier {
+            Broadcast::Overlay_BroadcastTwostepFec(v) => {
+                assert_eq!(v.part.len(), 1000, "k=(5-1)/2 over the relay set only");
+                seqnos.push(v.seqno);
+            }
+            other => panic!("expected two-step FEC, got {other:?}"),
+        }
+    }
+    seqnos.sort_unstable();
+    assert_eq!(seqnos, vec![0, 1, 2, 3, 4]);
+    // Simple carrier: the same relay set.
+    let (dsts, carriers) = twostep_first_hops(121, &members, &current, 100).await;
+    assert_eq!(dsts, sorted(&current));
+    assert!(carriers.iter().all(|c| matches!(c, Broadcast::Overlay_BroadcastTwostepSimple(_))));
+    // The local node in the snapshot is allowed and never addressed.
+    let with_local = current.iter().cloned().chain([key(122).id().clone()]).collect::<Vec<_>>();
+    let (dsts, _) = twostep_first_hops(122, &members, &with_local, 100).await;
+    assert_eq!(dsts, sorted(&current));
+}
+
+#[tokio::test]
+async fn twostep_without_relay_snapshot_takes_legacy_relays() {
+    let current = (0..3).map(|i| key(130 + i).id().clone()).collect::<Vec<_>>();
+    let observers = (0..3).map(|i| key(140 + i).id().clone()).collect::<Vec<_>>();
+    let members = current.iter().chain(&observers).cloned().collect::<Vec<_>>();
+    // No snapshot: every member is a first-hop relay, and six members reach
+    // the FEC threshold that three relays would not.
+    let (dsts, carriers) = twostep_first_hops(150, &members, &[], 2000).await;
+    assert_eq!(dsts, sorted(&members));
+    assert!(carriers.iter().all(|c| matches!(c, Broadcast::Overlay_BroadcastTwostepFec(_))));
+    // A snapshot naming a non-member is refused as a whole.
+    let stranger = key(160).id().clone();
+    let bad = current.iter().cloned().chain([stranger]).collect::<Vec<_>>();
+    let (dsts, _) = twostep_first_hops(151, &members, &bad, 100).await;
+    assert_eq!(dsts, sorted(&members));
+    // Three relays fall below the FEC threshold: a simple carrier to them only.
+    let (dsts, carriers) = twostep_first_hops(152, &members, &current, 2000).await;
+    assert_eq!(dsts, sorted(&current));
+    assert!(carriers.iter().all(|c| matches!(c, Broadcast::Overlay_BroadcastTwostepSimple(_))));
+}
+
+#[tokio::test]
+async fn twostep_relay_rebroadcasts_first_hop_to_observers() {
+    let (source_adnl, source, source_key) = node(170).await;
+    let (relay_adnl, relay, relay_key) = node(171).await;
+    let others = (0..3).map(|i| key(172 + i).id().clone()).collect::<Vec<_>>();
+    let observers = (0..2).map(|i| key(180 + i).id().clone()).collect::<Vec<_>>();
+    let id = OverlayShortId::from_data([185; 32]);
+    let source_edge = Arc::new(AddressedEdge::default());
+    let relay_edge = Arc::new(AddressedEdge::default());
+    source.install_broadcast_transport(source_edge.clone()).unwrap();
+    relay.install_broadcast_transport(relay_edge.clone()).unwrap();
+    let current = [source_key.id().clone(), relay_key.id().clone()]
+        .into_iter()
+        .chain(others.iter().cloned())
+        .collect::<Vec<_>>();
+    let all = current.iter().chain(&observers).cloned().collect::<Vec<_>>();
+    let peers_of = |me: &Arc<KeyId>| all.iter().filter(|p| *p != me).cloned().collect::<Vec<_>>();
+    for (node, key) in [(&source, &source_key), (&relay, &relay_key)] {
+        node.add_private_overlay_with_twostep_relays(
+            OverlayParams::with_id_only(&id),
+            key,
+            &peers_of(key.id()),
+            false,
+            None,
+            &current,
+        )
+        .unwrap();
+    }
+    let source_generation = source.overlay_generation(&id).unwrap();
+    let relay_generation = relay.overlay_generation(&id).unwrap();
+    let data = TaggedByteSlice {
+        object: &[9u8; 100],
+        #[cfg(feature = "telemetry")]
+        tag: 0,
+    };
+    source.broadcast_twostep(&id, &data, None, 0, Vec::new()).await.unwrap();
+    let first_hops = source_edge.wait_for(current.len() - 1).await;
+    let to_relay = first_hops
+        .iter()
+        .find(|(dst, _)| dst == relay_key.id())
+        .map(|(_, packet)| packet.clone())
+        .unwrap();
+    let mut subscription = relay.subscribe_broadcast(&id).unwrap();
+    let _ = tokio::time::timeout(Duration::from_millis(1), subscription.recv()).await;
+    let peers = AdnlPeers::with_keys(relay_key.id().clone(), source_key.id().clone());
+    assert!(relay.try_consume_custom(&to_relay, &peers).await.unwrap());
+    let delivered = tokio::time::timeout(Duration::from_secs(1), subscription.recv()).await;
+    let relayed = relay_edge.wait_for(all.len() - 2).await;
+    source.delete_private_overlay_checked(&source_generation).await.unwrap();
+    relay.delete_private_overlay_checked(&relay_generation).await.unwrap();
+    source_adnl.stop_checked().await.unwrap();
+    relay_adnl.stop_checked().await.unwrap();
+    assert_eq!(delivered.unwrap().unwrap().unwrap().data, data.object);
+    let first: Vec<_> = first_hops.iter().map(|(dst, _)| dst.clone()).collect();
+    assert!(observers.iter().all(|o| !first.contains(o)), "observer was a first-hop relay");
+    let mut relayed: Vec<_> = relayed.into_iter().map(|(dst, _)| dst).collect();
+    relayed.sort_unstable_by(|a, b| a.data().cmp(b.data()));
+    // The relay forwards to every member except the source and itself.
+    let mut expected = others.iter().chain(&observers).cloned().collect::<Vec<_>>();
+    expected.sort_unstable_by(|a, b| a.data().cmp(b.data()));
+    assert_eq!(relayed, expected);
+}

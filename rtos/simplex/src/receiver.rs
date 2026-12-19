@@ -162,6 +162,14 @@ pub(crate) trait Receiver: Send + Sync {
     /// * `candidate` - TL candidate data to broadcast
     fn send_block_broadcast(&self, slot: u32, candidate_hash: UInt256, candidate: CandidateData);
 
+    /// Isolated tests only: one opaque consensus message to every other validator.
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn send_test_message_to_validators(&self, _bytes: Vec<u8>) {}
+
+    /// Isolated tests only: serve an own candidate to requests without broadcasting it.
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn cache_test_candidate(&self, _slot: u32, _hash: UInt256, _candidate: CandidateData) {}
+
     /// Cache notarization certificate for query handling
     ///
     /// Called by SessionProcessor when notarization threshold is reached.
@@ -4514,6 +4522,8 @@ impl ReceiverImpl {
             return Err(format!("insufficient weight {voted_weight} < threshold {threshold}",));
         }
         for (src, idx, sig) in checked {
+            #[cfg(any(test, feature = "isolated-consensus-signing"))]
+            crate::adversary_test_control::slow_signature_verification();
             if src.public_key.verify_simplex(&signed, &sig.signature).is_err() {
                 return Err(format!("invalid signature for validator {idx}"));
             }
@@ -5026,6 +5036,24 @@ impl Receiver for ReceiverWrapper {
         let candidate = candidate.clone();
         self.task_queues.post_closure(Box::new(move |receiver: &mut ReceiverImpl| {
             receiver.send_block_broadcast_impl(slot, candidate_hash, candidate);
+        }));
+    }
+
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn send_test_message_to_validators(&self, bytes: Vec<u8>) {
+        self.task_queues.post_closure(Box::new(move |receiver: &mut ReceiverImpl| {
+            receiver.send_serialized_certificate_to_validators(bytes);
+        }));
+    }
+
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn cache_test_candidate(&self, slot: u32, hash: UInt256, candidate: CandidateData) {
+        self.task_queues.post_closure(Box::new(move |receiver: &mut ReceiverImpl| match receiver
+            .wire_profile
+            .serialize(&candidate)
+        {
+            Ok(bytes) => receiver.resolver_cache.cache_candidate(SlotIndex(slot), hash, bytes),
+            Err(error) => log::error!("Test candidate serialization failed: {error}"),
         }));
     }
 

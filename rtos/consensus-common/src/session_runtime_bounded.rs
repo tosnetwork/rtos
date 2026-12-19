@@ -149,6 +149,7 @@ impl AuthenticatedSessionRuntime {
             committee,
             members,
             current_total_set,
+            new_catchain_ids: carrier.new_catchain_ids,
             local_role,
             local_adnl,
             pq_context,

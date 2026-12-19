@@ -22,7 +22,8 @@
     "workchain_deployment_fixture.py",
     "workchain_history_fixture.py",
     "roundtrip_fixture.py",
-    "role_matrix_fixture.py"
+    "role_matrix_fixture.py",
+    "adversary_fixture.py"
   ],
   "scenarios": [
     {
@@ -552,6 +553,15 @@
       "id": "role-matrix-mixed",
       "driver": "role_matrix_fixture.py",
       "scope": "2 C++ / 2 Rust, unequal 20/30/25/15 weights: every finalized block on the verified leader schedule with distinct weighted final quorums; every member as leader and Notarize/Finalize/Skip signer in native certificate logs and Rust own votes; C++ and Rust leader stalls skip a whole window; below-quorum standstill holds then recovers; whole-loopback 300 ms delay, 100% duplicate and reorder keep authenticated finality. Run via mixed_matrix.py with testnet-v17-role-matrix.json",
+      "depends_on": [
+        "matrix4-cpp2"
+      ],
+      "execution": "unintegrated"
+    },
+    {
+      "id": "adversary-matrix-mixed",
+      "driver": "adversary_fixture.py",
+      "scope": "2 C++ / 2 Rust, 20/30/25/15 weights, Rust member 3 adversarial (test feature only): forged certificates (below quorum, repeated, impersonated, swapped, outsider, other session, other slot) refused by both C++ nodes and the honest Rust member with a valid control accepted; notarization certificate before its candidate resolved and finalized; slow signature verification with late leader-signed invalid blocks rejected and their window skipped; partition, whole-loopback loss/duplicate/reorder and leader exit keep authenticated finality. Run via mixed_matrix.py with testnet-v17-adversary-matrix.json",
       "depends_on": [
         "matrix4-cpp2"
       ],
