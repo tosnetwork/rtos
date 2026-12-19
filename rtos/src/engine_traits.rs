@@ -833,13 +833,18 @@ pub trait EngineOperations: Sync + Send {
     async fn download_next_key_blocks_ids(&self, block_id: &BlockIdExt) -> Result<Vec<BlockIdExt>> {
         unimplemented!()
     }
+    /// Neighbour outbound queue proofs have no network source: the reference
+    /// node answers every `getOutMsgQueueProof` query with "not supported yet"
+    /// and this engine does not serve one either. The request fails closed
+    /// with a typed refusal; only monitored neighbours, whose states are
+    /// local, are imported.
     async fn download_out_msg_queue_proof(
         &self,
         dst_shard: &ShardIdent,
         ids: &[BlockIdExt],
         limits: &ImportedMsgQueueLimits,
     ) -> Result<OutMsgQueueProof> {
-        unimplemented!()
+        Err(crate::error::UnsupportedEngineOperation("download_out_msg_queue_proof").into())
     }
     async fn store_block(&self, block: &BlockStuff) -> Result<BlockResult> {
         unimplemented!()
@@ -1178,7 +1183,7 @@ pub trait EngineOperations: Sync + Send {
         unimplemented!()
     }
     fn get_external_messages(&self, shard: &ShardIdent) -> Result<Vec<(Arc<Message>, UInt256)>> {
-        unimplemented!()
+        Err(crate::error::UnsupportedEngineOperation("get_external_messages").into())
     }
     fn get_external_messages_iterator(
         &self,
@@ -1268,10 +1273,6 @@ pub trait EngineOperations: Sync + Send {
 
     fn db_root_dir(&self) -> Result<&str> {
         Ok(TonNodeConfig::DEFAULT_DB_ROOT)
-    }
-
-    fn produce_shard_hashes_enabled(&self) -> bool {
-        unimplemented!()
     }
 
     fn adjust_states_gc_interval(&self, interval_ms: u32) {
@@ -1467,7 +1468,7 @@ pub trait EngineOperations: Sync + Send {
         to_resolve: Vec<CatchainNode>,
         to_delete: Vec<CatchainNode>,
     ) -> Result<()> {
-        unimplemented!()
+        Err(crate::error::UnsupportedEngineOperation("update_validators").into())
     }
 
     fn process_block_broadcast(self: Arc<Self>, broadcast: BlockBroadcast, src: Arc<KeyId>) {
