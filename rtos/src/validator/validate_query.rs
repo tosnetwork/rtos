@@ -34,7 +34,7 @@ use crate::{
         dependency_deadline::DependencyDeadline,
         out_msg_queue::{MsgQueueManager, OutMsgQueueInfoStuff, StatesManager},
         state_resolver_cache::{self, StateResolverCache},
-        validator_utils::{block_creation_reward, calc_subset_for_masterchain},
+        validator_utils::calc_subset_for_masterchain,
         BlockCandidate, McData,
     },
     CHECK,
@@ -228,6 +228,9 @@ struct ValidateBase {
     block_limits: BlockLimits,
     limits: SizeLimitsConfig,
     special_smartcontracts: FundamentalSmcAddresses,
+    // Set with the other execution rules; never a default configuration.
+    transaction_config: Option<BlockchainConfig>,
+    creation_reward: Coins,
 
     prev_states: Vec<Arc<ShardStateStuff>>,
     prev_state: Option<Arc<ShardStateStuff>>, // TODO: remove
@@ -575,12 +578,15 @@ impl ValidateQuery {
         // 2. learn latest masterchain state and block id
         let mc_data = self.get_ref_mc_state(base).await?;
         base.config_params = mc_data.config().clone();
-        base.config_params.validate_local_workchain_execution(base.shard().workchain_id())?;
-        base.block_limits = base.config_params.block_limits(base.shard().is_masterchain())?;
-        base.limits = base.config_params.size_limits_config()?;
-        if base.shard().is_masterchain() {
-            base.special_smartcontracts = base.config_params.fundamental_smc_addr()?;
-        }
+        let rules = super::transaction_config::ExecutionRules::from_chain(
+            &base.config_params,
+            base.shard(),
+        )?;
+        base.block_limits = rules.block_limits;
+        base.limits = rules.transaction.size_limits_config().clone();
+        base.special_smartcontracts = rules.special_contracts;
+        base.creation_reward = rules.creation_reward;
+        base.transaction_config = Some(rules.transaction);
 
         // 3. load state(s) corresponding to previous block(s)
         for i in 0..base.prev_blocks_ids.len() {
@@ -2558,10 +2564,7 @@ impl ValidateQuery {
                 )
             }
         }
-        let create_fee = CurrencyCollection::from_coins(block_creation_reward(
-            &base.config_params,
-            base.shard(),
-        )?);
+        let create_fee = CurrencyCollection::from_coins(base.creation_reward);
         if base.value_flow.created != create_fee {
             reject_query!(
                 "ValueFlow of block {} declares block creation fee {}, \
@@ -5757,14 +5760,19 @@ impl ValidateQuery {
                 )
             }
         }
-        // check if account has tick_tock attribute
+        // check if account has tick_tock attribute. As in the reference, only
+        // a special account owes tick-tock transactions: the collator runs
+        // them for the fundamental list of the authenticated configuration,
+        // so the same list must decide here.
         if let Some(acc_tick_tock) = account.get_tick_tock() {
             let tick_tock = match descr {
                 TransactionDescr::TickTock(ref info) => Some(info.tt.clone()),
                 _ => None,
             };
+            let is_special =
+                base.shard().is_masterchain() && base.is_special_smartcontract(account_addr)?;
             if is_first
-                && base.shard().is_masterchain()
+                && is_special
                 && acc_tick_tock.tick
                 && !tick_tock.as_ref().map(|tt| tt.is_tick()).unwrap_or_default()
                 && !account_create
@@ -5778,7 +5786,7 @@ impl ValidateQuery {
                 )
             }
             if is_last
-                && base.shard().is_masterchain()
+                && is_special
                 && acc_tick_tock.tock
                 && !tick_tock.as_ref().map(|tt| tt.is_tock()).unwrap_or_default()
                 && trans.end_status == AccountStatus::AccStateActive
@@ -6168,10 +6176,10 @@ impl ValidateQuery {
         tasks: &mut TasksVec,
     ) -> Result<()> {
         // log::debug!(target: "validate_query", "({}): checking all transactions", base.next_block_descr);
-        let config = super::transaction_config::from_chain(
-            &base.config_params,
-            base.shard().is_masterchain(),
-        )?;
+        let config = base
+            .transaction_config
+            .clone()
+            .ok_or_else(|| error!("execution rules are read before the masterchain config"))?;
         let prior = manager.prev();
         let queue = prior.out_queue_extra();
         let over_soft_limit = prior.has_authenticated_queue_size()
