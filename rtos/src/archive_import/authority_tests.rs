@@ -176,6 +176,7 @@ fn import_config(dir: &Path) -> crate::archive_import::ImportConfig {
         global_config_path: dir.join("global.json"),
         skip_validation: false,
         move_files: true,
+        binding_report_path: None,
     }
 }
 
