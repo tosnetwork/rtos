@@ -1,4 +1,7 @@
 // Isolated fixture: retain one accepted intent/output set with a real EIO.
+// The selector holds the owning PID and the outputs directory. An optional
+// third line `approval` retains only an output set that carries an Approval
+// (non-final) obligation; other sets are deleted normally.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -54,6 +57,43 @@ static int copy_owned(const char *source, const char *target, size_t bound) {
   return ok ? 0 : -1;
 }
 
+// The node writes each sealed output set as compact JSON, so an Approval
+// obligation appears as the exact member `"is_final":false`. Selection only:
+// the driver still authenticates the complete captured set natively.
+static int carries_approval(const char *path) {
+  static const char needle[] = "\"is_final\":false";
+  int input = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (input < 0)
+    return 0;
+  struct stat st;
+  if (fstat(input, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+      st.st_size > (256 << 10)) {
+    close(input);
+    return 0;
+  }
+  size_t size = (size_t)st.st_size;
+  char *bytes = malloc(size + 1);
+  if (!bytes) {
+    close(input);
+    return 0;
+  }
+  size_t got = 0;
+  while (got < size) {
+    ssize_t count = read(input, bytes + got, size - got);
+    if (count <= 0)
+      break;
+    got += (size_t)count;
+  }
+  close(input);
+  int found = 0;
+  if (got == size) {
+    bytes[size] = 0;
+    found = memmem(bytes, size, needle, sizeof(needle) - 1) != NULL;
+  }
+  free(bytes);
+  return found;
+}
+
 static int reject(const char *path) {
   const char *control = getenv("RTOS_TEST_INTENT_CLEANUP_CONTROL");
   if (!control || control[0] != '/')
@@ -77,9 +117,16 @@ static int reject(const char *path) {
     return 0;
   data[size] = 0;
   long pid;
-  char directory[PATH_MAX];
-  if (sscanf(data, "%ld\n%4095[^\n]", &pid, directory) != 2 || pid != getpid())
+  char directory[PATH_MAX], mode[16] = "";
+  int fields = sscanf(data, "%ld\n%4095[^\n]\n%15[^\n]", &pid, directory, mode);
+  if (fields < 2 || pid != getpid())
     return 0;
+  int approval_only = 0;
+  if (fields == 3) {
+    if (strcmp(mode, "approval"))
+      return 0;
+    approval_only = 1;
+  }
   size_t prefix = strlen(directory);
   if (strncmp(resolved, directory, prefix) || resolved[prefix] != '/')
     return 0;
@@ -123,6 +170,8 @@ static int reject(const char *path) {
       goto done;
     struct stat st;
     if (lstat(resolved, &st) || !S_ISREG(st.st_mode))
+      goto done;
+    if (approval_only && !carries_approval(resolved))
       goto done;
     // Claim this exact target even if saving evidence fails. The driver must
     // reject missing/incomplete evidence; never accidentally delete it.
