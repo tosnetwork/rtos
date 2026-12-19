@@ -59,6 +59,19 @@ relay decisions to the native `CandidateRelayDeduplicator` that CandidateReceive
 and FinalizeBlock share and rewrites the fixture the Rust relay cache replays.
 It reuses the probe build of `liteserver_frame_reference.py`.
 
+`consensus_policy_reference.py --cpp-build "$CPP_BUILD" --out NEW_DIR
+--fixture block/src/tests/data/consensus-policy-native.tsv` runs the ignored
+Rust generator `generate_native_policy_cases` and feeds each of its 890
+configuration dictionaries to the native consensus signature admission
+(`validate_pq_consensus_policy` and `unpack_consensus_retirement`, as
+`valid_config_data` applies them; the probe compiles `block.cpp` into its own
+translation unit because both are file-local). The cases cross every
+ConfigParam 49 policy at global versions 16 and 17 with every per-member
+suite triple of the current set, a classical member, the other active and the
+previous sets, and ConfigParam 50 requests. The replay checks each
+configuration's SHA-256 and requires `validate_consensus_signature_config` to
+give the native verdict. The build needs the native `validator-engine` target.
+
 The 27-row `rtos-config-param84` family covers the newly introduced settlement
 asset configuration schema, including dictionary/reference shapes, tags, trailing
 data and visit budgets, including a structurally valid 17-entry dictionary. `config_param84_reference.py --reference-cli "$CPP_REFERENCE"
