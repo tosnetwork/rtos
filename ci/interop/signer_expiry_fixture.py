@@ -205,8 +205,16 @@ class SignerExpiry:
         }
         self.save()
         if getattr(args, "unsigned_original_recovery", False):
+            # An Approval-required run retains only an output set carrying an
+            # Approval obligation; the library deletes Final-only sets.
+            mode = (
+                "approval\n"
+                if getattr(args, "require_workchain_approval", False)
+                else ""
+            )
             (root / "intent-cleanup/selector").write_text(
                 f"{self.pid}\n{cleanup_runtime.parent / 'finality-intents/outputs-v1'}\n"
+                + mode
             )
 
     def alive(self):
