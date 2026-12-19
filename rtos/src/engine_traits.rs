@@ -36,15 +36,12 @@ use catchain::{
 use consensus_common::{BlockSyncOverlayParams, OverlayTransportType};
 use rtos_api::ton::{
     engine::validator::customoverlay::CustomOverlay,
-    ton_node::{
-        broadcast::{BlockBroadcast, ExternalMessageBroadcast, NewShardBlockBroadcast},
-        OutMsgQueueProof,
-    },
+    ton_node::{broadcast::ExternalMessageBroadcast, OutMsgQueueProof},
 };
 use rtos_block::{
-    error, AccountId, AccountIdPrefixFull, BlockIdExt, BlockSignaturesVariant, Cell, CellsFactory,
-    ConfigParams, CryptoSignaturePair, Deserializable, ImportedMsgQueueLimits, KeyId, KeyOption,
-    Message, OutMsgQueue, Result, ShardAccount, ShardIdent, UInt256, UnixTime, MASTERCHAIN_ID,
+    error, AccountId, AccountIdPrefixFull, BlockIdExt, Cell, CellsFactory, ConfigParams,
+    CryptoSignaturePair, Deserializable, ImportedMsgQueueLimits, KeyId, KeyOption, Message,
+    OutMsgQueue, Result, ShardAccount, ShardIdent, UInt256, UnixTime, MASTERCHAIN_ID,
 };
 use std::{
     collections::HashSet,
@@ -1415,30 +1412,12 @@ pub trait EngineOperations: Sync + Send {
         )
     }
 
-    async fn send_block_broadcast(
-        &self,
-        block: &BlockStuff,
-        proof: &BlockProofStuff,
-        signatures: &BlockSignaturesVariant,
-    ) -> Result<()> {
-        unimplemented!()
-    }
-
     async fn register_top_shard_block_description(
         &self,
         _tbd: Arc<TopBlockDescrStuff>,
         _cc_seqno: u32,
     ) -> Result<()> {
         rtos_block::fail!("Local shard description registration is unavailable")
-    }
-
-    async fn send_top_shard_block_description(
-        &self,
-        tbd: Arc<TopBlockDescrStuff>,
-        cc_seqno: u32,
-        is_resend: bool,
-    ) -> Result<()> {
-        unimplemented!()
     }
 
     async fn send_block_candidate_broadcast(
@@ -1471,10 +1450,6 @@ pub trait EngineOperations: Sync + Send {
         Err(crate::error::UnsupportedEngineOperation("update_validators").into())
     }
 
-    fn process_block_broadcast(self: Arc<Self>, broadcast: BlockBroadcast, src: Arc<KeyId>) {
-        unimplemented!()
-    }
-
     async fn process_block_finality_broadcast(
         self: Arc<Self>,
         broadcast: rtos_api::ton::ton_node::broadcast::BlockFinalityBroadcast,
@@ -1484,25 +1459,9 @@ pub trait EngineOperations: Sync + Send {
         rtos_block::fail!("Finality broadcast consumer is unavailable")
     }
 
-    fn process_block_broadcast_v2(
-        self: Arc<Self>,
-        broadcast: crate::network::BlockBroadcastV2,
-        src: Arc<KeyId>,
-    ) {
-        unimplemented!()
-    }
-
     async fn process_ext_msg_broadcast(
         &self,
         broadcast: ExternalMessageBroadcast,
-        src: Arc<KeyId>,
-    ) {
-        unimplemented!()
-    }
-
-    fn process_new_shard_block_broadcast(
-        self: Arc<Self>,
-        broadcast: NewShardBlockBroadcast,
         src: Arc<KeyId>,
     ) {
         unimplemented!()

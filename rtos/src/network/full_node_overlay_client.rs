@@ -15,10 +15,9 @@ use crate::{
     history_read_budget::{HistoryReadBudget, NetworkGraphReservation},
     network::{
         check_block_candidate_data, decompress_and_check_candidate_data,
-        decompress_block_broadcast, decompress_block_broadcast_v2,
         neighbours::{Neighbour, NextBlocksReply},
         overlay_client::OverlayClient,
-        MAX_COMPRESSED_SIZE,
+        removed_from_reference_schema, MAX_COMPRESSED_SIZE,
     },
     shard_state::ShardStateStuff,
     types::owned_tasks::OwnedTasks,
@@ -1053,14 +1052,20 @@ impl FullNodeOverlayClient {
         broadcast: Broadcast,
         received_bytes: usize,
     ) -> Result<()> {
+        if removed_from_reference_schema(&broadcast) {
+            log::debug!(
+                "Dropped a broadcast absent from the reference schema from {src} \
+                    in public overlay {} for shard {}",
+                self.client.id(),
+                self.shard()
+            );
+            return Ok(());
+        }
         match broadcast {
             Broadcast::TonNode_BlockFinalityBroadcast(broadcast) => {
                 self.engine.clone().process_block_finality_broadcast(
                     broadcast, src.clone(), received_bytes,
                 ).await?;
-            }
-            Broadcast::TonNode_BlockBroadcast(broadcast) => {
-                self.engine.clone().process_block_broadcast(broadcast, src.clone())
             }
             Broadcast::TonNode_ExternalMessageBroadcast(broadcast) => {
                 match self.ext_messages.get() {
@@ -1079,21 +1084,10 @@ impl FullNodeOverlayClient {
             Broadcast::TonNode_IhrMessageBroadcast(broadcast) => {
                 log::debug!("Skipped TonNode_IhrMessageBroadcast from {src}: {broadcast:?}")
             }
-            Broadcast::TonNode_NewShardBlockBroadcast(broadcast) => {
-                self.engine.clone().process_new_shard_block_broadcast(broadcast, src.clone())
-            }
-            Broadcast::TonNode_BlockBroadcastCompressed(broadcast) => {
-                match decompress_block_broadcast(broadcast, self.client.network_context().stack.overlay.wire_profile()) {
-                    Err(e) => log::error!("Error decompressing block broadcast: {e}"),
-                    Ok(b) => self.engine.clone().process_block_broadcast(b, src.clone()),
-                }
-            }
-            Broadcast::TonNode_BlockBroadcastCompressedV2(broadcast) => {
-                match decompress_block_broadcast_v2(broadcast) {
-                    Err(e) => log::error!("Error decompressing block broadcast V2: {e}"),
-                    Ok(b) => self.engine.clone().process_block_broadcast_v2(b, src.clone()),
-                }
-            }
+            Broadcast::TonNode_BlockBroadcast(_)
+            | Broadcast::TonNode_BlockBroadcastCompressed(_)
+            | Broadcast::TonNode_BlockBroadcastCompressedV2(_)
+            | Broadcast::TonNode_NewShardBlockBroadcast(_) => {} // dropped above
             Broadcast::TonNode_NewBlockCandidateBroadcast(broadcast) => {
                 log::debug!(
                     "NewBlockCandidateBroadcast {} (overlay {}) received from {src}",
@@ -2435,13 +2429,14 @@ impl FullNodeOverlayClient {
     }
 
     /// Send as `source` (the node key when `None`) with exactly `flags`.
+    /// Sends a broadcast; the result is the number of peers it was handed to.
     pub async fn send_broadcast(
         &self,
         data: &TaggedByteSlice<'_>,
         source: Option<&Arc<dyn KeyOption>>,
         flags: u32,
         method: AdnlSendMethod,
-    ) -> Result<()> {
+    ) -> Result<u32> {
         match self.client.broadcast(data, source, flags, method).await {
             Ok(info) => {
                 #[cfg(feature = "telemetry")]
@@ -2454,7 +2449,7 @@ impl FullNodeOverlayClient {
                 #[cfg(not(feature = "telemetry"))]
                 log::debug!("sent broadcast in {} to {} nodes", self.client.id(), info.send_to);
 
-                Ok(())
+                Ok(info.send_to)
             }
             Err(e) => {
                 log::warn!("Error sending broadcast: {}", e);
