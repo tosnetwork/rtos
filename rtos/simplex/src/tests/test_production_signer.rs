@@ -772,7 +772,13 @@ fn receiver_and_consumers_verify_the_same_preimage_and_context() {
                 ("other set", consumed(&session, &foreign, signer)),
             ] {
                 let error = refused.expect_err(case).to_string();
-                assert!(error.contains("Invalid vote signature"), "{name} {case}: {error}");
+                // As in the reference, weight is checked before any signature:
+                // a lone signer below the quorum is refused by weight.
+                assert!(
+                    error.contains("Invalid vote signature")
+                        || (case == "other source" && error.contains("Not enough signatures")),
+                    "{name} {case}: {error}"
+                );
             }
             checked += 1;
         }
