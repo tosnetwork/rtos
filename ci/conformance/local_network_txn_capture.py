@@ -22,7 +22,9 @@ from pathlib import Path
 
 MC = "-1:8000000000000000"
 BLOCK_ID = re.compile(r"\(-1,8000000000000000,(\d+)\):([0-9A-F]{64}):([0-9A-F]{64})")
-TRANSACTION = re.compile(r"^transaction #\d+: account ([0-9A-F]{64}) lt (\d+) hash ([0-9A-F]{64})")
+TRANSACTION = re.compile(
+    r"^transaction #\d+: account ([0-9A-F]{64}) lt (\d+) hash ([0-9A-F]{64})"
+)
 LAST_TRANSACTION = re.compile(r"^last transaction lt = (\d+) hash = ([0-9A-F]{64})")
 CELL = re.compile(r"^( *)x\{([0-9A-F]*_?)\}$")
 MAX_WINDOW = 20000
@@ -43,7 +45,9 @@ def run(args, commands, extra=()):
     ]
     for item in commands:
         command += ["-c", item]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=3600)
+    result = subprocess.run(
+        command, check=False, capture_output=True, text=True, timeout=3600
+    )
     if "fatal error" in result.stderr or "fatal error" in result.stdout:
         raise SystemExit(f"lite-client failed: {result.stderr[-2000:]}")
     return result.stdout
@@ -93,7 +97,9 @@ def account_state(args, address, block_id):
     lines = out.splitlines()
     if any(line.startswith("account state is empty") for line in lines):
         return {"empty": True}
-    start = next(i for i, line in enumerate(lines) if line.startswith("account state is ("))
+    start = next(
+        i for i, line in enumerate(lines) if line.startswith("account state is (")
+    )
     end = next(i for i, line in enumerate(lines) if LAST_TRANSACTION.match(line))
     # The typed print comes first; the cell tree starts at its root line.
     root = next(i for i in range(start, end) if lines[i].startswith("x{"))
@@ -133,12 +139,20 @@ def main():
         path = db.joinpath(*parts, f"{file_hash}.boc")
         if not path.exists():
             raise SystemExit(f"block {seqno} was not saved")
-        blocks.append({"seqno": seqno, "id": ids[seqno], "file": str(path.relative_to(args.output))})
+        blocks.append(
+            {
+                "seqno": seqno,
+                "id": ids[seqno],
+                "file": str(path.relative_to(args.output)),
+            }
+        )
 
     # Every account transacting in the window, at the block before its first
     # transaction there.
     first_seen = {}
-    listings = run(args, [f"listblocktrans {ids[seqno]} 100000" for seqno in seqnos[1:]])
+    listings = run(
+        args, [f"listblocktrans {ids[seqno]} 100000" for seqno in seqnos[1:]]
+    )
     # One listing per block, in window order, each closed by an end marker.
     window, transactions = iter(seqnos[1:]), 0
     current = next(window)
@@ -154,8 +168,13 @@ def main():
     if closed != len(seqnos) - 1:
         raise SystemExit(f"{closed} block listings for {len(seqnos) - 1} blocks")
     accounts = {}
-    for address, seqno in sorted(first_seen.items(), key=lambda item: (item[1], item[0])):
-        accounts[address] = {"before_seqno": seqno - 1, **account_state(args, address, ids[seqno - 1])}
+    for address, seqno in sorted(
+        first_seen.items(), key=lambda item: (item[1], item[0])
+    ):
+        accounts[address] = {
+            "before_seqno": seqno - 1,
+            **account_state(args, address, ids[seqno - 1]),
+        }
     config = args.output / "config-before-window.boc"
     run(args, [f"saveconfig {config} {ids[seqnos[0]]}"])
     if not config.exists():
@@ -169,7 +188,15 @@ def main():
         "accounts": accounts,
     }
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
-    print(json.dumps({"blocks": len(blocks), "transactions": transactions, "accounts": len(accounts)}))
+    print(
+        json.dumps(
+            {
+                "blocks": len(blocks),
+                "transactions": transactions,
+                "accounts": len(accounts),
+            }
+        )
+    )
 
 
 if __name__ == "__main__":

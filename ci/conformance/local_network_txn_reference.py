@@ -135,7 +135,9 @@ def main():
         if hashlib.sha256(base64.b64decode(value)).hexdigest() != key:
             raise SystemExit(f"blob {key} does not match its content")
     args.fixture.write_text("\n".join(lines) + "\n")
-    sidecar = args.fixture.with_name(args.fixture.name[: -len(".jsonl")] + ".blobs.json")
+    sidecar = args.fixture.with_name(
+        args.fixture.name[: -len(".jsonl")] + ".blobs.json"
+    )
     sidecar.write_text(json.dumps(used, sort_keys=True, indent=0) + "\n")
     provenance = {
         "family": FAMILY,
