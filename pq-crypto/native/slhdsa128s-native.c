@@ -12,7 +12,8 @@
 #define sha2_256_final_len rtos_slhdsa_sha256_final_len
 #define sha2_256 rtos_slhdsa_sha256
 #define sha2_224 rtos_slhdsa_sha224
-#include "slhdsa-c/sha2_256.c"
+/* SHA-256 with a hardware compression path; see that file. */
+#include "slhdsa128s-sha256.c"
 #include "slhdsa-c/slh_sha2.c"
 #include "slhdsa-c/slh_dsa.c"
 
