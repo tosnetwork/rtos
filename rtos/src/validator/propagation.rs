@@ -158,25 +158,24 @@ impl PropagationPlan {
 /// Shared CandidateReceived/Finalize relay LRU (T0 candidate-relay-policy.h).
 /// Successful delivery attempts are remembered; failed/deferred sends may retry.
 /// Block/finality outcome retry state must never reuse this cache.
+///
+/// As in the reference `td::LRUCache` use, a lookup does not refresh an entry
+/// and an entry is only ever inserted while absent, so entries leave in the
+/// order they were first remembered.
 #[derive(Default)]
 pub struct CandidateRelayDeduplicator {
     entries: VecDeque<BlockIdExt>,
 }
 impl CandidateRelayDeduplicator {
     pub const CAPACITY: usize = 256;
-    pub fn contains(&mut self, id: &BlockIdExt) -> bool {
-        let Some(index) = self.entries.iter().position(|entry| entry == id) else {
-            return false;
-        };
-        let entry = self.entries.remove(index).unwrap();
-        self.entries.push_back(entry);
-        true
+    pub fn contains(&self, id: &BlockIdExt) -> bool {
+        self.entries.contains(id)
     }
     pub fn record_sent(&mut self, id: BlockIdExt) {
         if self.contains(&id) {
             return;
         }
-        if self.entries.len() == Self::CAPACITY {
+        if self.entries.len() >= Self::CAPACITY {
             self.entries.pop_front();
         }
         self.entries.push_back(id);
@@ -489,16 +488,42 @@ mod tests {
         );
         assert_eq!(empty.candidate_targets, TargetSet::NONE);
     }
+    /// The native deduplicator that CandidateReceived and FinalizeBlock share
+    /// (`CandidateRelayDeduplicator::should_relay`) relays an id it does not
+    /// hold and remembers it; a lookup does not refresh an entry. The fixture
+    /// holds its answers to the native eviction test, to a sequence a
+    /// refreshing lookup answers differently, and to a long random walk
+    /// (ci/conformance/candidate_relay_dedup_reference.py).
     #[test]
-    fn propagation_shared_candidate_lru_is_bounded_and_refreshes_duplicates() {
+    fn propagation_shared_candidate_lru_matches_the_native_deduplicator() {
         let mut cache = CandidateRelayDeduplicator::default();
-        for seq in 0..256 {
-            cache.record_sent(id(seq, false));
+        let mut steps = 0;
+        for line in include_str!("tests/data/candidate-relay-dedup.tsv").lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            let (seqno, native) = line.split_once('\t').unwrap();
+            let id = BlockIdExt::with_params(
+                ShardIdent::MASTERCHAIN,
+                seqno.parse().unwrap(),
+                UInt256::default(),
+                UInt256::default(),
+            );
+            let relay = !cache.contains(&id);
+            if relay {
+                cache.record_sent(id);
+            }
+            assert_eq!(if relay { "relay" } else { "skip" }, native, "step {steps}: {seqno}");
+            assert!(cache.entries.len() <= CandidateRelayDeduplicator::CAPACITY);
+            steps += 1;
         }
-        assert!(cache.contains(&id(0, false)));
-        cache.record_sent(id(256, false));
-        assert!(!cache.contains(&id(1, false)));
-        assert!(cache.contains(&id(0, false)));
-        assert_eq!(cache.entries.len(), 256);
+        assert_eq!(steps, 3521);
+        assert_eq!(cache.entries.len(), CandidateRelayDeduplicator::CAPACITY);
+        // Remembering an id already held neither duplicates nor refreshes it.
+        let oldest = cache.entries.front().unwrap().clone();
+        cache.record_sent(oldest.clone());
+        assert_eq!(cache.entries.len(), CandidateRelayDeduplicator::CAPACITY);
+        cache.record_sent(id(1, true));
+        assert!(!cache.contains(&oldest));
     }
 }
