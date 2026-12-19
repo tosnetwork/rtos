@@ -445,6 +445,12 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
     elif getattr(args, "role_matrix", None) is not None:
         # Each own vote broadcast names its session, kind and slot.
         loggers.append("  simplex::session_processor:\n    level: trace\n")
+    elif getattr(args, "weighted_group", None) is not None:
+        # Own votes name the candidate hash; own empty candidates are logged.
+        loggers += [
+            "  simplex::session_processor:\n    level: trace\n",
+            "  simplex::collation_controller:\n    level: debug\n",
+        ]
     elif getattr(args, "private_observer", None) is not None:
         loggers += [
             "  plumtree:\n    level: debug\n",
@@ -1318,10 +1324,32 @@ async def run(args, root, snapshot, artifacts):
                             config_change = await exercise_config_change(
                                 root, workload, cpp_nodes, time.monotonic() + 300
                             )
+                        weighted_group = None
+                        if getattr(args, "weighted_group", None) is not None:
+                            from weighted_group_fixture import exercise_weighted_group
+
+                            weighted_group = await exercise_weighted_group(
+                                args,
+                                root,
+                                members,
+                                cpp_nodes,
+                                endpoints,
+                                lite_configs,
+                                rust_nodes,
+                                zero,
+                                base64.b64encode(generated.file.read_bytes()).decode(),
+                                artifacts,
+                                profile,
+                            )
                         return {
                             **(
                                 {"config_change": config_change}
                                 if config_change is not None
+                                else {}
+                            ),
+                            **(
+                                {"weighted_group": weighted_group}
+                                if weighted_group is not None
                                 else {}
                             ),
                             **(
@@ -1861,6 +1889,17 @@ def main():
         raise SystemExit(
             "The role matrix requires certificates and workchain state checks"
         )
+    from weighted_group_fixture import weighted_group_plan
+
+    args.weighted_group = weighted_group_plan(profile, args.cpp_count)
+    if (
+        args.weighted_group is not None
+        and not args.prepare_genesis_only
+        and (not args.verify_certificates or not args.verify_workchain)
+    ):
+        raise SystemExit(
+            "The weighted group requires certificates and workchain state checks"
+        )
     matrix_weights(profile, args.cpp_count)
     matrix_threshold_plan(profile, args.cpp_count)
     if (
@@ -1939,6 +1978,10 @@ def main():
     if args.role_matrix is not None:
         role_helper = Path(__file__).with_name("role_matrix_fixture.py")
         artifacts[str(role_helper)] = digest(role_helper)
+    if args.weighted_group is not None:
+        for name in ["weighted_group_fixture.py", "role_matrix_fixture.py"]:
+            helper = Path(__file__).with_name(name)
+            artifacts[str(helper)] = digest(helper)
     if profile.get("threshold_fault") is not None:
         fault_helper = Path(__file__).with_name("threshold_fault_fixture.py")
         artifacts[str(fault_helper)] = digest(fault_helper)
