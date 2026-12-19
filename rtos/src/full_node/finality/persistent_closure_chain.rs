@@ -143,6 +143,8 @@ pub(super) fn successor_in_domain(
 /// A successor whose state and block both record `shards` as the new shard
 /// tops, so the masterchain commits to an advanced workchain under the same
 /// final signatures that authenticate the block.
+// The custody archive tests load this file as a module too, without it.
+#[allow(dead_code)]
 pub(super) fn successor_with_shards(
     signer: &str,
     parent: &BlockIdExt,
