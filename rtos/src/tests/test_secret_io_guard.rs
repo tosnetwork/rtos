@@ -467,7 +467,7 @@ fn secret_bearing_values_never_format_their_bytes() {
         let import = ton::rpc::engine::validator::ImportPrivateKey { key: ed25519.clone() };
         // The control server logs the object it decoded from the wire.
         let object =
-            rtos_api::deserialize_boxed(&rtos_api::serialize_boxed(&import).unwrap()).unwrap();
+            rtos_api::deserialize_boxed(rtos_api::serialize_boxed(&import).unwrap()).unwrap();
         let proxy =
             ton::adnl::proxy::proxy::Fast { id: key.clone(), shared_secret: secret.to_vec() };
         let proxy_hash = ton::adnl::proxytofasthash::ProxyToFastHash {
@@ -569,8 +569,8 @@ macro_rules! formats {
 #[test]
 fn secret_holders_implement_neither_debug_nor_display() {
     // The probe itself: a formatting type is seen as one.
-    assert!(DebugProbe::<rtos_block::UInt256>::DEBUG);
-    assert!(DisplayProbe::<String>::DISPLAY);
+    let probes = [DebugProbe::<rtos_block::UInt256>::DEBUG, DisplayProbe::<String>::DISPLAY];
+    assert_eq!(probes, [true, true], "the probes see formatting types");
     for (name, debug, display) in [
         formats!(rtos_pq_consensus::ConsensusKeyStore),
         formats!(rtos_pq_consensus::HeldKey),
