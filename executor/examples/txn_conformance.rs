@@ -295,6 +295,36 @@ mod tests {
     }
 
     #[test]
+    fn local_network_block_transactions_match_blocks_and_reference() {
+        let blobs: Value = serde_json::from_str(include_str!(
+            "../src/tests/data/conformance/txn/fixtures/local-network-blocks.blobs.json"
+        ))
+        .unwrap();
+        let mut kinds = std::collections::BTreeMap::new();
+        for line in
+            include_str!("../src/tests/data/conformance/txn/fixtures/local-network-blocks.jsonl")
+                .lines()
+        {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let context = resolve(row["context"].clone(), &blobs);
+            let kind = match context.get("tick_tock") {
+                Some(kind) => kind.as_str().unwrap().to_string(),
+                None => "ordinary".to_string(),
+            };
+            *kinds.entry(kind).or_insert(0) += 1;
+            assert_eq!(
+                run_txn(&context).unwrap(),
+                row["effects"],
+                "{}",
+                row["metadata"]["fixture_id"]
+            );
+        }
+        // Real elections traffic and the system tick-tocks of key blocks.
+        assert!(kinds["ordinary"] >= 200, "{kinds:?}");
+        assert!(kinds["tick"] >= 10 && kinds["tock"] >= 10, "{kinds:?}");
+    }
+
+    #[test]
     fn seeded_storage_matches_reference_for_existing_and_new_accounts() {
         let blobs: Value = serde_json::from_str(include_str!(
             "../src/tests/data/conformance/txn/fixtures/seeded-storage-usage.blobs.json"

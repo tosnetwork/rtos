@@ -27,6 +27,17 @@ process error, or a change to source, inputs or tested binaries during the run.
 The summary records commits, input/binary digests and every family command.
 `--skip-build` explicitly uses existing binaries and records that limitation.
 
+The `local-network-blocks` txn family replays real transactions of the local
+TOS network. `local_network_txn_capture.py` downloads a window of masterchain
+blocks with the native lite-client, which checks each body against its id,
+together with the configuration before the window and every transacting
+account's proved state. The `local_network_txn_replay` executor example turns
+every transaction into a context (the configuration in force, the account
+before it, the message or tick/tock, the block time and seed) and requires
+the Rust transaction hash to equal the block's. `local_network_txn_reference.py`
+then requires identical native effects for the whole window and freezes its
+ordinary and key-block transactions as the family.
+
 Local `validate` regressions are discovered under
 `rtos/tests/data/conformance/validate`. The current native WC15 deployment
 candidate includes the five state proofs the native validator actually reads;

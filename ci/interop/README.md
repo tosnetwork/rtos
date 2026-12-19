@@ -889,6 +889,23 @@ before it refused. A validator that checks in another order meets a pruned
 cell instead, so the matrix also compares the order of the checks; the
 `mixed-v17-cross-validation` validate family keeps those rows.
 
+### The local network's own configuration
+
+`testnet-v17-local-network.json` reproduces the configuration of the local TOS
+network. It names the `local-network-v17` Genesis economics (the native
+validator-economics Stage A profile with a 600 s elected set opened 300 s
+early, deployment gas and forwarding prices and a 10^9 TOS masterchain
+wallet), the network's Genesis time 1796804463 and its AUTH network tag. The
+native generator then produces the network's own workchain zero state, so
+ConfigParam 12 is byte-identical. Every other parameter that the live
+configuration and this Genesis both carry is byte-identical too, except the
+validator set (ConfigParam 34). `test_local_descriptor.rs` checks this
+against the configuration of a real key block of the network.
+`testnet-v17-local-network-governance.json` adds the one-round voting setup,
+which changes only ConfigParams 9, 10 and 11, so `--config-change` can switch
+ConfigParam 25 under the network's own prices. Both profiles admit
+`--deploy-roundtrip` and run the two-way candidate validation matrix above.
+
 ### Funded workchain deployment matrix
 
 `matrix4-deployment-mixed` depends on `matrix4-deployment-control`. Both require

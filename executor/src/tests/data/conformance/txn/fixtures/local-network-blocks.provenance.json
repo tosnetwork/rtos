@@ -1,0 +1,12 @@
+{
+  "family": "local-network-blocks",
+  "cases": 270,
+  "global_config": "local TOS network, validator.zero_state root WCIZX65RGA7G+3ngDW6c8ko3z/xakDf+y+DPmaXIo1o=",
+  "block_before_window": "(-1,8000000000000000,2239999):D7E8E4E68A577955AA55676C360109F254ED47765B7E732755B88C23EF61C655:4345251BF6BCA0F229E18BA4CAC2AE6CA5C84C3A3F29CB34DEC9D38C7D333A8E",
+  "window_transactions": 12250,
+  "window_blocks": 3000,
+  "selection": "ordinary transactions, key-block transactions, first block",
+  "reference_commit": "298be03e35034100f0fa155f99f80365347f639b",
+  "fixture_sha256": "3825eb12de97cbbe52c8711f134239db12d78b5da339d5e4e9f4b19144270222",
+  "blob_sidecar_sha256": "0a5312d8cb61321e9e8d1bc8de913fc42e0b8e4a2373bb639209467445abbf02"
+}
