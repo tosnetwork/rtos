@@ -1,0 +1,1247 @@
+// Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
+//! Isolated-test-only adversary controls for one live committee member.
+//!
+//! A mixed-network fixture points `RTOS_TEST_ADVERSARY_CONTROL` at a directory
+//! it owns and writes numbered command files there (`command-0001.json`, ...).
+//! The masterchain session whose identity a command names executes it once,
+//! in sequence order, and publishes `receipt-NNNN.json` beside it. The member
+//! keeps running its honest protocol; a command only adds crafted traffic on
+//! the member's own authenticated overlay, or holds back its own candidates:
+//!
+//! - `forged_certificate`: one certificate with exactly one defect (below the
+//!   weighted quorum, a repeated signer, a signature by another key under a
+//!   member's index, swapped signers, an outsider's key, signatures over
+//!   another session or slot), or a fully valid control, sent to every other
+//!   validator for a slot ahead of finality.
+//! - `certificate_before_candidate`: for the member's next leader window, a
+//!   valid notarization certificate of its own first candidate is sent before
+//!   the candidate, which is broadcast after a delay or never (then it is only
+//!   served to candidate requests).
+//! - `late_invalid_candidate`: the member's next leader window is withheld and
+//!   a leader-signed candidate whose block body is invalid is broadcast for
+//!   its first slot after a delay.
+//! - `slow_verification`: every peer signature verification in this process
+//!   sleeps for a fixed time while the injection lasts.
+//!
+//! Signing as other members uses the public deterministic test seeds the
+//! fixture passes in the command; each seed is matched to a session index by
+//! its derived consensus key. Nothing here is compiled into production builds.
+use crate::{
+    block::{SlotIndex, ValidatorIndex},
+    session_description::SessionDescription,
+    utils::{
+        compute_candidate_id_hash_from_bytes, create_candidate_id_to_sign, create_data_to_sign,
+        extract_block_info_from_candidate, serialize_unsigned_vote,
+    },
+    SessionId,
+};
+use rtos_api::{
+    ton::{
+        consensus::{
+            candidateid::CandidateId,
+            simplex::{
+                certificate::Certificate as TlCertificate,
+                unsignedvote::{FinalizeVote, NotarizeVote, SkipVote},
+                votesignature::VoteSignature,
+                votesignatureset::VoteSignatureSet,
+                Certificate as CertificateBoxed, UnsignedVote,
+            },
+            CandidateData, CandidateParent,
+        },
+        validator_session::{
+            candidate::{Candidate as PlainCandidate, CompressedCandidate},
+            Candidate,
+        },
+    },
+    IntoBoxed,
+};
+use rtos_block::{
+    error, fail, read_single_root_boc, write_boc, Block, Deserializable, Result, Serializable,
+    UInt256,
+};
+use rtos_pq_consensus::ConsensusKeyStore;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const CONTROL: &str = "RTOS_TEST_ADVERSARY_CONTROL";
+const MAX_COMMAND: u64 = 16 * 1024;
+const POLL_PERIOD: Duration = Duration::from_millis(50);
+const MAX_DELAY_MS: u64 = 60_000;
+const MAX_SLOTS_AHEAD: u32 = 1_000;
+const OTHER_SESSION_TAG: &[u8] = b"rtos-adversary-other-session";
+const FAKE_CANDIDATE_TAG: &[u8] = b"rtos-adversary-candidate";
+
+// ---------------------------------------------------------------------------
+// Slow signature verification (process-wide)
+// ---------------------------------------------------------------------------
+
+static SLOW_UNTIL_UNIX_MS: AtomicU64 = AtomicU64::new(0);
+static SLOW_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+static SLOW_DELAYED: AtomicU64 = AtomicU64::new(0);
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// Called before every peer signature verification. While an injection is
+/// armed the calling thread sleeps for the configured delay; the outcome of
+/// the verification itself is never changed.
+pub(crate) fn slow_signature_verification() {
+    let until = SLOW_UNTIL_UNIX_MS.load(Ordering::Relaxed);
+    if until == 0 || unix_ms() >= until {
+        return;
+    }
+    let delay = SLOW_DELAY_MS.load(Ordering::Relaxed);
+    if delay == 0 {
+        return;
+    }
+    SLOW_DELAYED.fetch_add(1, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(delay));
+}
+
+fn arm_slow_verification(delay_ms: u64, until_unix_ms: u64) -> u64 {
+    let before = SLOW_DELAYED.load(Ordering::Relaxed);
+    SLOW_DELAY_MS.store(delay_ms, Ordering::Relaxed);
+    SLOW_UNTIL_UNIX_MS.store(until_unix_ms, Ordering::Relaxed);
+    before
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum VoteKind {
+    Notarize,
+    Finalize,
+    Skip,
+}
+
+/// The single defect a crafted certificate carries, or none for the control.
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Forgery {
+    /// Distinct valid signatures reaching the weighted quorum.
+    ValidQuorum,
+    /// Distinct valid signatures whose weight stays below the quorum.
+    BelowQuorum,
+    /// The below-quorum set padded with repeats of one signer until a count
+    /// that ignored duplicates would reach the quorum.
+    DuplicateSigner,
+    /// A quorum where the heaviest member's entry carries a valid signature
+    /// by this member's key: the member is impersonated.
+    ImpersonatedSigner,
+    /// A quorum whose first two signatures are swapped between indexes.
+    SwappedSigners,
+    /// A quorum where the heaviest member's entry is signed by a key outside
+    /// the committee.
+    OutsiderSigner,
+    /// A quorum of signatures over another session identity.
+    OtherSessionQuorum,
+    /// The below-quorum set plus this member's signature over another session,
+    /// which alone would complete the claimed weight.
+    OtherSessionCompletes,
+    /// A quorum of signatures over the next slot.
+    OtherSlotQuorum,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    ForgedCertificate { forgery: Forgery, vote: VoteKind, slots_ahead: u32 },
+    CertificateBeforeCandidate { delay_ms: u64, withhold: bool },
+    LateInvalidCandidate { delay_ms: u64 },
+    SlowVerification { delay_ms: u64, duration_ms: u64 },
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct Command {
+    schema: u32,
+    sequence: u64,
+    session_id: String,
+    /// Hex consensus seeds of the public test identities this member may sign as.
+    signer_seeds: Vec<String>,
+    /// Hex seed of a key outside the committee.
+    outsider_seed: Option<String>,
+    action: Action,
+}
+
+fn seed(hex_seed: &str) -> Result<[u8; 32]> {
+    let bytes = hex::decode(hex_seed).map_err(|e| error!("adversary seed is not hex: {e}"))?;
+    <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| error!("adversary seed must be 32 bytes"))
+}
+
+impl Command {
+    fn validate(&self) -> Result<()> {
+        if self.schema != 1 {
+            fail!("unknown adversary command schema {}", self.schema);
+        }
+        match &self.action {
+            Action::ForgedCertificate { slots_ahead, .. } => {
+                if *slots_ahead == 0 || *slots_ahead > MAX_SLOTS_AHEAD {
+                    fail!("forged certificate slot offset must be within 1..={MAX_SLOTS_AHEAD}");
+                }
+            }
+            Action::CertificateBeforeCandidate { delay_ms, .. }
+            | Action::LateInvalidCandidate { delay_ms } => {
+                if *delay_ms == 0 || *delay_ms > MAX_DELAY_MS {
+                    fail!("adversary delay must be within 1..={MAX_DELAY_MS} ms");
+                }
+            }
+            Action::SlowVerification { delay_ms, duration_ms } => {
+                if *delay_ms == 0 || *delay_ms > 10_000 {
+                    fail!("slow verification delay must be within 1..=10000 ms");
+                }
+                if *duration_ms == 0 || *duration_ms > MAX_DELAY_MS {
+                    fail!("slow verification duration must be within 1..={MAX_DELAY_MS} ms");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn needs_committee(&self) -> bool {
+        !matches!(self.action, Action::SlowVerification { .. })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The committee this member can sign for
+// ---------------------------------------------------------------------------
+
+/// Session-indexed signers recovered from public test seeds.
+pub(crate) struct Committee {
+    session_id: SessionId,
+    weights: Vec<u64>,
+    quorum: u64,
+    own: usize,
+    signers: Vec<ConsensusKeyStore>,
+    /// Position of each index's seed in the command's seed list.
+    seed_positions: Vec<usize>,
+    algorithms: Vec<u16>,
+    outsider: Option<[u8; 32]>,
+}
+
+/// One crafted certificate and what each of its entries claims.
+pub(crate) struct Crafted {
+    pub(crate) certificate: CertificateBoxed,
+    pub(crate) slot: u32,
+    pub(crate) candidate_hash: Option<UInt256>,
+    pub(crate) entries: Vec<serde_json::Value>,
+    pub(crate) claimed_weight: u64,
+    pub(crate) valid_distinct_weight: u64,
+    pub(crate) expected_valid: bool,
+}
+
+fn unsigned(kind: VoteKind, slot: u32, hash: &UInt256) -> Result<UInt256Vote> {
+    let slot = i32::try_from(slot).map_err(|_| error!("slot exceeds the wire range"))?;
+    let id = CandidateId { slot, hash: hash.clone() }.into_boxed();
+    Ok(UInt256Vote(match kind {
+        VoteKind::Notarize => NotarizeVote { id }.into_boxed(),
+        VoteKind::Finalize => FinalizeVote { id }.into_boxed(),
+        VoteKind::Skip => SkipVote { slot }.into_boxed(),
+    }))
+}
+
+/// A TL unsigned vote (named wrapper to keep signatures readable).
+struct UInt256Vote(UnsignedVote);
+
+impl Committee {
+    pub(crate) fn new(
+        description: &SessionDescription,
+        seeds: &[[u8; 32]],
+        outsider: Option<[u8; 32]>,
+    ) -> Result<Self> {
+        let total = description.get_total_nodes();
+        if total == 0 {
+            fail!("adversary committee is empty");
+        }
+        let own = description
+            .local_validator_index()
+            .ok_or_else(|| error!("adversary requires a committee member"))?
+            .value() as usize;
+        let mut weights = Vec::with_capacity(total);
+        let mut signers = Vec::with_capacity(total);
+        let mut seed_positions = Vec::with_capacity(total);
+        let mut algorithms = Vec::with_capacity(total);
+        for index in 0..total {
+            let index32 = u32::try_from(index)?;
+            let key = description
+                .get_source_public_key(ValidatorIndex::new(index32))
+                .pq_key()
+                .ok_or_else(|| error!("adversary requires post-quantum session keys"))?;
+            let mut found = None;
+            for (position, candidate) in seeds.iter().enumerate() {
+                let store = ConsensusKeyStore::from_seed_for_suite(key.algorithm_id, candidate, 0)
+                    .map_err(|e| error!("public test seed derivation failed: {e}"))?;
+                if store.consensus_key() == key {
+                    found = Some((position, store));
+                    break;
+                }
+            }
+            let (position, store) =
+                found.ok_or_else(|| error!("no supplied seed signs for session index {index}"))?;
+            weights.push(description.get_node_weight(ValidatorIndex::new(index32)));
+            signers.push(store);
+            seed_positions.push(position);
+            algorithms.push(key.algorithm_id);
+        }
+        let mut total_weight = 0u64;
+        for weight in &weights {
+            total_weight =
+                total_weight.checked_add(*weight).ok_or_else(|| error!("weight overflow"))?;
+        }
+        if total_weight == 0 {
+            fail!("adversary committee has zero weight");
+        }
+        Ok(Self {
+            session_id: description.get_session_id().clone(),
+            weights,
+            quorum: description.get_threshold_66(),
+            own,
+            signers,
+            seed_positions,
+            algorithms,
+            outsider,
+        })
+    }
+
+    fn sign_with(
+        store: &ConsensusKeyStore,
+        session: &SessionId,
+        vote: &UInt256Vote,
+    ) -> Result<Vec<u8>> {
+        let bytes = create_data_to_sign(session, &serialize_unsigned_vote(&vote.0));
+        Ok(store
+            .sign_consensus(&bytes)
+            .map_err(|e| error!("adversary signing failed: {e}"))?
+            .bytes
+            .to_vec())
+    }
+
+    fn sign(&self, index: usize, session: &SessionId, vote: &UInt256Vote) -> Result<Vec<u8>> {
+        let store = self.signers.get(index).ok_or_else(|| error!("no signer for {index}"))?;
+        Self::sign_with(store, session, vote)
+    }
+
+    fn other_session(&self) -> SessionId {
+        let mut preimage = self.session_id.as_slice().to_vec();
+        preimage.extend_from_slice(OTHER_SESSION_TAG);
+        UInt256::calc_file_hash(&preimage)
+    }
+
+    /// Other members by descending weight (index breaks ties).
+    fn others_by_weight(&self) -> Vec<usize> {
+        let mut others: Vec<usize> = (0..self.weights.len()).filter(|i| *i != self.own).collect();
+        others.sort_by(|a, b| self.weights[*b].cmp(&self.weights[*a]).then(a.cmp(b)));
+        others
+    }
+
+    fn weight_of(&self, indexes: &[usize]) -> Result<u64> {
+        let mut sum = 0u64;
+        for index in indexes {
+            let weight = self.weights.get(*index).ok_or_else(|| error!("bad index {index}"))?;
+            sum = sum.checked_add(*weight).ok_or_else(|| error!("weight overflow"))?;
+        }
+        Ok(sum)
+    }
+
+    /// The smallest heaviest-first set of other members reaching the quorum,
+    /// completed with this member only when the others cannot reach it.
+    fn quorum_set(&self) -> Result<Vec<usize>> {
+        let mut set = Vec::new();
+        let mut weight = 0u64;
+        for index in self.others_by_weight().into_iter().chain(std::iter::once(self.own)) {
+            if weight >= self.quorum {
+                break;
+            }
+            set.push(index);
+            weight = weight.checked_add(self.weights[index]).ok_or_else(|| error!("overflow"))?;
+        }
+        if weight < self.quorum {
+            fail!("the whole committee cannot reach its quorum");
+        }
+        Ok(set)
+    }
+
+    /// The heaviest set of other members whose weight stays below the quorum.
+    fn below_set(&self) -> Result<Vec<usize>> {
+        let mut set = Vec::new();
+        let mut weight = 0u64;
+        for index in self.others_by_weight() {
+            let next = weight.checked_add(self.weights[index]).ok_or_else(|| error!("overflow"))?;
+            if next < self.quorum {
+                set.push(index);
+                weight = next;
+            }
+        }
+        if set.is_empty() {
+            fail!("no other member stays below the quorum alone");
+        }
+        Ok(set)
+    }
+
+    fn entry(index: usize, signature: Vec<u8>) -> Result<(i32, Vec<u8>)> {
+        Ok((i32::try_from(index)?, signature))
+    }
+
+    fn describe(&self, index: usize, signer: &str, session: &str, slot: u32) -> serde_json::Value {
+        serde_json::json!({
+            "index": index,
+            "claimed_seed_position": self.seed_positions.get(index),
+            "signed_by": signer,
+            "signed_session": session,
+            "signed_slot": slot,
+        })
+    }
+
+    pub(crate) fn craft(
+        &self,
+        forgery: Forgery,
+        kind: VoteKind,
+        slot: u32,
+        sequence: u64,
+    ) -> Result<Crafted> {
+        let hash = match kind {
+            VoteKind::Skip => UInt256::default(),
+            VoteKind::Notarize | VoteKind::Finalize => {
+                let mut preimage = FAKE_CANDIDATE_TAG.to_vec();
+                preimage.extend_from_slice(&sequence.to_be_bytes());
+                UInt256::calc_file_hash(&preimage)
+            }
+        };
+        let vote = unsigned(kind, slot, &hash)?;
+        let session = self.session_id.clone();
+        let mut entries = Vec::new();
+        let mut described = Vec::new();
+        let mut valid = Vec::new();
+        let honest = |c: &Self,
+                      set: &[usize],
+                      e: &mut Vec<(i32, Vec<u8>)>,
+                      d: &mut Vec<serde_json::Value>,
+                      v: &mut Vec<usize>|
+         -> Result<()> {
+            for index in set {
+                e.push(Self::entry(*index, c.sign(*index, &session, &vote)?)?);
+                d.push(c.describe(*index, "own index key", "session", slot));
+                v.push(*index);
+            }
+            Ok(())
+        };
+        match forgery {
+            Forgery::ValidQuorum => {
+                let set = self.quorum_set()?;
+                honest(self, &set, &mut entries, &mut described, &mut valid)?;
+            }
+            Forgery::BelowQuorum => {
+                let set = self.below_set()?;
+                honest(self, &set, &mut entries, &mut described, &mut valid)?;
+            }
+            Forgery::DuplicateSigner => {
+                let set = self.below_set()?;
+                honest(self, &set, &mut entries, &mut described, &mut valid)?;
+                let last = *set.last().ok_or_else(|| error!("empty below-quorum set"))?;
+                let mut naive = self.weight_of(&set)?;
+                let mut repeats = 0usize;
+                while naive < self.quorum {
+                    if repeats >= self.weights.len() {
+                        fail!("repeats cannot reach the quorum");
+                    }
+                    entries.push(Self::entry(last, self.sign(last, &session, &vote)?)?);
+                    described.push(self.describe(last, "repeated own index key", "session", slot));
+                    naive =
+                        naive.checked_add(self.weights[last]).ok_or_else(|| error!("overflow"))?;
+                    repeats = repeats.checked_add(1).ok_or_else(|| error!("overflow"))?;
+                }
+            }
+            Forgery::ImpersonatedSigner | Forgery::OutsiderSigner => {
+                let set = self.quorum_set()?;
+                let victim = *set.first().ok_or_else(|| error!("empty quorum set"))?;
+                if victim == self.own {
+                    fail!("this member cannot impersonate itself");
+                }
+                for index in &set {
+                    if *index != victim {
+                        entries.push(Self::entry(*index, self.sign(*index, &session, &vote)?)?);
+                        described.push(self.describe(*index, "own index key", "session", slot));
+                        valid.push(*index);
+                        continue;
+                    }
+                    if forgery == Forgery::ImpersonatedSigner {
+                        entries.push(Self::entry(victim, self.sign(self.own, &session, &vote)?)?);
+                        described.push(self.describe(
+                            victim,
+                            "adversary member key",
+                            "session",
+                            slot,
+                        ));
+                    } else {
+                        let outsider_seed =
+                            self.outsider.ok_or_else(|| error!("no outsider seed supplied"))?;
+                        let algorithm = *self
+                            .algorithms
+                            .get(victim)
+                            .ok_or_else(|| error!("no algorithm for {victim}"))?;
+                        let outsider =
+                            ConsensusKeyStore::from_seed_for_suite(algorithm, &outsider_seed, 0)
+                                .map_err(|e| error!("outsider derivation failed: {e}"))?;
+                        if self
+                            .signers
+                            .iter()
+                            .any(|s| s.consensus_key() == outsider.consensus_key())
+                        {
+                            fail!("the outsider seed belongs to the committee");
+                        }
+                        entries.push(Self::entry(
+                            victim,
+                            Self::sign_with(&outsider, &session, &vote)?,
+                        )?);
+                        described.push(self.describe(victim, "outsider key", "session", slot));
+                    }
+                }
+            }
+            Forgery::SwappedSigners => {
+                let set = self.quorum_set()?;
+                if set.len() < 2 {
+                    fail!("swapping needs two signers");
+                }
+                let mut signatures = Vec::new();
+                for index in &set {
+                    signatures.push(self.sign(*index, &session, &vote)?);
+                }
+                signatures.swap(0, 1);
+                for (position, (index, signature)) in set.iter().zip(signatures).enumerate() {
+                    let signer = match position {
+                        0 => set[1],
+                        1 => set[0],
+                        _ => *index,
+                    };
+                    entries.push(Self::entry(*index, signature)?);
+                    described.push(self.describe(
+                        *index,
+                        &format!("index {signer} key"),
+                        "session",
+                        slot,
+                    ));
+                    if signer == *index {
+                        valid.push(*index);
+                    }
+                }
+            }
+            Forgery::OtherSessionQuorum => {
+                let set = self.quorum_set()?;
+                let other = self.other_session();
+                for index in &set {
+                    entries.push(Self::entry(*index, self.sign(*index, &other, &vote)?)?);
+                    described.push(self.describe(*index, "own index key", "other session", slot));
+                }
+            }
+            Forgery::OtherSessionCompletes => {
+                let set = self.below_set()?;
+                honest(self, &set, &mut entries, &mut described, &mut valid)?;
+                let other = self.other_session();
+                entries.push(Self::entry(self.own, self.sign(self.own, &other, &vote)?)?);
+                described.push(self.describe(self.own, "own index key", "other session", slot));
+            }
+            Forgery::OtherSlotQuorum => {
+                let set = self.quorum_set()?;
+                let next = slot.checked_add(1).ok_or_else(|| error!("slot overflow"))?;
+                let other_vote = unsigned(kind, next, &hash)?;
+                for index in &set {
+                    entries.push(Self::entry(*index, self.sign(*index, &session, &other_vote)?)?);
+                    described.push(self.describe(*index, "own index key", "session", next));
+                }
+            }
+        }
+        let mut claimed_weight = 0u64;
+        for (index, _) in &entries {
+            let index = usize::try_from(*index)?;
+            claimed_weight = claimed_weight
+                .checked_add(self.weights[index])
+                .ok_or_else(|| error!("weight overflow"))?;
+        }
+        valid.sort_unstable();
+        valid.dedup();
+        let valid_distinct_weight = self.weight_of(&valid)?;
+        let votes = entries
+            .into_iter()
+            .map(|(who, signature)| VoteSignature { who, signature }.into_boxed())
+            .collect();
+        let certificate =
+            TlCertificate { vote: vote.0, signatures: VoteSignatureSet { votes }.into_boxed() }
+                .into_boxed();
+        Ok(Crafted {
+            certificate,
+            slot,
+            candidate_hash: (kind != VoteKind::Skip).then_some(hash),
+            entries: described,
+            claimed_weight,
+            valid_distinct_weight,
+            expected_valid: forgery == Forgery::ValidQuorum,
+        })
+    }
+
+    /// A notarization certificate of `hash` at `slot` from the quorum set.
+    fn notarization(&self, slot: u32, hash: &UInt256) -> Result<(CertificateBoxed, Vec<usize>)> {
+        let vote = unsigned(VoteKind::Notarize, slot, hash)?;
+        let set = self.quorum_set()?;
+        let mut votes = Vec::new();
+        for index in &set {
+            let (who, signature) =
+                Self::entry(*index, self.sign(*index, &self.session_id, &vote)?)?;
+            votes.push(VoteSignature { who, signature }.into_boxed());
+        }
+        Ok((
+            TlCertificate { vote: vote.0, signatures: VoteSignatureSet { votes }.into_boxed() }
+                .into_boxed(),
+            set,
+        ))
+    }
+
+    fn own_store(&self) -> Result<&ConsensusKeyStore> {
+        self.signers.get(self.own).ok_or_else(|| error!("no own signer"))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Invalid candidates
+// ---------------------------------------------------------------------------
+
+/// The same candidate with a block body that no validator accepts: the
+/// block's generation time moves by one second, so its state update no longer
+/// matches the state the block claims. The block root, file hash and
+/// candidate identity are recomputed and the candidate is signed by `leader`,
+/// so the carrier, identity and signature checks all pass and only block
+/// validation can refuse it.
+pub(crate) fn invalid_candidate(
+    candidate: &CandidateData,
+    session_id: &SessionId,
+    shard: &rtos_block::ShardIdent,
+    max_size: usize,
+    proto_version: u32,
+    leader: &ConsensusKeyStore,
+) -> Result<(UInt256, CandidateData)> {
+    let CandidateData::Consensus_Block(original) = candidate else {
+        fail!("an empty candidate has no block body to invalidate");
+    };
+    let info =
+        extract_block_info_from_candidate(&original.candidate, shard, max_size, proto_version)?
+            .ok_or_else(|| error!("candidate carries no block"))?;
+    let inner: Candidate =
+        consensus_common::utils::deserialize_tl_boxed_object(&original.candidate.to_vec())?;
+    let root = read_single_root_boc(&info.data)?;
+    let mut block = Block::construct_from_cell(root)?;
+    let mut block_info = block.read_info()?;
+    let shifted =
+        block_info.gen_utime().checked_add(1).ok_or_else(|| error!("block time overflow"))?;
+    block_info.set_gen_utime(shifted);
+    block.write_info(&block_info)?;
+    let cell = block.serialize()?;
+    let root_hash = cell.repr_hash().clone();
+    let data = write_boc(&cell)?;
+    let bytes = match inner {
+        Candidate::ValidatorSession_Candidate(c) => {
+            let rebuilt = PlainCandidate {
+                src: c.src,
+                round: c.round,
+                root_hash,
+                data,
+                collated_data: info.collated_data,
+            };
+            consensus_common::serialize_tl_boxed_object!(&rebuilt.into_boxed())
+        }
+        Candidate::ValidatorSession_CompressedCandidate(c) => {
+            let (compressed, decompressed_size) =
+                consensus_common::compression::compress_candidate_data(&data, &info.collated_data)?;
+            let rebuilt = CompressedCandidate {
+                src: c.src,
+                round: c.round,
+                root_hash,
+                data: compressed,
+                decompressed_size: i32::try_from(decompressed_size)?,
+            };
+            consensus_common::serialize_tl_boxed_object!(&rebuilt.into_boxed())
+        }
+        Candidate::ValidatorSession_CompressedCandidateV2(_) => {
+            fail!("the second compressed candidate carrier is not used by Simplex sessions")
+        }
+    };
+    let slot = u32::try_from(original.slot).map_err(|_| error!("negative candidate slot"))?;
+    let parent = match &original.parent {
+        CandidateParent::Consensus_CandidateParent(p) => {
+            let parent_slot =
+                u32::try_from(*p.id.slot()).map_err(|_| error!("negative parent slot"))?;
+            Some((SlotIndex::new(parent_slot), p.id.hash()))
+        }
+        CandidateParent::Consensus_CandidateWithoutParents => None,
+    };
+    let hash = compute_candidate_id_hash_from_bytes(
+        SlotIndex::new(slot),
+        &bytes,
+        parent,
+        shard,
+        max_size,
+        proto_version,
+    )?;
+    let preimage =
+        create_data_to_sign(session_id, &create_candidate_id_to_sign(SlotIndex::new(slot), &hash));
+    let signature = leader
+        .sign_consensus(&preimage)
+        .map_err(|e| error!("leader signing failed: {e}"))?
+        .bytes
+        .to_vec();
+    let mut forged = original.clone();
+    forged.candidate = bytes;
+    forged.signature = signature;
+    Ok((hash, CandidateData::Consensus_Block(forged)))
+}
+
+// ---------------------------------------------------------------------------
+// The per-session controller
+// ---------------------------------------------------------------------------
+
+/// Where crafted traffic leaves the member.
+pub(crate) trait Outbox {
+    /// One message to every other validator of the session.
+    fn send_to_validators(&self, bytes: Vec<u8>);
+    /// The ordinary candidate broadcast (which also serves later requests).
+    fn broadcast_candidate(&self, slot: u32, hash: UInt256, candidate: CandidateData);
+    /// Serve a candidate to requests without broadcasting it.
+    fn cache_candidate(&self, slot: u32, hash: UInt256, candidate: CandidateData);
+}
+
+/// What the controller needs from the running session.
+pub(crate) struct SessionView<'a> {
+    pub(crate) description: &'a SessionDescription,
+    pub(crate) first_non_finalized_slot: u32,
+}
+
+enum Armed {
+    CertificateFirst {
+        sequence: u64,
+        delay: Duration,
+        withhold: bool,
+        committee: Committee,
+    },
+    LateInvalid {
+        sequence: u64,
+        delay: Duration,
+        committee: Committee,
+        window: Option<u32>,
+        receipt: serde_json::Value,
+    },
+}
+
+struct Pending {
+    due: Instant,
+    sequence: u64,
+    slot: u32,
+    hash: UInt256,
+    candidate: CandidateData,
+    receipt: serde_json::Value,
+}
+
+struct SlowWatch {
+    sequence: u64,
+    until_unix_ms: u64,
+    delayed_before: u64,
+}
+
+pub(crate) struct Adversary {
+    control: Option<PathBuf>,
+    next_sequence: u64,
+    last_poll: Option<Instant>,
+    armed: Option<Armed>,
+    /// A leader window still withheld by an executed late-invalid action,
+    /// kept apart so a new candidate action can be armed meanwhile.
+    withholding: Option<u32>,
+    pending: Vec<Pending>,
+    slow: Option<SlowWatch>,
+    failed: bool,
+}
+
+fn json_hex(bytes: &[u8]) -> String {
+    hex::encode(bytes)
+}
+
+impl Adversary {
+    pub(crate) fn from_environment() -> Self {
+        Self::with_control(std::env::var_os(CONTROL).map(PathBuf::from))
+    }
+
+    pub(crate) fn with_control(control: Option<PathBuf>) -> Self {
+        Self {
+            control,
+            next_sequence: 1,
+            last_poll: None,
+            armed: None,
+            withholding: None,
+            pending: Vec::new(),
+            slow: None,
+            failed: false,
+        }
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.control.is_some() && !self.failed
+    }
+
+    /// Run due work and the next command, if any. Returns when to call again.
+    pub(crate) fn tick(&mut self, view: &SessionView, outbox: &dyn Outbox) -> Option<Duration> {
+        let control = match &self.control {
+            Some(control) if !self.failed => control.clone(),
+            _ => return None,
+        };
+        if let Err(error) = self.tick_inner(&control, view, outbox) {
+            // A malformed control stops this controller; the node keeps running
+            // honestly and the fixture sees the failure receipt.
+            log::error!("ADVERSARY_TEST: control failed: {error}");
+            let _ = write_new(
+                &control.join(format!("failure-{:04}.json", self.next_sequence)),
+                serde_json::json!({"sequence": self.next_sequence, "error": error.to_string(),
+                    "pid": std::process::id()})
+                .to_string()
+                .as_bytes(),
+            );
+            self.failed = true;
+            return None;
+        }
+        let now = Instant::now();
+        let mut wake = POLL_PERIOD;
+        for pending in &self.pending {
+            wake = wake.min(pending.due.saturating_duration_since(now));
+        }
+        Some(wake)
+    }
+
+    fn tick_inner(
+        &mut self,
+        control: &Path,
+        view: &SessionView,
+        outbox: &dyn Outbox,
+    ) -> Result<()> {
+        let now = Instant::now();
+        let mut index = 0;
+        while index < self.pending.len() {
+            if self.pending[index].due > now {
+                index += 1;
+                continue;
+            }
+            let pending = self.pending.swap_remove(index);
+            outbox.broadcast_candidate(pending.slot, pending.hash.clone(), pending.candidate);
+            let mut receipt = pending.receipt;
+            receipt["candidate_broadcast_at_unix_ms"] = serde_json::json!(unix_ms());
+            log::warn!(
+                "ADVERSARY_TEST: sequence={} delayed candidate broadcast slot={} hash={}",
+                pending.sequence,
+                pending.slot,
+                pending.hash.to_hex_string()
+            );
+            write_receipt(control, pending.sequence, &receipt)?;
+        }
+        if let Some(watch) = &self.slow {
+            if unix_ms() >= watch.until_unix_ms {
+                let delayed =
+                    SLOW_DELAYED.load(Ordering::Relaxed).saturating_sub(watch.delayed_before);
+                write_new(
+                    &control.join(format!("slow-{:04}.json", watch.sequence)),
+                    serde_json::json!({"sequence": watch.sequence, "delayed_verifications": delayed,
+                        "ended_at_unix_ms": unix_ms(), "pid": std::process::id()})
+                    .to_string()
+                    .as_bytes(),
+                )?;
+                log::warn!(
+                    "ADVERSARY_TEST: slow verification ended after {delayed} delayed checks"
+                );
+                self.slow = None;
+            }
+        }
+        if self.last_poll.is_some_and(|last| now.duration_since(last) < POLL_PERIOD) {
+            return Ok(());
+        }
+        self.last_poll = Some(now);
+        require_directory(control)?;
+        let path = control.join(format!("command-{:04}.json", self.next_sequence));
+        if std::fs::symlink_metadata(&path).is_err() {
+            return Ok(());
+        }
+        let bytes = bounded(&path)?;
+        let command: Command = serde_json::from_slice(&bytes)?;
+        if command.sequence != self.next_sequence {
+            fail!("adversary command sequence {} out of order", command.sequence);
+        }
+        let next = self.next_sequence.checked_add(1).ok_or_else(|| error!("sequence overflow"))?;
+        if command.session_id != view.description.get_session_id().to_hex_string() {
+            self.next_sequence = next;
+            return Ok(());
+        }
+        command.validate()?;
+        self.execute(control, command, view, outbox)?;
+        self.next_sequence = next;
+        Ok(())
+    }
+
+    fn execute(
+        &mut self,
+        control: &Path,
+        command: Command,
+        view: &SessionView,
+        outbox: &dyn Outbox,
+    ) -> Result<()> {
+        let committee = if command.needs_committee() {
+            let seeds = command.signer_seeds.iter().map(|s| seed(s)).collect::<Result<Vec<_>>>()?;
+            let outsider = command.outsider_seed.as_deref().map(seed).transpose()?;
+            Some(Committee::new(view.description, &seeds, outsider)?)
+        } else {
+            None
+        };
+        let sequence = command.sequence;
+        let base = serde_json::json!({
+            "schema": 1,
+            "sequence": sequence,
+            "session_id": command.session_id,
+            "pid": std::process::id(),
+            "local_index": view.description.local_validator_index().map(|i| i.value()),
+            "accepted_at_unix_ms": unix_ms(),
+        });
+        match (command.action, committee) {
+            (Action::ForgedCertificate { forgery, vote, slots_ahead }, Some(committee)) => {
+                let slot = view
+                    .first_non_finalized_slot
+                    .checked_add(slots_ahead)
+                    .ok_or_else(|| error!("slot overflow"))?;
+                let crafted = committee.craft(forgery, vote, slot, sequence)?;
+                let bytes = view.description.opts().wire_profile.serialize(&crafted.certificate)?;
+                let payload_sha256 = json_hex(UInt256::calc_file_hash(&bytes).as_slice());
+                outbox.send_to_validators(bytes);
+                let mut receipt = base;
+                receipt["action"] = serde_json::json!("forged_certificate");
+                receipt["forgery"] = serde_json::to_value(forgery)?;
+                receipt["vote"] = serde_json::to_value(vote)?;
+                receipt["slot"] = serde_json::json!(crafted.slot);
+                receipt["first_non_finalized_slot"] =
+                    serde_json::json!(view.first_non_finalized_slot);
+                receipt["candidate_hash"] =
+                    serde_json::json!(crafted.candidate_hash.map(|h| h.to_hex_string()));
+                receipt["entries"] = serde_json::json!(crafted.entries);
+                receipt["claimed_weight"] = serde_json::json!(crafted.claimed_weight);
+                receipt["valid_distinct_weight"] = serde_json::json!(crafted.valid_distinct_weight);
+                receipt["quorum_weight"] = serde_json::json!(committee.quorum);
+                receipt["expected_valid"] = serde_json::json!(crafted.expected_valid);
+                receipt["payload_sha256"] = serde_json::json!(payload_sha256);
+                receipt["sent_at_unix_ms"] = serde_json::json!(unix_ms());
+                log::warn!(
+                    "ADVERSARY_TEST: sequence={sequence} sent {forgery:?} {vote:?} certificate slot={slot}"
+                );
+                write_receipt(control, sequence, &receipt)
+            }
+            (Action::CertificateBeforeCandidate { delay_ms, withhold }, Some(committee)) => {
+                self.retire_executed();
+                if self.armed.is_some() {
+                    fail!("an adversary candidate action is already armed");
+                }
+                log::warn!(
+                    "ADVERSARY_TEST: sequence={sequence} armed certificate-before-candidate"
+                );
+                self.armed = Some(Armed::CertificateFirst {
+                    sequence,
+                    delay: Duration::from_millis(delay_ms),
+                    withhold,
+                    committee,
+                });
+                Ok(())
+            }
+            (Action::LateInvalidCandidate { delay_ms }, Some(committee)) => {
+                self.retire_executed();
+                if self.armed.is_some() {
+                    fail!("an adversary candidate action is already armed");
+                }
+                log::warn!("ADVERSARY_TEST: sequence={sequence} armed late invalid candidate");
+                self.armed = Some(Armed::LateInvalid {
+                    sequence,
+                    delay: Duration::from_millis(delay_ms),
+                    committee,
+                    window: None,
+                    receipt: base,
+                });
+                Ok(())
+            }
+            (Action::SlowVerification { delay_ms, duration_ms }, None) => {
+                let until = unix_ms().checked_add(duration_ms).ok_or_else(|| error!("overflow"))?;
+                let before = arm_slow_verification(delay_ms, until);
+                self.slow =
+                    Some(SlowWatch { sequence, until_unix_ms: until, delayed_before: before });
+                let mut receipt = base;
+                receipt["action"] = serde_json::json!("slow_verification");
+                receipt["delay_ms"] = serde_json::json!(delay_ms);
+                receipt["until_unix_ms"] = serde_json::json!(until);
+                log::warn!(
+                    "ADVERSARY_TEST: sequence={sequence} slow verification {delay_ms} ms for {duration_ms} ms"
+                );
+                write_receipt(control, sequence, &receipt)
+            }
+            _ => fail!("adversary command lacks the signers its action needs"),
+        }
+    }
+
+    /// An executed late-invalid action keeps only its withheld window.
+    fn retire_executed(&mut self) {
+        if let Some(Armed::LateInvalid { window: Some(window), .. }) = &self.armed {
+            self.withholding = Some(*window);
+            self.armed = None;
+        }
+    }
+
+    /// Called with each own sealed candidate instead of broadcasting it.
+    /// Returns the candidate when it is to be broadcast now, as usual.
+    pub(crate) fn on_own_candidate(
+        &mut self,
+        control_view: &SessionView,
+        outbox: &dyn Outbox,
+        slot: u32,
+        hash: UInt256,
+        candidate: CandidateData,
+    ) -> Option<(u32, UInt256, CandidateData)> {
+        let control = self.control.clone()?;
+        if self.failed || (self.armed.is_none() && self.withholding.is_none()) {
+            return Some((slot, hash, candidate));
+        }
+        match self.hold(&control, control_view, outbox, slot, &hash, &candidate) {
+            Ok(true) => None,
+            Ok(false) => Some((slot, hash, candidate)),
+            Err(error) => {
+                log::error!("ADVERSARY_TEST: candidate action failed: {error}");
+                let _ = write_new(
+                    &control.join(format!("failure-candidate-{slot}.json")),
+                    serde_json::json!({"slot": slot, "error": error.to_string(),
+                        "pid": std::process::id()})
+                    .to_string()
+                    .as_bytes(),
+                );
+                self.armed = None;
+                self.failed = true;
+                Some((slot, hash, candidate))
+            }
+        }
+    }
+
+    fn hold(
+        &mut self,
+        control: &Path,
+        view: &SessionView,
+        outbox: &dyn Outbox,
+        slot: u32,
+        hash: &UInt256,
+        candidate: &CandidateData,
+    ) -> Result<bool> {
+        let description = view.description;
+        let spw = description.opts().slots_per_leader_window;
+        if spw == 0 {
+            fail!("zero slots per leader window");
+        }
+        let window = slot / spw;
+        let first_in_window = slot.is_multiple_of(spw);
+        let is_block = matches!(candidate, CandidateData::Consensus_Block(_));
+        if let Some(held) = self.withholding {
+            if held == window {
+                return Ok(true);
+            }
+            self.withholding = None;
+        }
+        match self.armed.take() {
+            None => Ok(false),
+            Some(Armed::CertificateFirst { sequence, delay, withhold, committee }) => {
+                if !first_in_window || !is_block {
+                    self.armed =
+                        Some(Armed::CertificateFirst { sequence, delay, withhold, committee });
+                    return Ok(false);
+                }
+                let (certificate, signers) = committee.notarization(slot, hash)?;
+                let bytes = description.opts().wire_profile.serialize(&certificate)?;
+                let certificate_sha256 = json_hex(UInt256::calc_file_hash(&bytes).as_slice());
+                outbox.send_to_validators(bytes);
+                let sent = unix_ms();
+                let receipt = serde_json::json!({
+                    "schema": 1,
+                    "sequence": sequence,
+                    "action": "certificate_before_candidate",
+                    "session_id": description.get_session_id().to_hex_string(),
+                    "pid": std::process::id(),
+                    "local_index": description.local_validator_index().map(|i| i.value()),
+                    "slot": slot,
+                    "window": window,
+                    "candidate_hash": hash.to_hex_string(),
+                    "certificate_signers": signers,
+                    "certificate_sha256": certificate_sha256,
+                    "certificate_sent_at_unix_ms": sent,
+                    "delay_ms": u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                    "withheld": withhold,
+                });
+                log::warn!(
+                    "ADVERSARY_TEST: sequence={sequence} notarization certificate sent before candidate slot={slot} hash={}",
+                    hash.to_hex_string()
+                );
+                if withhold {
+                    outbox.cache_candidate(slot, hash.clone(), candidate.clone());
+                    write_receipt(control, sequence, &receipt)?;
+                } else {
+                    self.pending.push(Pending {
+                        due: Instant::now() + delay,
+                        sequence,
+                        slot,
+                        hash: hash.clone(),
+                        candidate: candidate.clone(),
+                        receipt,
+                    });
+                }
+                Ok(true)
+            }
+            Some(Armed::LateInvalid {
+                sequence,
+                delay,
+                committee,
+                window: armed_window,
+                mut receipt,
+            }) => {
+                match armed_window {
+                    Some(held) if held == window => {
+                        // The rest of the withheld window is never broadcast.
+                        if let Some(list) = receipt["withheld_slots"].as_array_mut() {
+                            list.push(
+                                serde_json::json!({"slot": slot, "hash": hash.to_hex_string()}),
+                            );
+                        }
+                        self.armed = Some(Armed::LateInvalid {
+                            sequence,
+                            delay,
+                            committee,
+                            window: armed_window,
+                            receipt,
+                        });
+                        Ok(true)
+                    }
+                    Some(_) => {
+                        // The withheld window is over: this candidate goes out as usual.
+                        Ok(false)
+                    }
+                    None if !first_in_window || !is_block => {
+                        self.armed = Some(Armed::LateInvalid {
+                            sequence,
+                            delay,
+                            committee,
+                            window: None,
+                            receipt,
+                        });
+                        Ok(false)
+                    }
+                    None => {
+                        let max_size = description
+                            .opts()
+                            .max_block_size
+                            .saturating_add(description.opts().max_collated_data_size)
+                            .saturating_add(1024);
+                        let (invalid_hash, invalid) = invalid_candidate(
+                            candidate,
+                            description.get_session_id(),
+                            description.get_shard(),
+                            max_size,
+                            description.opts().proto_version,
+                            committee.own_store()?,
+                        )?;
+                        receipt["action"] = serde_json::json!("late_invalid_candidate");
+                        receipt["slot"] = serde_json::json!(slot);
+                        receipt["window"] = serde_json::json!(window);
+                        receipt["honest_candidate_hash"] = serde_json::json!(hash.to_hex_string());
+                        receipt["invalid_candidate_hash"] =
+                            serde_json::json!(invalid_hash.to_hex_string());
+                        receipt["withheld_at_unix_ms"] = serde_json::json!(unix_ms());
+                        receipt["delay_ms"] =
+                            serde_json::json!(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
+                        receipt["withheld_slots"] =
+                            serde_json::json!([{"slot": slot, "hash": hash.to_hex_string()}]);
+                        log::warn!(
+                            "ADVERSARY_TEST: sequence={sequence} withheld window {window}; invalid candidate slot={slot} hash={} due in {} ms",
+                            invalid_hash.to_hex_string(),
+                            delay.as_millis()
+                        );
+                        self.pending.push(Pending {
+                            due: Instant::now() + delay,
+                            sequence,
+                            slot,
+                            hash: invalid_hash,
+                            candidate: invalid,
+                            receipt: receipt.clone(),
+                        });
+                        self.armed = Some(Armed::LateInvalid {
+                            sequence,
+                            delay,
+                            committee,
+                            window: Some(window),
+                            receipt,
+                        });
+                        Ok(true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Control files
+// ---------------------------------------------------------------------------
+
+fn require_directory(control: &Path) -> Result<()> {
+    if !control.is_absolute()
+        || control.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        || !std::fs::symlink_metadata(control)?.file_type().is_dir()
+    {
+        fail!("adversary control requires a canonical owned directory");
+    }
+    Ok(())
+}
+
+fn bounded(path: &Path) -> Result<Vec<u8>> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_file() || metadata.len() > MAX_COMMAND {
+        fail!("invalid adversary command file type or size");
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?.take(MAX_COMMAND + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_COMMAND {
+        fail!("adversary command grew beyond its bound");
+    }
+    Ok(bytes)
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    let parent = path.parent().ok_or_else(|| error!("receipt has no directory"))?;
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+fn write_receipt(control: &Path, sequence: u64, receipt: &serde_json::Value) -> Result<()> {
+    write_new(
+        &control.join(format!("receipt-{sequence:04}.json")),
+        serde_json::to_vec_pretty(receipt)?.as_slice(),
+    )
+}
+
+#[cfg(test)]
+#[path = "tests/test_adversary_test_control.rs"]
+mod tests;

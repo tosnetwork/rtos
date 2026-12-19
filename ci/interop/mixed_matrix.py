@@ -120,6 +120,16 @@ async def child_checked(command, log_path, cwd=None):
         raise RuntimeError(f"Program exited {code}; see {log_path}")
 
 
+def adversary_environment(args, root, member):
+    """Adversary and slow-verification members read their own test control."""
+    plan = getattr(args, "adversary_matrix", None)
+    if plan is None or member not in (plan["adversary_member"], plan["slow_member"]):
+        return {}
+    from adversary_fixture import prepare_control
+
+    return prepare_control(root, member)
+
+
 async def stop_rust(node):
     process = node["process"]
     if process.returncode is None:
@@ -348,9 +358,19 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
     if args.verify_workchain or args.verify_certificates:
         config["lite_server_port"] = reserve_port(socket.SOCK_STREAM, tcp_used)
     write(directory / "default_config.json", config)
+    # The adversary matrix times each Rust certificate verdict against the
+    # native logs in a separate timestamped file; node.log keeps its format.
+    verdicts = (
+        "  verdicts:\n    kind: file\n"
+        f"    path: {directory.resolve() / 'verdicts.log'}\n"
+        "    encoder:\n      pattern: '{d(%Y-%m-%d %H:%M:%S%.6f)} {m}{n}'\n"
+        if getattr(args, "adversary_matrix", None) is not None
+        else ""
+    )
     (directory / "node-log.yml").write_text(
         "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\n"
-        "root:\n  level: info\n  appenders: [console]\n"
+        + verdicts
+        + "root:\n  level: info\n  appenders: [console]\n"
     )
     diagnostic_members = getattr(args, "diagnostic_rust_member", None) or []
     if (
@@ -370,6 +390,14 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
                 "  dht:\n    level: debug\n"
                 "  validator:\n    level: debug\n"
                 "  rtos::full_node::apply_block:\n    level: debug\n"
+            )
+    elif getattr(args, "adversary_matrix", None) is not None:
+        # Own votes name session, kind and slot; certificate verdicts are logged.
+        with (directory / "node-log.yml").open("a") as stream:
+            stream.write(
+                "loggers:\n  simplex::session_processor:\n    level: trace\n"
+                "  simplex::consensus_controller:\n    level: debug\n"
+                "    appenders: [verdicts]\n    additive: true\n"
             )
     elif getattr(args, "role_matrix", None) is not None:
         # Each own vote broadcast names its session, kind and slot.
@@ -633,7 +661,11 @@ async def run(args, root, snapshot, artifacts):
                         cwd=directory,
                         stdout=log,
                         stderr=log,
-                        env={**os.environ, "TOKIO_WORKER_THREADS": "2"},
+                        env={
+                            **os.environ,
+                            "TOKIO_WORKER_THREADS": "2",
+                            **adversary_environment(args, root, i),
+                        },
                         start_new_session=True,
                     )
                 finally:
@@ -1178,6 +1210,23 @@ async def run(args, root, snapshot, artifacts):
                                 profile,
                                 deadline,
                             )
+                        adversary_matrix = None
+                        if getattr(args, "adversary_matrix", None) is not None:
+                            from adversary_fixture import exercise_adversary_matrix
+
+                            adversary_matrix = await exercise_adversary_matrix(
+                                args,
+                                root,
+                                members,
+                                cpp_nodes,
+                                endpoints,
+                                lite_configs,
+                                rust_nodes,
+                                zero,
+                                base64.b64encode(generated.file.read_bytes()).decode(),
+                                artifacts,
+                                profile,
+                            )
                         role_matrix = None
                         if getattr(args, "role_matrix", None) is not None:
                             from role_matrix_fixture import exercise_role_matrix
@@ -1199,6 +1248,11 @@ async def run(args, root, snapshot, artifacts):
                             **(
                                 {"role_matrix": role_matrix}
                                 if role_matrix is not None
+                                else {}
+                            ),
+                            **(
+                                {"adversary_matrix": adversary_matrix}
+                                if adversary_matrix is not None
                                 else {}
                             ),
                             **(
@@ -1556,6 +1610,17 @@ def main():
     from role_matrix_fixture import role_matrix_plan
 
     args.role_matrix = role_matrix_plan(profile, args.cpp_count)
+    from adversary_fixture import adversary_plan
+
+    args.adversary_matrix = adversary_plan(profile, args.cpp_count)
+    if (
+        args.adversary_matrix is not None
+        and not args.prepare_genesis_only
+        and (not args.verify_certificates or not args.verify_workchain)
+    ):
+        raise SystemExit(
+            "The adversary matrix requires certificates and workchain state checks"
+        )
     if (
         args.role_matrix is not None
         and not args.prepare_genesis_only
@@ -1629,6 +1694,10 @@ def main():
         artifacts[str(mc_helper)] = digest(mc_helper)
     helper = Path(__file__).with_name("quorum_profile.py")
     artifacts[str(helper)] = digest(helper)
+    if args.adversary_matrix is not None:
+        for name in ["adversary_fixture.py", "role_matrix_fixture.py", "network_faults.py"]:
+            helper = Path(__file__).with_name(name)
+            artifacts[str(helper)] = digest(helper)
     if args.role_matrix is not None:
         role_helper = Path(__file__).with_name("role_matrix_fixture.py")
         artifacts[str(role_helper)] = digest(role_helper)
