@@ -369,6 +369,7 @@ impl PqCommittee {
             simplex::provision_test_validator_namespace(&runtime, std::path::Path::new(&db_path))?;
         }
         let sink: Arc<dyn DurableFinalitySink> = Arc::new(ListenerSink {
+            runtime: runtime.clone(),
             listener: listener.clone(),
             delivered: self.ledgers[index].clone(),
             gate: self.gates[index].clone(),
@@ -390,37 +391,59 @@ impl PqCommittee {
 }
 
 /// Durable finality goes through the session's sink rather than the listener.
-/// This sink hands each staged finalization to the test listener exactly as a
-/// finalized-block notification and confirms it durable.
+///
+/// A live authenticated session hands every Final (and every shard Approval)
+/// to `accept_draft`, the node's acceptance entry, and only resolves its
+/// finality intent once that acceptance completes. This sink mirrors the
+/// production node path: it authenticates the certificate against the
+/// session runtime exactly as the node's publication worker does, records the
+/// block in a node ledger that deduplicates repeated hand-offs, hands the first
+/// acceptance to the test listener as a finalized-block notification, and
+/// completes through the node's acceptance gate.
 struct ListenerSink {
+    runtime: Arc<AuthenticatedSessionRuntime>,
     listener: Weak<dyn SessionListener + Send + Sync>,
-    /// A node ledger records each finalized block once; a source may stage the
-    /// same block again while an earlier completion is still in flight.
+    /// A node ledger records each finalized block once; a source may hand the
+    /// same block over again while an earlier completion is still in flight.
     delivered: Arc<std::sync::Mutex<std::collections::HashSet<BlockIdExt>>>,
     gate: Arc<FinalityGate>,
 }
 
-impl DurableFinalitySink for ListenerSink {
-    /// The finalization was handed to the listener when it was staged, which is
-    /// this test node's acceptance.
-    fn await_accepted(
-        &self,
-        _request: consensus_common::finality_delivery::CanonicalFinalityRequest,
-        completion: Box<dyn FnOnce(Result<()>) + Send>,
-    ) -> Result<()> {
-        self.gate.complete(Box::new(move || completion(Ok(()))));
+impl ListenerSink {
+    /// Authenticate the certificate the way the node does before it accepts a
+    /// block: a Final carrier must verify as final votes, an Approval as
+    /// approval votes, both against the governing PQ committee of the runtime
+    /// and bound to this exact block identity.
+    fn authenticate(&self, draft: &FinalizedDeliveryDraft) -> Result<()> {
+        if draft.block_id.shard() != self.runtime.shard() {
+            rtos_block::fail!("Finality belongs to another shard");
+        }
+        let verifier = self
+            .runtime
+            .pq_context()
+            .ok_or_else(|| rtos_block::error!("Finality without PQ context"))?
+            .for_block(draft.block_id.clone())?;
+        match &draft.finality {
+            consensus_common::SessionFinality::Carrier(
+                rtos_block::BlockSignaturesVariant::SimplexPq(carrier),
+            ) => {
+                verifier.verify_final(carrier)?;
+            }
+            consensus_common::SessionFinality::PqApproval(approval) => {
+                verifier.verify_approval(approval)?;
+            }
+            consensus_common::SessionFinality::Carrier(_) => {
+                rtos_block::fail!("Finality requires a PQ carrier")
+            }
+        }
         Ok(())
     }
 
-    fn stage(
-        &self,
-        draft: FinalizedDeliveryDraft,
-        completion: FinalizedDeliveryCompletion,
-    ) -> Result<()> {
-        let record = UInt256::calc_file_hash(&draft.block_id.root_hash().as_slice()[..]);
+    /// Record the block in the node ledger and notify the listener once.
+    fn accept(&self, draft: FinalizedDeliveryDraft) {
         let first = self.delivered.lock().unwrap().insert(draft.block_id.clone());
         if !first {
-            log::info!("test sink: block {} already delivered", draft.block_id);
+            log::info!("test sink: block {} already accepted", draft.block_id);
         } else if let Some(listener) = self.listener.upgrade() {
             listener.on_block_finalized(
                 draft.block_id.clone(),
@@ -433,6 +456,54 @@ impl DurableFinalitySink for ListenerSink {
             );
         }
         self.gate.staged.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl DurableFinalitySink for ListenerSink {
+    /// The live acceptance entry. An admitted request is always completed once,
+    /// with the authentication error if the certificate does not verify.
+    fn accept_draft(
+        &self,
+        draft: FinalizedDeliveryDraft,
+        completion: Box<dyn FnOnce(Result<()>) + Send>,
+    ) -> Result<()> {
+        if let Err(error) = self.authenticate(&draft) {
+            log::error!("test sink: rejected finality for {}: {error}", draft.block_id);
+            self.gate.complete(Box::new(move || completion(Err(error))));
+            return Ok(());
+        }
+        self.accept(draft);
+        self.gate.complete(Box::new(move || completion(Ok(()))));
+        Ok(())
+    }
+
+    /// Waiting for a block this node already accepted completes once the
+    /// acceptance gate lets completions through; an unknown block is refused.
+    fn await_accepted(
+        &self,
+        request: consensus_common::finality_delivery::CanonicalFinalityRequest,
+        completion: Box<dyn FnOnce(Result<()>) + Send>,
+    ) -> Result<()> {
+        let accepted = self.delivered.lock().unwrap().contains(&request.block_id);
+        let result = if accepted {
+            Ok(())
+        } else {
+            Err(rtos_block::error!("Block {} has not been accepted", request.block_id))
+        };
+        self.gate.complete(Box::new(move || completion(result)));
+        Ok(())
+    }
+
+    /// Propagation custody: a retained draft is durable at the node, which
+    /// goes on to accept it, so it enters the same authenticated ledger.
+    fn stage(
+        &self,
+        draft: FinalizedDeliveryDraft,
+        completion: FinalizedDeliveryCompletion,
+    ) -> Result<()> {
+        self.authenticate(&draft)?;
+        let record = UInt256::calc_file_hash(&draft.block_id.root_hash().as_slice()[..]);
+        self.accept(draft);
         self.gate.complete(Box::new(move || completion(Ok(record))));
         Ok(())
     }
