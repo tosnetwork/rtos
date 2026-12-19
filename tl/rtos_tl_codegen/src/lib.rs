@@ -612,6 +612,11 @@ pub struct Config {
     need_determiner: HashSet<String>,
     replace_with_bytes: HashSet<String>,
     additional_derives: HashMap<String, Vec<String>>,
+    /// TL constructors that carry secret key material. Their `Debug` prints
+    /// the constructor name only, so logging a query, answer or enum that
+    /// holds one never prints the key.
+    #[serde(default)]
+    redacted_debug: HashSet<String>,
 }
 
 #[derive(Debug)]
@@ -1481,19 +1486,39 @@ impl Constructor<TypeIR, FieldIR> {
         matched: &str,
     ) -> TokenStream {
         let doc = self.as_struct_doc(matched);
-        let derives =
-            gen_derives(config, quote! { Debug, Default, Clone, PartialEq }, name.to_string());
+        let redacted = config
+            .as_ref()
+            .is_some_and(|config| config.redacted_debug.contains(&self.original_variant));
+        let base_derives = if redacted {
+            quote! { Default, Clone, PartialEq }
+        } else {
+            quote! { Debug, Default, Clone, PartialEq }
+        };
+        let derives = gen_derives(config, base_derives, name.to_string());
         let impl_generics = self.impl_generics();
         let fields = match self.original_variant.as_str() {
             "rldp.messagePart" | "rldp2.messagePart" => quote! { (pub crate::RldpChunk); },
             _ => self.fields_tokens(quote! {pub}, quote! {;}),
         };
         let signing_trait_impl = self.as_signing_trait_impl();
+        let redacted_debug = if redacted {
+            let shown = format!("{} {{ <redacted> }}", self.original_variant);
+            quote! {
+                impl #impl_generics std::fmt::Debug for #name #impl_generics {
+                    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str(#shown)
+                    }
+                }
+            }
+        } else {
+            quote! {}
+        };
         quote! {
             #[derive(#derives)]
             #[doc = #doc]
             pub struct #name #impl_generics #fields
             impl Eq for #name {}
+            #redacted_debug
             #signing_trait_impl
         }
     }

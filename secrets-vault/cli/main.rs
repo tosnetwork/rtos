@@ -62,8 +62,10 @@ enum Commands {
         #[arg(long)]
         overwrite: bool,
 
-        #[arg(long, required = true, value_parser = parse_hex_bytes, action = clap::ArgAction::Set)]
-        data: HexBytes,
+        /// File holding the secret as hex, or `-` for standard input. Secret
+        /// bytes are never accepted on the command line.
+        #[arg(long, required = true)]
+        data_file: String,
     },
     Generate {
         #[arg(long, required = true)]
@@ -121,7 +123,7 @@ async fn main() {
         Commands::Init {} => init::execute().await,
         Commands::List { full, show_private } => list::execute(full, show_private).await,
         Commands::Delete { secret_ids } => delete::execute(&secret_ids).await,
-        Commands::Import { secret_id, algorithm, extractable, overwrite, data } => {
+        Commands::Import { secret_id, algorithm, extractable, overwrite, data_file } => {
             let algo: Algorithm = match algorithm.parse() {
                 Ok(algo) => algo,
                 Err(e) => {
@@ -130,7 +132,12 @@ async fn main() {
                 }
             };
 
-            import::execute(&secret_id, data.0.as_slice(), algo, extractable, overwrite).await
+            match utils::read_hex_secret_input(&data_file) {
+                Ok(data) => {
+                    import::execute(&secret_id, data.as_slice(), algo, extractable, overwrite).await
+                }
+                Err(e) => Err(e),
+            }
         }
         Commands::Generate { secret_id, algorithm, extractable } => {
             let algo: Algorithm = match algorithm.parse() {
@@ -165,5 +172,36 @@ async fn main() {
     if let Err(e) = result {
         eprintln!("{} {}", "Error:".red().bold(), e);
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Secret bytes are refused on the command line and read from a file.
+    #[test]
+    fn import_refuses_secret_bytes_on_argv_and_reads_a_file() {
+        let hex = "0707070707070707070707070707070707070707070707070707070707070707";
+        let refused = Cli::try_parse_from(["vault", "import", "--secret-id", "s", "--data", hex]);
+        match refused {
+            Err(error) => assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument),
+            Ok(_) => panic!("import accepted secret bytes on the command line"),
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("secret.hex");
+        std::fs::write(&path, format!("{hex}\n")).unwrap();
+        let path = path.to_str().unwrap();
+        let cli = Cli::try_parse_from(["vault", "import", "--secret-id", "s", "--data-file", path])
+            .unwrap();
+        let Commands::Import { data_file, .. } = cli.command else {
+            panic!("parsed another command");
+        };
+        assert_eq!(utils::read_hex_secret_input(&data_file).unwrap().as_slice(), [7u8; 32]);
+        std::fs::write(directory.path().join("bad"), "zz").unwrap();
+        let error = utils::read_hex_secret_input(directory.path().join("bad").to_str().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not hex") && !error.contains("zz"), "{error}");
     }
 }

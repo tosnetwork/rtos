@@ -30,8 +30,10 @@ pub enum TonHttpApiAction {
 pub struct TonHttpApiSetCmd {
     #[arg(short = 'e', long = "endpoint", help = "TOS HTTP API endpoint")]
     endpoint: String,
-    #[arg(short = 'k', long = "api-key")]
-    api_key: Option<String>,
+    /// File holding the API key, or `-` for standard input. An API key is
+    /// never accepted on the command line.
+    #[arg(short = 'k', long = "api-key-file")]
+    api_key_file: Option<String>,
 }
 
 #[derive(clap::Args, Clone)]
@@ -39,10 +41,11 @@ pub struct TonHttpApiSetCmd {
 pub struct TonHttpApiAddCmd {
     #[arg(short = 'e', long = "endpoint", required = true, help = "TOS HTTP API endpoint")]
     endpoints: Vec<String>,
-    /// Per-endpoint API key applied to all URLs in this invocation.
-    /// When omitted, the endpoints inherit the global api_key.
-    #[arg(short = 'k', long = "api-key")]
-    api_key: Option<String>,
+    /// File (or `-` for standard input) holding a per-endpoint API key applied
+    /// to all URLs in this invocation. When omitted, the endpoints inherit the
+    /// global api_key. An API key is never accepted on the command line.
+    #[arg(short = 'k', long = "api-key-file")]
+    api_key_file: Option<String>,
 }
 
 impl TonHttpApiCmd {
@@ -87,9 +90,14 @@ impl TonHttpApiSetCmd {
         config_path: Option<&str>,
     ) -> anyhow::Result<()> {
         let base_url = resolve_service_url(url, config_path)?;
+        let api_key = self
+            .api_key_file
+            .as_deref()
+            .map(|path| super::utils::read_secret_input(path, "API key"))
+            .transpose()?;
         let body = TonHttpApiBody {
             urls: vec![self.endpoint.as_str()],
-            api_key: self.api_key.as_deref(),
+            api_key: api_key.as_deref(),
             append: false,
         };
         let resp = api_post(&base_url, "/v1/ton-http-api", token, &body).await?;
@@ -105,9 +113,14 @@ impl TonHttpApiAddCmd {
         config_path: Option<&str>,
     ) -> anyhow::Result<()> {
         let base_url = resolve_service_url(url, config_path)?;
+        let api_key = self
+            .api_key_file
+            .as_deref()
+            .map(|path| super::utils::read_secret_input(path, "API key"))
+            .transpose()?;
         let body = TonHttpApiBody {
             urls: self.endpoints.iter().map(|s| s.as_str()).collect(),
-            api_key: self.api_key.as_deref(),
+            api_key: api_key.as_deref(),
             append: true,
         };
         let resp = api_post(&base_url, "/v1/ton-http-api", token, &body).await?;

@@ -1,10 +1,16 @@
 """Private observer receipts and the declared profile boundary."""
 import base64
 import json
-from pathlib import Path
 import unittest
+from pathlib import Path
 
-from private_observer import complete, member_receipt
+from private_observer import (
+    attribute_deliveries,
+    complete,
+    member_receipt,
+    native_complete,
+    native_member_receipt,
+)
 from quorum_profile import matrix_committee_size, private_observer_plan
 
 PLAN = {'min_observed_workchain_blocks': 2}
@@ -99,6 +105,127 @@ class PrivateObserverTests(unittest.TestCase):
             member_receipt(3, LOG, signed, [check(1)], OBSERVER_ID)
         with self.assertRaisesRegex(ValueError, 'created a block'):
             member_receipt(3, LOG, PREPARED, [check(1, creator=OBSERVER_ID)], OBSERVER_ID)
+
+    def test_deliveries_are_attributed_to_their_signers(self):
+        rust = [('Plumtree overlay MC published 700 bytes as source R1\n'
+                 'Plumtree overlay WC published 900 bytes as source R2\n'),
+                'Plumtree overlay MC published 700 bytes as source R3\n']
+        follower = ('Plumtree overlay MC delivered 700 bytes from source R1\n'
+                    'Plumtree overlay WC delivered 900 bytes from source R2\n'
+                    'Plumtree overlay MC delivered 700 bytes from source N1\n'
+                    'Plumtree overlay WC delivered 700 bytes from source N1\n'
+                    'Plumtree overlay WC delivered 700 bytes from source N2\n')
+        receipt = attribute_deliveries(follower, rust, 1)
+        self.assertEqual((receipt['rust'], receipt['native'], receipt['unattributed']), (2, 3, 0))
+        self.assertEqual(receipt['sources']['N1'], {
+            'origin': 'native', 'deliveries': 2, 'overlays': ['MC', 'WC']})
+        self.assertEqual(receipt['rust_published_sources'], 3)
+        # Without native validators, a source no Rust node published is unknown.
+        receipt = attribute_deliveries(follower, rust, 0)
+        self.assertEqual((receipt['rust'], receipt['native'], receipt['unattributed']), (2, 0, 3))
+        # More native-looking sources than one native validator signs with.
+        extra = follower + 'Plumtree overlay MC delivered 1 bytes from source N3\n'
+        self.assertEqual(attribute_deliveries(extra, rust, 1)['unattributed'], 4)
+        # The follower's own publications are never credited to a validator.
+        own = follower + 'Plumtree overlay MC published 700 bytes as source N2\n'
+        receipt = attribute_deliveries(own, rust, 1)
+        self.assertEqual(receipt['sources']['N2']['origin'], 'unattributed')
+        # Without Rust publication logs every Rust delivery would be miscounted.
+        self.assertEqual(attribute_deliveries(follower, [], 1)['unattributed'], 5)
+
+    def test_native_observer_accepts_rust_led_blocks(self):
+        session = 'cd' * 32
+        session_id = base64.b64encode(bytes.fromhex(session)).decode()
+        dirs = [f'consensus.0.9223372036854775808.1.{session.upper()}.observer.KEY=',
+                'consensus.-1.9223372036854775808.0.' + 'EF' * 32]
+
+        def logs(idx, slots):
+            events = [{'event': {'@type': 'consensus.stats.id', 'idx': idx,
+                                 'total_validators': 3, 'slots_per_leader_window': 4}}]
+            events += [{'event': {'@type': 'consensus.stats.blockAccepted',
+                                  'id': {'slot': slot, 'hash': 'H'}}} for slot in slots]
+            other = {'@type': 'consensus.stats.events', 'id': 'other', 'events': events}
+            return (json.dumps({'@type': 'consensus.stats.events', 'id': session_id,
+                                'events': events}) + '\n' + json.dumps(other) + '\nnot json\n')
+
+        rust = {2: f'Session {session} creating SessionDescription: nodes=3, local_idx=v001\n',
+                3: f'Session {session} creating SessionDescription: nodes=3, local_idx=v000\n'}
+        # Slots 0-3 lead index 0 (member 3), 4-7 index 1 (member 2), 8-11 index 2.
+        receipt = native_member_receipt(1, dirs, logs(-1, [0, 1, 5, 9, 12]), rust)
+        entry = receipt['observer_sessions']['1']
+        self.assertEqual(entry['accepted_blocks'], 5)
+        self.assertEqual(entry['accepted_by_leader'], {
+            '0': {'blocks': 3, 'member': 3}, '1': {'blocks': 1, 'member': 2},
+            '2': {'blocks': 1, 'member': None}})
+        self.assertEqual(entry['rust_led_blocks'], 4)
+        self.assertTrue(native_complete(receipt, PLAN))
+        # Blocks led only by the native member do not close the loop.
+        self.assertFalse(native_complete(native_member_receipt(1, dirs, logs(-1, [8, 9]), rust), PLAN))
+        # Without Rust committee indexes no block counts as Rust-led.
+        self.assertFalse(native_complete(native_member_receipt(1, dirs, logs(-1, [0, 1]), {}), PLAN))
+        # No observer directory, no receipt; a signing index is refused.
+        self.assertIsNone(native_member_receipt(1, dirs[1:], logs(-1, [0]), rust))
+        self.assertFalse(native_complete(None, PLAN))
+        with self.assertRaisesRegex(ValueError, 'signs in a session it observes'):
+            native_member_receipt(1, dirs, logs(2, [0]), rust)
+
+    def test_follower_and_native_receipts_gate_the_run(self):
+        from mixed_matrix import attributed_follower, complete_observer
+
+        def follower(rust, native, unattributed):
+            return {'attribution': {'rust': rust, 'native': native, 'unattributed': unattributed}}
+
+        self.assertTrue(attributed_follower(follower(3, 2, 0), 1))
+        self.assertTrue(attributed_follower(follower(3, 0, 0), 0))
+        self.assertFalse(attributed_follower(follower(3, 2, 1), 1))
+        self.assertFalse(attributed_follower(follower(0, 2, 0), 1))
+        self.assertFalse(attributed_follower(follower(3, 0, 0), 1))
+        native = {'language': 'cpp', 'observer_sessions': {'1': {'rust_led_blocks': 2}}}
+        self.assertTrue(complete_observer(native, PLAN))
+        native['observer_sessions']['1']['rust_led_blocks'] = 1
+        self.assertFalse(complete_observer(native, PLAN))
+
+    def test_follower_meets_validators_at_any_sampled_head(self):
+        import tempfile
+
+        import mixed_matrix
+
+        def block(seqno):
+            return {'workchain': -1, 'shard': str(-(1 << 63)), 'seqno': seqno,
+                    'root_hash': f'R{seqno}', 'file_hash': f'F{seqno}'}
+
+        def info(seqno, state=None):
+            return {'last': block(seqno), 'state_root_hash': state or f'S{seqno}'}
+
+        heads = []
+        original = mixed_matrix.rpc
+        mixed_matrix.rpc = lambda endpoint, method: heads.pop(0)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                follower = {'directory': Path(directory), 'endpoint': 'follower'}
+                (follower['directory'] / 'node.log').write_text(
+                    'Plumtree overlay MC delivered 7 bytes from source R1\n')
+                rust = [{'directory': follower['directory']}]
+                validators = [{mixed_matrix.identity(block(s)): info(s) for s in (3, 6)},
+                              {mixed_matrix.identity(block(s)): info(s) for s in (3, 7)}]
+                heads[:] = [info(5), info(3), info(8), info(6, 'other')]
+                receipt = mixed_matrix.follower_receipt(follower, validators, rust, 0)
+                self.assertFalse(receipt['common_masterchain_block'])
+                receipt = mixed_matrix.follower_receipt(follower, validators, rust, 0)
+                self.assertEqual(receipt['common_masterchain_seqno'], 3)
+                # Now ahead of every validator sample, the follower still met
+                # them at MC3.
+                receipt = mixed_matrix.follower_receipt(follower, validators, rust, 0)
+                self.assertEqual(receipt['masterchain_seqno'], 8)
+                self.assertEqual(receipt['common_masterchain_seqno'], 3)
+                self.assertTrue(receipt['common_masterchain_block'])
+                # A block every validator saw, with another state root, does not count.
+                fresh = {'directory': follower['directory'], 'endpoint': 'follower'}
+                validators = [{mixed_matrix.identity(block(6)): info(6)}] * 2
+                receipt = mixed_matrix.follower_receipt(fresh, validators, rust, 0)
+                self.assertIsNone(receipt['common_masterchain_seqno'])
+        finally:
+            mixed_matrix.rpc = original
 
     def test_committed_profile_is_frozen_and_declared(self):
         value = json.loads(Path(__file__).with_name('testnet-v17-private-observer.json').read_text())

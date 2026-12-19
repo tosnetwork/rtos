@@ -22,9 +22,10 @@ so the `rtos` crate's `default` set applies: `telemetry`, `jemalloc`, and the
 dependency feature `rtos_block/export_key`, which lets the node read private
 key bytes out of its key ring for the vault and the key-export control queries.
 
-`validator_session/export_key` is not in the release set. With it, a node
-logging at debug level writes each validator session's expanded private key to
-the log; the release set used to include it and no longer does.
+`validator_session` no longer has an `export_key` feature. It used to make a
+node logging at debug level write each validator session's expanded private
+key to the log; the session key is now never logged in any build, and
+`docs/key-material.md` records the guard that keeps it so.
 
 ## Features of the `rtos` crate
 
