@@ -83,6 +83,10 @@ mod merkle_consumer_ledger_tests;
 mod history_authority_ledger_tests;
 
 #[cfg(test)]
+#[path = "tests/test_capability_source_ledger.rs"]
+mod capability_source_ledger_tests;
+
+#[cfg(test)]
 #[path = "tests/test_panic_free_defaults.rs"]
 mod panic_free_defaults_tests;
 
