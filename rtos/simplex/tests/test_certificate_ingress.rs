@@ -394,8 +394,10 @@ fn refused_certificate_variants_are_refused_at_live_ingress() {
     for (name, cert) in &variants {
         let refused = REFUSED.load(Ordering::SeqCst);
         send(cert);
+        // A verified variant ends the wait at once and fails below.
         wait_until(&format!("both nodes to refuse {name}"), Duration::from_secs(10), || {
             REFUSED.load(Ordering::SeqCst) >= refused + RUNNING.len()
+                || VERIFIED.load(Ordering::SeqCst) > 0
         });
         assert_eq!(VERIFIED.load(Ordering::SeqCst), 0, "{name} was verified");
     }
