@@ -678,7 +678,7 @@ fn receiver_and_consumers_verify_the_same_preimage_and_context() {
         utils,
     };
     use rtos_api::{ton::consensus::simplex::vote::Vote as TlVote, IntoBoxed};
-    use rtos_block::{Ed25519KeyOption, KeyOption, ValidatorDescr, ZeroizingBytes};
+    use rtos_block::{Ed25519KeyOption, ValidatorDescr, ZeroizingBytes};
 
     let data: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../pq-consensus/src/testdata/signing-domains.json"
