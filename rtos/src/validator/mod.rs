@@ -35,6 +35,9 @@ pub(crate) mod retired_session_service;
 pub mod retirement_preparation;
 pub(crate) mod session_publication;
 pub mod state_resolver_cache;
+#[cfg(test)]
+#[path = "../tests/test_target_network.rs"]
+mod target_network_tests;
 mod transaction_config;
 pub(crate) mod validator_cleanup_gc;
 pub(crate) use session_publication::recover_retained_finality;
