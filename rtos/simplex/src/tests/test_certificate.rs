@@ -609,3 +609,68 @@ fn test_certificate_structural_and_weight_checks_precede_signatures_like_cpp() {
         );
     }
 }
+
+/// Real-ingress order for a received certificate: signer set and weight are
+/// decided before any signature is verified. Every fixture below carries only
+/// invalid signatures, so a verification would report "Invalid vote
+/// signature"; the reported reason shows that none ran.
+#[test]
+fn test_received_certificate_checks_weight_and_signers_before_verification() {
+    let (description, _) = create_test_session_desc(4);
+    let session = create_test_session_id();
+    let vote = create_test_vote(5);
+    for (indices, expected) in [
+        (vec![0], "Not enough signatures"),
+        (vec![0, 1], "Not enough signatures"),
+        (vec![0, 1, 1], "Duplicate validator index"),
+        (vec![0, 1, 4], "Invalid validator index"),
+        (vec![0, 1, 2], "Invalid vote signature"),
+    ] {
+        let signatures = indices
+            .into_iter()
+            .map(|index| VoteSignature::new(ValidatorIndex::new(index), vec![0; 64]))
+            .collect();
+        let certificate: NotarCert = Certificate::new(vote.clone(), signatures);
+        let error = Certificate::<Vote>::from_tl(
+            &certificate.to_tl().expect("to_tl failed"),
+            &description,
+            &session,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(expected), "expected {expected}, got {error}");
+    }
+}
+
+/// A signer set just below the threshold on a large committee is refused
+/// without any verification: far cheaper than verifying the same set.
+#[test]
+fn test_underweight_certificate_costs_no_verification() {
+    let count = 300;
+    let (description, keys) = create_test_session_desc(count);
+    let session = create_test_session_id();
+    let vote = create_test_vote(6);
+    let signed = |take: usize| -> NotarCert {
+        let signatures = keys
+            .iter()
+            .take(take)
+            .enumerate()
+            .map(|(i, key)| {
+                let signed = sign_vote(&Vote::Notarize(vote.clone()), &session, key).expect("sign");
+                VoteSignature::new(ValidatorIndex::new(i as u32), signed.signature().to_vec())
+            })
+            .collect();
+        Certificate::new(vote.clone(), signatures)
+    };
+    let below = signed(count * 2 / 3 - 1).to_tl().expect("to_tl failed");
+    let quorum = signed(count * 2 / 3).to_tl().expect("to_tl failed");
+    let start = std::time::Instant::now();
+    let error = Certificate::<Vote>::from_tl(&below, &description, &session).unwrap_err();
+    let refused = start.elapsed();
+    assert!(error.to_string().contains("Not enough signatures"), "{error}");
+    let start = std::time::Instant::now();
+    Certificate::<Vote>::from_tl(&quorum, &description, &session).expect("quorum accepted");
+    let verified = start.elapsed();
+    println!("underweight refused in {refused:?}; quorum verified in {verified:?}");
+    assert!(refused * 20 < verified, "refused {refused:?}, verified {verified:?}");
+}

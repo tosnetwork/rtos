@@ -734,7 +734,7 @@ async fn adnl_owned_pipeline_panic_returns_worker_and_processing_counts() {
         loop {
             tokio::select! {
                 _ = server.tasks.cancelled() => break,
-                packet = socket.recv(&mut bytes) => { pipeline.put(bytes[..packet.unwrap()].to_vec()); }
+                packet = socket.recv(&mut bytes) => { pipeline.put(bytes[..packet.unwrap()].to_vec(), None); }
             }
         }
     }).await;

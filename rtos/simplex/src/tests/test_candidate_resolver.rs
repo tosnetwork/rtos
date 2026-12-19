@@ -1211,3 +1211,39 @@ fn test_validate_repair_notar_signature_set_rejects_wrong_tl_type() {
         "unexpected error: {err}",
     );
 }
+
+/// A repair notarisation set below the threshold is refused before any of
+/// its signatures is verified: all its signatures are invalid, yet the
+/// reason is the weight. So are a signer outside the set and a repeated one.
+#[test]
+fn test_repair_notar_set_checks_weight_and_signers_before_verification() {
+    let (session_id, sources, keys) = build_repair_validator_set(4, 100);
+    let slot = SlotIndex::new(16);
+    let block_hash = UInt256::from_slice(&[0x99; 32]);
+    let vote = NotarizeVote { slot, block_hash: block_hash.clone() };
+    // Signatures by validator 3's key under other indices: all invalid.
+    let wrong = |indices: &[u32]| -> Vec<u8> {
+        let signing: Vec<(u32, &crate::PrivateKey)> =
+            indices.iter().map(|index| (*index, &keys[3])).collect();
+        build_notar_signature_set_bytes(&session_id, &vote, &signing)
+    };
+    for (indices, expected) in [
+        (&[0, 1][..], "insufficient weight"),
+        (&[0, 1, 1][..], "duplicate validator index"),
+        (&[0, 1, 7][..], "invalid validator index"),
+        (&[0, 1, 2, 2, 1][..], "5 signatures for 4 validators"),
+        (&[0, 1, 2][..], "invalid signature"),
+    ] {
+        let err = super::ReceiverImpl::validate_repair_notar_signature_set(
+            rtos_api::WireProfile::Legacy,
+            &session_id,
+            &sources,
+            1 << 24,
+            slot,
+            &block_hash,
+            &wrong(indices),
+        )
+        .expect_err("refused");
+        assert!(err.contains(expected), "{indices:?}: expected {expected}, got {err}");
+    }
+}

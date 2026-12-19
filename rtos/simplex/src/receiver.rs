@@ -4485,27 +4485,38 @@ impl ReceiverImpl {
         }
         let threshold = crate::utils::threshold_66(total_weight);
 
-        for tl_sig in tl_sigs.votes().iter() {
+        let votes = tl_sigs.votes();
+        if votes.len() > num_validators {
+            return Err(format!("{} signatures for {num_validators} validators", votes.len()));
+        }
+        // Signer set and weight before any signature is verified: a set that
+        // cannot reach the threshold costs no verification. The verdict is
+        // the same as verifying first.
+        let mut checked = Vec::with_capacity(votes.len());
+        for tl_sig in votes.iter() {
             let sig = VoteSignature::from_tl(tl_sig);
             let idx = sig.validator_idx.value();
-            if idx as usize >= num_validators {
+            let (Some(seen), Some(src)) = (voted.get_mut(idx as usize), sources.get(idx as usize))
+            else {
                 return Err(format!(
                     "invalid validator index {idx} (num_validators={num_validators})",
                 ));
-            }
-            if voted[idx as usize] {
+            };
+            if *seen {
                 return Err(format!("duplicate validator index {idx}"));
             }
-            voted[idx as usize] = true;
-            let src = &sources[idx as usize];
-            if src.public_key.verify_simplex(&signed, &sig.signature).is_err() {
-                return Err(format!("invalid signature for validator {idx}"));
-            }
+            *seen = true;
             voted_weight = voted_weight.saturating_add(src.weight);
+            checked.push((src, idx, sig));
         }
 
         if voted_weight < threshold {
             return Err(format!("insufficient weight {voted_weight} < threshold {threshold}",));
+        }
+        for (src, idx, sig) in checked {
+            if src.public_key.verify_simplex(&signed, &sig.signature).is_err() {
+                return Err(format!("invalid signature for validator {idx}"));
+            }
         }
         Ok(())
     }

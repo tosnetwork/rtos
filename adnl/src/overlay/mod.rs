@@ -622,6 +622,8 @@ declare_counted!(
         nodes: lockfree::map::Map<Arc<KeyId>, NodeObject>,
         overlay_id: Arc<OverlayShortId>,
         owned_broadcasts: lockfree::map::Map<BroadcastId, OwnedBroadcast>,
+        // FEC broadcasts being decoded, per source and in total
+        fec_receives: Arc<broadcast::FecReceiveLedger>,
         plumtree: OnceLock<PlumtreeTransport>,
         // Configured overlay.node member flags of this node, and the flags
         // assumed for a permanent member that has not advertised itself
@@ -3098,6 +3100,7 @@ impl OverlayNode {
             overlay_id: params.overlay_id.clone(),
             overlay_type,
             owned_broadcasts: lockfree::map::Map::new(),
+            fec_receives: Arc::new(broadcast::FecReceiveLedger::default()),
             plumtree: OnceLock::new(),
             member_flags: AtomicU32::new(0),
             permanent_member_flags: AtomicU32::new(0),
