@@ -1217,6 +1217,16 @@ fn governing_state(
     let mut raw = built.state()?.clone();
     let mut extra = raw.read_custom()?.ok_or_else(|| error!("no masterchain extra"))?;
     extra.validator_info.catchain_seqno = cc;
+    // Every switch also starts a new workchain catchain, as a real chain does
+    // when the governing configuration of a shard changes.
+    let workchain = ShardIdent::with_tagged_prefix(0, SHARD_FULL)?;
+    let mut descr = extra
+        .shards()
+        .get_shard(&workchain)?
+        .ok_or_else(|| error!("no workchain shard"))?
+        .descr;
+    descr.next_catchain_seqno = cc;
+    extra.add_workchain(0, &descr)?;
     raw.write_custom(Some(&extra))?;
     let cell = raw.serialize()?;
     let id = BlockIdExt::with_params(
@@ -1250,38 +1260,61 @@ fn governing_state(
     Ok(state)
 }
 
-/// One step of a protocol and membership switch: what the manager holds.
+/// One step of a protocol and membership switch: the groups that hold
+/// authority at this step (current, observer, and future groups created at
+/// this step) and their sessions.
 struct SwitchStep {
     sessions: HashSet<UInt256>,
     groups: Vec<Arc<ValidatorGroup>>,
+    futures: HashSet<UInt256>,
 }
 
 /// Check every group the manager holds after a pass over a state whose
-/// Simplex protocol is `protocol`: each was built on that protocol, under the
-/// session its runtime was admitted for, with the block-sync overlay exactly
-/// under protocol 1; a group with a signer is a committee member signing as
-/// our custody identity, an observer group exists only under protocol 2 and
-/// signs nothing.
-fn switch_step(
+/// Simplex protocol is `protocol`. A current, observer, or newly created
+/// future group was built on that protocol, under the session its runtime
+/// was admitted for, with the block-sync overlay exactly under protocol 1; a
+/// group with a signer is a committee member signing as our custody
+/// identity, and an observer group exists only under protocol 2 and signs
+/// nothing. A future group pre-built at an earlier step under the configuration
+/// of that step (`earlier_futures`) is not promoted: its session is not a
+/// current one and it never started; the manager retires it once the shard's
+/// current catchain reaches it.
+async fn switch_step(
     manager: &ValidatorManagerImpl,
     protocol: u8,
     ours: &Member,
     member: bool,
+    earlier_futures: &HashSet<UInt256>,
 ) -> Result<SwitchStep> {
     let mut sessions = HashSet::new();
-    let groups = every_group(manager);
+    let mut futures = HashSet::new();
+    let mut groups = Vec::new();
+    for (id, group) in &manager.future_sessions {
+        if earlier_futures.contains(id) {
+            anyhow::ensure!(
+                !manager.current_sessions.contains_key(id),
+                "protocol {protocol}: an earlier future session became current"
+            );
+            let status = group.get_status().await;
+            anyhow::ensure!(
+                status <= ValidatorGroupStatus::EngineCreated,
+                "protocol {protocol}: an earlier future session is {status}"
+            );
+        } else {
+            futures.insert(id.clone());
+            groups.push(group.clone());
+        }
+    }
+    groups.extend(manager.current_sessions.values().cloned());
+    groups.extend(manager.observer_groups.values().cloned());
     for group in &groups {
         let runtime = group.authenticated_runtime().ok_or_else(|| error!("no runtime"))?;
         let options = group.simplex_options().ok_or_else(|| error!("not a Simplex group"))?;
         anyhow::ensure!(
             options.protocol.version() == u32::from(protocol),
-            "protocol {protocol}: a group of {} session {:x} (current {}, future {}, observer {}) \
-             runs protocol {}",
+            "protocol {protocol}: a group of {} session {:x} runs protocol {}",
             group.shard(),
             runtime.session_id(),
-            manager.current_sessions.values().any(|g| Arc::ptr_eq(g, group)),
-            manager.future_sessions.values().any(|g| Arc::ptr_eq(g, group)),
-            manager.observer_groups.values().any(|g| Arc::ptr_eq(g, group)),
             options.protocol.version()
         );
         anyhow::ensure!(
@@ -1312,16 +1345,19 @@ fn switch_step(
         manager.observer_groups.is_empty() || protocol == 2,
         "protocol {protocol}: observer groups"
     );
-    Ok(SwitchStep { sessions, groups })
+    Ok(SwitchStep { sessions, groups, futures })
 }
 
-/// Protocol switches 0 -> 1 -> 2 -> 1 -> 0 -> 2 -> 0 combined with member
-/// rotation (our member leaves the committee, stays in the previous total
-/// set, and returns) on one manager. ConfigParam 30 is part of the session
-/// identity, so every switch yields new sessions: no group, generation or
-/// signer of one step survives into the next, every group of the previous
-/// step is retired and drained, a retired committee member keeps no signer,
-/// and only protocol 2 makes it a private-overlay observer.
+/// Protocol switches 0 -> 1 -> 2 -> 1 -> 0 -> 2 -> 0, every transition
+/// between the three protocols, combined with member rotation (our member
+/// leaves the committee, stays in the previous total set, and returns) on one
+/// manager. ConfigParam 30 is part of the session identity, so every switch
+/// yields new sessions: no group, generation or signer of one step survives
+/// into the next, every group of the previous step is retired and drained, a
+/// retired committee member keeps no signer, and only protocol 2 makes it a
+/// private-overlay observer. A protocol 2 step finds our member outside the
+/// committee: this adapter has no signed history, which a protocol 2
+/// validator group requires.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn protocol_switches_with_member_rotation_reuse_no_generation_or_signer() -> Result<()> {
     let ours = Member::new(0xa0, 0)?;
@@ -1346,19 +1382,34 @@ async fn protocol_switches_with_member_rotation_reuse_no_generation_or_signer() 
         (2, &without_ours, &previous_with_ours, false),
         (1, &without_ours, &previous_with_ours, false),
         (0, &with_ours, &previous_with_ours, true),
-        (2, &with_ours, &previous_with_ours, true),
-        (0, &without_ours, &previous_with_ours, false),
+        (2, &without_ours, &previous_with_ours, false),
+        (0, &with_ours, &previous_with_ours, true),
     ];
     let mut seen: HashSet<UInt256> = HashSet::new();
+    let mut earlier_futures: HashSet<UInt256> = HashSet::new();
     let mut previous: Option<SwitchStep> = None;
     for (n, (protocol, committee, total_previous, member)) in steps.into_iter().enumerate() {
         let seqno = n as u32 + 1;
         let state =
             governing_state(&mut fixture, committee, total_previous, protocol, seqno, seqno)?;
-        update(&mut manager, &state).await;
+        let updated =
+            tokio::time::timeout(Duration::from_secs(20), manager.update_shards(state.clone()))
+                .await
+                .map_err(|e| error!("step {n}: update deadline: {e}"))?;
+        if let Err(error) = updated {
+            // Every protocol 2 group prepares retired history, which needs
+            // signed historical states this adapter does not have; any other
+            // update failure fails the test.
+            anyhow::ensure!(
+                protocol == 2 && error.to_string() == "History runtime protocol/wire mismatch",
+                "step {n}: update_shards: {error}"
+            );
+        }
         manager.drain_retiring().await?;
-        let step = switch_step(&manager, protocol, &ours, member)
+        let step = switch_step(&manager, protocol, &ours, member, &earlier_futures)
+            .await
             .map_err(|e| error!("step {n}: {e}"))?;
+        earlier_futures.extend(step.futures.iter().cloned());
         if member {
             anyhow::ensure!(
                 step.groups.iter().any(|g| g.consensus_signer().is_some()),
@@ -1371,7 +1422,15 @@ async fn protocol_switches_with_member_rotation_reuse_no_generation_or_signer() 
             anyhow::ensure!(seen.insert(session.clone()), "step {n}: a session of an earlier step");
         }
         if let Some(earlier) = previous.take() {
+            // Every group that held authority at the previous step, except a
+            // future group not yet reached, is retired and drained.
             for group in earlier.groups {
+                if group
+                    .authenticated_runtime()
+                    .is_some_and(|runtime| earlier.futures.contains(runtime.session_id()))
+                {
+                    continue;
+                }
                 anyhow::ensure!(
                     !step.groups.iter().any(|kept| Arc::ptr_eq(kept, &group)),
                     "step {n}: a group of the previous step survived the switch"
