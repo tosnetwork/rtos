@@ -2160,8 +2160,11 @@ fn pq_live_receiver_verifies_votes_and_serves_candidates() {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(receiver1.stats.broadcasts_received.load(Ordering::Relaxed), 1);
+        // A vote this source has not sent yet: a copy of its accepted skip vote
+        // is dropped as a duplicate before verification, as in the reference
+        // pool, whatever signature it carries.
         let TlVoteBoxed::Consensus_Simplex_Vote(mut invalid) = if wrong_member {
-            f::vote("skip", "skip", 1, f::CONTEXT)
+            f::vote("empty", "notarize", 1, f::CONTEXT)
         } else {
             f::vote("empty", "notarize", 0, f::CONTEXT)
         };
