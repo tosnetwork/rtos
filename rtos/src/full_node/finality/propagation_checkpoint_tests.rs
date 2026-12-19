@@ -49,8 +49,7 @@ async fn add_custom_overlay(engine: &Arc<Engine>) {
             adnl_id: UInt256::from(*key.id().data()),
             block_sender: Bool::BoolTrue,
             ..Default::default()
-        }]
-        .into(),
+        }],
         ..Default::default()
     };
     let router = engine.overlays_router().unwrap();

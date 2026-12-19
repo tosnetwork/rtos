@@ -27,6 +27,8 @@ pub mod shard_overlay_certificates;
 #[cfg(feature = "telemetry")]
 pub mod telemetry;
 
+#[cfg(test)]
+use rtos_api::WireProfile;
 use rtos_api::{
     pq_finality::PqNetworkSignatureSet,
     serialize_boxed,
@@ -41,7 +43,6 @@ use rtos_api::{
         },
         Bool,
     },
-    WireProfile,
 };
 use rtos_block::{
     boc_compression::boc_decompress, fail, lz4_compress, lz4_decompress, read_boc, BlockIdExt,
