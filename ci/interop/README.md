@@ -270,6 +270,22 @@ accepted block's slot gives its leader, and each Rust committee member logs
 its own index in the session. The receipt is complete when the native
 observer accepted at least two blocks led by Rust members.
 
+`testnet-v17-private-observer-rotation.json` is the same network with a
+60 s shard catchain lifetime, so workchain sessions rotate during the run and
+each one has its own observer. Besides everything above, the run (same
+command, `--cpp-count 1`, a longer `--timeout`) requires
+`observer-rotation.json` to show:
+
+- Rust observers that closed the loop in at least two distinct workchain
+  sessions;
+- a Rust member that closed an observer loop in session cc, logged that
+  observer's retirement, and accepted natively checked blocks of a later
+  session that it started as a validator or observer;
+- a Rust observer that the driver stopped by the stop signal right after it
+  first closed a loop and started again on the same database, which closed
+  an observer loop again after the restart (the driver writes a restart mark
+  into its log, and the receipt reads only the log after it).
+
 The node log keeps Plumtree deliveries, sends and local publications at debug
 level under the `plumtree` target. A delivery and a publication name the same
 source. A source that a Rust node published is Rust; the only other publishers

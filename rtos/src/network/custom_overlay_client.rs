@@ -11,8 +11,8 @@ use crate::{
     engine_traits::EngineOperations,
     network::{
         check_block_candidate_data, decompress_and_check_candidate_data,
-        decompress_and_check_candidate_data_v2, decompress_block_broadcast,
-        decompress_block_broadcast_v2, node_network::NodeNetwork, overlay_relay::BroadcastSource,
+        decompress_and_check_candidate_data_v2, node_network::NodeNetwork,
+        overlay_relay::BroadcastSource, removed_from_reference_schema,
     },
     types::owned_tasks::OwnedTasks,
 };
@@ -31,9 +31,7 @@ use rtos_api::{
     },
     BoxedSerialize, IntoBoxed,
 };
-use rtos_block::{
-    error, fail, AccountIdPrefixFull, BlockIdExt, KeyId, Result, ShardIdent, UInt256,
-};
+use rtos_block::{fail, AccountIdPrefixFull, BlockIdExt, KeyId, Result, ShardIdent, UInt256};
 use std::{
     collections::HashMap,
     sync::{
@@ -310,6 +308,15 @@ impl CustomOverlayClient {
             self.config.name,
             self.id
         );
+        if removed_from_reference_schema(&broadcast) {
+            log::debug!(
+                "Dropped a broadcast absent from the reference schema from {src} \
+                    in custom overlay \"{}\" {}",
+                self.config.name,
+                self.id
+            );
+            return Ok(());
+        }
         match broadcast {
             Broadcast::TonNode_BlockFinalityBroadcast(broadcast) => {
                 self.check_send_block_permission(src)?;
@@ -318,10 +325,6 @@ impl CustomOverlayClient {
                     .clone()
                     .process_block_finality_broadcast(broadcast, src.clone(), info.data.len())
                     .await?;
-            }
-            Broadcast::TonNode_BlockBroadcast(broadcast) => {
-                self.check_send_block_permission(src)?;
-                self.engine.clone().process_block_broadcast(broadcast, src.clone())
             }
             Broadcast::TonNode_ExternalMessageBroadcast(broadcast) => {
                 self.check_send_message_permission(src)?;
@@ -332,33 +335,10 @@ impl CustomOverlayClient {
                 self.config.name,
                 self.id
             ),
-            Broadcast::TonNode_NewShardBlockBroadcast(broadcast) => {
-                self.check_send_block_permission(src)?;
-                self.engine.clone().process_new_shard_block_broadcast(broadcast, src.clone())
-            }
-            Broadcast::TonNode_BlockBroadcastCompressed(broadcast) => {
-                self.check_send_block_permission(src)?;
-                let bb = decompress_block_broadcast(broadcast, self.stack.overlay.wire_profile())
-                    .map_err(|e| {
-                    error!(
-                        "Error decompressing block broadcast: \
-                        {e} in custom overlay \"{}\" {} from {src}",
-                        self.config.name, self.id
-                    )
-                })?;
-                self.engine.clone().process_block_broadcast(bb, src.clone())
-            }
-            Broadcast::TonNode_BlockBroadcastCompressedV2(broadcast) => {
-                self.check_send_block_permission(src)?;
-                let bb = decompress_block_broadcast_v2(broadcast).map_err(|e| {
-                    error!(
-                        "Error decompressing block broadcast V2: \
-                        {e} in custom overlay \"{}\" {} from {src}",
-                        self.config.name, self.id
-                    )
-                })?;
-                self.engine.clone().process_block_broadcast_v2(bb, src.clone())
-            }
+            Broadcast::TonNode_BlockBroadcast(_)
+            | Broadcast::TonNode_BlockBroadcastCompressed(_)
+            | Broadcast::TonNode_BlockBroadcastCompressedV2(_)
+            | Broadcast::TonNode_NewShardBlockBroadcast(_) => {} // dropped above
             Broadcast::TonNode_NewBlockCandidateBroadcast(broadcast) => {
                 self.check_send_block_permission(src)?;
                 check_block_candidate_data(&broadcast)?;
@@ -524,10 +504,11 @@ impl CustomOverlayClient {
         }
     }
 
+    /// The number of peers the broadcast was handed to.
     pub(super) async fn send_propagation_broadcast(
         &self,
         data: &TaggedByteSlice<'_>,
-    ) -> Result<()> {
+    ) -> Result<u32> {
         let _admission = self.tasks.enter()?;
         if !self.is_active.load(Ordering::Acquire) {
             fail!("Custom propagation overlay is not active");
@@ -535,9 +516,11 @@ impl CustomOverlayClient {
         self.send_broadcast(data, 0).await
     }
 
-    pub async fn send_broadcast(&self, data: &TaggedByteSlice<'_>, flags: u32) -> Result<()> {
+    /// Sends a broadcast; the result is the number of peers it was handed
+    /// to, none while the overlay is inactive.
+    pub async fn send_broadcast(&self, data: &TaggedByteSlice<'_>, flags: u32) -> Result<u32> {
         if !self.is_active.load(Ordering::Relaxed) {
-            return Ok(());
+            return Ok(0);
         }
         match self
             .stack
@@ -567,7 +550,7 @@ impl CustomOverlayClient {
                     self.id,
                     info.send_to
                 );
-                Ok(())
+                Ok(info.send_to)
             }
             Err(e) => {
                 log::warn!(

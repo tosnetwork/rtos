@@ -12,7 +12,6 @@
 #[cfg(feature = "telemetry")]
 use crate::engine_traits::EngineTelemetry;
 use crate::{
-    engine::Engine,
     engine_traits::{EngineAlloc, EngineOperations},
     shard_state::ShardStateStuff,
     types::top_block_descr::{TopBlockDescrId, TopBlockDescrStuff},
@@ -23,7 +22,6 @@ use adnl::{
     },
     declare_counted,
 };
-use rand::Rng;
 use rtos_block::{fail, BlockIdExt, BlockSignatures, Deserializable, Result, TopBlockDescr};
 use std::{
     collections::HashMap,
@@ -307,56 +305,6 @@ impl ShardBlocksPool {
             match storage_sender.send(action) {
                 Ok(_) => log::trace!("ShardBlocksPool::send_to_storage: sent"),
                 Err(err) => log::error!("ShardBlocksPool::send_to_storage: can't send {}", err),
-            }
-        }
-    }
-}
-
-pub fn resend_top_shard_blocks_worker(engine: Arc<dyn EngineOperations>) -> Result<()> {
-    engine.clone().register_service_task(
-        "top shard sender",
-        Engine::MASK_SERVICE_TOP_SHARDBLOCKS_SENDER,
-        Box::new(move || {
-            tokio::spawn(async move {
-                loop {
-                    if engine.check_stop() {
-                        break;
-                    }
-                    // 2..3 seconds
-                    let delay = rand::thread_rng().gen_range(2000..3000);
-                    futures_timer::Delay::new(Duration::from_millis(delay)).await;
-                    match resend_top_shard_blocks(engine.deref()).await {
-                        Ok(_) => log::trace!("resend_top_shard_blocks: ok"),
-                        Err(e) => log::error!("resend_top_shard_blocks: {:?}", e),
-                    }
-                }
-            })
-        }),
-    )?;
-    Ok(())
-}
-
-async fn resend_top_shard_blocks(engine: &dyn EngineOperations) -> Result<()> {
-    loop {
-        if engine.check_stop() {
-            return Ok(());
-        }
-        let mc_state = engine.load_last_applied_mc_state().await?;
-        let mut actual_last_mc_seqno = mc_state.block_id().seq_no;
-        match engine.get_own_shard_blocks(&mc_state, Some(&mut actual_last_mc_seqno)).await {
-            Ok(tsbs) => {
-                for tsb in tsbs {
-                    engine.send_top_shard_block_description(tsb, 0, true).await?;
-                }
-                return Ok(());
-            }
-            Err(e) => {
-                if actual_last_mc_seqno != mc_state.block_id().seq_no {
-                    log::trace!("resend_top_shard_blocks: goto next attempt");
-                    futures_timer::Delay::new(Duration::from_millis(100)).await;
-                    continue;
-                }
-                fail!("resend_top_shard_blocks: {:?}", e);
             }
         }
     }

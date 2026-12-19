@@ -345,6 +345,11 @@ impl PropagationOutcome {
     pub fn attempted(&self) -> bool {
         self.receipts.iter().any(|r| r.status.completed())
     }
+    /// Whether a candidate relay with this outcome is remembered as relayed:
+    /// some target completed and none asks for a retry.
+    pub fn settles_candidate(&self) -> bool {
+        self.attempted() && !self.needs_retry()
+    }
 }
 
 impl PropagationStatus {
