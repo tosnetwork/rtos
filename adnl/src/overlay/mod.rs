@@ -4267,6 +4267,15 @@ impl OverlayNode {
             overlay.clock.unix_seconds(),
             Instant::now(),
         )?;
+        // Receivers log the same source with each delivery, which lets a run
+        // attribute every delivery to the node that signed it.
+        log::debug!(
+            target: "plumtree",
+            "Plumtree overlay {} published {} bytes as source {}",
+            overlay.overlay_id,
+            data.len(),
+            signer.id()
+        );
         let publication =
             if actions.iter().any(|action| matches!(action, plumtree::Action::Send { .. })) {
                 PlumtreePublication::Sent
