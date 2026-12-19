@@ -410,13 +410,101 @@ pub enum Lz4DecompressMode {
     WithMaxSize(i32),
 }
 
+/// Decompress an LZ4 block. The exact output length is first read from the
+/// block's own sequence headers, without allocating, and checked against the
+/// caller's maximum or the prepended size. Only that length is then
+/// allocated, so a small block that claims a large output costs what it
+/// really expands to (at most about 255 times its length) and never the
+/// claimed size.
 pub fn lz4_decompress(compressed: impl AsRef<[u8]>, mode: Lz4DecompressMode) -> Result<Vec<u8>> {
-    let size = match mode {
-        Lz4DecompressMode::WithPrependedSize => None,
-        Lz4DecompressMode::WithMaxSize(max_size) => Some(max_size),
+    let compressed = compressed.as_ref();
+    let (block, exact) = match mode {
+        Lz4DecompressMode::WithPrependedSize => {
+            let prefix = compressed.get(..4).ok_or_else(|| error!("Truncated LZ4 size prefix"))?;
+            let declared = i32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
+            let declared =
+                usize::try_from(declared).map_err(|_| error!("Negative LZ4 size {declared}"))?;
+            let block = &compressed[4..];
+            let exact = lz4_block_output_len(block, declared)?;
+            if exact != declared {
+                fail!("LZ4 block expands to {exact} bytes, not the prepended {declared}");
+            }
+            (block, exact)
+        }
+        Lz4DecompressMode::WithMaxSize(max_size) => {
+            let max_size =
+                usize::try_from(max_size).map_err(|_| error!("Negative LZ4 limit {max_size}"))?;
+            (compressed, lz4_block_output_len(compressed, max_size)?)
+        }
     };
-    let decompressed = lz4::block::decompress(compressed.as_ref(), size)?;
+    if block.is_empty() {
+        fail!("Empty LZ4 block");
+    }
+    if exact == 0 {
+        return Ok(Vec::new());
+    }
+    let size = i32::try_from(exact).map_err(|_| error!("LZ4 output {exact} is too large"))?;
+    let decompressed = lz4::block::decompress(block, Some(size))?;
+    if decompressed.len() != exact {
+        fail!("LZ4 block expanded to {} bytes, not {exact}", decompressed.len());
+    }
     Ok(decompressed)
+}
+
+/// The number of bytes the raw LZ4 block `input` expands to, read from its
+/// sequence headers without decompressing it. Fails as soon as the output
+/// would exceed `limit`, on a truncated block, and on a match offset that
+/// points before the start of the output.
+pub fn lz4_block_output_len(input: &[u8], limit: usize) -> Result<usize> {
+    fn length(input: &[u8], pos: &mut usize, initial: usize) -> Result<usize> {
+        let mut value = initial;
+        if initial == 15 {
+            loop {
+                let next = *input.get(*pos).ok_or_else(|| error!("Truncated LZ4 length"))? as usize;
+                *pos = pos.checked_add(1).ok_or_else(|| error!("LZ4 length overflow"))?;
+                value = value.checked_add(next).ok_or_else(|| error!("LZ4 length overflow"))?;
+                if next != 255 {
+                    break;
+                }
+            }
+        }
+        Ok(value)
+    }
+    fn admit(output: usize, limit: usize) -> Result<()> {
+        if output > limit {
+            fail!("LZ4 block expands beyond {limit} bytes");
+        }
+        Ok(())
+    }
+    let mut pos = 0usize;
+    let mut output = 0usize;
+    while let Some(&token) = input.get(pos) {
+        pos = pos.checked_add(1).ok_or_else(|| error!("LZ4 length overflow"))?;
+        let literals = length(input, &mut pos, (token >> 4) as usize)?;
+        output = output.checked_add(literals).ok_or_else(|| error!("LZ4 length overflow"))?;
+        admit(output, limit)?;
+        pos = pos.checked_add(literals).ok_or_else(|| error!("LZ4 length overflow"))?;
+        if pos > input.len() {
+            fail!("Truncated LZ4 literals");
+        }
+        if pos == input.len() {
+            break;
+        }
+        let end = pos.checked_add(2).ok_or_else(|| error!("LZ4 length overflow"))?;
+        let offset = input.get(pos..end).ok_or_else(|| error!("Truncated LZ4 offset"))?;
+        let offset = u16::from_le_bytes([offset[0], offset[1]]) as usize;
+        if offset == 0 || offset > output {
+            fail!("Invalid LZ4 offset");
+        }
+        pos = end;
+        let matched = length(input, &mut pos, (token & 15) as usize)?;
+        output = output
+            .checked_add(matched)
+            .and_then(|v| v.checked_add(4))
+            .ok_or_else(|| error!("LZ4 length overflow"))?;
+        admit(output, limit)?;
+    }
+    Ok(output)
 }
 
 #[cfg(test)]

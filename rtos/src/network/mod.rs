@@ -124,7 +124,18 @@ fn pack_pure_signatures(pure_signatures: &BlockSignaturesPure) -> Result<Vec<Blo
 }
 
 /// Unpack TL BlockSignature vector into BlockSignaturesPure
+///
+/// A set larger than a classical signature dictionary can hold is refused
+/// before any entry is decoded, so a broadcast cannot make the node build an
+/// arbitrarily large set before its signatures are checked.
 fn unpack_pure_signatures(signatures: &[BlockSignature]) -> Result<BlockSignaturesPure> {
+    if signatures.len() > rtos_block::MAX_CLASSICAL_SIGNATURES {
+        fail!(
+            "a broadcast carries {} signatures, more than {}",
+            signatures.len(),
+            rtos_block::MAX_CLASSICAL_SIGNATURES
+        )
+    }
     let mut pure = BlockSignaturesPure::default();
     for sig in signatures {
         let crypto_sig = CryptoSignature::from_bytes(&sig.signature)?;
@@ -292,9 +303,12 @@ fn decompress_and_check_candidate_data(
         fail!("Invalid BlockCandidateBroadcastCompressed: compressed size exceeds limit");
     }
 
+    // The block's expansion is read from its LZ4 headers first, so a
+    // candidate that would expand beyond the block limit is refused before
+    // any output is allocated.
     let decompressed = lz4_decompress(
         &broadcast.compressed,
-        Lz4DecompressMode::WithMaxSize(MAX_COMPRESSED_SIZE as i32),
+        Lz4DecompressMode::WithMaxSize(MAX_BLOCK_SIZE as i32),
     )?;
     if decompressed.len() > MAX_BLOCK_SIZE {
         fail!("Invalid BlockCandidateBroadcastCompressed: decompressed size exceeds limit");
@@ -327,3 +341,7 @@ pub(crate) mod test_broadcast_faults;
 #[cfg(test)]
 #[path = "tests/test_reference_broadcast_schema.rs"]
 mod test_reference_broadcast_schema;
+
+#[cfg(test)]
+#[path = "tests/test_ingress_attack_pack.rs"]
+mod ingress_attack_pack_tests;

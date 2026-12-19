@@ -302,7 +302,10 @@ pub fn boc_decompress_baseline_lz4(compressed: Vec<u8>, max_size: usize) -> Resu
         fail!("BOC decompression failed: invalid decompressed size");
     }
 
-    let decompressed = lz4::block::decompress(payload, Some(decompressed_size as i32))?;
+    let decompressed = crate::lz4_decompress(
+        payload,
+        crate::Lz4DecompressMode::WithMaxSize(i32::try_from(decompressed_size)?),
+    )?;
     Ok(decompressed)
 }
 
@@ -855,8 +858,10 @@ fn decompress_improved_outer(compressed: &[u8], limits: BocDecompressionLimits) 
         fail!("BOC decompression failed: invalid decompressed size");
     }
 
-    let serialized =
-        lz4::block::decompress(&compressed[4..], Some(i32::try_from(decompressed_size)?))?;
+    let serialized = crate::lz4_decompress(
+        &compressed[4..],
+        crate::Lz4DecompressMode::WithMaxSize(i32::try_from(decompressed_size)?),
+    )?;
     if serialized.len() != decompressed_size {
         fail!("BOC decompression failed: decompressed size mismatch");
     }

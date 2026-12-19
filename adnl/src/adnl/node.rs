@@ -2003,6 +2003,7 @@ declare_counted!(
         received: AtomicUsize,
         total: usize,
         updated: UpdatedAt,
+        _charge: TransferCharge,
     }
 );
 
@@ -2010,6 +2011,85 @@ type ChannelId = [u8; 32];
 type ChannelsRecv = lockfree::map::Map<ChannelId, Subchannel>;
 type ChannelsSend = lockfree::map::Map<Arc<KeyId>, Arc<AdnlChannel>>;
 type TransferId = [u8; 32];
+
+/// Largest message this node reassembles from parts: the same 16 MiB
+/// ceiling that bounds a decompressed message. The reference node accepts at
+/// most 8,320 bytes, but nodes of this implementation send larger messages
+/// to each other in parts.
+pub const MAX_PART_TRANSFER_SIZE: usize = 16 << 20;
+/// Most part transfers this node reassembles at once, over all peers.
+pub const MAX_PART_TRANSFERS: u64 = 8192;
+/// Most bytes all open part transfers may declare together. A part must lie
+/// inside its declared total, so this bounds the memory of the whole store.
+/// Each transfer releases its share when it completes or expires
+/// (`TIMEOUT_TRANSFER_SEC` after its last part).
+pub const MAX_PART_TRANSFER_BYTES: usize = 128 << 20;
+
+/// Admission of one received message part, before anything is stored. A
+/// zero hash is refused, as in the reference node. So are a declared total
+/// above `MAX_PART_TRANSFER_SIZE` (a negative one reads as unsigned), a part
+/// outside its declared total, and a part that declares another total than
+/// its transfer. A new transfer is refused while the open transfers fill the
+/// count (`live`) or byte (`live_bytes`) budget. Returns the declared total and
+/// the part offset.
+pub fn admit_message_part(
+    hash: &[u8; 32],
+    total_size: i32,
+    offset: i32,
+    data_len: usize,
+    known_total: Option<usize>,
+    live: u64,
+    live_bytes: usize,
+) -> Result<(usize, usize)> {
+    if hash.iter().all(|byte| *byte == 0) {
+        fail!("ADNL message part with a zero hash")
+    }
+    let total = total_size as u32 as usize;
+    if total > MAX_PART_TRANSFER_SIZE {
+        fail!("ADNL message part declares {total} bytes, above {MAX_PART_TRANSFER_SIZE}")
+    }
+    let offset = offset as u32 as usize;
+    let end =
+        offset.checked_add(data_len).ok_or_else(|| error!("ADNL message part offset overflow"))?;
+    if end > total {
+        fail!("ADNL message part {offset}+{data_len} lies outside its total {total}")
+    }
+    match known_total {
+        Some(known) if known != total => {
+            fail!("ADNL message part declares total {total}, its transfer {known}")
+        }
+        Some(_) => {}
+        None => {
+            if live >= MAX_PART_TRANSFERS {
+                fail!("ADNL part transfer budget of {MAX_PART_TRANSFERS} transfers is exhausted")
+            }
+            if live_bytes.saturating_add(total) > MAX_PART_TRANSFER_BYTES {
+                fail!("ADNL part transfer budget of {MAX_PART_TRANSFER_BYTES} bytes is exhausted")
+            }
+        }
+    }
+    Ok((total, offset))
+}
+
+/// The share of `MAX_PART_TRANSFER_BYTES` one open transfer holds; released
+/// when the transfer is dropped.
+struct TransferCharge {
+    bytes: usize,
+    live: Arc<AtomicUsize>,
+}
+
+impl TransferCharge {
+    fn new(bytes: usize, live: &Arc<AtomicUsize>) -> Self {
+        live.fetch_add(bytes, Ordering::Relaxed);
+        Self { bytes, live: live.clone() }
+    }
+}
+
+impl Drop for TransferCharge {
+    fn drop(&mut self) {
+        self.live.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
 
 #[cfg(feature = "telemetry")]
 struct TelemetryAlloc {
@@ -2290,6 +2370,8 @@ pub struct AdnlNode {
     stop: Arc<Stopper>,
     tasks: Arc<AdnlTasks>,
     transfers: Arc<lockfree::map::Map<TransferId, Arc<Transfer>>>,
+    /// Bytes the open part transfers declare together.
+    transfer_bytes: Arc<AtomicUsize>,
     #[cfg(feature = "telemetry")]
     telemetry: Telemetry,
     allocated: AdnlAlloc,
@@ -2460,6 +2542,7 @@ impl AdnlNode {
             stop: Arc::new(Stopper::new()),
             tasks: AdnlTasks::new(),
             transfers: Arc::new(lockfree::map::Map::new()),
+            transfer_bytes: Arc::new(AtomicUsize::new(0)),
             #[cfg(feature = "telemetry")]
             telemetry,
             allocated,
@@ -4064,12 +4147,23 @@ impl AdnlNode {
 
         if let AdnlMessage::Adnl_Message_Part(part) = &mut msg {
             let transfer_id = part.hash.as_slice();
+            let known_total = self.transfers.get(transfer_id).map(|known| known.val().total);
+            let (total, offset) = admit_message_part(
+                transfer_id,
+                part.total_size,
+                part.offset,
+                part.data.len(),
+                known_total,
+                self.allocated.transfers.load(Ordering::Relaxed),
+                self.transfer_bytes.load(Ordering::Relaxed),
+            )?;
             let added = add_counted_object_to_map(&self.transfers, transfer_id.clone(), || {
                 let transfer = Transfer {
                     data: lockfree::map::Map::new(),
                     received: AtomicUsize::new(0),
-                    total: part.total_size as usize,
+                    total,
                     updated: UpdatedAt::new(),
+                    _charge: TransferCharge::new(total, &self.transfer_bytes),
                     counter: self.allocated.transfers.clone().into(),
                 };
                 #[cfg(feature = "telemetry")]
@@ -4090,7 +4184,9 @@ impl AdnlNode {
                                 Self::TIMEOUT_TRANSFER_SEC * 100,
                             ))
                             .await;
-                            if transfer_wait.updated.is_expired(Self::TIMEOUT_TRANSFER_SEC) {
+                            if transfer_wait.updated.is_expired(Self::TIMEOUT_TRANSFER_SEC)
+                                || transfers_wait.get(&transfer_id_wait).is_none()
+                            {
                                 if transfers_wait.remove(&transfer_id_wait).is_some() {
                                     log::info!(
                                         target: TARGET,
@@ -4107,7 +4203,7 @@ impl AdnlNode {
                 transfer.updated.refresh();
                 let data = std::mem::take(&mut part.data);
                 let data_len = data.len();
-                if transfer.data.insert(part.offset as usize, data).is_some() {
+                if transfer.data.insert(offset, data).is_some() {
                     // Duplicated part
                     return Ok(());
                 }
