@@ -2006,13 +2006,13 @@ pub(crate) async fn admit_and_redirect_external_message(
                 message_data.len(),
                 e
             );
-            log::warn!(target: EXT_MESSAGES_TRACE_TARGET, "{}", &err);
+            log::warn!(target: EXT_MESSAGES_TRACE_TARGET, "{}", err);
             fail!("{}", err);
         }
     };
     if let Err(e) = redirect_external_message(engine, message, id.clone(), message_data).await {
         let err = format!("Can't redirect external message {:x}: {}", id, e);
-        log::error!(target: EXT_MESSAGES_TRACE_TARGET, "{}", &err);
+        log::error!(target: EXT_MESSAGES_TRACE_TARGET, "{}", err);
         fail!("{}", err);
     }
     log::debug!(target: EXT_MESSAGES_TRACE_TARGET, "Redirected external message {:x}", id);

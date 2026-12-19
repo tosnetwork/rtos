@@ -12,8 +12,8 @@ use crate::{
 };
 use rtos_block::{
     write_boc, BlockIdExt, BuilderData, Cell, ConfigParamEnum, Deserializable,
-    ExternalInboundMessageHeader, HashmapType, IBitstring, Message, MsgAddressExt, MsgAddressInt,
-    Result, Serializable, ShardIdent, ShardStateUnsplit, SizeLimitsConfig, SliceData, UInt256,
+    ExternalInboundMessageHeader, IBitstring, Message, MsgAddressExt, MsgAddressInt, Result,
+    Serializable, ShardIdent, ShardStateUnsplit, SizeLimitsConfig, SliceData, UInt256,
 };
 use std::sync::Arc;
 
@@ -80,9 +80,11 @@ pub(crate) fn external_message(
     links: usize,
     full: bool,
 ) -> Result<(Vec<u8>, Cell)> {
-    let mut header = ExternalInboundMessageHeader::default();
-    header.src = MsgAddressExt::with_extern(SliceData::from_raw(vec![salt], 8))?;
-    header.dst = MsgAddressInt::with_standart(None, 0, [7; 32].into())?;
+    let header = ExternalInboundMessageHeader {
+        src: MsgAddressExt::with_extern(SliceData::from_raw(vec![salt], 8))?,
+        dst: MsgAddressInt::with_standart(None, 0, [7; 32].into())?,
+        ..Default::default()
+    };
     let mut message = Message::with_ext_in_header(header);
     let mut body = BuilderData::new();
     body.append_u8(salt)?;
