@@ -13,6 +13,8 @@ fn capsule_root(engine: &Engine) -> std::path::PathBuf {
 }
 
 /// Anchor identities of every manifest on disk, and every blob referenced.
+/// The floor service may unlink files while this reads: a vanished manifest
+/// is simply absent.
 fn capsules(root: &std::path::Path) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>) {
     let (mut ids, mut referenced, mut blobs) = Default::default();
     for entry in std::fs::read_dir(root).unwrap() {
@@ -21,8 +23,12 @@ fn capsules(root: &std::path::Path) -> (BTreeSet<String>, BTreeSet<String>, BTre
         if let Some(stem) = name.strip_suffix(".blob") {
             BTreeSet::insert(&mut blobs, stem.to_owned());
         } else if name.ends_with(".json") {
-            let manifest: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => panic!("{}: {error}", path.display()),
+            };
+            let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             BTreeSet::insert(&mut ids, manifest["id"].as_str().unwrap().to_owned());
             BTreeSet::insert(&mut referenced, manifest["state"].as_str().unwrap().to_owned());
             for proof in manifest["proofs"].as_array().unwrap() {
@@ -31,6 +37,25 @@ fn capsules(root: &std::path::Path) -> (BTreeSet<String>, BTreeSet<String>, BTre
         }
     }
     (ids, referenced, blobs)
+}
+
+/// Store readers see a retryable busy writer while a reclamation pass holds
+/// the store lock, as any reader does behind another writer; retry those.
+macro_rules! unbusy {
+    ($operation:expr) => {{
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            match $operation {
+                Err(error)
+                    if crate::retired_history::is_retryable(&error)
+                        && std::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await
+                }
+                other => break other,
+            }
+        }
+    }};
 }
 
 fn set(ids: &[&BlockIdExt]) -> BTreeSet<String> {
@@ -252,9 +277,9 @@ async fn retired_history_reclaim_follows_debt_and_floor_across_real_gc_and_cold_
         wait_absent(&root, &anchor).await;
         wait_passes(&engine, 2).await;
         assert_eq!(capsules(&root).0, set(&[&mc2, &mc4]));
-        let verified = crate::retired_history::authenticate_state(engine.as_ref(), &mc2)
-            .await
-            .expect("evidence under open debt must still authenticate after real GC");
+        let verified =
+            unbusy!(crate::retired_history::authenticate_state(engine.as_ref(), &mc2).await)
+                .expect("evidence under open debt must still authenticate after real GC");
         assert_eq!(verified.state().root_cell().repr_hash(), &master_state_root);
 
         // Acknowledge through the production source store.
@@ -267,10 +292,12 @@ async fn retired_history_reclaim_follows_debt_and_floor_across_real_gc_and_cold_
             .extension()
             .is_some_and(|x| x == "acked")));
         wait_absent(&root, &mc2).await;
+        // The pass that unlinked the manifest deletes its blobs before it counts.
+        wait_passes(&engine, 2).await;
         let (ids, referenced, blobs) = capsules(&root);
         assert_eq!(ids, set(&[&mc4]));
         assert_eq!(blobs, referenced, "orphan or missing blob after reclamation");
-        crate::retired_history::authenticate_state(engine.as_ref(), &mc4).await.unwrap();
+        unbusy!(crate::retired_history::authenticate_state(engine.as_ref(), &mc4).await).unwrap();
     })
     .catch_unwind()
     .await;
@@ -290,17 +317,16 @@ async fn retired_history_reclaim_follows_debt_and_floor_across_real_gc_and_cold_
         assert_eq!(ids, set(&[&mc4]));
         assert_eq!(blobs, referenced);
         for id in [&anchor, &mc2] {
-            assert!(crate::retired_history::authenticate_capsule_with_budget(
-                engine.as_ref(),
-                id,
-                None
+            assert!(unbusy!(
+                crate::retired_history::authenticate_capsule_with_budget(engine.as_ref(), id, None)
+                    .await
             )
-            .await
             .unwrap()
             .is_none());
         }
-        assert!(crate::retired_history::authenticate_state(engine.as_ref(), &mc2).await.is_err());
-        crate::retired_history::authenticate_state(engine.as_ref(), &mc4).await.unwrap();
+        assert!(unbusy!(crate::retired_history::authenticate_state(engine.as_ref(), &mc2).await)
+            .is_err());
+        unbusy!(crate::retired_history::authenticate_state(engine.as_ref(), &mc4).await).unwrap();
         wait_passes(&engine, 2).await;
         assert_eq!(capsules(&root).0, set(&[&mc4]));
     })
