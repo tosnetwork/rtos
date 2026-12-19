@@ -53,7 +53,9 @@ def generate_cases(out, log):
         "--exact",
     ]
     env = dict(os.environ, RTOS_NATIVE_POLICY_CASES=str(cases))
-    subprocess.run(command, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
+    subprocess.run(
+        command, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT, check=True
+    )
     if not (cases / "probe-input.txt").exists():
         raise SystemExit("the Rust case generator wrote no cases")
     return cases, command
@@ -75,7 +77,11 @@ def main():
         compile_command, link_command = build_probe(build, out, source, log)
     probe_input = (cases_dir / "probe-input.txt").read_text()
     native = subprocess.run(
-        [str(out / "probe")], input=probe_input, capture_output=True, text=True, check=True
+        [str(out / "probe")],
+        input=probe_input,
+        capture_output=True,
+        text=True,
+        check=True,
     ).stdout
     (out / "native.tsv").write_text(native)
     names, digests = [], []
@@ -83,7 +89,9 @@ def main():
         if line.startswith("case "):
             names.append(line.split(" ", 1)[1])
         elif line.startswith("config "):
-            digests.append(hashlib.sha256(bytes.fromhex(line.split(" ", 1)[1])).hexdigest())
+            digests.append(
+                hashlib.sha256(bytes.fromhex(line.split(" ", 1)[1])).hexdigest()
+            )
     verdicts = [line.split("\t", 1) for line in native.splitlines()]
     if [name for name, _ in verdicts] != names or len(digests) != len(names):
         raise SystemExit("native verdicts do not follow the case list")
@@ -116,7 +124,9 @@ def main():
         "link_command": link_command,
     }
     (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    print(f"{len(names)} configurations: {accepted} accepted; fixture {receipt['fixture_sha256']}")
+    print(
+        f"{len(names)} configurations: {accepted} accepted; fixture {receipt['fixture_sha256']}"
+    )
 
 
 if __name__ == "__main__":
