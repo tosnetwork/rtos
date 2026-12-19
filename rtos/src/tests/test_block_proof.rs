@@ -1646,9 +1646,10 @@ async fn historical_broadcast_context_authenticates_old_epoch_after_rotation() {
 
 /// A block broadcast's proof is decoded under `broadcast_proof_limits`: real
 /// proofs decode exactly as before, while a proof whose cell graph is deeper
-/// than `BROADCAST_PROOF_MAX_DEPTH`, which the default BOC reader admits, and
-/// a proof over the 4 MiB reference size are refused by the budget before
-/// any typed field is read.
+/// than `BROADCAST_PROOF_MAX_DEPTH` and a proof over the 4 MiB reference size
+/// are refused by the budget before any typed field is read. The default
+/// reader refuses the same deep graph: no cell may be deeper than the native
+/// limit of 1024 on any path.
 #[test]
 fn broadcast_proof_is_decoded_under_an_explicit_bounded_reader() {
     use crate::{
@@ -1683,15 +1684,55 @@ fn broadcast_proof_is_decoded_under_an_explicit_bounded_reader() {
             BlockProof { proof_for: key_block.id().clone(), root: chain(depth), signatures: None };
         rtos_block::write_boc(&proof.serialize().unwrap()).unwrap()
     };
+    // A proof cell of depth `depth` over a chain of empty cells, serialized by
+    // hand because no cell deeper than the limit can be built.
+    let raw_proof_with_depth = |depth: u16| {
+        let top = BlockProof {
+            proof_for: key_block.id().clone(),
+            root: Cell::default(),
+            signatures: None,
+        }
+        .serialize()
+        .unwrap();
+        assert_eq!(top.references_count(), 1);
+        let bits = top.bit_length();
+        let mut body = vec![1u8, u8::try_from(bits / 8 + bits.div_ceil(8)).unwrap()];
+        body.extend_from_slice(top.data());
+        body.extend_from_slice(&1u16.to_be_bytes());
+        for i in 1..=depth {
+            if i == depth {
+                body.extend_from_slice(&[0, 0]);
+            } else {
+                body.extend_from_slice(&[1, 0]);
+                body.extend_from_slice(&(i + 1).to_be_bytes());
+            }
+        }
+        let mut bag = vec![0xb5, 0xee, 0x9c, 0x72, 0x02, 0x04];
+        bag.extend_from_slice(&(depth + 1).to_be_bytes());
+        bag.extend_from_slice(&[0, 1, 0, 0]);
+        bag.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+        bag.extend_from_slice(&[0, 0]);
+        bag.extend_from_slice(&body);
+        bag
+    };
+    assert_eq!(BROADCAST_PROOF_MAX_DEPTH, rtos_block::MAX_SAFE_DEPTH);
     // At the limit the graph is admitted and decoding reaches the typed fields.
     let shallow = proof_with_depth(BROADCAST_PROOF_MAX_DEPTH - 2);
     BlockProofStuff::deserialize_broadcast(key_block.id(), shallow, false).unwrap();
-    let deep = proof_with_depth(BROADCAST_PROOF_MAX_DEPTH + 100);
-    BlockProofStuff::deserialize(key_block.id(), deep.clone(), false)
-        .expect("the default reader admits the deep graph");
-    budget_refusal(
-        BlockProofStuff::deserialize_broadcast(key_block.id(), deep, false).unwrap_err(),
-    );
+    // The hand-written encoding is the one the library reads: at depth 1024
+    // both readers reach the typed fields.
+    let at_limit = raw_proof_with_depth(BROADCAST_PROOF_MAX_DEPTH);
+    BlockProofStuff::deserialize(key_block.id(), at_limit.clone(), false).unwrap();
+    BlockProofStuff::deserialize_broadcast(key_block.id(), at_limit, false).unwrap();
+    for depth in [BROADCAST_PROOF_MAX_DEPTH + 1, BROADCAST_PROOF_MAX_DEPTH + 100] {
+        let deep = raw_proof_with_depth(depth);
+        let error = BlockProofStuff::deserialize(key_block.id(), deep.clone(), false)
+            .expect_err("the default reader refuses a cell deeper than 1024");
+        assert!(error.downcast_ref::<rtos_block::CellDepthLimitExceeded>().is_some(), "{error:#}");
+        budget_refusal(
+            BlockProofStuff::deserialize_broadcast(key_block.id(), deep, false).unwrap_err(),
+        );
+    }
 
     let limits = BlockProofStuff::broadcast_proof_limits();
     let mut oversized = proof_with_depth(1);
