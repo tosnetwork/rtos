@@ -369,8 +369,20 @@ pub(crate) struct Engine {
     slots: Vec<Slot>,
     retained: usize,
     outstanding: BTreeMap<(PartKey, [u8; 32]), usize>,
+    /// The neighbours that currently receive Plumtree broadcasts; `None`
+    /// means every neighbour does. As in the reference, neighbours are sampled
+    /// from the whole verified peer list and this is honoured only when a
+    /// payload or IHAVE would be sent, before any send budget is reserved.
+    receivers: Option<BTreeSet<[u8; 32]>>,
 }
 impl Engine {
+    /// Replace the receiving neighbour set used by the next sends.
+    pub fn set_receivers(&mut self, receivers: Option<BTreeSet<[u8; 32]>>) {
+        self.receivers = receivers;
+    }
+    fn receives(&self, peer: &[u8; 32]) -> bool {
+        self.receivers.as_ref().is_none_or(|receivers| receivers.contains(peer))
+    }
     #[cfg(test)]
     pub fn new(policy: PlumtreeConfig, overlay: [u8; 32]) -> Result<Self> {
         Self::with_verifier(policy, overlay, Arc::new(BroadcastVerifier::default()))
@@ -392,6 +404,7 @@ impl Engine {
             slots: (0..=PARTS).map(|_| Slot::default()).collect(),
             retained: 0,
             outstanding: BTreeMap::new(),
+            receivers: None,
         })
     }
     pub fn accepts(message: &Broadcast) -> bool {
@@ -495,18 +508,31 @@ impl Engine {
         mono: Instant,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
-        let eager: Vec<_> = self.slots[key.tree as usize].eager.keys().copied().collect();
-        for peer in eager.into_iter().filter(|p| Some(*p) != from && neighbours.contains(p)) {
+        let eager: Vec<_> = self.slots[key.tree as usize]
+            .eager
+            .keys()
+            .copied()
+            .filter(|p| Some(*p) != from && neighbours.contains(p) && self.receives(p))
+            .collect();
+        for peer in eager {
             if let Some(message) = self.reserve_send(key, peer, mono) {
                 actions.push(Action::Send { peer, message });
             }
         }
+        // The reference samples five active neighbours from all members and
+        // drops a non-receiving one at send time, so it is not replaced.
+        let active: Vec<_> = neighbours
+            .iter()
+            .take(5)
+            .copied()
+            .filter(|p| Some(*p) != from && self.receives(p))
+            .collect();
         let slot = &self.slots[key.tree as usize];
         let Some(part) = self.states.get_mut(&key.id).and_then(|s| s.parts.get_mut(&key.part))
         else {
             return actions;
         };
-        for peer in neighbours.iter().take(5).copied().filter(|p| Some(*p) != from) {
+        for peer in active {
             if slot.eager.contains_key(&peer)
                 || part.sent.contains(&peer)
                 || part.advertised.contains(&peer)
@@ -944,7 +970,7 @@ impl Engine {
                 None,
             )?;
         }
-        if neighbours.is_empty() {
+        if !neighbours.iter().any(|peer| self.receives(peer)) {
             fail!("Plumtree publication retry has no neighbours");
         }
         let state = self.states.get_mut(&id).unwrap();
@@ -1263,6 +1289,109 @@ mod tests {
                 )
                 .is_err());
         }
+    }
+
+    fn sent_to(actions: &[Action]) -> BTreeSet<[u8; 32]> {
+        actions
+            .iter()
+            .filter_map(|action| match action {
+                Action::Send { peer, .. } => Some(*peer),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// As the reference overlay, the five active neighbours are sampled from
+    /// every verified peer and a non-receiving one is dropped at send time
+    /// rather than replaced; an eager peer that stopped receiving gets
+    /// nothing; a peer list with no receiver sends nothing.
+    #[test]
+    fn plumtree_receivers_are_applied_at_send_time() {
+        let signer = key(76);
+        let now = 1700000000.0;
+        let mono = Instant::now();
+        let peers: Vec<[u8; 32]> = (1u8..=7).map(|i| [i; 32]).collect();
+        // Peer 2 is among the five sampled and does not receive; peers 6 and 7
+        // receive but are outside the sample.
+        let receivers: BTreeSet<_> =
+            peers.iter().copied().filter(|peer| *peer != [2; 32]).collect();
+        let mut engine = Engine::new(policy(&signer), [9; 32]).unwrap();
+        engine.set_receivers(Some(receivers.clone()));
+        let actions = engine
+            .publish(
+                &signer,
+                Certificate::Overlay_EmptyCertificate,
+                0,
+                Some([5; 32]),
+                b"sampled",
+                &peers,
+                now,
+                mono,
+            )
+            .unwrap();
+        assert_eq!(sent_to(&actions), BTreeSet::from([[1; 32], [3; 32], [4; 32], [5; 32]]));
+
+        // An eager peer that stops receiving gets no payload.
+        let mut engine = Engine::new(policy(&signer), [9; 32]).unwrap();
+        engine.promote(0, [6; 32], mono, true);
+        engine.set_receivers(Some(BTreeSet::from([[1; 32]])));
+        let actions = engine
+            .publish(
+                &signer,
+                Certificate::Overlay_EmptyCertificate,
+                0,
+                Some([6; 32]),
+                b"eager",
+                &[[1; 32], [6; 32]],
+                now,
+                mono,
+            )
+            .unwrap();
+        assert_eq!(sent_to(&actions), BTreeSet::from([[1; 32]]));
+        // With every receiver allowed the same eager peer is served.
+        engine.set_receivers(None);
+        let actions = engine
+            .publish(
+                &signer,
+                Certificate::Overlay_EmptyCertificate,
+                0,
+                Some([7; 32]),
+                b"eager again",
+                &[[1; 32], [6; 32]],
+                now,
+                mono,
+            )
+            .unwrap();
+        assert!(sent_to(&actions).contains(&[6; 32]));
+
+        // No receiver: the local delivery only, and a retry has no neighbours.
+        let mut engine = Engine::new(policy(&signer), [9; 32]).unwrap();
+        engine.set_receivers(Some(BTreeSet::new()));
+        let actions = engine
+            .publish(
+                &signer,
+                Certificate::Overlay_EmptyCertificate,
+                0,
+                Some([8; 32]),
+                b"nobody",
+                &peers,
+                now,
+                mono,
+            )
+            .unwrap();
+        assert!(sent_to(&actions).is_empty());
+        assert_eq!(actions.len(), 1, "local delivery only");
+        assert!(engine
+            .republish(
+                [8; 32],
+                0,
+                true,
+                b"nobody",
+                &peers,
+                now + 1.0,
+                mono + Duration::from_secs(2)
+            )
+            .is_err());
     }
 
     #[test]

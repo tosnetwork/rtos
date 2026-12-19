@@ -604,6 +604,11 @@ pub struct TonNodeConfig {
     /// shadow node holds no consensus key and never signs.
     #[serde(skip)]
     shadow: bool,
+    /// From the `--public-rebroadcast` option of this run; never written to
+    /// the file. Candidates and verified finality that arrive on a fast-sync
+    /// or custom overlay are relayed once to the public overlay.
+    #[serde(skip)]
+    public_rebroadcast: bool,
 }
 
 pub struct TonNodeGlobalConfig(TonNodeGlobalConfigJson);
@@ -1058,6 +1063,16 @@ impl TonNodeConfig {
 
     pub fn set_shadow(&mut self, shadow: bool) {
         self.shadow = shadow;
+    }
+
+    /// Whether this run relays fast-sync and custom overlay broadcasts to the
+    /// public overlay.
+    pub fn public_rebroadcast(&self) -> bool {
+        self.public_rebroadcast
+    }
+
+    pub fn set_public_rebroadcast(&mut self, enabled: bool) {
+        self.public_rebroadcast = enabled;
     }
 
     /// Whether the configuration states a post-quantum consensus section; a
@@ -2256,6 +2271,7 @@ pub struct NodeConfigHandler {
     validator_keys: Arc<ValidatorKeys>,
     consensus_transport_bindings: Vec<ConsensusTransportBinding>,
     shard_overlay_certificate_policy: ShardOverlayCertificatePolicy,
+    public_rebroadcast: bool,
     ext_messages: Arc<ExtMessagesSetting>,
 }
 
@@ -2326,6 +2342,7 @@ impl NodeConfigHandler {
             validator_keys: Arc::new(ValidatorKeys::new()),
             consensus_transport_bindings: bindings,
             shard_overlay_certificate_policy: config.shard_overlay_certificate_policy.clone(),
+            public_rebroadcast: config.public_rebroadcast,
             ext_messages: Arc::new(ExtMessagesSetting {
                 live: Arc::new(atomic::AtomicBool::new(config.ext_messages_broadcast_disabled)),
                 #[cfg(test)]
@@ -2568,6 +2585,12 @@ impl NodeConfigHandler {
     /// The startup policy of shard overlay certificate pushes.
     pub fn shard_overlay_certificate_policy(&self) -> &ShardOverlayCertificatePolicy {
         &self.shard_overlay_certificate_policy
+    }
+
+    /// Whether this run relays fast-sync and custom overlay broadcasts to the
+    /// public overlay.
+    pub fn public_rebroadcast(&self) -> bool {
+        self.public_rebroadcast
     }
 
     /// The live external-message broadcast setting the full node reads.

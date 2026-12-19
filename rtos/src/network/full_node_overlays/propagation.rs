@@ -1,13 +1,11 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use crate::network::overlay_relay::{finality_key, BroadcastSource, RelayTargets};
 use crate::validator::propagation::*;
 use adnl::{PlumtreeConfig, PlumtreePublication};
 use consensus_common::simplex_protocol::SimplexProtocol;
 use rtos_api::{pq_finality::PqNetworkSignatureSet, WireProfile};
-use rtos_block::{
-    boc_compression::{boc_compress, CompressionAlgorithm},
-    UInt256,
-};
+use rtos_block::UInt256;
 use std::collections::BTreeMap;
 
 const PAYLOAD_LIMIT: usize = crate::network::MAX_COMPRESSED_SIZE;
@@ -166,6 +164,7 @@ impl FullNodeOverlaysRouter {
         &self,
         client: &FastSyncOverlayClient,
     ) -> Result<()> {
+        client.set_relay_router(self.this.clone());
         let config = self.propagation_config.read().unwrap();
         let enabled = config.as_ref().filter(|c| c.enabled(client.shard()));
         // The reference fast-sync overlay: a node that monitors the shard
@@ -202,30 +201,6 @@ fn fast_sync_member_flags(plumtree: bool, validator: bool, masterchain: bool) ->
         0
     };
     (local, permanent)
-}
-
-/// Structural serialization only. Callers must retain the accepted block token;
-/// this function does not authenticate network signature fields.
-fn pq_block_wire(
-    block: &BlockStuff,
-    proof: &BlockProofStuff,
-    signatures: &PqNetworkSignatureSet,
-) -> Result<Vec<u8>> {
-    if signatures.block_id() != block.id() || proof.id() != block.id() {
-        rtos_block::fail!("Accepted PQ broadcast block/proof/signature identity mismatch");
-    }
-    WireProfile::T0.serialize(
-        &rtos_api::ton::ton_node::broadcast::BlockBroadcastCompressedV2 {
-            id: block.id().clone(),
-            signature_set: signatures.to_node().into_boxed(),
-            proof: proof.data().to_vec(),
-            data_compressed: boc_compress(
-                vec![block.root_cell().clone()],
-                CompressionAlgorithm::ImprovedStructureLZ4,
-            )?,
-        }
-        .into_boxed(),
-    )
 }
 
 /// The tosNode.blockFinalityBroadcast of an accepted block and its transport
@@ -275,8 +250,7 @@ impl FullNodeOverlaysRouter {
             .collect();
         names.sort();
         let mut destinations = Vec::new();
-        for kind in [PropagationKind::Candidate, PropagationKind::Block, PropagationKind::Finality]
-        {
+        for kind in [PropagationKind::Candidate, PropagationKind::Finality] {
             let targets = plan.targets_for(kind);
             if targets.public {
                 destinations
@@ -317,7 +291,7 @@ impl FullNodeOverlaysRouter {
             Err(error) => return failed_selected(kind, targets, destination, error),
         };
         let mut outcome = PropagationOutcome::default();
-        let plumtree = protocol.enable_plumtree_broadcast() && kind != PropagationKind::Block;
+        let plumtree = protocol.enable_plumtree_broadcast();
         let tagged = TaggedByteSlice {
             object: bytes,
             #[cfg(feature = "telemetry")]
@@ -485,6 +459,16 @@ impl FullNodeOverlaysRouter {
             self.network.context().stack.overlay.wire_profile().serialize(&value)
         }
         .await;
+        if plan.candidate_targets.custom {
+            // As the reference sends its own candidates through the custom
+            // relay, a later copy from an overlay is not relayed back.
+            self.receive_relays.lock().custom.claim_candidate(
+                candidate.block().id(),
+                candidate.catchain_seqno(),
+                candidate.validator_set_hash(),
+                candidate.block().data(),
+            );
+        }
         match prepared {
             Ok(bytes) => {
                 let outcome = self
@@ -530,7 +514,8 @@ impl FullNodeOverlaysRouter {
             };
             outcome.receipts.extend(candidate_outcome.receipts);
         }
-        if plan.block_targets != TargetSet::NONE || plan.finality_targets != TargetSet::NONE {
+        // No block broadcast is planned; finality carries the accepted set.
+        if plan.finality_targets != TargetSet::NONE {
             let prepared: Result<_> = async {
                 let _admission = self.tasks.enter()?;
                 self.refresh_fast_sync_from_applied_state().await?;
@@ -544,29 +529,17 @@ impl FullNodeOverlaysRouter {
             .await;
             match prepared {
                 Ok(signatures) => {
-                    if plan.block_targets != TargetSet::NONE {
-                        let sent =
-                            match pq_block_wire(accepted.block(), accepted.proof(), &signatures) {
-                                Ok(bytes) => {
-                                    self.propagate_wire(
-                                        accepted.block().id(),
-                                        PropagationKind::Block,
-                                        plan.block_targets,
-                                        plan.protocol,
-                                        &bytes,
-                                        None,
-                                        plan.destination(),
-                                    )
-                                    .await
-                                }
-                                Err(error) => failed_selected(
-                                    PropagationKind::Block,
-                                    plan.block_targets,
-                                    plan.destination(),
-                                    error,
-                                ),
-                            };
-                        outcome.receipts.extend(sent.receipts);
+                    if plan.finality_targets.custom {
+                        // Own finality passes the custom relay too.
+                        let set = WireProfile::T0.serialize(&signatures.to_node().into_boxed());
+                        match set.and_then(|set| finality_key(accepted.block().id(), &set)) {
+                            Ok(key) => {
+                                self.receive_relays.lock().custom.claim_finality(key);
+                            }
+                            Err(error) => {
+                                log::debug!("Finality {} relay key: {error}", accepted.block().id())
+                            }
+                        }
                     }
                     if plan.finality_targets != TargetSet::NONE {
                         let sent = match pq_finality_wire(&signatures) {
@@ -593,10 +566,6 @@ impl FullNodeOverlaysRouter {
                     }
                 }
                 Err(error) => {
-                    outcome.receipts.extend(
-                        PropagationOutcome::failed_for_plan(PropagationKind::Block, plan, &error)
-                            .receipts,
-                    );
                     outcome.receipts.extend(
                         PropagationOutcome::failed_for_plan(
                             PropagationKind::Finality,
@@ -634,6 +603,176 @@ impl FullNodeOverlaysRouter {
             }
         }
         outcome
+    }
+}
+
+impl FullNodeOverlaysRouter {
+    fn has_custom_overlays(&self) -> bool {
+        self.custom_overlays.iter().next().is_some()
+    }
+
+    /// The carrier the public overlay of `shard` uses for a relayed broadcast.
+    fn public_relay_protocol(&self, shard: &ShardIdent) -> SimplexProtocol {
+        let plumtree = self
+            .propagation_config
+            .read()
+            .map(|config| config.as_ref().is_some_and(|c| c.enabled(shard)))
+            .unwrap_or(false);
+        if plumtree {
+            SimplexProtocol::PrivateObserversPlumtree
+        } else {
+            SimplexProtocol::Private
+        }
+    }
+
+    /// The relay half of the reference full node's candidate ingress: a
+    /// candidate from a fast-sync or custom overlay goes once to the public
+    /// overlay when public rebroadcast is enabled, and once to the custom
+    /// overlays this node sends blocks to when `to_custom` holds. `bytes` is
+    /// the broadcast as received.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn relay_received_candidate(
+        self: &Arc<Self>,
+        source: BroadcastSource,
+        to_custom: bool,
+        id: &BlockIdExt,
+        catchain_seqno: u32,
+        validator_set_hash: u32,
+        data: &[u8],
+        bytes: &[u8],
+    ) -> PropagationOutcome {
+        let has_custom = self.has_custom_overlays();
+        let RelayTargets { public, custom } = self.receive_relays.lock().offer_candidate(
+            self.public_rebroadcast,
+            has_custom,
+            source,
+            to_custom,
+            id,
+            catchain_seqno,
+            validator_set_hash,
+            data,
+        );
+        let mut outcome = PropagationOutcome::default();
+        if public {
+            let protocol = self.public_relay_protocol(id.shard());
+            let targets = TargetSet { public: true, fast_sync: false, custom: false };
+            let sent = self
+                .propagate_wire(
+                    id,
+                    PropagationKind::Candidate,
+                    targets,
+                    protocol,
+                    bytes,
+                    None,
+                    None,
+                )
+                .await;
+            outcome.receipts.extend(sent.receipts);
+        }
+        if custom {
+            let sent = self
+                .propagate_wire(
+                    id,
+                    PropagationKind::Candidate,
+                    TargetSet::CUSTOM,
+                    SimplexProtocol::Private,
+                    bytes,
+                    None,
+                    None,
+                )
+                .await;
+            outcome.receipts.extend(sent.receipts);
+        }
+        outcome
+    }
+
+    /// The relay half of the reference full node's finality ingress. Custom
+    /// overlays receive it at once when `to_custom` holds; the public overlay
+    /// only after the evidence is verified (`relay_verified_finality`), and
+    /// only for evidence that arrived on a fast-sync or custom overlay.
+    pub(crate) async fn relay_received_finality(
+        self: &Arc<Self>,
+        source: BroadcastSource,
+        to_custom: bool,
+        broadcast: &rtos_api::ton::ton_node::broadcast::BlockFinalityBroadcast,
+        bytes: &[u8],
+    ) -> Result<PropagationOutcome> {
+        let key =
+            finality_key(&broadcast.id, &WireProfile::T0.serialize(&broadcast.signature_set)?)?;
+        let has_custom = self.has_custom_overlays();
+        let RelayTargets { custom, .. } = self.receive_relays.lock().offer_finality(
+            self.public_rebroadcast,
+            has_custom,
+            source,
+            to_custom,
+            key,
+        );
+        if !custom {
+            return Ok(PropagationOutcome::default());
+        }
+        Ok(self
+            .propagate_wire(
+                &broadcast.id,
+                PropagationKind::Finality,
+                TargetSet::CUSTOM,
+                SimplexProtocol::Private,
+                bytes,
+                None,
+                None,
+            )
+            .await)
+    }
+
+    /// Relay verified finality to the public overlay once, if it arrived on a
+    /// fast-sync or custom overlay and public rebroadcast is enabled.
+    pub(crate) fn relay_verified_finality(
+        self: &Arc<Self>,
+        id: &BlockIdExt,
+        signatures: &crate::network::NetworkSignatureSet,
+    ) {
+        if !self.public_rebroadcast {
+            return;
+        }
+        let crate::network::NetworkSignatureSet::PostQuantum(pq) = signatures else {
+            log::debug!("Verified finality {id} without a post-quantum set is not relayed");
+            return;
+        };
+        let prepared = (|| -> Result<_> {
+            let set = WireProfile::T0.serialize(&pq.to_node().into_boxed())?;
+            let key = finality_key(id, &set)?;
+            Ok((key, pq_finality_wire(pq)?))
+        })();
+        let (key, (bytes, transport_id)) = match prepared {
+            Ok(value) => value,
+            Err(error) => {
+                log::debug!("Verified finality {id} is not relayed: {error}");
+                return;
+            }
+        };
+        if !self.receive_relays.lock().offer_verified_finality(self.public_rebroadcast, key) {
+            return;
+        }
+        let router = self.clone();
+        let id = id.clone();
+        let spawned = self.tasks.spawn("verified finality relay", async move {
+            let protocol = router.public_relay_protocol(id.shard());
+            let targets = TargetSet { public: true, fast_sync: false, custom: false };
+            let outcome = router
+                .propagate_wire(
+                    &id,
+                    PropagationKind::Finality,
+                    targets,
+                    protocol,
+                    &bytes,
+                    Some(transport_id),
+                    None,
+                )
+                .await;
+            log::debug!("Relayed verified finality {id} to the public overlay: {outcome:?}");
+        });
+        if let Err(error) = spawned {
+            log::debug!("Verified finality relay not started: {error}");
+        }
     }
 }
 

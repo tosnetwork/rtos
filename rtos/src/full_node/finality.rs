@@ -75,7 +75,12 @@ pub(crate) struct PendingFinality {
     workers: usize,
     authority_state: Option<BlockIdExt>,
     authorities: VecDeque<((ShardIdent, u32), Vec<(u32, Vec<Arc<KeyId>>)>)>,
+    /// Told of evidence once it is verified, as the reference manager tells
+    /// the full node, which may relay it to the public overlay.
+    pub(crate) on_verified: Option<VerifiedFinalityHook>,
 }
+
+pub(crate) type VerifiedFinalityHook = Arc<dyn Fn(&BlockIdExt, &NetworkSignatureSet) + Send + Sync>;
 
 impl PendingFinality {
     fn expire(&mut self, now: Instant) {
@@ -438,7 +443,14 @@ pub(crate) async fn receive(
                         // against stop or TTL. Shutdown joins this entire phase.
                         let result = match result {
                             Ok(Ok(Some(broadcast))) => {
-                                store.lock().mark_verified(&id, entry.generation);
+                                let hook = {
+                                    let mut pending = store.lock();
+                                    pending.mark_verified(&id, entry.generation);
+                                    pending.on_verified.clone()
+                                };
+                                if let Some(hook) = hook {
+                                    hook(&id, &entry.signatures);
+                                }
                                 Ok(commit_authenticated(&engine, &id, broadcast).await)
                             }
                             Ok(Ok(None)) => Ok(Ok(false)),

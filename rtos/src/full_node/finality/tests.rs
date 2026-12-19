@@ -501,6 +501,17 @@ async fn stop_workers(engine: &Arc<RecoveryEngine>, pending: &SharedPendingFinal
     assert!(pending.lock().active.is_empty());
 }
 
+fn observe_verified(
+    pending: &SharedPendingFinality,
+) -> Arc<parking_lot::Mutex<Vec<(BlockIdExt, bool)>>> {
+    let seen: Arc<parking_lot::Mutex<Vec<(BlockIdExt, bool)>>> = Default::default();
+    let sink = seen.clone();
+    pending.lock().on_verified = Some(Arc::new(move |id, signatures| {
+        sink.lock().push((id.clone(), signatures.is_final()));
+    }));
+    seen
+}
+
 #[tokio::test]
 async fn pq_same_sender_upgrade_waits_for_header_without_losing_finality() {
     let (mut engine, carrier) = engine();
@@ -515,6 +526,7 @@ async fn pq_same_sender_upgrade_waits_for_header_without_losing_finality() {
     Arc::get_mut(&mut engine).unwrap().gate =
         Some(DownloadGate { entered: tx, release: tokio::sync::Semaphore::new(0) });
     let pending: SharedPendingFinality = Default::default();
+    let verified = observe_verified(&pending);
     deliver(&engine, &pending, &approval).await.unwrap();
     wait_attempt(&mut rx, 1).await;
     let original_expiry = pending.lock().entries[engine.block.id()][0].expires;
@@ -549,6 +561,12 @@ async fn pq_same_sender_upgrade_waits_for_header_without_losing_finality() {
     assert!(pending.lock().entries[engine.block.id()]
         .iter()
         .any(|entry| entry.verified && entry.signatures.is_final()));
+    // The full node is told of each carrier once it is verified, the
+    // approval and then the final set, which it may relay.
+    assert_eq!(
+        *verified.lock(),
+        vec![(engine.block.id().clone(), false), (engine.block.id().clone(), true)]
+    );
     stop_workers(&engine, &pending).await;
 }
 
@@ -672,6 +690,7 @@ async fn invalid_final_upgrade_preserves_authenticated_approval() {
     Arc::get_mut(&mut engine).unwrap().gate =
         Some(DownloadGate { entered: tx, release: tokio::sync::Semaphore::new(0) });
     let pending: SharedPendingFinality = Default::default();
+    let verified = observe_verified(&pending);
     deliver(&engine, &pending, &approval).await.unwrap();
     wait_attempt(&mut rx, 1).await;
     deliver(&engine, &pending, &evidence(&carrier)).await.unwrap();
@@ -697,6 +716,11 @@ async fn invalid_final_upgrade_preserves_authenticated_approval() {
         assert_eq!(retained.expires, expiry);
     }
     assert_eq!(engine.stores.load(Ordering::SeqCst), 1, "invalid final must not reach storage");
+    assert_eq!(
+        *verified.lock(),
+        vec![(engine.block.id().clone(), false)],
+        "an invalid final set is never reported as verified, so never relayed"
+    );
     stop_workers(&engine, &pending).await;
 }
 

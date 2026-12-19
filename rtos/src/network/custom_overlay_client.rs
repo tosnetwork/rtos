@@ -12,7 +12,7 @@ use crate::{
     network::{
         check_block_candidate_data, decompress_and_check_candidate_data,
         decompress_and_check_candidate_data_v2, decompress_block_broadcast,
-        decompress_block_broadcast_v2, node_network::NodeNetwork,
+        decompress_block_broadcast_v2, node_network::NodeNetwork, overlay_relay::BroadcastSource,
     },
     types::owned_tasks::OwnedTasks,
 };
@@ -24,12 +24,16 @@ use rtos_api::{
     ton::{
         engine::validator::{customoverlay::CustomOverlay, customoverlaynode::CustomOverlayNode},
         pub_::publickey::Overlay as OverlayKey,
-        ton_node::{customoverlayid::CustomOverlayId, Broadcast},
+        ton_node::{
+            broadcast::BlockFinalityBroadcast, customoverlayid::CustomOverlayId, Broadcast,
+        },
         Bool,
     },
     BoxedSerialize, IntoBoxed,
 };
-use rtos_block::{error, fail, AccountIdPrefixFull, KeyId, Result, ShardIdent, UInt256};
+use rtos_block::{
+    error, fail, AccountIdPrefixFull, BlockIdExt, KeyId, Result, ShardIdent, UInt256,
+};
 use std::{
     collections::HashMap,
     sync::{
@@ -60,6 +64,10 @@ pub struct CustomOverlayClient {
     exit_gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     activation: std::sync::Mutex<()>,
     deleted: AtomicBool,
+    /// The router whose relays forward what this overlay receives.
+    relay_router: std::sync::OnceLock<
+        std::sync::Weak<crate::network::full_node_overlays::FullNodeOverlaysRouter>,
+    >,
 }
 
 impl CustomOverlayClient {
@@ -107,6 +115,7 @@ impl CustomOverlayClient {
             tasks: Arc::new(OwnedTasks::child(owner, cancellation_token.clone())),
             activation: std::sync::Mutex::new(()),
             deleted: AtomicBool::new(false),
+            relay_router: std::sync::OnceLock::new(),
             #[cfg(test)]
             exit_gate: std::sync::Mutex::new(None),
             cancellation_token,
@@ -304,6 +313,7 @@ impl CustomOverlayClient {
         match broadcast {
             Broadcast::TonNode_BlockFinalityBroadcast(broadcast) => {
                 self.check_send_block_permission(src)?;
+                self.relay_finality(&broadcast, &info.data).await;
                 self.engine
                     .clone()
                     .process_block_finality_broadcast(broadcast, src.clone(), info.data.len())
@@ -352,6 +362,14 @@ impl CustomOverlayClient {
             Broadcast::TonNode_NewBlockCandidateBroadcast(broadcast) => {
                 self.check_send_block_permission(src)?;
                 check_block_candidate_data(&broadcast)?;
+                self.relay_candidate(
+                    &broadcast.id,
+                    broadcast.catchain_seqno as u32,
+                    broadcast.validator_set_hash as u32,
+                    &broadcast.data,
+                    &info.data,
+                )
+                .await;
                 self.engine.cache_block_candidate(
                     &broadcast.id,
                     broadcast.catchain_seqno as u32,
@@ -363,6 +381,14 @@ impl CustomOverlayClient {
             Broadcast::TonNode_NewBlockCandidateBroadcastCompressed(broadcast) => {
                 self.check_send_block_permission(src)?;
                 let data = decompress_and_check_candidate_data(&broadcast)?;
+                self.relay_candidate(
+                    &broadcast.id,
+                    broadcast.catchain_seqno as u32,
+                    broadcast.validator_set_hash as u32,
+                    &data,
+                    &info.data,
+                )
+                .await;
                 self.engine.cache_block_candidate(
                     &broadcast.id,
                     broadcast.catchain_seqno as u32,
@@ -374,6 +400,14 @@ impl CustomOverlayClient {
             Broadcast::TonNode_NewBlockCandidateBroadcastCompressedV2(broadcast) => {
                 self.check_send_block_permission(src)?;
                 let data = decompress_and_check_candidate_data_v2(&broadcast)?;
+                self.relay_candidate(
+                    &broadcast.id,
+                    broadcast.catchain_seqno as u32,
+                    broadcast.validator_set_hash as u32,
+                    &data,
+                    &info.data,
+                )
+                .await;
                 self.engine.cache_block_candidate(
                     &broadcast.id,
                     broadcast.catchain_seqno as u32,
@@ -390,6 +424,72 @@ impl CustomOverlayClient {
             ),
         }
         Ok(())
+    }
+
+    pub(crate) fn set_relay_router(
+        &self,
+        router: std::sync::Weak<crate::network::full_node_overlays::FullNodeOverlaysRouter>,
+    ) {
+        // Set once at creation; a repeated set keeps the first router.
+        let _ = self.relay_router.set(router);
+    }
+
+    fn relay_router(
+        &self,
+    ) -> Option<Arc<crate::network::full_node_overlays::FullNodeOverlaysRouter>> {
+        self.relay_router.get().and_then(std::sync::Weak::upgrade)
+    }
+
+    /// As the reference custom overlay, a node that is not a block sender of
+    /// this overlay forwards what it receives to the custom overlays it sends
+    /// blocks to; the public relay decides on its own.
+    async fn relay_candidate(
+        &self,
+        id: &BlockIdExt,
+        catchain_seqno: u32,
+        validator_set_hash: u32,
+        data: &[u8],
+        bytes: &[u8],
+    ) {
+        if let Some(router) = self.relay_router() {
+            let outcome = router
+                .relay_received_candidate(
+                    BroadcastSource::CustomOverlay,
+                    !self.is_block_sender.load(Ordering::Relaxed),
+                    id,
+                    catchain_seqno,
+                    validator_set_hash,
+                    data,
+                    bytes,
+                )
+                .await;
+            log::trace!("Custom overlay {} candidate {id} relay: {outcome:?}", self.id);
+        }
+    }
+
+    async fn relay_finality(&self, broadcast: &BlockFinalityBroadcast, bytes: &[u8]) {
+        if let Some(router) = self.relay_router() {
+            match router
+                .relay_received_finality(
+                    BroadcastSource::CustomOverlay,
+                    !self.is_block_sender.load(Ordering::Relaxed),
+                    broadcast,
+                    bytes,
+                )
+                .await
+            {
+                Ok(outcome) => log::trace!(
+                    "Custom overlay {} finality {} relay: {outcome:?}",
+                    self.id,
+                    broadcast.id
+                ),
+                Err(error) => log::debug!(
+                    "Custom overlay {} finality {} relay: {error}",
+                    self.id,
+                    broadcast.id
+                ),
+            }
+        }
     }
 
     fn check_send_block_permission(&self, sender: &Arc<KeyId>) -> Result<()> {

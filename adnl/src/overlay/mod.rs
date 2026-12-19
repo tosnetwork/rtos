@@ -3716,12 +3716,12 @@ impl Subscriber for OverlayNode {
                     if have_postfix {
                         fail!("Trailing bytes in Plumtree message");
                     }
-                    let neighbours = overlay.plumtree_neighbours();
-                    let actions = overlay.plumtree_engine()?.receive(
+                    let neighbours = overlay.plumtree_peers();
+                    let actions = overlay.plumtree_engine_for(&neighbours)?.receive(
                         *peers.other().data(),
                         bcast,
                         None,
-                        &neighbours,
+                        &neighbours.peers,
                         overlay.clock.unix_seconds(),
                         Instant::now(),
                     )?;
@@ -3914,6 +3914,13 @@ impl Subscriber for OverlayNode {
     }
 }
 
+/// Verified peers to sample Plumtree neighbours from, and those of them that
+/// receive Plumtree broadcasts now.
+struct PlumtreeNeighbours {
+    peers: Vec<[u8; 32]>,
+    receivers: std::collections::BTreeSet<[u8; 32]>,
+}
+
 struct PlumtreeTransport {
     quic: Option<Arc<QuicNode>>,
     engine: std::sync::Mutex<plumtree::Engine>,
@@ -3939,13 +3946,25 @@ impl Overlay {
         transport.engine.lock().map_err(|_| error!("Plumtree state lock is poisoned"))
     }
 
+    /// The reference samples Plumtree neighbours from its verified peer list,
+    /// whatever flags a peer signed, and honours DoNotReceivePlumtree (and,
+    /// in a public overlay, a stale advertisement) only when it would send.
+    /// A public peer is verified once its signed advertisement is stored; a
+    /// private member needs none.
+    /// The peers that receive Plumtree broadcasts now.
+    #[cfg(test)]
     fn plumtree_neighbours(&self) -> Vec<[u8; 32]> {
-        // Public peers must have a fresh authenticated node advertisement.
+        let neighbours = self.plumtree_peers();
+        neighbours.peers.into_iter().filter(|peer| neighbours.receivers.contains(peer)).collect()
+    }
+
+    fn plumtree_peers(&self) -> PlumtreeNeighbours {
         let now = Version::get();
         let mut peers = Vec::new();
+        let mut receivers = std::collections::BTreeSet::new();
         let mut iter = None;
         while let Some(peer) = self.known_peers.next(&mut iter) {
-            let eligible = if let Some(node) = self.nodes.get(&peer) {
+            let receives = if let Some(node) = self.nodes.get(&peer) {
                 let pair = node.val().advertisement().map(|(flags, version, _)| (flags, version));
                 pair.is_some_and(|(flags, version)| {
                     flags == 0
@@ -3953,23 +3972,38 @@ impl Overlay {
                             || (version as i64 >= now as i64 - 600
                                 && version as i64 <= now as i64 + 60))
                 })
+            } else if self.overlay_type.is_public() {
+                // Not verified: the peer list holds only advertised peers.
+                continue;
             } else {
                 // A permanent member that has not advertised itself carries the
                 // overlay's default permanent member flags.
-                !self.overlay_type.is_public()
-                    && self.permanent_member_flags.load(Ordering::Relaxed)
-                        & Self::MEMBER_PLUMTREE_DENY
-                        == 0
+                self.permanent_member_flags.load(Ordering::Relaxed) & Self::MEMBER_PLUMTREE_DENY
+                    == 0
             };
-            if eligible && self.check_peer(&peer, None).is_ok() {
-                peers.push(*peer.data());
+            if self.check_peer(&peer, None).is_err() {
+                continue;
             }
+            if receives {
+                receivers.insert(*peer.data());
+            }
+            peers.push(*peer.data());
         }
-        // Randomize lazy selection without dropping established eager peers
+        // Randomize the active sample without dropping established eager peers
         // that happen not to be among this broadcast's five active neighbours.
         use rand::seq::SliceRandom;
         peers.shuffle(&mut rand::thread_rng());
-        peers
+        PlumtreeNeighbours { peers, receivers }
+    }
+
+    /// The engine with the receiving set of `neighbours` installed.
+    fn plumtree_engine_for(
+        &self,
+        neighbours: &PlumtreeNeighbours,
+    ) -> Result<std::sync::MutexGuard<'_, plumtree::Engine>> {
+        let mut engine = self.plumtree_engine()?;
+        engine.set_receivers(Some(neighbours.receivers.clone()));
+        Ok(engine)
     }
 
     fn execute_plumtree(
@@ -4084,9 +4118,9 @@ impl Overlay {
                             let Some(overlay) = overlay.upgrade() else {
                                 return;
                             };
-                            let neighbours = overlay.plumtree_neighbours();
+                            let neighbours = overlay.plumtree_peers();
                             let result = (|| -> Result<Vec<plumtree::Action>> {
-                                let mut engine = overlay.plumtree_engine()?;
+                                let mut engine = overlay.plumtree_engine_for(&neighbours)?;
                                 match response {
                                     Ok(Some(bytes)) if bytes.len() > answer_limit => {
                                         engine.query_failed(key, peer, Instant::now());
@@ -4098,7 +4132,7 @@ impl Overlay {
                                                 peer,
                                                 message,
                                                 Some(key),
-                                                &neighbours,
+                                                &neighbours.peers,
                                                 overlay.clock.unix_seconds(),
                                                 Instant::now(),
                                             ),
@@ -4256,14 +4290,14 @@ impl OverlayNode {
                 .map_or(OverlayCertificateTl::Overlay_EmptyCertificate, |cert| cert.to_tl()),
             certificate => certificate,
         };
-        let neighbours = overlay.plumtree_neighbours();
-        let actions = overlay.plumtree_engine()?.publish(
+        let neighbours = overlay.plumtree_peers();
+        let actions = overlay.plumtree_engine_for(&neighbours)?.publish(
             signer,
             certificate,
             flags as i32,
             simple_id,
             data,
-            &neighbours,
+            &neighbours.peers,
             overlay.clock.unix_seconds(),
             Instant::now(),
         )?;

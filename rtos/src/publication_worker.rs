@@ -1211,20 +1211,14 @@ impl State {
                 .await;
                 match result {
                     Ok(accepted) => {
-                        let mut plan = PropagationPlan::for_event(
+                        let plan = PropagationPlan::for_acceptance(
                             protocol,
-                            PropagationEvent::Finalized,
                             accepted.block().id(),
-                            true,
                             locally_generated,
                             last_mc,
                             candidate_already_sent,
+                            accepted.is_final(),
                         );
-                        if !accepted.is_final() {
-                            plan.block_targets = crate::validator::propagation::TargetSet::NONE;
-                            plan.finality_targets = crate::validator::propagation::TargetSet::NONE;
-                            plan.send_shard_description = false;
-                        }
                         self.propagate_live(accepted, plan);
                         completion.finish(Ok(()));
                     }
