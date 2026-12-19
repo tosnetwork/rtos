@@ -137,14 +137,11 @@ fn certificate(vote: &UnsignedVote, signatures: &[(i32, Vec<u8>)]) -> Certificat
     let votes: Vec<_> = signatures
         .iter()
         .map(|(who, signature)| {
-            VoteSignature { who: *who, signature: signature.clone().into() }.into_boxed()
+            VoteSignature { who: *who, signature: signature.clone() }.into_boxed()
         })
         .collect();
-    TlCertificate {
-        vote: vote.clone(),
-        signatures: VoteSignatureSet { votes: votes.into() }.into_boxed(),
-    }
-    .into_boxed()
+    TlCertificate { vote: vote.clone(), signatures: VoteSignatureSet { votes }.into_boxed() }
+        .into_boxed()
 }
 
 fn pick(signatures: &[Vec<u8>], signers: &[usize]) -> Vec<(i32, Vec<u8>)> {
