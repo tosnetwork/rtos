@@ -809,3 +809,59 @@ fn receiver_and_consumers_verify_the_same_preimage_and_context() {
 
 #[path = "test_journal_storage_faults.rs"]
 mod storage_faults;
+
+/// Validator signer admission across algorithms: a custody key of every
+/// admitted suite is selected only for a descriptor that records exactly that
+/// key, so a descriptor of another suite, another key of the same suite or a
+/// classical key never yields a signer, whatever the custody holds.
+#[test]
+fn validator_signer_matches_only_its_descriptor_suite_and_key() {
+    use rtos_block::{
+        PqConsensusKey, SigPubKey, ValidatorDescr, MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID,
+        MLDSA87_ALGORITHM_ID,
+    };
+    const SUITES: [u16; 3] = [MLDSA44_ALGORITHM_ID, MLDSA65_ALGORITHM_ID, MLDSA87_ALGORITHM_ID];
+    let validator = UInt256::from(VALIDATOR);
+    let now = unix_now();
+    let descriptor = |key: &PqConsensusKey| {
+        ValidatorDescr::with_pq_params(validator.clone(), key.clone(), 1, UInt256::from([9; 32]))
+    };
+    let store = |algorithm: u16, seed: u8| {
+        Arc::new(ConsensusKeyStore::from_seed_for_suite(algorithm, &[seed; 32], 0).unwrap())
+    };
+    for held in SUITES {
+        let custody_store = store(held, 0x41);
+        let mut custody = PqConsensusCustody::default();
+        custody.install(validator.clone(), custody_store.clone(), 0, 0).unwrap();
+        for recorded in SUITES {
+            // The same seed under the recorded suite, and another seed.
+            for seed in [0x41u8, 0x42] {
+                let recorded_store = store(recorded, seed);
+                let member = descriptor(recorded_store.consensus_key());
+                let admitted =
+                    SessionSigner::from_custody_match(&custody, &validator, &member, now);
+                let expected = held == recorded && seed == 0x41;
+                assert_eq!(
+                    admitted.is_ok(),
+                    expected,
+                    "custody {held} descriptor {recorded} seed {seed:#x}"
+                );
+                if let Ok(signer) = admitted {
+                    assert_eq!(signer.store().consensus_key(), custody_store.consensus_key());
+                }
+            }
+        }
+        // A classical descriptor of the same validator id is never signed for.
+        let classical =
+            ValidatorDescr::with_params(SigPubKey::from_bytes(&[17; 32]).unwrap(), 1, None);
+        assert!(SessionSigner::from_custody_match(&custody, &validator, &classical, now).is_err());
+        // Nor is the held key recorded for another validator identity.
+        let other = ValidatorDescr::with_pq_params(
+            UInt256::from([3; 32]),
+            custody_store.consensus_key().clone(),
+            1,
+            UInt256::from([9; 32]),
+        );
+        assert!(SessionSigner::from_custody_match(&custody, &validator, &other, now).is_err());
+    }
+}
