@@ -15,6 +15,7 @@ use crate::client_api::{
 };
 use adnl::client::{AdnlClient, AdnlClientConfig, AdnlClientConfigJson};
 use anyhow::Context;
+use common::auth_level::{Anchor, AnchorTrust, AuthFailure, Leveled};
 use rtos_api::{
     AnyBoxedSerialize, IntoBoxed, TLObject, WireProfile, serialize_boxed,
     ton::{
@@ -402,13 +403,40 @@ impl ControlClientAdnl {
     }
 }
 
-/// A verified lite answer together with the exact answer bytes the node sent,
-/// in the network wire profile, so that another verifier can check the same
-/// reply.
+/// A lite answer's value at its authentication level, together with the
+/// exact answer bytes the node sent, in the network wire profile, so that
+/// another verifier can check the same reply.
 #[derive(Debug, Clone)]
-pub struct VerifiedLiteAnswer<T> {
-    pub value: T,
+pub struct LiteAnswer<T> {
+    pub value: Leveled<T>,
     pub raw: Vec<u8>,
+}
+
+/// A transaction of a list bound by a hash chain to a trusted transaction,
+/// with the block the node attributes it to. The protocol carries no proof
+/// of that block, so the block id is only the node's claim.
+#[derive(Debug, Clone)]
+pub struct ChainedTransaction {
+    pub transaction: rtos_block::Transaction,
+    pub claimed_block: Leveled<BlockIdExt>,
+}
+
+/// The result of checking an answer's proofs: a failure that is not already
+/// an authentication failure (a missing proof is reported as one where it is
+/// found) means the proof is present but does not bind the value.
+fn checked<T>(result: anyhow::Result<T>) -> anyhow::Result<T> {
+    result.map_err(|error| {
+        if AuthFailure::of(&error).is_some() {
+            error
+        } else {
+            AuthFailure::rejected(format!("{error:#}")).into()
+        }
+    })
+}
+
+/// The error for an answer that lacks something authentication needs.
+fn unauthenticatable(missing: impl Into<String>) -> anyhow::Error {
+    AuthFailure::unauthenticatable(missing).into()
 }
 
 /// Account, configuration and message queries go to the node's lite-server
@@ -457,26 +485,32 @@ impl ControlClientAdnl {
         Ok((downcast::<A>(object)?, answer))
     }
 
-    async fn last_masterchain_block(&mut self) -> anyhow::Result<BlockIdExt> {
+    /// The newest masterchain block the node reports. Nothing proves it: it
+    /// is the node's own claim, and values proven against it carry
+    /// [`AnchorTrust::EndpointReported`].
+    pub async fn last_masterchain_block(&mut self) -> anyhow::Result<Leveled<BlockIdExt>> {
         let info: ton::lite_server::MasterchainInfo =
             self.lite_query(&ton::rpc::lite_server::GetMasterchainInfo).await?;
-        Ok(info.only().last)
+        Ok(Leveled::downloaded(info.only().last))
     }
 
-    async fn lite_account_state(&mut self, address: &str) -> anyhow::Result<Account> {
-        let reference = self.last_masterchain_block().await?;
-        Ok(self.account_state_at(&reference, address).await?.value)
+    /// The node's newest masterchain block, used as the anchor of a query.
+    async fn endpoint_reference(&mut self) -> anyhow::Result<BlockIdExt> {
+        Ok(self.last_masterchain_block().await?.accept_unproven())
     }
 
-    /// The state of the account at `address` in the masterchain block
-    /// `reference`, which the caller already trusts, such as a historical
-    /// block from an authenticated archive. The account is accepted only from
-    /// the proofs bound to `reference`, as for the latest block.
-    pub async fn account_state_at(
+    async fn lite_account_state(&mut self, address: &str) -> anyhow::Result<Leveled<Account>> {
+        let reference = self.endpoint_reference().await?;
+        let ((address, state), _) = self.query_account_state(&reference, address).await?;
+        leveled_account(&address, &reference, &state, AnchorTrust::EndpointReported)
+    }
+
+    async fn query_account_state(
         &mut self,
         reference: &BlockIdExt,
         address: &str,
-    ) -> anyhow::Result<VerifiedLiteAnswer<Account>> {
+    ) -> anyhow::Result<((MsgAddressInt, ton::lite_server::accountstate::AccountState), Vec<u8>)>
+    {
         anyhow::ensure!(
             reference.shard().is_masterchain(),
             "the reference block {reference} is not a masterchain block"
@@ -489,8 +523,21 @@ impl ControlClientAdnl {
         };
         let query = ton::rpc::lite_server::GetAccountState { id: reference.clone(), account };
         let (state, raw): (ton::lite_server::AccountState, _) = self.lite_query_raw(&query).await?;
-        let value = account_from_lite_state(&address, reference, &state.only())?;
-        Ok(VerifiedLiteAnswer { value, raw })
+        Ok(((address, state.only()), raw))
+    }
+
+    /// The state of the account at `address` in the masterchain block
+    /// `reference`, which the caller already trusts, such as a historical
+    /// block from an authenticated archive. The account is accepted only from
+    /// the proofs bound to `reference`, as for the latest block.
+    pub async fn account_state_at(
+        &mut self,
+        reference: &BlockIdExt,
+        address: &str,
+    ) -> anyhow::Result<LiteAnswer<Account>> {
+        let ((address, state), raw) = self.query_account_state(reference, address).await?;
+        let value = leveled_account(&address, reference, &state, AnchorTrust::CallerTrusted)?;
+        Ok(LiteAnswer { value, raw })
     }
 
     /// The configuration parameters `params` of the masterchain block
@@ -501,7 +548,7 @@ impl ControlClientAdnl {
         &mut self,
         reference: &BlockIdExt,
         params: &[u32],
-    ) -> anyhow::Result<VerifiedLiteAnswer<Vec<(u32, Option<Vec<u8>>)>>> {
+    ) -> anyhow::Result<LiteAnswer<Vec<(u32, Option<Vec<u8>>)>>> {
         anyhow::ensure!(
             reference.shard().is_masterchain(),
             "the reference block {reference} is not a masterchain block"
@@ -516,8 +563,9 @@ impl ControlClientAdnl {
         let query =
             ton::rpc::lite_server::GetConfigParams { mode: 0, id: reference.clone(), param_list };
         let (info, raw): (ton::lite_server::ConfigInfo, _) = self.lite_query_raw(&query).await?;
-        let value = config_params_from_proof(reference, &info.only(), params)?;
-        Ok(VerifiedLiteAnswer { value, raw })
+        let value =
+            leveled_config_params(reference, &info.only(), params, AnchorTrust::CallerTrusted)?;
+        Ok(LiteAnswer { value, raw })
     }
 
     /// The transaction of the account at `address` with logical time `lt` in
@@ -529,7 +577,7 @@ impl ControlClientAdnl {
         block: &BlockIdExt,
         address: &str,
         lt: u64,
-    ) -> anyhow::Result<VerifiedLiteAnswer<rtos_block::Transaction>> {
+    ) -> anyhow::Result<LiteAnswer<rtos_block::Transaction>> {
         let address = MsgAddressInt::from_str(address)
             .map_err(|e| anyhow::anyhow!("bad account address {address}: {e}"))?;
         anyhow::ensure!(
@@ -546,8 +594,8 @@ impl ControlClientAdnl {
             ton::rpc::lite_server::GetOneTransaction { id: block.clone(), account, lt: lt_wire };
         let (info, raw): (ton::lite_server::TransactionInfo, _) =
             self.lite_query_raw(&query).await?;
-        let value = transaction_from_proof(block, &address, lt, &info.only())?;
-        Ok(VerifiedLiteAnswer { value, raw })
+        let value = leveled_transaction(block, &address, lt, &info.only())?;
+        Ok(LiteAnswer { value, raw })
     }
 
     /// Up to `count` transactions of the account at `address`, newest first,
@@ -557,14 +605,15 @@ impl ControlClientAdnl {
     /// whole list is bound to the starting hash. The answer carries no proof
     /// of the block each transaction belongs to: those block ids are the
     /// node's claims, checked only to be of a shard that can hold the
-    /// account. Confirm a transaction's block with [`Self::transaction_at`].
+    /// account, and each carries the downloaded level. Confirm a
+    /// transaction's block with [`Self::transaction_at`].
     pub async fn transactions_from(
         &mut self,
         address: &str,
         lt: u64,
         hash: &UInt256,
         count: u32,
-    ) -> anyhow::Result<VerifiedLiteAnswer<Vec<(BlockIdExt, rtos_block::Transaction)>>> {
+    ) -> anyhow::Result<LiteAnswer<Vec<ChainedTransaction>>> {
         anyhow::ensure!(count > 0, "at least one transaction must be requested");
         let address = MsgAddressInt::from_str(address)
             .map_err(|e| anyhow::anyhow!("bad account address {address}: {e}"))?;
@@ -584,15 +633,15 @@ impl ControlClientAdnl {
         };
         let (list, raw): (ton::lite_server::TransactionList, _) =
             self.lite_query_raw(&query).await?;
-        let value = transactions_from_chain(&address, lt, hash, count, &list.only())?;
-        Ok(VerifiedLiteAnswer { value, raw })
+        let value = leveled_chain(&address, lt, hash, count, &list.only())?;
+        Ok(LiteAnswer { value, raw })
     }
 
     async fn lite_config(
         &mut self,
         param: Option<u32>,
     ) -> anyhow::Result<(BlockIdExt, ton::lite_server::configinfo::ConfigInfo)> {
-        let reference = self.last_masterchain_block().await?;
+        let reference = self.endpoint_reference().await?;
         let id = reference.clone();
         let info: ton::lite_server::ConfigInfo = match param {
             None => self.lite_query(&ton::rpc::lite_server::GetConfigAll { mode: 0, id }).await?,
@@ -610,9 +659,10 @@ impl ControlClientAdnl {
     /// One configuration parameter in the JSON form the callers read, taken
     /// from the configuration proof of the requested block's state; `None`
     /// when that proof shows the parameter is absent.
-    async fn lite_config_param(&mut self, param: u32) -> anyhow::Result<Option<Vec<u8>>> {
+    async fn lite_config_param(&mut self, param: u32) -> anyhow::Result<Leveled<Option<Vec<u8>>>> {
         let (reference, info) = self.lite_config(Some(param)).await?;
-        config_param_from_proof(&reference, &info, param)
+        let value = checked(config_param_from_proof(&reference, &info, param))?;
+        Ok(Leveled::proven(value, Anchor::Block(reference), AnchorTrust::EndpointReported))
     }
 
     async fn lite_send_boc(&mut self, boc: &[u8]) -> anyhow::Result<()> {
@@ -622,13 +672,71 @@ impl ControlClientAdnl {
     }
 }
 
+/// The account an answer proves for `reference`, at the proven level with
+/// the anchor trust the caller has for `reference`.
+fn leveled_account(
+    address: &MsgAddressInt,
+    reference: &BlockIdExt,
+    answer: &ton::lite_server::accountstate::AccountState,
+    trust: AnchorTrust,
+) -> anyhow::Result<Leveled<Account>> {
+    let value = checked(account_from_lite_state(address, reference, answer))?;
+    Ok(Leveled::proven(value, Anchor::Block(reference.clone()), trust))
+}
+
+/// The configuration parameters an answer proves for `reference`.
+fn leveled_config_params(
+    reference: &BlockIdExt,
+    info: &ton::lite_server::configinfo::ConfigInfo,
+    params: &[u32],
+    trust: AnchorTrust,
+) -> anyhow::Result<Leveled<Vec<(u32, Option<Vec<u8>>)>>> {
+    let value = checked(config_params_from_proof(reference, info, params))?;
+    Ok(Leveled::proven(value, Anchor::Block(reference.clone()), trust))
+}
+
+/// The transaction an answer proves for `block`, which the caller trusts.
+fn leveled_transaction(
+    block: &BlockIdExt,
+    address: &MsgAddressInt,
+    lt: u64,
+    answer: &ton::lite_server::transactioninfo::TransactionInfo,
+) -> anyhow::Result<Leveled<rtos_block::Transaction>> {
+    let value = checked(transaction_from_proof(block, address, lt, answer))?;
+    Ok(Leveled::proven(value, Anchor::Block(block.clone()), AnchorTrust::CallerTrusted))
+}
+
+/// A transaction list bound by its hash chain to the trusted transaction
+/// `lt`/`hash`. The block each entry names stays at the downloaded level.
+fn leveled_chain(
+    address: &MsgAddressInt,
+    lt: u64,
+    hash: &UInt256,
+    count: u32,
+    answer: &ton::lite_server::transactionlist::TransactionList,
+) -> anyhow::Result<Leveled<Vec<ChainedTransaction>>> {
+    let value = checked(transactions_from_chain(address, lt, hash, count, answer))?
+        .into_iter()
+        .map(|(block, transaction)| ChainedTransaction {
+            transaction,
+            claimed_block: Leveled::downloaded(block),
+        })
+        .collect();
+    let anchor = Anchor::Transaction { lt, hash: hash.clone() };
+    Ok(Leveled::proven(value, anchor, AnchorTrust::CallerTrusted))
+}
+
 /// The state root hash a block commits to, read from `state_proof`, a Merkle
 /// proof of the block's header and state update whose root must be the
 /// block's own root hash. A zerostate has no block: its root hash is the
 /// state hash and its answer carries no state proof.
 fn proven_state_hash(block: &BlockIdExt, state_proof: Option<&Cell>) -> anyhow::Result<UInt256> {
     let Some(state_proof) = state_proof else {
-        anyhow::ensure!(block.seq_no == 0, "the answer carries no state proof for block {block}");
+        if block.seq_no != 0 {
+            return Err(unauthenticatable(format!(
+                "the answer carries no state proof for block {block}"
+            )));
+        }
         return Ok(block.root_hash.clone());
     };
     let proof = rtos_block::MerkleProof::construct_from_cell(state_proof.clone())?;
@@ -670,11 +778,14 @@ fn transaction_from_proof(
         "the answer is for block {}, not the requested {block}",
         answer.id
     );
-    anyhow::ensure!(!answer.proof.is_empty(), "the answer carries no block proof");
-    anyhow::ensure!(
-        !answer.transaction.is_empty(),
-        "the node reports no transaction {lt} of {address} in block {block}"
-    );
+    if answer.proof.is_empty() {
+        return Err(unauthenticatable("the answer carries no block proof"));
+    }
+    if answer.transaction.is_empty() {
+        return Err(unauthenticatable(format!(
+            "the node reports no transaction {lt} of {address} in block {block}, and an absence is never proven"
+        )));
+    }
     let proof_root = rtos_block::read_single_root_boc(&answer.proof)?;
     let proof = rtos_block::MerkleProof::construct_from_cell(proof_root)?;
     anyhow::ensure!(proof.hash == block.root_hash, "the proof is not a proof of block {block}");
@@ -755,7 +866,9 @@ fn transactions_from_chain(
 }
 
 fn proof_roots(bytes: &[u8], what: &str) -> anyhow::Result<Vec<Cell>> {
-    anyhow::ensure!(!bytes.is_empty(), "the answer carries no {what}");
+    if bytes.is_empty() {
+        return Err(unauthenticatable(format!("the answer carries no {what}")));
+    }
     let roots = rtos_block::read_boc(bytes)?.roots;
     anyhow::ensure!(roots.len() == 2, "the {what} has {} roots, not 2", roots.len());
     Ok(roots)
@@ -813,10 +926,11 @@ fn account_from_lite_state(
         );
         return Ok(Account::Nonexist);
     };
-    anyhow::ensure!(
-        !answer.state.is_empty(),
-        "the proven state holds the account but the answer carries no account state"
-    );
+    if answer.state.is_empty() {
+        return Err(unauthenticatable(
+            "the proven state holds the account but the answer carries no account state",
+        ));
+    }
     let account_root = rtos_block::read_single_root_boc(&answer.state)?;
     anyhow::ensure!(
         account_root.repr_hash() == shard_account.account_cell().repr_hash(),
@@ -864,7 +978,9 @@ fn config_params_from_proof(
         Some(rtos_block::read_single_root_boc(&info.state_proof)?)
     };
     let state_hash = proven_state_hash(reference, state_proof.as_ref())?;
-    anyhow::ensure!(!info.config_proof.is_empty(), "the answer carries no configuration proof");
+    if info.config_proof.is_empty() {
+        return Err(unauthenticatable("the answer carries no configuration proof"));
+    }
     let config_proof = rtos_block::read_single_root_boc(&info.config_proof)?;
     let state = proven_state(&config_proof, &state_hash)?;
     let config =
@@ -882,26 +998,29 @@ fn config_params_from_proof(
 
 #[async_trait::async_trait]
 impl ClientAPI for ControlClientAdnl {
-    async fn get_account_state(&mut self, address: &str) -> anyhow::Result<Account> {
+    async fn get_account_state(&mut self, address: &str) -> anyhow::Result<Leveled<Account>> {
         self.lite_account_state(address).await
     }
 
-    async fn get_blockchain_config(&mut self) -> anyhow::Result<BlockchainConfigInfo> {
+    async fn get_blockchain_config(&mut self) -> anyhow::Result<Leveled<BlockchainConfigInfo>> {
         let (_, info) = self.lite_config(None).await?;
-        Ok(BlockchainConfigInfo { state_proof: info.state_proof, config_proof: info.config_proof })
+        Ok(Leveled::downloaded(BlockchainConfigInfo {
+            state_proof: info.state_proof,
+            config_proof: info.config_proof,
+        }))
     }
 
     async fn get_validator_config(&mut self) -> anyhow::Result<EngineValidatorConfig> {
         self.do_rq::<GetValidatorConfigRqRs>(&()).await
     }
 
-    async fn get_config_param(&mut self, id: u32) -> anyhow::Result<Vec<u8>> {
-        self.lite_config_param(id)
-            .await?
-            .with_context(|| format!("the proven configuration holds no parameter {id}"))
+    async fn get_config_param(&mut self, id: u32) -> anyhow::Result<Leveled<Vec<u8>>> {
+        self.lite_config_param(id).await?.try_map(|value| {
+            value.with_context(|| format!("the proven configuration holds no parameter {id}"))
+        })
     }
 
-    async fn get_config_param_opt(&mut self, id: u32) -> anyhow::Result<Option<Vec<u8>>> {
+    async fn get_config_param_opt(&mut self, id: u32) -> anyhow::Result<Leveled<Option<Vec<u8>>>> {
         self.lite_config_param(id).await
     }
 
@@ -1527,6 +1646,101 @@ mod lite_answer_tests {
             assert!(config_param_from_proof(reference, answer, 36).is_err());
         }
     }
+
+    fn auth_failure(result: anyhow::Result<impl std::fmt::Debug>) -> AuthFailure {
+        let error = result.unwrap_err();
+        AuthFailure::of(&error).cloned().unwrap_or_else(|| panic!("not classified: {error:#}"))
+    }
+
+    /// A proven account carries the anchor and the trust its caller has in
+    /// it. Only the caller's own anchor or a final-authenticated one passes
+    /// `require_final`; the node's reported head is proven but not final.
+    #[test]
+    fn proven_accounts_carry_their_anchor_and_trust() {
+        use common::auth_level::AuthLevel;
+        let good = account_answer(&address(), 1, true);
+        for trust in [AnchorTrust::CallerTrusted, AnchorTrust::EndpointReported] {
+            let value = leveled_account(&address(), &good.reference, &good.answer, trust).unwrap();
+            let anchor = Anchor::Block(good.reference.clone());
+            assert_eq!(value.level(), &AuthLevel::Proven { anchor, trust });
+            assert!(value.clone().require_proof().is_ok());
+            assert!(matches!(value.require_final(), Err(AuthFailure::InsufficientLevel { .. })));
+        }
+    }
+
+    /// Every way an account answer can lack a proof is reported as not
+    /// authenticatable; every way a present proof can fail to bind the
+    /// account is reported as rejected. Neither is ever an absent account.
+    #[test]
+    fn account_answers_tell_a_missing_proof_from_a_rejected_one() {
+        let leveled = |fixture: &AccountAnswer| {
+            leveled_account(
+                &address(),
+                &fixture.reference,
+                &fixture.answer,
+                AnchorTrust::CallerTrusted,
+            )
+        };
+        let mut no_state = account_answer(&address(), 1, true);
+        no_state.answer.state.clear();
+        let mut no_proof = account_answer(&address(), 1, true);
+        no_proof.answer.proof.clear();
+        let mut no_shard_proof = account_answer(&address(), 1, true);
+        no_shard_proof.answer.shard_proof.clear();
+        let mut postponed = account_answer(&address(), 1, true);
+        postponed.answer.state.clear();
+        postponed.answer.proof.clear();
+        postponed.answer.shard_proof.clear();
+        for fixture in [&no_state, &no_proof, &no_shard_proof, &postponed] {
+            let failure = auth_failure(leveled(fixture));
+            assert!(matches!(failure, AuthFailure::Unauthenticatable { .. }), "{failure}");
+        }
+        let other = account_answer(&address(), 2, true);
+        let mut wrong_id = account_answer(&address(), 1, true);
+        wrong_id.reference = other.reference.clone();
+        let mut foreign = account_answer(&address(), 1, true);
+        foreign.answer.shardblk = other.answer.shardblk.clone();
+        foreign.answer.proof = other.answer.proof.clone();
+        let mut claimed = account_answer(&address(), 1, false);
+        claimed.answer.state = other.answer.state.clone();
+        for fixture in [&wrong_id, &foreign, &claimed] {
+            let failure = auth_failure(leveled(fixture));
+            assert!(matches!(failure, AuthFailure::Rejected { .. }), "{failure}");
+        }
+    }
+
+    #[test]
+    fn config_answers_tell_a_missing_proof_from_a_rejected_one() {
+        use common::auth_level::AuthLevel;
+        let (reference, info, _) = config_answer(true);
+        let value =
+            leveled_config_params(&reference, &info, &[15], AnchorTrust::CallerTrusted).unwrap();
+        let anchor = Anchor::Block(reference.clone());
+        assert_eq!(value.level(), &AuthLevel::Proven { anchor, trust: AnchorTrust::CallerTrusted });
+        let read = |info: &ton::lite_server::configinfo::ConfigInfo| {
+            leveled_config_params(&reference, info, &[15], AnchorTrust::EndpointReported)
+        };
+        let mut no_state_proof = info.clone();
+        no_state_proof.state_proof.clear();
+        let mut no_config_proof = info.clone();
+        no_config_proof.config_proof.clear();
+        for unproven in [&no_state_proof, &no_config_proof] {
+            let failure = auth_failure(read(unproven));
+            assert!(matches!(failure, AuthFailure::Unauthenticatable { .. }), "{failure}");
+        }
+        let (_, other, _) = config_answer(false);
+        let mut swapped = info.clone();
+        swapped.config_proof = other.config_proof.clone();
+        let failure = auth_failure(read(&swapped));
+        assert!(matches!(failure, AuthFailure::Rejected { .. }), "{failure}");
+        let failure = auth_failure(leveled_config_params(
+            &other.id,
+            &info,
+            &[15],
+            AnchorTrust::CallerTrusted,
+        ));
+        assert!(matches!(failure, AuthFailure::Rejected { .. }), "{failure}");
+    }
 }
 
 #[cfg(test)]
@@ -1702,5 +1916,78 @@ mod history_answer_tests {
         empty.ids.clear();
         empty.transactions = boc(Vec::new());
         assert!(transactions_from_chain(&address(), NEWEST_LT, &start, 16, &empty).is_err());
+    }
+
+    fn auth_failure(result: anyhow::Result<impl std::fmt::Debug>) -> AuthFailure {
+        let error = result.unwrap_err();
+        AuthFailure::of(&error).cloned().unwrap_or_else(|| panic!("not classified: {error:#}"))
+    }
+
+    /// A transaction read from its block proof is proven to the caller's
+    /// block. A missing proof, or a missing transaction the node claims is
+    /// absent, cannot be authenticated; a proof of something else is
+    /// rejected.
+    #[test]
+    fn transaction_answers_carry_their_level_and_failure_kind() {
+        use common::auth_level::AuthLevel;
+        let value =
+            leveled_transaction(&block_603(), &address(), TRANSACTION_LT, &one_transaction())
+                .unwrap();
+        assert_eq!(
+            value.level(),
+            &AuthLevel::Proven {
+                anchor: Anchor::Block(block_603()),
+                trust: AnchorTrust::CallerTrusted
+            }
+        );
+        let mut no_transaction = one_transaction();
+        no_transaction.transaction.clear();
+        let mut no_proof = one_transaction();
+        no_proof.proof.clear();
+        for answer in [&no_transaction, &no_proof] {
+            let failure =
+                auth_failure(leveled_transaction(&block_603(), &address(), TRANSACTION_LT, answer));
+            assert!(matches!(failure, AuthFailure::Unauthenticatable { .. }), "{failure}");
+        }
+        let failure = auth_failure(leveled_transaction(
+            &block_603(),
+            &address(),
+            TRANSACTION_LT + 1,
+            &one_transaction(),
+        ));
+        assert!(matches!(failure, AuthFailure::Rejected { .. }), "{failure}");
+    }
+
+    /// A transaction list is proven to its starting transaction, but the
+    /// block each entry names is only downloaded: requiring a proof of it
+    /// reports it as not authenticatable.
+    #[test]
+    fn a_chain_is_proven_to_its_start_but_its_block_ids_are_only_downloaded() {
+        use common::auth_level::AuthLevel;
+        let start = hash(NEWEST_HASH);
+        let chain = leveled_chain(&address(), NEWEST_LT, &start, 16, &page()).unwrap();
+        assert_eq!(
+            chain.level(),
+            &AuthLevel::Proven {
+                anchor: Anchor::Transaction { lt: NEWEST_LT, hash: start.clone() },
+                trust: AnchorTrust::CallerTrusted
+            }
+        );
+        let entries = chain.accept_unproven();
+        assert_eq!(entries.len(), 16);
+        for entry in entries {
+            assert_eq!(entry.claimed_block.level(), &AuthLevel::Downloaded);
+            assert!(matches!(
+                entry.claimed_block.require_proof(),
+                Err(AuthFailure::Unauthenticatable { .. })
+            ));
+        }
+        let mut gapped = page();
+        let mut roots = rtos_block::read_boc(&gapped.transactions).unwrap().roots;
+        roots.remove(3);
+        gapped.ids.remove(3);
+        gapped.transactions = boc(roots);
+        let failure = auth_failure(leveled_chain(&address(), NEWEST_LT, &start, 16, &gapped));
+        assert!(matches!(failure, AuthFailure::Rejected { .. }), "{failure}");
     }
 }

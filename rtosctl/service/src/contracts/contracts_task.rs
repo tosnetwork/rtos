@@ -11,6 +11,7 @@ use crate::runtime_config::RuntimeConfig;
 use anyhow::Context;
 use common::{
     app_config::{AppConfig, ContractsAutomationConfig},
+    auth_level::Leveled,
     task_cancellation::CancellationCtx,
     time_format,
 };
@@ -141,7 +142,8 @@ impl ContractsMonitor {
             .rpc_client
             .get_address_information(address)
             .await
-            .context("get_address_information")?;
+            .context("get_address_information")?
+            .accept_unproven();
         Ok((info.state, info.balance))
     }
 
@@ -504,6 +506,7 @@ impl ContractsMonitor {
             .rpc_client
             .get_config_param_cell(34)
             .await
+            .map(Leveled::accept_unproven)
         {
             Ok(cell) => {
                 let mut hash = [0u8; 32];
