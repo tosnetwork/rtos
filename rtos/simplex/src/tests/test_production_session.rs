@@ -73,7 +73,7 @@ async fn authenticated_validator_production_signer_owns_its_journal_until_shutdo
     let listener: Arc<dyn SessionListener + Send + Sync> = Arc::new(Listener::default());
     let owner_free = || -> Result<bool> {
         let owner = std::fs::File::open(path.join(crate::signing_coordinator::OWNER_FILE))?;
-        Ok(owner.try_lock().is_ok())
+        Ok(crate::owner_lock::try_own(owner)?.is_some())
     };
     let result = (|| -> Result<()> {
         let create = || {
