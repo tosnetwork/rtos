@@ -1998,6 +1998,58 @@ mod transport_tests {
         }
     }
 
+    /// The reference delivers a publication to the source's own consumer
+    /// fire-and-forget. A local consumer that cannot take it (absent or
+    /// backlogged) does not fail the publication or its sends.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn publication_ignores_unavailable_local_consumer() {
+        let (a, b, id) = pair().await;
+        // Release the source's consumer before it ever received anything.
+        drop(a.subscriptions.lock().unwrap().pop().unwrap());
+        let mut remote = b.subscriptions.lock().unwrap().pop().unwrap();
+        a.overlay.set_member_flags(&id, 0, OverlayNode::MEMBER_DO_NOT_RECEIVE_PLUMTREE).unwrap();
+        let published = a
+            .overlay
+            .broadcast_plumtree(
+                &id,
+                &a.key,
+                Certificate::Overlay_EmptyCertificate,
+                0,
+                Some([151; 32]),
+                b"no receiver and no local consumer",
+            )
+            .await
+            .expect("an unavailable local consumer is not a failed publication");
+        assert_eq!(published, super::super::PlumtreePublication::NoEligibleReceiver);
+        a.overlay.set_member_flags(&id, 0, 0).unwrap();
+        let heard = b"sent without a local consumer";
+        let published = a
+            .overlay
+            .broadcast_plumtree(
+                &id,
+                &a.key,
+                Certificate::Overlay_EmptyCertificate,
+                0,
+                Some([152; 32]),
+                heard,
+            )
+            .await
+            .expect("the sends succeeded; the local consumer does not decide");
+        assert_eq!(published, super::super::PlumtreePublication::Sent);
+        let received = tokio::time::timeout(Duration::from_secs(5), remote.recv())
+            .await
+            .expect("an eligible peer receives the publication")
+            .unwrap()
+            .unwrap();
+        assert_eq!(received.data, heard);
+        for local in [&a, &b] {
+            let generation = local.overlay.overlay_generation(&id).unwrap();
+            local.overlay.delete_private_overlay_checked(&generation).await.unwrap();
+            local.quic.shutdown_and_wait().await.unwrap();
+            local.overlay.adnl.stop_checked().await.unwrap();
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn overlay_retirement_releases_real_quic_stream_credit_wait() {
         let (a, b, id) = pair().await;

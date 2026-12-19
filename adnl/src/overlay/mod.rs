@@ -4278,7 +4278,21 @@ impl OverlayNode {
                 );
                 PlumtreePublication::NoEligibleReceiver
             };
-        overlay.execute_plumtree(actions).await?;
+        // As in the reference, the source also delivers its publication to its
+        // own consumer, fire-and-forget: a backlogged local consumer is not a
+        // failed publication and must not make the caller retry the sends.
+        let (local, remote): (Vec<_>, Vec<_>) = actions
+            .into_iter()
+            .partition(|action| matches!(action, plumtree::Action::Deliver { .. }));
+        let sent = overlay.execute_plumtree(remote).await;
+        if let Err(err) = overlay.execute_plumtree(local).await {
+            log::debug!(
+                target: "plumtree",
+                "Plumtree overlay {} local delivery of its own publication skipped: {err}",
+                overlay.overlay_id
+            );
+        }
+        sent?;
         Ok(publication)
     }
 }
