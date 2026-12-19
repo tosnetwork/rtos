@@ -1,0 +1,105 @@
+# Key material: LMS state, mnemonic tooling and key import sources
+
+This record states which key formats the node and its tools read, where private
+key material enters a process, and why the source tree carries no real secret.
+`secrets-vault/tests/tree_key_material.rs` checks the tree against the two
+tables at the end of this file; a new private key literal or key-bearing fixture
+fails that test until it is recorded here with its public origin.
+
+## LMS: verification only, no signer state
+
+RTOS verifies one fixed LMS profile and never signs with LMS.
+
+| Item | RTOS |
+|---|---|
+| Profile | one-level HSS, `LMS_SHA256_M32_H20`, `LMOTS_SHA256_N32_W4` (RFC 8554) |
+| Code | `pq-crypto/src/lms_fee.rs` (verifier), `vm/src/executor/lms_fee.rs` (VM instruction) |
+| Public key | 60 bytes: levels `u32 = 1`, LMS type `u32 = 8`, LM-OTS type `u32 = 3`, identifier `I` (16 bytes), root `T[1]` (32 bytes) |
+| Signature | 2,832 bytes: levels-minus-one `u32 = 0`, leaf `q` (`u32`, below 2^20), LM-OTS signature (type, `C`, 67 chains of 32 bytes), LMS type, 20 authentication path nodes of 32 bytes |
+| Private seed, tree cache, leaf counter | none: no code path creates, reads or stores them |
+
+The reference client also has a wallet-side LMS signer. It is not imported. Its
+state, recorded here so that a later import can be checked against it, is:
+
+- a 48-byte private seed: 32 secret bytes followed by the 16-byte identifier `I`,
+  which must equal bytes 12..28 of the public key;
+- a leaf index below 2^20 that the caller reserves durably before signing. The
+  signing primitive neither owns nor persists that reservation, so the leaf
+  journal is the only state that prevents one-time key reuse;
+- a 640-byte authentication path (20 nodes) per leaf, derived from the seed.
+
+Because the leaf reservation is what makes LMS safe, any future import of LMS
+signing must bring the journal and its custody rules with it. Until then the tree
+refuses the signer, tree builder and seed-derivation entry points
+(`tree_key_material.rs`, `refused_markers`).
+
+## Mnemonics: none
+
+RTOS has no mnemonic phrase support: no word list, no phrase-to-seed
+derivation and no phrase import. The reference wallet library derives an Ed25519
+key from a 24-word phrase with PBKDF2-SHA512 and fixed salt strings; neither the
+word list nor those salts are in the tree, and the test refuses both. The word
+"mnemonic" elsewhere in the tree means an assembler instruction name.
+
+## Where private key material enters a process
+
+Every entry point below takes key material from the operator at run time. None
+reads a key from the source tree or the build.
+
+| Entry point | Format accepted | Stored as |
+|---|---|---|
+| Node configuration `adnl_node.keys[].data`, `control_server.server_key`, `lite_server.server_key` (`rtos/src/config.rs`) | `{"type_id": 1209251014, "pvt_key": "<base64 Ed25519 seed>"}` | the configuration file, or the vault when one is configured |
+| Node secrets vault (`VAULT_URL`, `secrets-vault/src/vault_block.rs`, `rtos/src/config.rs`) | vault secrets under `private_keys` and `validator_keys` | `file://` AES-256-GCM JSON (format v2) or `hashicorp://` Transit and KV v2 |
+| Control query `engine.validator.importPrivateKey` (`rtos/src/network/control.rs`) | TL `pk.ed25519` 32-byte seed from an authorised control client | the node's key ring and vault |
+| Post-quantum consensus key files (`pq-consensus/src/key_file.rs`) | 32-byte ML-DSA-44 seed, or `TOSPQ\x02\x05\x00` / `TOSPQ\x02\x06\x00` header plus 32-byte seed for ML-DSA-65/87; owner-only file in a directory not writable by group or others | the file itself; never an ADNL or wallet key-ring entry |
+| `rtosctl key import --private-key <base64>` (`rtosctl/commands/src/commands/rtosctl/key_cmd.rs`) | 32-byte Ed25519 seed | the rtosctl vault |
+| `secrets-vault-cli import` (`secrets-vault/cli/import.rs`) | 32-byte Ed25519 seed, or raw bytes for algorithm `none` | the selected vault |
+| Generation: `secrets-vault-cli generate`, control `engine.validator.generateKeyPair`, `generate_consensus_key_file` | operating-system randomness | as above |
+
+Vault file migration (`FileJsonStorage::migrate`, `secrets-vault-cli migrate`)
+rewrites a version-1 file to version 2. It copies the file to
+`<file>.backup_v1_<time>` first, then truncates Ed25519 secrets stored in the old
+64-byte form (seed followed by public key) to the 32-byte seed. It neither adds
+nor drops secrets, and writes no plaintext. The test
+`test_migration_carries_exactly_the_public_fixture_secrets`
+(`secrets-vault/src/tests/storage/file_json_migration.rs`) checks this with
+seeds that are hashes of fixed public labels.
+
+Private keys leave a process only through the explicit export paths
+(`engine.validator.exportPrivateKey` and
+`engine.validator.exportAllPrivateKeys` for authorised control clients, and vault
+reads).
+The release build no longer enables `validator_session/export_key`, which wrote
+each validator session's expanded private key to the debug log; see
+[release-profile.md](release-profile.md).
+
+## Private key literals in the tree
+
+Every literal below is a test or example key. Each was already published in the
+public upstream tree `upstream/u0` (60298de36047) or is a test-only value, so
+none can be the key of a deployed node.
+
+<!-- key-literals:begin -->
+| Kind | Value | Origin |
+|---|---|---|
+| `pvt_key` | `cJIxGZviebMQWL726DRejqVzRTSXPv/1sO/ab6XOZXk=` | `upstream/u0` `src/adnl/tests/test_adnl.rs`, `src/node/bin/console.rs` |
+| `pvt_key` | `oEivbTDjSOSCgooUM0DAS2z2hIdnLw/PT82A/OFLDmA=` | `upstream/u0` `src/docs/console.md`, `src/node/bin/console.rs` |
+| `pvt_key` | `x3osWUUfcdybRLcmH7mJer4S0NM7TDpEw4SCftKD7bY=` | `upstream/u0` `src/node/bin/console.rs` |
+| `pvt_key` | `K56upUuRmuZrXhuExmmgr3DQt5Ae12XXQDXUXeGCQxg=` | `upstream/u0` `src/node/bin/console.rs` |
+| `pvt_key` | `3CFeiTSlGkJf3D8w3ZXS4QS+6/0p+MFZGuv0XYMvMRo=` | `upstream/u0` `src/adnl/tests/test_tcp.rs` |
+| `pvt_key` | `5UqVPHm/95e70Q4juONPpBfKmOWM63/zQ4hhnJ86Jwo=` | `upstream/u0` `src/node/src/tests/test_control.rs` |
+| `pvt_key` | `cyO76Whw2CKnSbEftGllH53Ph29SHdqzGra9Wb93bOE=` | `upstream/u0` `src/node/src/tests/test_control.rs` |
+| `pvt_key` | `TcbLvGlM7Dk/F+nHyd4MYwG2ys14YPxgGIdf0xh+Tr8=` | `upstream/u0` `src/node/src/tests/test_control.rs` |
+| `master_key` | `abcdef00000000000011223344556677889900112233445566778899001122ff` | `upstream/u0` `src/secrets-vault/src/tests/fixture.rs` |
+| `master_key` | `aca0c994447b9cf66b875dd94a239da69fdd6e9de5144ef88ae5edb96f17841e` | `upstream/u0` `src/node/tests/test_run_net_py/nodectl_blank.json` |
+<!-- key-literals:end -->
+
+## Fixtures holding seeds or private keys
+
+<!-- key-fixtures:begin -->
+| File | Origin |
+|---|---|
+| `adnl/tests/data/conformance/net/fixtures/key-agreement.jsonl` | reference-client conformance vectors; every private key is the fixed pattern `0x07` repeated after the TL key prefix |
+| `pq-consensus/src/testdata/keygen.json` | FIPS 204 public ML-DSA-44 key-generation test vector, as embedded in the reference signer test |
+| `rtos/src/full_node/finality/testdata/v2-publication-spool.json` | `public_custody` seeds of a local test validator set, generated for this fixture and recorded in it; no network uses them |
+<!-- key-fixtures:end -->

@@ -248,6 +248,7 @@ impl Fixture {
             global_config_path: dir.join("authenticated-global.json"),
             skip_validation: false,
             move_files: false,
+            binding_report_path: None,
         }
     }
     pub async fn assert_imported(&self, db: &InternalDb, through: u32) -> Result<()> {
