@@ -217,30 +217,39 @@ def slot_metrics(table):
     return out
 
 
+def merged_metrics(views, lo, hi):
+    """Slot metrics of each native view inside [lo, hi), pooled across views.
+
+    Intervals are taken within one view only: a slot seen by two views is two
+    observations, never a near-zero interval between the views.
+    """
+    merged = {lang: {"finalize_interval_s": [], "candidate_after_parent_s": [],
+                     "notarize_after_candidate_s": [], "slots": 0, "skipped": 0}
+              for lang in ("cpp", "rust")}
+    for view in views:
+        rows = [r for r in view if lo <= r.get("finalize", r.get("skip", -1)) < hi]
+        for lang, values in slot_metrics(rows).items():
+            for key, value in values.items():
+                merged[lang][key] += value
+    return {
+        lang: {
+            "slots": values["slots"],
+            "skipped": values["skipped"],
+            "skip_rate": round(values["skipped"] / values["slots"], 4) if values["slots"] else None,
+            **{k: summary(values[k]) for k in ("finalize_interval_s", "candidate_after_parent_s",
+                                                "notarize_after_candidate_s")},
+        }
+        for lang, values in merged.items()
+    }
+
+
 def compare_groups(views, start, end, groups=3):
     """Split the window into equal time groups and apply the D10 live comparisons."""
     width = (end - start) / groups
     results = []
     for g in range(groups):
         lo, hi = start + g * width, start + (g + 1) * width
-        merged = {lang: {"finalize_interval_s": [], "candidate_after_parent_s": [],
-                         "notarize_after_candidate_s": [], "slots": 0, "skipped": 0}
-                  for lang in ("cpp", "rust")}
-        for view in views:
-            rows = [r for r in view if lo <= r.get("finalize", r.get("skip", -1)) < hi]
-            metrics = slot_metrics(rows)
-            for lang, values in metrics.items():
-                for key, value in values.items():
-                    merged[lang][key] += value
-        entry = {"group": g, "from": lo, "to": hi}
-        for lang, values in merged.items():
-            entry[lang] = {
-                "slots": values["slots"],
-                "skipped": values["skipped"],
-                "skip_rate": round(values["skipped"] / values["slots"], 4) if values["slots"] else None,
-                **{k: summary(values[k]) for k in ("finalize_interval_s", "candidate_after_parent_s",
-                                                    "notarize_after_candidate_s")},
-            }
+        entry = {"group": g, "from": lo, "to": hi, **merged_metrics(views, lo, hi)}
         cpp, rust = entry["cpp"], entry["rust"]
         if cpp["finalize_interval_s"].get("count") and rust["finalize_interval_s"].get("count"):
             ratio = rust["finalize_interval_s"]["median"] / cpp["finalize_interval_s"]["median"]
@@ -369,7 +378,6 @@ def analyze(run, cpp_count, spw, warmup, resource_file=None):
     in_window = {r["seqno"] for view_c in candidates.values() for r in view_c if start <= r["time"] < end}
     cpp_collations = [r for r in cpp_collations if r["seqno"] in in_window]
     rust_collations_rows = [r for r in rust_collations_rows if r["seqno"] in in_window]
-    whole = slot_metrics([r for v in views for r in v])
     report = {
         "run": str(run),
         "cpp_count": cpp_count,
@@ -377,19 +385,11 @@ def analyze(run, cpp_count, spw, warmup, resource_file=None):
         "window": {"from_unix": start, "to_unix": end, "seconds": round(end - start, 3)},
         "sessions": {str(k): v for k, v in orders.items()},
         "native_views": len(views),
-        "whole_window": {
-            lang: {
-                "slots": v["slots"],
-                "skipped": v["skipped"],
-                "skip_rate": round(v["skipped"] / v["slots"], 4) if v["slots"] else None,
-                **{k: summary(v[k]) for k in ("finalize_interval_s", "candidate_after_parent_s",
-                                              "notarize_after_candidate_s")},
-            }
-            for lang, v in whole.items()
-        },
+        "whole_window": merged_metrics(views, start, end),
         "groups": compare_groups(views, start, end),
         "collation_ms": {
             "whole": exec_compare([r["ms"] for r in cpp_collations], [r["ms"] for r in rust_collations_rows]),
+            "native": summary([r["ms"] for r in cpp_collations]),
             "groups": collation_groups(cpp_collations, rust_collations_rows),
         },
         "resources": resources(resource_file, cpp_count, start, end),
