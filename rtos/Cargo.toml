@@ -95,8 +95,8 @@ tokio = { features = ['rt-multi-thread', 'signal'], version = '1.40' }
 tokio-util = { version = '0.7', features = ['rt'] }
 warp = { version = "0.4", features = ["server"] }
 adnl = { features = ['client', 'node', 'server'], path = '../adnl' }
-catchain = { path = 'catchain' }
-consensus-common = { path = 'consensus-common' }
+catchain = { path = 'catchain', default-features = false }
+consensus-common = { path = 'consensus-common', default-features = false }
 simplex = { path = 'simplex' }
 rtos_block = { path = '../block' }
 rtos_block_json = { path = '../block-json' }
@@ -139,7 +139,7 @@ reqwest = { version = "0.12.24" }
 tokio = { features = ['macros', 'test-util'], version = '1.40' }
 
 [features]
-default = ['telemetry', 'rtos_block/export_key', 'validator_session/export_key', 'jemalloc']
+default = ['telemetry', 'rtos_block/export_key', 'jemalloc']
 jemalloc = ['tikv-jemallocator', 'tikv-jemalloc-ctl']
 cell_counter = ['rtos_block/cell_counter']
 ci_run = []
@@ -148,7 +148,7 @@ interop-publication-capture = ["isolated-consensus-signing"]
 export_key = ['catchain/export_key', 'rtos_block/export_key']
 mirrornet = ['rtos_block/mirrornet']
 only_sorted_clean = []
-telemetry = ['adnl/telemetry', 'storage/telemetry']
+telemetry = ['adnl/telemetry', 'storage/telemetry', 'catchain/telemetry', 'consensus-common/telemetry']
 trace_alloc = []
 trace_alloc_detail = ['trace_alloc']
 xp25 = ['rtos_block/xp25', 'adnl/xp25']

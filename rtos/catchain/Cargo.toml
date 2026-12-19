@@ -25,7 +25,7 @@ spin = '0.7'
 tokio = { features = [ 'rt-multi-thread' ], version = '1.40' }
 adnl = { features = [ 'node' ], path = '../../adnl' }
 #adnl = { features = [ 'client', 'node', 'server' ], path = '../../adnl' }
-consensus-common = { path = '../consensus-common' }
+consensus-common = { path = '../consensus-common', default-features = false }
 rtos_block = { path = '../../block' }
 storage = { path = '../storage' }
 rtos_api = { path = '../../tl/rtos_api' }
@@ -44,5 +44,5 @@ consensus-common = { path = '../consensus-common', features = ['test-utils'] }
 
 [features]
 default = [ 'telemetry'  ]
-telemetry = [ 'adnl/telemetry', 'storage/telemetry' ]
+telemetry = [ 'adnl/telemetry', 'storage/telemetry', 'consensus-common/telemetry' ]
 export_key = [ 'rtos_block/export_key' ]

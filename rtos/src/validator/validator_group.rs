@@ -2330,7 +2330,22 @@ impl ValidatorGroup {
             self.candidate_relays.lock().unwrap().record_sent(id);
         }
         if outcome.needs_retry() {
-            fail!("Candidate relay deferred or failed; candidate remains eligible for retry");
+            let pending: Vec<String> = outcome
+                .receipts
+                .iter()
+                .filter(|receipt| {
+                    matches!(
+                        receipt.status,
+                        super::propagation::PropagationStatus::Failed(_)
+                            | super::propagation::PropagationStatus::Deferred(_)
+                    )
+                })
+                .map(|receipt| format!("{:?}: {:?}", receipt.target, receipt.status))
+                .collect();
+            fail!(
+                "Candidate relay deferred or failed; candidate remains eligible for retry: {}",
+                pending.join("; ")
+            );
         }
         Ok(())
     }
