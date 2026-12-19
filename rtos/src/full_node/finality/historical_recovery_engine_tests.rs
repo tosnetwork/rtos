@@ -99,8 +99,11 @@ async fn recover_scenario(scenario: RecoveryScenario) {
         let config = &first_extra.config;
         let cc = pair.master.block().unwrap().read_info().unwrap().gen_catchain_seqno();
         let creator = config.validator_set().unwrap().list()[0].validator_id().unwrap();
+        // The target commits to the real workchain-zero successor, so the
+        // history's workchain advances and a GC floor above it is reachable.
+        let shards = advanced_workchain_shards(&pair);
         let (mut target, mut target_root, row) =
-            chain::successor_with_state_transform(&signer, pair.master.id(), &first_root, false, 0, cc, &creator, |state| {
+            chain::successor_with_shards(&signer, pair.master.id(), &first_root, cc, &creator, &shards, |state| {
                 if scenario == RecoveryScenario::MissingTailAfterFullPart {
                     // Real state data, not peer-advertised padding: every leaf is
                     // unique, and the resulting block/state update is signed.
@@ -228,16 +231,15 @@ async fn recover_scenario(scenario: RecoveryScenario) {
                 .unwrap()
                 .as_secs(),
         };
-        if matches!(scenario, RecoveryScenario::CorruptOrdinaryState | RecoveryScenario::AutonomousColdStartup) {
-            // Publication-worker startup loads the ordinary applied head. Keep
-            // the historical MC2 target behind a genuinely applied, saved MC3.
-            for owner in [&pair.provider, &pair.receiver, pair.observer.as_ref().unwrap()] {
-                let handle = owner.store_block(&next_block).await.unwrap().to_any();
-                owner.store_block_proof(&next, Some(handle), &next_proof).await.unwrap();
-                owner.clone().download_and_apply_block(&next, next.seq_no(), false).await.unwrap();
-            }
+        // Publication-worker startup loads the ordinary applied head. Keep
+        // the historical target behind a genuinely applied, saved successor,
+        // which later becomes the durable GC floor that collects the target.
+        for owner in [&pair.provider, &pair.receiver, pair.observer.as_ref().unwrap()] {
+            let handle = owner.store_block(&next_block).await.unwrap().to_any();
+            owner.store_block_proof(&next, Some(handle), &next_proof).await.unwrap();
+            owner.clone().download_and_apply_block(&next, next.seq_no(), false).await.unwrap();
         }
-        if matches!(scenario, RecoveryScenario::CorruptOrdinaryState | RecoveryScenario::AutonomousColdStartup) {
+        {
             let handle = engine.load_block_handle(&next).unwrap().unwrap();
             tokio::time::timeout(Duration::from_secs(60), async {
                 while !handle.has_saved_state()
@@ -328,7 +330,7 @@ async fn recover_scenario(scenario: RecoveryScenario) {
             assert!(engine.db().test_contains_dynamic_state_record(id).unwrap(),
                 "GC must start from a physically present ordinary state: {id}");
         }
-        engine.shard_states_keeper().test_retire_history_state(&target);
+        collect_below_floor(engine, &next, &[&target]);
         tokio::time::timeout(Duration::from_secs(20), async {
             while engine.db().test_contains_dynamic_state_record(&target).unwrap() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -526,7 +528,9 @@ async fn recover_scenario(scenario: RecoveryScenario) {
                 .map(|p| p.overlays_router().unwrap().test_bounded_queries()).sum();
             clear_faults(&pair);
             assert!(count_after > count_before, "chain-hole refusal must consume a real peer reply");
-            assert!(format!("{error:#}").contains("DownloadBlockFull returned DataFullEmpty"), "{error:#}");
+            // Native QUIC answers the typed empty reply as "not ready" for
+            // that exact block, as the reference does.
+            assert!(format!("{error:#}").contains(&format!("does not have block {middle} yet")), "{error:#}");
             assert_eq!(retained_source_bytes(&namespace), before);
             assert_eq!(engine.load_last_applied_mc_block_id().unwrap(), head);
             assert!(crate::retired_history::authenticate_capsule_with_budget(engine.as_ref(), &target, None)
