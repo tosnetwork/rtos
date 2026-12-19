@@ -19,6 +19,7 @@ pub(crate) mod config_wallet_cmd;
 pub(crate) mod deploy_cmd;
 pub(crate) mod key_cmd;
 pub(crate) mod key_migrate_cmd;
+pub(crate) mod lite_cmd;
 pub(crate) mod master_wallet_cmd;
 pub(crate) mod output_format;
 pub(crate) mod service_api_cmd;
