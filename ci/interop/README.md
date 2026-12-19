@@ -739,8 +739,13 @@ and disarms capture when an original obligation has been retained. MC refusal
 observation and the original recovery deadline remain bound to the original
 process. Every capture/proof helper is hashed and frozen with run sources.
 
-The catalog and an Approval-required retention selector remain unintegrated.
-The helper's `require_approval` option is not a CLI qualification. The finite
+`--require-workchain-approval` (only with `--unsigned-workchain-originals`)
+arms the cleanup library's Approval retention: the selector's third line
+`approval` makes it retain only an output set that carries an Approval
+(non-final) obligation and delete Final-only sets normally, and the input
+selection then requires that Approval. A run that never retains such a set
+fails closed; nothing is relaxed. The catalog remains unintegrated, and this
+selection is not itself a live recovery qualification. The finite
 93dce run covers one original WC Final on retained ecb Rust/TOS ed8; it does not
 grant current-TOS or all-Approval-set recovery qualification.
 

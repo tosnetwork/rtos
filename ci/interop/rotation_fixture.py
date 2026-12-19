@@ -649,6 +649,9 @@ async def _recover_rotation_member(
                         },
                         old_process.pid,
                         deadline,
+                        require_approval=getattr(
+                            args, "require_workchain_approval", False
+                        ),
                     )
                 completed = await complete_unsigned_originals(
                     pending_intents,
@@ -1951,6 +1954,10 @@ def reject_inactive_custody_faults(args):
     library = getattr(args, "intent_cleanup_library", None)
     if getattr(args, "unsigned_workchain_originals", False) and not unsigned:
         raise SystemExit("WC original recovery requires unsigned original recovery")
+    if getattr(args, "require_workchain_approval", False) and not getattr(
+        args, "unsigned_workchain_originals", False
+    ):
+        raise SystemExit("An Approval-required selection requires WC original recovery")
     if unsigned and not (
         getattr(args, "expired_member_restart", False)
         and library
@@ -1999,6 +2006,11 @@ def main():
         "--unsigned-workchain-originals",
         action="store_true",
         help="Capture and authenticate complete original WC obligations after unsigned restart",
+    )
+    parser.add_argument(
+        "--require-workchain-approval",
+        action="store_true",
+        help="Retain and require an original WC set carrying an Approval obligation",
     )
     parser.add_argument(
         "--intent-cleanup-library",

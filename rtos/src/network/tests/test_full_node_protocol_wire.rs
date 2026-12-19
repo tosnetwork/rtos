@@ -301,11 +301,17 @@ async fn native_persistent_state_retries_only_two_timeouts() {
     let block = cpp_chain("small", 1, -1, &[(3, 5)])[1].0.clone();
     let id = PersistentStatePartId::WholeState(block);
     let state = state_bytes(100);
-    // `other_failure` is any failure the native downloader does not retry: a
-    // closed stream, or a stream that outlived its deadline.
-    for (timeouts, other_failure) in
-        [(2, None), (3, None), (0, Some("closed")), (0, Some("stream-timeout"))]
-    {
+    // A timeout while waiting for the connection and a stream that outlived
+    // its deadline are both timeouts the native downloader retries twice, as
+    // a serving node refusing for capacity leaves the requester to its own
+    // timeout. `other_failure` is a failure it never retries: a closed stream.
+    for (timeouts, kind, other_failure) in [
+        (2, adnl::QuicQueryTimeout::ConnectionWait, None),
+        (3, adnl::QuicQueryTimeout::ConnectionWait, None),
+        (2, adnl::QuicQueryTimeout::Stream, None),
+        (3, adnl::QuicQueryTimeout::Stream, None),
+        (0, adnl::QuicQueryTimeout::Stream, Some("closed")),
+    ] {
         let requests = std::sync::Mutex::new(Vec::new());
         let mut dest = std::io::Cursor::new(Vec::new());
         let result = crate::full_node::state_helper::download_slices(
@@ -319,15 +325,11 @@ async fn native_persistent_state_retries_only_two_timeouts() {
                 requests.lock().unwrap().push((attempt, Instant::now()));
                 let answer = &state;
                 async move {
-                    match other_failure {
-                        Some("stream-timeout") => {
-                            return Err(adnl::QuicQueryTimeout::Stream.into());
-                        }
-                        Some(_) => fail!("provider closed the stream"),
-                        None => {}
+                    if other_failure.is_some() {
+                        fail!("provider closed the stream");
                     }
                     if attempt < timeouts {
-                        return Err(adnl::QuicQueryTimeout::ConnectionWait.into());
+                        return Err(kind.into());
                     }
                     Ok(answer.clone())
                 }
@@ -352,6 +354,59 @@ async fn native_persistent_state_retries_only_two_timeouts() {
             assert_eq!(dest.into_inner(), state);
         } else {
             assert!(dest.into_inner().is_empty());
+        }
+    }
+}
+
+/// A provider that refuses one slice for capacity mid-download, so its
+/// stream times out, is asked for that same slice again; the bytes already
+/// accepted are kept and none is written twice.
+#[tokio::test(start_paused = true)]
+async fn native_persistent_state_resumes_a_timed_out_slice_at_its_offset() {
+    let block = cpp_chain("small", 1, -1, &[(3, 5)])[1].0.clone();
+    let id = PersistentStatePartId::WholeState(block);
+    let part = 1usize << 21;
+    let state = state_bytes(3 * part + 17);
+    for refusals in [1u32, 2, 3] {
+        let requests = std::sync::Mutex::new(Vec::new());
+        let refused = std::sync::Mutex::new(0u32);
+        let mut dest = std::io::Cursor::new(Vec::new());
+        let result = crate::full_node::state_helper::download_slices(
+            &id,
+            state.len(),
+            &mut dest,
+            &|| Ok(()),
+            rtos_api::WireProfile::T0,
+            |offset, size, attempt| {
+                requests.lock().unwrap().push((offset, size, attempt));
+                let bytes = state[offset..offset + size].to_vec();
+                let refuse = offset == 2 * part && {
+                    let mut count = refused.lock().unwrap();
+                    *count += 1;
+                    *count <= refusals
+                };
+                async move {
+                    if refuse {
+                        return Err(adnl::QuicQueryTimeout::Stream.into());
+                    }
+                    Ok(bytes)
+                }
+            },
+        )
+        .await;
+        let requests = requests.into_inner().unwrap();
+        let tail = state.len() - 3 * part;
+        if refusals <= 2 {
+            assert!(result.is_ok(), "{refusals}: {result:?}");
+            let mut expected = vec![(0, part, 0), (part, part, 0)];
+            expected.extend((0..=refusals).map(|attempt| (2 * part, part, attempt)));
+            expected.push((3 * part, tail, 0));
+            assert_eq!(requests, expected, "{refusals}: the timed-out slice is asked again");
+            assert_eq!(dest.into_inner(), state, "{refusals}: no byte duplicated or lost");
+        } else {
+            assert!(result.is_err(), "a third timeout of one slice ends the attempt");
+            assert_eq!(requests.len(), 2 + 3);
+            assert_eq!(dest.into_inner(), state[..2 * part].to_vec(), "only accepted bytes");
         }
     }
 }
