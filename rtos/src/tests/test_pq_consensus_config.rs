@@ -482,3 +482,149 @@ fn shared_custody_reads_see_a_change_entirely_or_not_at_all() {
     assert_eq!(shared.remove_key_checked(&rotated_id, 1, &[]), Err("no such held consensus key"));
     assert!(!shared.is_empty());
 }
+
+const CUSTODY_CHILD_DIR: &str = "RTOS_CUSTODY_CHILD_DIR";
+const CUSTODY_CHILD_MODE: &str = "RTOS_CUSTODY_CHILD_MODE";
+const CUSTODY_CHILD: &str = "pq_consensus_config::tests::startup_custody_child";
+const CUSTODY_CHILD_CRASH: i32 = 77;
+
+/// Child side; does nothing unless spawned by the test below. It performs the
+/// engine's startup custody load of the configuration directory and records
+/// the outcome. A `hold` child then keeps its custody until the parent asks it
+/// to crash (it ends without running any destructor) or kills it.
+#[test]
+fn startup_custody_child() {
+    let Some(dir) = std::env::var_os(CUSTODY_CHILD_DIR) else { return };
+    let dir = PathBuf::from(dir);
+    let hold = std::env::var(CUSTODY_CHILD_MODE).as_deref() == Ok("hold");
+    let report = match load_pq_consensus_from_dir(&dir, pq_custody_now()) {
+        Ok(Some(loaded)) => {
+            let ids: Vec<String> =
+                loaded.custody.usable_key_ids(pq_custody_now()).iter().map(hex::encode).collect();
+            (format!("loaded {}", ids.join(",")), Some(loaded))
+        }
+        Ok(None) => ("no custody".to_owned(), None),
+        Err(error) => (format!("refused {error}"), None),
+    };
+    let written = dir.join(if hold { "holder.report" } else { "probe.report" });
+    std::fs::write(&written, report.0.as_bytes()).unwrap();
+    if !hold {
+        return;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !dir.join("crash").exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    unsafe extern "C" {
+        fn _exit(status: std::ffi::c_int) -> !;
+    }
+    // SAFETY: ends the process at once, as a crash would; the custody (and
+    // its file lock) is never dropped by this process.
+    unsafe { _exit(CUSTODY_CHILD_CRASH) }
+}
+
+fn custody_child(dir: &Path, mode: &str) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", CUSTODY_CHILD, "--test-threads=1", "--nocapture"])
+        .env(CUSTODY_CHILD_DIR, dir)
+        .env(CUSTODY_CHILD_MODE, mode)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// A probe process's startup load of `dir`.
+fn probe_startup(dir: &Path) -> String {
+    let report = dir.join("probe.report");
+    let _ = std::fs::remove_file(&report);
+    let status = custody_child(dir, "probe").wait().unwrap();
+    assert!(status.success(), "the probe process failed: {status:?}");
+    std::fs::read_to_string(report).unwrap()
+}
+
+/// A holder process that has loaded `dir` and keeps its custody.
+fn hold_startup(dir: &Path) -> (std::process::Child, String) {
+    let _ = std::fs::remove_file(dir.join("crash"));
+    let report = dir.join("holder.report");
+    let _ = std::fs::remove_file(&report);
+    let mut child = custody_child(dir, "hold");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !report.exists() {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("the holder ended before loading: {status:?}");
+        }
+        assert!(std::time::Instant::now() < deadline, "the holder did not load in time");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // The report is written in one call; wait for its content.
+    let mut text = std::fs::read_to_string(&report).unwrap();
+    while text.is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        text = std::fs::read_to_string(&report).unwrap();
+    }
+    (child, text)
+}
+
+/// One consensus key on one host is held by one running node: while a node
+/// process holds the custody its configuration names, another process's
+/// startup load of the same configuration, or of another configuration that
+/// names the same key file through a hard link, is refused with its reason,
+/// as is this process's. The exclusion follows the holder's life, not a file
+/// left behind: once the holder crashes, or is killed, a new process loads the
+/// same configuration and holds the key.
+#[test]
+fn a_second_node_process_cannot_load_custody_another_holds_until_it_ends() {
+    if std::env::var_os(CUSTODY_CHILD_DIR).is_some() {
+        return;
+    }
+    let dir = SeedDir::new();
+    let seed = dir.seed("consensus.key", 0xe6);
+    let expected = format!("loaded {}", hex::encode(key_id_of(0xe6)));
+    let configure = |at: &Path, key: &Path| {
+        std::fs::write(
+            at.join(NODE_CONFIG_FILE_NAME),
+            serde_json::to_vec(&serde_json::json!({ "pq_consensus": {
+                "validator_id": id_b64(0x36), "consensus_key_file": key } }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    configure(dir.0.path(), &seed);
+    // Another node configuration on this host naming the same key file
+    // through a hard link.
+    let other = SeedDir::new();
+    let alias = other.0.path().join("alias.key");
+    std::fs::hard_link(&seed, &alias).unwrap();
+    configure(other.0.path(), &alias);
+
+    for ending in ["crash", "kill"] {
+        let (mut holder, held) = hold_startup(dir.0.path());
+        assert_eq!(held, expected, "{ending}: the first node loads its custody");
+        for (what, at) in [("same configuration", dir.0.path()), ("hard link", other.0.path())] {
+            let refused = probe_startup(at);
+            assert!(
+                refused.starts_with("refused ")
+                    && refused.contains("another process holds this consensus key file"),
+                "{ending}, {what}: {refused}"
+            );
+        }
+        let here = load_pq_consensus_from_dir(dir.0.path(), 1).err().unwrap().to_string();
+        assert!(here.contains("another process holds this consensus key file"), "{here}");
+        match ending {
+            "crash" => {
+                std::fs::write(dir.0.path().join("crash"), b"").unwrap();
+                assert_eq!(holder.wait().unwrap().code(), Some(CUSTODY_CHILD_CRASH));
+            }
+            _ => {
+                holder.kill().unwrap();
+                holder.wait().unwrap();
+            }
+        }
+        // Nothing the holder left behind keeps the key: a new process loads
+        // either configuration.
+        assert_eq!(probe_startup(dir.0.path()), expected, "{ending}: after the holder ended");
+        assert_eq!(probe_startup(other.0.path()), expected, "{ending}: hard link after");
+    }
+}
