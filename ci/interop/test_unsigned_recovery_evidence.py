@@ -102,6 +102,14 @@ class UnsignedRecoveryTests(unittest.TestCase):
             interrupt_rust_member=5,
         )
         reject_inactive_custody_faults(args)
+        # Requiring an Approval set needs explicit WC original recovery.
+        args.require_workchain_approval = True
+        with self.assertRaisesRegex(SystemExit, "Approval-required"):
+            reject_inactive_custody_faults(args)
+        args.unsigned_workchain_originals = True
+        reject_inactive_custody_faults(args)
+        args.require_workchain_approval = False
+        args.unsigned_workchain_originals = False
         args.source_ack_fault = "sync-eio"
         with self.assertRaises(SystemExit):
             reject_inactive_custody_faults(args)
