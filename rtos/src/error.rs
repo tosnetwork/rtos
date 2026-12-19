@@ -30,12 +30,6 @@ pub enum NodeError {
 #[error("Engine operation {0} has no source in this engine")]
 pub struct UnsupportedEngineOperation(pub &'static str);
 
-impl UnsupportedEngineOperation {
-    pub fn is(error: &rtos_block::Error) -> bool {
-        error.downcast_ref::<UnsupportedEngineOperation>().is_some()
-    }
-}
-
 /// A masterchain state was refused by AUTH policy admission and is never
 /// adopted. Callers classify by this type, never by the message text.
 #[derive(Clone, Debug, thiserror::Error)]

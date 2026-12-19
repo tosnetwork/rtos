@@ -201,12 +201,12 @@ async fn engine_operations_without_a_source_refuse_with_a_typed_error() {
         )
         .await
         .expect_err("no neighbour queue proof source");
-    assert!(UnsupportedEngineOperation::is(&refused), "{refused}");
+    assert!(refused.downcast_ref::<UnsupportedEngineOperation>().is_some(), "{refused}");
     let refused =
         engine.get_external_messages(&ShardIdent::masterchain()).expect_err("no message source");
-    assert!(UnsupportedEngineOperation::is(&refused), "{refused}");
+    assert!(refused.downcast_ref::<UnsupportedEngineOperation>().is_some(), "{refused}");
     let refused = engine.update_validators(vec![], vec![]).await.expect_err("no overlay source");
-    assert!(UnsupportedEngineOperation::is(&refused), "{refused}");
+    assert!(refused.downcast_ref::<UnsupportedEngineOperation>().is_some(), "{refused}");
     // The production engine has no override: it reaches this same refusal.
     let impl_text = read_production(&workspace_root(), ENGINE_IMPL);
     assert!(
