@@ -1,0 +1,23 @@
+{
+  "reference_commit": "298be03e35034100f0fa155f99f80365347f639b",
+  "reference_build": {
+    "conformance-ref-cli": "4a73c1701e23370e0bdcd8b9a5105d45181a652a7a2400954b451fc7abd9131c",
+    "libconformance-ref.so": "12c1a5aafe7115dbd64806d8bf060f63b432850b565bf21e7d6433c3ddfa41ad",
+    "conformance-validate-export": "3f3312fdb062a3f68b72016f6ccf4a71b66783382068bcf3cbff99fd4249d297"
+  },
+  "network": {
+    "driver": "ci/interop/mixed_matrix.py --genesis-profile ci/interop/testnet-v17-role-matrix.json --cpp-count 2 --verify-certificates --verify-workchain --masterchain-creator-history --deploy-roundtrip --roundtrip-traffic 12",
+    "members": "native members 0 and 1 (298be03e operator snapshot), Rust members 2 and 3 (RTOS 09fcfeaa5ff64af8618c74746180ae69b446c8f2); weights 20/30/25/15, quorum 60 of 90",
+    "zerostate_root_hash": "7013DB38C7C1945FEDFB9DED99269466155CF7D4A0D3C55402649DE6F53A23CD",
+    "workchain_zerostate_root_hash": "EB874C54ACE15010F4139C65B5C0693C1AD05FBDDF559A78963D50F474E299EB",
+    "masterchain_top": 233,
+    "finalized_blocks": 572
+  },
+  "filler": {
+    "command": "ci/interop/cross_validation_matrix.py on the finished run, then the shared runner create --source replay over the selected genuine contexts and every corrupted context, ids prefixed with the producing implementation",
+    "source": "ci/interop/cross_validation_matrix.py",
+    "all_genuine_contexts_sha256": "3827b0ea542a06a9db8a6810cbb33bfcfc8cba2dad10b568be83a1010192a949",
+    "contexts_sha256": "11258e9356a4ab23b0f35d7ac719acdf7cecc2ff7c0787587a6532e644d7b865"
+  },
+  "scope": "Two masterchain and two workchain candidates produced by each implementation of a two native / two Rust committee, chosen with transactions and outbound messages first (the masterchain ones carry externals and cross-workchain messages), and every defect of the exporter's fixed table that applies to each: 8 accepted rows and 148 rejected or error rows. Contexts are the reference exporter's archive replay, so states are Merkle proofs of what the reference validation read; for a corrupted candidate that is only what the reference read before it refused. A validator that reads the message queue difference before the account prechecks then meets a pruned cell and gives message_invalid where the reference gives account_update_invalid or transaction_invalid; those 24 rows pin the native order. All 572 finalized blocks of the run and the runs against the 5e1418b6 reference are retained as run evidence, not as fixtures."
+}

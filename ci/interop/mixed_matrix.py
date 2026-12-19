@@ -120,7 +120,17 @@ async def child_checked(command, log_path, cwd=None):
         raise RuntimeError(f"Program exited {code}; see {log_path}")
 
 
-async def launch_rust(args, directory, i, restart=False):
+def adversary_environment(args, root, member):
+    """Adversary and slow-verification members read their own test control."""
+    plan = getattr(args, "adversary_matrix", None)
+    if plan is None or member not in (plan["adversary_member"], plan["slow_member"]):
+        return {}
+    from adversary_fixture import prepare_control
+
+    return prepare_control(root, member)
+
+
+async def launch_rust(args, directory, i, restart=False, extra_env=None):
     """Start a prepared Rust member. A restart appends to its log, after a
     mark the observer receipt splits on, and reuses its database."""
     log = (directory / "node.log").open("a" if restart else "w")
@@ -140,7 +150,7 @@ async def launch_rust(args, directory, i, restart=False):
             cwd=directory,
             stdout=log,
             stderr=log,
-            env={**os.environ, "TOKIO_WORKER_THREADS": "2"},
+            env={**os.environ, "TOKIO_WORKER_THREADS": "2", **(extra_env or {})},
             start_new_session=True,
         )
     finally:
@@ -395,6 +405,15 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
     if args.verify_workchain or args.verify_certificates:
         config["lite_server_port"] = reserve_port(socket.SOCK_STREAM, tcp_used)
     write(directory / "default_config.json", config)
+    # The adversary matrix times each Rust certificate verdict against the
+    # native logs in a separate timestamped file; node.log keeps its format.
+    verdicts = (
+        "  verdicts:\n    kind: file\n"
+        f"    path: {directory.resolve() / 'verdicts.log'}\n"
+        "    encoder:\n      pattern: '{d(%Y-%m-%d %H:%M:%S%.6f)} {m}{n}'\n"
+        if getattr(args, "adversary_matrix", None) is not None
+        else ""
+    )
     # Every Rust node records two-step first hops: the relays it chose as an
     # origin and the first hops it received from origins.
     loggers = ["  overlay_twostep:\n    level: debug\n"]
@@ -416,6 +435,13 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
             "  validator:\n    level: debug\n",
             "  rtos::full_node::apply_block:\n    level: debug\n",
         ]
+    elif getattr(args, "adversary_matrix", None) is not None:
+        # Own votes name session, kind and slot; certificate verdicts are logged.
+        loggers += [
+            "  simplex::session_processor:\n    level: trace\n",
+            "  simplex::consensus_controller:\n    level: debug\n"
+            "    appenders: [verdicts]\n    additive: true\n",
+        ]
     elif getattr(args, "role_matrix", None) is not None:
         # Each own vote broadcast names its session, kind and slot.
         loggers.append("  simplex::session_processor:\n    level: trace\n")
@@ -429,7 +455,8 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
         loggers.append("  block_sync_observer:\n    level: trace\n")
     (directory / "node-log.yml").write_text(
         "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\n"
-        "root:\n  level: info\n  appenders: [console]\n"
+        + verdicts
+        + "root:\n  level: info\n  appenders: [console]\n"
         "loggers:\n" + "".join(loggers)
     )
     command = [
@@ -537,6 +564,11 @@ async def run(args, root, snapshot, artifacts):
             network.config.pq_consensus_suites = sum(
                 {suite_bits[suite] for suite in suites}
             )
+        config_voting = profile.get("config_voting", False)
+        if type(config_voting) is not bool:
+            raise RuntimeError("config_voting must be an explicit boolean")
+        # The one-round voting setup changes ConfigParam 11 and so the Genesis.
+        network.config.enable_config_voting = config_voting
         network.config.genesis_time = profile["genesis_time"]
         network.config.genesis_wallet_seed = hashlib.sha256(
             profile["genesis_wallet_seed_label"].encode()
@@ -674,7 +706,12 @@ async def run(args, root, snapshot, artifacts):
                 address, _prepared = await prepare_rust(
                     args, directory, i, network, global_config, tcp_used, udp_used
                 )
-                process, start_ticks = await launch_rust(args, directory, i)
+                process, start_ticks = await launch_rust(
+                    args,
+                    directory,
+                    i,
+                    extra_env=adversary_environment(args, root, i),
+                )
                 rust_nodes.append(
                     {
                         "index": i,
@@ -1236,6 +1273,23 @@ async def run(args, root, snapshot, artifacts):
                                 profile,
                                 deadline,
                             )
+                        adversary_matrix = None
+                        if getattr(args, "adversary_matrix", None) is not None:
+                            from adversary_fixture import exercise_adversary_matrix
+
+                            adversary_matrix = await exercise_adversary_matrix(
+                                args,
+                                root,
+                                members,
+                                cpp_nodes,
+                                endpoints,
+                                lite_configs,
+                                rust_nodes,
+                                zero,
+                                base64.b64encode(generated.file.read_bytes()).decode(),
+                                artifacts,
+                                profile,
+                            )
                         role_matrix = None
                         if getattr(args, "role_matrix", None) is not None:
                             from role_matrix_fixture import exercise_role_matrix
@@ -1253,10 +1307,31 @@ async def run(args, root, snapshot, artifacts):
                                 artifacts,
                                 profile,
                             )
+                        config_change = None
+                        if getattr(args, "config_change", False):
+                            # After every creator and the roundtrip are
+                            # proven: the change makes a key block, and the
+                            # later traffic gives candidates under the new
+                            # value. The offline two-way matrix validates them.
+                            from governance_fixture import exercise_config_change
+
+                            config_change = await exercise_config_change(
+                                root, workload, cpp_nodes, time.monotonic() + 300
+                            )
                         return {
+                            **(
+                                {"config_change": config_change}
+                                if config_change is not None
+                                else {}
+                            ),
                             **(
                                 {"role_matrix": role_matrix}
                                 if role_matrix is not None
+                                else {}
+                            ),
+                            **(
+                                {"adversary_matrix": adversary_matrix}
+                                if adversary_matrix is not None
                                 else {}
                             ),
                             **(
@@ -1651,6 +1726,17 @@ def main():
         help="Require a funded MC-WC-MC roundtrip with joint transaction and state proof",
     )
     parser.add_argument(
+        "--roundtrip-traffic",
+        type=int,
+        default=0,
+        help="After the roundtrip, repeat both cross-workchain transfers this many times",
+    )
+    parser.add_argument(
+        "--config-change",
+        action="store_true",
+        help="After the roundtrip traffic, change ConfigParam 25 by native validator votes",
+    )
+    parser.add_argument(
         "--masterchain-creator-history",
         action="store_true",
         help="Recover missed MC creators from native finality witnesses and all endpoint states",
@@ -1692,13 +1778,37 @@ def main():
         member_count != 4
         or args.cpp_count < 1
         or profile.get("global_id") != 3
-        or profile.get("global_version") != 16
+        # Version 17 is admitted only for the frozen role-matrix Genesis, so
+        # the cross-validation matrix carries real MC/WC message traffic.
+        or not (
+            profile.get("global_version") == 16
+            or (
+                profile.get("global_version") == 17
+                and (
+                    profile.get("role_matrix") is not None
+                    or profile.get("config_voting") is True
+                )
+            )
+        )
         or profile.get("economics") != "cpp-local-test-default"
         or not args.verify_certificates
         or not args.verify_workchain
     ):
         raise SystemExit(
-            "WC deployment requires a four-member isolated local v16 fixture and Final/full states"
+            "WC deployment requires a four-member isolated local v16 fixture "
+            "(or the v17 role matrix) and Final/full states"
+        )
+    if args.roundtrip_traffic < 0 or args.roundtrip_traffic > 64 or (
+        args.roundtrip_traffic and not args.deploy_roundtrip
+    ):
+        parser.error("--roundtrip-traffic takes 0..64 and requires --deploy-roundtrip")
+    if args.config_change and (
+        not args.deploy_roundtrip
+        or profile.get("config_voting") is not True
+        or args.cpp_count < 1
+    ):
+        parser.error(
+            "--config-change requires --deploy-roundtrip, a native member and a config_voting profile"
         )
     require_history_scope(args, member_count)
     args.private_observer = private_observer_plan(profile)
@@ -1732,6 +1842,17 @@ def main():
     from role_matrix_fixture import role_matrix_plan
 
     args.role_matrix = role_matrix_plan(profile, args.cpp_count)
+    from adversary_fixture import adversary_plan
+
+    args.adversary_matrix = adversary_plan(profile, args.cpp_count)
+    if (
+        args.adversary_matrix is not None
+        and not args.prepare_genesis_only
+        and (not args.verify_certificates or not args.verify_workchain)
+    ):
+        raise SystemExit(
+            "The adversary matrix requires certificates and workchain state checks"
+        )
     if (
         args.role_matrix is not None
         and not args.prepare_genesis_only
@@ -1785,6 +1906,9 @@ def main():
     if args.deploy_roundtrip:
         helper = Path(__file__).with_name("roundtrip_fixture.py")
         artifacts[str(helper)] = digest(helper)
+    if args.config_change:
+        helper = Path(__file__).with_name("governance_fixture.py")
+        artifacts[str(helper)] = digest(helper)
     if args.deploy_workchain_account or args.deploy_roundtrip:
         workload_helper = Path(__file__).with_name("workchain_deployment_fixture.py")
         artifacts[str(workload_helper)] = digest(workload_helper)
@@ -1808,6 +1932,10 @@ def main():
         artifacts[str(mc_helper)] = digest(mc_helper)
     helper = Path(__file__).with_name("quorum_profile.py")
     artifacts[str(helper)] = digest(helper)
+    if args.adversary_matrix is not None:
+        for name in ["adversary_fixture.py", "role_matrix_fixture.py", "network_faults.py"]:
+            helper = Path(__file__).with_name(name)
+            artifacts[str(helper)] = digest(helper)
     if args.role_matrix is not None:
         role_helper = Path(__file__).with_name("role_matrix_fixture.py")
         artifacts[str(role_helper)] = digest(role_helper)

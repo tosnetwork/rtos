@@ -795,7 +795,99 @@ creator phase, `role_matrix_fixture.py`:
 
 A served final certificate may carry another valid quorum than the one the
 native pool logged first; the receipt records each such case. This scenario
-does not inject an invalid candidate or a slow signature verification.
+does not inject an invalid candidate or a slow signature verification; the
+adversary matrix below does.
+
+### Malicious member and network fault matrix
+
+`testnet-v17-adversary-matrix.json` (and `testnet-v17-adversary-matrix-5e1418b6.json`
+for the TOS `5e1418b6` reference build) uses the same frozen Genesis, committee
+and weights as the role matrix. It is the network fault matrix of the mixed
+harness: the success bar is interoperation of the Rust node with the local TOS
+nodes (the operator build `298be03e` and the `5e1418b6` reference), not the
+earlier frozen-product workflow.
+
+Rust member 3 runs the node built with `isolated-consensus-signing` and
+`RTOS_TEST_ADVERSARY_CONTROL` (`rtos/simplex/src/adversary_test_control.rs`,
+absent from production builds). It reads numbered commands from its control
+directory, signs with the public deterministic seeds every fixture member
+uses, sends on its own authenticated overlay and writes one receipt per command.
+Each command names the masterchain session it targets; when the catchain
+rotates before a command runs, the fixture issues it again in the new session.
+`adversary_fixture.py` then:
+
+- sends forged certificates, one per native ban period: below the weighted
+  quorum, a repeated signer, an impersonated signer, swapped signers, an
+  outsider key, a quorum signed over another session, another session
+  completing a short local set, and another slot. Each native node must log one
+  `Dropping bad certificate` and the honest Rust member one `on_certificate:
+  REJECTED` per forgery. A valid skip certificate sent the same way is the
+  control and must be obtained by both native nodes and refused by nobody;
+- delivers a valid notarization certificate of the adversary's own block before
+  the block (300 ms early, then never broadcast and only served on request).
+  Both native nodes must obtain it, resolve the same candidate and finalize it;
+- slows every signature check of Rust member 2 by 15 ms for 30 seconds while
+  the adversary withholds its leader window and, 900 ms and 1600 ms later, sends
+  a block with a changed `gen_utime` under a valid leader signature. Native
+  nodes must log `is rejected` for it, nobody may certify it, the window must be
+  skip-certified, and finality must continue during and after the slowdown;
+- partitions native member 1 with a port filter, then applies whole-loopback
+  10% loss, 100% duplication and reordering, each for 12 seconds, with full
+  leader rotation after each;
+- stops the adversary for good: survivors keep authenticated finality and both
+  native logs skip-certify a whole window it leads.
+
+The native nodes ban a source for five seconds after a bad certificate and drop
+all its traffic meanwhile, including valid votes and certificates. Native and
+Rust members can therefore see different certificates for the adversary's own
+window and skip it, and the network recovers through standstill resolution.
+Neither forged nor invalid hashes may appear in any authenticated final
+certificate.
+
+### Two-way candidate validation matrix
+
+The role matrix also admits `--deploy-roundtrip` (the only version 17 Genesis
+that does). `--roundtrip-traffic N` then repeats both transfers of the
+roundtrip N times after its proof, one confirmed send at a time: an external
+message to the MC wallet that pays the WC wallet, and an external message to
+the WC wallet that pays the MC wallet. Spread over many slots, every leader of
+both implementations includes externals and cross-workchain messages.
+
+```sh
+"$CPP_PYTHON" ci/interop/run_network_namespace.py "$CPP_PYTHON" ci/interop/mixed_matrix.py \
+  --snapshot "$CPP_SNAPSHOT" --genesis-profile ci/interop/testnet-v17-role-matrix.json \
+  --cpp-count 2 --rust-node "$RUST_NODE" --validator-preparer "$VALIDATOR_PREPARER" \
+  --block-checker "$BLOCK_CHECKER" --rust-revision "$RUST_REVISION" \
+  --verify-certificates --verify-workchain --masterchain-creator-history \
+  --deploy-roundtrip --roundtrip-traffic 12 --output "$RUN" --timeout 360
+python3 ci/interop/cross_validation_matrix.py --run "$RUN" \
+  --exporter "$CPP_BUILD/test/conformance/conformance-validate-export" \
+  --cpp-validator "$CPP_BUILD/test/conformance/conformance-ref-cli" \
+  --rust-validator target/release/examples/validate_conformance \
+  --printer target/release/print --output "$MATRIX" \
+  --require-kind rust/workchain/external --require-kind rust/masterchain/cross_workchain
+```
+
+`cross_validation_matrix.py` replays the finished run offline. The reference
+exporter rebuilds every finalized MC and WC candidate's validation context
+from a native member's archive packages; the reference and the Rust
+`ValidateQuery` validate the same context lines and must print identical
+verdicts. The contexts rebuilt from a Rust member's archive must name the
+same candidates and inputs; only the collated data may differ (shard top
+descriptions come from each archive's own proof links), and those contexts
+must be accepted by both as well. Each block is attributed to the
+implementation of its creator and classified as empty, with transactions,
+externals, internal or cross-workchain messages. For each producer and chain,
+two genuine candidates (messages first) are corrupted with every applicable
+defect of the exporter's table; both validators must refuse each one with the
+same reason class. `--require-kind IMPLEMENTATION/CHAIN/KIND` makes a block
+kind mandatory. The exporter and reference validator must be built from the
+run's C++ revision.
+
+Corrupted contexts carry Merkle proofs of only what the reference read
+before it refused. A validator that checks in another order meets a pruned
+cell instead, so the matrix also compares the order of the checks; the
+`mixed-v17-cross-validation` validate family keeps those rows.
 
 ### Funded workchain deployment matrix
 

@@ -384,6 +384,12 @@ pub(crate) struct SessionProcessor {
     /// session-end event (`record_session_end` in `Drop`); the per-event hot
     /// path lives on the controllers, which each hold their own clone
     trace_collector: Option<TraceCollector>,
+
+    /// Isolated tests only: adversary controls of a live committee member
+    /// (see [`crate::adversary_test_control`]). Inert without its control
+    /// directory.
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    adversary: Mutex<crate::adversary_test_control::Adversary>,
 }
 
 // ======================================================================
@@ -624,6 +630,8 @@ impl SessionProcessor {
                 validation_trace_collector,
             ),
             trace_collector,
+            #[cfg(any(test, feature = "isolated-consensus-signing"))]
+            adversary: Mutex::new(crate::adversary_test_control::Adversary::from_environment()),
         };
 
         if initial_errors > 0 {
@@ -998,6 +1006,23 @@ impl SessionProcessor {
         self.reset_precollations();
     }
 
+    /// Isolated tests only: run the adversary controller's due work.
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn adversary_tick(&mut self, now: SystemTime) {
+        let view = crate::adversary_test_control::SessionView {
+            description: self.runtime.description(),
+            first_non_finalized_slot: self.simplex_state.get_first_non_finalized_slot().value(),
+        };
+        let outbox = AdversaryOutbox(&self.receiver);
+        let wake = match self.adversary.get_mut() {
+            Ok(adversary) => adversary.tick(&view, &outbox),
+            Err(_) => None,
+        };
+        if let Some(wake) = wake {
+            self.runtime.set_next_awake_time(now + wake);
+        }
+    }
+
     /// Check all pending operations
     ///
     /// Called periodically from main loop when awake time is reached.
@@ -1070,6 +1095,9 @@ impl SessionProcessor {
         // Keep receiver standstill slots aligned even when the FSM tracked
         // interval changes outside the finalization / skip hooks.
         self.sync_standstill_slots_from_state();
+
+        #[cfg(any(test, feature = "isolated-consensus-signing"))]
+        self.adversary_tick(now);
 
         // Update awake time from FSM timeout
         if let Some(fsm_timeout) = self.simplex_state.get_next_timeout() {
@@ -1618,6 +1646,39 @@ struct CollationBackendAdapter<'a> {
     /// task queue for the same reason.
     task_queue: &'a TaskQueuePtr,
     deferred_candidate_requests: &'a DeferredCandidateRequests,
+    /// Isolated tests only: an armed adversary action may hold own candidates.
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    adversary: &'a Mutex<crate::adversary_test_control::Adversary>,
+}
+
+impl CollationBackendAdapter<'_> {
+    /// Isolated tests only: an armed adversary action may hold an own candidate.
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn adversary_candidate(
+        &self,
+        slot: u32,
+        candidate_hash: UInt256,
+        candidate: CandidateData,
+    ) -> Option<(u32, UInt256, CandidateData)> {
+        let view = crate::adversary_test_control::SessionView {
+            description: self.runtime.description(),
+            first_non_finalized_slot: self.simplex_state.get_first_non_finalized_slot().value(),
+        };
+        let outbox = AdversaryOutbox(self.receiver);
+        match self.adversary.lock() {
+            Ok(mut adversary) => {
+                if !adversary.enabled() {
+                    return Some((slot, candidate_hash, candidate));
+                }
+                let released =
+                    adversary.on_own_candidate(&view, &outbox, slot, candidate_hash, candidate);
+                // A held candidate is due later: wake for it.
+                self.runtime.set_next_awake_time(SystemTime::now() + Duration::from_millis(10));
+                released
+            }
+            Err(_) => Some((slot, candidate_hash, candidate)),
+        }
+    }
 }
 
 impl CollationBackend for CollationBackendAdapter<'_> {
@@ -1723,6 +1784,12 @@ impl CollationBackend for CollationBackendAdapter<'_> {
         // `Receiver::send_block_broadcast` is a `&self` call (it posts internally
         // to the receiver's own queue), so forward synchronously — the candidate
         // is broadcast immediately, matching C++ parity, with no SXMAIN slip.
+        #[cfg(any(test, feature = "isolated-consensus-signing"))]
+        let Some((slot, candidate_hash, candidate)) =
+            self.adversary_candidate(slot, candidate_hash, candidate)
+        else {
+            return;
+        };
         self.receiver.send_block_broadcast(slot, candidate_hash, candidate);
     }
 
@@ -1802,6 +1869,8 @@ impl SessionProcessor {
             task_queue,
             deferred_candidate_requests,
             candidate,
+            #[cfg(any(test, feature = "isolated-consensus-signing"))]
+            adversary,
             ..
         } = self;
         // The finalized-head cursor + before-split map + finalization-cursor
@@ -1824,6 +1893,8 @@ impl SessionProcessor {
             telemetry: &**telemetry,
             task_queue: &*task_queue,
             deferred_candidate_requests,
+            #[cfg(any(test, feature = "isolated-consensus-signing"))]
+            adversary: &*adversary,
         };
         f(collation, &mut backend)
     }
@@ -4770,3 +4841,20 @@ impl SessionProcessor {
 #[cfg(test)]
 #[path = "tests/test_session_processor.rs"]
 mod tests;
+
+/// Isolated tests only: the adversary controller sends through the receiver.
+#[cfg(any(test, feature = "isolated-consensus-signing"))]
+struct AdversaryOutbox<'a>(&'a ReceiverPtr);
+
+#[cfg(any(test, feature = "isolated-consensus-signing"))]
+impl crate::adversary_test_control::Outbox for AdversaryOutbox<'_> {
+    fn send_to_validators(&self, bytes: Vec<u8>) {
+        self.0.send_test_message_to_validators(bytes);
+    }
+    fn broadcast_candidate(&self, slot: u32, hash: UInt256, candidate: CandidateData) {
+        self.0.send_block_broadcast(slot, hash, candidate);
+    }
+    fn cache_candidate(&self, slot: u32, hash: UInt256, candidate: CandidateData) {
+        self.0.cache_test_candidate(slot, hash, candidate);
+    }
+}

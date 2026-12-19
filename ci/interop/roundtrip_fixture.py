@@ -39,6 +39,13 @@ async def read_account_state(client, address, deadline):
             await asyncio.sleep(0.2)
 
 
+async def wallet_seqno(client, address, deadline):
+    from pytosiq_core import Cell
+
+    state = await read_account_state(client, address, deadline)
+    return Cell.one_from_boc(state.data).begin_parse().load_uint(32)
+
+
 def require_roundtrip_membership(checked, receipts, names):
     require_deployment_membership(checked, receipts["source"], names)
     if identity(checked["block"]) != identity(receipts["destination"]["block"]):
@@ -138,6 +145,7 @@ class RoundtripDeployment:
         self.funding_ready = asyncio.Event()
         self.receipts = self.evidence = self.verified = None
         self.last_checkpoint = None
+        self.handles = None
         self.attempts = 0
         self.next_attempt = 0.0
 
@@ -261,16 +269,68 @@ class RoundtripDeployment:
                         raise RuntimeError(
                             "Roundtrip contract state or source sequence differs"
                         )
-                    self.receipts = {
+                    receipts = {
                         "funding": funding,
                         "source": await self.receipt(client, source.address, src, 0),
                         "destination": await self.receipt(
                             client, target.address, dst, -1
                         ),
                     }
-                    write(self.root / "receipts.json", self.receipts)
+                    write(self.root / "receipts.json", receipts)
+                    # The roundtrip proof waits for the follow-up traffic, so
+                    # the run does not leave its creator phase while sends
+                    # are still in flight.
+                    await self.traffic(
+                        client,
+                        [
+                            ("mc-to-wc", wallet, blueprint, tos("0.01")),
+                            ("wc-to-mc", source, target_blueprint, tos("0.001")),
+                        ],
+                        deadline,
+                    )
+                    # A later phase reuses both wallets for follow-up traffic.
+                    self.handles = {
+                        "client": client,
+                        "routes": [
+                            ("mc-to-wc", wallet, blueprint, tos("0.01")),
+                            ("wc-to-mc", source, target_blueprint, tos("0.001")),
+                        ],
+                        "wallet": wallet,
+                        "tos": tos,
+                    }
+                    self.receipts = receipts
                     return
                 await asyncio.sleep(0.2)
+
+    async def traffic(self, client, routes, deadline, label="traffic"):
+        """Repeat both cross-workchain transfers, one confirmed send at a time.
+
+        Each send is one external message to a wallet that emits one internal
+        message to the other workchain. Spreading the sends over many slots
+        lets every leader, native and Rust, include externals and
+        cross-workchain messages in its candidates.
+        """
+        rounds = getattr(self.args, "roundtrip_traffic", 0)
+        if rounds <= 0:
+            return
+        sends = []
+        async with asyncio.timeout_at(deadline):
+            for index in range(rounds):
+                for route, sender, blueprint, amount in routes:
+                    seqno = await wallet_seqno(client, sender.address, deadline)
+                    await sender.deploy(blueprint, amount, seqno)
+                    while await wallet_seqno(client, sender.address, deadline) == seqno:
+                        await asyncio.sleep(0.2)
+                    sends.append(
+                        {
+                            "round": index,
+                            "route": route,
+                            "source": sender.address.to_str(False),
+                            "destination": blueprint.address.to_str(False),
+                            "seqno": seqno,
+                        }
+                    )
+        write(self.root / f"{label}.json", {"rounds": rounds, "sends": sends})
 
     def execution_logs(self):
         checked, _directory = self.evidence
