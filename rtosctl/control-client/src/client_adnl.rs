@@ -554,7 +554,10 @@ impl ControlClientAdnl {
     /// starting from the transaction with logical time `lt` and hash `hash`,
     /// which the caller already trusts, for example from a proven account
     /// state. Every transaction must be the one its successor names, so the
-    /// whole list is bound to the starting hash.
+    /// whole list is bound to the starting hash. The answer carries no proof
+    /// of the block each transaction belongs to: those block ids are the
+    /// node's claims, checked only to be of a shard that can hold the
+    /// account. Confirm a transaction's block with [`Self::transaction_at`].
     pub async fn transactions_from(
         &mut self,
         address: &str,
