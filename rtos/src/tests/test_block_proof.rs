@@ -1643,3 +1643,60 @@ async fn historical_broadcast_context_authenticates_old_epoch_after_rotation() {
     .is_err());
     assert_eq!(engine.stores.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
+
+/// A block broadcast's proof is decoded under `broadcast_proof_limits`: real
+/// proofs decode exactly as before, while a proof whose cell graph is deeper
+/// than `BROADCAST_PROOF_MAX_DEPTH`, which the default BOC reader admits, and
+/// a proof over the 4 MiB reference size are refused by the budget before
+/// any typed field is read.
+#[test]
+fn broadcast_proof_is_decoded_under_an_explicit_bounded_reader() {
+    use crate::{
+        block_proof::BROADCAST_PROOF_MAX_DEPTH, history_read_budget::HistoryBudgetExceeded,
+    };
+    use rtos_block::{BlockProof, BuilderData, Cell, Serializable};
+
+    let key_block = BlockStuff::read_block_from_file(
+        "src/tests/static/test_master_block_proof/key_block__3082181",
+    )
+    .unwrap();
+    let bytes =
+        std::fs::read("src/tests/static/test_master_block_proof/key_proof__3082181").unwrap();
+    let bounded =
+        BlockProofStuff::deserialize_broadcast(key_block.id(), bytes.clone(), false).unwrap();
+    assert_eq!(bounded, BlockProofStuff::deserialize(key_block.id(), bytes, false).unwrap());
+
+    let budget_refusal = |error: rtos_block::Error| {
+        assert!(error.downcast_ref::<HistoryBudgetExceeded>().is_some(), "{error:#}");
+    };
+    let chain = |depth: u16| {
+        let mut cell = Cell::default();
+        for _ in 0..depth {
+            let mut builder = BuilderData::new();
+            builder.checked_append_reference(cell).unwrap();
+            cell = builder.into_cell().unwrap();
+        }
+        cell
+    };
+    let proof_with_depth = |depth: u16| {
+        let proof =
+            BlockProof { proof_for: key_block.id().clone(), root: chain(depth), signatures: None };
+        rtos_block::write_boc(&proof.serialize().unwrap()).unwrap()
+    };
+    // At the limit the graph is admitted and decoding reaches the typed fields.
+    let shallow = proof_with_depth(BROADCAST_PROOF_MAX_DEPTH - 2);
+    BlockProofStuff::deserialize_broadcast(key_block.id(), shallow, false).unwrap();
+    let deep = proof_with_depth(BROADCAST_PROOF_MAX_DEPTH + 100);
+    BlockProofStuff::deserialize(key_block.id(), deep.clone(), false)
+        .expect("the default reader admits the deep graph");
+    budget_refusal(
+        BlockProofStuff::deserialize_broadcast(key_block.id(), deep, false).unwrap_err(),
+    );
+
+    let limits = BlockProofStuff::broadcast_proof_limits();
+    let mut oversized = proof_with_depth(1);
+    oversized.resize(limits.single_proof_bytes + 1, 0);
+    budget_refusal(
+        BlockProofStuff::deserialize_broadcast(key_block.id(), oversized, false).unwrap_err(),
+    );
+}

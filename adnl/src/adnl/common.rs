@@ -395,6 +395,11 @@ enum RecvState {
     ReadingBody { len: usize, pos: usize },
 }
 
+/// Largest ADNL stream packet, its 64 framing bytes included, that either end
+/// of a TCP stream accepts: the reference node's `adnl_ext_max_packet_bytes`.
+/// The length prefix is checked before any body byte is read or allocated.
+pub const ADNL_STREAM_MAX_PACKET_BYTES: usize = 1 << 24;
+
 /// ADNL stream cryptographic context
 pub struct AdnlStreamCrypto {
     cipher_recv: AesCtr,
@@ -453,6 +458,12 @@ impl AdnlStreamCrypto {
                 let len = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
                 if len < 64 {
                     fail!("Too small size for ADNL packet: {len}");
+                }
+                if len > ADNL_STREAM_MAX_PACKET_BYTES {
+                    fail!(
+                        "ADNL packet size {len} exceeds the stream limit \
+                        {ADNL_STREAM_MAX_PACKET_BYTES}"
+                    );
                 }
                 // Transition to body phase before await point
                 self.recv_state = RecvState::ReadingBody { len, pos: 0 };
@@ -756,6 +767,10 @@ impl AtomicPair {
 #[cfg(test)]
 #[path = "atomic_pair_tests.rs"]
 mod atomic_pair_tests;
+
+#[cfg(test)]
+#[path = "stream_frame_cap_tests.rs"]
+mod stream_frame_cap_tests;
 
 /// Counted object
 pub trait CountedObject {

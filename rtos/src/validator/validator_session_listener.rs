@@ -368,10 +368,9 @@ impl ConsensusReplayListener for ValidatorSessionListener {
     }
 
     fn replay_finished(&self) {
+        // This listener keeps no replay state, so the end of a replay needs no
+        // action beyond the record. The node never starts a replay session.
         log::info!(target: "validator", "ConsensusReplayListener: finished");
-
-        //self.data.lock().unwrap().replay_finished = true;
-        unimplemented!("Replay not available");
     }
 }
 

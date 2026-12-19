@@ -52,9 +52,6 @@ pub async fn execute(
                 crypto,
             )?
         }
-        Algorithm::Aes256Gcm => {
-            todo!()
-        }
         _ => anyhow::bail!(VaultError::unsupported_algorithm(algorithm)),
     };
 
