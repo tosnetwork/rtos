@@ -29,6 +29,7 @@ from quorum_profile import (
     matrix_committee_size,
     matrix_threshold_plan,
     matrix_weights,
+    private_observer_plan,
     quorum_threshold,
 )
 
@@ -370,6 +371,12 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
                 "  validator:\n    level: debug\n"
                 "  rtos::full_node::apply_block:\n    level: debug\n"
             )
+    elif getattr(args, "private_observer", None) is not None:
+        with (directory / "node-log.yml").open("a") as stream:
+            stream.write(
+                "loggers:\n  plumtree:\n    level: debug\n"
+                "  simplex::receiver:\n    level: trace\n"
+            )
     command = [
         args.validator_preparer,
         "--configs",
@@ -447,6 +454,7 @@ async def run(args, root, snapshot, artifacts):
     from tostester.key import Key
     from tostester.network import Network, StartOptions, _write_model
 
+    observer_plan = getattr(args, "private_observer", None)
     tcp_used = udp_used = set()
     network_dir = root / "network"
     network_dir.mkdir()
@@ -602,6 +610,7 @@ async def run(args, root, snapshot, artifacts):
             for i in range(member_count)
         }
         workload = workload_task = None
+        follower = None
         try:
             for i in range(args.cpp_count, member_count):
                 directory = root / f"rust-{i}"
@@ -680,6 +689,10 @@ async def run(args, root, snapshot, artifacts):
                     },
                 )
             write(root / "rpc-endpoints.json", dict(zip(endpoint_names, endpoints)))
+            if observer_plan is not None:
+                follower = await start_plumtree_follower(
+                    args, root, network, global_config, tcp_used, udp_used
+                )
             if rust_nodes:
                 first_prepared = json.loads(
                     (rust_nodes[0]["directory"] / "validator-prepared.json").read_text()
@@ -751,6 +764,8 @@ async def run(args, root, snapshot, artifacts):
             observations = [{} for _ in endpoints]
             checked_keys, creators = set(), {}
             workchain_keys, workchain_creators = set(), {}
+            workchain_checks = []
+            observer_receipts = {}
             workchain_history_cache = {}
             masterchain_history_cache = {}
             historical_masterchain_checks = set()
@@ -993,6 +1008,7 @@ async def run(args, root, snapshot, artifacts):
                             checked = json.loads(
                                 (directory / "workchain-checked.json").read_text()
                             )
+                            workchain_checks.append(checked["workchain_check"])
                             record_workchain_creator(
                                 checked["workchain_check"],
                                 directory,
@@ -1104,11 +1120,31 @@ async def run(args, root, snapshot, artifacts):
                             historical_masterchain_checks.add(
                                 identity(item[0]["block"])
                             )
+                    if observer_plan is not None and set(creators) == set(
+                        expected_creators
+                    ):
+                        observer_receipts = private_observer_receipts(
+                            rust_nodes, workchain_checks, root
+                        )
+                        observer_receipts["follower"] = follower_receipt(
+                            follower, observations
+                        )
+                        write(root / "private-observer.json", observer_receipts)
                     if (
                         set(creators) == set(expected_creators)
                         and (
                             not args.verify_workchain
-                            or set(workchain_creators) == set(expected_creators)
+                            or (
+                                any(
+                                    complete_observer(receipt, observer_plan)
+                                    for member, receipt in observer_receipts.items()
+                                    if member != "follower"
+                                )
+                                and observer_receipts["follower"]["plumtree_deliveries"] > 0
+                                and observer_receipts["follower"]["common_masterchain_block"]
+                                if observer_plan is not None
+                                else set(workchain_creators) == set(expected_creators)
+                            )
                         )
                         and (workload is None or workload.verified is not None)
                     ):
@@ -1170,6 +1206,11 @@ async def run(args, root, snapshot, artifacts):
                             ),
                             "workchain_creators": workchain_creators,
                             "workchain_state_checkpoints": len(workchain_keys),
+                            **(
+                                {"private_observer": observer_receipts}
+                                if observer_plan is not None
+                                else {}
+                            ),
                             "mixed_validator_qualified": False,
                         }
                 await asyncio.sleep(0.1)
@@ -1180,6 +1221,9 @@ async def run(args, root, snapshot, artifacts):
             if workload_task is not None:
                 workload_task.cancel()
                 await asyncio.gather(workload_task, return_exceptions=True)
+            if follower is not None:
+                follower_code = await stop_rust(follower)
+                write(root / "follower-shutdown.json", {"code": follower_code})
             codes = await asyncio.gather(
                 *(stop_rust(node) for node in rust_nodes), return_exceptions=True
             )
@@ -1196,6 +1240,120 @@ async def run(args, root, snapshot, artifacts):
                 raise RuntimeError(
                     "At least one owned Rust process did not shut down normally"
                 )
+
+
+async def start_plumtree_follower(args, root, network, global_config, tcp_used, udp_used):
+    """Start one Rust full node outside every validator set. Validators
+    publish Plumtree broadcasts only to members that receive them, so this
+    node is the receiver that closes the public/fast-sync Plumtree loop."""
+    directory = root / "rust-follower"
+    directory.mkdir()
+    (directory / "zero").mkdir()
+    for state in [network.zerostate.masterchain, network.zerostate.shardchain]:
+        shutil.copyfile(
+            state.file, directory / "zero" / (state.file_hash.hex() + ".boc")
+        )
+    shutil.copyfile(global_config, directory / "global.json")
+    address = f"127.0.0.1:{reserve_port(socket.SOCK_STREAM, tcp_used)}"
+    write(
+        directory / "default_config.json",
+        {
+            "log_config_name": "node-log.yml",
+            "ton_global_config_name": "global.json",
+            "internal_db_path": str(directory / "node_db"),
+            "ip_address": f"127.0.0.1:{reserve_port(socket.SOCK_DGRAM, udp_used)}",
+            "ip_address_quic": f"127.0.0.1:{reserve_port(socket.SOCK_DGRAM, udp_used)}",
+            "boot_from_zerostate": True,
+            "restore_db": True,
+            "archival_mode": None,
+            "json_rpc_server": {"address": address},
+        },
+    )
+    (directory / "node-log.yml").write_text(
+        "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\n"
+        "root:\n  level: info\n  appenders: [console]\n"
+        "loggers:\n  plumtree:\n    level: debug\n"
+    )
+    command = [
+        str(args.rust_node),
+        "--configs",
+        str(directory),
+        "--zerostate",
+        str(directory / "zero"),
+        "--initial-sync-disabled",
+    ]
+    # The first start only generates the node's own configuration and keys.
+    await child_checked(command, directory / "generate-config.log", cwd=directory)
+    if not (directory / "config.json").is_file():
+        raise RuntimeError("Rust follower did not generate its configuration")
+    log = (directory / "node.log").open("w")
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            cwd=directory,
+            stdout=log,
+            stderr=log,
+            env={**os.environ, "TOKIO_WORKER_THREADS": "2"},
+            start_new_session=True,
+        )
+    finally:
+        log.close()
+    return {
+        "index": "follower",
+        "directory": directory,
+        "process": process,
+        "endpoint": "http://" + address + "/jsonRPC",
+    }
+
+
+def follower_receipt(follower, observations):
+    """The follower received Plumtree broadcasts and reached a masterchain
+    block that every validator endpoint also reported."""
+    from private_observer import PLUMTREE_DELIVERED
+
+    text = (follower["directory"] / "node.log").read_text(errors="replace")
+    try:
+        reply = rpc(follower["endpoint"], "getMasterchainInfo")
+    except Exception as error:  # an unavailable endpoint keeps the loop open
+        return {"plumtree_deliveries": len(PLUMTREE_DELIVERED.findall(text)),
+                "rpc_error": str(error), "common_masterchain_block": None}
+    last = identity(reply["last"])
+    common = all(last in items for items in observations)
+    return {
+        "plumtree_deliveries": len(PLUMTREE_DELIVERED.findall(text)),
+        "masterchain_seqno": last[2],
+        "common_masterchain_block": common,
+    }
+
+
+def private_observer_receipts(rust_nodes, workchain_checks, root):
+    from private_observer import member_receipt
+
+    receipts = {}
+    for node in rust_nodes:
+        member = node["index"]
+        prepared = json.loads(
+            (node["directory"] / "validator-prepared.json").read_text()
+        )
+        receipt = member_receipt(
+            member,
+            (node["directory"] / "node.log").read_text(errors="replace"),
+            prepared,
+            workchain_checks,
+            base64.b64encode(
+                hashlib.sha256(f"n6-validator-id-{member}".encode()).digest()
+            ).decode(),
+        )
+        if receipt is not None:
+            receipts[str(member)] = receipt
+    write(root / "private-observer.json", receipts)
+    return receipts
+
+
+def complete_observer(receipt, plan):
+    from private_observer import complete
+
+    return complete(receipt, plan)
 
 
 def require_history_scope(args, member_count):
@@ -1295,6 +1453,19 @@ def main():
             "WC deployment requires a four-member isolated local v16 fixture and Final/full states"
         )
     require_history_scope(args, member_count)
+    args.private_observer = private_observer_plan(profile)
+    if args.private_observer is not None and not args.prepare_genesis_only and (
+        not args.verify_certificates
+        or not args.verify_workchain
+        or args.workchain_creator_history
+        or args.cpp_count not in (1, 2)
+        or args.deploy_workchain_account
+        or args.deploy_roundtrip
+    ):
+        raise SystemExit(
+            "The private observer case requires certificates and workchain states, "
+            "one or two native members and no workchain creator history or workload"
+        )
     matrix_weights(profile, args.cpp_count)
     matrix_threshold_plan(profile, args.cpp_count)
     if (
@@ -1349,6 +1520,9 @@ def main():
             raise SystemExit(f"C++ snapshot executable changed: {path}")
         artifacts[str(path)] = item["sha256"]
     artifacts[str(args.genesis_profile)] = digest(args.genesis_profile)
+    if args.private_observer is not None:
+        observer_helper = Path(__file__).with_name("private_observer.py")
+        artifacts[str(observer_helper)] = digest(observer_helper)
     if args.workchain_creator_history:
         history_helper = Path(__file__).with_name("workchain_history_fixture.py")
         artifacts[str(history_helper)] = digest(history_helper)

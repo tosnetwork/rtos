@@ -3975,6 +3975,12 @@ impl Overlay {
                 }
                 match action {
                     plumtree::Action::Deliver { source, data } => {
+                        log::debug!(
+                            target: "plumtree",
+                            "Plumtree overlay {} delivered {} bytes from source {source}",
+                            self.overlay_id,
+                            data.len()
+                        );
                         if !self.received_rawbytes.try_push_bounded(
                             BroadcastRecvInfo { packets: 1, data, extra: None, recv_from: source },
                             16,
@@ -4013,9 +4019,18 @@ impl Overlay {
                                 }
                             } => result,
                         };
-                        if let Err(err) = sent {
-                            if first_error.is_none() {
-                                first_error = Some(err);
+                        match sent {
+                            Ok(()) => log::debug!(
+                                target: "plumtree",
+                                "Plumtree overlay {} sent {} to {}",
+                                self.overlay_id,
+                                plumtree::carrier_name(&message),
+                                peers.other()
+                            ),
+                            Err(err) => {
+                                if first_error.is_none() {
+                                    first_error = Some(err);
+                                }
                             }
                         }
                     }
