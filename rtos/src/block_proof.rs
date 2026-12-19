@@ -89,6 +89,9 @@ fn pq_context(
 }
 
 #[cfg(test)]
+#[path = "tests/test_block_proof_target_tamper.rs"]
+mod target_tamper_tests;
+#[cfg(test)]
 #[path = "tests/test_block_proof.rs"]
 mod tests;
 
