@@ -4080,3 +4080,80 @@ fn withdraw_process_batch_and_gas_scales_with_queue_len() {
     assert_eq!(super::withdraw_process_batch_and_gas(10), (10, 10 * 220_000_000));
     assert_eq!(super::withdraw_process_batch_and_gas(40), (10, 10 * 220_000_000));
 }
+
+/// Parameter 36 drives "elected" only through a proven answer. A node that
+/// proves the set holds the key marks it elected, a failed or unproven read
+/// on every node keeps that state and reports the gap, and only a proven
+/// configuration without parameter 36 clears it.
+#[tokio::test]
+async fn next_validator_set_failure_is_not_absence() {
+    let node_id = "node-1";
+    let mut harness = TestHarness::new();
+    setup_elector_no_elections(&mut harness.elector_mock);
+    harness.provider_mock.expect_validator_config().returning(|| {
+        let mut keys = HashMap::new();
+        keys.insert(
+            ELECTION_ID,
+            super::super::providers::ValidatorEntry {
+                key_id: KEY_ID.to_vec(),
+                public_key: vec![],
+                adnl_addrs: vec![(ADNL_ADDR.to_vec(), ELECTION_ID + 7200)],
+                expired_at: ELECTION_ID + 7200,
+            },
+        );
+        Ok(ValidatorConfig { keys })
+    });
+    harness.provider_mock.expect_export_public_key().returning(|_| Ok(PUB_KEY.to_vec()));
+    let answers = std::sync::Mutex::new(std::collections::VecDeque::from([
+        Some(make_vset_with_validator(
+            ELECTION_ID as u32,
+            ELECTION_ID as u32 + 3600,
+            &PUB_KEY,
+            &ADNL_VSET,
+        )),
+        None,
+        None,
+    ]));
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    harness.provider_mock.expect_get_next_vset().returning(move || {
+        // Second read fails (a bad proof or a transport error); the others are proven.
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            return Err(anyhow::anyhow!("the answer carries no configuration proof"));
+        }
+        Ok(answers.lock().unwrap().pop_front().flatten())
+    });
+    harness.provider_mock.expect_shutdown().returning(|| Ok(()));
+    setup_wallet(&mut harness.wallet_mock);
+    let mut runner = harness.build(node_id).await;
+    runner.refresh_validator_configs().await;
+
+    async fn tick(runner: &mut ElectionRunner) -> (ParticipationStatus, bool, Option<String>) {
+        for node in runner.nodes.values_mut() {
+            node.last_error = None;
+        }
+        runner.refresh_next_validator_set().await;
+        let store = Arc::new(SnapshotStore::new());
+        runner.publish_snapshot(&store).await;
+        let snapshot = store.get();
+        let participant = &snapshot.our_participants[0];
+        (
+            participant.status,
+            participant.elected,
+            snapshot.validators.controlled_nodes[0].last_error.clone(),
+        )
+    }
+
+    let (status, elected, error) = tick(&mut runner).await;
+    assert_eq!((status, elected, error), (ParticipationStatus::Elected, true, None));
+
+    let (status, elected, error) = tick(&mut runner).await;
+    assert_eq!(
+        (status, elected),
+        (ParticipationStatus::Elected, true),
+        "a failed read is not absence"
+    );
+    assert!(error.is_some_and(|e| e.contains("next validator set unknown")));
+
+    let (status, elected, error) = tick(&mut runner).await;
+    assert_eq!((status, elected, error), (ParticipationStatus::Idle, false, None));
+}

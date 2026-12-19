@@ -28,18 +28,27 @@ async fn target_liteserver_consumer_ready_pending_and_wrong_domain() -> Result<(
             GetBlock { id: id.clone() }.into_tl_object()
         };
         let bytes = WireProfile::T0.serialize(&inner)?;
-        for malformed in [false, true] {
-            let data = if malformed {
-                let mut b = bytes.clone();
-                b.push(7);
-                b
-            } else {
-                WireProfile::Legacy.serialize(&inner)?
+        // A trailing byte and a function of the other domain are refused as
+        // the reference parser refuses them, with an answer.
+        let legacy = WireProfile::Legacy.serialize(&inner)?;
+        let legacy_constructor = u32::from_le_bytes(legacy[..4].try_into()?);
+        let mut trailing = bytes.clone();
+        trailing.push(7);
+        for (data, message) in [
+            (trailing, "Too much data to fetch at 84".to_string()),
+            (legacy, format!("Unknown constructor found 0x{legacy_constructor:08x} at 4")),
+        ] {
+            let result =
+                subscriber.try_consume_query(Query { data }.into_tl_object(), &peers).await?;
+            let QueryResult::Consumed(QueryAnswer::Ready(Some(Answer::Raw(raw)))) = result else {
+                panic!("a refused function must be answered at once");
             };
-            assert!(subscriber
-                .try_consume_query(Query { data }.into_tl_object(), &peers)
-                .await
-                .is_err());
+            let error = WireProfile::T0
+                .deserialize(&raw.object)?
+                .downcast::<rtos_api::ton::lite_server::Error>()
+                .unwrap()
+                .only();
+            assert_eq!((error.code, error.message.to_string()), (0, message));
         }
         let result =
             subscriber.try_consume_query(Query { data: bytes }.into_tl_object(), &peers).await?;

@@ -70,7 +70,10 @@ impl DurableFinalitySink for ExitAfterOffer {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "subprocess entry only; needs explicit public fixture signer"]
 async fn persistent_closure_crash_child() {
-    let window: i32 = std::env::var(MODE).unwrap().parse().unwrap();
+    // Only the parent's spawned child carries the mode; a direct run of the
+    // ignored set has nothing to crash and passes without doing anything.
+    let Ok(mode) = std::env::var(MODE) else { return };
+    let window: i32 = mode.parse().unwrap();
     assert!([72, 73, 74].contains(&window));
     let signer = std::env::var("RTOS_PUBLIC_FIXTURE_SIGNER").unwrap();
     let pair = Pair::with_source_transport("included").await;

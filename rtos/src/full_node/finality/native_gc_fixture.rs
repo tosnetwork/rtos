@@ -51,7 +51,7 @@ pub(super) async fn pair_in(parent_dir: Option<&std::path::Path>) -> Pair {
     let provider_dir = dir.path().join("provider");
     for (path, seed) in [(&provider_dir, 0x60), (&receiver_dir, 0x70)] {
         write_recovery_config(path, &anchor, true);
-        configure_fixture_transport(path, seed, &mc_root);
+        configure_fixture_transport(path, seed, &mc_root, false);
         let file = path.join("config.json");
         let mut config: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -180,6 +180,8 @@ pub(super) async fn pair_in(parent_dir: Option<&std::path::Path>) -> Pair {
             .repr_hash()
             .clone(),
         applied_through: Some(fixture_block(&rows[3]).id().clone()),
+        certified: Default::default(),
+        certified_until: Default::default(),
     }
 }
 
