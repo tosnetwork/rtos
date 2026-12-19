@@ -674,6 +674,75 @@ async fn wire_empty_answers_are_not_peer_faults() {
     finish(nodes, outcome).await;
 }
 
+/// A block proof download is capped at the reference node's maximum proof
+/// size (4 MiB) before any byte is decoded. The node network always runs the
+/// T0 profile, so this is the native QUIC path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn proof_download_is_capped_at_the_reference_proof_size() {
+    use crate::network::full_node_overlay_client::PROOF_DOWNLOAD_BYTES;
+
+    let shard = ShardIdent::masterchain();
+    let block = include_bytes!("../../startup_sync/testdata/mc1-block.boc");
+    let proof = include_bytes!("../../startup_sync/testdata/mc1-proof.boc");
+    let id = BlockIdExt::with_params(
+        shard.clone(),
+        1,
+        rtos_block::read_single_root_boc(block).unwrap().repr_hash().clone(),
+        rtos_block::UInt256::calc_file_hash(block),
+    );
+    let stored = StoredBlock {
+        data: block.to_vec(),
+        proof: proof.to_vec(),
+        has_data: true,
+        has_proof: true,
+        ..Default::default()
+    };
+    let chain = vec![(id.clone(), stored)];
+    let a = wire_node("wire_proof_cap_a", 4670, &shard, Arc::new(MemoryBlocks::new(chain.clone())))
+        .await;
+    let b = wire_node("wire_proof_cap_b", 4672, &shard, Arc::new(MemoryBlocks::new(chain))).await;
+    connect(&a, &b);
+    let nodes = vec![a, b];
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let (a, b) = (&nodes[0], &nodes[1]);
+        assert_eq!(b.network.context().stack.overlay.wire_profile(), rtos_api::WireProfile::T0);
+        let served = b.full.download_block_proof(&id, false, false).await.unwrap();
+        assert_eq!(served.data(), proof.as_slice());
+
+        let before = a.service.test_bounded_queries();
+        a.service.test_bounded_reply(
+            b.key.clone(),
+            id.clone(),
+            false,
+            vec![0; PROOF_DOWNLOAD_BYTES],
+        );
+        let at_cap = b.full.download_block_proof(&id, false, false).await.unwrap_err();
+        assert!(
+            !at_cap
+                .chain()
+                .any(|cause| cause.downcast_ref::<adnl::ResponseLimitExceeded>().is_some()),
+            "a reply of exactly the cap reaches the decoder: {at_cap:#}"
+        );
+        assert_eq!(a.service.test_bounded_queries(), before + 1);
+
+        a.service.test_bounded_reply(
+            b.key.clone(),
+            id.clone(),
+            false,
+            vec![0; PROOF_DOWNLOAD_BYTES + 1],
+        );
+        let over = b.full.download_block_proof(&id, false, false).await.unwrap_err();
+        assert!(
+            over.chain().any(|cause| cause.downcast_ref::<adnl::ResponseLimitExceeded>().is_some()),
+            "a reply above the cap must be refused by the transport: {over:#}"
+        );
+        assert_eq!(a.service.test_bounded_queries(), before + 2);
+    })
+    .catch_unwind()
+    .await;
+    finish(nodes, outcome).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn startup_successor_quic_keeps_explicit_empty_separate() {
     use rtos_api::ton::ton_node::DataFull;

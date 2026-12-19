@@ -5,8 +5,8 @@
 //! broadcast, and an unparsable body is never approved, so no vote follows.
 use super::*;
 use crate::validator::propagation::{
-    PropagationKind, PropagationOutcome, PropagationPlan, PropagationStatus, PropagationTarget,
-    TargetSet, ValidatedCandidateRelay,
+    PropagationEvent, PropagationKind, PropagationOutcome, PropagationPlan, PropagationStatus,
+    PropagationTarget, TargetSet, ValidatedCandidateRelay,
 };
 use consensus_common::{
     BlockCandidatePriority, BlockSourceInfo, CandidateAuthenticationEvidence, ValidatorIdentity,
@@ -239,5 +239,62 @@ async fn unauthenticated_candidate_evidence_triggers_no_group_send() {
     harness.deliver(forged);
     harness.barrier().await;
     assert_eq!(harness.engine.relayed().len(), 1);
+    harness.stop().await;
+}
+
+/// Group side of the shared relay domain: a failed or deferred relay leaves
+/// the candidate eligible, a delivered one is not sent again for a duplicate
+/// CandidateReceived, and a relay the node-wide cache skipped (because the
+/// Finalize path already sent it) is not recorded as a send of this group.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_candidate_relay_retries_failures_and_suppresses_duplicates() {
+    let harness = Harness::start(vec![
+        outcome(PropagationStatus::Failed("transport refused".into())),
+        outcome(PropagationStatus::Deferred("overlay not ready".into())),
+    ]);
+    let good = harness.evidence.clone();
+    for attempt in 1..=3 {
+        harness.deliver(good.clone());
+        harness.barrier().await;
+        assert_eq!(harness.engine.relayed().len(), attempt);
+        assert_eq!(harness.remembered(), attempt == 3, "attempt {attempt}");
+    }
+    for _ in 0..3 {
+        harness.deliver(good.clone());
+    }
+    harness.barrier().await;
+    assert_eq!(harness.engine.relayed().len(), 3, "a delivered candidate was relayed again");
+    let plans: Vec<_> = harness.engine.relays.lock().unwrap().iter().map(|r| r.1.clone()).collect();
+    assert!(plans.iter().all(|plan| plan.candidate_targets == TargetSet::ALL
+        && plan.destination().is_none()
+        && PropagationPlan::for_event(
+            plan.protocol,
+            PropagationEvent::CandidateReceived,
+            &good.block_id,
+            true,
+            plan.locally_generated,
+            0,
+            false,
+        )
+        .candidate_targets
+            == plan.candidate_targets));
+    harness.stop().await;
+
+    let harness = Harness::start(vec![outcome(PropagationStatus::Skipped(
+        "Candidate already relayed".into(),
+    ))]);
+    let good = harness.evidence.clone();
+    harness.deliver(good.clone());
+    harness.barrier().await;
+    assert_eq!(harness.engine.relayed().len(), 1);
+    assert!(!harness.remembered(), "a skipped relay is not this group's delivery");
+    harness.deliver(good);
+    harness.barrier().await;
+    assert_eq!(
+        harness.engine.relayed().len(),
+        2,
+        "a skip left the decision to the node-wide cache"
+    );
+    assert!(harness.remembered());
     harness.stop().await;
 }

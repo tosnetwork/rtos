@@ -53,6 +53,12 @@ lite-server query frames with the native manager and query-actor parse path
 with `lite-client` built) and rewrites the fixture the lite-server port test
 replays. Wait admission and handler results are outside the probe.
 
+`candidate_relay_dedup_reference.py --cpp-build "$CPP_BUILD" --out NEW_DIR
+--fixture rtos/src/validator/tests/data/candidate-relay-dedup.tsv` feeds 3521
+relay decisions to the native `CandidateRelayDeduplicator` that CandidateReceived
+and FinalizeBlock share and rewrites the fixture the Rust relay cache replays.
+It reuses the probe build of `liteserver_frame_reference.py`.
+
 The 27-row `rtos-config-param84` family covers the newly introduced settlement
 asset configuration schema, including dictionary/reference shapes, tags, trailing
 data and visit budgets, including a structurally valid 17-entry dictionary. `config_param84_reference.py --reference-cli "$CPP_REFERENCE"

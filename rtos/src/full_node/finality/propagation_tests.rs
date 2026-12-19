@@ -416,6 +416,131 @@ async fn propagation_authenticated_finalize_candidate_fallback_keeps_partial_del
     }
 }
 
+fn candidate_skipped(outcome: &crate::validator::propagation::PropagationOutcome) -> bool {
+    outcome.receipts.iter().any(|r| {
+        r.kind == PropagationKind::Candidate
+            && matches!(&r.status, PropagationStatus::Skipped(reason)
+                if reason == "Candidate already relayed")
+    })
+}
+
+fn candidate_attempted(outcome: &crate::validator::propagation::PropagationOutcome) -> bool {
+    !candidate_skipped(outcome)
+        && outcome.receipts.iter().any(|r| r.kind == PropagationKind::Candidate)
+}
+
+/// CandidateReceived and Finalize consult one node-wide candidate relay cache
+/// keyed by block id, as the reference bridge shares one deduplicator between
+/// CandidateReceived and FinalizeBlock. Partial delivery, an expired Finalize
+/// and an exact-destination retry leave it unchanged; a delivered relay
+/// suppresses the candidate of both events while blocks and finality still
+/// go out; a lookup does not keep an entry from eviction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn propagation_receive_and_finalize_share_one_candidate_relay_domain() {
+    let pair = Pair::with_propagation_profile("included", false, true).await;
+    let result = std::panic::AssertUnwindSafe(async {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("testdata/v2-propagation-recovery.json")).unwrap();
+        let mut row = fixture["rows"][0].clone();
+        row["signatures"] = row["approval_signatures"].clone();
+        let approval =
+            rtos_api::pq_finality::PqApproval::from_notarization_fields(fixture_carrier(&row))
+                .unwrap();
+        let accepted = accept_pq_session_block(
+            pair.shard.id().clone(),
+            Some(pair.shard.data().to_vec()),
+            vec![pair.shard.construct_prev_id().unwrap().0],
+            SessionFinality::PqApproval(approval),
+            governing_session(&pair).await,
+            pair.provider.clone(),
+        )
+        .await
+        .unwrap();
+        let id = pair.shard.id().clone();
+        let candidate = accepted.candidate_relay().unwrap();
+        let router = pair.provider.overlays_router().unwrap();
+        let plan = |event, last_mc| {
+            PropagationPlan::for_event(
+                SimplexProtocol::PrivateObserversPlumtree,
+                event,
+                &id,
+                true,
+                false,
+                last_mc,
+                false,
+            )
+        };
+        let receive = plan(PropagationEvent::CandidateReceived, 0);
+        let finalize = plan(PropagationEvent::Finalized, 0);
+
+        // Expired: a Finalize four masterchain blocks behind sends no candidate
+        // and leaves the cache alone.
+        let expired = plan(PropagationEvent::Finalized, id.seq_no() + 4);
+        let outcome = pair.provider.propagate_accepted_session_block(&accepted, &expired).await;
+        assert!(!outcome.receipts.iter().any(|r| r.kind == PropagationKind::Candidate));
+        assert!(!router.candidate_relayed(&id).await);
+
+        // Failed: the fast overlay has no peers, so both events deliver only in
+        // part, stay retryable and are not remembered by either.
+        let outcome = pair.provider.propagate_accepted_session_block(&accepted, &finalize).await;
+        assert!(sent(&outcome, PropagationKind::Candidate) && outcome.needs_retry(), "{outcome:?}");
+        let outcome = router.relay_validated_candidate(&candidate, &receive).await;
+        assert!(!candidate_skipped(&outcome) && outcome.needs_retry(), "{outcome:?}");
+        assert!(!router.candidate_relayed(&id).await);
+
+        // An exact-destination retry is tracked by its own destination; it
+        // neither consults nor fills the shared cache.
+        let public = PropagationDestination {
+            kind: PropagationKind::Candidate,
+            target: PropagationTarget::Public,
+        };
+        let exact = receive.for_destination(&public).unwrap();
+        let outcome = router.relay_validated_candidate(&candidate, &exact).await;
+        assert!(candidate_attempted(&outcome), "{outcome:?}");
+        assert!(!router.candidate_relayed(&id).await);
+
+        // Delivered once: every later CandidateReceived and Finalize of the same
+        // block skips the candidate; Finalize still sends finality.
+        router.remember_relayed_candidate(id.clone()).await;
+        let outcome = router.relay_validated_candidate(&candidate, &receive).await;
+        assert!(candidate_skipped(&outcome), "{outcome:?}");
+        let outcome = pair.provider.propagate_accepted_session_block(&accepted, &finalize).await;
+        assert!(candidate_skipped(&outcome), "{outcome:?}");
+        assert!(
+            outcome.receipts.iter().any(|r| r.kind == PropagationKind::Finality),
+            "{outcome:?}"
+        );
+        let outcome = router.relay_validated_candidate(&candidate, &exact).await;
+        assert!(candidate_attempted(&outcome), "{outcome:?}");
+
+        // Bounded: duplicate lookups do not refresh the entry, so 256 newer
+        // relays evict it and both events send the candidate again.
+        let capacity = crate::validator::propagation::CandidateRelayDeduplicator::CAPACITY;
+        for seqno in 0..capacity as u32 - 1 {
+            let mut other = id.clone();
+            other.seq_no = 1_000_000 + seqno;
+            router.remember_relayed_candidate(other).await;
+        }
+        let outcome = pair.provider.propagate_accepted_session_block(&accepted, &finalize).await;
+        assert!(candidate_skipped(&outcome), "still held at capacity: {outcome:?}");
+        let mut newest = id.clone();
+        newest.seq_no = 2_000_000;
+        router.remember_relayed_candidate(newest).await;
+        assert!(!router.candidate_relayed(&id).await);
+        let outcome = pair.provider.propagate_accepted_session_block(&accepted, &finalize).await;
+        assert!(candidate_attempted(&outcome), "{outcome:?}");
+        let outcome = router.relay_validated_candidate(&candidate, &receive).await;
+        assert!(candidate_attempted(&outcome), "{outcome:?}");
+    })
+    .catch_unwind()
+    .await;
+    pair.receiver.clone().wait_stop().await.unwrap();
+    pair.provider.clone().wait_stop().await.unwrap();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn publication_recovery_replays_prepared_and_ready_acceptance() {
     use crate::{

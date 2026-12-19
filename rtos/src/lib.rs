@@ -74,6 +74,10 @@ mod sst_validator_lease_tests;
 #[path = "tests/test_disk_full_persistent_files.rs"]
 mod disk_full_persistent_files_tests;
 
+#[cfg(test)]
+#[path = "tests/test_merkle_consumer_ledger.rs"]
+mod merkle_consumer_ledger_tests;
+
 pub(crate) mod history_read_budget;
 
 mod repair_lease_binding;
