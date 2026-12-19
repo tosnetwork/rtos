@@ -27,8 +27,8 @@ fn boc(cell: &Cell) -> Result<String> {
     Ok(base64_encode(write_boc(cell)?))
 }
 
-fn address(workchain: i32, byte: u8) -> Result<MsgAddressInt> {
-    Ok(MsgAddressInt::with_standart(None, workchain as i8, AccountId::from([byte; 32]))?)
+fn address(workchain: i8, byte: u8) -> Result<MsgAddressInt> {
+    MsgAddressInt::with_standart(None, workchain, AccountId::from([byte; 32]))
 }
 
 fn message(src: &MsgAddressInt, dst: &MsgAddressInt, bounce: bool, body: u64) -> Result<Cell> {
@@ -80,7 +80,7 @@ fn main() -> Result<()> {
     let none = ShardAccount::with_params(&Account::default(), UInt256::default(), 0)?;
 
     let mc = |id: &UInt256| -> Result<MsgAddressInt> {
-        Ok(MsgAddressInt::with_standart(None, -1, AccountId::from(id.clone()))?)
+        MsgAddressInt::with_standart(None, -1, AccountId::from(id.clone()))
     };
     // (id, shard account, message or tick-tock kind)
     let cases: Vec<(&str, ShardAccount, Result<Cell, &str>)> = vec![

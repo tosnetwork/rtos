@@ -17,9 +17,8 @@ use crate::{
 use rtos_block::{
     base64_decode, read_single_root_boc, validate_auth_policy_admission, AuthPolicy, BlockIdExt,
     BuilderData, Cell, ConfigParam12, ConfigParam9, ConfigParamEnum, ConfigParams, Deserializable,
-    GlobalCapabilities, HashUpdate, HashmapRemover, HashmapType, IBitstring, Message, Serializable,
-    ShardAccount, ShardIdent, TransactionTickTock, UInt256, WorkchainFormat, LT_ALIGN,
-    MASTERCHAIN_ID, SHARD_FULL,
+    GlobalCapabilities, HashUpdate, IBitstring, Message, Serializable, ShardAccount, ShardIdent,
+    TransactionTickTock, UInt256, WorkchainFormat, LT_ALIGN, MASTERCHAIN_ID, SHARD_FULL,
 };
 use rtos_executor::{
     ExecuteParams, OrdinaryTransactionExecutor, TickTockTransactionExecutor, TransactionExecutor,

@@ -75,7 +75,9 @@ def main():
         ]
         if not changed:
             raise SystemExit(f"{variant} changes no effect")
-    args.output.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in out))
+    args.output.write_text(
+        "".join(json.dumps(row, sort_keys=True) + "\n" for row in out)
+    )
 
 
 if __name__ == "__main__":
