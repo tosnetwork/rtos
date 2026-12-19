@@ -1274,15 +1274,22 @@ async def start_plumtree_follower(args, root, network, global_config, tcp_used, 
         "root:\n  level: info\n  appenders: [console]\n"
         "loggers:\n  plumtree:\n    level: debug\n"
     )
+    command = [
+        str(args.rust_node),
+        "--configs",
+        str(directory),
+        "--zerostate",
+        str(directory / "zero"),
+        "--initial-sync-disabled",
+    ]
+    # The first start only generates the node's own configuration and keys.
+    await child_checked(command, directory / "generate-config.log", cwd=directory)
+    if not (directory / "config.json").is_file():
+        raise RuntimeError("Rust follower did not generate its configuration")
     log = (directory / "node.log").open("w")
     try:
         process = await asyncio.create_subprocess_exec(
-            str(args.rust_node),
-            "--configs",
-            str(directory),
-            "--zerostate",
-            str(directory / "zero"),
-            "--initial-sync-disabled",
+            *command,
             cwd=directory,
             stdout=log,
             stderr=log,
