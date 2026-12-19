@@ -119,6 +119,8 @@ where
         // T0 gives one stream the native 20 s deadline. Legacy RLDP grows
         // its roundtrip allowance per attempt. The caller owns slice retries
         // for both transports and ends the download on an oversized answer.
+        // Only a complete answer advances `offset`, so a retry asks for the
+        // same slice again and never duplicates accepted bytes.
         let mut transport_attempt = 0u32;
         let next_bytes = loop {
             check_stop()?;
@@ -135,13 +137,15 @@ where
                 }
                 Err(e) => {
                     let delay = match profile {
-                        // The native downloader retries only a transport timeout,
-                        // which its QUIC sender reports when the deadline passes
-                        // while waiting for the connection. A stream that outlives
-                        // its deadline ends the attempt.
+                        // The native downloader retries a timed-out slice twice,
+                        // after one and then two seconds, at the same offset: a
+                        // serving node whose heavy request window is exhausted
+                        // refuses without an answer, which the requester sees
+                        // as a timeout, either while waiting for the connection
+                        // or after the stream was opened. Any other failure
+                        // ends the attempt.
                         WireProfile::T0
-                            if e.downcast_ref::<adnl::QuicQueryTimeout>()
-                                == Some(&adnl::QuicQueryTimeout::ConnectionWait)
+                            if e.downcast_ref::<adnl::QuicQueryTimeout>().is_some()
                                 && transport_attempt < NATIVE_SLICE_TIMEOUT_RETRIES =>
                         {
                             Duration::from_secs(u64::from(transport_attempt) + 1)
