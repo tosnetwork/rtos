@@ -332,6 +332,46 @@ mod files {
         assert_eq!(try_lock(), 0);
     }
 
+    /// A child forked by another thread holds the seed lock's description
+    /// until its exec. Reloading a key whose last signer dropped here must
+    /// succeed, while a holder that is not one of this process's signers is
+    /// still refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn seed_file_lock_outlasts_a_forked_child_descriptor_of_a_dropped_signer() {
+        use rtos_block::owner_lock::{fork_holding_descriptors, RELEASE_WAIT, TEST_FORK_HOLD};
+        use std::os::fd::AsRawFd;
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.path().join("consensus.seed");
+        seed(&path, 109);
+        let signer = load_consensus_key(&path, 0).unwrap();
+        let child = fork_holding_descriptors(TEST_FORK_HOLD).unwrap();
+        drop(signer);
+        // Red control: one unguarded attempt, as before, is refused.
+        let probe = fs::File::open(&path).unwrap();
+        // SAFETY: the descriptor stays live throughout the call.
+        assert_eq!(unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, -1);
+        drop(probe);
+        let reloaded = load_consensus_key(&path, 0);
+        assert!(child.join().unwrap().unwrap().success());
+        let reloaded =
+            reloaded.expect("a forked child's descriptor refused a dropped signer's key");
+
+        // A holder outside this process's signers is refused after the wait.
+        drop(reloaded);
+        let contender = fs::File::open(&path).unwrap();
+        // SAFETY: the descriptor stays live throughout the call.
+        assert_eq!(unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            load_consensus_key(&path, 0),
+            Err(Error::KeyFile(KeyFileError::AlreadyLocked))
+        ));
+        assert!(started.elapsed() >= RELEASE_WAIT, "a contended key was refused before the wait");
+    }
+
     #[test]
     fn protected_seed_refuses_links_fifo_directory_permissions_and_lengths() {
         let dir = tempfile::tempdir().unwrap();

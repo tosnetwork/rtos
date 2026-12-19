@@ -31,7 +31,7 @@ use crate::{
         consensus::ResolverPurpose,
         out_msg_queue::{MsgQueueManager, OutMsgQueueInfoStuff, StatesManager},
         state_resolver_cache::{self, StateResolverCache},
-        validator_utils::{block_creation_reward, calc_subset_for_masterchain, PrevBlockHistory},
+        validator_utils::{calc_subset_for_masterchain, PrevBlockHistory},
         BlockCandidate, CollatorSettings, McData,
     },
     CHECK,
@@ -42,16 +42,16 @@ use rand::Rng;
 use rtos_block::{
     error, fail, Account, AccountDispatchQueue, AccountId, AccountStorageDictProof, AddSub,
     Augmentation, BlkPrevInfo, Block, BlockCreateStats, BlockExtra, BlockIdExt, BlockInfo,
-    BocFlags, BocWriter, Cell, ChildCell, Coins, CommonMsgInfo, ConfigParamEnum, ConfigParams,
-    CreatorStats, CurrencyCollection, Deserializable, Error, ExtBlkRef, FutureSplitMerge,
-    GlobalCapabilities, GlobalVersion, HashmapAugType, HashmapRemover, HashmapType, InMsg,
-    InMsgDescr, InternalMessageHeader, KeyExtBlkRef, KeyMaxLt, Libraries, McBlockExtra,
-    McShardRecord, McStateExtra, MerkleProof, MerkleUpdate, Message, MsgAddressInt, MsgMetadata,
-    OutMsg, OutMsgDescr, OutMsgQueueKey, ParamLimitIndex, ProcessedInfoKey, ProcessedUpto, Result,
-    Serializable, ShardAccount, ShardAccountBlocks, ShardAccounts, ShardDescr, ShardFees,
-    ShardHashes, ShardIdent, ShardStateSplit, ShardStateUnsplit, SliceData, StorageStatDict,
-    TopBlockDescrSet, Transaction, TransactionTickTock, UInt256, UsageTree, ValidatorSet,
-    ValueFlow, WcSplitMergeTimings, WorkchainDescr, Workchains, MASTERCHAIN_ID,
+    BlockLimits, BocFlags, BocWriter, Cell, ChildCell, Coins, CommonMsgInfo, ConfigParamEnum,
+    ConfigParams, CreatorStats, CurrencyCollection, Deserializable, Error, ExtBlkRef,
+    FutureSplitMerge, GlobalCapabilities, GlobalVersion, HashmapAugType, HashmapRemover,
+    HashmapType, InMsg, InMsgDescr, InternalMessageHeader, KeyExtBlkRef, KeyMaxLt, Libraries,
+    McBlockExtra, McShardRecord, McStateExtra, MerkleProof, MerkleUpdate, Message, MsgAddressInt,
+    MsgMetadata, OutMsg, OutMsgDescr, OutMsgQueueKey, ParamLimitIndex, ProcessedInfoKey,
+    ProcessedUpto, Result, Serializable, ShardAccount, ShardAccountBlocks, ShardAccounts,
+    ShardDescr, ShardFees, ShardHashes, ShardIdent, ShardStateSplit, ShardStateUnsplit, SliceData,
+    StorageStatDict, TopBlockDescrSet, Transaction, TransactionTickTock, UInt256, UsageTree,
+    ValidatorSet, ValueFlow, WcSplitMergeTimings, WorkchainDescr, Workchains, MASTERCHAIN_ID,
 };
 #[cfg(feature = "xp25")]
 use rtos_block::{RefShardBlocks, ShardBlockRef, WcExtra};
@@ -313,6 +313,7 @@ struct CollatorData {
     gen_utime: u32,
     gen_utime_ms: u64,
     config: BlockchainConfig,
+    creation_reward: Coins,
     collated_block_descr: Arc<String>,
     block_limit_class: ParamLimitIndex,
     error_attempt: u32,
@@ -364,13 +365,15 @@ impl CollatorData {
         gen_utime: u32,
         gen_utime_ms: u64,
         config: BlockchainConfig,
+        block_limits: BlockLimits,
+        creation_reward: Coins,
         usage_tree: UsageTree,
         prev_data: &PrevData,
         is_masterchain: bool,
         collated_block_descr: Arc<String>,
         error_attempt: u32,
     ) -> Result<Self> {
-        let limits = Arc::new(config.raw_config().block_limits(is_masterchain)?);
+        let limits = Arc::new(block_limits);
         let ret = Self {
             in_msgs: InMsgDescr::default(),
             out_msgs: OutMsgDescr::default(),
@@ -393,6 +396,7 @@ impl CollatorData {
             gen_utime,
             gen_utime_ms,
             config,
+            creation_reward,
             collated_block_descr,
             block_limit_class: ParamLimitIndex::Underload,
             start_lt: None,
@@ -1847,12 +1851,14 @@ impl Collator {
         self.check_stop_flag()?;
 
         let (now, now_ms) = self.init_utime(&mc_data, &prev_data)?;
-        mc_data.config().validate_local_workchain_execution(self.shard.workchain_id())?;
-        let config = super::transaction_config::from_chain(mc_data.config(), is_masterchain)?;
+        let rules =
+            super::transaction_config::ExecutionRules::from_chain(mc_data.config(), &self.shard)?;
         let mut collator_data = CollatorData::new(
             now,
             now_ms,
-            config,
+            rules.transaction,
+            rules.block_limits,
+            rules.creation_reward,
             usage_tree,
             &prev_data,
             is_masterchain,
@@ -3242,8 +3248,7 @@ impl Collator {
     ) -> Result<()> {
         log::trace!("{}: update_value_flow", self.collated_block_descr);
 
-        collator_data.value_flow.created.coins =
-            block_creation_reward(collator_data.config.raw_config(), &self.shard)?;
+        collator_data.value_flow.created.coins = collator_data.creation_reward;
         if self.shard.is_masterchain() {
             collator_data.value_flow.recovered = collator_data.value_flow.created.clone();
             collator_data.value_flow.recovered.add(&collator_data.value_flow.fees_collected)?;

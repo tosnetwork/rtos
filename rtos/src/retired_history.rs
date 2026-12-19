@@ -120,7 +120,7 @@ pub(crate) struct CapsuleDurabilityReceipt {
 struct Store {
     root: PathBuf,
     limits: Limits,
-    _lock: File,
+    _lock: rtos_block::owner_lock::OwnedLock,
     #[cfg(test)]
     fail_manifest: bool,
 }
@@ -182,12 +182,11 @@ impl Store {
             .read(true)
             .write(true)
             .open(root.join("owner.lock"))?;
-        lock.try_lock().map_err(|e| match e {
-            std::fs::TryLockError::WouldBlock => {
-                anyhow::Error::from(RetryableHistoryError::WriterBusy)
-            }
-            std::fs::TryLockError::Error(error) => anyhow::Error::from(error),
-        })?;
+        // A store released here can still look held while a child forked by
+        // any thread keeps a duplicate descriptor; the shared helper waits that
+        // out, and a store still open in this process is busy at once.
+        let lock = rtos_block::owner_lock::try_own(lock)?
+            .ok_or_else(|| anyhow::Error::from(RetryableHistoryError::WriterBusy))?;
         Ok(Self {
             root,
             limits,
@@ -1122,6 +1121,31 @@ mod tests {
         store.commit(domain(), identity(1), -239, vec![1, 2, 3], vec![]).unwrap();
         drop(store);
         let reopened = Store::open(root, Limits::default()).unwrap();
+        assert_eq!(reopened.read(&domain(), &identity(1)).unwrap().unwrap().state, vec![1, 2, 3]);
+    }
+
+    /// A child forked by another thread holds the store's lock description
+    /// until its exec. A store released here must open again instead of
+    /// reporting a busy writer, while a store still open here is busy at once.
+    #[test]
+    fn retired_history_released_store_outlasts_a_forked_child_descriptor() {
+        use rtos_block::owner_lock::{fork_holding_descriptors, RELEASE_WAIT, TEST_FORK_HOLD};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().to_owned(), Limits::default()).unwrap();
+        store.commit(domain(), identity(1), -239, vec![1, 2, 3], vec![]).unwrap();
+        let started = std::time::Instant::now();
+        let busy = Store::open(dir.path().to_owned(), Limits::default()).err().unwrap();
+        assert!(is_retryable(&busy));
+        assert!(started.elapsed() < RELEASE_WAIT, "a store open here was waited for");
+        let child = fork_holding_descriptors(TEST_FORK_HOLD).unwrap();
+        drop(store);
+        // Red control: one unguarded attempt, as before, sees a busy writer.
+        let probe = File::open(dir.path().join("owner.lock")).unwrap();
+        assert!(matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(probe);
+        let reopened = Store::open(dir.path().to_owned(), Limits::default());
+        assert!(child.join().unwrap().unwrap().success());
+        let reopened = reopened.expect("a forked child's descriptor made a released store busy");
         assert_eq!(reopened.read(&domain(), &identity(1)).unwrap().unwrap().state, vec![1, 2, 3]);
     }
 

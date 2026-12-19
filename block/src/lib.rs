@@ -125,6 +125,9 @@ pub use self::storage_stat::*;
 
 pub mod boc_compression;
 
+#[cfg(unix)]
+pub mod owner_lock;
+
 #[cfg(feature = "xp25")]
 pub mod xp25;
 #[cfg(feature = "xp25")]
