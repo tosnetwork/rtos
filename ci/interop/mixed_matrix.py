@@ -1127,7 +1127,7 @@ async def run(args, root, snapshot, artifacts):
                             rust_nodes, workchain_checks, root
                         )
                         observer_receipts["follower"] = follower_receipt(
-                            follower, observations
+                            follower, observations, rust_nodes, args.cpp_count
                         )
                         write(root / "private-observer.json", observer_receipts)
                     if (
@@ -1141,6 +1141,7 @@ async def run(args, root, snapshot, artifacts):
                                     if member != "follower"
                                 )
                                 and observer_receipts["follower"]["plumtree_deliveries"] > 0
+                                and attributed_follower(observer_receipts["follower"])
                                 and observer_receipts["follower"]["common_masterchain_block"]
                                 if observer_plan is not None
                                 else set(workchain_creators) == set(expected_creators)
@@ -1306,24 +1307,42 @@ async def start_plumtree_follower(args, root, network, global_config, tcp_used, 
     }
 
 
-def follower_receipt(follower, observations):
-    """The follower received Plumtree broadcasts and reached a masterchain
-    block that every validator endpoint also reported."""
-    from private_observer import PLUMTREE_DELIVERED
+def follower_receipt(follower, observations, rust_nodes, cpp_count):
+    """The follower received Plumtree broadcasts, each attributed to the
+    native or Rust node that signed it, and reached a masterchain block that
+    every validator endpoint also reported."""
+    from private_observer import PLUMTREE_DELIVERED, attribute_deliveries
 
     text = (follower["directory"] / "node.log").read_text(errors="replace")
+    attribution = attribute_deliveries(
+        text,
+        [
+            (node["directory"] / "node.log").read_text(errors="replace")
+            for node in rust_nodes
+        ],
+        cpp_count,
+    )
     try:
         reply = rpc(follower["endpoint"], "getMasterchainInfo")
     except Exception as error:  # an unavailable endpoint keeps the loop open
         return {"plumtree_deliveries": len(PLUMTREE_DELIVERED.findall(text)),
+                "attribution": attribution,
                 "rpc_error": str(error), "common_masterchain_block": None}
     last = identity(reply["last"])
     common = all(last in items for items in observations)
     return {
         "plumtree_deliveries": len(PLUMTREE_DELIVERED.findall(text)),
+        "attribution": attribution,
         "masterchain_seqno": last[2],
         "common_masterchain_block": common,
     }
+
+
+def attributed_follower(receipt):
+    """Every follower delivery has a known signer, and Rust-signed carriers
+    reached the follower."""
+    attribution = receipt["attribution"]
+    return attribution["unattributed"] == 0 and attribution["rust"] > 0
 
 
 def private_observer_receipts(rust_nodes, workchain_checks, root):

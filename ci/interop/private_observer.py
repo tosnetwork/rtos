@@ -18,7 +18,53 @@ OBSERVER = re.compile(
     r"cc_seqno=(\d+) session_id=([0-9a-f]+) local_key=(\S+)"
 )
 PLUMTREE_DELIVERED = re.compile(r"Plumtree overlay (\S+) delivered (\d+) bytes from source")
+PLUMTREE_DELIVERED_SOURCE = re.compile(
+    r"Plumtree overlay (\S+) delivered \d+ bytes from source (\S+)"
+)
+PLUMTREE_PUBLISHED = re.compile(r"Plumtree overlay (\S+) published \d+ bytes as source (\S+)")
 PLUMTREE_RELAYED = re.compile(r"Plumtree overlay (\S+) sent (simple|fec|ihave) to (\S+)")
+# A native validator signs its public Plumtree carriers with one outbound
+# source per public overlay it is in: the masterchain and the workchain.
+NATIVE_SOURCES_PER_VALIDATOR = 2
+
+
+def attribute_deliveries(follower_log, rust_logs, native_count):
+    """Attribute each Plumtree delivery on the follower to the kind of node
+    that signed it. Every Rust node logs the source of each publication. The
+    only other publishers are the native validators, so a source that no Rust
+    node published is native. A source the follower published itself is
+    unattributed, and so are all native-looking sources when there are more
+    of them than the native validators can sign with."""
+    rust = set()
+    for log in rust_logs:
+        rust.update(source for _, source in PLUMTREE_PUBLISHED.findall(log))
+    own = {source for _, source in PLUMTREE_PUBLISHED.findall(follower_log)}
+    sources = {}
+    for overlay, source in PLUMTREE_DELIVERED_SOURCE.findall(follower_log):
+        if source in rust:
+            origin = "rust"
+        elif source in own:
+            origin = "unattributed"
+        else:
+            origin = "native"
+        entry = sources.setdefault(
+            source, {"origin": origin, "deliveries": 0, "overlays": set()}
+        )
+        entry["deliveries"] += 1
+        entry["overlays"].add(overlay)
+    native = [s for s, e in sources.items() if e["origin"] == "native"]
+    if len(native) > NATIVE_SOURCES_PER_VALIDATOR * native_count:
+        for source in native:
+            sources[source]["origin"] = "unattributed"
+    counts = {"rust": 0, "native": 0, "unattributed": 0}
+    for entry in sources.values():
+        counts[entry["origin"]] += entry["deliveries"]
+        entry["overlays"] = sorted(entry["overlays"])
+    return {
+        **counts,
+        "rust_published_sources": len(rust),
+        "sources": dict(sorted(sources.items())),
+    }
 
 
 def accepted_pattern(seqno, root_hash):

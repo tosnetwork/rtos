@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import unittest
 
-from private_observer import complete, member_receipt
+from private_observer import attribute_deliveries, complete, member_receipt
 from quorum_profile import matrix_committee_size, private_observer_plan
 
 PLAN = {'min_observed_workchain_blocks': 2}
@@ -99,6 +99,33 @@ class PrivateObserverTests(unittest.TestCase):
             member_receipt(3, LOG, signed, [check(1)], OBSERVER_ID)
         with self.assertRaisesRegex(ValueError, 'created a block'):
             member_receipt(3, LOG, PREPARED, [check(1, creator=OBSERVER_ID)], OBSERVER_ID)
+
+    def test_deliveries_are_attributed_to_their_signers(self):
+        rust = ['Plumtree overlay MC published 700 bytes as source R1\n'
+                'Plumtree overlay WC published 900 bytes as source R2\n',
+                'Plumtree overlay MC published 700 bytes as source R3\n']
+        follower = ('Plumtree overlay MC delivered 700 bytes from source R1\n'
+                    'Plumtree overlay WC delivered 900 bytes from source R2\n'
+                    'Plumtree overlay MC delivered 700 bytes from source N1\n'
+                    'Plumtree overlay WC delivered 700 bytes from source N1\n'
+                    'Plumtree overlay WC delivered 700 bytes from source N2\n')
+        receipt = attribute_deliveries(follower, rust, 1)
+        self.assertEqual((receipt['rust'], receipt['native'], receipt['unattributed']), (2, 3, 0))
+        self.assertEqual(receipt['sources']['N1'], {
+            'origin': 'native', 'deliveries': 2, 'overlays': ['MC', 'WC']})
+        self.assertEqual(receipt['rust_published_sources'], 3)
+        # Without native validators, a source no Rust node published is unknown.
+        receipt = attribute_deliveries(follower, rust, 0)
+        self.assertEqual((receipt['rust'], receipt['native'], receipt['unattributed']), (2, 0, 3))
+        # More native-looking sources than one native validator signs with.
+        extra = follower + 'Plumtree overlay MC delivered 1 bytes from source N3\n'
+        self.assertEqual(attribute_deliveries(extra, rust, 1)['unattributed'], 4)
+        # The follower's own publications are never credited to a validator.
+        own = follower + 'Plumtree overlay MC published 700 bytes as source N2\n'
+        receipt = attribute_deliveries(own, rust, 1)
+        self.assertEqual(receipt['sources']['N2']['origin'], 'unattributed')
+        # Without Rust publication logs every Rust delivery would be miscounted.
+        self.assertEqual(attribute_deliveries(follower, [], 1)['unattributed'], 5)
 
     def test_committed_profile_is_frozen_and_declared(self):
         value = json.loads(Path(__file__).with_name('testnet-v17-private-observer.json').read_text())
