@@ -212,15 +212,19 @@ mod tests {
             include_str!("tests/data/conformance/txn/fixtures/storage-hash-version-boundary.jsonl")
                 .lines()
                 .next()
-                .unwrap(),
+                .ok_or_else(|| rtos_block::error!("empty fixture"))?,
         )?;
-        let raw_config = base64_decode(row["context"]["config"].as_str().unwrap())?;
+        let raw_config = base64_decode(
+            row["context"]["config"].as_str().ok_or_else(|| rtos_block::error!("no config"))?,
+        )?;
         let mut config = ConfigParams::with_root(read_single_root_boc(raw_config)?)?;
         // Move every gas and forwarding price away from the defaults.
+        let overflow = || rtos_block::error!("price overflow");
         for (index, masterchain) in [(20, true), (21, false)] {
             let mut gas = config.gas_prices(masterchain)?;
-            gas.gas_price = gas.gas_price.checked_add(65_536 * (index - 19)).unwrap();
-            gas.flat_gas_price = gas.flat_gas_price.checked_add(index - 19).unwrap();
+            let step = index - 19;
+            gas.gas_price = gas.gas_price.checked_add(65_536 * step).ok_or_else(overflow)?;
+            gas.flat_gas_price = gas.flat_gas_price.checked_add(step).ok_or_else(overflow)?;
             config.set_config(if masterchain {
                 ConfigParamEnum::ConfigParam20(gas)
             } else {
@@ -229,8 +233,9 @@ mod tests {
         }
         for (index, masterchain) in [(24, true), (25, false)] {
             let mut fwd = config.fwd_prices(masterchain)?;
-            fwd.lump_price = fwd.lump_price.checked_add(index - 23).unwrap();
-            fwd.bit_price = fwd.bit_price.checked_add(index - 23).unwrap();
+            let step = index - 23;
+            fwd.lump_price = fwd.lump_price.checked_add(step).ok_or_else(overflow)?;
+            fwd.bit_price = fwd.bit_price.checked_add(step).ok_or_else(overflow)?;
             config.set_config(if masterchain {
                 ConfigParamEnum::ConfigParam24(fwd)
             } else {
