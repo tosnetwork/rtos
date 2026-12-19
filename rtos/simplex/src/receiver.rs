@@ -1693,11 +1693,12 @@ impl ReceiverImpl {
         }
     }
 
-    /// Compute hash from vote signature for deduplication
-    /// Using signature directly as it's unique per vote and avoids serialization overhead
-    fn compute_signature_hash(vote: &TlVoteBoxed) -> UInt256 {
-        let signature = vote.signature();
-        UInt256::calc_file_hash(signature)
+    /// Event identity of a vote for deduplication: the hash of the unsigned
+    /// vote. ML-DSA signatures are randomized, so one vote can travel under
+    /// many valid signatures; keying on the signature would let every
+    /// re-signed copy through to verification and the listener.
+    fn compute_vote_event_hash(vote: &TlVoteBoxed) -> UInt256 {
+        UInt256::calc_file_hash(&crate::utils::serialize_unsigned_vote(vote.vote()))
     }
 
     // ------------------------------------------------------------------
@@ -1747,11 +1748,14 @@ impl ReceiverImpl {
         }
 
         // C++ parity: deduplicate BEFORE signature verification to avoid wasted
-        // crypto on identical replays (standstill rebroadcasts from multiple peers).
-        // Conflicting votes from the same source have different signatures, so they
-        // still pass through to SessionProcessor for misbehavior handling.
-        let signature_hash = Self::compute_signature_hash(&vote);
-        let dedup_key = DeduplicationKey { source_idx, vote_hash: signature_hash };
+        // crypto on replays (standstill rebroadcasts from multiple peers). The
+        // key is the event (source and unsigned vote), not the carrier: a
+        // re-signed copy of an accepted vote is a duplicate, while a
+        // conflicting vote has a different unsigned vote and still reaches
+        // SessionProcessor for misbehavior handling. Only verified votes are
+        // inserted, so a copy with a forged signature cannot shadow the real one.
+        let vote_hash = Self::compute_vote_event_hash(&vote);
+        let dedup_key = DeduplicationKey { source_idx, vote_hash };
 
         if self.dedup_votes.get(&slot).map_or(false, |m| m.contains_key(&dedup_key)) {
             log::trace!(
