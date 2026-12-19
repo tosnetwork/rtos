@@ -2011,6 +2011,56 @@ type ChannelsRecv = lockfree::map::Map<ChannelId, Subchannel>;
 type ChannelsSend = lockfree::map::Map<Arc<KeyId>, Arc<AdnlChannel>>;
 type TransferId = [u8; 32];
 
+/// Largest message the reference node reassembles from parts
+/// (`Adnl::huge_packet_max_size() + 128`).
+pub const MAX_PART_TRANSFER_SIZE: usize = 8 * 1024 + 128;
+/// Most part transfers this node reassembles at once, over all peers. Each
+/// holds at most `MAX_PART_TRANSFER_SIZE` bytes and expires
+/// `TIMEOUT_TRANSFER_SEC` after its last part, so the whole store is bounded
+/// and frees itself.
+pub const MAX_PART_TRANSFERS: u64 = 8192;
+
+/// Admission of one received message part, before anything is stored. The
+/// rules follow the reference node: a zero hash is refused, a declared total
+/// above `MAX_PART_TRANSFER_SIZE` (a negative one reads as unsigned) is
+/// refused, a part must lie inside the declared total, and a part of a known
+/// transfer must declare the same total. A new transfer is refused while
+/// `live` transfers fill the budget. Returns the declared total and the part
+/// offset.
+pub fn admit_message_part(
+    hash: &[u8; 32],
+    total_size: i32,
+    offset: i32,
+    data_len: usize,
+    known_total: Option<usize>,
+    live: u64,
+) -> Result<(usize, usize)> {
+    if hash.iter().all(|byte| *byte == 0) {
+        fail!("ADNL message part with a zero hash")
+    }
+    let total = total_size as u32 as usize;
+    if total > MAX_PART_TRANSFER_SIZE {
+        fail!("ADNL message part declares {total} bytes, above {MAX_PART_TRANSFER_SIZE}")
+    }
+    let offset = offset as u32 as usize;
+    let end =
+        offset.checked_add(data_len).ok_or_else(|| error!("ADNL message part offset overflow"))?;
+    if end > total {
+        fail!("ADNL message part {offset}+{data_len} lies outside its total {total}")
+    }
+    match known_total {
+        Some(known) if known != total => {
+            fail!("ADNL message part declares total {total}, its transfer {known}")
+        }
+        Some(_) => {}
+        None if live >= MAX_PART_TRANSFERS => {
+            fail!("ADNL part transfer budget of {MAX_PART_TRANSFERS} is exhausted")
+        }
+        None => {}
+    }
+    Ok((total, offset))
+}
+
 #[cfg(feature = "telemetry")]
 struct TelemetryAlloc {
     channels: Arc<Metric>,
@@ -2290,6 +2340,9 @@ pub struct AdnlNode {
     stop: Arc<Stopper>,
     tasks: Arc<AdnlTasks>,
     transfers: Arc<lockfree::map::Map<TransferId, Arc<Transfer>>>,
+    /// The part transfer each peer has in progress. As in the reference
+    /// node, a peer has one: a new transfer from it replaces the previous.
+    transfer_owners: Arc<lockfree::map::Map<Arc<KeyId>, TransferId>>,
     #[cfg(feature = "telemetry")]
     telemetry: Telemetry,
     allocated: AdnlAlloc,
@@ -2460,6 +2513,7 @@ impl AdnlNode {
             stop: Arc::new(Stopper::new()),
             tasks: AdnlTasks::new(),
             transfers: Arc::new(lockfree::map::Map::new()),
+            transfer_owners: Arc::new(lockfree::map::Map::new()),
             #[cfg(feature = "telemetry")]
             telemetry,
             allocated,
@@ -4064,11 +4118,20 @@ impl AdnlNode {
 
         if let AdnlMessage::Adnl_Message_Part(part) = &mut msg {
             let transfer_id = part.hash.as_slice();
+            let known_total = self.transfers.get(transfer_id).map(|known| known.val().total);
+            let (total, offset) = admit_message_part(
+                transfer_id,
+                part.total_size,
+                part.offset,
+                part.data.len(),
+                known_total,
+                self.allocated.transfers.load(Ordering::Relaxed),
+            )?;
             let added = add_counted_object_to_map(&self.transfers, transfer_id.clone(), || {
                 let transfer = Transfer {
                     data: lockfree::map::Map::new(),
                     received: AtomicUsize::new(0),
-                    total: part.total_size as usize,
+                    total,
                     updated: UpdatedAt::new(),
                     counter: self.allocated.transfers.clone().into(),
                 };
@@ -4081,6 +4144,14 @@ impl AdnlNode {
             })?;
             if let Some(transfer) = self.transfers.get(transfer_id) {
                 if added {
+                    let owner = peers.other().clone();
+                    if let Some(previous) = self.transfer_owners.insert(owner.clone(), *transfer_id)
+                    {
+                        if previous.val() != transfer_id {
+                            self.transfers.remove(previous.val());
+                        }
+                    }
+                    let owners_wait = self.transfer_owners.clone();
                     let transfers_wait = self.transfers.clone();
                     let transfer_wait = transfer.val().clone();
                     let transfer_id_wait = transfer_id.clone();
@@ -4090,7 +4161,10 @@ impl AdnlNode {
                                 Self::TIMEOUT_TRANSFER_SEC * 100,
                             ))
                             .await;
-                            if transfer_wait.updated.is_expired(Self::TIMEOUT_TRANSFER_SEC) {
+                            if transfer_wait.updated.is_expired(Self::TIMEOUT_TRANSFER_SEC)
+                                || transfers_wait.get(&transfer_id_wait).is_none()
+                            {
+                                owners_wait.remove_with(&owner, |(_, id)| id == &transfer_id_wait);
                                 if transfers_wait.remove(&transfer_id_wait).is_some() {
                                     log::info!(
                                         target: TARGET,
@@ -4107,7 +4181,7 @@ impl AdnlNode {
                 transfer.updated.refresh();
                 let data = std::mem::take(&mut part.data);
                 let data_len = data.len();
-                if transfer.data.insert(part.offset as usize, data).is_some() {
+                if transfer.data.insert(offset, data).is_some() {
                     // Duplicated part
                     return Ok(());
                 }
