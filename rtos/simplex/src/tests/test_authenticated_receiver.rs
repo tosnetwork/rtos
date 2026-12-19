@@ -5,10 +5,12 @@ use super::*;
 use adnl::PrivateOverlayShortId;
 use consensus_common::*;
 
-struct CaptureManager {
-    actual: ConsensusOverlayManagerPtr,
-    ingress: Mutex<Option<Arc<dyn ConsensusOverlayListener + Send + Sync>>>,
-    overlay: Mutex<Option<ConsensusOverlayPtr>>,
+/// Forwards to an actual overlay manager and keeps the ingress listener the
+/// Receiver registers, so a test can deliver messages to that Receiver.
+pub(crate) struct CaptureManager {
+    pub(crate) actual: ConsensusOverlayManagerPtr,
+    pub(crate) ingress: Mutex<Option<Arc<dyn ConsensusOverlayListener + Send + Sync>>>,
+    pub(crate) overlay: Mutex<Option<ConsensusOverlayPtr>>,
 }
 impl ConsensusOverlayManager for CaptureManager {
     fn wire_profile(&self) -> rtos_api::WireProfile {

@@ -536,7 +536,7 @@ pub(crate) struct SigningCoordinator {
     identity: ValidatorIdentity,
     signer: Signer,
     state: Mutex<State>,
-    _ownership: File,
+    _ownership: crate::owner_lock::OwnedLock,
     #[cfg(test)]
     pub test_time: std::sync::Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
@@ -564,15 +564,17 @@ impl SigningCoordinator {
         // The protected directory must already exist; provisioning is outside
         // session cache lifecycle and must not be created by untrusted requests.
         let owner_path = owner_root.join(format!("{}.signer", hex::encode(binding.validator)));
-        let mut owner =
-            OpenOptions::new().read(true).write(true).create_new(initialize).open(&owner_path)?;
-        owner.try_lock().map_err(|e| error!("identity writer already owns journal: {e}"))?;
+        let mut owned = crate::owner_lock::try_own(
+            OpenOptions::new().read(true).write(true).create_new(initialize).open(&owner_path)?,
+        )?
+        .ok_or_else(|| error!("identity writer already owns journal"))?;
+        let owner = owned.file_mut();
         let expected = Self::ownership(&db, &binding)?;
         if initialize {
             owner.write_all(&expected)?;
             owner.sync_all()?;
             File::open(owner_root)?.sync_all()?;
-        } else if Self::read_owner(&mut owner)? != expected {
+        } else if Self::read_owner(owner)? != expected {
             fail!("identity ownership binding/database/generation mismatch");
         }
         let (header, records) = Self::load_journal(&db)?;
@@ -585,7 +587,7 @@ impl SigningCoordinator {
             None if initialize => Self::write_header(&db, binding)?,
             None => fail!("initialized signing journal header missing"),
         };
-        Self::admit(db, identity, signer, owner, header, records)
+        Self::admit(db, identity, signer, owned, header, records)
     }
 
     /// A production journal in its own session namespace: the ownership marker
@@ -615,7 +617,7 @@ impl SigningCoordinator {
         Self::validate_binding(&binding, &identity, &signer)?;
         let namespace = db.get_path().to_path_buf();
         let owner_path = namespace.join(OWNER_FILE);
-        let mut owner = match OpenOptions::new().read(true).write(true).open(&owner_path) {
+        let owner = match OpenOptions::new().read(true).write(true).open(&owner_path) {
             Ok(owner) => owner,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if !db.storage.get_by_prefix(PREFIX.to_vec(), None).wait()?.is_empty() {
@@ -631,10 +633,12 @@ impl SigningCoordinator {
             }
             Err(error) => return Err(error.into()),
         };
-        owner.try_lock().map_err(|e| error!("another writer owns this signing namespace: {e}"))?;
+        let mut owned = crate::owner_lock::try_own(owner)?
+            .ok_or_else(|| error!("another writer owns this signing namespace"))?;
+        let owner = owned.file_mut();
         test_cut(&namespace, "owner_locked")?;
         let expected = Self::ownership(&db, &binding)?;
-        let persisted = Self::read_owner(&mut owner)?;
+        let persisted = Self::read_owner(owner)?;
         let (header, records) = Self::load_journal(&db)?;
         let fresh = header.is_none() && records.is_empty();
         if persisted != expected {
@@ -645,8 +649,8 @@ impl SigningCoordinator {
                 fail!("signing namespace is owned by another binding");
             }
             owner.set_len(0)?;
-            std::io::Seek::rewind(&mut owner)?;
-            test_cut_partial(&namespace, &mut owner, &expected)?;
+            std::io::Seek::rewind(&mut *owner)?;
+            test_cut_partial(&namespace, owner, &expected)?;
             owner.write_all(&expected)?;
             owner.sync_all()?;
             File::open(&namespace)?.sync_all()?;
@@ -663,7 +667,7 @@ impl SigningCoordinator {
             None => fail!("signing journal records exist without a header"),
         };
         test_cut(&namespace, "header_committed")?;
-        Self::admit(db, identity, signer, owner, header, records)
+        Self::admit(db, identity, signer, owned, header, records)
     }
 
     fn validate_binding(
@@ -731,7 +735,7 @@ impl SigningCoordinator {
         db: SimplexDbPtr,
         identity: ValidatorIdentity,
         signer: Signer,
-        owner: File,
+        owner: crate::owner_lock::OwnedLock,
         header: Header,
         records: BTreeMap<Vec<u8>, Record>,
     ) -> Result<Self> {

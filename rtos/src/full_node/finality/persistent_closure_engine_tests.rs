@@ -38,6 +38,48 @@ pub(super) fn source_bootstrap(
     (block, proof, state.repr_hash().clone())
 }
 
+/// Shard tops of the signed v2 inclusion master, which commits to the real
+/// workchain-zero successor of the fixture's workchain zerostate. A source
+/// history that records these tops advances its workchain, as a native
+/// network does, so a floor above it can reach that zerostate.
+fn advanced_workchain_shards(pair: &Pair) -> ShardHashes {
+    let inclusion: serde_json::Value =
+        serde_json::from_str(include_str!("testdata/v2-propagation-inclusion.json")).unwrap();
+    let row = inclusion["rows"].as_array().unwrap().iter().find(|r| r["name"] == "included");
+    let master = fixture_block(row.unwrap());
+    let shards = master.block().unwrap().read_extra().unwrap().read_custom().unwrap().unwrap();
+    let shards = shards.shards().clone();
+    assert_eq!(
+        master.top_blocks_all().unwrap(),
+        vec![pair.shard.id().clone()],
+        "the inclusion master must commit to the fixture's real workchain block"
+    );
+    shards
+}
+
+/// Adopts `floor`, an applied masterchain block whose state is saved, as the
+/// durable GC floor, then lets the GC worker collect `retired` below it. The
+/// floor goes through the production adoption path; nothing relaxes its rule.
+fn collect_below_floor(engine: &Arc<Engine>, floor: &BlockIdExt, retired: &[&BlockIdExt]) {
+    let keeper = engine.shard_states_keeper();
+    let floor_state = engine.db().load_shard_state_dynamic(floor).unwrap();
+    // Every workchain zerostate is stored before the first masterchain
+    // block. Store-order GC reaches the retired states only once the floor
+    // state's shard tops lie above those zerostates.
+    for top in floor_state.shard_hashes().unwrap().top_blocks_all().unwrap() {
+        assert!(top.seq_no() > 0, "floor {floor} keeps workchain zerostate {top}");
+    }
+    for id in retired {
+        assert!(id.seq_no() < floor.seq_no(), "{id} is not below the floor {floor}");
+    }
+    let guard = keeper.pin_cleanup_candidate(floor).unwrap();
+    keeper.adopt_cleanup_floor(floor, guard, keeper.cleanup_floor_epoch()).unwrap();
+    assert_eq!(keeper.cleanup_floor().unwrap().0, *floor);
+    for id in retired {
+        keeper.test_retire_history_state(id);
+    }
+}
+
 fn source_directory(namespace: &Path) -> PathBuf {
     namespace.join("finality-pending")
 }

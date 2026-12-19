@@ -41,6 +41,6 @@ mod test_certificate;
 #[cfg(test)]
 mod test_crypto;
 #[cfg(test)]
-mod test_receiver;
+pub(crate) mod test_receiver;
 #[cfg(test)]
 mod test_session_description;
