@@ -540,8 +540,37 @@ impl SourceIoGate {
         let _ = self.release.recv(); // disconnected test owner must never strand a writer
     }
 }
+/// How long an unowned lock may stay contended before it counts as held by
+/// another process. A child forked by any thread duplicates the lock's open
+/// file description and keeps it until its exec closes the close-on-exec
+/// descriptor, so a released owner can briefly look held.
+const OWNER_RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const OWNER_RELEASE_POLL_MAX: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Lock files owned in this process, by device and inode. A live in-process
+/// owner is refused at once; only contention without one here is waited out.
+static LOCAL_OWNERS: Mutex<std::collections::BTreeSet<(u64, u64)>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+fn local_owners() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<(u64, u64)>> {
+    // The set is only inserted into and removed from, so a poisoned guard
+    // still holds a consistent set.
+    LOCAL_OWNERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Unregisters the in-process owner before the lock file closes, so a waiter
+/// never sees an unlocked file that is still registered as owned.
+struct LocalOwner((u64, u64));
+impl Drop for LocalOwner {
+    fn drop(&mut self) {
+        local_owners().remove(&self.0);
+    }
+}
+
 pub(crate) struct PendingFinalityStore {
     directory: PathBuf,
+    // Field order is drop order: unregister, then release the lock.
+    _owner: LocalOwner,
     _lock: File,
     mutation: Mutex<()>,
     #[cfg(test)]
@@ -607,34 +636,59 @@ impl PendingFinalityStore {
         let intents = Arc::new(crate::finality_recovery::FinalityIntentStore::new(
             directory.parent().ok_or_else(|| error!("Missing source namespace"))?,
         ));
-        match lock.try_lock() {
-            Ok(()) => Ok(Some(Arc::new(Self {
-                directory,
-                _lock: lock,
-                mutation: Mutex::new(()),
-                #[cfg(test)]
-                scan_metadata_gate: Mutex::new(None),
-                #[cfg(test)]
-                scan_started: Mutex::new(None),
-                #[cfg(test)]
-                confirmed_rename_gate: Mutex::new(None),
-                delivered_uncertain: std::sync::atomic::AtomicBool::new(false),
-                runtime_binding: Mutex::new(None),
-                intents,
-                #[cfg(feature = "integration-test-support")]
-                synced_ack_backup: Mutex::new(None),
-                #[cfg(test)]
-                fail_delivered_once: std::sync::atomic::AtomicBool::new(false),
-                #[cfg(test)]
-                fail_delivered_cleanup_once: std::sync::atomic::AtomicBool::new(false),
-                #[cfg(test)]
-                fail_confirmed_once: std::sync::atomic::AtomicBool::new(false),
-                #[cfg(test)]
-                fail_compact_once: std::sync::atomic::AtomicBool::new(false),
-            }))),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-            Err(error) => Err(error!("Source finality ownership: {error}")),
-        }
+        let owner = {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = lock.metadata()?;
+            (metadata.dev(), metadata.ino())
+        };
+        let started = std::time::Instant::now();
+        let mut pause = std::time::Duration::from_millis(1);
+        let owner = loop {
+            {
+                let mut owners = local_owners();
+                if owners.contains(&owner) {
+                    return Ok(None);
+                }
+                match lock.try_lock() {
+                    Ok(()) => {
+                        owners.insert(owner);
+                        break LocalOwner(owner);
+                    }
+                    Err(std::fs::TryLockError::WouldBlock) => {}
+                    Err(error) => return Err(error!("Source finality ownership: {error}")),
+                }
+            }
+            if started.elapsed() >= OWNER_RELEASE_WAIT {
+                return Ok(None);
+            }
+            std::thread::sleep(pause);
+            pause = pause.saturating_mul(2).min(OWNER_RELEASE_POLL_MAX);
+        };
+        Ok(Some(Arc::new(Self {
+            directory,
+            _owner: owner,
+            _lock: lock,
+            mutation: Mutex::new(()),
+            #[cfg(test)]
+            scan_metadata_gate: Mutex::new(None),
+            #[cfg(test)]
+            scan_started: Mutex::new(None),
+            #[cfg(test)]
+            confirmed_rename_gate: Mutex::new(None),
+            delivered_uncertain: std::sync::atomic::AtomicBool::new(false),
+            runtime_binding: Mutex::new(None),
+            intents,
+            #[cfg(feature = "integration-test-support")]
+            synced_ack_backup: Mutex::new(None),
+            #[cfg(test)]
+            fail_delivered_once: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_delivered_cleanup_once: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_confirmed_once: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_compact_once: std::sync::atomic::AtomicBool::new(false),
+        })))
     }
     fn paths(&self) -> Result<Vec<PathBuf>> {
         #[cfg(test)]
@@ -2103,6 +2157,56 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(recovered.len(), 1, "released source scan {}", temp.path().display());
         assert_eq!(recovered[0].record().created_at_unix_secs, 123456);
+        recovered.into_iter().next().unwrap().acknowledge(UInt256::from([3; 32])).unwrap();
+        assert!(scan_pending_finality(temp.path()).unwrap().is_empty());
+    }
+    /// A child forked by any thread shares the lock's open file description
+    /// until its exec closes it. That transient reference must not make a
+    /// released namespace look owned, or the scan silently skips retained work.
+    /// A live in-process owner must still be refused without waiting.
+    #[test]
+    fn source_finality_scan_ignores_forked_child_reference_to_released_owner() {
+        use std::os::unix::process::CommandExt;
+        let temp = crate::authenticated_fixture::TestDirectory::new();
+        let (runtime, draft) = fixture();
+        let namespace =
+            PathBuf::from(runtime.runtime_directory(temp.path().to_str().unwrap()).unwrap());
+        let sink = Arc::new(HeldSink::default());
+        let source = SourceFinalityDelivery::open(runtime, &namespace, sink.clone()).unwrap();
+        assert!(source.poll(draft).unwrap().is_none());
+        drop(source);
+        let (_, complete) = sink.0.lock().unwrap().pop().unwrap();
+        complete(Err(error!("WAL failed")));
+        let held = crate::authenticated_fixture::wait_for_source_release(|| {
+            let recovered = scan_pending_finality(temp.path())?;
+            Ok((!recovered.is_empty()).then_some(recovered))
+        })
+        .unwrap();
+        assert_eq!(held.len(), 1);
+
+        let started = std::time::Instant::now();
+        assert!(scan_pending_finality(temp.path()).unwrap().is_empty(), "live owner admitted");
+        assert!(
+            started.elapsed() < OWNER_RELEASE_WAIT,
+            "a live in-process owner must be refused without waiting for release"
+        );
+
+        // The child holds a duplicate of every descriptor, including the
+        // close-on-exec lock, until its exec runs.
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        // SAFETY: the closure only sleeps, which is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        drop(held);
+        let recovered = scan_pending_finality(temp.path()).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(recovered.len(), 1, "a forked child's descriptor hid released retained work");
         recovered.into_iter().next().unwrap().acknowledge(UInt256::from([3; 32])).unwrap();
         assert!(scan_pending_finality(temp.path()).unwrap().is_empty());
     }
