@@ -737,8 +737,17 @@ def add_to_cpp_keyring(node_index: int, pvt_key: str, key_id: bytes):
 
 
 def calc_key_id_from_pvtkey(pvt_key_b64: str) -> str:
-    cmd = [str(bins_path / "crypto"), "get", "adnl-id", "--secret", pvt_key_b64]
-    return json.loads(run_command(cmd, cwd=common_config_path).stdout.strip())["adnlId"]
+    # The private key goes through standard input, never the command line.
+    cmd = [str(bins_path / "crypto"), "get", "adnl-id", "--secret-file", "-"]
+    result = subprocess.run(
+        cmd,
+        cwd=common_config_path,
+        check=True,
+        capture_output=True,
+        text=True,
+        input=pvt_key_b64,
+    )
+    return json.loads(result.stdout.strip())["adnlId"]
 
 
 def calc_key_id_from_pubkey(pub_key_b64: str) -> str:

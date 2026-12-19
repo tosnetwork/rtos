@@ -117,7 +117,7 @@ The binary will be available at `target/release/rtosctl`.
 | `--help` / `-h` | Show help |
 | `--version` / `-V` | Show version |
 
-> **Note:** The `--config` (`-c`) flag is specified per subcommand (e.g. `rtosctl service -c config.json`, `rtosctl config-param -c config.json 34`), not globally. The **`vote`** subcommand is an exception: it also accepts global **`--url` / `-u`**, **`--token`**, and **`--config`** (same resolution rules as `rtosctl config` / `rtosctl api`).
+> **Note:** The `--config` (`-c`) flag is specified per subcommand (e.g. `rtosctl service -c config.json`, `rtosctl config-param -c config.json 34`), not globally. The **`vote`** subcommand is an exception: it also accepts global **`--url` / `-u`**, **`--token-file`**, and **`--config`** (same resolution rules as `rtosctl config` / `rtosctl api`).
 
 ---
 
@@ -130,7 +130,7 @@ RUST_LOG=debug rtosctl ...
 
 ### Automation command
 
-REST client for **`/v1/automation/settings`**. Uses the same URL / JWT / `--config` resolution as [`config`](#configuration-commands) (`--url` / `-u`, `RTOSCTL_URL`, `--token`, `RTOSCTL_API_TOKEN`, `--config`, `CONFIG_PATH`).
+REST client for **`/v1/automation/settings`**. Uses the same URL / JWT / `--config` resolution as [`config`](#configuration-commands) (`--url` / `-u`, `RTOSCTL_URL`, `--token-file`, `RTOSCTL_API_TOKEN`, `--config`, `CONFIG_PATH`).
 
 | Subcommand | Purpose |
 |------------|---------|
@@ -161,7 +161,7 @@ Full REST and on-disk **`automation`** block: **[Contracts automation](./docs/co
 
 ### Configuration Commands
 
-Commands for managing rtosctl configuration. **All `config` subcommands except `config generate` are REST clients that require a running rtosctl service** — they talk to the daemon over the HTTP API. The top-level **`automation`** command uses the same rules. The service URL is resolved (in order) from `--url` / `-u` (or the `RTOSCTL_URL` env var), or from `http.bind` inside `--config` (default `rtosctl-config.json`, env `CONFIG_PATH`). Protected endpoints require an `operator` JWT token passed via `--token` (or the `RTOSCTL_API_TOKEN` env var) — see the [Authentication Commands](#authentication-commands) section for how to obtain one.
+Commands for managing rtosctl configuration. **All `config` subcommands except `config generate` are REST clients that require a running rtosctl service** — they talk to the daemon over the HTTP API. The top-level **`automation`** command uses the same rules. The service URL is resolved (in order) from `--url` / `-u` (or the `RTOSCTL_URL` env var), or from `http.bind` inside `--config` (default `rtosctl-config.json`, env `CONFIG_PATH`). Protected endpoints require an `operator` JWT token, read from the `RTOSCTL_API_TOKEN` env var or from the file named by `--token-file` (`-` reads standard input). A token is never accepted on the command line, where any local user can read it from the process table — see the [Authentication Commands](#authentication-commands) section for how to obtain one.
 
 #### `config generate`
 
@@ -499,7 +499,7 @@ Replace the TOS HTTP API endpoint list with a single URL and optional API key.
 | Flag | Short form | Description |
 |------|------------|-------------|
 | `--endpoint <URL>` | `-e` | TOS HTTP API endpoint URL |
-| `--api-key <KEY>` | `-k` | API key (optional) |
+| `--api-key-file <PATH>` | `-k` | File holding the API key, or `-` for standard input (optional) |
 
 ```bash
 # Set a single TOS HTTP API endpoint
@@ -508,7 +508,7 @@ rtosctl config ton-http-api set --endpoint "https://toncenter.com/api/v2/jsonRpc
 # Set endpoint with API key
 rtosctl config ton-http-api set \
   --endpoint "https://toncenter.com/api/v2/jsonRpc" \
-  --api-key "your-api-key"
+  --api-key-file ./api-key.txt
 ```
 
 ##### `config ton-http-api add`
@@ -518,7 +518,7 @@ Append one or more failover endpoints (existing endpoints are preserved; duplica
 | Flag | Short form | Description |
 |------|------------|-------------|
 | `--endpoint <URL>` | `-e` | TOS HTTP API endpoint URL (repeat to add more than one) |
-| `--api-key <KEY>` | `-k` | Per-endpoint API key applied to every URL in this invocation (optional; falls back to the global key) |
+| `--api-key-file <PATH>` | `-k` | File (or `-` for standard input) holding a per-endpoint API key applied to every URL in this invocation (optional; falls back to the global key) |
 
 ```bash
 # Add a single failover endpoint
@@ -783,14 +783,14 @@ Import an existing private key into the vault.
 | Flag | Short form | Description |
 |------|------------|-------------|
 | `--name <NAME>` | `-n` | Key name (unique identifier in the vault) |
-| `--private-key <KEY>` | `-k` | Private key (base64) |
+| `--private-key-file <PATH>` | `-k` | File holding the base64 private key, or `-` for standard input. A private key is never accepted on the command line |
 | `--algorithm <ALG>` | `-a` | Algorithm (default: `ed25519`) |
 | `--extractable` | `-e` | Mark key as extractable |
 
 ```bash
 rtosctl key import \
   --name "wallet0-key" \
-  --private-key "base64-encoded-private-key"
+  --private-key-file ./wallet0-key.b64
 ```
 
 ---
@@ -1020,7 +1020,7 @@ Client for the rtosctl service REST API. Use this to interact with a running rto
 |------|------------|-------------|
 | `--config <FILE>` | `-c` | Path to configuration file (reads `http.bind` for the service URL; default: `rtosctl-config.json`). Can also be set via `CONFIG_PATH` env var |
 | `--url <URL>` | `-u` | URL to the node control service API. Takes precedence over `--config` when both are provided |
-| `--token <TOKEN>` | | JWT token for authentication (env: `RTOSCTL_API_TOKEN`) |
+| `--token-file <PATH>` | | File holding the JWT token, or `-` for standard input (default: env `RTOSCTL_API_TOKEN`) |
 
 **Subcommands:**
 
@@ -1161,12 +1161,12 @@ rtosctl config-param -c config.json 34
 `rtosctl vote` is a **REST client** to the running rtosctl service. The daemon calls the **Config contract** on-chain (via the service’s configured TOS HTTP API) and persists `voting.proposals` with **`update_and_save`**, like other centralised config flows.
 
 - **Service URL:** `--url` / `RTOSCTL_URL`, or `http.bind` from `--config` (default `rtosctl-config.json`), or `http://127.0.0.1:8080`.
-- **JWT:** `--token` / `RTOSCTL_API_TOKEN`. **`vote ls`**, **`inspect`**, and read-only config used for interactive flows require a **nominator** (or **operator**) token. **`vote add`** and **`vote rm`** require an **operator** token.
+- **JWT:** `RTOSCTL_API_TOKEN` or `--token-file`. **`vote ls`**, **`inspect`**, and read-only config used for interactive flows require a **nominator** (or **operator**) token. **`vote add`** and **`vote rm`** require an **operator** token.
 
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--url <URL>` | `-u` | Service base URL (overrides config; env: `RTOSCTL_URL`) |
-| `--token <TOKEN>` | | Bearer JWT (env: `RTOSCTL_API_TOKEN`) |
+| `--token-file <PATH>` | | File holding the bearer JWT, or `-` for standard input (default: env `RTOSCTL_API_TOKEN`) |
 | `--config <FILE>` | `-c` | Config path for `http.bind` when `--url` is not set (env: `CONFIG_PATH`) |
 
 #### `vote ls`
@@ -1180,7 +1180,7 @@ List active config proposals (from the network). Proposals already tracked in `v
 ```bash
 export RTOSCTL_API_TOKEN="..."   # nominator or operator
 rtosctl vote ls
-rtosctl vote ls --url http://127.0.0.1:8080 --token "$RTOSCTL_API_TOKEN"
+rtosctl vote ls --url http://127.0.0.1:8080
 ```
 
 #### `vote inspect`
@@ -2327,7 +2327,7 @@ rtosctl key ls
 # Import an existing key
 rtosctl key import \
   --name "imported-key" \
-  --private-key "base64-private-key" \
+  --private-key-file - \
   --extractable
 
 # Remove a key

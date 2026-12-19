@@ -28,6 +28,30 @@ pub fn parse_hex_bytes(s: &str) -> Result<HexBytes, String> {
     hex::decode(s).map(HexBytes).map_err(|e| e.to_string())
 }
 
+/// Largest hex secret file `read_hex_secret_input` reads.
+const SECRET_INPUT_LIMIT: u64 = 1024 * 1024;
+
+/// Secret bytes written as hex in `path`, or on standard input when `path` is
+/// `-`. Errors name the source, never the content; buffers are wiped.
+pub fn read_hex_secret_input(path: &str) -> anyhow::Result<zeroize::Zeroizing<Vec<u8>>> {
+    use std::io::Read;
+    let mut text = zeroize::Zeroizing::new(String::new());
+    let read = if path == "-" {
+        std::io::stdin().take(SECRET_INPUT_LIMIT).read_to_string(&mut text)
+    } else {
+        std::fs::File::open(path)
+            .and_then(|file| file.take(SECRET_INPUT_LIMIT).read_to_string(&mut text))
+    };
+    read.map_err(|e| anyhow::anyhow!("cannot read the secret from {path}: {e}"))?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("no secret in {path}");
+    }
+    let bytes =
+        hex::decode(trimmed).map_err(|_| anyhow::anyhow!("the secret in {path} is not hex"))?;
+    Ok(zeroize::Zeroizing::new(bytes))
+}
+
 pub fn print_secret_header() {
     println!(
         "  {:<30} {:<12} {:<10} {:<12} {}",
