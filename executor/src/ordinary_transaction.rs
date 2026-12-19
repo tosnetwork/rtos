@@ -470,7 +470,15 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                     "action_phase: present: success={}, err_code={}", phase.success, phase.result_code
                 );
                 if AccStatusChange::Deleted == phase.status_change {
-                    *account = Account::default();
+                    if acc_balance.is_zero()? || account.is_none() {
+                        *account = Account::default();
+                    } else {
+                        // Extra currencies are not sent by mode 128, so a deletion
+                        // request leaves the account uninitialized. It keeps its
+                        // storage debt and storage statistics, which are then
+                        // finalized from the original account like any other state.
+                        account.uninit_account();
+                    }
                     description.destroyed = true;
                 }
                 !phase.success
@@ -659,3 +667,7 @@ mod test_historical_opcode_transaction;
 #[cfg(test)]
 #[path = "tests/test_historical_sendrawmsg.rs"]
 mod test_historical_sendrawmsg;
+
+#[cfg(test)]
+#[path = "tests/test_phase_matrix.rs"]
+mod test_phase_matrix;
