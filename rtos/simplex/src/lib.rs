@@ -1358,6 +1358,7 @@ pub(crate) mod pq_fixture;
 
 pub mod finality_delivery;
 pub mod finality_recovery;
+mod owner_lock;
 mod runtime_manifest;
 mod signing_coordinator;
 pub use signing_coordinator::SessionSigner;
