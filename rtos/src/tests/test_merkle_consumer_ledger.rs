@@ -172,3 +172,68 @@ fn ledger_scan_skips_test_items_and_definitions() {
     assert!(is_test_path("tl/rtos_api/examples/consensus/link.rs"));
     assert!(!is_test_path("rtos/src/block_proof.rs"));
 }
+
+/// Test names in the "Enforcing tests" cell of each transport row.
+fn transport_rows() -> Vec<(String, Vec<String>)> {
+    let Some((_, table)) = LEDGER.split_once("## Budgets by transport") else {
+        return Vec::new();
+    };
+    let table = table.split("\n## ").next().unwrap_or("");
+    let mut rows = Vec::new();
+    for line in table.lines().filter(|line| line.starts_with("| ")) {
+        let cells: Vec<&str> = line.trim().trim_matches('|').split(" | ").collect();
+        let (Some(transport), Some(tests)) = (cells.first(), cells.last()) else { continue };
+        if cells.len() < 4 || transport.trim() == "Transport" {
+            continue;
+        }
+        let names = tests
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|name| name.rsplit("::").next().unwrap_or(name).to_string())
+            .collect();
+        rows.push((transport.trim().to_string(), names));
+    }
+    rows
+}
+
+/// Every transport row names at least one enforcing test, and every named
+/// test exists, so a bound cannot lose its test without the ledger changing.
+#[test]
+fn every_transport_bound_names_an_existing_enforcing_test() {
+    fn all_sources(dir: &Path, out: &mut String) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name == "target" {
+                continue;
+            }
+            if path.is_dir() {
+                all_sources(&path, out);
+            } else if name.ends_with(".rs") {
+                out.push_str(&fs::read_to_string(&path).unwrap_or_default());
+            }
+        }
+    }
+    let rows = transport_rows();
+    assert!(rows.len() >= 9, "the transport table has {} rows", rows.len());
+    let mut sources = String::new();
+    all_sources(&workspace_root(), &mut sources);
+    let mut missing = Vec::new();
+    for (transport, tests) in &rows {
+        if tests.is_empty() {
+            missing.push(format!("{transport}: no enforcing test"));
+        }
+        for test in tests {
+            if !sources.contains(&format!("fn {test}(")) {
+                missing.push(format!("{transport}: {test} does not exist"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "docs/merkle-proof-consumers.md transport table:\n{}",
+        missing.join("\n")
+    );
+}

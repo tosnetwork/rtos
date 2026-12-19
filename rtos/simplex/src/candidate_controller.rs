@@ -481,7 +481,14 @@ impl CandidateController {
             self.description.get_shard(),
             max_size,
             self.description.opts().proto_version,
-        ) {
+        )
+        .and_then(|candidate| {
+            candidate.check_body_limits(
+                self.description.opts().max_block_size,
+                self.description.opts().max_collated_data_size,
+            )?;
+            Ok(candidate)
+        }) {
             Ok(c) => c,
             Err(e) => {
                 if is_local_self_candidate {

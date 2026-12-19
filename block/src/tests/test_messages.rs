@@ -386,3 +386,30 @@ fn test_external_inbound_message_normalize() {
     let hash = crate::base64_encode(&hash);
     assert_eq!(hash, "D6MlSVvEDTsja7zG0wNHiRzDj3AxurTkSFHJcKItEes=");
 }
+
+/// The destination account of an internal or inbound external message is
+/// returned for a variable-length address as for a standard one, never a panic.
+#[test]
+fn dest_account_address_reads_variable_length_destinations() {
+    let address = SliceData::new(vec![0x55; 40]);
+    let var = MsgAddressInt::with_variant(None, 7, address.clone()).unwrap();
+    let std = MsgAddressInt::with_standart(None, 0, AccountId::from([3; 32])).unwrap();
+    let internal = CommonMsgInfo::IntMsgInfo(InternalMessageHeader::with_addresses(
+        std.clone(),
+        var.clone(),
+        CurrencyCollection::default(),
+    ));
+    assert_eq!(internal.dest_account_address(), Some(address.clone()));
+    let inbound = CommonMsgInfo::ExtInMsgInfo(ExternalInboundMessageHeader {
+        src: MsgAddressExt::default(),
+        dst: var,
+        import_fee: Coins::default(),
+    });
+    assert_eq!(inbound.dest_account_address(), Some(address));
+    let standard = CommonMsgInfo::IntMsgInfo(InternalMessageHeader::with_addresses(
+        std.clone(),
+        std,
+        CurrencyCollection::default(),
+    ));
+    assert_eq!(standard.dest_account_address(), Some(AccountId::from([3; 32])));
+}
