@@ -609,12 +609,13 @@ mod tests {
         let mut total: Vec<_> = nodes.iter().map(|n| n.adnl_addr().unwrap()).collect();
         total.sort();
         for local in [observer_key.clone(), nodes[2].adnl_addr().unwrap()] {
+            let observer = local == observer_key;
             let runtime = runtime(&config, local);
             let relays = runtime.twostep_relays().unwrap();
             // The whole current set relays, not just the session subset, and
             // the observer, a member of the overlay, never does.
             assert_eq!(relays, total);
-            assert!(runtime.members().contains(&observer_key));
+            assert_eq!(runtime.members().contains(&observer_key), observer);
             assert!(!relays.contains(&observer_key));
         }
     }

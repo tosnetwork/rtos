@@ -2282,6 +2282,32 @@ mod block_sync_overlay_params_tests {
         assert!(p.members.contains(&next_id));
     }
 
+    /// Two-step first-hop relays are the whole current total set, never the
+    /// prev/next-only observers and not just the session subset; without
+    /// `new_catchain_ids` the legacy relays (every member) apply. C++ parity:
+    /// `get_twostep_relay_snapshot` and `block-sync-overlay.cpp`
+    /// `twostep_intermediate_nodes_`.
+    #[test]
+    fn twostep_relays_are_current_total_set() {
+        let mc_curr = vset(&[2, 3, 6]);
+        let subset = vset(&[3, 2]);
+        let mut cfg = config_with(vset(&[1]), mc_curr.clone(), vset(&[4]), 1 << 22, 1 << 22);
+        let legacy = BlockSyncOverlayParams::from_config(&cfg, 4, &subset).unwrap();
+        assert_eq!(legacy.twostep_relays, None);
+        let mut consensus = cfg.consensus_config().unwrap();
+        consensus.new_catchain_ids = true;
+        cfg.set_config(ConfigParamEnum::ConfigParam29(consensus)).unwrap();
+        let p = BlockSyncOverlayParams::from_config(&cfg, 4, &subset).unwrap();
+        let mut expected: Vec<_> = mc_curr.list().iter().map(|v| v.adnl_addr().unwrap()).collect();
+        expected.sort();
+        assert_eq!(p.twostep_relays.as_deref(), Some(&expected[..]));
+        for observer in [1, 4] {
+            let id = vset(&[observer]).list()[0].adnl_addr().unwrap();
+            assert!(p.members.contains(&id));
+            assert!(!expected.contains(&id));
+        }
+    }
+
     /// `max_broadcast_size = max_block_bytes + max_collated_bytes + 1 MiB`
     /// (matches C++ `block-sync-overlay.cpp:40`)
     #[test]

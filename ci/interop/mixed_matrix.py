@@ -427,6 +427,7 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
             stream.write(
                 "loggers:\n  plumtree:\n    level: debug\n"
                 "  simplex::receiver:\n    level: trace\n"
+                "  overlay_twostep:\n    level: debug\n"
             )
     command = [
         args.validator_preparer,
