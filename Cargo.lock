@@ -5186,6 +5186,7 @@ dependencies = [
  "consensus-common",
  "crossbeam",
  "env_logger",
+ "getrandom 0.2.17",
  "hex",
  "lazy_static",
  "log",
