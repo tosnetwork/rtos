@@ -10,7 +10,10 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use super::*;
-use crate::{base64_decode, crc32_digest, BuilderData, IBitstring, SliceData, MAX_DEPTH};
+use crate::{
+    base64_decode, crc32_digest, BuilderData, CellDepthLimitExceeded, IBitstring, SliceData,
+    MAX_DEPTH,
+};
 use std::{
     fs::read,
     io::Cursor,
@@ -530,61 +533,184 @@ fn build_tree_with_depth(depth: u16) -> Cell {
     c.unwrap()
 }
 
-// #[cfg(release)] TODO: test overflows stack in debug mode
-#[test]
-fn test_default_max_safe_depth() {
-    let handler = std::thread::Builder::new()
-        .stack_size(4 * 1024 * 1024)
-        .spawn(|| {
-            let c = build_tree_with_depth(2048);
-            let b = write_boc(&c).unwrap();
-            let c2 = BocReader::new()
-                .stream_read(&mut std::io::Cursor::new(&b))
-                .unwrap()
-                .withdraw_single_root()
-                .unwrap();
-            assert_eq!(c, c2);
-        })
-        .unwrap();
-
-    handler.join().unwrap();
+/// A single-root bag with 2-byte references and no index or checksum.
+/// `cells` holds (d1, d2, stored hashes/depths, data, reference indices).
+fn raw_bag(cells: &[(u8, u8, Vec<u8>, Vec<u8>, Vec<u16>)]) -> Vec<u8> {
+    let mut body = vec![];
+    for (d1, d2, stored, data, refs) in cells {
+        body.extend_from_slice(&[*d1, *d2]);
+        body.extend_from_slice(stored);
+        body.extend_from_slice(data);
+        for r in refs {
+            body.extend_from_slice(&r.to_be_bytes());
+        }
+    }
+    let mut bag = vec![0xb5, 0xee, 0x9c, 0x72, 0x02, 0x04];
+    bag.extend_from_slice(&u16::try_from(cells.len()).unwrap().to_be_bytes());
+    bag.extend_from_slice(&[0, 1, 0, 0]);
+    bag.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+    bag.extend_from_slice(&[0, 0]);
+    bag.extend_from_slice(&body);
+    bag
 }
 
-// #[cfg(release)] TODO: test overflows stack in debug mode
-#[cfg(feature = "ci_run")]
-#[test]
-fn test_max_depth() {
-    std::thread::Builder::new()
-        .stack_size(128 * 1024 * 1024)
-        .spawn(|| {
-            let depth = u16::MAX - 1;
-            let c = build_tree_with_depth(depth);
-            let mut b = vec![];
-
-            BocWriter::with_params([c.clone()], depth, BocFlags::None, &|| false)
-                .unwrap()
-                .write(&mut b)
-                .unwrap();
-
-            let c2 = BocReader::new()
-                .set_max_cell_depth(depth)
-                .read(&b)
-                .unwrap()
-                .withdraw_single_root()
-                .unwrap();
-            assert_eq!(c, c2);
-
-            let c4 = BocReader::new()
-                .set_max_cell_depth(depth)
-                .read_to_storage(&b, &mut CellsHMStorage::new())
-                .unwrap()
-                .withdraw_single_root()
-                .unwrap();
-            assert_eq!(c, c4);
+/// An ordinary chain of `depth + 1` empty cells; the root has depth `depth`.
+fn chain_bag(depth: u16) -> Vec<u8> {
+    let cells = (0..=depth)
+        .map(|i| {
+            if i == depth {
+                (0, 0, vec![], vec![], vec![])
+            } else {
+                (1, 0, vec![], vec![], vec![i + 1])
+            }
         })
-        .unwrap()
-        .join()
-        .unwrap();
+        .collect::<Vec<_>>();
+    raw_bag(&cells)
+}
+
+/// A Merkle proof over a level-1 pruned branch whose stored level-0 depth is
+/// `stored`. The proof root itself has depth 1.
+fn proof_over_pruned_bag(stored: u16) -> Vec<u8> {
+    let hash = (0u8..32).collect::<Vec<_>>();
+    let mut proof = vec![3];
+    proof.extend_from_slice(&hash);
+    proof.extend_from_slice(&stored.to_be_bytes());
+    let mut pruned = vec![1, 1];
+    pruned.extend_from_slice(&hash);
+    pruned.extend_from_slice(&stored.to_be_bytes());
+    raw_bag(&[(0x09, 70, vec![], proof, vec![1]), (0x28, 72, vec![], pruned, vec![])])
+}
+
+fn is_depth_limit(result: Result<Cell>) -> bool {
+    match result {
+        Ok(_) => false,
+        Err(e) => {
+            e.downcast_ref::<CellDepthLimitExceeded>().map(|l| l.limit) == Some(MAX_SAFE_DEPTH)
+        }
+    }
+}
+
+/// Every bag decoding entry point, each with the widest caller limit, so a
+/// caller-supplied limit can never widen the consensus cell depth limit.
+fn decode_every_way(bag: &[u8]) -> Vec<(&'static str, Result<Cell>)> {
+    struct Unlimited;
+    impl crate::config_read_budget::ConfigReadBudget for Unlimited {
+        fn step(&self) -> Result<()> {
+            Ok(())
+        }
+        fn workspace(&self, _bytes: usize) -> Result<()> {
+            Ok(())
+        }
+    }
+    vec![
+        ("read_single_root_boc", read_single_root_boc(bag)),
+        ("read", BocReader::new().read(bag).and_then(|r| r.withdraw_single_root())),
+        (
+            "read widened",
+            BocReader::new()
+                .set_max_cell_depth(MAX_DEPTH)
+                .read(bag)
+                .and_then(|r| r.withdraw_single_root()),
+        ),
+        (
+            "stream_read widened",
+            BocReader::new()
+                .set_max_cell_depth(u16::MAX)
+                .stream_read(&mut Cursor::new(bag))
+                .and_then(|r| r.withdraw_single_root()),
+        ),
+        (
+            "read_bounded widened",
+            BocReader::new()
+                .set_max_cell_depth(MAX_DEPTH)
+                .read_bounded(bag, &Unlimited)
+                .and_then(|r| r.withdraw_single_root()),
+        ),
+        (
+            "read_to_storage widened",
+            BocReader::new()
+                .set_max_cell_depth(MAX_DEPTH)
+                .read_to_storage(bag, &mut CellsHMStorage::new())
+                .and_then(|r| r.withdraw_single_root()),
+        ),
+    ]
+}
+
+fn on_big_stack(f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(f).unwrap().join().unwrap();
+}
+
+// The native reference refuses any cell deeper than 1024 ("Depth is too big").
+// The same bags are frozen with native verdicts in the codec fixture family
+// `boc-depth-limit`.
+#[test]
+fn boc_chain_depth_limit_matches_native() {
+    on_big_stack(|| {
+        assert_eq!(MAX_SAFE_DEPTH, 1024);
+        for depth in [1023, 1024] {
+            let bag = chain_bag(depth);
+            for (path, result) in decode_every_way(&bag) {
+                let root = result.unwrap_or_else(|e| panic!("{path} depth {depth}: {e}"));
+                assert_eq!(root.repr_depth(), depth, "{path}");
+            }
+        }
+        for depth in [1025, 1026, 2048, 2049] {
+            let bag = chain_bag(depth);
+            for (path, result) in decode_every_way(&bag) {
+                assert!(is_depth_limit(result), "{path} accepted depth {depth}");
+            }
+        }
+    });
+}
+
+#[test]
+fn boc_pruned_branch_stored_depth_limit_matches_native() {
+    on_big_stack(|| {
+        for stored in [1023, 1024] {
+            for (path, result) in decode_every_way(&proof_over_pruned_bag(stored)) {
+                let root = result.unwrap_or_else(|e| panic!("{path} stored {stored}: {e}"));
+                assert_eq!(root.repr_depth(), 1, "{path}");
+                // Storage-backed roots load children lazily through the store.
+                if path != "read_to_storage widened" {
+                    assert_eq!(root.reference(0).unwrap().depth(0), stored, "{path}");
+                }
+            }
+        }
+        for stored in [1025, 2048, MAX_DEPTH] {
+            for (path, result) in decode_every_way(&proof_over_pruned_bag(stored)) {
+                assert!(is_depth_limit(result), "{path} accepted stored depth {stored}");
+            }
+        }
+    });
+}
+
+#[test]
+fn boc_stored_hash_depth_limit_matches_native() {
+    on_big_stack(|| {
+        // A leaf whose stored depth claims 1025: the stored depth itself is
+        // over the limit, before any hash verification.
+        let mut stored = Cell::default().repr_hash().as_slice().to_vec();
+        stored.extend_from_slice(&1025u16.to_be_bytes());
+        let bag = raw_bag(&[(0x10, 0, stored, vec![], vec![])]);
+        for (path, result) in decode_every_way(&bag) {
+            assert!(is_depth_limit(result), "{path} accepted stored depth 1025");
+        }
+    });
+}
+
+#[test]
+fn builder_finalize_cannot_widen_cell_depth_limit() {
+    on_big_stack(|| {
+        let top = build_tree_with_depth(1024);
+        assert_eq!(top.repr_depth(), 1024);
+        let mut b = BuilderData::new();
+        b.checked_append_reference(top.clone()).unwrap();
+        assert!(is_depth_limit(b.clone().finalize(MAX_DEPTH)));
+        assert!(is_depth_limit(b.into_cell()));
+        // The writer still serializes the deepest legal cell for the native reader.
+        let bag = write_boc(&top).unwrap();
+        assert_eq!(read_single_root_boc(bag).unwrap(), top);
+    });
 }
 
 pub struct TestCellsStorage {

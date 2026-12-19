@@ -31,7 +31,8 @@ impl Default for HistoryReadLimits {
             metadata_bytes: 4 << 20,
             cells: 1_000_000,
             cell_bytes: 128 << 20,
-            depth: 4096,
+            // Consensus cell depth limit; cell construction never admits more.
+            depth: rtos_block::MAX_SAFE_DEPTH,
             steps: 4_000_000,
         }
     }
@@ -663,6 +664,53 @@ impl storage::bounded_cell::CellReadBudget for HistoryReadBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Bag of an ordinary chain of `depth + 1` empty cells (root depth `depth`).
+    fn chain_bag(depth: u16) -> Vec<u8> {
+        let mut body = vec![];
+        for i in 0..depth {
+            body.extend_from_slice(&[1, 0]);
+            body.extend_from_slice(&(i + 1).to_be_bytes());
+        }
+        body.extend_from_slice(&[0, 0]);
+        let mut bag = vec![0xb5, 0xee, 0x9c, 0x72, 0x02, 0x04];
+        bag.extend_from_slice(&(depth + 1).to_be_bytes());
+        bag.extend_from_slice(&[0, 1, 0, 0]);
+        bag.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes());
+        bag.extend_from_slice(&[0, 0]);
+        bag.extend_from_slice(&body);
+        bag
+    }
+    // The native reference refuses any cell deeper than 1024. A widened
+    // history budget must not admit a bag the reference refuses, on either the
+    // authoritative or the local-artifact path.
+    #[test]
+    fn history_budget_depth_limit_matches_native_even_when_widened() -> Result<()> {
+        assert_eq!(HistoryReadLimits::default().depth, 1024);
+        let widened = || HistoryReadLimits { depth: u16::MAX, ..Default::default() };
+        let ok = HistoryReadBudget::new(widened());
+        assert_eq!(ok.parse_boc(&chain_bag(1024))?.repr_depth(), 1024);
+        let ok = HistoryReadBudget::new(widened());
+        assert_eq!(ok.parse_local_artifact(&chain_bag(1024))?.repr_depth(), 1024);
+        for depth in [1025, 2048, 4096] {
+            let deep = chain_bag(depth);
+            let budget = HistoryReadBudget::new(widened());
+            let error = budget.parse_boc(&deep).expect_err("authoritative path admitted depth");
+            assert!(
+                error.downcast_ref::<rtos_block::CellDepthLimitExceeded>().is_some(),
+                "{error:#}"
+            );
+            let budget = HistoryReadBudget::new(widened());
+            let error =
+                budget.parse_local_artifact(&deep).expect_err("artifact path admitted depth");
+            assert!(
+                error.downcast_ref::<rtos_block::CellDepthLimitExceeded>().is_some(),
+                "{error:#}"
+            );
+            // A depth refusal is a limit, never replaceable syntax.
+            assert!(budget.healthy().is_err());
+        }
+        Ok(())
+    }
     #[tokio::test]
     async fn history_budget_missing_local_refunds_only_verified_zero_read() -> Result<()> {
         let package_context_dir = tempfile::tempdir()?;
