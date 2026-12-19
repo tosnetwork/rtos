@@ -23,6 +23,9 @@ mod dependency_deadline;
 mod descr_augmentation;
 mod fabric;
 pub(crate) mod finality_recovery_owner;
+#[cfg(test)]
+#[path = "../tests/test_local_descriptor.rs"]
+mod local_descriptor_tests;
 mod log_parser;
 mod mutex_wrapper;
 pub mod offline;

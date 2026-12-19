@@ -33,6 +33,41 @@ from quorum_profile import (
     quorum_threshold,
 )
 
+# Genesis economics a profile may name. The local TOS network's governance
+# parameters (stake limits, election timing, block rewards, deployment gas and
+# forwarding prices, punishment schedule, catchain lifetimes) are the native
+# validator-economics Stage A profile with a 600 s elected set opened 300 s
+# early. Its masterchain wallet holds 10^9 TOS.
+GENESIS_ECONOMICS = {
+    "cpp-local-test-default": {},
+    "local-network-v17": {
+        "deployment_fee_schedule": True,
+        "validator_economics_profile": True,
+        "validator_election_stage_a_profile": True,
+        "validator_election_stage_a_elected_for": 600,
+        "validator_election_stage_a_start_before": 300,
+        "validator_election_experiment_faucet_balance_nanotos": 10**18,
+    },
+}
+
+
+def genesis_economics(profile):
+    economics = GENESIS_ECONOMICS.get(profile.get("economics"))
+    if economics is None:
+        raise RuntimeError(
+            "This fixture requires one of the declared Genesis economics: "
+            + ", ".join(sorted(GENESIS_ECONOMICS))
+        )
+    if economics and (
+        profile.get("global_id") != 3
+        or profile.get("global_version") != 17
+        or len(profile.get("validator_weights", {})) != 4
+    ):
+        raise RuntimeError(
+            "Local-network economics need a four-member global ID 3 v17 Genesis"
+        )
+    return economics
+
 
 def digest(path):
     with path.open("rb") as stream:
@@ -590,10 +625,10 @@ async def run(args, root, snapshot, artifacts):
         network.config.bootstrap_validator_set_valid_for = profile[
             "bootstrap_validator_set_valid_for"
         ]
-        if profile["economics"] != "cpp-local-test-default":
-            raise RuntimeError(
-                "This fixture requires the explicitly declared local-test economics"
-            )
+        for key, value in genesis_economics(profile).items():
+            if not hasattr(network.config, key):
+                raise RuntimeError(f"Unknown Genesis economics option: {key}")
+            setattr(network.config, key, value)
         for consensus in [network.config.mc_consensus, network.config.shard_consensus]:
             for key, value in profile["consensus"].items():
                 if not hasattr(consensus, key):
@@ -1835,8 +1870,9 @@ def main():
         member_count != 4
         or args.cpp_count < 1
         or profile.get("global_id") != 3
-        # Version 17 is admitted only for the frozen role-matrix Genesis, so
-        # the cross-validation matrix carries real MC/WC message traffic.
+        # Version 17 is admitted only for the frozen role-matrix, governance
+        # and local-network Genesis, so the cross-validation matrix carries
+        # real MC/WC message traffic.
         or not (
             profile.get("global_version") == 16
             or (
@@ -1845,10 +1881,11 @@ def main():
                     profile.get("role_matrix") is not None
                     or profile.get("performance_window") is not None
                     or profile.get("config_voting") is True
+                    or profile.get("economics") == "local-network-v17"
                 )
             )
         )
-        or profile.get("economics") != "cpp-local-test-default"
+        or profile.get("economics") not in GENESIS_ECONOMICS
         or not args.verify_certificates
         or not args.verify_workchain
     ):
