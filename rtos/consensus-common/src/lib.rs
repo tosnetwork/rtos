@@ -1042,6 +1042,37 @@ pub struct ConsensusNode {
 /// (matches C++ `block-sync-overlay.cpp`: `max_block_size + max_collated_data_size + 1 MiB`)
 pub const BLOCK_SYNC_BROADCAST_SIZE_MARGIN: u32 = 1 << 20;
 
+/// First-hop relays of a two-step broadcast: the current total validator set.
+///
+/// C++ ref: `ValidatorManagerImpl::get_twostep_relay_snapshot` and
+/// `normalize_twostep_relay_snapshot`. `None` selects the legacy relays, every
+/// overlay member: when `new_catchain_ids` is off, when the current total set
+/// is empty, or when it names an identity outside `members` (the prev|curr|next
+/// union). Observers outside the current set never become first-hop relays.
+pub fn twostep_relay_snapshot(
+    new_catchain_ids: bool,
+    current_total_set: &[PublicKeyHash],
+    members: &[PublicKeyHash],
+) -> Option<Vec<PublicKeyHash>> {
+    if !new_catchain_ids {
+        log::warn!("two-step relays: new_catchain_ids=false; using legacy relays");
+        return None;
+    }
+    if current_total_set.is_empty() {
+        log::warn!("two-step relays: current total validator set is empty; using legacy relays");
+        return None;
+    }
+    let mut relays = std::collections::BTreeSet::new();
+    for id in current_total_set {
+        if !members.contains(id) {
+            log::error!("two-step relays: snapshot contains a non-member; using legacy relays");
+            return None;
+        }
+        relays.insert(id.clone());
+    }
+    Some(relays.into_iter().collect())
+}
+
 /// Membership and authorization for a per-session block-sync overlay
 ///
 /// C++ ref: `validator/consensus/block-sync-overlay.cpp` (authorized_keys from current set,
@@ -1065,6 +1096,10 @@ pub struct BlockSyncOverlayParams {
     /// consensus config: `max_block_bytes + max_collated_bytes + 1 MiB` margin
     /// (matches C++ `block-sync-overlay.cpp` `max_broadcast_size`)
     pub max_broadcast_size: u32,
+
+    /// First-hop two-step relays (current total validator set), or `None`
+    /// for legacy relays; see [`twostep_relay_snapshot`].
+    pub twostep_relays: Option<Vec<PublicKeyHash>>,
 
     /// Short id of the block-sync overlay; attached via `with_overlay_id`.
     pub overlay_id: Option<Arc<PrivateOverlayShortId>>,
@@ -1117,8 +1152,16 @@ impl BlockSyncOverlayParams {
         }
 
         simplex_protocol::SimplexMembership::new(&current_set, members_set.iter().cloned())?;
+        let members: Vec<PublicKeyHash> = members_set.into_iter().collect();
+        let mut total_set = Vec::with_capacity(curr.list().len());
+        for val in curr.list() {
+            total_set.push(val.adnl_addr()?);
+        }
+        let twostep_relays =
+            twostep_relay_snapshot(consensus.new_catchain_ids, &total_set, &members);
         Ok(Self {
-            members: members_set.into_iter().collect(),
+            members,
+            twostep_relays,
             authorized_keys,
             current_set,
             slots_per_leader_window,

@@ -1137,12 +1137,18 @@ impl AdnlOverlay {
                     stats: None,
                 }) as Arc<dyn BroadcastCheck>
             });
-        if !stack.overlay.add_private_overlay(
+        // Protocol 2 places observers in this overlay; only the current total
+        // set relays the two-step first hop (CPP `twostep_intermediate_nodes_`).
+        // Without a runtime the members are the session subset, all of them
+        // current validators, so the legacy relay set is the same set.
+        let twostep_relays = private_runtime.as_ref().and_then(|runtime| runtime.twostep_relays());
+        if !stack.overlay.add_private_overlay_with_twostep_relays(
             params,
             &local_adnl_key,
             &peers,
             use_quic,
             candidate_check,
+            twostep_relays.as_deref().unwrap_or_default(),
         )? {
             fail!("Overlay id is already registered");
         }
@@ -1191,12 +1197,13 @@ impl AdnlOverlay {
                         overlay_id: &bs_id,
                         runtime: Some(runtime_handle.clone()),
                     };
-                    if !stack.overlay.add_private_overlay(
+                    if !stack.overlay.add_private_overlay_with_twostep_relays(
                         bs_overlay_params,
                         &local_adnl_key,
                         &bs_params.members,
                         use_quic,
                         Some(check),
+                        bs_params.twostep_relays.as_deref().unwrap_or_default(),
                     )? {
                         fail!("Block-sync overlay id is already registered");
                     }

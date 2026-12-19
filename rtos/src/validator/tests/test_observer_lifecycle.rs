@@ -70,6 +70,7 @@ pub(crate) async fn observer_fixture() -> (Arc<BlockSyncObserver>, ObserverFixtu
         current_set: vec![validator.id().clone()],
         slots_per_leader_window: 1,
         max_broadcast_size: 1 << 20,
+        twostep_relays: None,
         overlay_id: None,
         shard: None,
         session_id: None,

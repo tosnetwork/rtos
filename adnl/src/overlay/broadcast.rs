@@ -21,7 +21,7 @@ use crate::{
             BroadcastCheckResult, OverlayCertificate as SourceCertificate,
             BROADCAST_FLAG_ANY_SENDER, BROADCAST_FLAG_FIXED_NEIGHBOURS, MAX_FEC_BROADCAST_SIZE,
         },
-        Overlay, OverlayNode, OverlayType, TARGET, TARGET_BROADCAST,
+        Overlay, OverlayNode, OverlayType, TARGET, TARGET_BROADCAST, TARGET_TWOSTEP,
     },
     rldp::{RaptorqDecoder, RaptorqEncoder},
 };
@@ -309,6 +309,16 @@ pub(crate) trait BroadcastProtocol<T: BroadcastParsed + Send + 'static>:
     );
     fn send_method(&self) -> BroadcastSendMethod;
 
+    /// Recipients of a broadcast this node originates. Relays of a received
+    /// broadcast use `calc_broadcast_neighbours` instead.
+    fn calc_send_neighbours(
+        &self,
+        overlay: &Arc<Overlay>,
+        hops: Option<u8>,
+    ) -> Result<BroadcastNeighbours> {
+        self.calc_broadcast_neighbours(overlay, hops)
+    }
+
     fn calc_broadcast_timeout(#[cfg(feature = "xp25")] flags: u32) -> u64 {
         #[cfg(feature = "xp25")]
         if (flags & OverlayNode::FLAG_BCAST_REPEATED) != 0 {
@@ -546,7 +556,7 @@ pub(crate) trait BroadcastProtocol<T: BroadcastParsed + Send + 'static>:
     }
 
     async fn send<'a>(&mut self, ctx: BroadcastSendContext<'a>) -> Result<BroadcastSendInfo> {
-        let mut neighbours = self.calc_broadcast_neighbours(ctx.overlay, ctx.overlay.hops)?;
+        let mut neighbours = self.calc_send_neighbours(ctx.overlay, ctx.overlay.hops)?;
         let bcast_type = Self::broadcast_type();
         let date = ctx.overlay.broadcast_time();
         let (bcast_id, allow_dup) = self.calc_broadcast_id(&ctx, date)?;
@@ -1354,10 +1364,17 @@ trait BroadcastTwostep {
     }
 
     fn calc_broadcast_neighbours(overlay: &Arc<Overlay>) -> BroadcastNeighbours {
-        let neighbours = overlay.select_broadcast_twostep_neighbours(None);
+        Self::neighbours_from(overlay.select_broadcast_twostep_neighbours(None))
+    }
+
+    fn calc_send_neighbours(overlay: &Arc<Overlay>) -> BroadcastNeighbours {
+        Self::neighbours_from(overlay.select_broadcast_twostep_intermediates())
+    }
+
+    fn neighbours_from(neighbours: Vec<Arc<KeyId>>) -> BroadcastNeighbours {
         BroadcastNeighbours {
             hops: None,
-            expected_count: neighbours.len() as u32,
+            expected_count: u32::try_from(neighbours.len()).unwrap_or(u32::MAX),
             ids: Some(neighbours),
         }
     }
@@ -2373,6 +2390,14 @@ impl BroadcastProtocol<BroadcastTwostepFec> for BroadcastTwostepFecProtocol {
         Ok(<Self as BroadcastTwostep>::calc_broadcast_neighbours(overlay))
     }
 
+    fn calc_send_neighbours(
+        &self,
+        overlay: &Arc<Overlay>,
+        _hops: Option<u8>,
+    ) -> Result<BroadcastNeighbours> {
+        Ok(<Self as BroadcastTwostep>::calc_send_neighbours(overlay))
+    }
+
     fn select_broadcast_neighbours(
         &self,
         _overlay: &Arc<Overlay>,
@@ -2426,7 +2451,16 @@ impl BroadcastProtocol<BroadcastTwostepFec> for BroadcastTwostepFecProtocol {
             <Self as FecProtocol<BroadcastTwostepFec>>::admit_part(bcast, ctx, bcast_id).await?;
         // Only a part received from its origin is relayed, before any
         // application check; the check gates local delivery only.
-        Ok((None, admitted.is_some() && ctx.peers.other() == &src_adnl_key_id))
+        let first_hop = admitted.is_some() && ctx.peers.other() == &src_adnl_key_id;
+        if first_hop {
+            log::debug!(
+                target: TARGET_TWOSTEP,
+                "two-step first hop received overlay={} origin={} carrier=fec",
+                ctx.overlay.overlay_id,
+                src_adnl_key_id
+            );
+        }
+        Ok((None, first_hop))
     }
 
     // Send side
@@ -2677,6 +2711,14 @@ impl BroadcastProtocol<BroadcastTwostepSimple> for BroadcastTwostepSimpleProtoco
         Ok(<Self as BroadcastTwostep>::calc_broadcast_neighbours(overlay))
     }
 
+    fn calc_send_neighbours(
+        &self,
+        overlay: &Arc<Overlay>,
+        _hops: Option<u8>,
+    ) -> Result<BroadcastNeighbours> {
+        Ok(<Self as BroadcastTwostep>::calc_send_neighbours(overlay))
+    }
+
     fn select_broadcast_neighbours(
         &self,
         _overlay: &Arc<Overlay>,
@@ -2788,6 +2830,14 @@ impl BroadcastProtocol<BroadcastTwostepSimple> for BroadcastTwostepSimpleProtoco
         }
         let src_adnl_key_id = KeyId::from_data(*bcast.src_adnl_id.as_slice());
         let resend = ctx.peers.other() == &src_adnl_key_id;
+        if resend {
+            log::debug!(
+                target: TARGET_TWOSTEP,
+                "two-step first hop received overlay={} origin={} carrier=simple",
+                ctx.overlay.overlay_id,
+                src_adnl_key_id
+            );
+        }
         let src_key_id = bcast.src_key()?.id().clone();
         let info = BroadcastRecvInfo {
             packets: 1,
