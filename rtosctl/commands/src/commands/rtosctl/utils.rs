@@ -469,9 +469,122 @@ pub async fn vault_secret_missing(secret_name: &str) -> bool {
     }
 }
 
+/// Largest secret file `read_secret_input` reads: a JWT, an API key or a
+/// base64 private key all fit well inside it.
+const SECRET_INPUT_LIMIT: u64 = 64 * 1024;
+
+/// A secret read from `path`, or from standard input when `path` is `-`, with
+/// surrounding whitespace removed. Secrets are never taken from the command
+/// line, where any local user can read them from the process table. Errors
+/// name the source, never the content.
+pub(crate) fn read_secret_input(path: &str, what: &str) -> anyhow::Result<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    let read = if path == "-" {
+        std::io::stdin().take(SECRET_INPUT_LIMIT).read_to_string(&mut text)
+    } else {
+        fs::File::open(path)
+            .and_then(|file| file.take(SECRET_INPUT_LIMIT).read_to_string(&mut text))
+    };
+    read.with_context(|| format!("cannot read the {what} from {path}"))?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("no {what} in {path}");
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Environment variable that carries the service API token.
+pub(crate) const API_TOKEN_ENV: &str = "RTOSCTL_API_TOKEN";
+
+/// The service API token: from `--token-file` when given, otherwise from
+/// `RTOSCTL_API_TOKEN`. An empty variable means no token.
+pub(crate) fn resolve_api_token(token_file: Option<&str>) -> anyhow::Result<Option<String>> {
+    if let Some(path) = token_file {
+        return read_secret_input(path, "API token").map(Some);
+    }
+    match std::env::var(API_TOKEN_ENV) {
+        Ok(token) if token.trim().is_empty() => Ok(None),
+        Ok(token) => Ok(Some(token.trim().to_string())),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(anyhow::anyhow!("{API_TOKEN_ENV} is not valid: {error}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No rtosctl command accepts a private key, API token or API key on the
+    /// command line; each takes a file (or `-`) instead.
+    #[test]
+    fn secrets_are_refused_on_argv_and_files_are_accepted() {
+        use clap::Parser;
+        #[derive(clap::Parser)]
+        enum Probe {
+            Key(super::super::key_cmd::KeyCmd),
+            Config(super::super::config_cmd::ConfigCmd),
+            Automation(super::super::automation_cmd::AutomationCmd),
+            Api(super::super::service_api_cmd::ApiCmd),
+            Vote(super::super::vote_cmd::VoteCmd),
+        }
+        let secret = "cHVibGljLWZpeHR1cmUtbm90LWEta2V5";
+        for argv in [
+            vec!["p", "key", "import", "-n", "k", "--private-key", secret],
+            vec!["p", "config", "--token", secret, "node", "ls"],
+            vec!["p", "automation", "--token", secret, "ls"],
+            vec!["p", "api", "--token", secret, "health"],
+            vec!["p", "vote", "--token", secret, "ls"],
+            vec!["p", "config", "ton-http-api", "set", "-e", "http://x", "--api-key", secret],
+            vec!["p", "config", "ton-http-api", "add", "-e", "http://x", "--api-key", secret],
+        ] {
+            // Refused because the secret flag does not exist, not for another
+            // reason: the same line with its file flag parses below.
+            match Probe::try_parse_from(&argv) {
+                Err(error) => assert_eq!(
+                    error.kind(),
+                    clap::error::ErrorKind::UnknownArgument,
+                    "{argv:?}: {error}"
+                ),
+                Ok(_) => panic!("accepted {argv:?}"),
+            }
+        }
+        for argv in [
+            vec!["p", "key", "import", "-n", "k", "--private-key-file", "-"],
+            vec!["p", "config", "--token-file", "/t", "node", "ls"],
+            vec!["p", "automation", "--token-file", "/t", "ls"],
+            vec!["p", "api", "--token-file", "/t", "health"],
+            vec!["p", "vote", "--token-file", "/t", "ls"],
+            vec!["p", "config", "ton-http-api", "set", "-e", "http://x", "--api-key-file", "/k"],
+            vec!["p", "config", "ton-http-api", "add", "-e", "http://x", "--api-key-file", "/k"],
+        ] {
+            if let Err(error) = Probe::try_parse_from(&argv) {
+                panic!("refused {argv:?}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn secret_input_reads_a_file_and_never_echoes_it() {
+        let directory = std::env::temp_dir().join(format!("rtosctl-secret-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("token");
+        fs::write(&path, "  public-fixture-token\n").unwrap();
+        let path = path.to_str().unwrap().to_string();
+        assert_eq!(read_secret_input(&path, "API token").unwrap(), "public-fixture-token");
+        assert_eq!(
+            resolve_api_token(Some(&path)).unwrap().as_deref(),
+            Some("public-fixture-token")
+        );
+        fs::write(&path, "\n").unwrap();
+        let error = read_secret_input(&path, "API token").unwrap_err().to_string();
+        assert!(error.contains("no API token"), "{error}");
+        let absent = directory.join("absent");
+        let error =
+            format!("{:#}", read_secret_input(absent.to_str().unwrap(), "key").unwrap_err());
+        assert!(error.contains("absent"), "{error}");
+        fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[test]
     fn test_normalize_base_url_adds_http_scheme_when_missing() {

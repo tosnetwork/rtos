@@ -42,15 +42,11 @@ pub struct AutomationCmd {
     )]
     url: Option<String>,
 
-    #[arg(
-        long = "token",
-        env = "RTOSCTL_API_TOKEN",
-        hide_env = true,
-        value_name = "TOKEN",
-        help = "JWT token to authenticate with the service API",
-        global = true
-    )]
-    token: Option<String>,
+    /// File holding the service API token, or `-` for standard input. Without
+    /// it the token comes from RTOSCTL_API_TOKEN. A token is never accepted on
+    /// the command line.
+    #[arg(long = "token-file", value_name = "PATH", global = true)]
+    token_file: Option<String>,
 
     #[command(subcommand)]
     action: AutomationAction,
@@ -142,7 +138,8 @@ pub enum DisableTarget {
 impl AutomationCmd {
     pub async fn run(&self) -> anyhow::Result<()> {
         let url = self.url.as_deref();
-        let token = self.token.as_deref();
+        let token = super::utils::resolve_api_token(self.token_file.as_deref())?;
+        let token = token.as_deref();
         let config_path = self.config.as_deref();
 
         match &self.action {

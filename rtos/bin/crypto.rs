@@ -61,14 +61,17 @@ enum GetCommands {
     AdnlId(GetAdnlIdArgs),
 }
 
+// Private keys are never accepted on the command line, where every local
+// user can read them from the process table: they are read from a file, or
+// from standard input when the path is `-`.
 #[derive(clap::Args)]
 struct GenDhtArgs {
     /// Socket address (e.g. 1.2.3.4:30303)
     #[arg(long)]
     addr: String,
-    /// Base64-encoded private key
+    /// File holding the base64-encoded private key, or `-` for standard input
     #[arg(long)]
-    key: String,
+    key_file: String,
 }
 
 #[derive(clap::Args)]
@@ -76,14 +79,33 @@ struct GetAdnlIdArgs {
     /// Base64-encoded public key
     #[arg(long, group = "key_input")]
     public: Option<String>,
-    /// Base64-encoded secret (private) key
+    /// File holding the base64-encoded secret (private) key, or `-` for standard input
     #[arg(long, group = "key_input")]
-    secret: Option<String>,
+    secret_file: Option<String>,
 }
 
 fn decode_key_32(b64: &str) -> Result<[u8; 32]> {
     let bytes = base64_decode(b64)?;
     bytes.try_into().map_err(|_| error!("key must be exactly 32 bytes"))
+}
+
+/// The base64 private key in `path`, or on standard input for `-`. Errors
+/// name the source, never its content.
+fn read_secret_input(path: &str) -> Result<String> {
+    use std::io::Read;
+    const LIMIT: u64 = 4096;
+    let mut text = String::new();
+    let read = if path == "-" {
+        std::io::stdin().take(LIMIT).read_to_string(&mut text)
+    } else {
+        std::fs::File::open(path).and_then(|file| file.take(LIMIT).read_to_string(&mut text))
+    };
+    read.map_err(|e| error!("cannot read the private key from {path}: {e}"))?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        fail!("no private key in {path}");
+    }
+    Ok(trimmed.to_string())
 }
 
 fn now() -> i32 {
@@ -162,7 +184,7 @@ fn get_adnl_id(public: Option<&str>, secret: Option<&str>) -> Result<serde_json:
     } else if let Some(secret) = secret {
         get_key_option_factory().from_private_key(&decode_key_32(secret)?)?
     } else {
-        fail!("either --public or --secret is required")
+        fail!("either --public or --secret-file is required")
     };
 
     Ok(serde_json::json!({
@@ -176,16 +198,21 @@ fn main() {
     let result = match &cli.command {
         Commands::Gen { what } => match what {
             GenCommands::Key => gen_key(),
-            GenCommands::Dht(args) => gen_dht(&args.addr, &args.key),
-        },
-        Commands::Get { what } => match what {
-            GetCommands::AdnlId(args) => {
-                get_adnl_id(args.public.as_deref(), args.secret.as_deref())
+            GenCommands::Dht(args) => {
+                read_secret_input(&args.key_file).and_then(|key| gen_dht(&args.addr, &key))
             }
         },
+        Commands::Get { what } => match what {
+            GetCommands::AdnlId(args) => match &args.secret_file {
+                Some(path) => read_secret_input(path)
+                    .and_then(|secret| get_adnl_id(args.public.as_deref(), Some(&secret))),
+                None => get_adnl_id(args.public.as_deref(), None),
+            },
+        },
     };
+    let result = result.and_then(|json| Ok(serde_json::to_string_pretty(&json)?));
     match result {
-        Ok(json) => println!("{}", serde_json::to_string_pretty(&json).unwrap()),
+        Ok(json) => println!("{json}"),
         Err(e) => {
             eprintln!("Error: {e}");
             std::process::exit(1);
@@ -348,5 +375,43 @@ mod tests {
     #[test]
     fn decode_key_32_accepts_correct_size() {
         assert!(decode_key_32(&base64_encode(&[0u8; 32])).is_ok());
+    }
+
+    /// A private key is refused on the command line and read from a file.
+    #[test]
+    fn private_keys_are_refused_on_argv_and_read_from_a_file() {
+        let v = gen_key().unwrap();
+        let secret = v["secret"].as_str().unwrap();
+        for argv in [
+            vec!["crypto", "gen", "dht", "--addr", "1.2.3.4:30303", "--key", secret],
+            vec!["crypto", "get", "adnl-id", "--secret", secret],
+        ] {
+            assert!(Cli::try_parse_from(&argv).is_err(), "{argv:?}");
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("key");
+        std::fs::write(&path, format!("{secret}\n")).unwrap();
+        let path = path.to_str().unwrap();
+        let cli = Cli::try_parse_from(["crypto", "get", "adnl-id", "--secret-file", path]).unwrap();
+        let Commands::Get { what: GetCommands::AdnlId(args) } = cli.command else {
+            panic!("parsed another command");
+        };
+        let read = read_secret_input(args.secret_file.as_deref().unwrap()).unwrap();
+        assert_eq!(get_adnl_id(None, Some(&read)).unwrap()["adnlId"], v["adnlId"]);
+        assert!(Cli::try_parse_from([
+            "crypto",
+            "gen",
+            "dht",
+            "--addr",
+            "1.2.3.4:30303",
+            "--key-file",
+            path
+        ])
+        .is_ok());
+        let missing = directory.path().join("absent");
+        let error = read_secret_input(missing.to_str().unwrap()).unwrap_err().to_string();
+        assert!(error.contains("absent") && !error.contains(secret), "{error}");
+        std::fs::write(directory.path().join("empty"), "\n").unwrap();
+        assert!(read_secret_input(directory.path().join("empty").to_str().unwrap()).is_err());
     }
 }

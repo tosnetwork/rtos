@@ -4,11 +4,18 @@ A command-line interface for managing encrypted secrets in a vault.
 
 ## Usage
 
-All commands require a vault URL:
+All commands read the vault URL from the `VAULT_URL` environment variable.
+The URL carries the vault's master key or access token, so it is never
+passed on the command line, where any local user can read it from the
+process table. Keep it in an owner-only file and export it:
 
 ```bash
-secrets-vault-cli --url='<backend_url>' <command> [options]
+export VAULT_URL="$(cat /path/to/owner-only/vault-url)"
+secrets-vault-cli <command> [options]
 ```
+
+Secret material for `import` is read from a file, or from standard input
+with `--data-file -`; it is never accepted as an argument.
 
 ## Supported Backends
 
@@ -50,21 +57,21 @@ hashicorp://<vault_address>?api_key=<token>&namespace=<namespace>
 ### Initialize a New Vault
 
 ```bash
-secrets-vault-cli --url='file://vault.json?master_key=<KEY_HEX>' init
+secrets-vault-cli init
 ```
 
 ### Generate a Key Pair
 
 ```bash
 # File backend
-secrets-vault-cli --url='file://vault.json?master_key=<KEY_HEX>' generate \
+secrets-vault-cli generate \
   --secret-id secret_01 \
   --algorithm Ed25519
 ```
 
 ```bash
 # HashiCorp Vault backend (extractable)
-secrets-vault-cli --url='hashicorp://https://vault.example.com:8200?api_key=<API_KEY>&namespace=<NAMESPACE>' generate \
+secrets-vault-cli generate \
   --secret-id test_01 \
   --algorithm Ed25519 \
   --extractable
@@ -74,30 +81,30 @@ secrets-vault-cli --url='hashicorp://https://vault.example.com:8200?api_key=<API
 
 ```bash
 # Import an Ed25519 key pair
-secrets-vault-cli --url='file://vault.json?master_key=<KEY_HEX>' import \
+secrets-vault-cli import \
   --algorithm ed25519 \
   --secret-id secret_03 \
   --extractable \
-  --data <DATA_HEX>
+  --data-file key.hex
 ```
 
 ### Get Secret Details
 
 ```bash
-secrets-vault-cli --url='hashicorp://https://vault.example.com:8200?api_key=<API_KEY>&namespace=<NAMESPACE>' get \
+secrets-vault-cli get \
   --secret-id test_02
 ```
 
 ### List All Secrets
 
 ```bash
-secrets-vault-cli --url='file://vault.json?master_key=<KEY_HEX>' list
+secrets-vault-cli list
 ```
 
 ### Sign Data
 
 ```bash
-secrets-vault-cli --url='file://vault.json?master_key=<KEY_HEX>' sign \
+secrets-vault-cli sign \
   --secret-id secret_01 \
   --data <DATA_HEX>
 ```
@@ -105,7 +112,7 @@ secrets-vault-cli --url='file://vault.json?master_key=<KEY_HEX>' sign \
 ### Verify a Signature
 
 ```bash
-secrets-vault-cli --url='file://vault.json?master_key=<KEY_HEX>' verify \
+secrets-vault-cli verify \
   --secret-id secret_01 \
   --data <DATA_HEX> \
   --signature <SIGNATURE_HEX>
@@ -114,7 +121,7 @@ secrets-vault-cli --url='file://vault.json?master_key=<KEY_HEX>' verify \
 ### Delete Secrets
 
 ```bash
-secrets-vault-cli --url='file://vault.json?master_key=<KEY_HEX>' delete secret_01
+secrets-vault-cli delete secret_01
 ```
 
 ### Copy Secrets From a File Vault to HashiCorp Vault
@@ -203,7 +210,7 @@ Import an existing secret.
 | Option               | Required | Description                              |
 |----------------------|----------|------------------------------------------|
 | `--secret-id <ID>`   | Yes      | Unique identifier for the secret         |
-| `--data <HEX>`       | Yes      | Secret data (hexadecimal)                |
+| `--data-file <PATH>` | Yes      | File holding the secret as hex, or `-` for standard input |
 | `--algorithm <ALG>`  | No       | Algorithm type (default: `None`)         |
 | `--extractable`      | No       | Allow secret to be exported              |
 
@@ -212,7 +219,7 @@ Import an existing secret.
 Delete one or more secrets.
 
 ```bash
-secrets-vault-cli --url='<url>' delete <secret_id> [<secret_id>...]
+secrets-vault-cli delete <secret_id> [<secret_id>...]
 ```
 
 ### `copy-file-to-hashicorp`

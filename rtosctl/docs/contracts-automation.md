@@ -72,7 +72,7 @@ curl -s -X POST "http://127.0.0.1:8080/v1/automation/settings" \
 
 ## CLI (requires a running service)
 
-Uses **`rtosctl automation`** with the same service URL and JWT flags as `rtosctl config …` REST clients: `--url` / `-u`, `--token`, `--config` (see the main [README](../README.md#automation-command)).
+Uses **`rtosctl automation`** with the same service URL and JWT flags as `rtosctl config …` REST clients: `--url` / `-u`, `--token-file` (or `RTOSCTL_API_TOKEN`), `--config` (see the main [README](../README.md#automation-command)).
 
 **List current settings (table or JSON)**
 

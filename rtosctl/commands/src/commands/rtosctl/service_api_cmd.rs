@@ -30,15 +30,11 @@ pub struct ApiCmd {
     )]
     pub url: Option<String>,
 
-    // JWT token to authenticate with the service API
-    #[arg(
-        long = "token",
-        env = "RTOSCTL_API_TOKEN",
-        value_name = "TOKEN",
-        help = "JWT token to authenticate with the service API (or RTOSCTL_API_TOKEN)",
-        global = true
-    )]
-    pub token: Option<String>,
+    /// File holding the service API token, or `-` for standard input. Without
+    /// it the token comes from RTOSCTL_API_TOKEN. A token is never accepted on
+    /// the command line.
+    #[arg(long = "token-file", value_name = "PATH", global = true)]
+    pub token_file: Option<String>,
 
     #[arg(
         short = 'c',
@@ -187,7 +183,8 @@ impl ApiCmd {
     pub async fn run(&self) -> anyhow::Result<()> {
         let base_url = resolve_service_url(self.url.as_deref(), self.config.as_deref())?;
         let client = build_api_client()?;
-        let token = self.token.as_deref();
+        let token = super::utils::resolve_api_token(self.token_file.as_deref())?;
+        let token = token.as_deref();
 
         match &self.action {
             ServiceAction::Health => {
