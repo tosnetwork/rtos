@@ -4157,3 +4157,50 @@ async fn next_validator_set_failure_is_not_absence() {
     let (status, elected, error) = tick(&mut runner).await;
     assert_eq!((status, elected, error), (ParticipationStatus::Idle, false, None));
 }
+
+#[tokio::test]
+async fn current_validator_set_failure_keeps_the_last_proven_set_while_its_term_lasts() {
+    let node_id = "node-1";
+    let now = time_format::now() as u32;
+    let current = make_vset_with_validator(now - 600, now + 3600, &PUB_KEY, &ADNL_VSET);
+    let expired = make_vset_with_validator(now - 7200, now - 1, &PUB_KEY, &ADNL_VSET);
+    let mut harness = TestHarness::new();
+    setup_elector_no_elections(&mut harness.elector_mock);
+    // Reads: proven current set, failure, proven expired set, failure.
+    let answers = std::sync::Mutex::new(std::collections::VecDeque::from([
+        Ok(current.clone()),
+        Err("transport error"),
+        Ok(expired),
+        Err("the answer carries no configuration proof"),
+    ]));
+    harness.provider_mock.expect_get_current_vset().returning(move || {
+        match answers.lock().unwrap().pop_front() {
+            Some(Ok(vset)) => Ok(vset),
+            Some(Err(e)) => Err(anyhow::anyhow!(e)),
+            None => Err(anyhow::anyhow!("no more answers")),
+        }
+    });
+    harness.provider_mock.expect_shutdown().returning(|| Ok(()));
+    setup_wallet(&mut harness.wallet_mock);
+    let mut runner = harness.build(node_id).await;
+
+    runner.refresh_validator_set().await;
+    assert_eq!(runner.snapshot_cache.last_validator_set.as_ref(), Some(&current));
+
+    // Every node failed: parameter 34 cannot be absent, so the proven set
+    // whose term is still running stays.
+    runner.refresh_validator_set().await;
+    assert_eq!(
+        runner.snapshot_cache.last_validator_set.as_ref(),
+        Some(&current),
+        "a failed read dropped the current validator set"
+    );
+
+    // A proven set whose term has ended is not kept across a failed read.
+    runner.refresh_validator_set().await;
+    runner.refresh_validator_set().await;
+    assert!(
+        runner.snapshot_cache.last_validator_set.is_none(),
+        "an ended term was kept after a failed read"
+    );
+}
