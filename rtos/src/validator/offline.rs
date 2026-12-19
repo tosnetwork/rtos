@@ -166,5 +166,9 @@ mod tests;
 mod v17_tests;
 
 #[cfg(test)]
+#[path = "tests/test_offline_mixed_cross_validation.rs"]
+mod mixed_cross_validation_tests;
+
+#[cfg(test)]
 #[path = "tests/test_offline_first_merge.rs"]
 mod first_merge_tests;
