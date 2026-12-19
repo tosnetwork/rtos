@@ -619,6 +619,10 @@ declare_counted!(
         certificates: std::sync::RwLock<HashMap<Arc<KeyId>, OverlayCertificate>>,
         // Peers waiting for ADNL address resolution before being added to known_peers
         pending_peers: lockfree::queue::Queue<Arc<KeyId>>,
+        // The member list of a private overlay, fixed at creation. Like the
+        // reference overlay's permanent members, a listed member is authorized
+        // before its ADNL address is resolved.
+        private_members: OnceLock<HashSet<Arc<KeyId>>>,
         purge_broadcasts: lockfree::queue::Queue<BroadcastId>,
         purge_broadcasts_count: AtomicU32,
         queue_one_time_broadcasts: tokio::sync::mpsc::UnboundedSender<(BroadcastId, Instant)>,
@@ -923,7 +927,9 @@ impl Overlay {
         match &self.overlay_type {
             OverlayType::Public => Ok(()),
             OverlayType::Private { key, .. } => {
-                if !(peer == key.id() || self.known_peers.all().contains(peer)) {
+                let listed =
+                    self.private_members.get().is_some_and(|members| members.contains(peer));
+                if !(peer == key.id() || listed || self.known_peers.all().contains(peer)) {
                     fail!("Peer {peer} is not a member of the private overlay {}", self.overlay_id)
                 }
                 Ok(())
@@ -3001,6 +3007,7 @@ impl OverlayNode {
             public_policy: public_rules.map(privacy::PublicBroadcastPolicy::new),
             certificates: std::sync::RwLock::new(HashMap::new()),
             pending_peers: lockfree::queue::Queue::new(),
+            private_members: OnceLock::new(),
             purge_broadcasts: lockfree::queue::Queue::new(),
             purge_broadcasts_count: AtomicU32::new(0),
             queue_one_time_broadcasts: sender_one_time,
@@ -3207,6 +3214,11 @@ impl OverlayNode {
     ) -> Result<usize> {
         let overlay = self.get_overlay(overlay_id, msg)?;
         let our_key = overlay.overlay_key().unwrap_or(&self.node_key).id();
+        if overlay.overlay_type.is_private()
+            && overlay.private_members.set(peers.iter().cloned().collect()).is_err()
+        {
+            fail!("{msg}: private overlay {overlay_id} member list is already set");
+        }
         let mut ret = 0;
         for peer in peers {
             if peer == our_key {
@@ -4242,6 +4254,10 @@ mod tos_node_tests;
 #[cfg(test)]
 #[path = "member_flags_tests.rs"]
 mod member_flags_tests;
+
+#[cfg(test)]
+#[path = "private_member_tests.rs"]
+mod private_member_tests;
 
 #[cfg(test)]
 mod owned_shutdown_tests;
