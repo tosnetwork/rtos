@@ -1805,5 +1805,37 @@ async fn test_mc_validation_parent_group_stop_cancels_live_and_ready_waits() {
         .is_err());
 }
 
+#[test]
+fn test_session_protocol_entry_line_names_each_protocol_entry() {
+    use consensus_common::simplex_protocol::SimplexProtocol;
+    let shard = ShardIdent::with_tagged_prefix(0, rtos_block::SHARD_FULL).unwrap();
+    let session = UInt256::from([7u8; 32]);
+    let line = |protocol, attached| {
+        session_protocol_entry_line(&shard, 3, &session, protocol, attached)
+    };
+    let prefix = format!("SESSION_PROTOCOL: shard={shard} cc_seqno=3 session_id={session:x} ");
+    assert_eq!(
+        line(SimplexProtocol::Private, false),
+        format!(
+            "{prefix}protocol_version=0 block_sync=false observers_in_private_overlay=false \
+             plumtree=false block_sync_overlay=false"
+        )
+    );
+    assert_eq!(
+        line(SimplexProtocol::BlockSync, true),
+        format!(
+            "{prefix}protocol_version=1 block_sync=true observers_in_private_overlay=false \
+             plumtree=false block_sync_overlay=true"
+        )
+    );
+    assert_eq!(
+        line(SimplexProtocol::PrivateObserversPlumtree, false),
+        format!(
+            "{prefix}protocol_version=2 block_sync=false observers_in_private_overlay=true \
+             plumtree=true block_sync_overlay=false"
+        )
+    );
+}
+
 #[path = "test_candidate_relay_admission.rs"]
 mod candidate_relay_admission;

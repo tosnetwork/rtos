@@ -116,6 +116,30 @@ const COLLATION_TIMEOUT: Duration = Duration::from_secs(10);
 /// `COLLATION_TIMEOUT`.
 const COLLATION_TIMEOUT_BACKSTOP: Duration = Duration::from_secs(2);
 
+/// The production entry a Simplex session was built on, one line per created
+/// session: its ConfigParam 30 protocol, the features that protocol selects,
+/// and whether the session's block-sync overlay was attached. Protocol 0 is the
+/// classic private session, protocol 1 adds the block-sync overlay and protocol
+/// 2 puts observers into the private overlay and enables Plumtree.
+fn session_protocol_entry_line(
+    shard: &ShardIdent,
+    cc_seqno: u32,
+    session_id: &UInt256,
+    protocol: consensus_common::simplex_protocol::SimplexProtocol,
+    block_sync_attached: bool,
+) -> String {
+    format!(
+        "SESSION_PROTOCOL: shard={shard} cc_seqno={cc_seqno} session_id={session_id:x} \
+         protocol_version={} block_sync={} observers_in_private_overlay={} plumtree={} \
+         block_sync_overlay={}",
+        protocol.version(),
+        protocol.enable_block_sync(),
+        protocol.observers_in_private_overlay(),
+        protocol.enable_plumtree_broadcast(),
+        block_sync_attached,
+    )
+}
+
 /// Determines if block candidate should be broadcast publicly via FastSync overlay.
 /// Mirrors C++ `need_send_candidate_broadcast` logic from validator-group.cpp.
 ///
@@ -771,6 +795,7 @@ impl ValidatorGroupImpl {
             .block_sync_overlay_params
             .clone()
             .map(|p| p.with_identity(g.shard.clone(), g.session_id.clone()));
+        let block_sync_attached = block_sync_params_with_identity.is_some();
 
         let db_root = format!("{}/catchains", g.engine.db_root_dir()?);
         match &g.consensus_options {
@@ -838,7 +863,17 @@ impl ValidatorGroupImpl {
                         g.consensus_signer.clone(),
                     );
                     return match created {
-                        Ok(session) => Ok(session),
+                        Ok(session) => {
+                            log::info!(target: "validator",
+                                "{}", session_protocol_entry_line(
+                                    &g.shard,
+                                    g.general_session_info.catchain_seqno,
+                                    &g.session_id,
+                                    simplex_options.protocol,
+                                    block_sync_attached,
+                                ));
+                            Ok(session)
+                        }
                         Err(failure) if failure.cleanup_drained() => {
                             if let Some(token) = admission.reservation.take() {
                                 token.release();
