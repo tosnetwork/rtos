@@ -371,6 +371,10 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
                 "  validator:\n    level: debug\n"
                 "  rtos::full_node::apply_block:\n    level: debug\n"
             )
+    elif getattr(args, "role_matrix", None) is not None:
+        # Each own vote broadcast names its session, kind and slot.
+        with (directory / "node-log.yml").open("a") as stream:
+            stream.write("loggers:\n  simplex::session_processor:\n    level: trace\n")
     elif getattr(args, "private_observer", None) is not None:
         with (directory / "node-log.yml").open("a") as stream:
             stream.write(
@@ -1174,7 +1178,29 @@ async def run(args, root, snapshot, artifacts):
                                 profile,
                                 deadline,
                             )
+                        role_matrix = None
+                        if getattr(args, "role_matrix", None) is not None:
+                            from role_matrix_fixture import exercise_role_matrix
+
+                            role_matrix = await exercise_role_matrix(
+                                args,
+                                root,
+                                members,
+                                cpp_nodes,
+                                endpoints,
+                                lite_configs,
+                                rust_nodes,
+                                zero,
+                                base64.b64encode(generated.file.read_bytes()).decode(),
+                                artifacts,
+                                profile,
+                            )
                         return {
+                            **(
+                                {"role_matrix": role_matrix}
+                                if role_matrix is not None
+                                else {}
+                            ),
                             **(
                                 {workload.result_key: workload.verified}
                                 if workload is not None
@@ -1527,6 +1553,17 @@ def main():
             "The private observer case requires certificates and workchain states, "
             "one or two native members and no workchain creator history or workload"
         )
+    from role_matrix_fixture import role_matrix_plan
+
+    args.role_matrix = role_matrix_plan(profile, args.cpp_count)
+    if (
+        args.role_matrix is not None
+        and not args.prepare_genesis_only
+        and (not args.verify_certificates or not args.verify_workchain)
+    ):
+        raise SystemExit(
+            "The role matrix requires certificates and workchain state checks"
+        )
     matrix_weights(profile, args.cpp_count)
     matrix_threshold_plan(profile, args.cpp_count)
     if (
@@ -1592,6 +1629,9 @@ def main():
         artifacts[str(mc_helper)] = digest(mc_helper)
     helper = Path(__file__).with_name("quorum_profile.py")
     artifacts[str(helper)] = digest(helper)
+    if args.role_matrix is not None:
+        role_helper = Path(__file__).with_name("role_matrix_fixture.py")
+        artifacts[str(role_helper)] = digest(role_helper)
     if profile.get("threshold_fault") is not None:
         fault_helper = Path(__file__).with_name("threshold_fault_fixture.py")
         artifacts[str(fault_helper)] = digest(fault_helper)

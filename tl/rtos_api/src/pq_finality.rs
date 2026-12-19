@@ -516,6 +516,11 @@ impl PqVerificationContext {
     pub fn subset_hash(&self) -> u32 {
         self.subset_hash
     }
+    /// The governing session subset in its session order, which is the order
+    /// the leader schedule indexes and the session identity commits to.
+    pub fn validators(&self) -> &[ValidatorDescr] {
+        &self.validators
+    }
 
     /// Verify a persisted #13 carrier, which can only represent final votes.
     /// All supplied signers are checked, including weight beyond the threshold.
