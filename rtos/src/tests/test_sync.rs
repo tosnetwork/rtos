@@ -628,6 +628,27 @@ async fn test_sync() -> Result<()> {
     start_sync(Arc::clone(&engine) as Arc<dyn EngineOperations>, Some(&Checker), Some(5), 0).await
 }
 
+/// Like the reference node, which always imports archives while it is out of
+/// sync, a node configured without `sync_by_archives` syncs by archives; an
+/// operator can still turn it off.
+#[test]
+fn archive_startup_sync_is_on_unless_turned_off() -> Result<()> {
+    use crate::config::TonNodeConfig;
+
+    let unset: TonNodeConfig = serde_json::from_value(serde_json::json!({}))?;
+    let off: TonNodeConfig =
+        serde_json::from_value(serde_json::json!({ "sync_by_archives": false }))?;
+    let on: TonNodeConfig =
+        serde_json::from_value(serde_json::json!({ "sync_by_archives": true }))?;
+    assert!(unset.sync_by_archives());
+    assert!(!off.sync_by_archives());
+    assert!(on.sync_by_archives());
+    // The written config keeps the choice.
+    let written = serde_json::to_value(&unset)?;
+    assert_eq!(written["sync_by_archives"], serde_json::json!(true));
+    Ok(())
+}
+
 #[test]
 fn archive_prefetch_requires_opt_in_and_an_unsplit_lookahead_request() -> Result<()> {
     use crate::config::TonNodeConfig;

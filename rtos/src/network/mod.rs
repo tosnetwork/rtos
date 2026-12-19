@@ -16,6 +16,7 @@ pub mod fast_sync_overlay_client;
 pub mod full_node_overlay_client;
 pub mod full_node_overlays;
 pub mod full_node_service;
+pub(crate) mod heavy_request_pacer;
 mod lite_frame;
 pub mod liteserver;
 pub mod neighbours;

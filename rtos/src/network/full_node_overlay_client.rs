@@ -1926,6 +1926,9 @@ impl FullNodeOverlayClient {
             max_size,
         };
         if self.client.network_context().stack.overlay.wire_profile() == rtos_api::WireProfile::T0 {
+            // Within the reference per-source heavy allowance, so the serving
+            // node never drops a slice unanswered.
+            crate::network::heavy_request_pacer::heavy_request_pacer().pace(peer.id()).await;
             self.query_native_persistent_state(
                 peer,
                 &request.into_tl_object().into(),
@@ -2370,7 +2373,9 @@ impl FullNodeOverlayClient {
         }
         .into();
         if deadline.is_some() {
-            return self.download_demand_archive(&object, workspace, deadline).await;
+            return self
+                .download_demand_archive(&object, (shard, mc_seq_no), workspace, deadline)
+                .await;
         }
         let masterchain = shard.is_masterchain();
         if window > 1
@@ -2382,7 +2387,9 @@ impl FullNodeOverlayClient {
                 .await;
         }
         if workspace.is_some() || self.uses_native_archive_transport() {
-            return self.download_demand_archive(&object, workspace, None).await;
+            return self
+                .download_demand_archive(&object, (shard, mc_seq_no), workspace, None)
+                .await;
         }
         let (archive_info, peer) = self
             .client

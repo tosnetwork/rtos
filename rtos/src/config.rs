@@ -1,5 +1,6 @@
 /*
  * RTOS project modifications (2026-10-10): project and crate naming.
+ * RTOS project modifications (2026-12-19): archive startup sync on by default.
  * Copyright (C) 2019-2024 EverX. All Rights Reserved.
  * Modifications Copyright (C) 2025-2026 RSquad Blockchain Lab.
  *
@@ -569,7 +570,10 @@ pub struct TonNodeConfig {
     skip_saving_persistent_states: bool,
     #[serde(default)]
     states_cache_mode: ShardStatesCacheMode,
-    #[serde(default)]
+    /// Startup catch-up from archive slices while the node is out of sync.
+    /// The reference node always does it; a node that follows only next
+    /// blocks cannot pass the history that peers keep in archives alone.
+    #[serde(default = "TonNodeConfig::default_sync_by_archives")]
     sync_by_archives: bool,
     /// Width of the native-compatible archive provider plan. Defaults to zero.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1183,6 +1187,10 @@ impl TonNodeConfig {
 
     pub fn pss_downloading_threads(&self) -> usize {
         self.pss_downloading_threads
+    }
+
+    const fn default_sync_by_archives() -> bool {
+        true
     }
 
     const fn default_pss_cells_cache_max_count() -> usize {
