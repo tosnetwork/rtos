@@ -15319,3 +15319,144 @@ fn test_backlog_clear_requeues_refused_votes_and_wakes_the_main_loop() {
 
 #[path = "test_crash_cut_matrix.rs"]
 mod crash_cut_matrix;
+
+/// Session ingress of one correctly signed non-empty candidate whose collated
+/// data is `collated_len` bytes, under `max_collated_data_size`. Returns how
+/// many authenticated candidates the session surfaced.
+fn surfaced_candidates_with_collated_limit(collated_len: usize, max_collated: usize) -> usize {
+    use rtos_block::Serializable;
+    let directory = crate::authenticated_fixture::TestDirectory::new();
+    let store = rtos_pq_consensus::ConsensusKeyStore::from_seed(&[0xa4; 32], 0).unwrap();
+    let (mut nodes, _) = crate::pq_fixture::members();
+    nodes[1] = crate::SimplexSessionNode::from_descriptor(
+        &crate::signing_coordinator::tests::custody_descriptor(&store),
+    )
+    .unwrap();
+    let observer = Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[0x71; 32]).unwrap();
+    let (runtime, transport, mut options) = crate::authenticated_fixture::runtime_with_members(
+        nodes.iter().map(|node| node.descriptor.clone().unwrap()).collect(),
+        observer,
+    );
+    options.max_collated_data_size = max_collated;
+    let nodes = runtime
+        .committee()
+        .iter()
+        .map(crate::SimplexSessionNode::from_descriptor)
+        .collect::<rtos_block::Result<Vec<_>>>()
+        .unwrap();
+    let description = Arc::new(
+        SessionDescription::new_with_runtime(
+            &options,
+            runtime.session_id().clone(),
+            1,
+            &nodes,
+            transport,
+            runtime.shard(),
+            SystemTime::now(),
+            None,
+            Some(&runtime),
+        )
+        .unwrap()
+        .bind_pq_session(runtime.catchain_seqno())
+        .unwrap(),
+    );
+    let db = crate::database::SimplexDb::open(directory.path().join("db"), "body-limits").unwrap();
+    let mut processor = make_pq_processor_with_description_for_test(db.clone(), description);
+    processor.receiver = MockReceiver::new();
+    let listener = RecordingListener::new();
+    let listener_dyn: Arc<dyn consensus_common::SessionListener + Send + Sync> = listener.clone();
+    processor.callbacks = Arc::new(crate::session_callbacks::SessionCallbacks::new(
+        runtime.session_id().clone(),
+        Arc::new(AtomicBool::new(false)),
+        false,
+        Arc::new(TestCallbackQueue),
+        Arc::downgrade(&listener_dyn),
+    ));
+    let mut block = rtos_block::Block::default();
+    block.set_global_id(runtime.pin().global_id);
+    let mut info = rtos_block::BlockInfo::default();
+    info.set_seq_no(1).unwrap();
+    info.set_shard(runtime.shard().clone());
+    block.write_info(&info).unwrap();
+    let cell = block.serialize().unwrap();
+    let data = rtos_block::write_boc(&cell).unwrap();
+    let collated = vec![0x5a; collated_len];
+    let slot = SlotIndex::new(options.slots_per_leader_window);
+    let bytes = make_validator_session_candidate_bytes(1, cell.repr_hash().clone(), data, collated);
+    let hash = crate::utils::compute_candidate_id_hash_from_bytes(
+        slot,
+        &bytes,
+        None,
+        runtime.shard(),
+        1 << 20,
+        options.proto_version,
+    )
+    .unwrap();
+    let signature = store
+        .sign_consensus(&crate::utils::create_data_to_sign(
+            runtime.session_id(),
+            &crate::utils::create_candidate_id_to_sign(slot, &hash),
+        ))
+        .unwrap()
+        .bytes
+        .to_vec();
+    let candidate = rtos_api::ton::consensus::candidatedata::Block {
+        slot: slot.value() as i32,
+        parent: rtos_api::ton::consensus::CandidateParent::Consensus_CandidateWithoutParents,
+        candidate: bytes,
+        signature,
+    }
+    .into_boxed();
+    // Broadcast from the slot's leader, member one.
+    processor.on_candidate_received(1, candidate, None);
+    let surfaced = listener.authenticated.lock().unwrap().len();
+    drop(processor);
+    db.close(None).unwrap();
+    surfaced
+}
+
+/// The session refuses a candidate whose collated data exceeds
+/// `max_collated_data_size` even when the block is small enough that block
+/// and collated data together stay inside the combined payload bound, as the
+/// reference `Candidate::deserialize` does. At the limit it is accepted.
+#[test]
+fn session_refuses_candidate_with_oversized_collated_data() {
+    const LIMIT: usize = 4096;
+    assert_eq!(surfaced_candidates_with_collated_limit(LIMIT, LIMIT), 1, "at the limit");
+    assert_eq!(surfaced_candidates_with_collated_limit(LIMIT + 1, LIMIT), 0, "one byte over");
+}
+
+/// A Simplex session has no log replay: the factory refuses one with the typed
+/// `LogReplayUnsupported` error instead of panicking.
+#[test]
+fn simplex_log_replay_is_refused_with_a_typed_error() {
+    struct NoReplay;
+    impl consensus_common::ConsensusReplayListener for NoReplay {
+        fn replay_started(&self) {}
+        fn replay_finished(&self) {}
+    }
+    let listener: std::sync::Weak<dyn consensus_common::SessionListener + Send + Sync> =
+        std::sync::Weak::<RecordingListener>::new();
+    let replay: crate::SessionReplayListenerPtr = std::sync::Weak::<NoReplay>::new();
+    let options = consensus_common::LogReplayOptions {
+        log_file_name: String::new(),
+        session_id: None,
+        replay_without_delays: true,
+        db_path: String::new(),
+        db_suffix: String::new(),
+        allow_unsafe_self_blocks_resync: false,
+    };
+    let refused = match crate::SessionFactory::create_session_replay(
+        &crate::SessionOptions::default(),
+        &options,
+        listener,
+        replay,
+    ) {
+        Ok(_) => panic!("a Simplex replay session was created"),
+        Err(error) => error,
+    };
+    assert_eq!(
+        refused.downcast_ref::<crate::LogReplayUnsupported>(),
+        Some(&crate::LogReplayUnsupported)
+    );
+}

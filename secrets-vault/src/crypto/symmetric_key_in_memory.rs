@@ -11,7 +11,7 @@ use crate::{
     crypto::key_material::KeyMaterial,
     errors::error::VaultError,
     memory::protected_memory::ProtectedMemory,
-    types::{metadata::Metadata, secret::SymmetricKey, secret_id::SecretId},
+    types::{metadata::Metadata, operation::Operation, secret::SymmetricKey, secret_id::SecretId},
 };
 
 pub struct SymmetricKeyInMemory {
@@ -58,11 +58,23 @@ impl SymmetricKey for SymmetricKeyInMemory {
     }
 
     async fn encrypt(&self, _plaintext: &[u8]) -> anyhow::Result<Vec<u8>> {
-        todo!();
+        // An in-memory symmetric key holds key material only; it offers no
+        // cipher of its own, so the request is refused rather than panicking.
+        anyhow::bail!(VaultError::operation_not_supported(
+            self.metadata.secret_id.as_ref(),
+            self.metadata.algorithm,
+            &Operation::Encrypt,
+        ))
     }
 
     async fn decrypt(&self, _ciphertext: &[u8]) -> anyhow::Result<Vec<u8>> {
-        todo!();
+        // An in-memory symmetric key holds key material only; it offers no
+        // cipher of its own, so the request is refused rather than panicking.
+        anyhow::bail!(VaultError::operation_not_supported(
+            self.metadata.secret_id.as_ref(),
+            self.metadata.algorithm,
+            &Operation::Decrypt,
+        ))
     }
 
     fn serialize(&self) -> anyhow::Result<ProtectedMemory> {

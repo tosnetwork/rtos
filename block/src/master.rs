@@ -121,12 +121,6 @@ impl ShardHashes {
             })
         })
     }
-    pub fn iterate_shards_with_siblings_mut<F>(&self, mut _func: F) -> Result<()>
-    where
-        F: FnMut(ShardIdent, ShardDescr, Option<ShardDescr>) -> Result<Option<ShardDescr>>,
-    {
-        unimplemented!()
-    }
     pub fn find_shard(&self, shard: &ShardIdent) -> Result<Option<McShardRecord>> {
         if let Some(InRefValue(bintree)) = self.get(&shard.workchain_id())? {
             let shard_id = shard.shard_key(false);

@@ -95,6 +95,9 @@ mod target_tamper_tests;
 #[path = "tests/test_block_proof.rs"]
 mod tests;
 
+/// Deepest cell a broadcast proof may hold: the reference cell depth limit.
+pub const BROADCAST_PROOF_MAX_DEPTH: u16 = 1024;
+
 /// An authenticated bootstrap position, rooted in an explicit local pin.
 /// Private fields prevent parsed peer proofs from being promoted by assignment.
 /// A checkpoint pin supplies out-of-band authority, not proof of earlier history.
@@ -880,6 +883,35 @@ impl BlockProofStuff {
             fail!(NodeError::InvalidData(format!("proof for non-masterchain block {}", block_id)))
         }
         Ok(BlockProofStuff { proof, root, is_link, id: block_id.clone(), data })
+    }
+
+    /// Decoding bounds of the proof a block broadcast carries: the reference
+    /// node's 4 MiB `max_proof_size`, one proof, and a cell graph and depth
+    /// checked while the BOC is read, before any typed field is decoded.
+    pub fn broadcast_proof_limits() -> crate::history_read_budget::HistoryReadLimits {
+        let bytes = crate::network::full_node_overlay_client::PROOF_DOWNLOAD_BYTES;
+        crate::history_read_budget::HistoryReadLimits {
+            proof_count: 1,
+            proof_bytes: bytes,
+            single_proof_bytes: bytes,
+            state_boc_bytes: 0,
+            metadata_bytes: 0,
+            cells: 1_000_000,
+            cell_bytes: 64 << 20,
+            depth: BROADCAST_PROOF_MAX_DEPTH,
+            steps: 4_000_000,
+        }
+    }
+
+    /// Decode the proof of a block broadcast under `broadcast_proof_limits`,
+    /// a budget of its own for each broadcast.
+    pub fn deserialize_broadcast(
+        block_id: &BlockIdExt,
+        data: Vec<u8>,
+        is_link: bool,
+    ) -> Result<Self> {
+        let budget = HistoryReadBudget::new(Self::broadcast_proof_limits());
+        Self::deserialize_bounded(block_id, data, is_link, &budget)
     }
 
     /// The caller has parsed these exact bytes under a network graph reservation

@@ -1665,8 +1665,8 @@ impl CompletionHandlerProcessor for SessionProcessorImpl {
 */
 
 impl fmt::Display for SessionProcessorImpl {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unimplemented!();
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ValidatorSessionProcessor {}", self.session_id.to_hex_string())
     }
 }
 

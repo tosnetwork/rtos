@@ -380,10 +380,6 @@ impl<X: Default + Serializable + Deserializable, Y: Augmentable> BinTreeAug<X, Y
         })
     }
 
-    pub fn set_extra(&mut self, _key: SliceData, _aug: &Y) -> bool {
-        unimplemented!()
-    }
-
     /// Returns item augment
     pub fn extra(&self, mut key: SliceData) -> Result<Option<Y>> {
         let mut cursor = self.data.clone();

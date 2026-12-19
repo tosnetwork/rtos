@@ -67,21 +67,22 @@ the fields the consumer reads must be present; everything else may be pruned.
 
 ## Budgets by transport
 
+Every row names at least one test that enforces its bound;
+`test_merkle_consumer_ledger.rs` fails when a named test no longer exists.
+
 | Transport | Byte bound before decoding | Decoding bound | Enforcing tests |
 |---|---|---|---|
-| Proof download (`download_block_proof`, `native_key_peek_proof`, boot and engine downloads) over native QUIC. The node network always runs the T0 profile; the RLDP branch of `download_proof_bytes` serves only non-T0 overlays, which the node does not create | `PROOF_DOWNLOAD_BYTES` = 4 MiB, the reference node's `max_proof_size` | Default BOC decoding, depth `MAX_SAFE_DEPTH` | `test_full_node_protocol_wire::proof_download_is_capped_at_the_reference_proof_size` |
-| Bounded download (`download_block_proof_bounded`, `download_block_proof_history`, full-block and compressed V2 downloads) | `NetworkDownloadLimits` wire, response and proof bytes; proofs never above 4 MiB | `NetworkDownloadLimits::parse_boc` cells and depth, or the shared `HistoryReadBudget` | `bounded_download_tests` |
-| Overlay block broadcast | `MAX_FEC_BROADCAST_SIZE` = 16 MiB for block and proof together | Default BOC decoding | `adnl/src/overlay/privacy_tests.rs::check_rules_matches_reference_matrix` (size rules only) |
-| Shard block descriptor | Overlay broadcast size | At most `UNREGISTERED_CHAIN_MAX_LEN` links, checked at construction | None dedicated (open) |
-| Candidate collated data | `max_collated_data_size` of the consensus configuration, checked by candidate authentication | Default BOC decoding | None dedicated for the size refusal (open) |
-| Persistent state | Native slices of at most 2 MiB (`checked_pss_slice`); the advertised size is checked before reservation | Cancellable BOC decoding | `bounded_pss_tests::bounded_pss_real_peer_rejects_wire_size_and_signed_length` |
-| Neighbour queue proof | No production transport: the engine does not implement `download_out_msg_queue_proof`, so only monitored shards are imported | `ImportedMsgQueueLimits` on the rebuilt queue | None (no transport) |
-| Local database and archive package | Data the node stored after authenticating it | `HistoryReadBudget` for local history reads | `rtos/src/history_read_budget.rs` tests |
-| Control channel (rtosctl to the operator's own node) | No client-side frame cap; the peer is the stated trust root | Default BOC decoding | `docs/rpc-consumer-trust.md` |
+| Proof download (`download_block_proof`, `native_key_peek_proof`, boot and engine downloads) over native QUIC. The node network always runs the T0 profile; the RLDP branch of `download_proof_bytes` serves only non-T0 overlays, which the node does not create | `PROOF_DOWNLOAD_BYTES` = 4 MiB, the reference node's `max_proof_size` | Default BOC decoding, depth `MAX_SAFE_DEPTH` | `proof_download_is_capped_at_the_reference_proof_size` |
+| Bounded download (`download_block_proof_bounded`, `download_block_proof_history`, full-block and compressed V2 downloads) | `NetworkDownloadLimits` wire, response and proof bytes; proofs never above 4 MiB | `NetworkDownloadLimits::parse_boc` cells and depth, or the shared `HistoryReadBudget` | `bounded_download_e2e_declared_wire_and_graph_rejection`, `bounded_download_e2e_full_proof_and_compressed_exact_limits` |
+| Overlay block broadcast | `MAX_FEC_BROADCAST_SIZE` = 16 MiB for block and proof together; the proof alone at most `PROOF_DOWNLOAD_BYTES` = 4 MiB | `BlockProofStuff::deserialize_broadcast`: a `HistoryReadBudget` of `broadcast_proof_limits` per broadcast, one proof, 1,000,000 cells, depth `BROADCAST_PROOF_MAX_DEPTH` = 1024, checked while the BOC is read | `broadcast_proof_is_decoded_under_an_explicit_bounded_reader`, `check_rules_matches_reference_matrix` |
+| Shard block descriptor | Overlay broadcast size; the proof-chain codec admits at most 32 links | At most `UNREGISTERED_CHAIN_MAX_LEN` links, checked in `TopBlockDescrStuff::new` before any link is opened | `shard_descriptor_chain_is_bounded_before_links_are_read` |
+| Candidate collated data | The candidate payload bound, `max_block_size + max_collated_data_size + 1024`, while decoding; then block data at most `max_block_size` and collated data at most `max_collated_data_size`, each on its own (`RawCandidate::check_body_limits`), at session ingress and at candidate relay authentication | Default BOC decoding of the size-checked bytes | `session_refuses_candidate_with_oversized_collated_data`, `candidate_relay_authentication_refuses_oversized_collated_data` |
+| Persistent state | Native slices of at most 2 MiB (`checked_pss_slice`); the advertised size is checked before reservation | Cancellable BOC decoding | `bounded_pss_real_peer_rejects_wire_size_and_signed_length` |
+| Neighbour queue proof | No network source: the reference node answers every `getOutMsgQueueProof` with "not supported yet", and `download_out_msg_queue_proof` returns the typed `UnsupportedEngineOperation` refusal, so only monitored neighbours, whose states are local, are imported | `ImportedMsgQueueLimits` on the rebuilt queue | `engine_operations_without_a_source_refuse_with_a_typed_error` |
+| Local database and archive package | Data the node stored after authenticating it | `HistoryReadBudget` for local history reads | `history_budget_boc_preflight_and_failed_graph_stay_failed`, `history_budget_local_syntax_preserves_attempts_and_only_limits_poison` |
+| Control channel (rtosctl to the operator's own node) | `ADNL_STREAM_MAX_PACKET_BYTES` = 16 MiB per ADNL stream packet, the reference `adnl_ext_max_packet_bytes`, checked on the length prefix before the body is read or allocated; the peer is the stated trust root (`docs/rpc-consumer-trust.md`) | Default BOC decoding | `adnl_stream_refuses_a_packet_over_the_reference_limit_before_its_body` |
 
 ## Open items
 
-- The shard block descriptor chain limit and the collated-data size refusal
-  have no dedicated test.
-- Neighbour queue proofs have no network source in the production engine.
-- The control-client ADNL stream accepts any frame length its own node sends.
+None. Neighbour queue proofs stay without a network source by design, as in
+the reference node; adding one requires a reference-compatible server first.
