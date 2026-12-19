@@ -74,10 +74,20 @@ def private_observer_plan(profile):
     if plan is None:
         return None
     expected = {'min_observed_workchain_blocks': 2}
-    if type(plan) is not dict or set(plan) != set(expected):
+    # The rotation case adds both keys together and requires the shard
+    # catchain to rotate within the run.
+    rotation = {'min_observer_sessions': 2, 'restart_observer': True}
+    if type(plan) is not dict or set(plan) not in (set(expected), set(expected) | set(rotation)):
         raise ValueError('Private observer case requires the complete declared plan')
-    if any(type(plan[key]) is not int or plan[key] != value for key, value in expected.items()):
+    declared = {**expected, **(rotation if set(plan) != set(expected) else {})}
+    if any(type(plan[key]) is not type(value) or plan[key] != value
+           for key, value in declared.items()):
         raise ValueError('Private observer plan differs from the declared case')
+    lifetime = profile.get('shard_valgroup_lifetime')
+    if set(plan) == set(expected) and lifetime is not None:
+        raise ValueError('Only the rotation case shortens the shard catchain lifetime')
+    if set(plan) != set(expected) and (type(lifetime) is not int or not 30 <= lifetime <= 600):
+        raise ValueError('The rotation case requires a shard catchain lifetime of 30..600 s')
     if profile.get('consensus', {}).get('protocol_version') != 2:
         raise ValueError('Private observer case requires Simplex protocol version 2')
     if any(profile.get(key) is not None for key in
