@@ -2336,7 +2336,7 @@ impl ValidatorGroup {
             _ = self.stop_requested.cancelled() => fail!("Candidate relay stopped before network receipt"),
             outcome = self.engine.relay_validated_candidate(&candidate, &plan) => outcome,
         };
-        if outcome.attempted() && !outcome.needs_retry() {
+        if outcome.settles_candidate() {
             self.candidate_relays.lock().unwrap().record_sent(id);
         }
         if outcome.needs_retry() {

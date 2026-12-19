@@ -28,68 +28,53 @@ pub mod shard_overlay_certificates;
 #[cfg(feature = "telemetry")]
 pub mod telemetry;
 
-use crate::{block::BlockStuff, block_proof::BlockProofStuff};
+#[cfg(test)]
+use rtos_api::WireProfile;
 use rtos_api::{
     pq_finality::PqNetworkSignatureSet,
     serialize_boxed,
     ton::{
         ton_node::{
-            block_broadcase_compressed::Data,
             blocksignature::BlockSignature,
             broadcast::{
-                BlockBroadcast, BlockBroadcastCompressed, BlockBroadcastCompressedV2,
                 NewBlockCandidateBroadcast, NewBlockCandidateBroadcastCompressed,
                 NewBlockCandidateBroadcastCompressedV2,
             },
-            signature_set::signatureset::{Ordinary as TlOrdinary, Simplex as TlSimplex},
             SignatureSet,
         },
         Bool,
     },
-    Deserializer, IntoBoxed, WireProfile,
 };
 use rtos_block::{
-    boc_compression::{boc_compress, boc_decompress, CompressionAlgorithm},
-    fail, lz4_compress, lz4_decompress, read_boc, write_boc, BlockIdExt, BlockSignatures,
-    BlockSignaturesPure, BlockSignaturesSimplex, BlockSignaturesVariant, BocFlags, BocWriter, Cell,
-    CryptoSignature, CryptoSignaturePair, Deserializable, HashmapType, Lz4DecompressMode, Result,
-    UInt256, ValidatorBaseInfo,
+    boc_compression::boc_decompress, fail, lz4_compress, lz4_decompress, read_boc, BlockIdExt,
+    BlockSignatures, BlockSignaturesPure, BlockSignaturesSimplex, BlockSignaturesVariant, BocFlags,
+    BocWriter, Cell, CryptoSignature, CryptoSignaturePair, Lz4DecompressMode, Result, UInt256,
+    ValidatorBaseInfo,
 };
-use std::io::Cursor;
 
 pub const MAX_COMPRESSED_SIZE: usize = 16 << 20; // 16 MB
+
+/// Whether `broadcast` is one of the block or shard-block broadcasts the
+/// reference full-node schema no longer has (tosNode.blockBroadcast, its two
+/// compressed forms and tosNode.newShardBlockBroadcast). The reference fetch
+/// of such bytes fails, so every overlay drops the broadcast before any
+/// handler runs: no permission check, relay, cache or block processing.
+pub(crate) fn removed_from_reference_schema(
+    broadcast: &rtos_api::ton::ton_node::Broadcast,
+) -> bool {
+    use rtos_api::ton::ton_node::Broadcast;
+    matches!(
+        broadcast,
+        Broadcast::TonNode_BlockBroadcast(_)
+            | Broadcast::TonNode_BlockBroadcastCompressed(_)
+            | Broadcast::TonNode_BlockBroadcastCompressedV2(_)
+            | Broadcast::TonNode_NewShardBlockBroadcast(_)
+    )
+}
 
 // This constant is used in a small number of places in the cpp code, despite its name.
 // It may conflict with limits in the network configuration.
 pub const MAX_BLOCK_SIZE: usize = 4 << 20; // 4 MB.
-
-fn decompress_block_broadcast(
-    broadcast: BlockBroadcastCompressed,
-    profile: WireProfile,
-) -> Result<BlockBroadcast> {
-    let data = lz4_decompress(
-        &broadcast.compressed,
-        Lz4DecompressMode::WithMaxSize(MAX_COMPRESSED_SIZE as i32),
-    )?;
-    let decompressed = profile.deserialize_value::<Data>(&data)?.only();
-
-    let mut roots = read_boc(&decompressed.proof_data)?.roots;
-    if roots.len() != 2 {
-        fail!("Invalid BlockBroadcastCompressed: expected 2 roots, got {}", roots.len());
-    }
-    let proof = write_boc(&roots.remove(0))?;
-    let mut block = Vec::new();
-    BocWriter::with_flags(roots, BocFlags::all())?.write(&mut block)?;
-
-    Ok(BlockBroadcast {
-        id: broadcast.id,
-        catchain_seqno: broadcast.catchain_seqno,
-        validator_set_hash: broadcast.validator_set_hash,
-        signatures: decompressed.signatures,
-        proof,
-        data: block,
-    })
-}
 
 /// Decompressed V2 block broadcast data.
 ///
@@ -108,32 +93,9 @@ pub struct BlockBroadcastV2 {
     pub data: Vec<u8>,
 }
 
-/// Decompress V2 block broadcast, returning normalized `BlockBroadcastV2`.
-///
-/// Unlike V1 where signatures + proof + data are compressed together, V2:
-/// - Proof is stored uncompressed
-/// - Only block data is compressed
-/// - Uses SignatureSet for both ordinary and simplex signatures
-///
-/// This matches C++ `deserialize_block_broadcast(tonNode_blockBroadcastCompressedV2&)`
-/// in `full-node-serializer.cpp`.
-pub(crate) fn decompress_block_broadcast_v2(
-    broadcast: BlockBroadcastCompressedV2,
-) -> Result<BlockBroadcastV2> {
-    // Decompress only block data (proof is already uncompressed in V2)
-    let roots = boc_decompress(&broadcast.data_compressed, MAX_COMPRESSED_SIZE)?;
-    if roots.len() != 1 {
-        fail!("Invalid BlockBroadcastCompressedV2: expected 1 root, got {}", roots.len());
-    }
-    let data = BocWriter::with_flags(roots, BocFlags::all())?.write_to_vec()?;
-
-    // Convert SignatureSet to BlockSignaturesVariant
-    let signatures = unpack_signature_set(broadcast.signature_set)?;
-
-    Ok(BlockBroadcastV2 { id: broadcast.id, signatures, proof: broadcast.proof, data })
-}
-
+#[cfg(test)]
 fn pack_block_signatures(signatures: &BlockSignatures) -> Result<Vec<BlockSignature>> {
+    use rtos_block::{Deserializable, HashmapType};
     let mut packed_signatures = vec![];
     signatures.pure_signatures.signatures().iterate_slices(|ref mut _key, ref mut slice| {
         let sign = CryptoSignaturePair::construct_from(slice)?;
@@ -147,7 +109,9 @@ fn pack_block_signatures(signatures: &BlockSignatures) -> Result<Vec<BlockSignat
 }
 
 /// Pack pure signatures into TL BlockSignature vector
+#[cfg(test)]
 fn pack_pure_signatures(pure_signatures: &BlockSignaturesPure) -> Result<Vec<BlockSignature>> {
+    use rtos_block::{Deserializable, HashmapType};
     let mut packed = vec![];
     pure_signatures.signatures().iterate_slices(|ref mut _key, ref mut slice| {
         let sign = CryptoSignaturePair::construct_from(slice)?;
@@ -161,7 +125,18 @@ fn pack_pure_signatures(pure_signatures: &BlockSignaturesPure) -> Result<Vec<Blo
 }
 
 /// Unpack TL BlockSignature vector into BlockSignaturesPure
+///
+/// A set larger than a classical signature dictionary can hold is refused
+/// before any entry is decoded, so a broadcast cannot make the node build an
+/// arbitrarily large set before its signatures are checked.
 fn unpack_pure_signatures(signatures: &[BlockSignature]) -> Result<BlockSignaturesPure> {
+    if signatures.len() > rtos_block::MAX_CLASSICAL_SIGNATURES {
+        fail!(
+            "a broadcast carries {} signatures, more than {}",
+            signatures.len(),
+            rtos_block::MAX_CLASSICAL_SIGNATURES
+        )
+    }
     let mut pure = BlockSignaturesPure::default();
     for sig in signatures {
         let crypto_sig = CryptoSignature::from_bytes(&sig.signature)?;
@@ -170,8 +145,16 @@ fn unpack_pure_signatures(signatures: &[BlockSignature]) -> Result<BlockSignatur
     Ok(pure)
 }
 
-/// Pack BlockSignaturesVariant into TL SignatureSet for V2 broadcast
+/// Pack BlockSignaturesVariant into a TL SignatureSet.
+#[cfg(test)]
 pub(crate) fn pack_signature_set(signatures: &BlockSignaturesVariant) -> Result<SignatureSet> {
+    use rtos_api::{
+        ton::ton_node::signature_set::signatureset::{
+            Ordinary as TlOrdinary, Simplex as TlSimplex,
+        },
+        Deserializer,
+    };
+    use std::io::Cursor;
     match signatures {
         BlockSignaturesVariant::SimplexPq(signatures) => {
             Ok(SignatureSet::TonNode_SignatureSet_SimplexPq(
@@ -249,83 +232,6 @@ pub(crate) fn unpack_signature_set(sig_set: SignatureSet) -> Result<NetworkSigna
     Ok(NetworkSignatureSet::Classical(classical))
 }
 
-fn build_block_broadcast(
-    block: &BlockStuff,
-    proof: &BlockProofStuff,
-    catchain_seqno: u32,
-    signatures: Vec<BlockSignature>,
-    validator_set_hash: u32,
-) -> BlockBroadcast {
-    BlockBroadcast {
-        id: block.id().clone(),
-        catchain_seqno: catchain_seqno as i32,
-        validator_set_hash: validator_set_hash as i32,
-        signatures,
-        proof: proof.data().to_vec(),
-        data: block.data().to_vec(),
-    }
-}
-
-fn build_block_broadcast_compressed(
-    profile: WireProfile,
-    block: &BlockStuff,
-    proof: &BlockProofStuff,
-    catchain_seqno: u32,
-    signatures: Vec<BlockSignature>,
-    validator_set_hash: u32,
-) -> Result<BlockBroadcastCompressed> {
-    let mut boc = Vec::new();
-    BocWriter::with_roots([proof.root_cell().clone(), block.root_cell().clone()])?
-        .write(&mut boc)?;
-
-    let data = rtos_api::ton::ton_node::block_broadcase_compressed::ton_node::block_broadcast_compressed::data::Data {
-        signatures,
-        proof_data: boc,
-    }.into_boxed();
-
-    let bytes = profile.serialize(&data)?;
-    let compressed = lz4_compress(bytes, false)?;
-
-    Ok(BlockBroadcastCompressed {
-        id: block.id().clone(),
-        catchain_seqno: catchain_seqno as i32,
-        validator_set_hash: validator_set_hash as i32,
-        compressed,
-    })
-}
-
-/// Build V2 block broadcast with SignatureSet support (both ordinary and simplex).
-///
-/// Unlike V1 which compresses signatures + proof + data together, V2:
-/// - Stores proof uncompressed
-/// - Only compresses block data
-/// - Uses SignatureSet for signature type flexibility
-///
-/// This matches C++ `serialize_block_broadcast_v2` in `full-node-serializer.cpp`.
-pub(crate) fn build_block_broadcast_compressed_v2(
-    block: &BlockStuff,
-    proof: &BlockProofStuff,
-    signatures: &BlockSignaturesVariant,
-) -> Result<BlockBroadcastCompressedV2> {
-    let signature_set = pack_signature_set(signatures)?;
-
-    // Compress only block data (proof stays uncompressed in V2).
-    //
-    // Match C++ `serialize_block_broadcast_v2`:
-    // - parse block data BOC into a root cell
-    // - compress using `ImprovedStructureLZ4` (`vm::boc_compress`)
-    // - store the compressed BOC (with algorithm byte prefix)
-    let data_compressed =
-        boc_compress(vec![block.root_cell().clone()], CompressionAlgorithm::ImprovedStructureLZ4)?;
-
-    Ok(BlockBroadcastCompressedV2 {
-        id: block.id().clone(),
-        signature_set,
-        proof: proof.data().to_vec(),
-        data_compressed,
-    })
-}
-
 /// Whether the last applied masterchain block is under 20 minutes old. The
 /// broadcast listeners no longer pause on it; tests use it to check that a
 /// fixture's chain time makes the node count as synced.
@@ -398,9 +304,12 @@ fn decompress_and_check_candidate_data(
         fail!("Invalid BlockCandidateBroadcastCompressed: compressed size exceeds limit");
     }
 
+    // The block's expansion is read from its LZ4 headers first, so a
+    // candidate that would expand beyond the block limit is refused before
+    // any output is allocated.
     let decompressed = lz4_decompress(
         &broadcast.compressed,
-        Lz4DecompressMode::WithMaxSize(MAX_COMPRESSED_SIZE as i32),
+        Lz4DecompressMode::WithMaxSize(MAX_BLOCK_SIZE as i32),
     )?;
     if decompressed.len() > MAX_BLOCK_SIZE {
         fail!("Invalid BlockCandidateBroadcastCompressed: decompressed size exceeds limit");
@@ -429,3 +338,11 @@ fn check_block_candidate_data(broadcast: &NewBlockCandidateBroadcast) -> Result<
 
 #[cfg(test)]
 pub(crate) mod test_broadcast_faults;
+
+#[cfg(test)]
+#[path = "tests/test_reference_broadcast_schema.rs"]
+mod test_reference_broadcast_schema;
+
+#[cfg(test)]
+#[path = "tests/test_ingress_attack_pack.rs"]
+mod ingress_attack_pack_tests;

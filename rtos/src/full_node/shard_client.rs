@@ -20,11 +20,7 @@ use crate::{
     validating_utils::{build_checked_data, fmt_block_id_short},
     validator::validator_utils::{calc_subset_for_masterchain, calc_subset_for_workchain_standard},
 };
-use rtos_api::ton::ton_node::{blocksignature::BlockSignature, broadcast::BlockBroadcast};
-use rtos_block::{
-    error, fail, BlockIdExt, BlockSignaturesPure, BlockSignaturesVariant, CryptoSignature,
-    CryptoSignaturePair, Result, BASE_WORKCHAIN_ID,
-};
+use rtos_block::{error, fail, BlockIdExt, BlockSignaturesVariant, Result, BASE_WORKCHAIN_ID};
 use std::{mem::drop, sync::Arc, time::Duration};
 
 pub fn start_masterchain_client(
@@ -413,199 +409,21 @@ pub async fn load_shard_blocks(
 
 pub const SHARD_BROADCAST_WINDOW: u32 = 8;
 
-pub async fn process_block_broadcast(
-    engine: &Arc<dyn EngineOperations>,
-    broadcast: BlockBroadcast,
-) -> Result<Option<BlockStuff>> {
-    let block_descr = fmt_block_id_short(&broadcast.id);
-    log::trace!("({}): process_block_broadcast: {}", block_descr, broadcast.id);
-    if let Some(handle) = engine.load_block_handle(&broadcast.id)? {
-        if handle.has_data() {
-            #[cfg(feature = "telemetry")]
-            {
-                let duplicate = handle.got_by_broadcast();
-                let unneeded = !duplicate;
-                engine.full_node_telemetry().new_block_broadcast(
-                    &broadcast.id,
-                    duplicate,
-                    unneeded,
-                );
-            }
-            return Ok(None);
-        }
-    }
-    #[cfg(feature = "telemetry")]
-    engine.full_node_telemetry().new_block_broadcast(&broadcast.id, false, false);
-
-    let is_master = broadcast.id.shard().is_masterchain();
-
-    let last_applied_mc_state = engine
-        .load_last_applied_mc_state()
-        .await
-        .map_err(|e| error!("INTERNAL ERROR: can't load last mc state: {}", e))?;
-
-    let proof = BlockProofStuff::deserialize_broadcast(&broadcast.id, broadcast.proof, !is_master)?;
-    let (virt_block, _) = proof.virtualize_block()?;
-    let block_info = virt_block.read_info()?;
-    let prev_key_block_seqno = block_info.prev_key_block_seqno();
-    if prev_key_block_seqno > last_applied_mc_state.block_id().seq_no() {
-        log::debug!(
-            "({}): Skipped block broadcast {} because it refers too new key block: {}, \
-            but last processed mc block is {})",
-            block_descr,
-            broadcast.id,
-            prev_key_block_seqno,
-            last_applied_mc_state.block_id().seq_no()
-        );
-        return Ok(None);
-    }
-
-    validate_brodcast(
-        broadcast.catchain_seqno as u32,
-        broadcast.validator_set_hash as u32,
-        &broadcast.signatures,
-        &last_applied_mc_state,
-        &broadcast.id,
-    )?;
-
-    log::trace!(
-        "({}): validated that broadcast {} is from right validators set, last_applied_mc_state {}",
-        block_descr,
-        broadcast.id,
-        last_applied_mc_state.block_id(),
-    );
-
-    // Build and save block and proof
-    if is_master {
-        proof.check_proof(engine.as_ref()).await?;
-    } else {
-        proof.check_proof_link()?;
-    }
-
-    let block =
-        BlockStuff::deserialize_block_checked(broadcast.id.clone(), Arc::new(broadcast.data))?;
-
-    let mut handle = if let Some(handle) = engine.store_block(&block).await?.to_updated() {
-        handle
-    } else {
-        log::debug!(
-            "({}): Skipped apply for block {} broadcast because block is already in processing",
-            block_descr,
-            block.id()
-        );
-        return Ok(None);
-    };
-
-    #[cfg(feature = "telemetry")]
-    handle.set_got_by_broadcast(true);
-
-    if !handle.has_proof() {
-        let result = engine.store_block_proof(block.id(), Some(handle), &proof).await?;
-        handle = if let Some(handle) = result.to_updated() {
-            handle
-        } else {
-            log::debug!(
-                "({}): Skipped apply for block {} broadcast because block is already in processing",
-                block_descr,
-                block.id()
-            );
-            return Ok(None);
-        }
-    }
-
-    // Apply (only blocks that is not too new for us)
-    if is_master {
-        if block.id().seq_no() == last_applied_mc_state.block_id().seq_no() + 1 {
-            engine.clone().apply_block(&handle, &block, block.id().seq_no(), false).await?;
-        } else {
-            log::debug!(
-                "({}): Skipped apply for block broadcast {} because it is too new (last master block: {})",
-                block_descr,
-                block.id(), last_applied_mc_state.block_id().seq_no()
-            )
-        }
-    } else {
-        let master_ref = block.block()?.read_info()?.read_master_ref()?.ok_or_else(|| {
-            NodeError::InvalidData(format!(
-                "Block {} doesn't contain masterchain block extra",
-                block.id(),
-            ))
-        })?;
-        let shard_client_mc_block_id = engine
-            .load_shard_client_mc_block_id()?
-            .ok_or_else(|| error!("INTERNAL ERROR: No shard client MC block after sync"))?;
-        if shard_client_mc_block_id.seq_no() + SHARD_BROADCAST_WINDOW >= master_ref.master.seq_no {
-            engine
-                .clone()
-                .apply_block(&handle, &block, shard_client_mc_block_id.seq_no(), true)
-                .await?;
-        } else {
-            log::debug!(
-                "({}): Skipped pre-apply for block broadcast {} because it refers to master block {}, but shard client is on {}",
-                block_descr,
-                block.id(), master_ref.master.seq_no, shard_client_mc_block_id.seq_no()
-            )
-        }
-    }
-    Ok(Some(block))
-}
-
-fn validate_brodcast(
-    cc_seqno: u32,
-    validator_set_hash: u32,
-    signatures: &[BlockSignature],
-    mc_state: &ShardStateStuff,
+/// A broadcast cannot carry more signatures than its validator subset has
+/// members: such a set must hold a duplicate or an unknown signer, which the
+/// signature check refuses anyway. Refusing it by count first keeps the work
+/// before that check bounded by the subset size.
+pub(crate) fn admit_broadcast_signature_count(
+    signatures: usize,
+    validators: usize,
     block_id: &BlockIdExt,
 ) -> Result<()> {
-    let config = mc_state.config_params()?;
-    let val_set = config.validator_set()?;
-
-    // build validator set
-    let subset = if block_id.shard().is_masterchain() {
-        calc_subset_for_masterchain(&val_set, config, cc_seqno)?
-    } else {
-        let subset =
-            calc_subset_for_workchain_standard(&val_set, config, block_id.shard(), cc_seqno)?;
-        subset
-    };
-
-    if subset.short_hash != validator_set_hash as u32 {
+    if signatures > validators || signatures > rtos_block::MAX_CLASSICAL_SIGNATURES {
         fail!(NodeError::InvalidData(format!(
-            "Bad validator set hash in broadcast with block {}, calculated: {}, found: {}",
-            block_id, subset.short_hash, validator_set_hash
+            "broadcast with block {block_id} carries {signatures} signatures for {validators} \
+             validators"
         )));
     }
-
-    // extract signatures - build rtos_block::BlockSignaturesPure
-
-    let mut blk_pure_signatures = BlockSignaturesPure::default();
-    for api_sig in signatures {
-        blk_pure_signatures.add_sigpair(CryptoSignaturePair {
-            node_id_short: api_sig.who.clone(),
-            sign: CryptoSignature::from_bytes(&api_sig.signature)?,
-        });
-    }
-
-    // Check signatures
-    let checked_data =
-        rtos_block::Block::build_data_for_sign(&block_id.root_hash, &block_id.file_hash);
-    let total_weight: u64 =
-        rtos_block::checked_validator_weight_sum(subset.validators.iter().map(|v| v.weight))?;
-    let weight =
-        blk_pure_signatures.check_signatures(&subset.validators, &checked_data).map_err(|err| {
-            NodeError::InvalidData(format!(
-                "Bad signatures in broadcast with block {}: {}",
-                block_id, err
-            ))
-        })?;
-
-    if !rtos_block::has_quorum(weight, total_weight) {
-        fail!(NodeError::InvalidData(format!(
-            "Too small signatures weight in broadcast with block {}",
-            block_id,
-        )));
-    }
-
     Ok(())
 }
 
@@ -637,6 +455,12 @@ pub(crate) fn validate_brodcast_v2(
             block_id, subset.short_hash, validator_set_hash
         )));
     }
+
+    admit_broadcast_signature_count(
+        signatures.pure_signatures()?.count() as usize,
+        subset.validators.len(),
+        block_id,
+    )?;
 
     // Use variant-aware signature checking
     let data_to_verify = build_checked_data(signatures, block_id)?;
@@ -717,17 +541,6 @@ pub(crate) async fn resolve_pq_broadcast_context(
         fail!("PQ broadcast governing epoch is not yet applied");
     }
     engine.historical_pq_broadcast_context(block_id, block).await
-}
-
-/// Process V2 block broadcast with variant signature support.
-///
-/// Similar to `process_block_broadcast` but handles `BlockSignaturesVariant`
-/// which supports both Ordinary (catchain) and Simplex signature schemes.
-pub async fn process_block_broadcast_v2(
-    engine: &Arc<dyn EngineOperations>,
-    broadcast: BlockBroadcastV2,
-) -> Result<Option<BlockStuff>> {
-    process_block_broadcast_v2_inner(engine, broadcast, false).await
 }
 
 /// A recovery attempt must resume a partially stored block after a failed proof

@@ -749,6 +749,38 @@ selection is not itself a live recovery qualification. The finite
 93dce run covers one original WC Final on retained ecb Rust/TOS ed8; it does not
 grant current-TOS or all-Approval-set recovery qualification.
 
+### Mixed leader and vote-role matrix
+
+`testnet-v17-role-matrix.json` (and the same frozen Genesis pinned to TOS
+`5e1418b6` in `testnet-v17-role-matrix-5e1418b6.json`) runs `mixed_matrix.py
+--cpp-count 2` with members 0/1 native and 2/3 Rust at weights 20/30/25/15
+(quorum 60 of 90; neither implementation finalizes alone). After the usual
+creator phase, `role_matrix_fixture.py`:
+
+- checks every authenticated final certificate against the leader schedule
+  `order[slot / slots_per_leader_window % n]`, where the block checker reports
+  the verified session order; an empty candidate is checked at its parent slot;
+- requires every verified final weight to be the session-weighted sum of
+  distinct signers, at or above the weighted quorum;
+- stalls native member 1 (live weight exactly 60) and then Rust member 2 (65)
+  with SIGSTOP: both native logs must skip-certify every slot of a whole window
+  led by the stalled member, without its signature, the live Rust members must
+  broadcast Skip for those slots, and a later window must finalize; the member
+  must then sign and lead again;
+- pauses members 1 and 2 (35 of 90 live) for 12 seconds of held finality, then
+  requires fresh authenticated blocks from all four leaders after resume;
+- applies whole-loopback 300 ms delay, 100% duplication and reordering, each for
+  12 seconds: blocks finalized meanwhile pass the native checks, duplication and
+  reordering keep finality, and full rotation resumes after each;
+- joins every native `Obtained certificate` line and every Rust
+  `broadcast_vote` trace to the verified order: each member must appear as leader
+  and as Notarize, Finalize and Skip signer in both native views, and each Rust
+  member must broadcast all three vote kinds.
+
+A served final certificate may carry another valid quorum than the one the
+native pool logged first; the receipt records each such case. This scenario
+does not inject an invalid candidate or a slow signature verification.
+
 ### Funded workchain deployment matrix
 
 `matrix4-deployment-mixed` depends on `matrix4-deployment-control`. Both require

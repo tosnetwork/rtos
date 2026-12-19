@@ -322,7 +322,8 @@ pub(crate) struct PqAcceptEngine {
     pub(crate) proof: std::sync::Mutex<Option<BlockProofStuff>>,
     pub(crate) proofs: std::sync::atomic::AtomicUsize,
     pub(crate) tops: std::sync::atomic::AtomicUsize,
-    pub(crate) broadcasts: std::sync::atomic::AtomicUsize,
+    /// Registered descriptions marked as this node's own.
+    pub(crate) own_tops: std::sync::atomic::AtomicUsize,
 }
 #[async_trait::async_trait]
 impl EngineOperations for PqAcceptEngine {
@@ -363,25 +364,17 @@ impl EngineOperations for PqAcceptEngine {
     async fn load_last_applied_mc_state(&self) -> Result<Arc<ShardStateStuff>> {
         Ok(self.state.clone())
     }
-    async fn send_top_shard_block_description(
+    async fn register_top_shard_block_description(
         &self,
         top: Arc<TopBlockDescrStuff>,
         cc_seqno: u32,
-        _: bool,
     ) -> Result<()> {
         assert_eq!(cc_seqno, 7);
         assert_eq!(top.validate(&self.state)?, 1);
         self.tops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(())
-    }
-    async fn send_block_broadcast(
-        &self,
-        _: &BlockStuff,
-        _: &BlockProofStuff,
-        carrier: &BlockSignaturesVariant,
-    ) -> Result<()> {
-        assert!(matches!(carrier, BlockSignaturesVariant::SimplexPq(_)));
-        self.broadcasts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if top.is_own() {
+            self.own_tops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(())
     }
 }
@@ -402,7 +395,7 @@ async fn pq_live_accept_notarized_state_promotes_only_with_authenticated_final()
         proof: Default::default(),
         proofs: AtomicUsize::new(0),
         tops: AtomicUsize::new(0),
-        broadcasts: AtomicUsize::new(0),
+        own_tops: AtomicUsize::new(0),
     });
     let prev = BlockIdExt::with_params(
         block.id().shard().clone(),
@@ -425,7 +418,7 @@ async fn pq_live_accept_notarized_state_promotes_only_with_authenticated_final()
     .unwrap();
     assert_eq!(engine.proofs.load(Ordering::Relaxed), 1);
     assert_eq!(engine.tops.load(Ordering::Relaxed), 0);
-    assert_eq!(engine.broadcasts.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.own_tops.load(Ordering::Relaxed), 0);
     let (_, _, _, _, final_carrier) = node_fixture("current", "finalize");
     accept_session_block(
         block.id().clone(),
@@ -441,7 +434,7 @@ async fn pq_live_accept_notarized_state_promotes_only_with_authenticated_final()
     .unwrap();
     assert_eq!(engine.proofs.load(Ordering::Relaxed), 2);
     assert_eq!(engine.tops.load(Ordering::Relaxed), 1);
-    assert_eq!(engine.broadcasts.load(Ordering::Relaxed), 1);
+    assert_eq!(engine.own_tops.load(Ordering::Relaxed), 1);
     handle.set_block_applied();
     assert!(accept_session_block(
         block.id().clone(),
@@ -488,7 +481,7 @@ async fn pq_live_accept_result_separates_persistence_publication_and_inclusion()
         proof: Default::default(),
         proofs: AtomicUsize::new(0),
         tops: AtomicUsize::new(0),
-        broadcasts: AtomicUsize::new(0),
+        own_tops: AtomicUsize::new(0),
     });
     let prev = BlockIdExt::with_params(
         block.id().shard().clone(),
@@ -512,7 +505,7 @@ async fn pq_live_accept_result_separates_persistence_publication_and_inclusion()
     assert!(!approved.network_signatures().unwrap().is_final());
     assert!(approved.final_network_signatures().is_err());
     assert_eq!(engine.tops.load(Ordering::Relaxed), 0);
-    assert_eq!(engine.broadcasts.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.own_tops.load(Ordering::Relaxed), 0);
 
     let (_, _, _, _, finality) = node_fixture("current", "finalize");
     let accepted = accept_pq_session_block(
@@ -531,7 +524,7 @@ async fn pq_live_accept_result_separates_persistence_publication_and_inclusion()
     assert!(accepted.final_network_signatures().unwrap().is_final());
     assert_eq!(engine.proofs.load(Ordering::Relaxed), 2);
     assert_eq!(engine.tops.load(Ordering::Relaxed), 0);
-    assert_eq!(engine.broadcasts.load(Ordering::Relaxed), 0);
+    assert_eq!(engine.own_tops.load(Ordering::Relaxed), 0);
 
     let cached = accepted.current_receipt(engine.as_ref()).unwrap().unwrap();
     assert_eq!(cached.phase(), AcceptancePhase::Preapplied);

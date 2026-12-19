@@ -1158,7 +1158,7 @@ fn test_metric_label_covers_all_states() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn pq_live_group_uses_stable_local_identity_through_accept_and_broadcast() {
+async fn pq_live_group_uses_stable_local_identity_through_accept_and_description() {
     use super::accept_block::live_pq_tests::{node_fixture, PqAcceptEngine};
     use std::sync::atomic::AtomicUsize;
     let (block, state, _, full_set, carrier) = node_fixture("current", "finalize");
@@ -1191,7 +1191,7 @@ async fn pq_live_group_uses_stable_local_identity_through_accept_and_broadcast()
         proof: Default::default(),
         proofs: AtomicUsize::new(0),
         tops: AtomicUsize::new(0),
-        broadcasts: AtomicUsize::new(0),
+        own_tops: AtomicUsize::new(0),
     });
     let info = Arc::new(GeneralSessionInfo {
         shard: block.id().shard().clone(),
@@ -1250,15 +1250,15 @@ async fn pq_live_group_uses_stable_local_identity_through_accept_and_broadcast()
         )
         .await;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while engine.broadcasts.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < deadline {
+    while engine.tops.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(engine.proofs.load(Ordering::Relaxed), 1);
     assert_eq!(engine.tops.load(Ordering::Relaxed), 1);
     assert_eq!(
-        engine.broadcasts.load(Ordering::Relaxed),
+        engine.own_tops.load(Ordering::Relaxed),
         1,
-        "local PQ creator must retain broadcast ownership"
+        "local PQ creator must retain description ownership"
     );
 }
 

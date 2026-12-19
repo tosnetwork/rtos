@@ -22,60 +22,46 @@
 ///            network protocols
 mod propagation;
 use crate::{
-    block::BlockStuff,
-    block_proof::{BlockProofStuff, BootstrapAuthority},
+    block_proof::BootstrapAuthority,
     engine_traits::EngineOperations,
     network::{
-        build_block_broadcast, build_block_broadcast_compressed,
-        build_block_broadcast_compressed_v2, build_block_candidate_broadcast_compressed,
+        build_block_candidate_broadcast_compressed,
         custom_overlay_client::CustomOverlayClient,
         fast_sync_overlay_client::{fast_sync_transport_authority, FastSyncOverlayClient},
         full_node_overlay_client::{FullNodeOverlayClient, ShardExtMessageCheck, ShardExtMessages},
         full_node_service::{FullNodeOverlayService, ShardQueryConsumer},
         node_network::NodeNetwork,
         overlay_client::OverlayClient,
-        pack_block_signatures,
         shard_overlay_certificates::{
             overlay_certificate_shards, OverlayInstall, ShardOverlayCertificatePolicy,
             ShardOverlayCertificates, WireShard,
         },
     },
-    types::{
-        awaiters_pool::AwaitersPool, owned_tasks::OwnedTasks, top_block_descr::TopBlockDescrStuff,
-    },
+    types::{awaiters_pool::AwaitersPool, owned_tasks::OwnedTasks},
     validator::validator_utils::{compute_validator_list_id, get_adnl_id, sigpubkey_to_publickey},
 };
-#[cfg(feature = "xp25")]
-use adnl::OverlayNode;
 use adnl::{
     common::{add_unbound_object_to_map_with_update, AdnlPeers, TaggedByteSlice},
     node::AdnlSendMethod,
     AddressSearchContext, DhtSearchPolicy, OverlayPrivacyRules, OverlayUtils,
     BROADCAST_FLAG_ANY_SENDER, BROADCAST_FLAG_FIXED_NEIGHBOURS, MAX_SIMPLE_BROADCAST_SIZE,
 };
-#[cfg(feature = "telemetry")]
-use rtos_api::{
-    ton::ton_node::broadcast::{
-        BlockBroadcast, BlockBroadcastCompressed, BlockBroadcastCompressedV2,
-    },
-    BoxedSerialize, Constructor,
-};
 use rtos_api::{
     ton::{
         engine::validator::customoverlay::CustomOverlay,
         ton_node::{
-            broadcast::{
-                ExternalMessageBroadcast, NewShardBlockBroadcast, OutMsgQueueProofBroadcast,
-            },
+            broadcast::{ExternalMessageBroadcast, OutMsgQueueProofBroadcast},
             externalmessage::ExternalMessage,
         },
     },
     IntoBoxed,
 };
+#[cfg(feature = "telemetry")]
+use rtos_api::{BoxedSerialize, Constructor};
 use rtos_block::{
-    base64_encode, error, AccountIdPrefixFull, BlockIdExt, BlockSignaturesVariant, Cell,
-    ConfigParams, ImportedMsgQueueLimits, KeyId, KeyOption, Result, ShardIdent, ValidatorDescr,
-    ValidatorSet, BASE_WORKCHAIN_ID,
+    base64_encode, error, AccountIdPrefixFull, BlockIdExt, Cell, ConfigParams,
+    ImportedMsgQueueLimits, KeyId, KeyOption, Result, ShardIdent, ValidatorDescr, ValidatorSet,
+    BASE_WORKCHAIN_ID,
 };
 use std::{
     collections::HashSet,
@@ -154,6 +140,10 @@ pub struct FullNodeOverlaysRouter {
     /// standing in for a real send failure.
     #[cfg(test)]
     pub(crate) fail_fast_sync_sends: AtomicBool,
+    #[cfg(test)]
+    pub(crate) fail_public_sends: AtomicBool,
+    #[cfg(test)]
+    pub(crate) fail_custom_sends: AtomicBool,
     monitor_min_split_for_fast_sync: AtomicU8,
     last_known_keyblock_id: tokio::sync::Mutex<Option<BlockIdExt>>,
     actual_monitor_min_split: AtomicU8,
@@ -259,6 +249,10 @@ impl FullNodeOverlaysRouter {
             fast_sync_refresh_gate: std::sync::Mutex::new(None),
             #[cfg(test)]
             fail_fast_sync_sends: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_public_sends: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_custom_sends: AtomicBool::new(false),
             monitor_min_split_for_fast_sync: AtomicU8::new(0),
             last_known_keyblock_id: tokio::sync::Mutex::new(None),
             actual_monitor_min_split,
@@ -1556,7 +1550,7 @@ impl FullNodeOverlaysRouter {
         client: &FullNodeOverlayClient,
         broadcast: &TaggedByteSlice<'_>,
         kind: PublicBroadcastKind,
-    ) -> Result<()> {
+    ) -> Result<u32> {
         self.send_public_broadcast_with(client, broadcast, kind, 0).await
     }
 
@@ -1566,7 +1560,7 @@ impl FullNodeOverlaysRouter {
         broadcast: &TaggedByteSlice<'_>,
         kind: PublicBroadcastKind,
         extra_flags: u32,
-    ) -> Result<()> {
+    ) -> Result<u32> {
         let size = broadcast.object.len();
         if !self.shard_authorization_enabled() {
             return client
@@ -1865,157 +1859,6 @@ impl FullNodeOverlaysRouter {
             }
             Some(k) => Ok(Some(k)),
         }
-    }
-
-    /// Send block broadcast to network overlays.
-    ///
-    /// Supports both ordinary (catchain) and simplex signature variants:
-    /// - For ordinary signatures: Uses V1 format (backward compatible with older nodes)
-    /// - For simplex signatures: Uses V2 format (required for simplex signature scheme)
-    ///
-    /// This matches C++ behavior in `serialize_block_broadcast()` which automatically
-    /// chooses V2 for non-ordinary signatures.
-    pub async fn send_block_broadcast(
-        self: &Arc<Self>,
-        block: &BlockStuff,
-        proof: &BlockProofStuff,
-        signatures: &BlockSignaturesVariant,
-    ) -> Result<()> {
-        let _admission = self.tasks.enter()?;
-        log::debug!("Sending block broadcast {}...", block.id());
-
-        let mut custom_overlays = vec![];
-        for guard in self.custom_overlays.iter() {
-            let overlay = guard.val();
-            if overlay.sends_blocks_to(block.id().shard()) {
-                custom_overlays.push(overlay.clone());
-            }
-        }
-        let fast_sync_client = self.fast_sync_overlay(block.id().shard());
-
-        match signatures {
-            BlockSignaturesVariant::SimplexPq(_) => {
-                rtos_block::fail!("PQ block broadcast requires the PQ network signature format")
-            }
-            BlockSignaturesVariant::Ordinary(sigs) => {
-                // Use V1 format for ordinary signatures (backward compatibility)
-                let packed_signatures = pack_block_signatures(sigs)?;
-                let catchain_seqno = sigs.validator_info.catchain_seqno;
-                let validator_set_hash = sigs.validator_info.validator_list_hash_short;
-
-                if fast_sync_client.is_some() || !custom_overlays.is_empty() {
-                    let broadcast = TaggedByteSlice {
-                        object: &self.network.context().stack.overlay.wire_profile().serialize(
-                            &build_block_broadcast_compressed(
-                                self.network.context().stack.overlay.wire_profile(),
-                                block,
-                                proof,
-                                catchain_seqno,
-                                packed_signatures.clone(),
-                                validator_set_hash,
-                            )?
-                            .into_boxed(),
-                        )?,
-                        #[cfg(feature = "telemetry")]
-                        tag: BlockBroadcastCompressed::constructor_const(),
-                    };
-                    if let Some(fast_sync_client) = &fast_sync_client {
-                        if fast_sync_client.use_twostep() {
-                            fast_sync_client.send_twostep_broadcast(&broadcast, 0).await?;
-                        } else {
-                            fast_sync_client
-                                .send_broadcast(&broadcast, 0, AdnlSendMethod::Fast)
-                                .await?;
-                        }
-                    }
-                    for overlay in custom_overlays {
-                        overlay.send_broadcast(&broadcast, 0).await?;
-                    }
-                }
-
-                let client = self.overlay_client(block.id().shard()).await?;
-                let broadcast = TaggedByteSlice {
-                    object: &self.network.context().stack.overlay.wire_profile().serialize(
-                        &build_block_broadcast(
-                            block,
-                            proof,
-                            catchain_seqno,
-                            packed_signatures,
-                            validator_set_hash,
-                        )
-                        .into_boxed(),
-                    )?,
-                    #[cfg(feature = "telemetry")]
-                    tag: BlockBroadcast::constructor_const(),
-                };
-                self.send_public_broadcast(&client, &broadcast, PublicBroadcastKind::Block).await?;
-            }
-            BlockSignaturesVariant::Simplex(_) => {
-                // Use V2 format for simplex signatures (required for proper verification)
-                let broadcast_data =
-                    self.network.context().stack.overlay.wire_profile().serialize(
-                        &build_block_broadcast_compressed_v2(block, proof, signatures)?
-                            .into_boxed(),
-                    )?;
-                let broadcast = TaggedByteSlice {
-                    object: &broadcast_data,
-                    #[cfg(feature = "telemetry")]
-                    tag: BlockBroadcastCompressedV2::constructor_const(),
-                };
-
-                if let Some(fast_sync_client) = &fast_sync_client {
-                    if fast_sync_client.use_twostep() {
-                        fast_sync_client.send_twostep_broadcast(&broadcast, 0).await?;
-                    } else {
-                        fast_sync_client
-                            .send_broadcast(&broadcast, 0, AdnlSendMethod::Fast)
-                            .await?;
-                    }
-                }
-                for overlay in custom_overlays {
-                    overlay.send_broadcast(&broadcast, 0).await?;
-                }
-
-                let client = self.overlay_client(block.id().shard()).await?;
-                self.send_public_broadcast(&client, &broadcast, PublicBroadcastKind::Block).await?;
-            }
-        }
-
-        Ok(())
-    }
-
-    pub async fn send_top_shard_block_description(
-        self: &Arc<Self>,
-        tbd: Arc<TopBlockDescrStuff>,
-    ) -> Result<()> {
-        let _admission = self.tasks.enter()?;
-        log::debug!("Sending top shard blocks broadcast {}...", tbd.proof_for());
-
-        let broadcast = TaggedByteSlice {
-            object: &self.network.context().stack.overlay.wire_profile().serialize(
-                &NewShardBlockBroadcast { block: tbd.new_shard_block()? }.into_boxed(),
-            )?,
-            #[cfg(feature = "telemetry")]
-            tag: NewShardBlockBroadcast::constructor_const(),
-        };
-
-        #[cfg(not(feature = "xp25"))]
-        let flags = 0;
-        #[cfg(feature = "xp25")]
-        let flags = OverlayNode::FLAG_BCAST_REPEATED;
-
-        if let Some(client) = self.fast_sync_overlay(&ShardIdent::masterchain()) {
-            client.send_broadcast(&broadcast, flags, AdnlSendMethod::Fast).await?;
-        }
-        let client = self.overlay_client(tbd.proof_for().shard()).await?;
-        self.send_public_broadcast_with(
-            &client,
-            &broadcast,
-            PublicBroadcastKind::ShardBlock,
-            flags,
-        )
-        .await?;
-        Ok(())
     }
 
     pub async fn send_ext_message_broadcast(
