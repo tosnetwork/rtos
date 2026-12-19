@@ -302,6 +302,43 @@ mod tests {
         }
     }
 
+    /// Differential fuzz regressions and a frozen campaign sample: every row
+    /// carries the native effects of its context.
+    #[test]
+    fn differential_fuzz_fixtures_match_reference() {
+        let mut mismatches = Vec::new();
+        let mut rows = 0;
+        for (family, text) in [
+            (
+                "vm-differential-regressions",
+                include_str!(
+                    "../tests/data/conformance/vm/fixtures/vm-differential-regressions.jsonl"
+                ),
+            ),
+            (
+                "vm-differential-fuzz",
+                include_str!("../tests/data/conformance/vm/fixtures/vm-differential-fuzz.jsonl"),
+            ),
+        ] {
+            for line in text.lines() {
+                let row: Value = serde_json::from_str(line).unwrap();
+                assert_eq!(row["metadata"]["family"], family);
+                rows += 1;
+                let context = row["context"].clone();
+                // Deep cell chains need the contract execution stack.
+                let effect = rtos_vm::run_with_execution_stack("vm-fuzz-fixture", move || {
+                    run_vm(&context).unwrap_or_else(|e| json!({"harness_error": e.to_string()}))
+                })
+                .unwrap();
+                if effect != row["effects"] {
+                    mismatches.push(row["metadata"]["fixture_id"].to_string());
+                }
+            }
+        }
+        assert!(rows > 2000, "fixtures shrank to {rows} rows");
+        assert!(mismatches.is_empty(), "{} mismatches: {:?}", mismatches.len(), mismatches);
+    }
+
     #[test]
     fn integer_context_refuses_nondecimal_and_oversized_text() {
         for text in ["0x123", "+1", "1_0", "NaN", "-", " 1", "1 "] {
