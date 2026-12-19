@@ -299,6 +299,17 @@ pub(crate) struct ElectionRunner {
     clock: Arc<dyn Clock>,
 }
 
+/// The next validator set (configuration parameter 36) as the nodes last
+/// answered. Only a proven configuration without the parameter is `Absent`;
+/// when no node gave a proven answer the set is `Unknown`, never "absent".
+#[derive(Default)]
+enum NextValidatorSet {
+    #[default]
+    Unknown,
+    Absent,
+    Present(ValidatorSet),
+}
+
 #[derive(Default)]
 struct SnapshotCache {
     last_elections: Option<ElectionsSnapshot>,
@@ -307,8 +318,8 @@ struct SnapshotCache {
     next_elections_range: Option<TimeRange>,
     // Current validator set (config param 34), cached for is_validator/index calculation.
     last_validator_set: Option<ValidatorSet>,
-    // Next validator set (config param 36), if exists.
-    last_next_validator_set: Option<ValidatorSet>,
+    // Next validator set (config param 36) as last read from the nodes.
+    next_validator_set: NextValidatorSet,
     /// Last binding statuses, cached for comparison in run_loop().
     last_binding_statuses: HashMap<String, BindingStatus>,
 }
@@ -1604,22 +1615,29 @@ impl ElectionRunner {
 
     async fn refresh_next_validator_set(&mut self) {
         tracing::trace!("fetch next validator set (p36)");
-        for (_node_id, node) in self.nodes.iter_mut() {
+        let mut proven_absent = false;
+        for (node_id, node) in self.nodes.iter_mut() {
             match node.api.get_next_vset().await {
                 Ok(Some(vset)) => {
-                    self.snapshot_cache.last_next_validator_set = Some(vset);
+                    self.snapshot_cache.next_validator_set = NextValidatorSet::Present(vset);
                     return;
                 }
                 Ok(None) => {
-                    // Node returned no next validator set, try other nodes.
-                    tracing::trace!("get next vset: node returned no next validator set (None)");
+                    // A proven configuration without parameter 36; another
+                    // node may already have a newer one that holds it.
+                    tracing::trace!(
+                        "get next vset: node [{}] proves no next validator set",
+                        node_id
+                    );
+                    proven_absent = true;
                 }
                 Err(e) => {
-                    tracing::trace!("get next vset error: {}", e);
+                    tracing::warn!("node [{}] get next vset error: {:#}", node_id, e);
                 }
             }
         }
-        self.snapshot_cache.last_next_validator_set = None;
+        self.snapshot_cache.next_validator_set =
+            if proven_absent { NextValidatorSet::Absent } else { NextValidatorSet::Unknown };
     }
 
     async fn refresh_validator_configs(&mut self) {
@@ -1703,10 +1721,14 @@ impl ElectionRunner {
         for node_id in node_ids {
             let node = self.nodes.get_mut(&node_id).expect("node not found");
 
+            let next_vset = match &self.snapshot_cache.next_validator_set {
+                NextValidatorSet::Present(vset) => Some(vset),
+                NextValidatorSet::Absent | NextValidatorSet::Unknown => None,
+            };
             let (validator_entry, is_next_validator) = find_validator_entries(
                 node,
                 self.snapshot_cache.last_validator_set.as_ref(),
-                self.snapshot_cache.last_next_validator_set.as_ref(),
+                next_vset,
             )
             .await
             .map_err(|e| {
@@ -1719,7 +1741,17 @@ impl ElectionRunner {
 
             let is_validator = validator_entry.is_some();
             node.is_validator = is_validator;
-            node.is_next_validator = is_next_validator;
+            // Without a proven answer the node keeps what the last proven
+            // next set showed; a failed read is not "not elected".
+            if matches!(self.snapshot_cache.next_validator_set, NextValidatorSet::Unknown) {
+                if node.last_error.is_none() {
+                    node.last_error = Some(
+                        "next validator set unknown: no node gave a proven answer".to_string(),
+                    );
+                }
+            } else {
+                node.is_next_validator = is_next_validator;
+            }
 
             let wallet_addr = node.wallet.address().await.ok().map(|a| a.to_string());
             let pool_addr = node.pool_addr_cache.as_ref().map(|a| a.to_string());
