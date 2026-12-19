@@ -561,6 +561,11 @@ async def run(args, root, snapshot, artifacts):
             network.config.pq_consensus_suites = sum(
                 {suite_bits[suite] for suite in suites}
             )
+        config_voting = profile.get("config_voting", False)
+        if type(config_voting) is not bool:
+            raise RuntimeError("config_voting must be an explicit boolean")
+        # The one-round voting setup changes ConfigParam 11 and so the Genesis.
+        network.config.enable_config_voting = config_voting
         network.config.genesis_time = profile["genesis_time"]
         network.config.genesis_wallet_seed = hashlib.sha256(
             profile["genesis_wallet_seed_label"].encode()
@@ -1279,7 +1284,23 @@ async def run(args, root, snapshot, artifacts):
                                 artifacts,
                                 profile,
                             )
+                        config_change = None
+                        if getattr(args, "config_change", False):
+                            # After every creator and the roundtrip are
+                            # proven: the change makes a key block, and the
+                            # later traffic gives candidates under the new
+                            # value. The offline two-way matrix validates them.
+                            from governance_fixture import exercise_config_change
+
+                            config_change = await exercise_config_change(
+                                root, workload, cpp_nodes, time.monotonic() + 300
+                            )
                         return {
+                            **(
+                                {"config_change": config_change}
+                                if config_change is not None
+                                else {}
+                            ),
                             **(
                                 {"role_matrix": role_matrix}
                                 if role_matrix is not None
@@ -1628,6 +1649,11 @@ def main():
         help="After the roundtrip, repeat both cross-workchain transfers this many times",
     )
     parser.add_argument(
+        "--config-change",
+        action="store_true",
+        help="After the roundtrip traffic, change ConfigParam 25 by native validator votes",
+    )
+    parser.add_argument(
         "--masterchain-creator-history",
         action="store_true",
         help="Recover missed MC creators from native finality witnesses and all endpoint states",
@@ -1675,7 +1701,10 @@ def main():
             profile.get("global_version") == 16
             or (
                 profile.get("global_version") == 17
-                and profile.get("role_matrix") is not None
+                and (
+                    profile.get("role_matrix") is not None
+                    or profile.get("config_voting") is True
+                )
             )
         )
         or profile.get("economics") != "cpp-local-test-default"
@@ -1690,6 +1719,14 @@ def main():
         args.roundtrip_traffic and not args.deploy_roundtrip
     ):
         parser.error("--roundtrip-traffic takes 0..64 and requires --deploy-roundtrip")
+    if args.config_change and (
+        not args.deploy_roundtrip
+        or profile.get("config_voting") is not True
+        or args.cpp_count < 1
+    ):
+        parser.error(
+            "--config-change requires --deploy-roundtrip, a native member and a config_voting profile"
+        )
     require_history_scope(args, member_count)
     args.private_observer = private_observer_plan(profile)
     if args.private_observer is not None and not args.prepare_genesis_only and (
@@ -1770,6 +1807,9 @@ def main():
     }
     if args.deploy_roundtrip:
         helper = Path(__file__).with_name("roundtrip_fixture.py")
+        artifacts[str(helper)] = digest(helper)
+    if args.config_change:
+        helper = Path(__file__).with_name("governance_fixture.py")
         artifacts[str(helper)] = digest(helper)
     if args.deploy_workchain_account or args.deploy_roundtrip:
         workload_helper = Path(__file__).with_name("workchain_deployment_fixture.py")
