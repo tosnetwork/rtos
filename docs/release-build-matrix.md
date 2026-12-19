@@ -35,7 +35,7 @@ separate acceptance item; the cross-built binaries were only started with
 |---|---|---|
 | x86_64, aarch64 | release binaries | `--bin rtos --bin console --bin secrets-vault-cli -p rtos -p secrets-vault` |
 | x86_64, aarch64 | release `rtosctl` | `-p rtosctl` |
-| x86_64, aarch64 | every feature of every workspace crate except `raptorq` | `--workspace --exclude raptorq --all-features --bins --lib` |
+| x86_64, aarch64 | every supported feature of every workspace crate together | `--workspace --bins --lib --features <list>`, the list as described below |
 | x86_64 | node without default features | `-p rtos --no-default-features --bins` |
 | x86_64 | node with telemetry only | `-p rtos --no-default-features --features telemetry --bins` |
 | x86_64 | test signing harness | `-p rtos --features isolated-consensus-signing --bins` |
@@ -62,9 +62,19 @@ All combinations build. Two did not before this record and were fixed with it:
 - the vault CLI without HashiCorp storage referred to the copy-to-HashiCorp
   command, whose module is compiled only with that storage.
 
-The `python` and `wasm` features of the vendored `raptorq` crate are bindings
-for other runtimes that no product builds; they are not supported and are left
-out of the all-features build.
+The workspace row enables every feature that `cargo metadata` lists for a
+workspace crate, at once, except four:
+
+- `adnl/debug` and `adnl/dump` add parameters to the `AdnlNode::with_config`
+  and `RldpNode::with_params` constructors (a packet-loss hook, a minimum
+  timeout and a dump directory). They are diagnostics of the network crate
+  alone and are built in the ADNL row; a crate that calls those constructors,
+  the node among them, does not build with them, so they are not supported
+  under the node;
+- `raptorq/python` and `raptorq/wasm` (with the optional `pyo3`, `js-sys` and
+  `wasm-bindgen` dependencies they enable) are bindings of the vendored RaptorQ
+  crate for other runtimes. No product builds them and they do not build
+  against the pinned `pyo3`; they are not supported.
 
 For the release combinations, `ci/audit_native_inputs.py` passes on both
 targets: every native library is built in the target directory from a recorded
