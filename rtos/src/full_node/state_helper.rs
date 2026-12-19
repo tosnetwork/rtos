@@ -1,6 +1,5 @@
 /*
  * RTOS project modifications (2026-10-10): project and crate naming.
- * RTOS project modifications (2026-12-19): pace persistent state part requests.
  * Copyright (C) 2019-2024 EverX. All Rights Reserved.
  * Modifications Copyright (C) 2025-2026 RSquad Blockchain Lab.
  *
@@ -23,14 +22,6 @@ use storage::types::PersistentStatePartId;
 const PART_SIZE: usize = 1 << 21;
 const LEGACY_SLICE_RETRIES: u32 = 30;
 const NATIVE_SLICE_TIMEOUT_RETRIES: u32 = 2;
-/// Least time between the requests for two consecutive parts. A serving node
-/// admits about 16 two-MiB parts a second from one source (a quarter of its
-/// default heavy-request allowance of 64 a second) and drops the rest without
-/// an answer. A nearby peer serves parts faster than that, so an unpaced
-/// download stalls after 32 MiB and its attempt ends on the stream deadline,
-/// and the next attempt starts again from offset 0. Eight parts a second
-/// stays within half of that allowance.
-pub(crate) const PART_REQUEST_INTERVAL: Duration = Duration::from_millis(125);
 
 /// A downloaded chunk is complete only after every byte reaches its writer.
 /// This boundary does not claim that the destination has been synced to disk.
@@ -122,18 +113,14 @@ where
 
     log::info!("download_pss_part: starting from offset {}, id: {}, size: {}", offset, id, size);
 
-    let mut last_part_request: Option<tokio::time::Instant> = None;
     while offset < size {
         check_stop()?;
         let max_size = PART_SIZE.min(size - offset);
-        if let Some(previous) = last_part_request {
-            tokio::time::sleep_until(previous + PART_REQUEST_INTERVAL).await;
-            check_stop()?;
-        }
-        last_part_request = Some(tokio::time::Instant::now());
         // T0 gives one stream the native 20 s deadline. Legacy RLDP grows
         // its roundtrip allowance per attempt. The caller owns slice retries
         // for both transports and ends the download on an oversized answer.
+        // Only a complete answer advances `offset`, so a retry asks for the
+        // same slice again and never duplicates accepted bytes.
         let mut transport_attempt = 0u32;
         let next_bytes = loop {
             check_stop()?;
@@ -150,13 +137,15 @@ where
                 }
                 Err(e) => {
                     let delay = match profile {
-                        // The native downloader retries only a transport timeout,
-                        // which its QUIC sender reports when the deadline passes
-                        // while waiting for the connection. A stream that outlives
-                        // its deadline ends the attempt.
+                        // The native downloader retries a timed-out slice twice,
+                        // after one and then two seconds, at the same offset: a
+                        // serving node whose heavy request window is exhausted
+                        // refuses without an answer, which the requester sees
+                        // as a timeout, either while waiting for the connection
+                        // or after the stream was opened. Any other failure
+                        // ends the attempt.
                         WireProfile::T0
-                            if e.downcast_ref::<adnl::QuicQueryTimeout>()
-                                == Some(&adnl::QuicQueryTimeout::ConnectionWait)
+                            if e.downcast_ref::<adnl::QuicQueryTimeout>().is_some()
                                 && transport_attempt < NATIVE_SLICE_TIMEOUT_RETRIES =>
                         {
                             Duration::from_secs(u64::from(transport_attempt) + 1)

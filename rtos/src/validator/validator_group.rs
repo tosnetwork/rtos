@@ -2275,7 +2275,8 @@ impl ValidatorGroup {
         self.group_impl.execute_sync(|group_impl| group_impl.info()).await
     }
 
-    /// Only this independently verified callback authorizes v2 candidate relay.
+    /// Only this independently verified callback authorizes candidate relay,
+    /// for every Simplex session version.
     /// Store-only observations never acquire that authority.
     pub async fn on_authenticated_candidate(
         &self,
@@ -2283,7 +2284,7 @@ impl ValidatorGroup {
     ) -> Result<()> {
         use super::propagation::{PropagationEvent, PropagationPlan, ValidatedCandidateRelay};
         let Some(runtime) = &self.authenticated_runtime else {
-            return Ok(()); // Legacy sessions retain their existing propagation path.
+            return Ok(()); // A catchain session keeps its own candidate broadcast.
         };
         if self.stop_requested.is_cancelled() {
             fail!("Candidate relay rejected after group stop");
@@ -2495,10 +2496,11 @@ impl ValidatorGroup {
         let is_simplex = self.is_simplex();
         // V2 candidate propagation requires the separately authenticated PQ
         // callback; collation/validation success alone cannot authorize relay.
-        let legacy_candidate_broadcast = !matches!(
-            &self.consensus_options,
-            ConsensusOptions::Simplex(options) if options.protocol.enable_plumtree_broadcast()
-        );
+        // Every Simplex session version relays candidates through the
+        // authenticated CandidateReceived/Finalize relay, as the reference
+        // consensus does; only the catchain session keeps its own broadcast.
+        let legacy_candidate_broadcast =
+            !matches!(&self.consensus_options, ConsensusOptions::Simplex(_));
         if is_simplex {
             match &parent {
                 CollationParentHint::Implicit => {
@@ -2954,10 +2956,11 @@ impl ValidatorGroup {
         let is_simplex = self.is_simplex();
         // V2 candidate propagation requires the separately authenticated PQ
         // callback; collation/validation success alone cannot authorize relay.
-        let legacy_candidate_broadcast = !matches!(
-            &self.consensus_options,
-            ConsensusOptions::Simplex(options) if options.protocol.enable_plumtree_broadcast()
-        );
+        // Every Simplex session version relays candidates through the
+        // authenticated CandidateReceived/Finalize relay, as the reference
+        // consensus does; only the catchain session keeps its own broadcast.
+        let legacy_candidate_broadcast =
+            !matches!(&self.consensus_options, ConsensusOptions::Simplex(_));
         let (expected_current_round, prev_block_ids, mc_block_id_opt, min_ts) = group_impl
             .execute_sync(|group_impl| {
                 (

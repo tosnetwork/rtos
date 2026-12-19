@@ -69,7 +69,8 @@ impl ContractProvider for ContractProviderImpl {
                 seqno: None,
             })
             .await
-            .map_err(|e| anyhow::anyhow!("get-method {} error: {}", method, e))?;
+            .map_err(|e| anyhow::anyhow!("get-method {} error: {}", method, e))?
+            .accept_unproven();
         if result.exit_code != 0 {
             anyhow::bail!("get-method {} error: exit_code={}", method, result.exit_code);
         }
@@ -80,7 +81,8 @@ impl ContractProvider for ContractProviderImpl {
             .rpc_client
             .get_address_information(&address)
             .await
-            .context("Failed to get account info")?;
+            .context("Failed to get account info")?
+            .accept_unproven();
         Ok(info.balance)
     }
 }

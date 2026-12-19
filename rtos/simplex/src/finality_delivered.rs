@@ -247,7 +247,7 @@ impl PendingFinalityStore {
         }
         result
     }
-    fn confirmed_without_backup(&self, id: &UInt256) -> Result<bool> {
+    pub(super) fn confirmed_without_backup(&self, id: &UInt256) -> Result<bool> {
         let path = self.delivered_path(id);
         if !path.exists() {
             return Ok(false);

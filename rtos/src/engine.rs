@@ -1628,6 +1628,14 @@ impl Engine {
         policy: DhtSearchPolicy,
     ) -> Result<Arc<FullNodeOverlaysRouter>> {
         let router = FullNodeOverlaysRouter::create(self.clone(), self.network.clone(), policy)?;
+        if router.public_rebroadcast {
+            let relay = Arc::downgrade(&router);
+            self.pending_finality.lock().on_verified = Some(Arc::new(move |id, signatures| {
+                if let Some(router) = relay.upgrade() {
+                    router.relay_verified_finality(id, signatures);
+                }
+            }));
+        }
         #[cfg(test)]
         {
             *router.init_gate.lock().unwrap() = self.overlay_init_test_gate.lock().unwrap().clone();

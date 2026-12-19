@@ -70,6 +70,38 @@ class SignerExpiryTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(observer.session, bytes([4] * 32).hex())
 
+    def test_approval_requirement_arms_the_approval_retention_selector(self):
+        for required in (False, True):
+            with self.subTest(required=required), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                args, node, cp, mc = self.context(root)
+                args.unsigned_original_recovery = True
+                args.unsigned_workchain_originals = True
+                args.require_workchain_approval = required
+                (root / "intent-cleanup").mkdir()
+                wc = mc.parent / "wc/session-runtime.json"
+                wc.parent.mkdir()
+                wc.write_text(
+                    json.dumps(
+                        {"session": "wc", "shard_workchain": 0, "role": "validator"}
+                    )
+                )
+
+                def arm(directory, checked, control, pid, wc=wc):
+                    control.mkdir()
+                    (control / "arm.json").write_text(json.dumps({"runtime": str(wc)}))
+
+                with patch("publication_capture_arm.arm_capture", side_effect=arm):
+                    expiry.SignerExpiry(args, root, node, cp)
+                selector = (root / "intent-cleanup/selector").read_text().splitlines()
+                expected = [
+                    str(node["process"].pid),
+                    str(wc.parent / "finality-intents/outputs-v1"),
+                ]
+                if required:
+                    expected.append("approval")
+                self.assertEqual(selector, expected)
+
     def test_only_explicit_equal_weight_composition_can_expire_member5(self):
         args = self.args()
         profile = {"genesis_time": 1000, "activation_delay": 90}

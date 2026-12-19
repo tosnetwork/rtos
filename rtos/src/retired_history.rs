@@ -1,8 +1,16 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! Bounded history evidence independent of ordinary state/archive GC.
 //! Disk records are never authentication receipts. Every read repeats pinned
-//! proof verification. Automatic reclamation requires source AND node-debt
-//! ownership proofs and is deliberately not implemented here.
+//! proof verification.
+//!
+//! Reclamation: an anchor's manifest may be dropped once no source debt needs
+//! it (no pending record, interrupted temporary, unresolved intent or open
+//! masterchain Final closure in any namespace bound to it, and no namespace
+//! owner whose anchors are unknown), no repair lease protects it, and it lies
+//! strictly below the durable GC floor. Manifests are unlinked and the
+//! directory synced before any blob is deleted, and only blobs no remaining
+//! manifest references are deleted: a crash at any point can leave an orphan
+//! blob, which the next pass collects, but never a manifest whose blob is gone.
 use crate::{
     block_proof::{BlockProofStuff, VerifiedMasterchainState},
     boot::authenticate_recovered_state_evidence,
@@ -747,6 +755,163 @@ impl Store {
         }
         self.atomic_write(&format!("{}.json", anchor_name(&domain, &id)), &encoded)
     }
+
+    /// One reclamation pass under the store lock. `floor` is the durable GC
+    /// floor; without one nothing is dropped. `keep` decides, for an anchor of
+    /// this domain strictly below the floor, whether something still needs
+    /// it. Manifests of other domains are never dropped, and their blobs stay
+    /// referenced. Unknown entries abort the pass before any change.
+    fn reclaim(
+        &self,
+        domain: &Domain,
+        floor: Option<&BlockIdExt>,
+        keep: &mut dyn FnMut(&BlockIdExt, &[BlockIdExt]) -> Result<bool>,
+    ) -> Result<ReclaimReport> {
+        let mut manifests = Vec::new();
+        let mut blobs = Vec::new();
+        let mut temporaries = Vec::new();
+        let bound = self
+            .limits
+            .anchors
+            .saturating_mul(self.limits.proofs_per_anchor.saturating_add(3))
+            .saturating_add(1);
+        let mut entries = 0usize;
+        for entry in std::fs::read_dir(&self.root)? {
+            let entry = entry?;
+            entries = entries.saturating_add(1);
+            if entries > bound.saturating_add(16) {
+                fail!("Retained history store has too many entries to reclaim");
+            }
+            let name = entry.file_name();
+            let name = name.to_str().ok_or_else(|| error!("Non-UTF-8 retained history entry"))?;
+            if name == "owner.lock" {
+                continue;
+            }
+            if !entry.file_type()?.is_file() {
+                fail!("Unexpected retained history directory entry");
+            }
+            if let Some(stem) = name.strip_suffix(".tmp") {
+                // Only an interrupted atomic write leaves these; the lock
+                // excludes a writer in progress.
+                if !(stem.ends_with(".json") || stem.ends_with(".blob")) {
+                    fail!("Unexpected retained history temporary {name}");
+                }
+                temporaries.push(name.to_owned());
+            } else if let Some(stem) = name.strip_suffix(".json") {
+                manifests.push(stem.to_owned());
+            } else if let Some(stem) = name.strip_suffix(".blob") {
+                if stem.len() != 64 || !stem.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    fail!("Unexpected retained history blob name {name}");
+                }
+                blobs.push(stem.to_owned());
+            } else {
+                fail!("Unexpected retained history entry {name}");
+            }
+        }
+        // Decode every manifest before any change: an unreadable one could
+        // reference any blob.
+        let mut referenced = std::collections::BTreeSet::new();
+        let mut doomed = Vec::new();
+        let mut read_bytes = 0usize;
+        for stem in &manifests {
+            let path = self.root.join(format!("{stem}.json"));
+            let bytes = bounded_read(&path, 2 << 20)?;
+            read_bytes = read_bytes
+                .checked_add(bytes.len())
+                .ok_or_else(|| error!("History metadata budget overflow"))?;
+            if read_bytes > 16 << 20 {
+                fail!("History metadata exceeds reclamation budget");
+            }
+            let manifest = Self::decode_manifest(&bytes, None)?;
+            let id: BlockIdExt = manifest.id.parse()?;
+            if manifest.schema != SCHEMA
+                || *stem != anchor_name(&manifest.domain, &id)
+                || manifest.proofs.len() > self.limits.proofs_per_anchor
+            {
+                fail!("Invalid retained history manifest {stem}");
+            }
+            let references: Vec<&String> = std::iter::once(&manifest.state)
+                .chain(manifest.proofs.iter().map(|proof| &proof.blob))
+                .collect();
+            for hash in &references {
+                if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    fail!("Invalid history blob reference in {stem}");
+                }
+            }
+            let eligible = match floor {
+                Some(floor) => {
+                    manifest.domain == *domain
+                        && id.shard().is_masterchain_ext()
+                        && id.seq_no() < floor.seq_no()
+                        && {
+                            let proofs = manifest
+                                .proofs
+                                .iter()
+                                .map(|proof| proof.id.parse::<BlockIdExt>())
+                                .collect::<Result<Vec<_>>>()?;
+                            !keep(&id, &proofs)?
+                        }
+                }
+                None => false,
+            };
+            if eligible {
+                doomed.push(path);
+            } else {
+                referenced.extend(references.into_iter().cloned());
+            }
+        }
+        let mut report = ReclaimReport::default();
+        for path in &doomed {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            report.manifests = report.manifests.saturating_add(1);
+            reclaim_crash_point("manifest-unlinked");
+        }
+        // The unlinks must be durable before any blob they referenced goes.
+        File::open(&self.root)?.sync_all()?;
+        reclaim_crash_point("manifests-synced");
+        for hash in blobs.iter().filter(|hash| !referenced.contains(*hash)) {
+            match std::fs::remove_file(self.root.join(format!("{hash}.blob"))) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            report.blobs = report.blobs.saturating_add(1);
+            reclaim_crash_point("blob-unlinked");
+        }
+        for name in &temporaries {
+            match std::fs::remove_file(self.root.join(name)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            report.temporaries = report.temporaries.saturating_add(1);
+        }
+        File::open(&self.root)?.sync_all()?;
+        reclaim_crash_point("blobs-synced");
+        Ok(report)
+    }
+}
+
+/// What one reclamation pass removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReclaimReport {
+    pub manifests: usize,
+    pub blobs: usize,
+    pub temporaries: usize,
+}
+
+/// Test-only process exit at a named reclamation step, for crash injection
+/// from a child process. Production builds compile this to nothing.
+fn reclaim_crash_point(step: &str) {
+    #[cfg(test)]
+    if std::env::var("RTOS_HISTORY_RECLAIM_CRASH_CUT").as_deref() == Ok(step) {
+        std::process::exit(23);
+    }
+    let _ = step;
 }
 
 async fn owned_io<E: EngineOperations + ?Sized, T: Send + 'static>(
@@ -1382,8 +1547,8 @@ mod tests {
 mod publication_tests;
 
 /// Repeat real barriers for the exact already authenticated capsule dependency.
-/// Store admission holds its file lock; there is currently no capsule collector
-/// or same-ID replacement path. A future collector must consume repair leases.
+/// Store admission holds its file lock; there is no same-ID replacement path.
+/// Reclamation keeps every anchor whose state or proofs a repair lease protects.
 pub(crate) async fn sync_repair_capsule<E: EngineOperations + ?Sized>(
     engine: &E,
     id: &BlockIdExt,
@@ -1491,6 +1656,90 @@ pub(crate) fn sync_recovered_capsule(
     )
 }
 
+/// The durable validator-cleanup GC floor, only while the state keeper holds
+/// that same floor in custody. An uncertain or unset floor, or a key that
+/// disagrees with custody, yields none: reclaim nothing.
+fn durable_gc_floor(engine: &crate::engine::Engine) -> Result<Option<BlockIdExt>> {
+    use consensus_common::validator_cleanup::{decode_checkpoint, GC_FLOOR_KEY};
+    let Some((custody, _pin)) = engine.shard_states_keeper().cleanup_floor() else {
+        return Ok(None);
+    };
+    let Some(value) = engine.db().load_validator_state_key_bounded(GC_FLOOR_KEY, 256)? else {
+        return Ok(None);
+    };
+    let durable = decode_checkpoint(&value)
+        .ok_or_else(|| error!("Malformed validator-cleanup GC floor; reclamation refused"))?;
+    if durable != custody {
+        return Ok(None);
+    }
+    Ok(Some(durable))
+}
+
+#[cfg(test)]
+static RECLAIM_PASSES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, u64>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Completed reclamation passes over the store beneath `db_root`.
+#[cfg(test)]
+pub(crate) fn test_reclaim_passes(db_root: &Path) -> u64 {
+    RECLAIM_PASSES.lock().unwrap().get(&db_root.join("retired-history-v1")).copied().unwrap_or(0)
+}
+
+/// One reclamation pass, run from the GC floor service. Under the store lock
+/// it inventories source debt (holding every idle namespace for the pass) and
+/// drops the manifests that nothing needs any more, then their unreferenced
+/// blobs. Nothing is dropped without a durable floor in custody, while a
+/// repair authentication holds the deletion gate, or when the debt inventory
+/// is incomplete.
+pub(crate) async fn reclaim_capsules(engine: &Arc<crate::engine::Engine>) -> Result<ReclaimReport> {
+    let report = reclaim_capsules_once(engine).await?;
+    #[cfg(test)]
+    {
+        let counted = root(engine.as_ref())?;
+        let mut passes = RECLAIM_PASSES.lock().unwrap();
+        let count = passes.entry(counted).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+    Ok(report)
+}
+
+async fn reclaim_capsules_once(engine: &Arc<crate::engine::Engine>) -> Result<ReclaimReport> {
+    let path = root(engine.as_ref())?;
+    if !path.try_exists()? {
+        return Ok(ReclaimReport::default());
+    }
+    let Some(floor) = durable_gc_floor(engine)? else {
+        return Ok(ReclaimReport::default());
+    };
+    let domain = Domain::from_engine(engine.as_ref())?;
+    let protection = engine.db().repair_leases().protection().clone();
+    let catchains = PathBuf::from(engine.db_root_dir()?).join("catchains");
+    owned_io(engine.as_ref(), move || {
+        // A synchronous worker skips rather than waits behind authentication.
+        let Some(_deletion) = protection.try_deletion() else {
+            return Ok(ReclaimReport::default());
+        };
+        let store = Store::open(path, Limits::default())?;
+        let debts = simplex::finality_delivery::scan_history_debt_anchors(&catchains)?;
+        if let Some(reason) = debts.incomplete() {
+            log::info!("Retired history reclamation keeps every anchor: {reason}");
+            return Ok(ReclaimReport::default());
+        }
+        store.reclaim(&domain, Some(&floor), &mut |id, proofs| {
+            Ok(debts.retains(id)
+                || protection.state(id)
+                || protection.artifact(id)
+                || proofs.iter().any(|proof| protection.state(proof) || protection.artifact(proof)))
+        })
+    })
+    .await
+}
+
 #[cfg(test)]
 #[path = "retired_history_capsule_barrier_tests.rs"]
 mod capsule_barrier_tests;
+
+#[cfg(test)]
+#[path = "retired_history_reclaim_tests.rs"]
+mod reclaim_tests;
