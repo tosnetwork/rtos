@@ -60,7 +60,7 @@ use rtos_api::{
         },
         ton_node::{blockid::BlockId, zerostateidext::ZeroStateIdExt},
     },
-    AnyBoxedSerialize, IntoBoxed, TLObject,
+    AnyBoxedSerialize, BareSerialize, BoxedSerialize, Constructor, IntoBoxed, Serializer, TLObject,
 };
 use rtos_block::{
     error, fail, find_leaf, read_single_root_boc, write_boc, write_boc_multi, Account, AccountId,
@@ -208,6 +208,18 @@ fn reference_block_not_masterchain() -> anyhow::Error {
     transaction_query_error(-400, "reference block must belong to the masterchain")
 }
 
+/// A block id as the reference prints it (`BlockIdExt::to_str`).
+fn native_block_str(id: &BlockIdExt) -> String {
+    format!(
+        "({},{:016x},{}):{}:{}",
+        id.shard().workchain_id(),
+        id.shard().shard_prefix_with_tag(),
+        id.seq_no(),
+        hex::encode_upper(id.root_hash.as_slice()),
+        hex::encode_upper(id.file_hash.as_slice())
+    )
+}
+
 fn make_liteserver_error(code: i32, message: String) -> TLObject {
     ErrorEnum::LiteServer_Error(LSError { code, message: message.into() }).into_tl_object()
 }
@@ -324,6 +336,102 @@ fn make_shard_descr_proof(
 
     MerkleProof::create_by_usage_tree(mc_state_root, &usage)
         .map_err(|e| error!("create_by_usage_tree failed: {e}"))
+}
+
+/// The reference's shard lookup in a masterchain state
+/// (`ShardConfig::get_shard_hash_raw_from` after `extract_shard_hashes_dict`),
+/// reading through `usage` exactly the cells the reference loads, so the
+/// Merkle proof built from it holds the same cells: the state root, its
+/// extra, and for a valid workchain shard the dictionary path and the
+/// binary-tree path down to the leaf. Returns the leaf's tagged shard
+/// prefix, its descriptor and the leaf cell, or `None` when no shard matches.
+fn native_shard_lookup(
+    usage: &UsageTree,
+    workchain: i32,
+    shard: u64,
+    exact: bool,
+) -> Result<Option<(u64, rtos_block::ShardDescr, Cell)>> {
+    let state = ShardStateUnsplit::construct_from_cell(usage.root_cell())?;
+    let custom = state
+        .read_custom()?
+        .ok_or_else(|| error!("cannot extract ShardHashes from last mc state"))?;
+    if workchain == MASTERCHAIN_ID || shard == 0 {
+        return Ok(None);
+    }
+    let Some(value) = custom.shards().get_as_slice(&workchain)? else {
+        return Ok(None);
+    };
+    let mut cell = value.reference(0)?;
+    let mut z = shard;
+    let mut len = 63 - shard.trailing_zeros();
+    let mut m = u64::MAX;
+    loop {
+        let mut cs = SliceData::load_cell(cell.clone())?;
+        if cs.remaining_bits() == 0 {
+            return Ok(None);
+        }
+        if !cs.get_next_bit()? {
+            if len != 0 && exact {
+                return Ok(None);
+            }
+            let true_shard = (shard | m).wrapping_sub(m >> 1);
+            let descr = rtos_block::ShardDescr::construct_from(&mut cs)?;
+            return Ok(Some((true_shard, descr, cell)));
+        }
+        if len == 0 || cs.remaining_bits() != 0 || cs.remaining_references() != 2 {
+            return Ok(None);
+        }
+        cell = cs.reference(usize::from(z >> 63 == 1))?;
+        z <<= 1;
+        len -= 1;
+        m >>= 1;
+    }
+}
+
+/// liteServer.shardInfo as the reference writes it. When no shard matches,
+/// the reference sends the cleared invalid id (workchain `i32::MIN`, shard
+/// 0, seqno 0, zero hashes) as `shardblk`, which no `BlockIdExt` can hold.
+#[derive(Debug, Clone)]
+struct ShardInfoAnswer {
+    id: BlockIdExt,
+    shardblk: Option<BlockIdExt>,
+    shard_proof: Vec<u8>,
+    shard_descr: Vec<u8>,
+}
+
+impl BareSerialize for ShardInfoAnswer {
+    fn constructor(&self) -> u32 {
+        ShardInfo::constructor_const()
+    }
+    fn serialize_bare(&self, se: &mut Serializer) -> Result<()> {
+        se.write_bare::<BlockIdExt>(&self.id)?;
+        match &self.shardblk {
+            Some(id) => se.write_bare::<BlockIdExt>(id)?,
+            None => {
+                se.write_bare::<rtos_api::ton::int>(&i32::MIN)?;
+                se.write_bare::<rtos_api::ton::long>(&0)?;
+                se.write_bare::<rtos_api::ton::int>(&0)?;
+                se.write_bare::<UInt256>(&UInt256::default())?;
+                se.write_bare::<UInt256>(&UInt256::default())?;
+            }
+        }
+        se.write_bare::<rtos_api::ton::bytes>(&self.shard_proof)?;
+        se.write_bare::<rtos_api::ton::bytes>(&self.shard_descr)?;
+        Ok(())
+    }
+}
+
+impl BoxedSerialize for ShardInfoAnswer {
+    fn bare_object(&self) -> &dyn BareSerialize {
+        self
+    }
+}
+
+impl IntoBoxed for ShardInfoAnswer {
+    type Boxed = Self;
+    fn into_boxed(self) -> Self {
+        self
+    }
 }
 
 fn create_block_shards_proof(block_root: &Cell) -> Result<Vec<u8>> {
@@ -453,7 +561,7 @@ async fn resolve_account_state(
     let shard_root = shard_state_guard.state().root_cell().clone();
     let addr = account_address.clone();
     tokio::task::spawn_blocking(move || {
-        let usage_tree = UsageTree::with_params(shard_root.clone(), true);
+        let usage_tree = UsageTree::with_root(shard_root.clone());
         let state = ShardStateUnsplit::construct_from_cell(usage_tree.root_cell())?;
         let shard_account = state.read_accounts()?.account(&addr.address())?;
         let account_cell = shard_account.map(|acc| acc.account_cell());
@@ -567,7 +675,7 @@ fn list_transaction_metadata(
 }
 
 fn create_state_proof(block_root: &Cell) -> Result<MerkleProof> {
-    let usage_tree = UsageTree::with_params(block_root.clone(), true);
+    let usage_tree = UsageTree::with_root(block_root.clone());
     let block = Block::construct_from_cell(usage_tree.root_cell())?;
     let _info = visit_block_info(&block)?;
     MerkleProof::create_by_usage_tree(block_root, &usage_tree)
@@ -1111,7 +1219,7 @@ impl LiteServerQuerySubscriber {
 
         tokio::task::spawn_blocking(move || -> Result<RunMethodResult> {
             let account_usage = if mode.contains(RunSmcMethodMode::STATE_PROOF) {
-                Some(UsageTree::with_params(account_cell.clone(), true))
+                Some(UsageTree::with_root(account_cell.clone()))
             } else {
                 None
             };
@@ -1429,7 +1537,99 @@ impl LiteServerQuerySubscriber {
         known_block: BlockIdExt,
         target_block_opt: Option<BlockIdExt>,
     ) -> Result<PartialBlockProof> {
+        Self::check_block_proof_ends(engine, mode_raw, &known_block, target_block_opt.as_ref())
+            .await?;
         get_block_proof(engine, mode_raw, known_block, target_block_opt).await
+    }
+
+    /// The reference's checks on a proof chain's ends before it builds one
+    /// (`perform_getBlockProof`, `continue_getBlockProof`), with its errors:
+    /// both ends full masterchain ids, neither newer than the reference
+    /// block, and both known to the reference block's state.
+    async fn check_block_proof_ends(
+        engine: &Arc<dyn EngineOperations>,
+        mode: i32,
+        from: &BlockIdExt,
+        to: Option<&BlockIdExt>,
+    ) -> Result<()> {
+        let full_mc = |id: &BlockIdExt| id.shard().is_masterchain() && id.shard().is_full();
+        if !full_mc(from) {
+            return Err(transaction_query_error(
+                -400,
+                format!(
+                    "source block {} is not a valid masterchain block id",
+                    native_block_str(from)
+                ),
+            ));
+        }
+        let to = if mode & 1 != 0 { to } else { None };
+        if let Some(to) = to {
+            if !full_mc(to) {
+                return Err(transaction_query_error(
+                    -400,
+                    format!(
+                        "destination block {} is not a valid masterchain block id",
+                        native_block_str(to)
+                    ),
+                ));
+            }
+        }
+        let (to, base) = match to {
+            Some(to) if mode & 0x1000 != 0 => {
+                let base = if from.seq_no > to.seq_no { from.clone() } else { to.clone() };
+                (to.clone(), base)
+            }
+            Some(to) => {
+                (to.clone(), get_last_liteserver_state_block(engine).await?.as_ref().clone())
+            }
+            None if mode & 2 != 0 => {
+                let base = get_last_liteserver_state_block(engine).await?.as_ref().clone();
+                (base.clone(), base)
+            }
+            None => {
+                let to = engine
+                    .load_shard_client_mc_block_id()?
+                    .ok_or_else(|| error!("shard client mc block id is unknown"))?
+                    .as_ref()
+                    .clone();
+                let base = if from.seq_no > to.seq_no { from.clone() } else { to.clone() };
+                (to, base)
+            }
+        };
+        for id in [from, &to] {
+            if id.seq_no > base.seq_no {
+                return Err(transaction_query_error(
+                    -400,
+                    format!(
+                        "client knows block {} newer than the reference masterchain block {}",
+                        native_block_str(id),
+                        native_block_str(&base)
+                    ),
+                ));
+            }
+        }
+        let state = engine.load_state(&base).await?;
+        let prev_blocks = state.shard_state_extra()?.prev_blocks.clone();
+        let known = |id: &BlockIdExt| -> Result<bool> {
+            if id.seq_no == base.seq_no {
+                return Ok(id == &base);
+            }
+            Ok(prev_blocks.get(&id.seq_no)?.is_some_and(|entry| entry.master_block_id().1 == *id))
+        };
+        for (id, end) in [(from, "source"), (&to, "destination")] {
+            if !known(id)? {
+                return Err(transaction_query_error(
+                    -400,
+                    format!(
+                        "proof {end} masterchain block {} is unknown from the perspective of \
+                         reference block {}",
+                        native_block_str(id),
+                        native_block_str(&base)
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     async fn get_config_params(
@@ -1456,7 +1656,7 @@ impl LiteServerQuerySubscriber {
                 .ok_or_else(|| error!("no handle for {}", key_block_id))?;
             let block_data = engine.load_block_raw(&block_handle).await?;
             let block_root = read_single_root_boc(&block_data)?;
-            let usage = UsageTree::with_params(block_root.clone(), true);
+            let usage = UsageTree::with_root(block_root.clone());
             let block = Block::construct_from_cell(usage.root_cell())?;
             let extra = block
                 .read_extra()?
@@ -1470,7 +1670,7 @@ impl LiteServerQuerySubscriber {
         } else {
             let state_proof = Self::state_proof_for_config(engine, &id).await?;
             let state = engine.load_state(&id).await?;
-            let usage = UsageTree::with_params(state.root_cell().clone(), true);
+            let usage = UsageTree::with_root(state.root_cell().clone());
             let ss: ShardStateUnsplit = ShardStateUnsplit::construct_from_cell(usage.root_cell())?;
             let custom = ss
                 .read_custom()
@@ -1627,7 +1827,7 @@ impl LiteServerQuerySubscriber {
         let state_root = shard_state.root_cell().clone();
 
         tokio::task::spawn_blocking(move || {
-            let state_usage = UsageTree::with_params(state_root.clone(), true);
+            let state_usage = UsageTree::with_root(state_root.clone());
             let ss = ShardStateUnsplit::construct_from_cell(state_usage.root_cell())?;
             let out_msg_queue_info = ss.read_out_msg_queue_info()?;
             let dispatch_queue = out_msg_queue_info.extra().dispatch_queue();
@@ -1910,7 +2110,7 @@ impl LiteServerQuerySubscriber {
         let raw = engine.load_block_raw(&handle).await?;
         tokio::task::spawn_blocking(move || {
             let root = read_single_root_boc(&raw)?;
-            let usage = UsageTree::with_params(root.clone(), true);
+            let usage = UsageTree::with_root(root.clone());
             let blk = Block::construct_from_cell(usage.root_cell())?;
 
             let info = visit_block_info(&blk)?;
@@ -2039,76 +2239,43 @@ impl LiteServerQuerySubscriber {
         workchain: i32,
         shard: i64,
         exact: bool,
-    ) -> Result<ShardInfo> {
-        // The reference refuses an invalid workchain first with this
-        // message. It answers the untagged shard 0 as an unknown shard, an
-        // answer this server cannot build (no shard ident has prefix 0), so
-        // that shard gets the same refusal instead of a crash.
-        if workchain == i32::MIN || shard == 0 {
+    ) -> Result<ShardInfoAnswer> {
+        // The reference (`perform_getShardInfo`) refuses only an invalid
+        // workchain up front; any other shard, the untagged 0 and the
+        // masterchain included, is looked up and answered with a proof.
+        if workchain == i32::MIN {
             return Err(transaction_query_error(-400, "requested shard is invalid"));
         }
-        if !block_id.shard().is_masterchain() {
+        if !block_id.shard().is_masterchain()
+            || block_id.root_hash.is_zero()
+            || block_id.file_hash.is_zero()
+        {
             return Err(reference_block_not_masterchain());
         }
-        let target_shard = ShardIdent::with_tagged_prefix(workchain, shard as u64)?;
-        let wc = target_shard.workchain_id();
-        if wc != 0 && wc != -1 {
-            fail!("Invalid workchain {workchain}, only 0 and -1 are supported");
-        }
-
         let mc_state = engine.load_state(&block_id).await?;
+        let state_proof = state_header_proof(engine, &block_id).await?;
 
         tokio::task::spawn_blocking(move || {
-            let state_root = mc_state.root_cell();
-
-            let extra = mc_state
-                .shard_state_extra()
-                .map_err(|e| error!("shard_state_extra({block_id}) failed: {e}"))?;
-
-            let shard_hashes = extra.shards();
-            let found_record = if exact {
-                shard_hashes.get_shard(&target_shard)?
-            } else {
-                shard_hashes.find_shard(&target_shard)?
-            };
-
-            let (found_shard, shard_descr, found) = match found_record {
-                Some(record) => (record.shard().clone(), Some(record.descr().clone()), true),
-                None => (target_shard.clone(), None, false),
-            };
-
-            let combined_proof = if let Some(ref descr) = shard_descr {
-                make_shard_descr_proof(state_root, &found_shard, descr)?.write_to_bytes()?
-            } else {
-                Vec::new()
-            };
-            let (shardblk, shard_descr_bytes) = if found {
-                let top_block = if let Some(ref descr) = shard_descr {
-                    BlockIdExt {
-                        shard_id: found_shard,
+            let state_root = mc_state.root_cell().clone();
+            let usage = UsageTree::with_root(state_root.clone());
+            let found = native_shard_lookup(&usage, workchain, shard as u64, exact)?;
+            let shard_proof =
+                MerkleProof::create_by_usage_tree(&state_root, &usage)?.serialize()?;
+            let shard_proof = BocWriter::with_roots([state_proof, shard_proof])?.write_to_vec()?;
+            let (shardblk, shard_descr) = match found {
+                Some((true_shard, descr, leaf)) => {
+                    let leaf = usage.original_cell(leaf.repr_hash()).unwrap_or(leaf);
+                    let top = BlockIdExt {
+                        shard_id: ShardIdent::with_tagged_prefix(workchain, true_shard)?,
                         seq_no: descr.seq_no,
-                        root_hash: descr.root_hash.clone(),
-                        file_hash: descr.file_hash.clone(),
-                    }
-                } else {
-                    fail!("No shard descriptor found");
-                };
-                let descr_bytes = if let Some(ref descr) = shard_descr {
-                    descr.write_to_bytes()?
-                } else {
-                    vec![]
-                };
-                (top_block, descr_bytes)
-            } else {
-                (BlockIdExt::default(), vec![])
+                        root_hash: descr.root_hash,
+                        file_hash: descr.file_hash,
+                    };
+                    (Some(top), write_boc(&leaf)?)
+                }
+                None => (None, Vec::new()),
             };
-
-            Ok(ShardInfo {
-                id: block_id,
-                shardblk,
-                shard_proof: combined_proof,
-                shard_descr: shard_descr_bytes,
-            })
+            Ok(ShardInfoAnswer { id: block_id, shardblk, shard_proof, shard_descr })
         })
         .await?
     }
@@ -2272,6 +2439,10 @@ impl LiteServerQuerySubscriber {
         Ok(CurrentTime { now })
     }
 
+    /// The reference's `getValidatorStats`: up to `limit` (at most 1000)
+    /// block-creation counters of the masterchain state after
+    /// `start_after`, proven by the block-to-state proof and a Merkle proof
+    /// of the counters dictionary the traversal read.
     async fn get_validator_stats(
         engine: &Arc<dyn EngineOperations>,
         mode: i32,
@@ -2280,45 +2451,55 @@ impl LiteServerQuerySubscriber {
         start_after: Option<UInt256>,
         _modified_after: Option<i32>,
     ) -> Result<ValidatorStats> {
+        if limit <= 0 {
+            return Err(transaction_query_error(
+                -400,
+                "requested entry count limit must be positive",
+            ));
+        }
+        if mode & !7 != 0 {
+            return Err(transaction_query_error(-400, "unknown flags set in mode"));
+        }
+        if !id.shard().is_masterchain() || id.root_hash.is_zero() || id.file_hash.is_zero() {
+            return Err(reference_block_not_masterchain());
+        }
         let state_handle = engine.load_state(&id).await?;
+        let state_proof_cell = state_header_proof(engine, &id).await?;
         tokio::task::spawn_blocking(move || {
-            let mc_state = state_handle.shard_state_extra()?;
-            let config = mc_state.config();
-            let usage_tree = UsageTree::with_root(state_handle.root_cell().clone());
-
-            let validator_set = config.validator_set()?;
+            let state_root = state_handle.root_cell().clone();
+            let usage = UsageTree::with_root(state_root.clone());
+            let state = ShardStateUnsplit::construct_from_cell(usage.root_cell())?;
+            let counters = state
+                .read_custom()?
+                .and_then(|extra| extra.block_create_stats)
+                .map(|stats| stats.counters)
+                .ok_or_else(|| {
+                    transaction_query_error(-400, "cannot extract block create stats from mc state")
+                })?;
+            let limit = limit.min(1000);
+            let mut key = start_after.unwrap_or_default();
+            let mut allow_eq = (mode & 3) != 1;
             let mut count = 0;
-            for validator in validator_set.list() {
-                if count >= limit {
-                    break;
-                }
-
-                let pubkey = UInt256::from_slice(validator.public_key()?.as_slice());
-                if let Some(start) = &start_after {
-                    if &pubkey <= start {
-                        continue;
+            let mut complete = false;
+            while count < limit {
+                match counters.find_leaf(&key, true, allow_eq, false)? {
+                    Some((found, _stats)) => key = found,
+                    None => {
+                        complete = true;
+                        break;
                     }
                 }
+                allow_eq = false;
                 count += 1;
             }
-
-            let (state_proof, data_proof) = if (mode & 1) != 0 {
-                let state_proof_cell =
-                    MerkleProof::create_by_usage_tree(&state_handle.root_cell(), &usage_tree)?
-                        .serialize()?;
-                let state_proof = write_boc(&state_proof_cell)?;
-                (state_proof, Vec::new())
-            } else {
-                (Vec::new(), Vec::new())
-            };
-
+            let data_proof = MerkleProof::create_by_usage_tree(&state_root, &usage)?.serialize()?;
             Ok(ValidatorStats {
-                mode,
+                mode: mode & 0xff,
                 id,
                 count,
-                complete: (count < limit).into(),
-                state_proof,
-                data_proof,
+                complete: complete.into(),
+                state_proof: write_boc(&state_proof_cell)?,
+                data_proof: write_boc(&data_proof)?,
             })
         })
         .await?
@@ -2342,7 +2523,7 @@ impl LiteServerQuerySubscriber {
 
         tokio::task::spawn_blocking(move || {
             let root = read_single_root_boc(&raw)?;
-            let usage = UsageTree::with_params(root.clone(), false);
+            let usage = UsageTree::with_root(root.clone());
             let block = Block::construct_from_cell(usage.root_cell())?;
             let _info = visit_block_info(&block)?;
             let extra = block.read_extra()?;

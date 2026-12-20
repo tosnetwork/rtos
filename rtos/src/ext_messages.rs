@@ -824,6 +824,143 @@ pub fn check_external_message(data: &[u8], limits: ExtMsgLimits) -> Result<UInt2
     create_ext_message(data, limits).map(|(id, _)| id)
 }
 
+/// Refusal of a client-submitted external message whose size or bag-of-cells
+/// header already disqualifies it, worded as the reference node words it.
+///
+/// The reference checks the size against ConfigParam 43, then parses the bag
+/// header before reading any cell, and answers a client with the header
+/// parser's own message. A message whose header is sound gets `None`; its
+/// cells are then read by `create_ext_message`.
+pub fn native_ext_message_refusal(data: &[u8], limits: ExtMsgLimits) -> Option<String> {
+    let max_size = usize::try_from(limits.max_size).unwrap_or(usize::MAX);
+    if data.len() > max_size {
+        return Some("external message too large, rejecting".to_string());
+    }
+    let size_est = native_bag_size_estimate(data);
+    let present = data.len();
+    if size_est == 0 {
+        return Some("cannot deserialize bag-of-cells: invalid header, error 0".to_string());
+    }
+    if size_est < 0 {
+        return Some(format!(
+            "cannot deserialize bag-of-cells: not enough bytes ({present} present, {} required)",
+            size_est.unsigned_abs()
+        ));
+    }
+    if u64::try_from(present).map_or(true, |present| size_est.unsigned_abs() > present) {
+        return Some(format!(
+            "cannot deserialize bag-of-cells: not enough bytes ({present} present, {size_est} required)"
+        ));
+    }
+    if native_bag_root_count(data).map_or(false, |roots| roots > 1) {
+        return Some("Bag-of-cells has more root cells than expected".to_string());
+    }
+    None
+}
+
+const BOC_GENERIC_MAGIC: u32 = 0xb5ee_9c72;
+const BOC_IDX_MAGIC: u32 = 0x68ff_65f3;
+const BOC_IDX_CRC32C_MAGIC: u32 = 0xacc3_a728;
+
+fn read_be(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte))
+}
+
+/// The reference header parser's verdict on a bag of cells: the total size
+/// the header declares, 0 for an invalid header, or the negated number of
+/// bytes it needs before it can tell.
+fn native_bag_size_estimate(data: &[u8]) -> i64 {
+    let sz = data.len().min(0xffff);
+    if sz < 4 {
+        return -10;
+    }
+    let magic = read_be(&data[..4]) as u32;
+    if magic != BOC_GENERIC_MAGIC && magic != BOC_IDX_MAGIC && magic != BOC_IDX_CRC32C_MAGIC {
+        return 0;
+    }
+    if sz < 5 {
+        return -10;
+    }
+    let byte = data[4];
+    let (has_index, has_crc32c, has_cache_bits) = if magic == BOC_GENERIC_MAGIC {
+        (byte & 0x80 != 0, byte & 0x40 != 0, byte & 0x20 != 0)
+    } else {
+        (true, magic == BOC_IDX_CRC32C_MAGIC, false)
+    };
+    if has_cache_bits && !has_index {
+        return 0;
+    }
+    let ref_size = usize::from(byte & 7);
+    if !(1..=4).contains(&ref_size) {
+        return 0;
+    }
+    // ref_size <= 4 and the offset size <= 8 keep every quantity below small.
+    let ref_i = ref_size as i64;
+    if sz < 6 {
+        return -7 - 3 * ref_i;
+    }
+    let offset_size = usize::from(data[5]);
+    if !(1..=8).contains(&offset_size) {
+        return 0;
+    }
+    let roots_offset = 6 + 3 * ref_i + offset_size as i64;
+    let body = &data[6..sz];
+    if body.len() < ref_size {
+        return -roots_offset;
+    }
+    // The reference reads the counts into an int: a top bit set is negative.
+    let as_int = |bytes: &[u8]| read_be(bytes) as u32 as i32;
+    let cell_count = as_int(&body[..ref_size]);
+    if cell_count <= 0 {
+        return 0;
+    }
+    if body.len() < 2 * ref_size {
+        return -roots_offset;
+    }
+    let root_count = as_int(&body[ref_size..2 * ref_size]);
+    if root_count <= 0 {
+        return 0;
+    }
+    let cells = i64::from(cell_count);
+    let mut data_offset = roots_offset;
+    if magic == BOC_GENERIC_MAGIC {
+        data_offset += i64::from(root_count) * ref_i;
+    } else if root_count != 1 {
+        return 0;
+    }
+    if has_index {
+        data_offset += cells * offset_size as i64;
+    }
+    if body.len() < 3 * ref_size {
+        return -roots_offset;
+    }
+    let absent_count = as_int(&body[2 * ref_size..3 * ref_size]);
+    if absent_count < 0 || absent_count > cell_count {
+        return 0;
+    }
+    if body.len() < 3 * ref_size + offset_size {
+        return -roots_offset;
+    }
+    let data_size = read_be(&body[3 * ref_size..3 * ref_size + offset_size]);
+    let cells_u = cells.unsigned_abs();
+    if data_size > (cells_u << 10) || data_size > (1u64 << 40) {
+        return 0;
+    }
+    let min_data = cells_u.saturating_mul(2 + ref_size as u64).saturating_sub(ref_size as u64);
+    if data_size < min_data {
+        return 0;
+    }
+    // data_size <= 2^40 and data_offset is bounded by the 0xffff-byte header
+    // window times the 8-byte offset size, so the sum fits an i64.
+    data_offset.saturating_add(data_size as i64).saturating_add(if has_crc32c { 4 } else { 0 })
+}
+
+fn native_bag_root_count(data: &[u8]) -> Option<u64> {
+    let ref_size = usize::from(*data.get(4)? & 7);
+    let start = 6usize.checked_add(ref_size)?;
+    Some(read_be(data.get(start..start.checked_add(ref_size)?)?))
+}
+
 /// Parse an inbound external message under `limits`. The size is checked
 /// before decoding, and the BOC is read with at most one root, so a BOC
 /// that declares more is refused at its header before any root or cell is

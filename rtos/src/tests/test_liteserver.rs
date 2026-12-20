@@ -3657,6 +3657,7 @@ async fn send_message_admission_follows_the_last_applied_param43() -> Result<()>
 
     struct AdmittingEngine {
         state: Arc<ShardStateStuff>,
+        synced: bool,
         pooled: Mutex<usize>,
         broadcast: Mutex<usize>,
         #[cfg(feature = "telemetry")]
@@ -3669,7 +3670,7 @@ async fn send_message_admission_follows_the_last_applied_param43() -> Result<()>
             &self.telemetry
         }
         async fn check_sync(&self) -> Result<bool> {
-            Ok(true)
+            Ok(self.synced)
         }
         async fn load_last_applied_mc_state(&self) -> Result<Arc<ShardStateStuff>> {
             Ok(self.state.clone())
@@ -3696,6 +3697,7 @@ async fn send_message_admission_follows_the_last_applied_param43() -> Result<()>
     let send = |param43: Param43, body: Vec<u8>| async move {
         let engine = Arc::new(AdmittingEngine {
             state: authenticated_mc_state(param43)?,
+            synced: true,
             pooled: Mutex::new(0),
             broadcast: Mutex::new(0),
             #[cfg(feature = "telemetry")]
@@ -3743,6 +3745,43 @@ async fn send_message_admission_follows_the_last_applied_param43() -> Result<()>
     let (big, _) = external_message(22, 3, 200, true)?;
     assert_eq!(send(Param43::Absent, big.clone()).await?, refused);
     assert_eq!(send(Param43::Limits { max_size: 1 << 20, max_depth: 512 }, big).await?, (1, 1, 1));
+
+    // Out of sync, a malformed message still gets the reference's parse
+    // refusal (the reference has no sync gate at all); only a well-formed one
+    // meets the sync refusal. Neither is pooled nor broadcast.
+    let engine = Arc::new(AdmittingEngine {
+        state: authenticated_mc_state(Param43::Absent)?,
+        synced: false,
+        pooled: Mutex::new(0),
+        broadcast: Mutex::new(0),
+        #[cfg(feature = "telemetry")]
+        telemetry: Default::default(),
+    });
+    let refusal = |body: Vec<u8>| {
+        let engine = engine.clone();
+        async move {
+            let error = LiteServerQuerySubscriber::send_message(
+                &(engine as Arc<dyn EngineOperations>),
+                body,
+            )
+            .await
+            .expect_err("refused");
+            map_liteserver_error(&error)
+        }
+    };
+    assert_eq!(
+        refusal(vec![1, 2, 3]).await,
+        (
+            0,
+            "cannot apply external message to current state : cannot deserialize bag-of-cells: \
+             not enough bytes (3 present, 10 required)"
+                .to_string()
+        )
+    );
+    let (code, text) = refusal(message.clone()).await;
+    assert_eq!(code, 0);
+    assert!(text.ends_with("node is out of sync"), "{text}");
+    assert_eq!((*engine.pooled.lock().unwrap(), *engine.broadcast.lock().unwrap()), (0, 0));
     Ok(())
 }
 

@@ -699,3 +699,55 @@ fn test_external_messages_big_load() {
     assert!(count <= 100);
     assert!((n as u64) < limit * 3);
 }
+
+/// The reference node's refusal of a client message whose size or bag
+/// header is unusable. The 3-byte case is the reference's answer captured on
+/// the mixed network; the others follow its header parser rule by rule.
+#[test]
+fn test_native_ext_message_refusal_follows_the_reference_header_parser() {
+    let limits = ExtMsgLimits::default();
+    let refusal = |data: &[u8]| native_ext_message_refusal(data, limits);
+    let short = |present: usize, required: usize| {
+        Some(format!(
+            "cannot deserialize bag-of-cells: not enough bytes ({present} present, {required} required)"
+        ))
+    };
+    let invalid = Some("cannot deserialize bag-of-cells: invalid header, error 0".to_string());
+
+    assert_eq!(refusal(&[1, 2, 3]), short(3, 10));
+    assert_eq!(refusal(&[]), short(0, 10));
+    assert_eq!(refusal(&[0; 100]), invalid);
+    let magic = [0xb5, 0xee, 0x9c, 0x72];
+    assert_eq!(refusal(&magic), short(4, 10));
+    assert_eq!(refusal(&[&magic[..], &[0x01]].concat()), short(5, 10));
+    // ref size 1, offset size 1: the counts start after 6 bytes and the
+    // roots after 10.
+    assert_eq!(refusal(&[&magic[..], &[0x01, 0x01]].concat()), short(6, 10));
+    // ref size 0 and 5, offset size 0 and 9, cache bits without an index.
+    assert_eq!(refusal(&[&magic[..], &[0x00, 0x01]].concat()), invalid);
+    assert_eq!(refusal(&[&magic[..], &[0x05, 0x01]].concat()), invalid);
+    assert_eq!(refusal(&[&magic[..], &[0x01, 0x00]].concat()), invalid);
+    assert_eq!(refusal(&[&magic[..], &[0x01, 0x09]].concat()), invalid);
+    assert_eq!(refusal(&[&magic[..], &[0x21, 0x01]].concat()), invalid);
+    // Zero cells, zero roots, more absent cells than cells.
+    assert_eq!(refusal(&[&magic[..], &[0x01, 0x01, 0, 1, 0, 0]].concat()), invalid);
+    assert_eq!(refusal(&[&magic[..], &[0x01, 0x01, 1, 0, 0, 0]].concat()), invalid);
+    assert_eq!(refusal(&[&magic[..], &[0x01, 0x01, 1, 1, 2, 0]].concat()), invalid);
+    // A sound header that declares more bytes than were sent.
+    assert_eq!(refusal(&[&magic[..], &[0x01, 0x01, 1, 1, 0, 9, 0]].concat()), short(11, 20));
+
+    // The size limit comes first.
+    let oversized = vec![0u8; usize::try_from(limits.max_size).unwrap() + 1];
+    assert_eq!(refusal(&oversized), Some("external message too large, rejecting".to_string()));
+
+    // A complete bag with two roots.
+    let roots =
+        BocWriter::with_roots([0xfff1u32.serialize().unwrap(), 0xfff3u32.serialize().unwrap()])
+            .unwrap()
+            .write_to_vec()
+            .unwrap();
+    assert_eq!(refusal(&roots), Some("Bag-of-cells has more root cells than expected".to_string()));
+
+    // A sound one-root bag passes to the cell reader.
+    assert_eq!(refusal(&write_boc(&0xfff1u32.serialize().unwrap()).unwrap()), None);
+}
