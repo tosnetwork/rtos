@@ -143,9 +143,15 @@ class Corpus:
     async def wait_lt(self, address, previous, label):
         async with asyncio.timeout_at(self.deadline):
             while True:
-                lt = await self.last_lt(address)
+                state = await self.state(address)
+                tx = state.last_transaction_id
+                lt = 0 if tx is None else tx.lt
                 if lt > previous:
                     return lt
+                # A deleted account reads as absent (balance -1, lt 0): its
+                # last transaction was the one that destroyed it.
+                if previous > 0 and lt == 0 and state.balance < 0:
+                    return "deleted"
                 await asyncio.sleep(0.2)
 
     async def now(self):
@@ -181,6 +187,7 @@ class Corpus:
 
     def record(self, step):
         step["index"] = len(self.steps)
+        step["recorded_at_unix"] = time.time()
         self.steps.append(step)
         write(self.root / "steps.json", {"steps": self.steps, "accounts": self.accounts})
 

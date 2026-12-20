@@ -29,7 +29,7 @@ mod txn_phases;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use rtos_block::{
     base64_encode, read_single_root_boc, sha256_digest, write_boc, Account, Block, Cell,
-    ConfigParams, Deserializable, HashmapAugType, Serializable, ShardAccount, SliceData,
+    ConfigParams, Deserializable, HashmapAugType, Message, Serializable, ShardAccount, SliceData,
     Transaction, TransactionDescr, TransactionTickTock, UInt256,
 };
 use serde_json::{json, Map, Value};
@@ -167,11 +167,17 @@ fn replay() -> Result<()> {
             context.insert("now".into(), Value::from(info.gen_utime()));
             context.insert("lt".into(), Value::from(lt));
             context.insert("rand_seed".into(), Value::from(seed.clone()));
+            let mut inbound = Value::Null;
             let kind = match transaction.read_description()? {
                 TransactionDescr::Ordinary(_) => {
                     let message = transaction
                         .in_msg_cell()
                         .ok_or_else(|| anyhow!("ordinary without message"))?;
+                    let header = Message::construct_from_cell(message.clone())?;
+                    inbound = match header.int_header() {
+                        Some(int) => json!({"kind": "internal", "bounced": int.bounced}),
+                        None => json!({"kind": "external"}),
+                    };
                     context.insert("message".into(), inline(&message)?);
                     block_has_ordinary = true;
                     "ordinary"
@@ -219,6 +225,7 @@ fn replay() -> Result<()> {
                 },
                 "block": {"seqno": seqno, "key_block": info.key_block(), "kind": kind},
                 "account": key,
+                "inbound": inbound,
                 "phases": txn_phases::phases(&cell)?,
             }));
         }
