@@ -37,15 +37,22 @@ use std::{
 include!("../../common/src/config.rs");
 include!("../../common/src/test.rs");
 
-#[cfg(feature = "debug")]
-const IP_ADDR1: &str = "127.0.0.1:5191";
-#[cfg(not(feature = "debug"))]
-const IP_ADDR1: &str = "127.0.0.1:4191";
-#[cfg(feature = "debug")]
-const IP_ADDR2: &str = "127.0.0.1:5192";
-#[cfg(not(feature = "debug"))]
-const IP_ADDR2: &str = "127.0.0.1:4192";
-const IP_ADDRX: &str = "1.2.3.4:4191";
+/// A loopback address with a port the OS just handed out, so tests of this
+/// binary and of other binaries never contend for one fixed port.
+fn local_address() -> String {
+    format!("127.0.0.1:{}", free_udp_port())
+}
+
+fn free_udp_port() -> u16 {
+    std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// Upper bound for one delivery; a lost packet fails the test, never hangs it.
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn delivered(ping: &Arc<tokio::sync::Barrier>) {
+    tokio::time::timeout(DELIVERY_TIMEOUT, ping.wait()).await.expect("delivery timed out");
+}
 
 pub const MOCK_MESSAGE: &[u8] = &[5, 6, 7, 8, 12, 9];
 pub const MOCK_BIG_MESSAGE: [u8; 4196] = [0x55; 4196];
@@ -128,7 +135,8 @@ async fn init_node(
     ping: &Arc<tokio::sync::Barrier>,
     drop: Option<Arc<AtomicBool>>,
 ) -> Arc<AdnlNode> {
-    let config = get_adnl_config("adnl", ip, vec![KEY_TAG], true).await.unwrap();
+    // Built in memory: no config file is written beside the build output.
+    let (_, config) = generate_adnl_configs(ip, vec![KEY_TAG], Some(ip.parse().unwrap())).unwrap();
     let node = AdnlNode::with_config(config).await.unwrap();
     node.start_over_udp(vec![Arc::new(Mockup::with_params(ping.clone(), drop))]).await.unwrap();
     node
@@ -170,7 +178,7 @@ async fn test_address(
     if expect_ok {
         let peers = AdnlPeers::with_keys(src.id().clone(), peer);
         node1.send_custom(&get_tagged_slice(&MOCK_MESSAGE), &peers).await.unwrap();
-        ping.wait().await;
+        delivered(ping).await;
     } else {
         let node_clone = node1.clone();
         let ping_clone = ping.clone();
@@ -180,7 +188,7 @@ async fn test_address(
             ping_clone.wait().await;
         });
         tokio::time::sleep(Duration::from_millis(500)).await;
-        ping.wait().await;
+        delivered(ping).await;
     }
 }
 
@@ -188,19 +196,20 @@ async fn test_address(
 fn node_address_change() {
     let rt = init_test();
     let ping = Arc::new(tokio::sync::Barrier::new(2));
+    let (ip1, ip2) = (local_address(), local_address());
     rt.block_on(async move {
-        let node1 = init_node(IP_ADDR1, &ping, None).await;
-        let node2 = init_node(IP_ADDR2, &ping, None).await;
+        let node1 = init_node(&ip1, &ping, None).await;
+        let node2 = init_node(&ip2, &ping, None).await;
         let mut version = Version::get();
         // Ensure that channel establishment passed over to avoid correct IP restore
-        test_address(IP_ADDR2, version, &node1, &node2, &ping, true).await;
-        test_address(IP_ADDR2, version, &node1, &node2, &ping, true).await;
+        test_address(&ip2, version, &node1, &node2, &ping, true).await;
+        test_address(&ip2, version, &node1, &node2, &ping, true).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         for _ in 0..5 {
             version += 1;
             test_address("1.2.3.4:1000", version, &node1, &node2, &ping, false).await;
             version += 1;
-            test_address(IP_ADDR2, version, &node1, &node2, &ping, true).await;
+            test_address(&ip2, version, &node1, &node2, &ping, true).await;
         }
         node1.stop().await;
         node2.stop().await;
@@ -212,7 +221,9 @@ fn node_loopback() {
     let rt = init_test();
     let ping = Arc::new(tokio::sync::Barrier::new(2));
     rt.block_on(async move {
-        let node = init_node(IP_ADDRX, &ping, None).await;
+        // The node listens on the wildcard address; the advertised address is
+        // unreachable on purpose, so only loopback delivery can succeed.
+        let node = init_node(&format!("1.2.3.4:{}", free_udp_port()), &ping, None).await;
         let peers = AdnlPeers::with_keys(
             node.key_by_tag(KEY_TAG).unwrap().id().clone(),
             node.key_by_tag(KEY_TAG).unwrap().id().clone(),
@@ -292,20 +303,21 @@ fn node_versioning() {
 fn node_options() {
     let rt = init_test();
     let ping = Arc::new(tokio::sync::Barrier::new(2));
+    let (ip1, ip2) = (local_address(), local_address());
     rt.block_on(async move {
-        let node1 = init_node(IP_ADDR1, &ping, None).await;
+        let node1 = init_node(&ip1, &ping, None).await;
         node1.set_options(AdnlNode::OPTION_FORCE_COMPRESSION | AdnlNode::OPTION_FORCE_VERSIONING);
-        let node2 = init_node(IP_ADDR2, &ping, None).await;
+        let node2 = init_node(&ip2, &ping, None).await;
         node1.set_options(AdnlNode::OPTION_FORCE_COMPRESSION | AdnlNode::OPTION_FORCE_VERSIONING);
         let mut version = Version::get();
         // Ensure that channel establishment passed over to avoid correct IP restore
-        test_address(IP_ADDR2, version, &node1, &node2, &ping, true).await;
+        test_address(&ip2, version, &node1, &node2, &ping, true).await;
         version += 1;
-        test_address(IP_ADDR2, version, &node1, &node2, &ping, true).await;
+        test_address(&ip2, version, &node1, &node2, &ping, true).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         for _ in 0..5 {
             version += 1;
-            test_address(IP_ADDR2, version, &node1, &node2, &ping, true).await;
+            test_address(&ip2, version, &node1, &node2, &ping, true).await;
         }
         node1.stop().await;
         node2.stop().await;
@@ -316,9 +328,10 @@ fn node_options() {
 fn node_async_query() {
     let rt = init_test();
     let ping = Arc::new(tokio::sync::Barrier::new(2));
+    let (ip1, ip2) = (local_address(), local_address());
     rt.block_on(async move {
-        let node1 = init_node(IP_ADDR1, &ping, None).await;
-        let node2 = init_node(IP_ADDR2, &ping, None).await;
+        let node1 = init_node(&ip1, &ping, None).await;
+        let node2 = init_node(&ip2, &ping, None).await;
         let peer1 = node2
             .add_peer(
                 node2.key_by_tag(KEY_TAG).unwrap().id(),

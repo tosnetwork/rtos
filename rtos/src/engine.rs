@@ -4010,6 +4010,10 @@ fn proc_status_logger(engine: Arc<Engine>) -> Result<tokio::task::AbortHandle> {
 }
 
 #[cfg(feature = "telemetry")]
+/// Interval of jemalloc statistics sampling; divides the telemetry print interval.
+const JEMALLOC_SAMPLE_MS: u64 = 5_000;
+const _: () = assert!((Engine::TIMEOUT_TELEMETRY_SEC * 1000).is_multiple_of(JEMALLOC_SAMPLE_MS));
+
 fn telemetry_logger(engine: Arc<Engine>) -> Result<tokio::task::AbortHandle> {
     let tasks = engine.background_tasks.clone();
     tasks.spawn_cancelable("telemetry sampler", async move {
@@ -4021,12 +4025,15 @@ fn telemetry_logger(engine: Arc<Engine>) -> Result<tokio::task::AbortHandle> {
                 unsafe { tikv_jemalloc_ctl::raw::read(b"opt.muzzy_decay_ms\0") }.unwrap_or(-1);
             let bg: bool = unsafe { tikv_jemalloc_ctl::raw::read(b"opt.background_thread\0") }
                 .unwrap_or(false);
+            let narenas: u32 =
+                unsafe { tikv_jemalloc_ctl::raw::read(b"opt.narenas\0") }.unwrap_or(0);
             log::info!(
-                "jemalloc opts: dirty_decay_ms={dirty} muzzy_decay_ms={muzzy} background_thread={bg}"
+                "jemalloc opts: dirty_decay_ms={dirty} muzzy_decay_ms={muzzy} \
+                background_thread={bg} narenas={narenas}"
             );
         }
-        let mut elapsed = 0;
-        let millis = 500;
+        let mut elapsed: u64 = 0;
+        let millis: u64 = 500;
         loop {
             tokio::time::sleep(Duration::from_millis(millis)).await;
 
@@ -4062,8 +4069,12 @@ fn telemetry_logger(engine: Arc<Engine>) -> Result<tokio::task::AbortHandle> {
                 .engine_telemetry
                 .arena_bytes_mb
                 .update(Cell::arena_bytes_total() / (1024 * 1024));
+            // Advancing the jemalloc epoch refreshes every arena's statistics,
+            // which costs measurable CPU on hosts with many arenas. The figures
+            // are only printed every TIMEOUT_TELEMETRY_SEC, so sample them every
+            // few seconds, on the tick that prints among others.
             #[cfg(all(feature = "jemalloc", not(target_os = "windows")))]
-            {
+            if elapsed.saturating_add(millis).is_multiple_of(JEMALLOC_SAMPLE_MS) {
                 // jemalloc stats are snapshot-based; advance epoch before reading.
                 let _ = tikv_jemalloc_ctl::epoch::advance();
                 let mb = |b: usize| (b / (1024 * 1024)) as u64;

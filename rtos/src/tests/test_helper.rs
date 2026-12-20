@@ -614,12 +614,19 @@ impl TestEngine {
         if let Some(res_path) = &res_path {
             std::fs::create_dir_all(res_path).ok();
         }
-        let db_config = InternalDbConfig { db_directory: db_dir.to_string(), ..Default::default() };
         #[cfg(feature = "telemetry")]
         let telemetry = create_engine_telemetry();
         let allocated = create_engine_allocated();
-        let db = Arc::new(
-            InternalDb::with_update(
+        // A test that reopens a directory in the same process can get there
+        // while the previous engine's last database owner, such as a storage
+        // worker thread, is still dropping it. A node opens its database once
+        // per process; here the open waits for that release, as database
+        // destruction does, instead of failing on the busy reservation.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let db = loop {
+            let db_config =
+                InternalDbConfig { db_directory: db_dir.to_string(), ..Default::default() };
+            match InternalDb::with_update(
                 db_config,
                 false,
                 false,
@@ -633,8 +640,18 @@ impl TestEngine {
                 telemetry.clone(),
                 allocated.clone(),
             )
-            .await?,
-        );
+            .await
+            {
+                Ok(db) => break Arc::new(db),
+                Err(error)
+                    if storage::db::is_provider_reservation_busy(&error)
+                        && std::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let shard_blocks = db.load_all_top_shard_blocks().unwrap_or_default();
         let last_mc_seqno =
             db.load_full_node_state(LAST_APPLIED_MC_BLOCK)?.map(|id| id.seq_no).unwrap_or_default();

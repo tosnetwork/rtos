@@ -59,7 +59,10 @@ use rtos_executor::{
     BlockchainConfig, ExecuteParams, OrdinaryTransactionExecutor, TickTockTransactionExecutor,
     TransactionExecutor,
 };
-use rtos_vm::smart_contract_info::PrevBlocksInfo;
+use rtos_vm::{
+    smart_contract_info::{PrevBlocksInfo, SmartContractInfo},
+    stack::StackItem,
+};
 use std::{
     cmp::{max, min},
     collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
@@ -839,6 +842,24 @@ impl CollatorData {
     }
 }
 
+/// The c7 previous-blocks tuple of a collation's masterchain state, resolved
+/// on a blocking thread while the collator prepares the rest of the block.
+struct PrevBlocksTask(tokio::task::JoinHandle<PrevBlocksInfo>);
+
+impl PrevBlocksTask {
+    fn spawn(mc_data: &McData) -> Result<Self> {
+        let raw = PrevBlocksInfo::Raw(
+            mc_data.last_mc_block_id(),
+            mc_data.state.shard_state_extra()?.prev_blocks.clone(),
+        );
+        Ok(Self(tokio::task::spawn_blocking(move || raw.resolve())))
+    }
+
+    async fn join(self) -> Result<PrevBlocksInfo> {
+        self.0.await.map_err(|err| error!("previous blocks info task failed: {err}"))
+    }
+}
+
 type MessageSender = tokio::sync::mpsc::UnboundedSender<(Arc<AsyncMessage>, Option<MsgMetadata>)>;
 struct ExecutionManager {
     changed_accounts: BTreeMap<
@@ -868,10 +889,35 @@ struct ExecutionManager {
     debug: bool,
     lt_compatible: bool,
     config: BlockchainConfig,
+    // c7 parameters 13 and 14 are the same for every transaction of the
+    // block, so they are built once, as the reference collator does.
     prev_blocks_info: PrevBlocksInfo,
+    unpacked_config: StackItem,
     engine: Arc<dyn EngineOperations>,
     cancel_ext: tokio_util::sync::CancellationToken,
     stop_flag: tokio_util::sync::CancellationToken,
+}
+
+/// Root hash of the last configuration [`config_data_valid`] accepted.
+static LAST_VALID_CONFIG: std::sync::Mutex<Option<UInt256>> = std::sync::Mutex::new(None);
+
+/// `valid_config_data(true, None)`, remembering the last configuration found
+/// valid. The configuration contract runs in every masterchain block, so its
+/// data is almost always the configuration checked the block before; the
+/// result depends on that data only. An invalid configuration is checked,
+/// and refused, every time.
+pub(crate) fn config_data_valid(config: &ConfigParams) -> Result<bool> {
+    let root = config.root().map(|root| root.repr_hash().clone());
+    if root.is_some() && LAST_VALID_CONFIG.lock().map(|last| *last == root).unwrap_or(false) {
+        return Ok(true);
+    }
+    let valid = config.valid_config_data(true, None)?;
+    if valid && root.is_some() {
+        if let Ok(mut last) = LAST_VALID_CONFIG.lock() {
+            *last = root;
+        }
+    }
+    Ok(valid)
 }
 
 impl ExecutionManager {
@@ -881,6 +927,7 @@ impl ExecutionManager {
         start_lt: u64,
         seed_block: UInt256,
         mc_data: &McData,
+        prev_blocks_info: PrevBlocksInfo,
         config: BlockchainConfig,
         max_collate_threads: usize,
         collated_block_descr: Arc<String>,
@@ -891,6 +938,7 @@ impl ExecutionManager {
     ) -> Result<Self> {
         log::trace!("{}: ExecutionManager::new", collated_block_descr);
         let (wait_tr, receive_tr) = Wait::new();
+        let unpacked_config = SmartContractInfo::unpacked_config(config.raw_config(), gen_utime);
         Ok(Self {
             changed_accounts: BTreeMap::new(),
             receive_tr,
@@ -907,10 +955,8 @@ impl ExecutionManager {
             collated_block_descr,
             debug,
             lt_compatible,
-            prev_blocks_info: PrevBlocksInfo::Raw(
-                mc_data.last_mc_block_id(),
-                mc_data.state.shard_state_extra()?.prev_blocks.clone(),
-            ),
+            prev_blocks_info,
+            unpacked_config,
             engine,
             cancel_ext,
             stop_flag,
@@ -1002,6 +1048,7 @@ impl ExecutionManager {
         let max_lt = self.max_lt.clone();
         let libraries = self.libraries.clone().inner();
         let prev_blocks_info = self.prev_blocks_info.clone();
+        let unpacked_config = self.unpacked_config.clone();
         let (sender, mut receiver) =
             tokio::sync::mpsc::unbounded_channel::<(Arc<AsyncMessage>, Option<MsgMetadata>)>();
         let engine = self.engine.clone();
@@ -1105,6 +1152,7 @@ impl ExecutionManager {
                     seed_block: seed_block.clone(),
                     debug,
                     prev_blocks_info: prev_blocks_info.clone(),
+                    unpacked_config: Some(unpacked_config.clone()),
                     ..ExecuteParams::default()
                 };
                 let new_msg1 = new_msg.clone();
@@ -1548,7 +1596,11 @@ impl Collator {
             validator_set,
             collated_block_descr,
             collator_settings,
-            debug: true,
+            // The reference collator runs contracts without a VM log. With
+            // tracing on, every instruction and stack is formatted into the
+            // node log (behind one process-wide lock) whenever the `tvm`
+            // target is enabled, which dominated masterchain collation time.
+            debug: false,
             rand_seed,
             started: tokio::time::Instant::now(),
             #[cfg(test)]
@@ -1597,8 +1649,9 @@ impl Collator {
 
             let mc_data;
             let prev_data;
+            let prev_blocks_info;
             // unpack state, perform some checkes, import masterchain and shards blocks
-            (mc_data, prev_data, collator_data) =
+            (mc_data, prev_data, collator_data, prev_blocks_info) =
                 self.prepare_data(imported_data, error_attempt).await.inspect_err(|e| {
                     log::warn!(
                         "{}: COLLATION FAILED: TIME: {}ms prepare_data: {:?}",
@@ -1609,7 +1662,8 @@ impl Collator {
                 })?;
 
             // load messages and process them to produce block candidate
-            let result = self.do_collate(&mc_data, &prev_data, &mut collator_data).await;
+            let result =
+                self.do_collate(&mc_data, &prev_data, &mut collator_data, prev_blocks_info).await;
             duration = attempt_started.elapsed().as_millis() as u32;
             match result {
                 Err(err) => {
@@ -1820,7 +1874,7 @@ impl Collator {
         &self,
         mut imported_data: ImportedData,
         error_attempt: u32,
-    ) -> Result<(McData, PrevData, CollatorData)> {
+    ) -> Result<(McData, PrevData, CollatorData, PrevBlocksTask)> {
         log::trace!("{}: prepare_data", self.collated_block_descr);
 
         self.check_stop_flag()?;
@@ -1831,6 +1885,7 @@ impl Collator {
         CHECK!(imported_data.mc_state.block_id(), inited);
 
         let mc_data = self.unpack_last_mc_state(imported_data.mc_state)?;
+        let prev_blocks_info = PrevBlocksTask::spawn(&mc_data)?;
         let state_root = self.unpack_last_state(&mc_data, &imported_data.prev_states)?;
         let _pure_states = imported_data.prev_states.clone();
         let usage_tree =
@@ -1918,7 +1973,7 @@ impl Collator {
 
         collator_data.prev_stuff = Some(BlkPrevInfo::new(imported_data.prev_ext_blocks_refs)?);
 
-        Ok((mc_data, prev_data, collator_data))
+        Ok((mc_data, prev_data, collator_data, prev_blocks_info))
     }
 
     async fn do_collate(
@@ -1926,6 +1981,7 @@ impl Collator {
         mc_data: &McData,
         prev_data: &PrevData,
         collator_data: &mut CollatorData,
+        prev_blocks_info: PrevBlocksTask,
     ) -> Result<Option<(CollateResult, ExecutionManager)>> {
         log::debug!("{}: do_collate", self.collated_block_descr);
 
@@ -2007,6 +2063,7 @@ impl Collator {
             collator_data.start_lt()?,
             self.rand_seed.clone(),
             mc_data,
+            prev_blocks_info.join().await?,
             collator_data.config.clone(),
             max_collate_threads,
             self.collated_block_descr.clone(),
@@ -4701,7 +4758,7 @@ impl Collator {
         let state_extra = prev_data.state().shard_state_extra()?;
         let old_config = state_extra.config();
         let (config, is_key_block) = if let Some(new_config) = new_config_opt {
-            if !new_config.valid_config_data(true, None)? {
+            if !config_data_valid(&new_config)? {
                 fail!(
                     "configuration smart contract {:x} \
                     contains an invalid configuration in its data",

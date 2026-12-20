@@ -26,7 +26,7 @@ use std::{thread::sleep, time::Duration};
 
 #[cfg(feature = "client")]
 const ADNL_CLIENT_CONFIG: &str = r#"{
-    "server_address": "127.0.0.1:4924",
+    "server_address": "127.0.0.1:0",
     "server_key": {
         "type_id": 1209251014,
         "pub_key": "BBKmgGAxz4ZofRgMO2qhYt+K1bGlGeowukPONVAkOcU="
@@ -35,7 +35,7 @@ const ADNL_CLIENT_CONFIG: &str = r#"{
 
 #[cfg(feature = "server")]
 const ADNL_SERVER_CONFIG: &str = r#"{
-    "address": "0.0.0.0:4924", 
+    "address": "127.0.0.1:0",
     "clients": {
         "any": null
     },
@@ -51,9 +51,22 @@ async fn request_server(client: &mut AdnlClient) -> Result<()> {
     Ok(())
 }
 
+/// Client configuration aimed at `endpoint`. Every server in this file listens
+/// on a port the OS assigns, so tests never contend for one fixed port.
+#[cfg(feature = "client")]
+fn client_config_for(config: &str, endpoint: std::net::SocketAddr) -> String {
+    let mut config: serde_json::Value = serde_json::from_str(config).unwrap();
+    config["server_address"] = endpoint.to_string().into();
+    config.to_string()
+}
+
 #[cfg(all(feature = "client", feature = "server"))]
-fn init_client(config: &str, rt: &mut tokio::runtime::Runtime) -> AdnlClient {
-    let (_, config) = AdnlClientConfig::from_json(config).unwrap();
+fn init_client(
+    config: &str,
+    endpoint: std::net::SocketAddr,
+    rt: &mut tokio::runtime::Runtime,
+) -> AdnlClient {
+    let (_, config) = AdnlClientConfig::from_json(&client_config_for(config, endpoint)).unwrap();
     rt.block_on(AdnlClient::connect(&config)).unwrap()
 }
 
@@ -64,7 +77,7 @@ fn init_client_server_test(
 ) -> (tokio::runtime::Runtime, AdnlServer, AdnlClient) {
     let mut rt = init_test();
     let sv = init_server(server, &mut rt);
-    let cl = init_client(client, &mut rt);
+    let cl = init_client(client, sv.local_addr(), &mut rt);
     (rt, sv, cl)
 }
 
@@ -95,7 +108,10 @@ fn tcp_no_client() {
 #[cfg(feature = "client")]
 #[test]
 fn tcp_no_server() {
-    let (_, config) = AdnlClientConfig::from_json(ADNL_CLIENT_CONFIG).unwrap();
+    // A port that was just free: nothing listens there.
+    let endpoint = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let (_, config) =
+        AdnlClientConfig::from_json(&client_config_for(ADNL_CLIENT_CONFIG, endpoint)).unwrap();
     let start = Instant::now();
     let rt = init_test();
     assert!(rt.block_on(AdnlClient::connect(&config)).is_err());
@@ -172,7 +188,8 @@ fn tcp_connections_are_bounded_per_source() {
     rt.block_on(async {
         let mut server_config: serde_json::Value =
             serde_json::from_str(ADNL_SERVER_CONFIG).unwrap();
-        server_config["address"] = "0.0.0.0:4931".into();
+        // The wildcard address, so a second loopback source can connect.
+        server_config["address"] = "0.0.0.0:0".into();
         let server = AdnlServer::listen(
             AdnlServerConfig::from_json(&server_config.to_string()).unwrap(),
             vec![],
@@ -182,10 +199,11 @@ fn tcp_connections_are_bounded_per_source() {
         .await
         .unwrap();
         let share = AdnlServer::MAX_CONNECTIONS_PER_SOURCE;
+        let port = server.local_addr().port();
         let connect = |ip: &'static str| async move {
             let socket = tokio::net::TcpSocket::new_v4().unwrap();
             socket.bind(format!("{ip}:0").parse().unwrap()).unwrap();
-            socket.connect("127.0.0.1:4931".parse().unwrap()).await.unwrap()
+            socket.connect(std::net::SocketAddr::from(([127, 0, 0, 1], port))).await.unwrap()
         };
         let mut held = Vec::new();
         for _ in 0..share {
