@@ -34,6 +34,9 @@ pub enum AccessType {
     Secondary(PathBuf),
 }
 
+/// Background compaction and flush jobs of one database, as in the reference
+/// node (four compactions and two flushes).
+const ROCKSDB_MAX_BACKGROUND_JOBS: i32 = 6;
 pub const LAST_UNNEEDED_KEY_BLOCK: &str = "LastUnneededKeyBlockId"; // Latest key block we can delete in archives GC
 pub const NODE_STATE_DB_NAME: &str = "node_state_db";
 pub const NODE_DB_NAME: &str = "db";
@@ -275,14 +278,13 @@ impl RocksDb {
         // If true, the database will be created if it is missing.
         options.create_if_missing(true);
 
-        // By default, RocksDB uses only one background thread for flush and
-        // compaction. Calling this function will set it up such that total of
-        // `total_threads` is used. Good value for `total_threads` is the number of
-        // cores.
-        let num_cpus = std::thread::available_parallelism().unwrap().get();
-        options.set_max_subcompactions(std::cmp::max(num_cpus as u32 / 2, 1));
-        options.set_max_background_jobs(std::cmp::max(num_cpus as i32 / 2, 2));
-        options.increase_parallelism(num_cpus as i32);
+        // Background work is bounded as in the reference node (four
+        // compactions and two flushes), not scaled with the host's cores: the
+        // background thread pools are process-wide, and on many-core hosts a
+        // per-core pool added hundreds of mostly idle threads, each with its
+        // own stack and allocator caches. RocksDB grows its pools to these
+        // limits when a database opens.
+        options.set_max_background_jobs(ROCKSDB_MAX_BACKGROUND_JOBS);
 
         // If true, missing column families will be automatically created.
         options.create_missing_column_families(true);
@@ -306,6 +308,9 @@ impl RocksDb {
         // but with partitioned filters the metadata working set is much
         // smaller, so the eviction pressure from compaction is acceptable.
 
+        // Statistics keep a per-core copy of every ticker and histogram (tens
+        // of MB per database on many-core hosts) and only tests read them.
+        #[cfg(any(test, feature = "integration-test-support"))]
         options.enable_statistics();
         options.set_dump_malloc_stats(true);
 
