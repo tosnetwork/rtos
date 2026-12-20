@@ -191,16 +191,28 @@ def forged_mentions(text, candidate_hash, refusal):
     ]
 
 
+class RetiredVerdictError(RuntimeError):
+    """Some new-group member did not refuse, or acted on, a retired message.
+    Carries every case's verdict so the evidence names each failure."""
+
+    def __init__(self, problems, verdicts):
+        super().__init__("; ".join(problems))
+        self.problems = problems
+        self.verdicts = verdicts
+
+
 def judge(receipts, chosen, native_texts, rust_texts, spacing):
     """Every message refused by every new-group member, none accepted."""
     retired_forms = key_forms(chosen["observer_local_key"])
     cc = chosen["new_catchain_seqno"]
     session = chosen["new_session_id"]
     verdicts = []
+    problems = []
     for receipt in receipts:
         vote = receipt["case"] in VOTE_CASES
         if (receipt["message"] == "vote") != vote:
             raise RuntimeError("A retired case sent the wrong message kind")
+        label = f"{receipt['case']} {receipt['vote']}"
         start = native_time(receipt["sent_at_unix_ms"] / 1000)
         end = native_time(receipt["sent_at_unix_ms"] / 1000 + spacing)
         native_needle = NATIVE_VOTE_REFUSAL if vote else NATIVE_CERT_REFUSAL
@@ -221,9 +233,9 @@ def judge(receipts, chosen, native_texts, rust_texts, spacing):
         for name, text in native_texts.items():
             refused = native_rows(text, native_needle, cc, start, end)
             if not refused:
-                raise RuntimeError(f"{name} did not refuse {receipt['case']} {receipt['vote']}")
+                problems.append(f"{name} did not refuse {label}")
             if any(row["source"] not in retired_forms for row in refused):
-                raise RuntimeError(f"{name} refused a message from another source")
+                problems.append(f"{name} refused a message from another source ({label})")
             obtained = [
                 row
                 for row in native_certificates(text)
@@ -238,27 +250,33 @@ def judge(receipts, chosen, native_texts, rust_texts, spacing):
                 (row["kind"], row["candidate_hash"]) for row in obtained
             }
             if forged:
-                raise RuntimeError(f"{name} obtained a certificate for a forged candidate")
+                problems.append(f"{name} obtained a certificate for a forged candidate ({label})")
             if len({h for kind, h in hashes}) > 1:
-                raise RuntimeError(f"{name} certified two candidates in an attacked slot")
+                problems.append(f"{name} certified two candidates in an attacked slot ({label})")
             mentions = forged_mentions(text, receipt["candidate_hash"], native_needle)
             if mentions:
-                raise RuntimeError(f"{name} acted on a forged candidate: {mentions[:3]}")
+                problems.append(f"{name} acted on a forged candidate ({label}): {mentions[:3]}")
             verdict["native"][name] = {
                 "refusals": [row["line"] for row in refused],
                 "slot_certificates": obtained,
+                "forged_mentions": mentions,
             }
         for name, text in rust_texts.items():
             refused = rust_rows(text, rust_needle, session, start, end)
             if not refused:
-                raise RuntimeError(f"{name} did not refuse {receipt['case']} {receipt['vote']}")
+                problems.append(f"{name} did not refuse {label}")
             if vote and any(row["source"] not in retired_forms for row in refused):
-                raise RuntimeError(f"{name} refused a vote from another source")
+                problems.append(f"{name} refused a vote from another source ({label})")
             mentions = forged_mentions(text, receipt["candidate_hash"], rust_needle)
             if mentions:
-                raise RuntimeError(f"{name} acted on a forged candidate: {mentions[:3]}")
-            verdict["rust"][name] = {"refusals": [row["line"] for row in refused]}
+                problems.append(f"{name} acted on a forged candidate ({label}): {mentions[:3]}")
+            verdict["rust"][name] = {
+                "refusals": [row["line"] for row in refused],
+                "forged_mentions": mentions,
+            }
         verdicts.append(verdict)
+    if problems:
+        raise RetiredVerdictError(problems, verdicts)
     return verdicts
 
 
@@ -396,9 +414,14 @@ async def exercise_retired_member(
     save()
     native_texts = {f"cpp-{i}": native_text(i) for i in NEW_NATIVE}
     rust_texts = {f"rust-{i}": rust_text(i) for i in NEW_RUST}
-    receipt["verdicts"] = judge(
-        sent, chosen, native_texts, rust_texts, plan["spacing_seconds"]
-    )
+    try:
+        receipt["verdicts"] = judge(
+            sent, chosen, native_texts, rust_texts, plan["spacing_seconds"]
+        )
+    except RetiredVerdictError as error:
+        receipt.update(phase="not_refused", verdicts=error.verdicts, problems=error.problems)
+        save()
+        raise
     save()
 
     # The new group keeps finalizing: a block made after the last message,
