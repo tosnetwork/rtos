@@ -365,6 +365,46 @@ verdict differs. Before the limit was aligned, the target accepted seven rows
 native refuses: chains of depth 1025, 1026 and 2048, the depth-1025 proof root,
 the proofs over pruned branches storing 1025 and 2048, and the depth-1025 chain
 with a stored root hash.
+The `codec-schema-mutations` codec family gives every typed carrier the codec
+harness decodes the same set of single faults on real cells. Its source is the
+`codec_schema_mutations` example. The samples are:
+
+- from the shared `codec-corpus`: accepted blocks, their block infos,
+  transactions, messages and shard states;
+- from the `contract-corpus` txn family (the v17 configuration of a
+  same-Genesis mixed run): every parameter of the configuration dictionary as
+  `ConfigParam` n, the current validator set and a descriptor;
+- from the same family: real shard accounts, accounts, account storage, state
+  inits, storage use, balances, coins, addresses and messages;
+- from the corpus states: masterchain state extras.
+
+Each sample appears as it is (`canonical`) and with exactly one fault:
+
+- a zero bit appended to the root;
+- an empty reference appended to the root;
+- the root's first bit inverted (the constructor tag of a tagged type);
+- the root's last bit removed;
+- the same append and truncation on the first child;
+- the first two references exchanged (field order);
+- a second root in the bag.
+
+A fault that cannot apply is skipped. The clean native reference fills the
+effects (`runner/conformance.py create --harness codec --family
+codec-schema-mutations --source authored`), and the Rust codec must match
+every row: 740 rows over 100 samples of 18 types, including 30 configuration
+parameters.
+
+`codec_schema_ledger.py` turns the family into
+`codec-schema-ledger.json`, the strict-encoding ledger. For each type and
+parameter, it records the stage at which native refused each fault, and lists
+every fault native accepted. Each accepted fault carries a judgement of why
+the TL-B schema admits it. For example, an untyped `^Cell` child, an inline
+`Any` message body, an untagged leading integer, or two references of the same
+type. `--check` (and `test_codec_schema_ledger.py`) fails on an unjudged
+leniency and on a judgement whose leniency no longer occurs. Boxed and bare TL
+constructors are on the network TL side. The `constructor-domain-matrix` tl
+family covers them.
+
 The ignored example test `export_constructed_state_codec_contexts` writes new
 state-schema inputs to `RTOS_CODEC_CONTEXTS_OUT`. Fill effects only with the
 clean pinned C++ CLI. These generated schema validators do not perform the
