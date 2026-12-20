@@ -126,8 +126,8 @@
                 "stake_held_for": 5151232
             },
             "p16": {
-                "max_validators": 1000,
-                "max_main_validators": 100,
+                "max_validators": 21,
+                "max_main_validators": 21,
                 "min_validators": 7
             },
             "p17": {

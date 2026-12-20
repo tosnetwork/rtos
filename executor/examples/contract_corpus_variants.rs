@@ -536,10 +536,10 @@ fn check_expectation(id: &str, combination: &str, outcome: &txn::Outcome) -> Res
 }
 
 fn main() -> Result<()> {
-    rtos_vm::run_with_execution_stack("contract-corpus-variants", variants)?
+    rtos_vm::run_with_execution_stack("contract-corpus-variants", serve)?
 }
 
-fn variants() -> Result<()> {
+fn serve() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [family, output] = args.as_slice() else {
         bail!("usage: contract_corpus_variants <contract-corpus.jsonl> <new-output-dir>");

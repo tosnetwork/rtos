@@ -5942,7 +5942,8 @@
    "authors": [],
    "static_native": false,
    "images": {
-    "rtos": "linked"
+    "rtos": "linked",
+    "rtosctl": "linked"
    },
    "license_files_from": "repository",
    "license_files": [

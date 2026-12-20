@@ -126,7 +126,7 @@
                 "stake_held_for": 180
             },
             "p16": {
-                "max_validators": 100,
+                "max_validators": 21,
                 "max_main_validators": 5,
                 "min_validators": 5
             },
