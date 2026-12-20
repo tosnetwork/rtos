@@ -4025,8 +4025,11 @@ fn telemetry_logger(engine: Arc<Engine>) -> Result<tokio::task::AbortHandle> {
                 unsafe { tikv_jemalloc_ctl::raw::read(b"opt.muzzy_decay_ms\0") }.unwrap_or(-1);
             let bg: bool = unsafe { tikv_jemalloc_ctl::raw::read(b"opt.background_thread\0") }
                 .unwrap_or(false);
+            let narenas: u32 =
+                unsafe { tikv_jemalloc_ctl::raw::read(b"opt.narenas\0") }.unwrap_or(0);
             log::info!(
-                "jemalloc opts: dirty_decay_ms={dirty} muzzy_decay_ms={muzzy} background_thread={bg}"
+                "jemalloc opts: dirty_decay_ms={dirty} muzzy_decay_ms={muzzy} \
+                background_thread={bg} narenas={narenas}"
             );
         }
         let mut elapsed: u64 = 0;

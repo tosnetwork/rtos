@@ -108,7 +108,11 @@ static GLOBAL_JEMALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemallo
 // muzzy_decay_ms:0 forces MADV_DONTNEED immediately after MADV_FREE so that
 // kernel anon-rss matches what jemalloc considers freed — critical under cgroup
 // memory.max limits where phantom muzzy pages would trigger memcg OOM.
-pub static malloc_conf: &[u8] = b"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0\0";
+// narenas:8 bounds the arenas, which jemalloc otherwise scales to four per
+// CPU: on many-core hosts every thread then got an arena of its own, each
+// holding partly used pages, a large share of resident memory.
+pub static malloc_conf: &[u8] =
+    b"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0,narenas:8\0";
 
 #[cfg(feature = "trace_alloc")]
 struct TracingAllocator {
