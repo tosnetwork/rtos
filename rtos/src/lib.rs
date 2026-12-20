@@ -99,6 +99,10 @@ mod secret_io_guard_tests;
 mod panic_free_defaults_tests;
 
 #[cfg(test)]
+#[path = "tests/test_behavior_modifier_guard.rs"]
+mod behavior_modifier_guard_tests;
+
+#[cfg(test)]
 #[path = "tests/test_boc_budget_ledger.rs"]
 mod boc_budget_ledger_tests;
 
