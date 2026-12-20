@@ -150,6 +150,40 @@ async fn a_lite_query_is_answered_on_the_lite_path_once_started() {
     node.handler.stop_and_wait().await.unwrap();
 }
 
+/// A getShardInfo for the untagged shard 0 is refused like the reference
+/// ("requested shard is invalid", protoviolation) and leaves the server up:
+/// the zero prefix once reached a key derivation that panicked and took the
+/// whole node down.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lite_query_for_shard_zero_is_refused_and_the_server_stays_up() {
+    let node = super::key_tests::Node::start(true).await;
+    let mut client = node.connect(1).await;
+    for workchain in [-1, 0] {
+        let function = rtos_api::ton::rpc::lite_server::GetShardInfo {
+            id: rtos_block::BlockIdExt::default(),
+            workchain,
+            shard: 0,
+            exact: rtos_api::ton::Bool::BoolTrue,
+        };
+        let data = rtos_api::WireProfile::T0.serialize(&function).unwrap();
+        let query: adnl::common::TaggedTlObject =
+            rtos_api::ton::rpc::lite_server::Query { data: data.into() }.into_tl_object().into();
+        let answer = client.query_raw(&query, rtos_api::WireProfile::Legacy).await.unwrap();
+        let answer = rtos_api::WireProfile::T0.deserialize(&answer).unwrap();
+        let error = answer.downcast::<rtos_api::ton::lite_server::Error>().unwrap().only();
+        assert_eq!(
+            (error.code, error.message.as_str().unwrap()),
+            (-400, "requested shard is invalid")
+        );
+    }
+    let answer = client.query_raw(&lite_get_time(), rtos_api::WireProfile::Legacy).await.unwrap();
+    let answer = rtos_api::WireProfile::T0.deserialize(&answer).unwrap();
+    assert!(answer.downcast::<rtos_api::ton::lite_server::CurrentTime>().is_ok());
+    client.shutdown().await.unwrap();
+    node.server.shutdown().await;
+    node.handler.stop_and_wait().await.unwrap();
+}
+
 /// The lite path reads the network wire profile: a function whose id
 /// differs between the profiles is parsed and reaches its handler.
 #[tokio::test(flavor = "multi_thread")]
@@ -167,11 +201,8 @@ async fn the_lite_path_reads_the_network_wire_profile() {
     let answer = client.query_raw(&query, rtos_api::WireProfile::Legacy).await.unwrap();
     let answer = rtos_api::WireProfile::T0.deserialize(&answer).unwrap();
     let error = answer.downcast::<rtos_api::ton::lite_server::Error>().unwrap().only();
-    assert!(
-        error.message.as_str().unwrap().contains("invalid BlockIdExt for getBlockHeader"),
-        "{}",
-        error.message
-    );
+    // The reference's fatal_error for an invalid id: protoviolation.
+    assert_eq!((error.code, error.message.as_str().unwrap()), (-400, "invalid BlockIdExt"));
     client.shutdown().await.unwrap();
     node.server.shutdown().await;
     node.handler.stop_and_wait().await.unwrap();
