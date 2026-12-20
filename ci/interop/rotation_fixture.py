@@ -266,6 +266,13 @@ async def recover_rotation_member(
             node for node in rust_nodes if node["index"] == args.interrupt_rust_member
         )
         recovery_fault = SourceAckFailure(args, root, node, checkpoint)
+    elif getattr(args, "isolated_admission_restart", False):
+        from isolated_admission_fixture import IsolatedAdmissionRestart
+
+        node = next(
+            node for node in rust_nodes if node["index"] == args.interrupt_rust_member
+        )
+        recovery_fault = IsolatedAdmissionRestart(args, root, node)
     elif getattr(args, "source_retention_cut_library", None):
         from source_retention_cut_fixture import SourceRetentionCut
 
@@ -2168,6 +2175,11 @@ def main():
         choices=["after-fsync", "before-write", "after-partial-write"],
         default="after-fsync",
     )
+    parser.add_argument(
+        "--isolated-admission-restart",
+        action="store_true",
+        help="Restart the interrupted successor beside a planted isolated signing schedule",
+    )
     parser.add_argument("--verify-propagation-receiver", action="store_true")
     parser.add_argument("--recovery-timeout", type=float, default=180)
     parser.add_argument("--network-fault", choices=list(MODES))
@@ -2256,6 +2268,19 @@ def main():
                 "Source retention cut requires one interrupted Rust member and no other injected fault"
             )
         args.source_retention_cut_library = args.source_retention_cut_library.resolve()
+    if args.isolated_admission_restart and (
+        args.interrupt_rust_member is None
+        or args.partition_restart
+        or args.source_ack_fault
+        or args.source_retention_cut_library
+        or args.publication_io_library
+        or args.network_fault
+        or getattr(args, "expired_member_restart", False)
+        or args.prepare_genesis_only
+    ):
+        raise SystemExit(
+            "Isolated admission restart requires one interrupted Rust member and no other injected fault"
+        )
     if args.recovery_below_quorum and not args.partition_restart:
         raise SystemExit(
             "Below-quorum recovery requires the explicit partitioned original-DB restart"

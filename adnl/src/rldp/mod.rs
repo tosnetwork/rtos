@@ -737,7 +737,15 @@ impl RldpNode {
     /// For time measurements
     fn check_timestamp(timestamp: &Arc<AtomicPtr<Instant>>, msg: &str) {
         let timestamp = timestamp.load(Ordering::Relaxed);
-        let elapsed = unsafe { (*timestamp).elapsed() };
+        // A transfer whose timer was never reset holds a null pointer (receive
+        // contexts start that way); there is nothing to measure from.
+        // Pointers stored by `reset_timestamp` come from `Box::into_raw` and are
+        // never freed, so a non-null pointer stays valid.
+        let Some(start) = (unsafe { timestamp.as_ref() }) else {
+            println!("{}; elapsed: no timestamp", msg);
+            return;
+        };
+        let elapsed = start.elapsed();
         println!("{}; elapsed: {}s", msg, (elapsed.as_micros() as f32) / 1000000.0);
     }
 
