@@ -873,9 +873,9 @@ Rust member 3 runs the node built with `isolated-consensus-signing` and
 absent from production builds). It reads numbered commands from its control
 directory, signs with the public deterministic seeds every fixture member
 uses, sends on its own authenticated overlay and writes one receipt per command.
-Each command names the masterchain session it targets; when the catchain
-rotates before a command runs, the fixture issues it again in the new session.
-`adversary_fixture.py` then:
+Each command names the session it targets (the masterchain session unless a
+step says otherwise); when the catchain rotates before a command runs, the
+fixture issues it again in the new session. `adversary_fixture.py` then:
 
 - sends forged certificates, one per native ban period: below the weighted
   quorum, a repeated signer, an impersonated signer, swapped signers, an
@@ -884,6 +884,22 @@ rotates before a command runs, the fixture issues it again in the new session.
   `Dropping bad certificate` and the honest Rust member one `on_certificate:
   REJECTED` per forgery. A valid skip certificate sent the same way is the
   control and must be obtained by both native nodes and refused by nobody;
+- re-signs the same events with fresh randomized ML-DSA bytes
+  (`resigned_signature.py`), in the current masterchain session and then in the
+  workchain session the adversary last voted in: its next own notarize and
+  finalize vote are broadcast a second time with a new valid signature, and one
+  valid skip certificate is sent twice, the second copy with every signature
+  made again. Receipts record both signatures and the differing byte count.
+  Within the log window of this step no native node may log `MISBEHAVIOR
+  DETECTED`, a conflicting vote, a ban, `Dropping bad vote` or `Dropping bad
+  certificate`, and none may obtain a second certificate for a re-signed event;
+  each native node obtains the skip certificate exactly once, and the honest
+  Rust member receives both copies, stores it once and rejects nothing, without
+  `MISBEHAVIOR` or `FSM rejected vote`. Meanwhile Rust member 2 captures the
+  workchain finality carriers it publishes (`RTOS_TEST_PUBLICATION_CAPTURE`, armed
+  only for that session): every carrier must name each signer once and only
+  committee members. Every authenticated masterchain final certificate of the
+  run must name each signer once as well;
 - delivers a valid notarization certificate of the adversary's own block before
   the block (300 ms early, then never broadcast and only served on request).
   Both native nodes must obtain it, resolve the same candidate and finalize it;
@@ -904,6 +920,34 @@ Rust members can therefore see different certificates for the adversary's own
 window and skip it, and the network recovers through standstill resolution.
 Neither forged nor invalid hashes may appear in any authenticated final
 certificate.
+
+### Isolated-profile signer admission
+
+`testnet-v17-isolated-admission.json` is the role-matrix Genesis with the
+`isolated_admission` case in place of the role matrix. It needs
+`--production-rust-node`, a node built with default features beside the
+`isolated-consensus-signing` build given as `--rust-node`. After the creator
+phase, `isolated_admission_fixture.py` takes Rust member 3 (weight 15; the other
+three hold 75 of a 60 quorum) through:
+
+- baseline: it signs authenticated final certificates with custody only;
+- a stop by signal, `isolated-signing-schedule.json` planted beside its session
+  namespaces, and a restart of the same isolated binary on the same database.
+  The node must log `refusing to choose between them`, stay up, and appear in
+  no final certificate of a head produced after 4 s of settling, while at least
+  three fresh heads finalize over 12 s;
+- the profile moved away (into the evidence directory, never deleted): the same
+  process must sign again;
+- the same planted profile under the production binary: the same refusal and
+  the same held-out window;
+- the production binary with custody only: it must sign again.
+
+Signers are read only from heads proven final by the native lite client and
+verified by the block checker against each session's validator set, so every
+judgement names validator identities. The unit test
+`an_isolated_signing_profile_never_chooses_the_signer` covers what the live case
+cannot reach: in a build without the isolated capability, an observer profile
+and a signer-less validator beside a schedule are refused outright.
 
 ### Unequal weights, a high-weight minority and empty candidate chains
 

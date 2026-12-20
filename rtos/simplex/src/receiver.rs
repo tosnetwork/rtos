@@ -1252,6 +1252,8 @@ impl ReceiverImpl {
 
         // Store vote for potential standstill re-broadcast (only on first send)
         if !is_rebroadcast {
+            #[cfg(any(test, feature = "isolated-consensus-signing"))]
+            crate::adversary_test_control::record_own_vote(&self.session_id, &vote);
             self.cache_vote_for_standstill(vote.clone());
         }
 
