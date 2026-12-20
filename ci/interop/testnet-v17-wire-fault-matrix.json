@@ -80,7 +80,7 @@
       "uncompressed"
     ],
     "wire_fault_seconds": 300,
-    "memory_growth_limit_mib": 96,
+    "memory_growth_floor_mib": 192,
     "recovery_seconds": 180,
     "phase_budget_seconds": 900
   }

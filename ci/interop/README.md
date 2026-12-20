@@ -958,9 +958,11 @@ must refuse each defect with the same check (`Refused two-step datagram FEC
 broadcast`, a data hash mismatch, or `failed to extract block info from
 candidate`). No defective slot may be notarized or finalized; every control
 must be received and notarized by both native nodes and the honest Rust member.
-All original processes must stay alive, the peak resident memory (`VmHWM`) of
-every member may grow by at most 96 MiB while the bombs would need at least
-twice that, and authenticated finality must resume with every leader.
+All original processes must stay alive, and the peak resident memory
+(`VmHWM`) of every member may grow over the phase by at most half of what one
+expanded bomb would take (32 times the decompression limit, about 268 MB with
+the 4 MiB block and collated limits; the case refuses to judge below 192 MiB),
+and authenticated finality must resume with every leader.
 
 ### Isolated-profile signer admission
 

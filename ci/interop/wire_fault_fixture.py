@@ -79,7 +79,7 @@ WIRE_FAULT_PLAN = {
     "slow_member": 2,
     "wire_faults": interleave(CONTROLS, WIRE_FAULTS, 4),
     "wire_fault_seconds": 300,
-    "memory_growth_limit_mib": 96,
+    "memory_growth_floor_mib": 192,
     "recovery_seconds": 180,
     "phase_budget_seconds": 900,
 }
@@ -143,9 +143,9 @@ EXPECTED = {
     },
     "lz4_truncated": {
         "native": ["lz4 decompression failed", "decompressed size mismatch"],
-        "rust": "LZ4",
+        "rust": "Truncated LZ4",
     },
-    "lz4_not_boc": {"native": [""], "rust": "BOC"},
+    "lz4_not_boc": {"native": ["cannot deserialize bag-of-cells"], "rust": "BOC"},
     "compressed_over_limit": {
         "native": ["compressed candidate data is too big"],
         "rust": "compressed candidate data is too big",
@@ -175,6 +175,10 @@ FEC_SENT = re.compile(
 )
 FEC_NOT_SENT = re.compile(
     r"ADVERSARY_TEST: sequence=(\d+) slot=(\d+) fault=(\w+) FEC fault"
+)
+RUST_BLOCK_VOTE = re.compile(
+    r"Session ([0-9a-f]{64}) broadcast_vote: (?:Notarize|Finalize)\((?:Notarize|Finalize)Vote"
+    r" \{ slot: s(\d+), block_hash: ([0-9a-f]{64}) \}"
 )
 BOMB_FACTOR = 64
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -243,16 +247,48 @@ def sent_fec(adversary_text, sequence):
     return sent
 
 
-def matching_shortfall(expected, lines):
-    """Faults that cannot each own a distinct refusal line naming one of their
-    reasons (Hall's condition over the faults' reason sets), or []."""
-    faults = sorted(expected)
-    for mask in range(1, 1 << len(faults)):
-        chosen = [f for i, f in enumerate(faults) if mask >> i & 1]
-        reasons = {reason for f in chosen for reason in expected[f]}
-        if sum(any(r in line for r in reasons) for line in lines) < len(chosen):
-            return chosen
-    return []
+def match_distinct(expected, lines):
+    """Give each fault its own refusal line naming one of its reasons (a
+    bipartite matching: arrival order may differ from the order sent, as a
+    large broadcast takes longer to arrive). Returns {fault: line}, or raises
+    LookupError naming a fault left without one."""
+    # Prefer the order sent: each fault takes the earliest unclaimed line
+    # naming its reason, so faults sharing a reason keep their order.
+    preferred, claimed = {}, set()
+    for fault, reasons in expected:
+        position = next(
+            (
+                p
+                for p, line in enumerate(lines)
+                if p not in claimed and any(r in line for r in reasons)
+            ),
+            None,
+        )
+        if position is None:
+            break
+        claimed.add(position)
+        preferred[fault] = lines[position]
+    if len(preferred) == len(expected):
+        return preferred
+    owner = {}
+
+    def claim(index, seen):
+        reasons = expected[index][1]
+        for position, line in enumerate(lines):
+            if position in seen or not any(r in line for r in reasons):
+                continue
+            seen.add(position)
+            if position not in owner or claim(owner[position], seen):
+                owner[position] = index
+                return True
+        return False
+
+    for index in range(len(expected)):
+        if not claim(index, set()):
+            raise LookupError(expected[index][0])
+    return {
+        expected[index][0]: lines[position] for position, index in sorted(owner.items())
+    }
 
 
 def refusal_lines(text, prefix, reasons):
@@ -300,20 +336,24 @@ def judge_wire_faults(
     # certified; every control received and notarized.
     for name, text in native_segments.items():
         node = {"refusals": {}, "controls": {}}
-        for prefix, kind in ((FEC_LINE, "fec"), (CANDIDATE_LINE, "candidate")):
-            expected = {
-                e["fault"]: EXPECTED[e["fault"]]["native"]
-                for e in faults
-                if e["carrier"] == kind and EXPECTED[e["fault"]]["native"] is not None
-            }
-            lines = [line.strip() for line in text.splitlines() if prefix in line]
-            shortfall = matching_shortfall(expected, lines)
-            if shortfall:
-                raise RuntimeError(f"{name} lacks one refusal each for {shortfall}")
-            for fault, reasons in expected.items():
-                node["refusals"][fault] = [
-                    line for line in lines if any(reason in line for reason in reasons)
-                ]
+        expected = [
+            (e["fault"], EXPECTED[e["fault"]]["native"])
+            for e in faults
+            if EXPECTED[e["fault"]]["native"] is not None
+        ]
+        lines = [
+            line.strip()
+            for line in text.splitlines()
+            if FEC_LINE in line or CANDIDATE_LINE in line
+        ]
+        try:
+            node["refusals"] = match_distinct(expected, lines)
+        except LookupError as missing:
+            raise RuntimeError(f"{name} logged no refusal for {missing}") from None
+        for fault, line in node["refusals"].items():
+            prefix = FEC_LINE if carrier(fault) == "fec" else CANDIDATE_LINE
+            if prefix not in line:
+                raise RuntimeError(f"{name} refused {fault} at the wrong layer")
         rows = [
             r
             for r in native_certificates(native_texts[name])
@@ -321,12 +361,23 @@ def judge_wire_faults(
         ]
         for entry in faults:
             slot_rows = [r for r in rows if r["slot"] == entry["slot"]]
-            if any(r["kind"] != "skip" for r in slot_rows):
+            # The adversary still votes for and serves its own honest block
+            # of a withheld slot, so peers may repair and certify that one.
+            # Nothing else may be certified there.
+            foreign = [
+                r
+                for r in slot_rows
+                if r["kind"] != "skip"
+                and r["candidate_hash"] != entry["honest_candidate_hash"]
+            ]
+            if foreign:
                 raise RuntimeError(
-                    f"{name} certified a candidate in slot {entry['slot']}"
+                    f"{name} certified another candidate in slot {entry['slot']}"
                 )
             if not slot_rows:
-                raise RuntimeError(f"{name} did not skip-certify slot {entry['slot']}")
+                raise RuntimeError(f"{name} certified nothing in slot {entry['slot']}")
+            if any(r["kind"] != "skip" for r in slot_rows):
+                node.setdefault("repaired_honest_slots", []).append(entry["slot"])
         for entry in controls:
             honest = entry["honest_candidate_hash"]
             identity = f"candidate=Candidate{{id={{{entry['slot']}, {b64(honest)}, "
@@ -382,26 +433,36 @@ def judge_wire_faults(
                     f"The honest Rust member did not refuse {entry['fault']}"
                 )
             rust["refusals"][entry["fault"]] = lines[0]
-    expected = {
-        e["fault"]: [EXPECTED[e["fault"]]["rust"]]
+    expected = [
+        (e["fault"], [EXPECTED[e["fault"]]["rust"]])
         for e in faults
         if e["carrier"] == "candidate"
-    }
+    ]
     lines = [
         line.strip() for line in rust_segment.splitlines() if RUST_CANDIDATE in line
     ]
-    shortfall = matching_shortfall(expected, lines)
-    if shortfall:
+    try:
+        rust["refusals"].update(match_distinct(expected, lines))
+    except LookupError as missing:
         raise RuntimeError(
-            f"The honest Rust member lacks one refusal each for {shortfall}"
-        )
-    for fault, reasons in expected.items():
-        rust["refusals"][fault] = [line for line in lines if reasons[0] in line]
+            f"The honest Rust member logged no refusal for {missing}"
+        ) from None
     votes = [v for v in rust_votes(rust_segment) if v["session_hex"] == session_hex]
+    voted = {
+        (int(slot), block_hash)
+        for session, slot, block_hash in RUST_BLOCK_VOTE.findall(rust_segment)
+        if session == session_hex
+    }
     for entry in faults:
-        kinds = {v["kind"] for v in votes if v["slot"] == entry["slot"]}
-        if kinds & {"notarize", "finalize"}:
-            raise RuntimeError(f"The honest Rust member voted for slot {entry['slot']}")
+        foreign = {
+            block_hash
+            for slot, block_hash in voted
+            if slot == entry["slot"] and block_hash != entry["honest_candidate_hash"]
+        }
+        if foreign:
+            raise RuntimeError(
+                f"The honest Rust member voted for another block in slot {entry['slot']}"
+            )
     for entry in controls:
         kinds = {v["kind"] for v in votes if v["slot"] == entry["slot"]}
         if "notarize" not in kinds:
@@ -411,10 +472,11 @@ def judge_wire_faults(
         rust["controls"][entry["fault"]] = sorted(kinds)
     verdict["rust"] = rust
 
-    # Peak memory: the bombs would show twice over.
+    # Peak memory: one expanded bomb is twice the allowed growth, which in
+    # turn stays above the declared floor of ordinary growth over the phase.
     limit = max(e.get("decompression_limit", 0) for e in sent)
-    bound = plan["memory_growth_limit_mib"] * 1024
-    if BOMB_FACTOR * limit < 2 * bound * 1024:
+    bound = BOMB_FACTOR * limit // 2 // 1024
+    if bound < plan["memory_growth_floor_mib"] * 1024:
         raise RuntimeError("The bombs are too small to show in peak memory")
     growth = {}
     for member, before in phase["memory_before"].items():

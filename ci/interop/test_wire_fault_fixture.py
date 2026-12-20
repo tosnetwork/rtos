@@ -15,6 +15,7 @@ from wire_fault_fixture import (
     WIRE_FAULTS,
     interleave,
     judge_wire_faults,
+    match_distinct,
     segment,
     wire_fault_plan,
 )
@@ -25,7 +26,7 @@ PROFILE = json.loads(
 SESSION = "5f" * 32
 CC = 3
 STAMP = "2026-12-20 10:00:00.000000001"
-LIMIT = 4 * 1024 * 1024 + 1024
+LIMIT = 8 * 1024 * 1024 + 1024  # 4 MiB block and collated limits
 
 
 def native(body, source="pool.cpp:1201", cc=CC):
@@ -81,7 +82,14 @@ class WireFaultCase(unittest.TestCase):
         return f"{entry['slot']:02x}" * 32, f"{entry['slot'] + 100:02x}" * 32
 
     def logs(
-        self, skip=None, certify=None, unnotarized=None, unreceived=None, rust_skip=None
+        self,
+        skip=None,
+        certify=None,
+        unnotarized=None,
+        unreceived=None,
+        rust_skip=None,
+        repair=None,
+        foreign_vote=None,
     ):
         native_segment, native_text, rust_lines, adversary = [], [], [], []
         for entry in self.sent:
@@ -116,8 +124,25 @@ class WireFaultCase(unittest.TestCase):
             if certify == fault:
                 native_text.append(
                     native(
+                        "Obtained certificate for NotarizeVote"
+                        f"{{id={{{slot}, {b64('ee' * 32)}, ?}}}}: VVV."
+                    )
+                )
+            if repair == fault:
+                # The adversary's own honest block of the slot, repaired.
+                native_text.append(
+                    native(
                         f"Obtained certificate for NotarizeVote{{id={{{slot}, {hash64}, ?}}}}: VVV."
                     )
+                )
+                rust_lines.append(
+                    f"Session {SESSION} broadcast_vote: Notarize(NotarizeVote {{ slot: s{slot}, "
+                    f"block_hash: {entry['honest_candidate_hash']} }})"
+                )
+            if foreign_vote == fault:
+                rust_lines.append(
+                    f"Session {SESSION} broadcast_vote: Notarize(NotarizeVote {{ slot: s{slot}, "
+                    f"block_hash: {'ee' * 32} }})"
                 )
             native_text.append(
                 native(f"Obtained certificate for SkipVote{{slot={slot}}}: VVV.")
@@ -184,7 +209,7 @@ class WireFaultCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             adversary_plan(changed, 2)
         with self.assertRaises(ValueError):
-            wire_fault_plan({**WIRE_FAULT_PLAN, "memory_growth_limit_mib": 4096})
+            wire_fault_plan({**WIRE_FAULT_PLAN, "memory_growth_floor_mib": 1})
 
     def test_every_window_opens_with_a_control_and_carries_every_fault(self):
         sequence = WIRE_FAULT_PLAN["wire_faults"]
@@ -225,6 +250,15 @@ class WireFaultCase(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(RuntimeError):
                 self.judge(rust_skip=fault)
 
+    def test_a_repaired_honest_block_in_a_defective_slot_passes(self):
+        verdict = self.judge(repair="lz4_size_mismatch")
+        slot = next(e["slot"] for e in self.sent if e["fault"] == "lz4_size_mismatch")
+        self.assertEqual(verdict["native"]["cpp-0"]["repaired_honest_slots"], [slot])
+
+    def test_a_rust_vote_for_another_block_in_a_defective_slot_fails(self):
+        with self.assertRaises(RuntimeError):
+            self.judge(foreign_vote="lz4_truncated")
+
     def test_a_certified_defective_slot_fails(self):
         with self.assertRaises(RuntimeError):
             self.judge(certify="fec_data_size_over_limit")
@@ -237,7 +271,7 @@ class WireFaultCase(unittest.TestCase):
 
     def test_peak_memory_growth_over_the_bound_fails(self):
         phase = copy.deepcopy(self.phase)
-        phase["memory_after"]["0"]["VmHWM"] = 500_000 + 97 * 1024
+        phase["memory_after"]["0"]["VmHWM"] = 500_000 + 64 * LIMIT // 2 // 1024 + 1
         with self.assertRaises(RuntimeError):
             self.judge(phase)
 
@@ -247,6 +281,26 @@ class WireFaultCase(unittest.TestCase):
         sent[1], sent[2] = sent[2], sent[1]
         with self.assertRaises(RuntimeError):
             self.judge(phase)
+
+    def test_refusals_are_matched_one_line_each(self):
+        # A larger broadcast may arrive after a later one.
+        self.assertEqual(
+            match_distinct([("a", ["x"]), ("b", ["y"])], ["y 1", "x 2"]),
+            {"a": "x 2", "b": "y 1"},
+        )
+        # Faults sharing a reason keep the order sent.
+        self.assertEqual(
+            match_distinct([("a", ["x"]), ("b", ["x"])], ["x 1", "x 2"]),
+            {"a": "x 1", "b": "x 2"},
+        )
+        # Where taking the earliest line strands a later fault, a matching
+        # still gives each its own line.
+        self.assertEqual(
+            match_distinct([("a", ["x", "y"]), ("b", ["y"])], ["y 1", "x 2"]),
+            {"a": "x 2", "b": "y 1"},
+        )
+        with self.assertRaises(LookupError):
+            match_distinct([("a", ["x"]), ("b", ["x"])], ["x 1"])
 
     def test_segment_reads_only_the_window(self):
         path = Path(self.id().replace(".", "-") + ".log")

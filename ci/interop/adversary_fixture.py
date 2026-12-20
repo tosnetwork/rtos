@@ -1281,19 +1281,23 @@ async def wire_fault_case(scope, plan):
         rust_votes,
         native_lines,
     )
+    honest_blocks = {
+        s["slot"]: s["honest_candidate_hash"]
+        for s in phase["receipt"]["sent"]
+        if not s["control"]
+    }
     leaked = [
         e
         for e in m.entries
-        if any(
-            e["slot"] == s["slot"]
-            and e["catchain_seqno"] == phase["receipt"]["catchain_seqno"]
-            for s in phase["receipt"]["sent"]
-            if not s["control"]
-        )
+        if e["catchain_seqno"] == phase["receipt"]["catchain_seqno"]
         and e["candidate_kind"] == "ordinary"
+        and e["slot"] in honest_blocks
+        and e["candidate_hash"] != honest_blocks[e["slot"]]
     ]
     if leaked:
-        raise RuntimeError("A defective slot was finalized")
+        raise RuntimeError(
+            "A block other than the honest one was finalized in a defective slot"
+        )
     receipt["schedule_checked_certificates"] = len(m.entries)
     write(directory / "schedule.json", m.entries)
     if any(digest(Path(name)) != expected for name, expected in m.artifacts.items()):

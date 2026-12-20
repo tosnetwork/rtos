@@ -166,3 +166,29 @@ fn an_empty_candidate_carries_no_material() {
     assert!(Material::of(&empty, &ShardIdent::masterchain(), limits(), 5).is_err());
     assert!(matches!(parent_of(&empty), CandidateParent::Consensus_CandidateParent(_)));
 }
+
+/// The decoded block and collated data each meet their own limit, as the
+/// reference `Candidate::deserialize` checks them, not only their sum.
+#[test]
+fn block_and_collated_data_meet_their_own_limits() {
+    let CandidateData::Consensus_Block(block) = honest() else { unreachable!() };
+    let shard = ShardIdent::masterchain();
+    let info = extract_block_info_from_candidate(&block.candidate, &shard, limits(), 5)
+        .unwrap()
+        .unwrap();
+    let (data, collated) = (info.data.len(), info.collated_data.len());
+    let exact = CandidateLimits { payload: 1 << 20, block: data, collated, combined: None };
+    assert!(extract_block_info_from_candidate(&block.candidate, &shard, exact, 5).is_ok());
+    for tight in [
+        CandidateLimits { block: data - 1, ..exact },
+        CandidateLimits { collated: collated - 1, ..exact },
+    ] {
+        // Their sum stays far inside the payload limit.
+        assert!(data + collated < tight.payload);
+        let refused = extract_block_info_from_candidate(&block.candidate, &shard, tight, 5)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(refused.contains("Too big candidate broadcast"), "{refused}");
+    }
+}
