@@ -1810,3 +1810,38 @@ mod bounded_receiver_tests {
         assert_eq!(dropped.load(Ordering::Relaxed), 6);
     }
 }
+
+#[cfg(test)]
+mod collator_query_refusal_tests {
+    use super::*;
+
+    /// Constructor ids of the collator-node and shard-block-verifier queries
+    /// and answers. The reference sends them only over its QUIC transport and
+    /// only to collators or verifiers named in local configuration, so a node
+    /// of this implementation is never their addressee; their schema is not
+    /// part of this implementation, and a peer that sends one anyway gets a
+    /// refusal before any subscriber sees it.
+    const COLLATOR_NODE_PING: i32 = 2112845767;
+    const COLLATOR_NODE_GENERATE_BLOCK: i32 = 375520864;
+    const SHARD_BLOCK_VERIFIER_SUBSCRIBE: i32 = 1990181096;
+    const SHARD_BLOCK_VERIFIER_CONFIRM_BLOCKS: i32 = -919367517;
+
+    #[tokio::test]
+    async fn collator_and_verifier_queries_are_refused_at_decode() {
+        let peers = AdnlPeers::with_keys(KeyId::from_data([1; 32]), KeyId::from_data([2; 32]));
+        for id in [
+            COLLATOR_NODE_PING,
+            COLLATOR_NODE_GENERATE_BLOCK,
+            SHARD_BLOCK_VERIFIER_SUBSCRIBE,
+            SHARD_BLOCK_VERIFIER_CONFIRM_BLOCKS,
+        ] {
+            // The constructor followed by zeroed fields is as far as any of
+            // these bodies needs to go: decoding stops at the constructor.
+            let mut query = id.to_le_bytes().to_vec();
+            query.extend_from_slice(&[0; 64]);
+            let refused = Query::process(&[], &query, &peers).await;
+            assert!(refused.is_err(), "constructor {id:#x} was not refused");
+            assert!(deserialize_boxed_bundle(&query).is_err(), "constructor {id:#x} decoded");
+        }
+    }
+}

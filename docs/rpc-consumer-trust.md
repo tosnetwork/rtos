@@ -72,6 +72,7 @@ absence into an error.
 | Elections runner: parameters 15, 16, 17 and 34 (`default.rs`) | `getConfigParams` | Error. The runner tries the next node and otherwise stops this tick. |
 | Elections runner: next set, parameter 36 (`default.rs`, `get_next_vset`) | `getConfigParams` | Error. The runner tries the next node. Only a proven configuration without parameter 36 means "no next set". When no node gives a proven answer, the next set is unknown: each node keeps its last proven "elected" state and reports the gap as its last error. Tests: `next_validator_set_is_read_only_from_a_proven_configuration` (control client) and `next_validator_set_failure_is_not_absence` (runner). |
 | Voting task: parameter 34 (`rtosctl/service/src/voting/voting_provider.rs`) | `getConfigParams` | Error. The task tries the next node. |
+| Elections runner: elector get-methods `active_election_id`, `participant_list_extended`, `past_elections`, `compute_returned_stake` (`rtosctl/service/src/elections/providers/proven_elector.rs`) | `getAccountState` and `getConfigAll` (mode 642: libraries root, previous blocks, capabilities) at the same block | Error. The elector account and the masterchain state are bound to one block, and the method runs in rtosctl over them. A proof that prunes what the method reads (history, libraries), a non-zero exit code or a pruned cell in the result is refused. The runner tries the next node and never asks a JSON-RPC endpoint. Live equality with the C++ node: `rtosctl lite get-method`. |
 | `get_blockchain_config` | `getConfigAll` | Returns the raw proofs to its caller. Nothing in the workspace calls it. |
 
 ## T2: JSON-RPC readers trust their configured endpoints
@@ -87,7 +88,7 @@ remaining work.
 
 | Consumer | Calls | Effect of the trust |
 |---|---|---|
-| Elector wrapper (`rtosctl/contracts/src/elector/elector_impl.rs`): active election, returned stake, participants, past elections | `runGetMethod` | Decides when to stake and recover. The elector contract checks every stake and recovery on chain. |
+| Elector wrapper over JSON-RPC, used only by the wallet command (`rtosctl/commands/src/commands/rtosctl/config_wallet_cmd.rs`) | `runGetMethod` | Display and a command's stake decision. The elections runner reads the elector through T1 instead. The elector contract checks every stake and recovery on chain. |
 | Wallet, nominator, pool and config-contract wrappers (`rtosctl/contracts/src/**`) | `runGetMethod`, `getAddressInformation` | Seqno and balance for building messages. A wrong seqno only gets the message rejected. |
 | Contracts task (`rtosctl/service/src/contracts/contracts_task.rs`) | `runGetMethod`, `getAddressInformation`, `getConfigParam` | Automatic deploy and top-up decisions. When reading parameter 34 fails, it sends a rate-limited update; it does not trust a value. |
 | Service HTTP handlers, `runtime_config.rs`, rtosctl commands (`rtosctl/commands/src/commands/**`) | `getWalletInformation`, `getAddressInformation`, `getConfigParam` | Display, and the `max_factor` cap. If reading parameter 17 fails, the cap check is skipped. It does not use a guessed value. |

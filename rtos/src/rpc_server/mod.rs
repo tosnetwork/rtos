@@ -78,7 +78,7 @@ impl RpcServer {
         connections: Arc<adnl::budget::SourceBudget>,
     ) -> Result<Self> {
         let wallet_library = Arc::new(wallets::WalletLibrary::new()?);
-        let ctx = Ctx { engine, wallet_library };
+        let ctx = Ctx::new(engine, wallet_library);
         let routes = build_routes(ctx);
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let join = tokio::spawn(serve_bounded(listener, routes, connections, async move {
@@ -149,9 +149,35 @@ impl Stoppable for RpcServer {
 struct Ctx {
     engine: Arc<dyn EngineOperations>,
     wallet_library: Arc<wallets::WalletLibrary>,
+    /// The served masterchain seqno getConsensusBlock last reported and the
+    /// wall-clock second at which this server first saw it.
+    consensus_clock: Arc<std::sync::Mutex<ConsensusClock>>,
+}
+
+#[derive(Default)]
+struct ConsensusClock {
+    seqno: u32,
+    timestamp: u64,
+}
+
+impl ConsensusClock {
+    /// The timestamp of `seqno`: the current second when the served seqno
+    /// changes (or was never stamped), otherwise the one stamped before, as
+    /// the reference server keeps it.
+    fn stamp(&mut self, seqno: u32, now: u64) -> u64 {
+        if self.seqno != seqno || self.timestamp == 0 {
+            self.seqno = seqno;
+            self.timestamp = now;
+        }
+        self.timestamp
+    }
 }
 
 impl Ctx {
+    fn new(engine: Arc<dyn EngineOperations>, wallet_library: Arc<wallets::WalletLibrary>) -> Self {
+        Self { engine, wallet_library, consensus_clock: Default::default() }
+    }
+
     async fn is_testnet(&self) -> bool {
         if let Ok(state) = self.engine.load_last_applied_mc_state().await {
             if let Ok(st) = state.state() {
@@ -899,9 +925,34 @@ pub(crate) enum ApiError {
     InvalidParam(String),
     #[error("{0}")]
     ContractKindUnsupported(String),
+    /// A lite-server query the method made failed, worded as the reference
+    /// words it: `<method>: [Error : <code> : <message>]`. A not-ready, a
+    /// timeout or a cancelled answer can succeed later.
+    #[error("{method}: [Error : {code} : {message}]")]
+    Upstream { method: &'static str, code: i32, message: String },
+    /// The configuration holds no such parameter: an answer about the chain,
+    /// typed apart from a failure to look.
+    #[error("config param {0} not found")]
+    ConfigParamAbsent(i32),
+    /// A request the node refused, which the reference reports as an
+    /// invalid request.
+    #[error("{0}")]
+    RequestRefused(String),
 }
 
+/// The reference's error codes for a query that is not ready yet, timed
+/// out or was cancelled (`ErrorCode::notready`, `timeout`, `cancelled`).
+const LITE_NOT_READY: i32 = 651;
+const LITE_TIMEOUT: i32 = 652;
+const LITE_CANCELLED: i32 = 653;
+
 impl ApiError {
+    /// The failure of the lite-server query behind `method`.
+    pub(crate) fn upstream(method: &'static str, error: &rtos_block::Error) -> Self {
+        let (code, message) = crate::network::liteserver::map_liteserver_error(error);
+        ApiError::Upstream { method, code, message }
+    }
+
     pub(crate) fn bad_request(msg: impl ToString) -> Self {
         ApiError::BadRequest(msg.to_string())
     }
@@ -916,6 +967,12 @@ impl ApiError {
             | ApiError::InvalidParam(_) => envelope::INVALID_ARGUMENT,
             ApiError::NotFound(_) => envelope::NOT_FOUND,
             ApiError::ContractKindUnsupported(_) => envelope::CONTRACT_KIND_UNSUPPORTED,
+            ApiError::ConfigParamAbsent(_) => envelope::CONFIG_PARAM_ABSENT,
+            ApiError::RequestRefused(_) => envelope::INVALID_REQUEST,
+            ApiError::Upstream { code, .. } => match *code {
+                LITE_NOT_READY | LITE_TIMEOUT | LITE_CANCELLED => envelope::UPSTREAM_UNAVAILABLE,
+                _ => envelope::INTERNAL_ERROR,
+            },
         }
     }
 }

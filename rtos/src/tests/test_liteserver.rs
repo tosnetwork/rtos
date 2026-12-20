@@ -1160,6 +1160,19 @@ async fn test_lookup_block() -> Result<()> {
         .unwrap();
     assert_eq!(reply.id(), &real_id);
 
+    // The reference looks a block up by the account prefix the 64 shard
+    // bits spell: a zero shard and one deeper than any split still find the
+    // block of the shard holding that prefix.
+    for shard in [0u64, 0x8000_0000_0000_0001, 0x8000_0000_0000_0004] {
+        let id = BlockId { shard: shard as i64, ..block_id.clone() };
+        let query = LookupBlock { mode: 1, id, lt: None, utime: None }.into_tl_object();
+        let reply = send_query(engine.clone(), query, "LookupBlock")
+            .await?
+            .downcast::<BlockHeader>()
+            .unwrap();
+        assert_eq!(reply.id(), &real_id, "shard {shard:016x}");
+    }
+
     Ok(())
 }
 
