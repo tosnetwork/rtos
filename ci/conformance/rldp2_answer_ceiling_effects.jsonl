@@ -1,0 +1,6 @@
+{"payload":64,"limit":104,"framed":104,"delivered":true}
+{"payload":64,"limit":103,"framed":104,"delivered":false}
+{"payload":64,"limit":63,"framed":104,"delivered":false}
+{"payload":16777216,"limit":16777260,"framed":16777260,"delivered":true}
+{"payload":16777216,"limit":16777259,"framed":16777260,"delivered":false}
+{"payload":16777216,"limit":16777215,"framed":16777260,"delivered":false}
