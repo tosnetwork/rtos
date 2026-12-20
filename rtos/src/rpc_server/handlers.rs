@@ -373,7 +373,7 @@ async fn get_consensus_block(_: NoParams, ctx: Ctx) -> JsonResult {
         .consensus_clock
         .lock()
         .map_err(|_| error!("getConsensusBlock: clock lock poisoned"))?
-        .stamp(seqno, u64::from(UnixTime::now()));
+        .stamp(seqno, UnixTime::now());
     Ok(serde_json::json!({
         "@type": "ext.blocks.consensusBlock",
         "consensus_block": seqno,
@@ -1319,7 +1319,7 @@ async fn recent_transactions(
             break;
         };
         let block = BlockStuff::deserialize_block(block_id.clone(), Arc::new(data))?;
-        let Some(account_block) = block.get_account(&account_id)? else { break };
+        let Some(account_block) = block.get_account(account_id)? else { break };
         let Some(slice) = account_block.transactions().get_as_slice(&lt)? else { break };
         let cell = slice.reference(0)?;
         if *cell.repr_hash() != hash {
@@ -1653,7 +1653,7 @@ fn insert_transaction_details(
     entry.insert("account".into(), account_id_hex(transaction.account_id()).into());
     let in_msg = transaction.in_msg_cell();
     if let Some(cell) = &in_msg {
-        entry.insert("in_msg_hash".into(), serialize_uint256(cell.repr_hash()).into());
+        entry.insert("in_msg_hash".into(), serialize_uint256(cell.repr_hash()));
     }
     entry.insert("in_msg".into(), in_msg.as_ref().map_or(serde_json::Value::Null, message_summary));
     let mut out_msgs = Vec::new();
