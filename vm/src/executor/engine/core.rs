@@ -34,8 +34,9 @@ use crate::{
     },
 };
 use rtos_block::{
-    error, fail, BuilderData, Cell, CellType, Deserializable, Error, Exception, ExceptionCode,
-    GasConsumer, GlobalCapabilities, HashmapE, IBitstring, Result, SliceData, Status, UInt256,
+    error, fail, BuilderData, Cell, CellHashSet, CellType, Deserializable, Error, Exception,
+    ExceptionCode, GasConsumer, GlobalCapabilities, HashmapE, IBitstring, Result, SliceData,
+    Status, UInt256,
 };
 use std::{
     collections::HashSet,
@@ -117,7 +118,7 @@ pub struct Engine {
     pub(in crate::executor) get_extra_balance_counter: usize,
     // SliceData::load_cell() is faster than trying to cache SliceData for each
     // visited cell with HashMap<UInt256, SliceData>
-    visited_cells: HashSet<UInt256>,
+    visited_cells: CellHashSet,
     loaded_libraries: HashSet<UInt256>,
     missing_library: Option<UInt256>,
     code_missing: bool,
@@ -247,7 +248,7 @@ impl Engine {
             checked_signatures_count: 0,
             slh_attempts: 0,
             get_extra_balance_counter: 0,
-            visited_cells: HashSet::new(),
+            visited_cells: CellHashSet::default(),
             loaded_libraries: HashSet::new(),
             missing_library: None,
             code_missing: false,
@@ -928,7 +929,7 @@ impl Engine {
     }
 
     /// Cells loaded during execution, used as the storage-stat `add_hint`.
-    pub fn take_visited_cells(&mut self) -> HashSet<UInt256> {
+    pub fn take_visited_cells(&mut self) -> CellHashSet {
         std::mem::take(&mut self.visited_cells)
     }
 
@@ -1111,7 +1112,7 @@ impl Engine {
             self.checked_signatures_count = 0;
             self.get_extra_balance_counter = 0;
             self.free_gas_consumed = 0;
-            HashSet::new()
+            CellHashSet::default()
         };
         let mut ctrls = SaveList::new();
         let cont = ContinuationType::Quit(ExceptionCode::NormalTermination as i32);

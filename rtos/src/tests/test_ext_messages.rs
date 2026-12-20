@@ -550,6 +550,64 @@ fn test_iter_drops_cross_bucket_stale_slot() {
     assert_eq!(after, 0, "iterator must drop the stale cross-bucket slot");
 }
 
+fn populated(mp: &MessagesPool) -> Vec<u32> {
+    mp.populated.lock().iter().copied().collect()
+}
+
+// The iterator jumps over seconds without a bucket using the populated index;
+// it must still yield every live message, newest bucket first.
+#[test]
+fn test_iter_yields_buckets_separated_by_empty_seconds() {
+    let mp = Arc::new(MessagesPool::new(0, None).0);
+    let shard = ShardIdent::with_tagged_prefix(0, 0x8000_0000_0000_0000).unwrap();
+
+    let old = create_external_message(1, vec![1]);
+    let old_id = old.hash().unwrap();
+    mp.new_message(&old_id, old, 10).unwrap();
+    let mid = create_external_message(2, vec![2]);
+    let mid_id = mid.hash().unwrap();
+    mp.new_message(&mid_id, mid, 250).unwrap();
+    let new = create_external_message(3, vec![3]);
+    let new_id = new.hash().unwrap();
+    mp.new_message(&new_id, new, 500).unwrap();
+    assert_eq!(populated(&mp), vec![10, 250, 500]);
+
+    let ids: Vec<_> = mp.clone().iter(shard.clone(), 505, u64::MAX).map(|(_, id)| id).collect();
+    assert_eq!(ids, vec![new_id.clone(), mid_id.clone(), old_id.clone()]);
+    // Starting inside the populated range yields only the older buckets.
+    let ids: Vec<_> = mp.clone().iter(shard, 300, u64::MAX).map(|(_, id)| id).collect();
+    assert_eq!(ids, vec![mid_id, old_id]);
+}
+
+// A bucket's timestamp leaves the populated index when the bucket expires, so
+// the index stays bounded by the live buckets.
+#[test]
+fn test_expired_buckets_leave_populated_index() {
+    let mp = Arc::new(MessagesPool::new(0, None).0);
+    let shard = ShardIdent::with_tagged_prefix(0, 0x8000_0000_0000_0000).unwrap();
+
+    let first = create_external_message(1, vec![1]);
+    mp.new_message(&first.hash().unwrap(), first, 1).unwrap();
+    let second = create_external_message(2, vec![2]);
+    mp.new_message(&second.hash().unwrap(), second, 5).unwrap();
+    assert_eq!(populated(&mp), vec![1, 5]);
+
+    // Expiry sweep of bucket 1 through an explicit clear.
+    assert!(mp.clear_expired_messages(1, u64::MAX));
+    assert_eq!(populated(&mp), vec![5]);
+    // Clearing a timestamp that has no bucket also leaves nothing behind.
+    assert!(mp.clear_expired_messages(3, u64::MAX));
+    assert_eq!(populated(&mp), vec![5]);
+
+    // A later admission sweeps every expired bucket before indexing its own.
+    let third = create_external_message(3, vec![3]);
+    let third_id = third.hash().unwrap();
+    mp.new_message(&third_id, third, 700).unwrap();
+    assert_eq!(populated(&mp), vec![700]);
+    let ids: Vec<_> = mp.clone().iter(shard, 700, u64::MAX).map(|(_, id)| id).collect();
+    assert_eq!(ids, vec![third_id]);
+}
+
 // Concurrent submissions of the same id must collapse to one keeper and one
 // order slot: dedup losers must not double-yield or inflate the bucket seqno.
 #[test]

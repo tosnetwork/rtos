@@ -896,6 +896,9 @@ struct ExecutionManager {
     engine: Arc<dyn EngineOperations>,
     cancel_ext: tokio_util::sync::CancellationToken,
     stop_flag: tokio_util::sync::CancellationToken,
+    // Run account initialisation and non-external transactions on the
+    // account task itself instead of the blocking pool (masterchain).
+    inline_execution: bool,
 }
 
 /// Root hash of the last configuration [`config_data_valid`] accepted.
@@ -935,6 +938,7 @@ impl ExecutionManager {
         cancel_ext: tokio_util::sync::CancellationToken,
         debug: bool,
         lt_compatible: bool,
+        inline_execution: bool,
     ) -> Result<Self> {
         log::trace!("{}: ExecutionManager::new", collated_block_descr);
         let (wait_tr, receive_tr) = Wait::new();
@@ -960,6 +964,7 @@ impl ExecutionManager {
             engine,
             cancel_ext,
             stop_flag,
+            inline_execution,
         })
     }
 
@@ -1056,12 +1061,12 @@ impl ExecutionManager {
         let block_version = self.config.block_version();
         let lt_compatible = self.lt_compatible;
         let cancel_ext = self.cancel_ext.clone();
+        let inline_execution = self.inline_execution;
         let handle = tokio::spawn(async move {
             let lt = lt.max(min_lt.load(Ordering::Relaxed));
             let full_collated_data = config.has_capability(GlobalCapabilities::CapFullCollatedData);
             let log_account_id = account_id.clone();
-            // init can be long in case of storage dict calculation
-            let mut init = tokio::task::spawn_blocking(move || {
+            let init_job = move || {
                 ShardAccountStuff::init(
                     &engine,
                     account_id,
@@ -1072,7 +1077,16 @@ impl ExecutionManager {
                     dict_hash_min_cells,
                     block_version,
                 )
-            });
+            };
+            // init can be long in case of storage dict calculation, so it
+            // starts on the blocking pool at once unless execution is inline;
+            // inline, it runs with the first message that is not external.
+            let mut init_job: Option<Box<dyn FnOnce() -> Result<ShardAccountStuff> + Send>> =
+                Some(Box::new(init_job));
+            let mut init = None;
+            if !inline_execution {
+                init = init_job.take().map(tokio::task::spawn_blocking);
+            }
             let mut account_stuff: Option<ShardAccountStuff> = None;
             let log_cutoff_drop = |ext_msg_id: &UInt256, stage: &str| {
                 log::debug!(
@@ -1093,23 +1107,35 @@ impl ExecutionManager {
                 let shard_acc = if let Some(stuff) = account_stuff.as_mut() {
                     stuff
                 } else {
-                    let init_res = if let Some(ext_msg_id) = &ext_msg_id {
-                        tokio::select! {
-                            res = &mut init => res,
-                            _ = cancel_ext.cancelled() => {
-                                log_cutoff_drop(ext_msg_id, "while init");
-                                wait_tr.respond(None);
-                                continue;
-                            }
+                    let init_res = if init.is_none() && ext_msg_id.is_none() {
+                        match init_job.take() {
+                            Some(job) => job(),
+                            None => Err(error!("account {:x} init already taken", log_account_id)),
                         }
                     } else {
-                        (&mut init).await
-                    };
-                    match init_res.map_err(|join_err| join_err.into()).flatten() {
-                        Ok(acc) => {
-                            account_stuff = Some(acc);
-                            account_stuff.as_mut().unwrap()
+                        if init.is_none() {
+                            init = init_job.take().map(tokio::task::spawn_blocking);
                         }
+                        let Some(pending) = init.as_mut() else {
+                            fail!("account {:x} init already taken", log_account_id)
+                        };
+                        let joined = if let Some(ext_msg_id) = &ext_msg_id {
+                            tokio::select! {
+                                res = pending => res,
+                                _ = cancel_ext.cancelled() => {
+                                    log_cutoff_drop(ext_msg_id, "while init");
+                                    wait_tr.respond(None);
+                                    continue;
+                                }
+                            }
+                        } else {
+                            pending.await
+                        };
+                        init = None;
+                        joined.map_err(|join_err| join_err.into()).flatten()
+                    };
+                    match init_res {
+                        Ok(acc) => account_stuff.insert(acc),
                         Err(err) => {
                             wait_tr.respond(None);
                             receiver.close();
@@ -1155,29 +1181,24 @@ impl ExecutionManager {
                     unpacked_config: Some(unpacked_config.clone()),
                     ..ExecuteParams::default()
                 };
-                let new_msg1 = new_msg.clone();
-                let task = tokio::task::spawn_blocking(move || {
-                    let now = Instant::now();
-                    (
-                        Self::execute_new_message(&new_msg1, &mut account, config, params),
-                        account,
-                        now.elapsed().as_micros() as u64,
-                    )
-                });
-
-                let (mut transaction_res, account, duration) = if let Some(ext_msg_id) = &ext_msg_id
-                {
-                    tokio::select! {
-                        res = task => res?,
-                        _ = cancel_ext.cancelled() => {
-                            log_cutoff_drop(ext_msg_id, "in-flight");
-                            wait_tr.respond(None);
-                            continue;
+                let (mut transaction_res, account, duration) =
+                    if inline_execution && ext_msg_id.is_none() {
+                        let now = Instant::now();
+                        let res = Self::execute_new_message(&new_msg, &mut account, config, params);
+                        (res, account, now.elapsed().as_micros() as u64)
+                    } else if let Some(ext_msg_id) = &ext_msg_id {
+                        let task = Self::spawn_execution(new_msg.clone(), account, config, params);
+                        tokio::select! {
+                            res = task => res?,
+                            _ = cancel_ext.cancelled() => {
+                                log_cutoff_drop(ext_msg_id, "in-flight");
+                                wait_tr.respond(None);
+                                continue;
+                            }
                         }
-                    }
-                } else {
-                    task.await?
-                };
+                    } else {
+                        Self::spawn_execution(new_msg.clone(), account, config, params).await?
+                    };
 
                 if let Ok(transaction) = transaction_res.as_mut() {
                     let res = shard_acc.add_transaction(transaction, account);
@@ -1200,6 +1221,21 @@ impl ExecutionManager {
             Ok(account_stuff)
         });
         Ok((sender, handle))
+    }
+
+    /// Execute a message on the blocking pool; yields the transaction, the
+    /// updated account and the execution time in microseconds.
+    fn spawn_execution(
+        new_msg: Arc<AsyncMessage>,
+        mut account: Account,
+        config: BlockchainConfig,
+        params: ExecuteParams,
+    ) -> tokio::task::JoinHandle<(Result<Transaction>, Account, u64)> {
+        tokio::task::spawn_blocking(move || {
+            let now = Instant::now();
+            let res = Self::execute_new_message(&new_msg, &mut account, config, params);
+            (res, account, now.elapsed().as_micros() as u64)
+        })
     }
 
     fn execute_new_message(
@@ -2074,6 +2110,11 @@ impl Collator {
             self.cancel_ext.clone(),
             self.debug,
             self.collator_settings.lt_compatible,
+            // The masterchain block runs a handful of special transactions
+            // whose phases are serialized anyway; executing them on the
+            // account task, as the reference collator executes them on its
+            // own thread, avoids two thread hand-offs per transaction.
+            self.shard.is_masterchain(),
         )?;
 
         self.process_dispatch_queue(collator_data).await?;
