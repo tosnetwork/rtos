@@ -235,7 +235,11 @@ def main():
                 "--variants of a window family other than local-network-blocks "
                 "takes --base-fixture, and only those do"
             )
-        if args.fixture is not None and args.fixture.name != f"{args.family if args.base_fixture else VARIANTS_FAMILY}.jsonl":
+        if (
+            args.fixture is not None
+            and args.fixture.name
+            != f"{args.family if args.base_fixture else VARIANTS_FAMILY}.jsonl"
+        ):
             parser.error("--fixture must be named after its family")
         check_variants(args, cli, revision)
         return
