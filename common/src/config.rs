@@ -116,6 +116,12 @@ pub async fn get_adnl_config(
     deterministic: bool,
 ) -> Result<AdnlNodeConfig> {
     let resolved_ip = resolve_ip(ip).await?;
+    if deterministic {
+        // Keys derive from the address alone, so there is nothing to persist:
+        // tests do not depend on a writable build directory or share files.
+        let (_, config) = generate_adnl_configs(ip, tags, Some(resolved_ip))?;
+        return Ok(config);
+    }
     let config = get_test_config_path(prefix, &resolved_ip)?;
     let config = if config.exists() {
         let config = read_to_string(config)?;
