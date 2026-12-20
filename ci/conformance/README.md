@@ -397,6 +397,80 @@ verdict differs. Before the limit was aligned, the target accepted seven rows
 native refuses: chains of depth 1025, 1026 and 2048, the depth-1025 proof root,
 the proofs over pruned branches storing 1025 and 2048, and the depth-1025 chain
 with a stored root hash.
+The `codec-schema-mutations` codec family gives every typed carrier the codec
+harness decodes the same set of single faults on real cells. Its source is the
+`codec_schema_mutations` example. The samples are:
+
+- from the shared `codec-corpus`: accepted blocks, their block infos,
+  transactions, messages and shard states;
+- from the `contract-corpus` txn family (the v17 configuration of a
+  same-Genesis mixed run): every parameter of the configuration dictionary as
+  `ConfigParam` n, the current validator set and a descriptor;
+- from the same family: real shard accounts, accounts, account storage, state
+  inits, storage use, balances, coins, addresses and messages;
+- from the corpus states: masterchain state extras.
+
+Each sample appears as it is (`canonical`) and with exactly one fault:
+
+- a zero bit appended to the root;
+- an empty reference appended to the root;
+- the root's first bit inverted (the constructor tag of a tagged type);
+- the root's last bit removed;
+- the same append and truncation on the first child;
+- the first two references exchanged (field order);
+- a second root in the bag.
+
+A fault that cannot apply is skipped. The clean native reference fills the
+effects (`runner/conformance.py create --harness codec --family
+codec-schema-mutations --source authored`), and the Rust codec must match
+every row: 740 rows over 100 samples of 18 types, including 30 configuration
+parameters.
+
+`codec_schema_ledger.py` turns the family into
+`codec-schema-ledger.json`, the strict-encoding ledger. For each type and
+parameter, it records the stage at which native refused each fault, and lists
+every fault native accepted. Each accepted fault carries a judgement of why
+the TL-B schema admits it. For example, an untyped `^Cell` child, an inline
+`Any` message body, an untagged leading integer, or two references of the same
+type. `--check` (and `test_codec_schema_ledger.py`) fails on an unjudged
+leniency and on a judgement whose leniency no longer occurs. Boxed and bare TL
+constructors are on the network TL side. The `constructor-domain-matrix` tl
+family covers them.
+
+The `boc-header-boundaries` codec family (from `boc_header_contexts.py`, with
+effects filled by the clean native reference) sets one field of a three-cell
+bag to a boundary or inconsistent value. The cases cover:
+
+- the absent count (within and above the cell count), zero cells or roots,
+  and more roots than cells;
+- reference size 0 and 5, and offset size 0 and 9;
+- a total size one byte off either way;
+- the index (correct, decreasing, with and without matching cache bits, with
+  CRC) and the two old magics;
+- the two reserved header flag bits;
+- cell descriptors with 5 or 7 references, a data length past the bytes, a
+  missing completion tag, a level mask on an ordinary cell, an unknown exotic
+  type and a short library cell;
+- a reference back to the root, cells in reverse order, a duplicated cell and
+  an unreachable cell;
+- child levels: a cell below the root serialized with level mask 0 over a
+  level-1 pruned branch, a level-1 root, and a Merkle proof with mask 0 and
+  with mask 1 over the branch.
+
+Native accepts absent counts up to the cell count, ignores the reserved flags,
+reads each cell from the span its index entry ends, and requires every cache
+bit to say whether its cell is referenced more than once. It also refuses a
+level mask that the cell's type and children do not give.
+
+Before this family, the bag stream reader refused the first two cases and
+accepted the last three (seven of 32 rows). The in-memory reader accepted the
+level mask too. Both readers now follow native. The storage readers build a
+level-0 cell without loading its children, so they record which cells of the
+bag have a nonzero level and load the children for the check whenever a cell
+references one. A bag with no such cell keeps the lazy path at the cost of one
+emptiness test per cell. Native also refuses a root of nonzero level; the bag
+readers return it and their callers apply that rule, as the codec harness does.
+
 The ignored example test `export_constructed_state_codec_contexts` writes new
 state-schema inputs to `RTOS_CODEC_CONTEXTS_OUT`. Fill effects only with the
 clean pinned C++ CLI. These generated schema validators do not perform the

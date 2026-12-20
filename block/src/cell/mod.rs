@@ -8,7 +8,7 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use crate::{fail, ExceptionCode, Result, Sha256, UInt256};
+use crate::{error, fail, ExceptionCode, Result, Sha256, UInt256};
 use std::{
     alloc::Layout,
     cmp::{max, min},
@@ -2069,6 +2069,59 @@ impl Cell {
         }
     }
 
+    /// Refuse a serialized cell whose level mask is not the one its type and
+    /// children give, as the native bag reader does: an ordinary cell's mask
+    /// is the union of its children's, a Merkle cell's is that union shifted
+    /// down by one level and a library reference has none. A pruned branch
+    /// carries its own mask, checked with its data. Bag readers call this
+    /// before building each cell; `exotic_type` is the type byte of an
+    /// exotic cell.
+    fn check_serialized_level_mask(
+        d1: u8,
+        exotic_type: Option<u8>,
+        references: &[Cell],
+    ) -> Result<()> {
+        let serialized = d1 >> LEVELMASK_D1_OFFSET;
+        let mut children = 0u8;
+        for reference in references {
+            children |= reference.level_mask().mask();
+        }
+        let expected = match exotic_type {
+            None => Some(children),
+            Some(tag) => match CellType::try_from(tag)? {
+                CellType::LibraryReference => Some(0),
+                CellType::MerkleProof | CellType::MerkleUpdate => Some(children >> 1),
+                CellType::PrunedBranch => None,
+                CellType::Ordinary | CellType::Unknown => {
+                    fail!("exotic cell has the ordinary or unknown type byte {}", tag)
+                }
+            },
+        };
+        if let Some(expected) = expected {
+            if expected != serialized {
+                fail!("level mask mismatch: {} serialized, {} computed", serialized, expected);
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Self::check_serialized_level_mask`] for a cell as it is serialized in
+    /// a bag: stored hashes, when present, come before the data.
+    pub(crate) fn check_wire_level_mask(raw: &[u8], references: &[Cell]) -> Result<()> {
+        let d1 = *raw.first().ok_or_else(|| error!("cell descriptor is missing"))?;
+        let exotic_type = if d1 & EXOTIC_D1_FLAG == 0 {
+            None
+        } else {
+            let data_start = 2 + if d1 & HASHES_D1_FLAG != 0 {
+                crate::cell::hashes_count(raw) * (SHA256_SIZE + DEPTH_SIZE)
+            } else {
+                0
+            };
+            Some(*raw.get(data_start).ok_or_else(|| error!("exotic cell has no type byte"))?)
+        };
+        Self::check_serialized_level_mask(d1, exotic_type, references)
+    }
+
     /// Create a DataCell from raw wire data and resolved references.
     ///
     /// Accepts input data with or without the `store_hashes` flag in d1:
@@ -2261,6 +2314,24 @@ impl Cell {
         if let Some(a) = arena {
             Self::check_refs_belong_to_arena(a, &references)?;
         }
+
+        // The draft always reserves the hash area before the data, whether or
+        // not the wire carried stored hashes.
+        let exotic_type = unsafe {
+            let d1 = *content;
+            if d1 & EXOTIC_D1_FLAG == 0 {
+                None
+            } else {
+                let level_mask = LevelMask::with_mask(d1 >> LEVELMASK_D1_OFFSET);
+                let hash_count = if refs_count == 0 && level_mask.level() != 0 {
+                    1
+                } else {
+                    level_mask.level() as usize + 1
+                };
+                Some(*content.add(2 + hash_count * (SHA256_SIZE + DEPTH_SIZE)))
+            }
+        };
+        Self::check_serialized_level_mask(unsafe { *content }, exotic_type, references.as_slice())?;
 
         unsafe {
             Self::compute_hashes(

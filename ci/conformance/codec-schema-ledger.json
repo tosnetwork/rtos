@@ -1,0 +1,2287 @@
+{
+ "family": "codec-schema-mutations",
+ "rows": 740,
+ "summary_by_mutation": {
+  "canonical": {
+   "canonical accepted": 47
+  },
+  "extra-root": {
+   "refused": 47
+  },
+  "nested-trailing-bit": {
+   "accepted at least once": 5,
+   "refused": 15
+  },
+  "nested-truncated": {
+   "accepted at least once": 5,
+   "refused": 15
+  },
+  "ref-swap": {
+   "accepted at least once": 8,
+   "refused": 5
+  },
+  "tag-flip": {
+   "accepted at least once": 8,
+   "refused": 39
+  },
+  "trailing-bit": {
+   "accepted at least once": 1,
+   "refused": 46
+  },
+  "trailing-ref": {
+   "accepted at least once": 1,
+   "refused": 45
+  },
+  "truncated": {
+   "accepted at least once": 1,
+   "refused": 46
+  }
+ },
+ "types": {
+  "Account": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [
+     "063-account-nested-trailing-bit",
+     "070-account-nested-trailing-bit",
+     "077-account-nested-trailing-bit",
+     "079-account-nested-trailing-bit",
+     "086-account-nested-trailing-bit"
+    ],
+    "judgement": "the first child is an untyped code, data or library cell of the account's state",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [
+     "063-account-nested-truncated",
+     "070-account-nested-truncated",
+     "077-account-nested-truncated",
+     "079-account-nested-truncated",
+     "086-account-nested-truncated"
+    ],
+    "judgement": "the first child is an untyped code, data or library cell of the account's state",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [
+     "063-account-ref-swap",
+     "070-account-ref-swap",
+     "077-account-ref-swap",
+     "079-account-ref-swap",
+     "086-account-ref-swap"
+    ],
+    "judgement": "the swapped children are the state's code and data, both ^Cell",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   }
+  },
+  "AccountStorage": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [
+     "066-accountstorage-nested-trailing-bit",
+     "073-accountstorage-nested-trailing-bit",
+     "078-accountstorage-nested-trailing-bit",
+     "082-accountstorage-nested-trailing-bit",
+     "089-accountstorage-nested-trailing-bit"
+    ],
+    "judgement": "the first child is an untyped code, data or library cell",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [
+     "066-accountstorage-nested-truncated",
+     "073-accountstorage-nested-truncated",
+     "078-accountstorage-nested-truncated",
+     "082-accountstorage-nested-truncated",
+     "089-accountstorage-nested-truncated"
+    ],
+    "judgement": "the first child is an untyped code, data or library cell",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [
+     "066-accountstorage-ref-swap",
+     "073-accountstorage-ref-swap",
+     "078-accountstorage-ref-swap",
+     "082-accountstorage-ref-swap",
+     "089-accountstorage-ref-swap"
+    ],
+    "judgement": "the swapped children are code and data, both ^Cell",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [
+     "066-accountstorage-tag-flip",
+     "073-accountstorage-tag-flip",
+     "078-accountstorage-tag-flip",
+     "082-accountstorage-tag-flip",
+     "089-accountstorage-tag-flip"
+    ],
+    "judgement": "AccountStorage starts with last_trans_lt:uint64; its first bit is part of an integer, not a constructor tag",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   }
+  },
+  "Block": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   }
+  },
+  "BlockInfo": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [
+     "000-blockinfo-ref-swap",
+     "004-blockinfo-ref-swap"
+    ],
+    "judgement": "the swapped children (the masterchain and previous block references) both hold one ExtBlkRef of the same layout",
+    "verdicts": {
+     "accepted": 2
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   }
+  },
+  "Coins": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   }
+  },
+  "ConfigParam 0": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [
+     "031-configparam-tag-flip"
+    ],
+    "judgement": "config_addr:bits256 has no tag",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 1": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [
+     "032-configparam-tag-flip"
+    ],
+    "judgement": "elector_addr:bits256 has no tag",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 10": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [
+     "037-configparam-ref-swap"
+    ],
+    "judgement": "critical_params is a dictionary whose two branches swap into another valid dictionary",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 11": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [
+     "038-configparam-ref-swap"
+    ],
+    "judgement": "normal_params and critical_params are both ^ConfigProposalSetup",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 12": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 13": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 14": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 15": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [
+     "042-configparam-tag-flip"
+    ],
+    "judgement": "the election timing is four untagged uint32 fields",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 16": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [
+     "043-configparam-tag-flip"
+    ],
+    "judgement": "the validator counts are untagged uint16 fields",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 17": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 18": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 19": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [
+     "046-configparam-tag-flip"
+    ],
+    "judgement": "global_id is an untagged int32",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 2": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [
+     "033-configparam-tag-flip"
+    ],
+    "judgement": "minter_addr:bits256 has no tag",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 20": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 21": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 22": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 23": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 24": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 25": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 28": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 29": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 30": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 31": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 34": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 40": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 48": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 49": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 5": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 8": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ConfigParam 9": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [
+     "036-configparam-ref-swap"
+    ],
+    "judgement": "mandatory_params is a dictionary whose two branches swap into another valid dictionary",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "CurrencyCollection": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   }
+  },
+  "McStateExtra": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 2
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 2
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 2
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 2
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 2
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 2
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 2
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 2
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 2
+    }
+   }
+  },
+  "Message": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [
+     "014-message-nested-trailing-bit",
+     "015-message-nested-trailing-bit",
+     "018-message-nested-trailing-bit"
+    ],
+    "judgement": "the first child is the body or state init code, an untyped cell",
+    "verdicts": {
+     "accepted": 3
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [
+     "014-message-nested-truncated",
+     "015-message-nested-truncated",
+     "018-message-nested-truncated"
+    ],
+    "judgement": "the first child is the body or state init code, an untyped cell",
+    "verdicts": {
+     "accepted": 3
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [
+     "014-message-ref-swap"
+    ],
+    "judgement": "both children are untyped (state init parts or body)",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [
+     "014-message-trailing-bit",
+     "015-message-trailing-bit",
+     "018-message-trailing-bit",
+     "029-message-trailing-bit",
+     "030-message-trailing-bit"
+    ],
+    "judgement": "an inline body (Either X ^X, X = Any) absorbs the extra bit",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [
+     "014-message-trailing-ref",
+     "015-message-trailing-ref",
+     "018-message-trailing-ref",
+     "029-message-trailing-ref",
+     "030-message-trailing-ref"
+    ],
+    "judgement": "an inline body (X = Any) absorbs the extra reference",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [
+     "014-message-truncated",
+     "015-message-truncated",
+     "018-message-truncated"
+    ],
+    "judgement": "a nonempty inline body (X = Any) loses its last bit; a message whose last bit belongs to the header is refused",
+    "verdicts": {
+     "accepted": 3,
+     "rejected:tlb": 2
+    }
+   }
+  },
+  "MsgAddressInt": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   }
+  },
+  "ShardAccount": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [
+     "020-shardaccount-tag-flip",
+     "022-shardaccount-tag-flip",
+     "024-shardaccount-tag-flip",
+     "026-shardaccount-tag-flip",
+     "028-shardaccount-tag-flip"
+    ],
+    "judgement": "the root's first bit is part of last_trans_hash:bits256; the account itself is the reference",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   }
+  },
+  "ShardState": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 3
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 3
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   }
+  },
+  "ShardStateUnsplit": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 3
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 3
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 3
+    }
+   }
+  },
+  "StateInit": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [
+     "064-stateinit-nested-trailing-bit",
+     "071-stateinit-nested-trailing-bit",
+     "080-stateinit-nested-trailing-bit",
+     "087-stateinit-nested-trailing-bit",
+     "097-stateinit-nested-trailing-bit"
+    ],
+    "judgement": "code and data are untyped ^Cell",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [
+     "064-stateinit-nested-truncated",
+     "071-stateinit-nested-truncated",
+     "080-stateinit-nested-truncated",
+     "087-stateinit-nested-truncated",
+     "097-stateinit-nested-truncated"
+    ],
+    "judgement": "code and data are untyped ^Cell",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [
+     "064-stateinit-ref-swap",
+     "071-stateinit-ref-swap",
+     "080-stateinit-ref-swap",
+     "087-stateinit-ref-swap",
+     "097-stateinit-ref-swap"
+    ],
+    "judgement": "code and data are both untyped ^Cell",
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   }
+  },
+  "StorageUsed": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   }
+  },
+  "Transaction": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 5
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 5
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "ref-swap": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 5
+    }
+   }
+  },
+  "ValidatorDescr": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [
+     "062-validatordescr-nested-trailing-bit"
+    ],
+    "judgement": "the first child holds stored post-quantum key bytes, which the TL-B validator does not decode",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [
+     "062-validatordescr-nested-truncated"
+    ],
+    "judgement": "the first child holds stored post-quantum key bytes, which the TL-B validator does not decode",
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  },
+  "ValidatorSet": {
+   "canonical": {
+    "accepted_samples": [],
+    "verdicts": {
+     "accepted": 1
+    }
+   },
+   "extra-root": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:roots": 1
+    }
+   },
+   "nested-trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "nested-truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "tag-flip": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-bit": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "trailing-ref": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   },
+   "truncated": {
+    "accepted_samples": [],
+    "verdicts": {
+     "rejected:tlb": 1
+    }
+   }
+  }
+ }
+}
