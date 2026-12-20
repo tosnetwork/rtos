@@ -178,12 +178,10 @@ through `check_external_message`, and pool admission of a broadcast through
 | `rtos/src/network/liteserver.rs::deserialize_vm_stack_boc` | Client `runSmcMethod` parameters | LiteServer query frame | Default reader, one root | None dedicated |
 | `rtos/src/network/full_node_service.rs::serialize_block_full` | Own database block and proof | Local database | Default reader, one root each | None dedicated: local input |
 | `rtos/src/rpc_server/handlers.rs::read_single_root_boc_with_bytes_from_base64` | JSON-RPC client BOC parameters | `MAX_BODY_SIZE` (16 MiB) request body | Default reader, one root | None dedicated |
+| `rtos/src/rpc_server/handlers.rs::send_boc_return_hash` | JSON-RPC client BOC parameters | `MAX_BODY_SIZE` (16 MiB) request body | Default reader, one root | None dedicated |
+| `rtos/src/rpc_server/handlers.rs::send_boc_return_hash_no_error` | JSON-RPC client BOC parameters | `MAX_BODY_SIZE` (16 MiB) request body | Default reader, one root | None dedicated |
 | `rtos/src/rpc_server/handlers.rs::get_block_header` | Own database block | Local database | Default reader, one root | None dedicated: local input |
-| `rtos/src/rpc_server/handlers.rs::get_block_transactions_int` | Own database block | Local database | Default reader, one root | None dedicated: local input |
-| `rtos/src/rpc_server/handlers.rs::try_locate_result_tx` | Own database block | Local database | Default reader, one root | None dedicated: local input |
-| `rtos/src/rpc_server/handlers.rs::try_locate_source_tx` | Own database block | Local database | Default reader, one root | None dedicated: local input |
-| `rtos/src/rpc_server/serializers.rs::_cell_object_from_boc` | Own VM result cells | Own data | Default reader, one root | None dedicated: own data |
-| `rtos/src/rpc_server/serializers.rs::serialize_stack_entry` | Own VM stack entries | Own data | Default reader, one root | None dedicated: own data |
+| `rtos/src/rpc_server/handlers.rs::get_block_transactions_ext` | Own lite-server transaction page | Own data | Default reader, every root | None dedicated: own data |
 | `rtos/src/rpc_server/token.rs::parse_msg_address_from_stack_entry` | Own VM stack entries | Own data | Default reader, one root | None dedicated: own data |
 | `rtos/src/rpc_server/token.rs::read_stack_cell_root` | Own VM stack entries | Own data | Default reader, one root | None dedicated: own data |
 | `rtos/src/rpc_server/wallets.rs::new` | Built-in wallet code | Compiled-in constants | Default reader, one root | None dedicated: constants |
