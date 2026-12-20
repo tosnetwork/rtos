@@ -92,7 +92,7 @@ fn boc_of(value: &Value, blobs: &BTreeMap<String, String>) -> Result<Vec<u8>> {
             bail!("not a BOC value")
         }
     };
-    Ok(base64_decode(text)?)
+    base64_decode(text)
 }
 
 /// A sample: its codec type, extra context fields and root cell.
@@ -264,7 +264,7 @@ fn account_storage(account: &Cell) -> Result<Cell> {
     while slice.remaining_references() > 0 {
         builder.checked_append_reference(slice.checked_drain_reference()?)?;
     }
-    Ok(builder.into_cell()?)
+    builder.into_cell()
 }
 
 fn main() -> Result<()> {
