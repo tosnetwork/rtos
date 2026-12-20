@@ -1319,8 +1319,14 @@ async fn test_get_state_returns_expected_boc_and_hashes() -> Result<()> {
 
     assert_eq!(got.id, engine.state_id);
 
-    let expected_file = engine.state.block_id().file_hash.clone();
-    let expected_data = write_boc(engine.state.root_cell())?;
+    // The state is written with every bag-of-cells option, and its file
+    // hash is the hash of those bytes, as the reference answers.
+    let expected_data = rtos_block::BocWriter::with_flags(
+        [engine.state.root_cell().clone()],
+        rtos_block::BocFlags::all(),
+    )?
+    .write_to_vec()?;
+    let expected_file = UInt256::calc_file_hash(&expected_data);
 
     assert_eq!(got.root_hash, *engine.state.root_cell().repr_hash());
     assert_eq!(got.file_hash, expected_file);
