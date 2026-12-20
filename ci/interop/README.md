@@ -1024,9 +1024,16 @@ that carries the corpus from a native liteserver with
 `local_network_txn_replay` requires every Rust transaction to equal the block's,
 `local_network_txn_reference.py --family contract-corpus` requires identical
 native effects and writes the `contract-corpus` txn family, and the two-way
-candidate validation matrix validates every block of the run. External
-messages refused before acceptance never reach a block; the executor variant
-families cover them.
+candidate validation matrix validates every block of the run.
+`ci/conformance/contract_corpus_report.py` maps every recorded send to the
+transactions it caused and fails when a required outcome of a contract kind
+(each refusal exit code, deletion, bounces, the post-acceptance failure) is
+absent. External messages refused before acceptance never reach a block; the
+executor variant families cover them. Three paths stay outside a live run: a
+successful election stake (it needs a validator key's election signature, so
+the elector's refusal and return are what the pool receives), and the escrow's
+dispute timeout and submitted-result timeout (seven days and at least an
+hour of review).
 
 ```sh
 "$CPP_PYTHON" ci/interop/run_network_namespace.py "$CPP_PYTHON" ci/interop/mixed_matrix.py \
