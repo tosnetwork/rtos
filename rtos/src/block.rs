@@ -48,7 +48,13 @@ pub const PM_BASE_FROM_REQ: i32 = 0x1000;
 pub const PM_MASK: i32 = PM_HAS_TARGET | PM_ALLOW_WEAK | PM_BASE_FROM_REQ;
 
 pub enum HeaderProofKind {
+    /// The block info alone, as the reference proves a previous block header.
     Minimal,
+    /// The block info with its masterchain and previous-block references, as
+    /// the reference's `unpack_block_prev_blk_try` reads them.
+    PrevLinks,
+    /// The block info, its previous-block reference, the value flow, the
+    /// state update and the block extra.
     Full,
 }
 
@@ -632,7 +638,7 @@ async fn build_zs_config_proof(
         let _ = cfg.prev_validator_set_present()?;
         let _ = cfg.next_validator_set_present()?;
 
-        Ok(MerkleProof::create_by_usage_tree(&zs_root, &usage)?.write_to_bytes()?)
+        Ok(MerkleProof::create_by_usage_tree_keeping_leaves(&zs_root, &usage)?.write_to_bytes()?)
     })
     .await?
 }
@@ -644,7 +650,7 @@ pub fn proof_mc_to_shard_top(
     let usage = UsageTree::with_root(mc_root.clone());
     let mc_blk: Block = Block::construct_from_cell(usage.root_cell())?;
 
-    let _info = mc_blk.read_info()?;
+    // The reference reads BlockExtra and McBlockExtra, not the header.
     let mc_extra = mc_blk
         .read_extra()?
         .read_custom()?
@@ -662,7 +668,8 @@ pub fn proof_mc_to_shard_top(
         .ok_or_else(|| error!("target shard {target_shard} not found in MC shard_hashes"))?;
 
     let top_id = rec.block_id().clone();
-    let proof = MerkleProof::create_by_usage_tree(mc_root, &usage)?.write_to_bytes()?;
+    let proof =
+        MerkleProof::create_by_usage_tree_keeping_leaves(mc_root, &usage)?.write_to_bytes()?;
     Ok((top_id, proof))
 }
 
@@ -675,7 +682,7 @@ pub fn create_shard_proof(mc_root: &Cell, shard_id: &ShardIdent) -> Result<Merkl
     if custom.shards().get_shard(shard_id)?.is_none() {
         fail!("No shard {shard_id} in MC state with root {:x}", mc_root.repr_hash());
     }
-    MerkleProof::create_by_usage_tree(mc_root, &usage_tree).map_err(|e| {
+    MerkleProof::create_by_usage_tree_keeping_leaves(mc_root, &usage_tree).map_err(|e| {
         error!(
             "Create Merkle-proof for shard {shard_id} in MC with root {} error: {e}",
             mc_root.repr_hash()
@@ -698,7 +705,8 @@ pub fn proof_shard_prev_link(
         .find(|pid| pid.shard().intersect_with(target_shard))
         .ok_or_else(|| error!("failed to find suitable prev intersecting target shard"))?;
 
-    let proof_bytes = MerkleProof::create_by_usage_tree(shard_root, &usage)?.write_to_bytes()?;
+    let proof_bytes =
+        MerkleProof::create_by_usage_tree_keeping_leaves(shard_root, &usage)?.write_to_bytes()?;
     Ok((chosen_prev, proof_bytes))
 }
 
@@ -719,8 +727,23 @@ pub fn create_prevblocks_proof(state_root: Cell, target_seqno: u32) -> Result<(V
         .ok_or_else(|| error!("No such target block in prev_blocks"))?;
     let to_key_block = tref.key;
 
-    let proof = MerkleProof::create_by_usage_tree(&state_root, &usage)?;
+    let proof = MerkleProof::create_by_usage_tree_keeping_leaves(&state_root, &usage)?;
     Ok((proof.write_to_bytes()?, to_key_block))
+}
+
+/// The reference's proof that `seqno` is in the `prev_blocks` of a
+/// masterchain state: the state header, McStateExtra and the dictionary
+/// path to the entry, nothing else.
+pub fn create_prev_block_lookup_proof(state_root: Cell, seqno: u32) -> Result<Vec<u8>> {
+    let usage = UsageTree::with_root(state_root.clone());
+    let state = ShardStateUnsplit::construct_from_cell(usage.root_cell())?;
+    let custom =
+        state.read_custom()?.ok_or_else(|| error!("cannot extract prev_blocks from mc state"))?;
+    custom
+        .prev_blocks
+        .get(&seqno)?
+        .ok_or_else(|| error!("client mc blkid is not in prev_blocks"))?;
+    MerkleProof::create_by_usage_tree_keeping_leaves(&state_root, &usage)?.write_to_bytes()
 }
 
 pub fn visit_prev_blocks_info(custom: &McStateExtra, ss: &ShardStateUnsplit) -> Result<()> {
@@ -770,8 +793,7 @@ pub fn visit_prev_blocks_info(custom: &McStateExtra, ss: &ShardStateUnsplit) -> 
 /// root and its BlockInfo and visits the whole master_ref, prev_ref and
 /// prev_vert_ref subtrees, which are exactly the BlockInfo cell's references.
 /// Mode bit 1 loads the state update, bit 2 visits the value flow, bit 16
-/// loads BlockExtra with the root cells of its three dictionaries and, in
-/// the masterchain, McBlockExtra with its `^[...]` cell; there bit 32 visits the shard hashes and bit 64 the previous block
+/// loads BlockExtra and, in the masterchain, McBlockExtra with its `^[...]` cell; there bit 32 visits the shard hashes and bit 64 the previous block
 /// signatures. A cell is loaded only where the reference loads it, so every
 /// other cell is a pruned branch of the proof.
 pub fn lite_header_proof(block_root: &Cell, masterchain: bool, mode: i32) -> Result<MerkleProof> {
@@ -814,12 +836,9 @@ pub fn lite_header_proof(block_root: &Cell, masterchain: bool, mode: i32) -> Res
     if mode & 16 != 0 {
         let extra = root.reference(3)?;
         let _ = extra.data();
-        // Unpacking BlockExtra also loads the root cells of in_msg_descr,
-        // out_msg_descr and account_blocks (each a HashmapAugE), not their
-        // subtrees.
-        for i in 0..3 {
-            let _ = extra.reference(i)?.data();
-        }
+        // Unpacking BlockExtra takes the references of in_msg_descr,
+        // out_msg_descr and account_blocks without loading them; a root
+        // without references still enters the proof whole.
         if masterchain {
             // BlockExtra keeps `custom:(Maybe ^McBlockExtra)` as its fourth reference.
             if extra.references_count() != 4 {
@@ -844,24 +863,28 @@ pub fn lite_header_proof(block_root: &Cell, masterchain: bool, mode: i32) -> Res
             }
         }
     }
-    MerkleProof::create_by_usage_tree(block_root, &usage)
+    MerkleProof::create_by_usage_tree_keeping_leaves(block_root, &usage)
 }
 
 pub fn header_proof(block_root: &Cell, kind: HeaderProofKind) -> Result<MerkleProof> {
     let usage = UsageTree::with_root(block_root.clone());
     let blk = Block::construct_from_cell(usage.root_cell())?;
     let info = blk.read_info()?;
-    let _ = info.read_prev_ref()?;
 
     match kind {
         HeaderProofKind::Minimal => {}
+        HeaderProofKind::PrevLinks => {
+            let _ = info.read_master_ref()?;
+            let _ = info.read_prev_ref()?;
+        }
         HeaderProofKind::Full => {
+            let _ = info.read_prev_ref()?;
             let _ = blk.read_value_flow()?;
             let _ = blk.read_state_update()?;
             let _ = blk.read_extra()?;
         }
     }
-    MerkleProof::create_by_usage_tree(block_root, &usage)
+    MerkleProof::create_by_usage_tree_keeping_leaves(block_root, &usage)
 }
 
 pub async fn get_shard_block_proof(
@@ -927,9 +950,15 @@ pub async fn get_shard_block_proof(
             let handle = engine
                 .load_block_handle(&cur_id)?
                 .ok_or_else(|| error!("no handle for {}", cur_id))?;
-            let bp = engine.load_block_proof(&handle, !cur_id.is_masterchain()).await?;
-            let (_blk, virt_root) = bp.virtualize_block()?;
-            cur_root = virt_root;
+            // The reference walks block bodies; a proof's virtualized block
+            // would re-prune its pruned branches one level higher.
+            cur_root = if handle.has_data() {
+                let raw = engine.load_block_raw(&handle).await?;
+                tokio::task::spawn_blocking(move || read_single_root_boc(&raw)).await??
+            } else {
+                let bp = engine.load_block_proof(&handle, !cur_id.is_masterchain()).await?;
+                bp.virtualize_block()?.1
+            };
         }
     }
     Ok(ShardBlockProof { masterchain_id: base_mc_id, links })
@@ -1098,8 +1127,8 @@ pub async fn build_back_link(
         let blk = Block::construct_from_cell(usage.root_cell())?;
         let _ = blk.read_info()?;
         let _ = blk.read_state_update()?;
-        let state_proof =
-            MerkleProof::create_by_usage_tree(&virt_root, &usage)?.write_to_bytes()?;
+        let state_proof = MerkleProof::create_by_usage_tree_keeping_leaves(&virt_root, &usage)?
+            .write_to_bytes()?;
 
         Ok(BlockLinkBack {
             to_key_block: if to_is_key { Bool::BoolTrue } else { Bool::BoolFalse },

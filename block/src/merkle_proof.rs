@@ -94,6 +94,44 @@ impl MerkleProof {
         MerkleProof::create(root, |h| usage_tree.contains(h))
     }
 
+    /// A Merkle proof of the cells `usage_tree` visited, built the way the
+    /// reference node's proof builder builds it: a child that was not visited
+    /// but has no references and is not virtualized enters the proof whole,
+    /// as it is (an ordinary leaf, a library cell or an existing pruned
+    /// branch). Every other child that was not visited becomes a pruned branch.
+    pub fn create_by_usage_tree_keeping_leaves(
+        root: &Cell,
+        usage_tree: &UsageTree,
+    ) -> Result<Self> {
+        Self::create_with_subtrees_keeping_leaves(root, |h| usage_tree.contains(h), |_| false)
+    }
+
+    /// [`Self::create_with_subtrees`] with the reference leaf rule of
+    /// [`Self::create_by_usage_tree_keeping_leaves`].
+    pub fn create_with_subtrees_keeping_leaves(
+        root: &Cell,
+        is_include: impl Fn(&UInt256) -> bool,
+        is_include_subtree: impl Fn(&UInt256) -> bool,
+    ) -> Result<Self> {
+        let root_hash = root.repr_hash().clone();
+        if !is_include(&root_hash) && !is_include_subtree(&root_hash) {
+            fail!(BlockError::InvalidArg(
+                "`bag` doesn't contain any cell to include into proof".to_string()
+            ))
+        }
+        let mut done_cells = ahash::AHashMap::new();
+        let proof = MerkleProof::create_raw_impl(
+            root,
+            &is_include,
+            &is_include_subtree,
+            0,
+            &mut None,
+            &mut done_cells,
+            true,
+        )?;
+        Ok(MerkleProof { hash: root_hash, depth: root.repr_depth(), proof })
+    }
+
     pub fn create_with_subtrees(
         root: &Cell,
         is_include: impl Fn(&UInt256) -> bool,
@@ -126,6 +164,26 @@ impl MerkleProof {
         pruned_branches: &mut Option<ahash::AHashSet<UInt256>>,
         done_cells: &mut ahash::AHashMap<UInt256, Cell>, // map with pruned cells
     ) -> Result<Cell> {
+        Self::create_raw_impl(
+            cell,
+            is_include,
+            is_include_subtree,
+            merkle_depth,
+            pruned_branches,
+            done_cells,
+            false,
+        )
+    }
+
+    fn create_raw_impl(
+        cell: &Cell,
+        is_include: &impl Fn(&UInt256) -> bool,
+        is_include_subtree: &impl Fn(&UInt256) -> bool,
+        merkle_depth: u8,
+        pruned_branches: &mut Option<ahash::AHashSet<UInt256>>,
+        done_cells: &mut ahash::AHashMap<UInt256, Cell>, // map with pruned cells
+        keep_leaves: bool,
+    ) -> Result<Cell> {
         let child_merkle_depth = if cell.is_merkle() { merkle_depth + 1 } else { merkle_depth };
 
         let data = smallvec::SmallVec::from_slice(cell.data());
@@ -140,14 +198,21 @@ impl MerkleProof {
             } else if is_include_subtree(&child_repr_hash) {
                 cell.reference(i)?
             } else if is_include(&child_repr_hash) {
-                Self::create_raw(
+                Self::create_raw_impl(
                     &cell.reference(i)?,
                     is_include,
                     is_include_subtree,
                     child_merkle_depth,
                     pruned_branches,
                     done_cells,
+                    keep_leaves,
                 )?
+            } else if let Some(leaf) = keep_leaves
+                .then(|| cell.reference(i))
+                .transpose()?
+                .filter(|child| child.references_count() == 0 && child.virtualization() == 0)
+            {
+                leaf
             } else {
                 let pbc = if cell.level() == 0 && cell.cell_type() == CellType::Ordinary {
                     // If current cell is ordinary and has zero level - child cell

@@ -1,0 +1,16 @@
+{
+ "mc": {
+  "workchain": -1,
+  "shard": 9223372036854775808,
+  "seqno": 17,
+  "root_hash": "4badaf38207a5799601e19048e18ea23ea7603af7843c69cfb442b495164b014",
+  "file_hash": "a0cef13e4f363e9fb4d80c853405378d23a8bb2aaa054095e3a524a66f296db6"
+ },
+ "wc": {
+  "workchain": 0,
+  "shard": 9223372036854775808,
+  "seqno": 18,
+  "root_hash": "0d58e4b178cca9b3694f1682bcfa269b2f6a543f33ab2e92f8169386af8b0d53",
+  "file_hash": "a22426f63e638bb61f9b1013f4b8b4e97fd2cfa4287283f8d5b4e7defb18f2c3"
+ }
+}
