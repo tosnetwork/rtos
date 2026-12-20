@@ -4441,6 +4441,7 @@ dependencies = [
  "reqwest",
  "rtos_api",
  "rtos_block",
+ "rtos_block_json",
  "serde",
  "serde_json",
  "tokio",
