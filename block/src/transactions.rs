@@ -1872,6 +1872,20 @@ impl AccountBlock {
             .transpose()
     }
 
+    /// Reads an account block without loading any transaction cell, as the
+    /// reference node reads it: a single transaction stored in the root keeps
+    /// only its reference, so a proof built from the usage of this read
+    /// leaves the transaction pruned.
+    pub fn construct_without_transactions(slice: &mut SliceData) -> Result<Self> {
+        let mut account = Self::default();
+        account.read_header(slice)?;
+        account
+            .transactions
+            .read_hashmap_root_with_leaf(slice, |leaf| leaf.checked_drain_reference().map(drop))?;
+        account.state_update.read_from(slice)?;
+        Ok(account)
+    }
+
     fn read_header(&mut self, slice: &mut SliceData) -> Result<()> {
         let tag = slice.get_next_int(4)? as usize;
         if tag != ACCOUNT_BLOCK_TAG {

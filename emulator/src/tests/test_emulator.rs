@@ -10,7 +10,7 @@
 use super::*;
 use rtos_block::{
     base64_decode, base64_encode, read_single_root_boc, read_single_root_boc_file, write_boc,
-    Serializable, Transaction,
+    Serializable, ShardAccount, Transaction,
 };
 
 fn cell_to_base64(cell: &Cell) -> String {

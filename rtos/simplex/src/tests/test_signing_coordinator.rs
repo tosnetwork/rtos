@@ -1341,3 +1341,64 @@ fn authenticated_schema3_native_signing_and_exact_recovery_bind_runtime() {
     }
     db.close(None).unwrap();
 }
+
+/// A journal whose rows each verify on their own is still refused on load when
+/// the rows together are inconsistent: two incompatible intents for one slot, a
+/// sequence used twice, or a gap in the sequence. The load refusal is what
+/// keeps a restarted signer from trusting a journal that no single coordinator
+/// could have written.
+#[test]
+fn own_journal_load_refuses_conflicting_duplicate_and_gapped_rows() {
+    let h = Harness::new();
+    h.coordinator.vote(&vote("notarize")).unwrap();
+    let Harness { root, db, description, coordinator, calls, .. } = h;
+    drop(coordinator);
+    let original = binding(&description);
+    let identity = description.get_source_public_key(description.get_self_idx()).clone();
+    let binding_hash = *UInt256::calc_file_hash(&encode(&original).unwrap()).as_array();
+    let reopen = || {
+        SigningCoordinator::open(
+            db.clone(),
+            original.clone(),
+            identity.clone(),
+            &root,
+            false,
+            signer(calls.clone()),
+        )
+        .err()
+        .map(|e| e.to_string())
+    };
+    assert_eq!(reopen(), None, "the untouched journal must load");
+    // A notarize of another block in the same slot: incompatible with the
+    // signed notarize. A skip in the same slot is compatible with it.
+    let conflicting = vote_decision(
+        &utils::extract_vote(&f::vote("ordinary", "notarize", 1, f::CONTEXT)).unwrap(),
+    )
+    .unwrap();
+    let compatible_skip = vote_decision(&vote("skip")).unwrap();
+    assert!(!compatible(&vote_decision(&vote("notarize")).unwrap(), &conflicting));
+    assert!(compatible(&vote_decision(&vote("notarize")).unwrap(), &compatible_skip));
+    for (decision, sequence, refusal) in [
+        (conflicting, 2, "conflicting durable signing intents"),
+        (compatible_skip.clone(), 1, "duplicate journal sequence"),
+        (compatible_skip.clone(), 3, "signing journal sequence gap"),
+    ] {
+        let record = Record { sequence, binding: binding_hash, decision, signed: None };
+        let k = key(&record.decision).unwrap();
+        let v = encode(&record).unwrap();
+        // Each forged row is well-formed and verifies alone: only the
+        // cross-row checks of the journal load can refuse it.
+        validate_record(&k, &v).unwrap();
+        SigningCoordinator::verify_record(&identity, &original, &record).unwrap();
+        db.storage.set(k.clone(), v, None).wait().unwrap();
+        assert_eq!(reopen().as_deref(), Some(refusal), "sequence {sequence}");
+        db.storage.erase(k, None).wait().unwrap();
+        assert_eq!(reopen(), None, "removing the forged row restores the journal");
+    }
+    // The next free sequence with a compatible intent is an ordinary journal.
+    let record =
+        Record { sequence: 2, binding: binding_hash, decision: compatible_skip, signed: None };
+    db.storage.set(key(&record.decision).unwrap(), encode(&record).unwrap(), None).wait().unwrap();
+    assert_eq!(reopen(), None, "a consistent intent-only row must load");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "loading never signs");
+}

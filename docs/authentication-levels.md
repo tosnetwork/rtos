@@ -126,6 +126,12 @@ These consumers call `require_proof`. An unproven value is refused with
 - the voting provider in `rtosctl/service/src/voting/voting_provider.rs`, for
   parameter 34.
 
+`rtos/src/tests/test_proof_consumer_no_downgrade.rs` requires this list to be
+exactly the production files that call `require_proof` or `require_final`.
+Each call must propagate its failure with `?` at once, and none of these files
+may reach the JSON-RPC client or accept an unproven value, so a missing proof
+is never filled from an endpoint's bare answer.
+
 ## Trust choices
 
 Each row is a production call that takes a value at whatever level it has.

@@ -879,6 +879,36 @@ async fn test_get_account_state_invalid_shard() -> Result<()> {
     Ok(())
 }
 
+/// The reference block checks of getAccountState and runSmcMethod answer
+/// the reference's code and messages. The native answers were read from a
+/// node at 298be03e: for example a masterchain reference block whose shard
+/// does not contain the account is answered with -400 "requested account
+/// id is not contained in the shard of the reference block".
+#[test]
+fn account_reference_checks_answer_the_reference_errors() {
+    let account = |workchain| AccountIdTl { workchain, id: UInt256::from([0x33u8; 32]) };
+    let id = |workchain, shard| BlockIdExt {
+        shard_id: ShardIdent::with_tagged_prefix(workchain, shard).unwrap(),
+        seq_no: 17,
+        root_hash: UInt256::from([3u8; 32]),
+        file_hash: UInt256::from([4u8; 32]),
+    };
+    let refusal = |block: BlockIdExt, acc: AccountIdTl| {
+        let error = super::check_account_reference(&block, &acc).unwrap_err();
+        super::map_liteserver_error(&error)
+    };
+    let foreign = "reference block for a getAccountState() must belong to the masterchain";
+    let outside = "requested account id is not contained in the shard of the reference block";
+    assert_eq!(refusal(id(0, 0x8000_0000_0000_0000), account(-1)), (-400, foreign.to_string()));
+    assert_eq!(refusal(id(1, 0x8000_0000_0000_0000), account(0)), (-400, foreign.to_string()));
+    // 0x33.. starts with bit 0; a shard with prefix 1 does not hold it.
+    assert_eq!(refusal(id(-1, 0xc000_0000_0000_0000), account(-1)), (-400, outside.to_string()));
+    assert_eq!(refusal(id(0, 0xc000_0000_0000_0000), account(0)), (-400, outside.to_string()));
+    // A masterchain reference block may name an account of any workchain.
+    assert!(super::check_account_reference(&id(-1, 0x8000_0000_0000_0000), &account(0)).is_ok());
+    assert!(super::check_account_reference(&id(0, 0x4000_0000_0000_0000), &account(0)).is_ok());
+}
+
 #[tokio::test]
 async fn test_get_masterchain_info() -> Result<()> {
     struct TestEngine {
@@ -1289,8 +1319,14 @@ async fn test_get_state_returns_expected_boc_and_hashes() -> Result<()> {
 
     assert_eq!(got.id, engine.state_id);
 
-    let expected_file = engine.state.block_id().file_hash.clone();
-    let expected_data = write_boc(engine.state.root_cell())?;
+    // The state is written with every bag-of-cells option, and its file
+    // hash is the hash of those bytes, as the reference answers.
+    let expected_data = rtos_block::BocWriter::with_flags(
+        [engine.state.root_cell().clone()],
+        rtos_block::BocFlags::all(),
+    )?
+    .write_to_vec()?;
+    let expected_file = UInt256::calc_file_hash(&expected_data);
 
     assert_eq!(got.root_hash, *engine.state.root_cell().repr_hash());
     assert_eq!(got.file_hash, expected_file);
@@ -3639,6 +3675,8 @@ async fn run_smc_method_preserves_signed_method_id() -> Result<()> {
 mod absence_reference;
 #[path = "test_liteserver_frame_errors.rs"]
 mod frame_errors;
+#[path = "test_liteserver_reference_answers.rs"]
+mod reference_answers;
 #[path = "test_liteserver_wire_profile.rs"]
 mod wire_profile_tests;
 

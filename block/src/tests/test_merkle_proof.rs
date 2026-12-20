@@ -83,6 +83,48 @@ fn create_cell(bytes: &[u8], refs: &[&Cell]) -> Cell {
     c.into_cell().unwrap()
 }
 
+/// The reference leaf rule: an unvisited child without references enters the
+/// proof whole, an unvisited child with references is pruned, and a pruned
+/// branch already in the tree (a refless cell of level 1) is kept as it is.
+#[test]
+fn test_merkle_proof_keeping_leaves() {
+    let leaf = create_cell(&[1, 1, 1], &[]);
+    let deep = create_cell(&[2, 2, 2], &[&leaf]);
+    let visited = create_cell(&[3, 3, 3], &[&leaf, &deep]);
+    let root = create_cell(&[4], &[&visited, &deep, &leaf]);
+    let include: HashSet<UInt256> =
+        [root.repr_hash().clone(), visited.repr_hash().clone()].into_iter().collect();
+
+    let proof =
+        MerkleProof::create_with_subtrees_keeping_leaves(&root, |h| include.contains(h), |_| false)
+            .unwrap();
+    assert_eq!(proof.hash, *root.repr_hash());
+    let top = &proof.proof;
+    let visited_proof = top.reference(0).unwrap();
+    assert_eq!(visited_proof.reference(0).unwrap().cell_type(), CellType::Ordinary);
+    assert_eq!(visited_proof.reference(0).unwrap().repr_hash(), leaf.repr_hash());
+    assert_eq!(visited_proof.reference(1).unwrap().cell_type(), CellType::PrunedBranch);
+    assert_eq!(top.reference(1).unwrap().cell_type(), CellType::PrunedBranch);
+    assert_eq!(top.reference(2).unwrap().cell_type(), CellType::Ordinary);
+    // The plain builder prunes every unvisited child.
+    let plain = MerkleProof::create(&root, |h| include.contains(h)).unwrap();
+    assert_eq!(plain.proof.reference(2).unwrap().cell_type(), CellType::PrunedBranch);
+    assert!(plain.proof.repr_hash() != proof.proof.repr_hash());
+
+    // A proof of a proof keeps the inner pruned branches unchanged: they have
+    // no references, and re-pruning them would raise their level.
+    let outer = create_cell(&[5], &[&proof.write_to_new_cell().unwrap().into_cell().unwrap()]);
+    let usage = UsageTree::with_root(outer.clone());
+    let merkle = usage.root_cell().reference(0).unwrap();
+    let inner_root = merkle.reference(0).unwrap();
+    let _ = inner_root.reference(0).unwrap().data();
+    let nested = MerkleProof::create_by_usage_tree_keeping_leaves(&outer, &usage).unwrap();
+    let kept = nested.proof.reference(0).unwrap().reference(0).unwrap().reference(1).unwrap();
+    assert_eq!(kept.cell_type(), CellType::PrunedBranch);
+    assert_eq!(kept.level(), 1);
+    assert_eq!(kept.repr_hash(), top.reference(1).unwrap().repr_hash());
+}
+
 #[test]
 fn test_merkle_proof_with_subtrees() {
     /*
