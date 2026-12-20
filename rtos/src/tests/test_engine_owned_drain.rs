@@ -4,8 +4,14 @@ use crate::network::overlay_client::OverlayInitGate;
 use std::{path::Path, time::Duration};
 
 fn config(dir: &Path) {
-    let address =
-        std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    // Both transport ports are ephemeral and distinct. The QUIC port is never
+    // left to its derived default (ADNL port + 1000), which another test or
+    // process may hold under load.
+    let adnl_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let quic_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let address = adnl_socket.local_addr().unwrap().to_string();
+    let quic_address = quic_socket.local_addr().unwrap().to_string();
+    drop((adnl_socket, quic_socket));
     let (adnl, _) = adnl::node::AdnlNodeConfig::with_ip_address_and_private_key_tags(
         &address,
         vec![NodeNetwork::TAG_DHT_KEY, NodeNetwork::TAG_OVERLAY_KEY],
@@ -16,7 +22,7 @@ fn config(dir: &Path) {
     let anchor = serde_json::json!({"workchain":-1,"shard":i64::MIN,"seqno":0,"root_hash":rtos_block::base64_encode(root.repr_hash().as_slice()),"file_hash":rtos_block::base64_encode(UInt256::calc_file_hash(data).as_slice())});
     std::fs::write(dir.join("global.json"),serde_json::to_vec(&serde_json::json!({"@type":"config.global","dht":{"@type":"dht.config.global","k":6,"a":3,"static_nodes":{"@type":"dht.nodes","nodes":[]}},"validator":{"@type":"validator.config.global","zero_state":anchor,"hardforks":[]}})).unwrap()).unwrap();
     std::fs::write(dir.join("config.json"),serde_json::to_vec(&serde_json::json!({
-        "ton_global_config_name":"global.json","boot_from_zerostate":true,"internal_db_path":dir.join("db"),"restore_db":false,"sync_by_archives":false,"adnl_node":adnl,
+        "ton_global_config_name":"global.json","boot_from_zerostate":true,"internal_db_path":dir.join("db"),"restore_db":false,"sync_by_archives":false,"adnl_node":adnl,"ip_address_quic":quic_address,
         "validator_keys":[],"validator_key_ring":{},"json_rpc_server":null,"control_server":null,"lite_server":null,
         "test_bundles_config":{"collator":{"path":""},"validator":{"path":""}}
     })).unwrap()).unwrap();
