@@ -1548,7 +1548,11 @@ impl Collator {
             validator_set,
             collated_block_descr,
             collator_settings,
-            debug: true,
+            // The reference collator runs contracts without a VM log. With
+            // tracing on, every instruction and stack is formatted into the
+            // node log (behind one process-wide lock) whenever the `tvm`
+            // target is enabled, which dominated masterchain collation time.
+            debug: false,
             rand_seed,
             started: tokio::time::Instant::now(),
             #[cfg(test)]
