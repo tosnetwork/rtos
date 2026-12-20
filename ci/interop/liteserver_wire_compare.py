@@ -371,6 +371,10 @@ def build_cases(codec, mc, wc, mc_tx, wc_tx, wc_account, head):
         enc("liteServer.getAccountState", {"id": wc, "account": acc(0, bytes(32))}),
     )
     for mode in (0, 4, 0x1F):
+        # Mode bit 3 returns the initial c7, whose random seed the reference
+        # draws afresh for every run: that field cannot be equal between two
+        # nodes, so it is left out here (the replay test compares the rest of
+        # it with the seed zeroed on both sides).
         case(
             f"runSmcMethod/mode{mode}",
             enc(
@@ -383,6 +387,7 @@ def build_cases(codec, mc, wc, mc_tx, wc_tx, wc_account, head):
                     "params": EMPTY_STACK_BOC,
                 },
             ),
+            *(("shape", ("init_c7",)) if mode & 8 else ()),
         )
     case(
         "runSmcMethod/unknown-method",
@@ -488,13 +493,15 @@ def build_cases(codec, mc, wc, mc_tx, wc_tx, wc_account, head):
         ),
         "error",
     )
+    # A zero shard is not refused: the reference reads it as a shard
+    # ident and answers the shard the masterchain block names, so both
+    # answers must be the same bytes.
     case(
         "error/invalid-shard",
         enc(
             "liteServer.getShardInfo",
             {"id": mc, "workchain": 0, "shard": 0, "exact": True},
         ),
-        "error",
     )
     full = enc("liteServer.getBlockHeader", {"id": mc, "mode": 0})
     case("error/truncated", full[:-1], "error")
