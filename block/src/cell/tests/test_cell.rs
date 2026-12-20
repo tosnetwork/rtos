@@ -1041,11 +1041,31 @@ fn test_merkle_proof_level0_child() {
     assert_eq!(proof.hashes().len(), 2);
     assert_eq!(proof.depths().len(), 2);
 
-    // BOC round-trip preserves hashes
+    // A Merkle cell's level mask is its child's shifted down by one level,
+    // so the bag readers refuse this level-1 proof of a level-0 child, as the
+    // native reader does.
     let boc = crate::write_boc(&proof).unwrap();
-    let restored = crate::read_single_root_boc(boc).unwrap();
-    assert_eq!(*restored.hash(0), *proof.hash(0));
-    assert_eq!(*restored.repr_hash(), *proof.repr_hash());
+    assert!(crate::read_single_root_boc(boc).is_err());
+}
+
+/// A pruned branch of `level_mask` with zero hashes and depths.
+fn pruned_branch(level_mask: u8) -> Cell {
+    let mut data = pruned_branch_data(level_mask);
+    data.push(0x80); // completion tag
+    let raw = Cell::build_data(&data, CellType::PrunedBranch, level_mask, 0, None).unwrap();
+    Cell::with_data_and_refs(&raw, false, &[], None, None).unwrap()
+}
+
+/// A Merkle proof with the level mask the native rules give it: the child's
+/// shifted down by one level.
+fn build_native_merkle_proof(child: &Cell) -> Cell {
+    let mut data = vec![u8::from(CellType::MerkleProof)];
+    data.extend_from_slice(child.hash(0).as_slice());
+    data.extend_from_slice(&child.depth(0).to_be_bytes());
+    data.push(0x80);
+    let lm = child.level_mask().mask() >> 1;
+    let raw = Cell::build_data(&data, CellType::MerkleProof, lm, 1, None).unwrap();
+    Cell::with_data_and_refs(&raw, false, &[child.clone()], None, None).unwrap()
 }
 
 #[test]
@@ -1534,8 +1554,8 @@ fn test_loaded_cell_via_boc() {
 
 #[test]
 fn test_loaded_cell_merkle_proof_via_boc() {
-    let child = create_cell(&[], &[0x42, 0x80]).unwrap();
-    let proof = build_merkle_proof(&child);
+    let child = pruned_branch(3);
+    let proof = build_native_merkle_proof(&child);
 
     let boc = crate::write_boc(&proof).unwrap();
     let restored = crate::read_single_root_boc(boc).unwrap();
@@ -1552,17 +1572,19 @@ fn test_loaded_cell_merkle_proof_via_boc() {
 
 #[test]
 fn test_loaded_cell_nested_merkle_via_boc() {
-    let leaf = create_cell(&[], &[0x01, 0x80]).unwrap();
-    let p1 = build_merkle_proof(&leaf);
-    let p2 = build_merkle_proof(&p1);
+    // Masks 7, 3 and 1 down the chain: each proof shifts its child's.
+    let leaf = pruned_branch(7);
+    let p1 = build_native_merkle_proof(&leaf);
+    let p2 = build_native_merkle_proof(&p1);
 
     let boc = crate::write_boc(&p2).unwrap();
     let restored = crate::read_single_root_boc(boc).unwrap();
 
-    assert_eq!(restored.level(), 2);
-    assert_eq!(restored.level_mask().mask(), 3);
-    assert_eq!(restored.hashes().len(), 3);
-    for i in 0..3 {
+    assert_eq!(p1.level_mask().mask(), 3);
+    assert_eq!(restored.level(), 1);
+    assert_eq!(restored.level_mask().mask(), 1);
+    assert_eq!(restored.hashes().len(), 2);
+    for i in 0..2 {
         assert_eq!(*restored.hash(i), *p2.hash(i));
         assert_eq!(restored.depth(i), p2.depth(i));
     }
@@ -1664,8 +1686,8 @@ fn test_hash_consistency_across_cell_types() {
 
 #[test]
 fn test_merkle_proof_hash_consistency_boc() {
-    let leaf = create_cell(&[], &[0x01, 0x80]).unwrap();
-    let proof = build_merkle_proof(&leaf);
+    let leaf = pruned_branch(3);
+    let proof = build_native_merkle_proof(&leaf);
 
     let boc = crate::write_boc(&proof).unwrap();
     let restored = crate::read_single_root_boc(boc).unwrap();

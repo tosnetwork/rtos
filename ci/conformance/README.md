@@ -437,6 +437,34 @@ leniency and on a judgement whose leniency no longer occurs. Boxed and bare TL
 constructors are on the network TL side. The `constructor-domain-matrix` tl
 family covers them.
 
+The `boc-header-boundaries` codec family (from `boc_header_contexts.py`, with
+effects filled by the clean native reference) sets one field of a three-cell
+bag to a boundary or inconsistent value. The cases cover:
+
+- the absent count (within and above the cell count), zero cells or roots,
+  and more roots than cells;
+- reference size 0 and 5, and offset size 0 and 9;
+- a total size one byte off either way;
+- the index (correct, decreasing, with and without matching cache bits, with
+  CRC) and the two old magics;
+- the two reserved header flag bits;
+- cell descriptors with 5 or 7 references, a data length past the bytes, a
+  missing completion tag, a level mask on an ordinary cell, an unknown exotic
+  type and a short library cell;
+- a reference back to the root, cells in reverse order, a duplicated cell and
+  an unreachable cell.
+
+Native accepts absent counts up to the cell count, ignores the reserved flags,
+reads each cell from the span its index entry ends, and requires every cache
+bit to say whether its cell is referenced more than once. It also refuses a
+level mask that the cell's type and children do not give.
+
+Before this family, the bag stream reader refused the first two cases and
+accepted the last three (seven of 32 rows). The in-memory reader accepted the
+level mask too. Both readers now follow native. The storage reader checks a
+level mask only when it is nonzero, because it builds a level-0 cell without
+loading the children.
+
 The ignored example test `export_constructed_state_codec_contexts` writes new
 state-schema inputs to `RTOS_CODEC_CONTEXTS_OUT`. Fill effects only with the
 clean pinned C++ CLI. These generated schema validators do not perform the

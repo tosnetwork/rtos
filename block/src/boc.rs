@@ -1513,20 +1513,18 @@ impl<'a> BocReader<'a> {
         header: BocHeader,
         mut flags: BocFlags,
     ) -> Result<BocReaderResult> {
-        // Skip index
+        // Read the index: the native reader takes each cell from the span
+        // between consecutive entries, so every entry must be the end offset
+        // of its cell, and with cache bits the low bit of each entry must say
+        // whether the cell is referenced more than once (roots included).
+        let mut index = Vec::new();
         if header.index_included {
-            // It is need to *read* (not just seek) because of crc filter
-
-            const PART_LEN: usize = 4 * 1024;
-            let mut part = [0; PART_LEN];
-            let mut rest = header
-                .cells_count
-                .checked_mul(header.offset_size)
-                .ok_or_else(|| error!("index size overflow"))?;
-            while rest > 0 {
-                let cur_len = rest.min(PART_LEN);
-                src.read_exact(&mut part[..cur_len])?;
-                rest -= cur_len;
+            index.try_reserve_exact(header.cells_count)?;
+            for cell_index in 0..header.cells_count {
+                if cell_index & CHECK_ABORT_EACH == 0 {
+                    check_abort(self.abort)?;
+                }
+                index.push(src.read_be_uint(header.offset_size)?);
             }
         }
 
@@ -1554,7 +1552,7 @@ impl<'a> BocReader<'a> {
         };
 
         // Read cells into drafts
-        let mut actual_data_size = src.stream_position()?;
+        let data_start = src.stream_position()?;
         for cell_index in 0..header.cells_count {
             if cell_index & CHECK_ABORT_EACH == 0 {
                 check_abort(self.abort)?;
@@ -1562,10 +1560,48 @@ impl<'a> BocReader<'a> {
             let draft_cell =
                 Cell::read_boc_draft(src, cell_index, header.cells_count, &self.arena, &read_ref)?;
             draft_cells.push(draft_cell);
+            if let Some(entry) = index.get(cell_index) {
+                let end = src
+                    .stream_position()?
+                    .checked_sub(data_start)
+                    .ok_or_else(|| error!("BOC cell {} ends before the cell data", cell_index))?;
+                let stored = if header.has_cache_bits { entry >> 1 } else { *entry };
+                if stored != end {
+                    fail!(
+                        "BOC index entry {} of cell {} is not its end offset {}",
+                        stored,
+                        cell_index,
+                        end
+                    )
+                }
+            }
         }
-        actual_data_size = src.stream_position()? - actual_data_size;
+        let actual_data_size = src.stream_position()? - data_start;
         if actual_data_size as usize != header.tot_cells_size {
             fail!("actual data size disagrees with the size from header")
+        }
+        if header.has_cache_bits {
+            let mut uses = vec![0u8; header.cells_count];
+            for root in &header.roots_indexes {
+                let count = uses
+                    .get_mut(*root as usize)
+                    .ok_or_else(|| error!("BOC root {} is out of range", root))?;
+                *count = count.saturating_add(1).min(2);
+            }
+            for draft in &draft_cells {
+                for i in 0..draft.refs_count() {
+                    let child = draft.ref_index(i) as usize;
+                    let count = uses
+                        .get_mut(child)
+                        .ok_or_else(|| error!("BOC reference {} is out of range", child))?;
+                    *count = count.saturating_add(1).min(2);
+                }
+            }
+            for (cell_index, (entry, count)) in index.iter().zip(&uses).enumerate() {
+                if (entry & 1 == 1) != (*count > 1) {
+                    fail!("BOC cell {} has the wrong cache flag", cell_index)
+                }
+            }
         }
         let mut interrupted = false;
         for cell_index in (0..header.cells_count).rev() {
@@ -1814,6 +1850,7 @@ impl<'a> BocReader<'a> {
                 crate::config_read_budget::steps(b, wire_len.div_ceil(64))?;
                 b.workspace(crate::merkle_apply_budget::NEW_CELL_ALLOCATION)?;
             }
+            Cell::check_wire_level_mask(raw, &refs)?;
             let cell = Cell::with_data_and_refs(
                 raw,
                 true,
@@ -2158,6 +2195,7 @@ impl<'a> BocReader<'a> {
             for &index in children {
                 refs.push(cells_storage.load_cell(index)?);
             }
+            Cell::check_wire_level_mask(raw, &refs)?;
             return Cell::with_data_and_refs(raw, true, &refs, Some(self.max_depth), None);
         }
 
@@ -2373,10 +2411,8 @@ impl<'a> BocReader<'a> {
                 index_included = first_byte & 0b1000_0000 != 0;
                 has_crc = first_byte & 0b0100_0000 != 0;
                 has_cache_bits = first_byte & 0b0010_0000 != 0;
-                let flags = (first_byte & 0b0001_1000) >> 3;
-                if flags != 0 {
-                    fail!("non-zero flags field is not supported")
-                }
+                // The two flag bits after the cache-bits flag are reserved;
+                // the native reader ignores them, and so does this one.
                 ref_size = (first_byte & 0b0000_0111) as usize;
             }
             _ => fail!("unknown BOC_TAG: {}", magic),
@@ -2418,8 +2454,11 @@ impl<'a> BocReader<'a> {
                 offset_size
             )
         }
-        if absent_count != 0 {
-            fail!("absent cells are not supported")
+        // The native reader accepts any absent count up to the cell count
+        // and never reads an absent cell; a cell that claims to be absent is
+        // refused where its descriptor is read.
+        if absent_count > cells_count {
+            fail!("absent count {} exceeds cell count {}", absent_count, cells_count)
         }
 
         let tot_cells_size = usize::try_from(src.read_be_uint(offset_size)?)?; // tot_cells_size:(##(off_bytes * 8))
