@@ -358,6 +358,100 @@ fn own_journal_restart_exact_bytes_and_conflicts() {
         assert_eq!(h.calls.load(Ordering::SeqCst), if ok { 2 } else { 1 });
     }
 }
+fn notarize_at(slot: u32, hash: u8) -> Vote {
+    Vote::Notarize(crate::simplex_state::NotarizeVote {
+        slot: SlotIndex::new(slot),
+        block_hash: UInt256::from([hash; 32]),
+    })
+}
+fn released(vote: rtos_api::ton::consensus::simplex::vote::Vote) -> Vec<u8> {
+    rtos_api::serialize_boxed(&vote.into_boxed()).unwrap()
+}
+fn raw_journal(h: &Harness) -> Vec<(Vec<u8>, Vec<u8>)> {
+    h.db.storage.get_by_prefix(PREFIX.to_vec(), None).wait().unwrap()
+}
+/// Decisions far behind the newest one keep only a summary in memory, yet
+/// still refuse conflicts, release exactly the journalled bytes without a
+/// new signature, and match the journal byte for byte.
+#[test]
+fn own_journal_archives_old_slots_without_changing_decisions() {
+    let h = Harness::custody(rtos_api::WireProfile::T0);
+    let old = released(h.coordinator.vote(&notarize_at(5, 1)).unwrap());
+    let old_skip = released(
+        h.coordinator
+            .vote(&Vote::Skip(crate::simplex_state::SkipVote { slot: SlotIndex::new(5) }))
+            .unwrap(),
+    );
+    let newest = 5 + RETAINED_SLOTS + 1;
+    h.coordinator.vote(&notarize_at(newest, 2)).unwrap();
+    assert_eq!(h.signature_count(), 3);
+    {
+        let state = h.coordinator.state.lock().unwrap();
+        let archived =
+            state.slot_entries(5).filter(|(_, e)| matches!(e, Entry::Archived(_))).count();
+        assert_eq!(archived, 2, "both decisions of the old slot are archived");
+        assert!(state.slot_entries(newest).all(|(_, e)| matches!(e, Entry::Full(_))));
+        assert_eq!(state.max_sequence, 3);
+    }
+
+    // Released again from the journal: same bytes, no new signature.
+    assert_eq!(released(h.coordinator.vote(&notarize_at(5, 1)).unwrap()), old);
+    assert_eq!(
+        released(
+            h.coordinator
+                .vote(&Vote::Skip(crate::simplex_state::SkipVote { slot: SlotIndex::new(5) }))
+                .unwrap()
+        ),
+        old_skip
+    );
+    assert_eq!(h.signature_count(), 3);
+
+    // The bootstrap check still covers archived records byte for byte.
+    let raw = raw_journal(&h);
+    h.coordinator.verify_bootstrap(&raw).unwrap();
+    let mut damaged = raw.clone();
+    let archived_key =
+        damaged.iter().position(|(_, v)| v.windows(9).any(|w| w == b"\"slot\":5,")).unwrap();
+    damaged[archived_key].1.push(b' ');
+    assert!(h.coordinator.verify_bootstrap(&damaged).is_err());
+    let mut missing = raw.clone();
+    missing.remove(archived_key);
+    assert!(h.coordinator.verify_bootstrap(&missing).is_err());
+
+    // Conflicts with an archived decision are still refused (and, as for any
+    // conflict, stop the coordinator).
+    assert!(h
+        .coordinator
+        .vote(&Vote::Finalize(crate::simplex_state::FinalizeVote {
+            slot: SlotIndex::new(5),
+            block_hash: UInt256::from([1; 32]),
+        }))
+        .is_err());
+    assert_eq!(h.signature_count(), 3);
+
+    // After a restart every record is whole again and still the same.
+    let h = h.reopen();
+    assert_eq!(released(h.coordinator.vote(&notarize_at(5, 1)).unwrap()), old);
+    assert!(h.coordinator.vote(&notarize_at(5, 3)).is_err());
+    assert_eq!(h.signature_count(), 3);
+}
+#[test]
+fn own_journal_archived_conflict_matches_full_conflict() {
+    for (kind, conflicts) in [("notarize-other", true), ("skip", false), ("finalize", false)] {
+        let h = Harness::custody(rtos_api::WireProfile::T0);
+        h.coordinator.vote(&notarize_at(7, 1)).unwrap();
+        h.coordinator.vote(&notarize_at(7 + RETAINED_SLOTS + 1, 2)).unwrap();
+        let vote = match kind {
+            "notarize-other" => notarize_at(7, 9),
+            "skip" => Vote::Skip(crate::simplex_state::SkipVote { slot: SlotIndex::new(7) }),
+            _ => Vote::Finalize(crate::simplex_state::FinalizeVote {
+                slot: SlotIndex::new(7),
+                block_hash: UInt256::from([1; 32]),
+            }),
+        };
+        assert_eq!(h.coordinator.vote(&vote).is_err(), conflicts, "{kind}");
+    }
+}
 #[test]
 fn own_journal_every_commit_boundary() {
     for stage in [
@@ -489,7 +583,11 @@ fn own_journal_process_probe() {
         eprintln!(
             "SIGNING_ADMITTED records={} signed={}",
             state.records.len(),
-            state.records.values().filter(|r| r.signed.is_some()).count()
+            state
+                .records
+                .values()
+                .filter(|e| matches!(e, Entry::Full(Record { signed: Some(_), .. })))
+                .count()
         );
     }
     let candidate = std::env::var("RTOS_SIGNING_PROBE_CANDIDATE").is_ok();
@@ -509,7 +607,7 @@ fn own_journal_process_probe() {
                     .unwrap()
                     .records
                     .values()
-                    .any(|record| record.signed.as_ref() == Some(&bytes)),
+                    .any(|entry| matches!(entry, Entry::Full(record) if record.signed.as_ref() == Some(&bytes))),
                 "probe publication must equal a complete durable carrier"
             );
             if candidate && !full_candidate {
