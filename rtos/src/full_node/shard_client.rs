@@ -503,6 +503,22 @@ pub(crate) fn pq_broadcast_context(
     if governing_key_seqno != block_info.prev_key_block_seqno() {
         fail!("PQ broadcast governing state belongs to a different key-block epoch");
     }
+    // The governing key block cannot lie after the masterchain block a shard
+    // block names, nor at or after a masterchain block itself.
+    let position = if block_id.shard().is_masterchain() {
+        block_id.seq_no()
+    } else {
+        block_info
+            .read_master_ref()?
+            .ok_or_else(|| error!("PQ broadcast shard block names no masterchain block"))?
+            .master
+            .seq_no
+            .checked_add(1)
+            .ok_or_else(|| error!("PQ broadcast masterchain reference overflow"))?
+    };
+    if governing_key_seqno >= position {
+        fail!("PQ broadcast governing epoch is not below its masterchain position");
+    }
     let global_id = mc_state.state()?.global_id();
     if block.global_id() != global_id {
         fail!("PQ broadcast global_id differs from governing state");

@@ -323,6 +323,139 @@ async fn pq_live_top_description_authenticates_current_and_allowed_next_set() {
     }
 }
 
+/// `state`'s contents under `id`, with the configuration `change` makes.
+fn restated(
+    state: &ShardStateStuff,
+    id: BlockIdExt,
+    change: impl FnOnce(&mut rtos_block::McStateExtra, &mut rtos_block::ShardStateUnsplit),
+) -> Arc<ShardStateStuff> {
+    let mut inner = state.state().unwrap().clone();
+    let mut extra = inner.read_custom().unwrap().unwrap();
+    change(&mut extra, &mut inner);
+    inner.write_custom(Some(&extra)).unwrap();
+    ShardStateStuff::from_state(
+        id,
+        inner,
+        #[cfg(feature = "telemetry")]
+        &crate::collator_test_bundle::create_engine_telemetry(),
+        &crate::collator_test_bundle::create_engine_allocated(),
+    )
+    .unwrap()
+}
+
+/// The validator's check_tsbd at a rotation boundary. The description names a
+/// governing masterchain block whose current set is A and next set B; the
+/// validator's last masterchain block is the later key block that installs B.
+/// Only the set the named governing block holds as current signs for the
+/// description: B's next-set signatures are refused even after the manager
+/// admitted them with the next set allowed, A's are kept as the historical
+/// authority of that block, and A has none once B is current there.
+#[tokio::test]
+async fn pq_live_top_description_at_rotation_boundary_keeps_the_governing_current_set() {
+    use crate::{types::top_block_descr::Mode, validator::validate_query::CHECK_TSBD_MODE};
+    use rtos_block::HashmapAugType;
+    for kind in ["current", "next"] {
+        let (block, state, context, _, carrier) = node_fixture(kind, "finalize");
+        let proof = create_pq_session_proof(
+            &block,
+            &SessionFinality::Carrier(BlockSignaturesVariant::SimplexPq(carrier.clone())),
+            &context.for_block(block.id().clone()).unwrap(),
+        )
+        .unwrap();
+        let fresh = || {
+            let mut top = TopBlockDescr::with_id_and_signatures(
+                block.id().clone(),
+                BlockSignaturesVariant::SimplexPq(carrier.clone()),
+            );
+            top.append_proof(proof.merkle_proof_root_cell().clone());
+            TopBlockDescrStuff::new(top, block.id(), false, false).unwrap()
+        };
+        let governing_id = fresh().governing_masterchain_block_id().unwrap().clone();
+        let config = state.config_params().unwrap();
+        let (current, next) =
+            (config.validator_set().unwrap(), config.next_validator_set().unwrap());
+        assert_ne!(current, next, "the fixture announces a different next set");
+        // The named governing block before the rotation: A current, B next.
+        let before = restated(&state, governing_id.clone(), |_, _| {});
+        // The same block had it already installed B, with A as Param32.
+        let installed = restated(&state, governing_id.clone(), |extra, _| {
+            extra
+                .config
+                .set_config(rtos_block::ConfigParamEnum::ConfigParam34(rtos_block::ConfigParam34 {
+                    cur_validators: next.clone(),
+                }))
+                .unwrap();
+            extra
+                .config
+                .set_config(rtos_block::ConfigParamEnum::ConfigParam32(rtos_block::ConfigParam32 {
+                    prev_validators: current.clone(),
+                }))
+                .unwrap();
+        });
+        // The validator's last masterchain block: the key block after the
+        // governing one that installs B, indexing the governing block.
+        let key_seqno = governing_id.seq_no.checked_add(1).unwrap();
+        let key_id = BlockIdExt::with_params(
+            rtos_block::ShardIdent::masterchain(),
+            key_seqno,
+            UInt256::from([0x6b; 32]),
+            UInt256::from([0x6c; 32]),
+        );
+        let key = restated(&state, key_id.clone(), |extra, inner| {
+            inner.set_seq_no(key_seqno);
+            extra.after_key_block = true;
+            extra
+                .prev_blocks
+                .set(
+                    &governing_id.seq_no,
+                    &rtos_block::KeyExtBlkRef {
+                        key: false,
+                        blk_ref: rtos_block::ExtBlkRef {
+                            end_lt: 1,
+                            seq_no: governing_id.seq_no,
+                            root_hash: governing_id.root_hash.clone(),
+                            file_hash: governing_id.file_hash.clone(),
+                        },
+                    },
+                    &rtos_block::KeyMaxLt { key: false, max_end_lt: 1 },
+                )
+                .unwrap();
+            extra
+                .config
+                .set_config(rtos_block::ConfigParamEnum::ConfigParam34(rtos_block::ConfigParam34 {
+                    cur_validators: next.clone(),
+                }))
+                .unwrap();
+            extra
+                .config
+                .set_config(rtos_block::ConfigParamEnum::ConfigParam32(rtos_block::ConfigParam32 {
+                    prev_validators: current.clone(),
+                }))
+                .unwrap();
+        });
+        let check = |top: &TopBlockDescrStuff, governing: &ShardStateStuff, mode: Mode| {
+            let mut flags = 0;
+            top.prevalidate_with_governing(&key_id, &key, governing, mode, &mut flags)
+        };
+        // Against the named pre-rotation block, check_tsbd admits only A.
+        let result = check(&fresh(), &before, CHECK_TSBD_MODE);
+        assert_eq!(result.is_ok(), kind == "current", "{kind} before rotation: {result:?}");
+        // The manager's next-set admission does not carry into check_tsbd.
+        let admitted = fresh();
+        check(&admitted, &before, CHECK_TSBD_MODE | Mode::ALLOW_NEXT_VSET).unwrap();
+        let result = check(&admitted, &before, CHECK_TSBD_MODE);
+        assert_eq!(result.is_ok(), kind == "current", "{kind} after admission: {result:?}");
+        // Once the governing block holds B as current, B signs and A does not.
+        let result = check(&fresh(), &installed, CHECK_TSBD_MODE);
+        assert_eq!(result.is_ok(), kind == "next", "{kind} after installation: {result:?}");
+        let result = check(&fresh(), &installed, CHECK_TSBD_MODE | Mode::ALLOW_NEXT_VSET);
+        assert_eq!(result.is_ok(), kind == "next", "{kind} previous set: {result:?}");
+        // The last key block cannot stand in for the governing block named.
+        let error = check(&fresh(), &key, CHECK_TSBD_MODE).unwrap_err().to_string();
+        assert!(error.contains("does not match descriptor"), "{kind}: {error}");
+    }
+}
+
 pub(crate) struct PqAcceptEngine {
     pub(crate) handle: Arc<BlockHandle>,
     pub(crate) state: Arc<ShardStateStuff>,

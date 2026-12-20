@@ -661,3 +661,78 @@ fn config_update_enforces_previous_mandatory_list() {
     scenario.prev = prev;
     rejected_with(scenario.run(), "one of mandatory configuration parameters is missing");
 }
+
+/// Ruling for a shard split or merge concurrent with a validator-set change.
+/// No network in the D8 scope can split: the local TOS network's workchain 0
+/// (its pinned zero state, which its live key blocks carry unchanged) has
+/// min_split = max_split = 0, and the v17 mixed-harness profiles set no split
+/// depth, so the reference genesis builder gives them max_split = split = 0.
+/// A split announced together with a rotation is therefore refused like any
+/// other split there, and an existing announcement cannot be carried into it.
+#[test]
+fn d8_workchain_cannot_split_so_a_split_with_a_rotation_fails_closed() {
+    let zero = ShardStateUnsplit::construct_from_bytes(include_bytes!(
+        "../../tests/static/target-network-local/zerostate.boc"
+    ))
+    .unwrap();
+    let config = zero.read_custom().unwrap().unwrap().config;
+    let workchains = config.workchains().unwrap();
+    let wc = workchains.get(&0).unwrap().unwrap();
+    assert_eq!((wc.min_split(), wc.max_split(), wc.monitor_min_split()), (0, 0, 0));
+    assert!(workchains.get(&1).unwrap().is_none(), "workchain 0 is the only workchain");
+    let profiles = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ci/interop");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(profiles).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !(name.starts_with("testnet-v17") && name.ends_with(".json")) {
+            continue;
+        }
+        let profile: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for key in ["split", "max_split", "min_split", "monitor_min_split"] {
+            assert!(profile.get(key).is_none(), "{name} sets {key}");
+        }
+        checked += 1;
+    }
+    assert!(checked >= 10, "only {checked} v17 profiles found");
+
+    let full = ShardIdent::with_tagged_prefix(0, rtos_block::SHARD_FULL).unwrap();
+    let record = |split_merge_at, before_split, want_split| {
+        McShardRecord::from_shard_descr(
+            full.clone(),
+            ShardDescr { split_merge_at, before_split, want_split, ..Default::default() },
+        )
+    };
+    let now = 2_000;
+    let idle = record(FutureSplitMerge::None, false, true);
+    // A fresh split announcement, even with want_split set.
+    let announced =
+        record(FutureSplitMerge::Split { split_utime: now + 30, interval: 20 }, false, true);
+    let error = ValidateQuery::check_shard_forecast(now, &announced, None, Some(&idle), Some(&wc))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("split conditions are not met"), "{error}");
+    // A carried announcement whose time has come, and a split executed at
+    // the rotation: both are refused.
+    let expired =
+        record(FutureSplitMerge::Split { split_utime: now - 30, interval: 20 }, false, true);
+    assert!(ValidateQuery::check_shard_forecast(now, &expired, None, Some(&expired), Some(&wc))
+        .is_err());
+    let splitting =
+        record(FutureSplitMerge::Split { split_utime: now - 30, interval: 20 }, true, true);
+    assert!(ValidateQuery::check_shard_forecast(
+        now,
+        &splitting,
+        None,
+        Some(&splitting),
+        Some(&wc)
+    )
+    .is_err());
+    // Without any announcement the unsplit shard stays valid.
+    ValidateQuery::check_shard_forecast(now, &idle, None, Some(&idle), Some(&wc)).unwrap();
+    // Red control: the same announcement is admitted where splitting is allowed.
+    let splittable = WorkchainDescr { max_split: 2, ..wc.clone() };
+    ValidateQuery::check_shard_forecast(now, &announced, None, Some(&idle), Some(&splittable))
+        .unwrap();
+}
