@@ -454,6 +454,10 @@ async fn pq_live_top_description_at_rotation_boundary_keeps_the_governing_curren
         let error = check(&fresh(), &key, CHECK_TSBD_MODE).unwrap_err().to_string();
         assert!(error.contains("does not match descriptor"), "{kind}: {error}");
     }
+    // check_tsbd itself prevalidates with exactly this mode.
+    let source = include_str!("../validator/validate_query.rs");
+    assert_eq!(source.matches("let do_flags = CHECK_TSBD_MODE;").count(), 1);
+    assert_eq!(source.matches("do_flags").count(), 2, "check_tsbd passes do_flags once");
 }
 
 pub(crate) struct PqAcceptEngine {
