@@ -589,6 +589,28 @@ fn visit_block_info(block: &Block) -> Result<BlockInfo> {
 
 /// Find nearest transaction cell using directed dict traversal (no full deserialization).
 /// Returns (lt, transaction_cell) or None if no matching entry found.
+/// The libraries of the served masterchain state among `library_list`, in
+/// the reference's order: the hashes sorted and without duplicates, each
+/// library that is present as its cell's bag of cells.
+pub(crate) async fn library_entries(
+    engine: &Arc<dyn EngineOperations>,
+    mut library_list: Vec<UInt256>,
+) -> Result<Vec<LibraryEntry>> {
+    library_list.sort();
+    library_list.dedup();
+    let mc_block_id = get_last_liteserver_state_block(engine).await?;
+    let mc_state = engine.load_state(&mc_block_id).await?;
+    let state = mc_state.state()?;
+    let libraries = state.libraries();
+    let mut results = Vec::new();
+    for lib_hash in library_list {
+        if let Ok(Some(lib_cell)) = libraries.get(&lib_hash) {
+            results.push(LibraryEntry { hash: lib_hash, data: write_boc(lib_cell.lib())? })
+        }
+    }
+    Ok(results)
+}
+
 /// The nearest account block of a block, read without loading any of its
 /// transaction cells (the reference walks the dictionary the same way).
 fn find_account_block(
@@ -2246,21 +2268,7 @@ impl LiteServerQuerySubscriber {
             );
             library_list.truncate(16);
         }
-        let mut seen = HashSet::new();
-        library_list.retain(|h| seen.insert(h.clone()));
-
-        let mc_block_id = get_last_liteserver_state_block(engine).await?;
-        let mc_state = engine.load_state(&mc_block_id).await?;
-        let state = mc_state.state()?;
-        let libraries = state.libraries();
-
-        let mut results = Vec::new();
-        for lib_hash in library_list {
-            if let Ok(Some(lib_cell)) = libraries.get(&lib_hash) {
-                results.push(LibraryEntry { hash: lib_hash, data: write_boc(lib_cell.lib())? })
-            }
-        }
-        Ok(LibraryResult { result: results })
+        Ok(LibraryResult { result: library_entries(engine, library_list).await? })
     }
 
     async fn get_shard_block_proof(
