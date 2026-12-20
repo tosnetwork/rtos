@@ -23,7 +23,7 @@
 #[allow(dead_code)]
 #[path = "txn_conformance.rs"]
 mod txn;
-#[path = "txn_phases.rs"]
+#[path = "support/txn_phases.rs"]
 mod txn_phases;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
