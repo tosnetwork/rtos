@@ -1381,6 +1381,24 @@ impl BocIndex<'_> {
     }
 }
 
+/// Bag indexes of the cells a storage read has built with a nonzero level
+/// mask. Such cells are rare, so the set stays empty for most bags and the
+/// level-zero path pays one emptiness test per cell.
+#[derive(Default)]
+struct LeveledCells(HashSet<u32>);
+
+impl LeveledCells {
+    fn record(&mut self, index: u32, cell: &Cell) {
+        if cell.level_mask().mask() != 0 {
+            self.0.insert(index);
+        }
+    }
+
+    fn any(&self, children: &[u32]) -> bool {
+        !self.0.is_empty() && children.iter().any(|child| self.0.contains(child))
+    }
+}
+
 pub struct BocReader<'a> {
     abort: &'a dyn Fn() -> bool,
     load_cell_callback: &'a dyn Fn(&Cell) -> bool,
@@ -1513,20 +1531,18 @@ impl<'a> BocReader<'a> {
         header: BocHeader,
         mut flags: BocFlags,
     ) -> Result<BocReaderResult> {
-        // Skip index
+        // Read the index: the native reader takes each cell from the span
+        // between consecutive entries, so every entry must be the end offset
+        // of its cell, and with cache bits the low bit of each entry must say
+        // whether the cell is referenced more than once (roots included).
+        let mut index = Vec::new();
         if header.index_included {
-            // It is need to *read* (not just seek) because of crc filter
-
-            const PART_LEN: usize = 4 * 1024;
-            let mut part = [0; PART_LEN];
-            let mut rest = header
-                .cells_count
-                .checked_mul(header.offset_size)
-                .ok_or_else(|| error!("index size overflow"))?;
-            while rest > 0 {
-                let cur_len = rest.min(PART_LEN);
-                src.read_exact(&mut part[..cur_len])?;
-                rest -= cur_len;
+            index.try_reserve_exact(header.cells_count)?;
+            for cell_index in 0..header.cells_count {
+                if cell_index & CHECK_ABORT_EACH == 0 {
+                    check_abort(self.abort)?;
+                }
+                index.push(src.read_be_uint(header.offset_size)?);
             }
         }
 
@@ -1554,7 +1570,7 @@ impl<'a> BocReader<'a> {
         };
 
         // Read cells into drafts
-        let mut actual_data_size = src.stream_position()?;
+        let data_start = src.stream_position()?;
         for cell_index in 0..header.cells_count {
             if cell_index & CHECK_ABORT_EACH == 0 {
                 check_abort(self.abort)?;
@@ -1562,10 +1578,48 @@ impl<'a> BocReader<'a> {
             let draft_cell =
                 Cell::read_boc_draft(src, cell_index, header.cells_count, &self.arena, &read_ref)?;
             draft_cells.push(draft_cell);
+            if let Some(entry) = index.get(cell_index) {
+                let end = src
+                    .stream_position()?
+                    .checked_sub(data_start)
+                    .ok_or_else(|| error!("BOC cell {} ends before the cell data", cell_index))?;
+                let stored = if header.has_cache_bits { entry >> 1 } else { *entry };
+                if stored != end {
+                    fail!(
+                        "BOC index entry {} of cell {} is not its end offset {}",
+                        stored,
+                        cell_index,
+                        end
+                    )
+                }
+            }
         }
-        actual_data_size = src.stream_position()? - actual_data_size;
+        let actual_data_size = src.stream_position()? - data_start;
         if actual_data_size as usize != header.tot_cells_size {
             fail!("actual data size disagrees with the size from header")
+        }
+        if header.has_cache_bits {
+            let mut uses = vec![0u8; header.cells_count];
+            for root in &header.roots_indexes {
+                let count = uses
+                    .get_mut(*root as usize)
+                    .ok_or_else(|| error!("BOC root {} is out of range", root))?;
+                *count = count.saturating_add(1).min(2);
+            }
+            for draft in &draft_cells {
+                for i in 0..draft.refs_count() {
+                    let child = draft.ref_index(i) as usize;
+                    let count = uses
+                        .get_mut(child)
+                        .ok_or_else(|| error!("BOC reference {} is out of range", child))?;
+                    *count = count.saturating_add(1).min(2);
+                }
+            }
+            for (cell_index, (entry, count)) in index.iter().zip(&uses).enumerate() {
+                if (entry & 1 == 1) != (*count > 1) {
+                    fail!("BOC cell {} has the wrong cache flag", cell_index)
+                }
+            }
         }
         let mut interrupted = false;
         for cell_index in (0..header.cells_count).rev() {
@@ -1814,6 +1868,7 @@ impl<'a> BocReader<'a> {
                 crate::config_read_budget::steps(b, wire_len.div_ceil(64))?;
                 b.workspace(crate::merkle_apply_budget::NEW_CELL_ALLOCATION)?;
             }
+            Cell::check_wire_level_mask(raw, &refs)?;
             let cell = Cell::with_data_and_refs(
                 raw,
                 true,
@@ -1869,6 +1924,7 @@ impl<'a> BocReader<'a> {
         #[cfg(not(target_family = "wasm"))]
         let now1 = std::time::Instant::now();
         let mut interrupted = false;
+        let mut leveled = LeveledCells::default();
         for cell_index in (0..header.cells_count).rev() {
             check_abort(self.abort)?;
 
@@ -1890,8 +1946,14 @@ impl<'a> BocReader<'a> {
 
             // let mut cell_data = CellData::with_external_data(&data, offset)?;
 
-            let cell =
-                self.build_storage_cell(&data[offset..], &refs_indexes, cells_storage, false)?;
+            let cell = self.build_storage_cell(
+                &data[offset..],
+                cell_index as u32,
+                &refs_indexes,
+                cells_storage,
+                &mut leveled,
+                false,
+            )?;
             cells_storage.store_cell(cell_index as u32, &cell)?;
             if !(self.load_cell_callback)(&cell) {
                 interrupted = true;
@@ -1999,6 +2061,7 @@ impl<'a> BocReader<'a> {
         let mut window_start = 0;
         let mut window_end = 0;
         let mut interrupted = false;
+        let mut leveled = LeveledCells::default();
 
         for index in (0..header.cells_count).rev() {
             check_abort(self.abort)?;
@@ -2016,7 +2079,14 @@ impl<'a> BocReader<'a> {
             if !root_indices.contains(&(index as u32)) && cell::store_hashes(raw) {
                 flags |= BocFlags::IntHashes;
             }
-            let cell = self.build_storage_cell(raw, &refs, cells_storage, true)?;
+            let cell = self.build_storage_cell(
+                raw,
+                index as u32,
+                &refs,
+                cells_storage,
+                &mut leveled,
+                true,
+            )?;
             cells_storage.store_cell(index as u32, &cell)?;
             if !(self.load_cell_callback)(&cell) {
                 interrupted = true;
@@ -2149,16 +2219,25 @@ impl<'a> BocReader<'a> {
     fn build_storage_cell(
         &self,
         raw: &[u8],
+        index: u32,
         children: &[u32],
         cells_storage: &dyn CellsTempStorage,
+        leveled: &mut LeveledCells,
         validate_wire_hashes: bool,
     ) -> Result<Cell> {
-        if level_mask(raw).mask() != 0 {
+        // A cell is built from its loaded children when its serialized mask
+        // is nonzero, or when a child has a level: the serialized mask must
+        // then be checked against the children's masks, as the other readers
+        // do. Level-zero trees, the common case, keep the lazy path.
+        if level_mask(raw).mask() != 0 || leveled.any(children) {
             let mut refs = smallvec::SmallVec::<[Cell; MAX_REFERENCES_COUNT]>::new();
-            for &index in children {
-                refs.push(cells_storage.load_cell(index)?);
+            for &child in children {
+                refs.push(cells_storage.load_cell(child)?);
             }
-            return Cell::with_data_and_refs(raw, true, &refs, Some(self.max_depth), None);
+            Cell::check_wire_level_mask(raw, &refs)?;
+            let cell = Cell::with_data_and_refs(raw, true, &refs, Some(self.max_depth), None)?;
+            leveled.record(index, &cell);
+            return Ok(cell);
         }
 
         // At level zero, only the representation hash and depth of each
@@ -2373,10 +2452,8 @@ impl<'a> BocReader<'a> {
                 index_included = first_byte & 0b1000_0000 != 0;
                 has_crc = first_byte & 0b0100_0000 != 0;
                 has_cache_bits = first_byte & 0b0010_0000 != 0;
-                let flags = (first_byte & 0b0001_1000) >> 3;
-                if flags != 0 {
-                    fail!("non-zero flags field is not supported")
-                }
+                // The two flag bits after the cache-bits flag are reserved;
+                // the native reader ignores them, and so does this one.
                 ref_size = (first_byte & 0b0000_0111) as usize;
             }
             _ => fail!("unknown BOC_TAG: {}", magic),
@@ -2418,8 +2495,11 @@ impl<'a> BocReader<'a> {
                 offset_size
             )
         }
-        if absent_count != 0 {
-            fail!("absent cells are not supported")
+        // The native reader accepts any absent count up to the cell count
+        // and never reads an absent cell; a cell that claims to be absent is
+        // refused where its descriptor is read.
+        if absent_count > cells_count {
+            fail!("absent count {} exceeds cell count {}", absent_count, cells_count)
         }
 
         let tot_cells_size = usize::try_from(src.read_be_uint(offset_size)?)?; // tot_cells_size:(##(off_bytes * 8))

@@ -1,13 +1,22 @@
-"""One ordinary configuration change carried by the validators' own votes.
+"""One configuration change carried by the validators' own votes.
 
 The proposal and the votes are ordinary masterchain traffic: the genesis
-wallet pays the configuration contract to register a proposal that changes
-basechain message forwarding prices (ConfigParam 25), and then forwards one
-vote body per native member. Each body comes from that member's own
-validator engine (`create-proposal-vote`), which signs it with the member's
-consensus key. The members that vote hold more than three quarters of the
-weight, so with the profile's one-win voting setup the contract installs the
-new value in the masterchain block that carries the deciding vote.
+wallet pays the configuration contract to register a proposal, and then
+forwards one vote body per native member. Each body comes from that member's
+own validator engine (`create-proposal-vote`), which signs it with the
+member's consensus key. The members that vote hold more than three quarters
+of the weight, so with the profile's one-win voting setup (the same for
+ordinary and critical proposals) the contract installs the new value in the
+masterchain block that carries the deciding vote.
+
+Two changes are available:
+
+- `forward-prices`: an ordinary proposal that doubles the basechain message
+  forwarding prices (ConfigParam 25);
+- `capabilities`: a critical proposal (ConfigParam 8 is in ConfigParam 10)
+  that keeps the global version and clears the version-reporting capability,
+  so that every block after the switch omits the creator's software version
+  from its header.
 """
 
 import asyncio
@@ -18,10 +27,12 @@ from pathlib import Path
 
 from mixed_matrix import write
 
-PARAM = 25
 PROPOSAL_OP = 0x6E565052
 PROPOSAL_STORE_SECONDS = 3600
 FORWARD_PRICES_TAG = 0xEA
+CAPABILITIES_TAG = 0xC4
+CAP_REPORT_VERSION = 8
+GEN_SOFTWARE_FLAG = 1
 
 
 def read_address_file(path):
@@ -57,6 +68,39 @@ def doubled_forward_prices(cell):
     return value, {"lump_price": [lump, lump * 2], "bit_price": [bit, bit * 2]}
 
 
+def report_version_dropped(cell):
+    """capabilities#c4 with the same version and without capReportVersion."""
+    from pytosiq_core import begin_cell
+
+    cs = cell.begin_parse()
+    if cs.load_uint(8) != CAPABILITIES_TAG:
+        raise ValueError("ConfigParam 8 is not capabilities#c4")
+    version, capabilities = cs.load_uint(32), cs.load_uint(64)
+    if cs.remaining_bits or cs.remaining_refs:
+        raise ValueError("ConfigParam 8 carries data after its capabilities")
+    if not capabilities & CAP_REPORT_VERSION:
+        raise ValueError("ConfigParam 8 does not report versions")
+    cleared = capabilities & ~CAP_REPORT_VERSION
+    value = (
+        begin_cell()
+        .store_uint(CAPABILITIES_TAG, 8)
+        .store_uint(version, 32)
+        .store_uint(cleared, 64)
+        .end_cell()
+    )
+    return value, {
+        "version": [version, version],
+        "capabilities": [hex(capabilities), hex(cleared)],
+    }
+
+
+# change name -> (parameter, new value from the live one, critical proposal)
+CHANGES = {
+    "forward-prices": (25, doubled_forward_prices, False),
+    "capabilities": (8, report_version_dropped, True),
+}
+
+
 def proposal_cell(param, value, current_hash):
     """cfg_proposal#f3 param_id:int32 param_value:(Maybe ^Cell) if_hash_equal:(Maybe uint256)."""
     from pytosiq_core import begin_cell
@@ -72,7 +116,8 @@ def proposal_cell(param, value, current_hash):
     )
 
 
-def proposal_body(proposal, query_id):
+def proposal_body(proposal, query_id, critical=False):
+    """new_proposal: op query_id expire_in:uint32 ^proposal critical:Bool."""
     from pytosiq_core import begin_cell
 
     return (
@@ -81,7 +126,7 @@ def proposal_body(proposal, query_id):
         .store_uint(query_id, 64)
         .store_uint(PROPOSAL_STORE_SECONDS, 32)
         .store_ref(proposal)
-        .store_bit(0)
+        .store_bit(1 if critical else 0)
         .end_cell()
     )
 
@@ -139,18 +184,26 @@ async def console_vote(node, member, proposal_hash, directory):
     return Cell.one_from_boc(path.read_bytes()), text.strip().splitlines()[-1]
 
 
-async def change_forward_prices(root, client, wallet, cpp_nodes, config_address_file,
-                                seqno_of, tos, deadline):
+async def change_param(
+    name, root, client, wallet, cpp_nodes, config_address_file, seqno_of, tos, deadline
+):
     from pytosiq_core import Address
 
+    if name not in CHANGES:
+        raise ValueError(f"unknown configuration change {name!r}")
+    param, transform, critical = CHANGES[name]
     directory = root / "governance"
     directory.mkdir()
     config = Address(read_address_file(config_address_file))
-    current = await client.get_config_param(PARAM)
-    value, change = doubled_forward_prices(current)
-    proposal = proposal_cell(PARAM, value, current.hash)
+    proposed_at = (await client.get_masterchain_info()).last.seqno
+    current = await client.get_config_param(param)
+    value, change = transform(current)
+    proposal = proposal_cell(param, value, current.hash)
     record = {
-        "param": PARAM,
+        "change_name": name,
+        "param": param,
+        "critical": critical,
+        "proposed_at_masterchain": proposed_at,
         "config_address": config.to_str(False),
         "old_value_hash": current.hash.hex(),
         "new_value_hash": value.hash.hex(),
@@ -159,19 +212,31 @@ async def change_forward_prices(root, client, wallet, cpp_nodes, config_address_
         "voters": [],
     }
     record["proposal_wallet_seqno"] = await send_body(
-        wallet, config, proposal_body(proposal, int(time.time())), tos(10),
-        client, seqno_of, deadline,
+        wallet,
+        config,
+        proposal_body(proposal, int(time.time()), critical),
+        tos(10),
+        client,
+        seqno_of,
+        deadline,
     )
     write(directory / "governance.json", record)
     for member, node in enumerate(cpp_nodes):
         body, line = await console_vote(node, member, proposal.hash, directory)
-        seqno = await send_body(wallet, config, body, tos(10), client, seqno_of, deadline)
+        seqno = await send_body(
+            wallet, config, body, tos(10), client, seqno_of, deadline
+        )
         record["voters"].append(
-            {"member": member, "console": line, "wallet_seqno": seqno, "body_hash": body.hash.hex()}
+            {
+                "member": member,
+                "console": line,
+                "wallet_seqno": seqno,
+                "body_hash": body.hash.hex(),
+            }
         )
         write(directory / "governance.json", record)
     async with asyncio.timeout_at(deadline):
-        while (await client.get_config_param(PARAM)).hash != value.hash:
+        while (await client.get_config_param(param)).hash != value.hash:
             await asyncio.sleep(0.5)
     info = await client.get_masterchain_info()
     record["observed_installed_at_masterchain"] = info.last.seqno
@@ -180,13 +245,55 @@ async def change_forward_prices(root, client, wallet, cpp_nodes, config_address_
     return record
 
 
-async def exercise_config_change(root, workload, cpp_nodes, deadline):
+def check_version_reports(name, flags_by_seqno, observed_at):
+    """Which masterchain headers carry the creator's software version.
+
+    For the capabilities change, the headers must carry it up to the key block
+    that installs the new value, and omit it in every later block. The key
+    block is itself collated under the old value, and it is at or before the
+    block in which the new value was first observed.
+    """
+    seqnos = sorted(flags_by_seqno)
+    carried = [seqno for seqno in seqnos if flags_by_seqno[seqno] & GEN_SOFTWARE_FLAG]
+    omitted = [
+        seqno for seqno in seqnos if not flags_by_seqno[seqno] & GEN_SOFTWARE_FLAG
+    ]
+    if name == "capabilities":
+        if not carried or not omitted:
+            raise RuntimeError(
+                f"no switch of version reports: carried {carried}, omitted {omitted}"
+            )
+        if max(carried) > min(omitted):
+            raise RuntimeError(
+                f"version reports return after the switch: carried {carried}, omitted {omitted}"
+            )
+        if min(omitted) > observed_at + 1:
+            raise RuntimeError(
+                f"blocks after the switch at or before {observed_at} still report versions"
+            )
+    return {"carried": carried, "omitted": omitted}
+
+
+async def masterchain_header_flags(client, first, last):
+    flags = {}
+    for seqno in range(first, last + 1):
+        block = await client.lookup_block(-1, -(1 << 63), seqno=seqno)
+        flags[seqno] = (await client.get_block_header(block)).flags
+    return flags
+
+
+async def exercise_config_change(
+    root, workload, cpp_nodes, deadline, name="forward-prices"
+):
     from roundtrip_fixture import wallet_seqno
 
     handles = workload.handles
     if handles is None:
-        raise RuntimeError("The configuration change needs the finished roundtrip wallets")
-    record = await change_forward_prices(
+        raise RuntimeError(
+            "The configuration change needs the finished roundtrip wallets"
+        )
+    record = await change_param(
+        name,
         root,
         handles["client"],
         handles["wallet"],
@@ -200,5 +307,12 @@ async def exercise_config_change(root, workload, cpp_nodes, deadline):
         handles["client"], handles["routes"], deadline, label="after-config-change"
     )
     record["follow_up_traffic"] = str(workload.root / "after-config-change.json")
+    last = (await handles["client"].get_masterchain_info()).last.seqno
+    flags = await masterchain_header_flags(
+        handles["client"], record["proposed_at_masterchain"], last
+    )
+    record["masterchain_version_reports"] = check_version_reports(
+        name, flags, record["observed_installed_at_masterchain"]
+    )
     write(root / "governance" / "governance.json", record)
     return record

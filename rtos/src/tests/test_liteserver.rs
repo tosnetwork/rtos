@@ -1554,7 +1554,7 @@ async fn test_send_message() -> Result<()> {
 }
 
 #[tokio::test]
-async fn test_send_message_engine_error_maps_to_negative_status() -> Result<()> {
+async fn test_send_message_engine_error_maps_to_reference_error() -> Result<()> {
     struct FailingEngine;
 
     #[async_trait::async_trait]
@@ -1568,9 +1568,15 @@ async fn test_send_message_engine_error_maps_to_negative_status() -> Result<()> 
     }
 
     let engine: Arc<dyn EngineOperations> = Arc::new(FailingEngine);
-    let res = LiteServerQuerySubscriber::send_message(&engine, vec![1, 2, 3]).await?;
-
-    assert!(res.status < 0, "expected negative status on engine error; got {}", res.status);
+    // The reference answers a refused message with liteServer.error and the
+    // refusal prefixed, never with a sendMsgStatus.
+    let error = LiteServerQuerySubscriber::send_message(&engine, vec![1, 2, 3])
+        .await
+        .expect_err("an engine refusal is an error answer");
+    assert_eq!(
+        map_liteserver_error(&error),
+        (0, "cannot apply external message to current state : boom".to_string())
+    );
     Ok(())
 }
 
@@ -3642,8 +3648,8 @@ mod transaction_boundaries;
 /// LiteServer `sendMessage` reaches the engine's admission, which parses the
 /// message under ConfigParam 43 of the last applied masterchain state: a
 /// message above its size, at its depth or with a second BOC root is
-/// answered with a negative status and is neither pooled nor broadcast; a
-/// message within it is both.
+/// answered with the reference error (code 0) and is neither pooled nor
+/// broadcast; a message within it is both.
 #[tokio::test]
 async fn send_message_admission_follows_the_last_applied_param43() -> Result<()> {
     use crate::ext_msg_limits_tests::{authenticated_mc_state, external_message, Param43};
@@ -3695,15 +3701,28 @@ async fn send_message_admission_follows_the_last_applied_param43() -> Result<()>
             #[cfg(feature = "telemetry")]
             telemetry: Default::default(),
         });
-        let status = LiteServerQuerySubscriber::send_message(
+        let status = match LiteServerQuerySubscriber::send_message(
             &(engine.clone() as Arc<dyn EngineOperations>),
             body,
         )
-        .await?;
+        .await
+        {
+            Ok(status) => status.status,
+            Err(error) => {
+                let (code, message) = map_liteserver_error(&error);
+                assert_eq!(code, 0, "{message}");
+                assert!(
+                    message.starts_with("cannot apply external message to current state : "),
+                    "{message}"
+                );
+                -1
+            }
+        };
         let pooled = *engine.pooled.lock().unwrap();
         let broadcast = *engine.broadcast.lock().unwrap();
-        Ok::<_, rtos_block::Error>((status.status, pooled, broadcast))
+        Ok::<_, rtos_block::Error>((status, pooled, broadcast))
     };
+    // -1 stands for the reference refusal (liteServer.error code 0).
     let refused = (-1, 0, 0);
     assert_eq!(
         send(Param43::Limits { max_size: size - 1, max_depth: 512 }, message.clone()).await?,

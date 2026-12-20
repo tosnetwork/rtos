@@ -1374,7 +1374,11 @@ async def run(args, root, snapshot, artifacts):
                             from governance_fixture import exercise_config_change
 
                             config_change = await exercise_config_change(
-                                root, workload, cpp_nodes, time.monotonic() + 300
+                                root,
+                                workload,
+                                cpp_nodes,
+                                time.monotonic() + 300,
+                                args.config_change,
                             )
                         isolated_admission = None
                         if getattr(args, "isolated_admission", None) is not None:
@@ -1867,8 +1871,14 @@ def main():
     )
     parser.add_argument(
         "--config-change",
-        action="store_true",
-        help="After the roundtrip traffic, change ConfigParam 25 by native validator votes",
+        nargs="?",
+        const="forward-prices",
+        choices=["forward-prices", "capabilities"],
+        help=(
+            "After the roundtrip traffic, change a parameter by native validator votes: "
+            "ConfigParam 25 prices (forward-prices, the default) or the ConfigParam 8 "
+            "capabilities (capabilities)"
+        ),
     )
     parser.add_argument(
         "--contract-corpus",

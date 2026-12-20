@@ -1297,7 +1297,9 @@ fn repeated_roots_reject_malformed_headers_and_payloads() -> Result<()> {
         // Repeating index zero cannot account for a second unreferenced cell.
         hex::decode("b5ee9c72010102020004000000000000")?,
     ];
-    for (offset, value) in [(7, 0), (8, 1), (9, 0), (10, 1), (11, 1)] {
+    // Offset 8 is the absent count: up to the cell count it is accepted, as
+    // natively, so only a count above it is malformed.
+    for (offset, value) in [(7, 0), (8, 2), (9, 0), (10, 1), (11, 1)] {
         let mut bytes = valid.clone();
         bytes[offset] = value;
         invalid.push(bytes);
@@ -1590,5 +1592,197 @@ fn file_storage_reader_honors_callbacks_and_validates_cached_hashes() -> Result<
         .expect("cached root hash differs from its contents");
     assert!(error.to_string().contains("Stored BOC cell hash"));
     assert!(storage.cells.is_empty());
+    Ok(())
+}
+
+/// A root with two data bytes referencing cells 1 and 2, a one-byte leaf and
+/// a leaf of four bits: 12 bytes of cells. `mode` is the header byte after the
+/// magic (reference size 1 plus flags) and `index` the optional index.
+fn three_cell_boc(mode: u8, absent: u8, index: &[u8], cells: &[u8]) -> Vec<u8> {
+    let mut bytes = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    let total = u8::try_from(cells.len()).unwrap_or(u8::MAX);
+    bytes.extend_from_slice(&[mode, 1, 3, 1, absent, total, 0]);
+    bytes.extend_from_slice(index);
+    bytes.extend_from_slice(cells);
+    bytes
+}
+
+const THREE_CELLS: [u8; 12] = [2, 4, 0xab, 0xcd, 1, 2, 0, 2, 0x01, 0, 1, 0x58];
+
+fn stream_read(bytes: &[u8]) -> Result<BocReaderResult> {
+    BocReader::new().stream_read(&mut Cursor::new(bytes))
+}
+
+#[test]
+fn stream_reader_takes_absent_counts_up_to_the_cell_count() -> Result<()> {
+    let canonical = stream_read(&three_cell_boc(1, 0, &[], &THREE_CELLS))?;
+    for absent in [1, 3] {
+        let read = stream_read(&three_cell_boc(1, absent, &[], &THREE_CELLS))?;
+        assert_eq!(read.roots[0].repr_hash(), canonical.roots[0].repr_hash());
+    }
+    assert!(stream_read(&three_cell_boc(1, 4, &[], &THREE_CELLS)).is_err());
+    Ok(())
+}
+
+#[test]
+fn stream_reader_ignores_the_reserved_header_flags() -> Result<()> {
+    let canonical = stream_read(&three_cell_boc(1, 0, &[], &THREE_CELLS))?;
+    for flags in [0b0000_1000, 0b0001_0000, 0b0001_1000] {
+        let read = stream_read(&three_cell_boc(1 | flags, 0, &[], &THREE_CELLS))?;
+        assert_eq!(read.roots[0].repr_hash(), canonical.roots[0].repr_hash());
+    }
+    Ok(())
+}
+
+#[test]
+fn stream_reader_requires_each_index_entry_to_end_its_cell() -> Result<()> {
+    const INDEX: u8 = 0b1000_0000;
+    stream_read(&three_cell_boc(1 | INDEX, 0, &[6, 9, 12], &THREE_CELLS))?;
+    for index in [[12, 9, 6], [5, 9, 12], [6, 10, 12], [0, 0, 12]] {
+        assert!(
+            stream_read(&three_cell_boc(1 | INDEX, 0, &index, &THREE_CELLS)).is_err(),
+            "index {index:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn stream_reader_checks_cache_bits_against_reference_counts() -> Result<()> {
+    const INDEX_AND_CACHE: u8 = 0b1010_0000;
+    // No cell is referenced twice, so no cache bit may be set.
+    stream_read(&three_cell_boc(1 | INDEX_AND_CACHE, 0, &[12, 18, 24], &THREE_CELLS))?;
+    assert!(
+        stream_read(&three_cell_boc(1 | INDEX_AND_CACHE, 0, &[13, 19, 25], &THREE_CELLS)).is_err()
+    );
+    // The root references the same leaf twice: only that leaf is cached.
+    let shared = [2, 4, 0xab, 0xcd, 1, 1, 0, 2, 0x01];
+    stream_read(&three_cell_boc_two(INDEX_AND_CACHE, &[12, 19], &shared))?;
+    assert!(stream_read(&three_cell_boc_two(INDEX_AND_CACHE, &[12, 18], &shared)).is_err());
+    assert!(stream_read(&three_cell_boc_two(INDEX_AND_CACHE, &[13, 19], &shared)).is_err());
+    Ok(())
+}
+
+/// Two cells: `cells` holds a root and one leaf.
+fn three_cell_boc_two(mode: u8, index: &[u8], cells: &[u8]) -> Vec<u8> {
+    let mut bytes = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    let total = u8::try_from(cells.len()).unwrap_or(u8::MAX);
+    bytes.extend_from_slice(&[mode | 1, 1, 2, 1, 0, total, 0]);
+    bytes.extend_from_slice(index);
+    bytes.extend_from_slice(cells);
+    bytes
+}
+
+#[test]
+fn readers_refuse_a_level_mask_the_children_do_not_give() -> Result<()> {
+    // The one-byte leaf claims level mask 1 without being a pruned branch.
+    let mut cells = THREE_CELLS;
+    cells[6] = 0x20;
+    let bytes = three_cell_boc(1, 0, &[], &cells);
+    assert!(stream_read(&bytes).is_err());
+    assert!(BocReader::new().read(&bytes).is_err());
+    assert!(BocReader::new().read_to_storage(&bytes, &mut CellsHMStorage::new()).is_err());
+    assert!(BocReader::new()
+        .read_to_storage_from_reader(&mut Cursor::new(&bytes), &mut CellsHMStorage::new())
+        .is_err());
+    Ok(())
+}
+
+/// The serialized level-1 pruned branch of the `boc-header-boundaries`
+/// child-level rows: exotic, level mask 1, type 1, mask 1, hash and depth 7.
+const PRUNED_HASH: [u8; 32] = [0x5a; 32];
+
+fn pruned_branch_cell() -> Vec<u8> {
+    let mut cell = vec![0x28, 72, 1, 1];
+    cell.extend_from_slice(&PRUNED_HASH);
+    cell.extend_from_slice(&[0, 7]);
+    cell
+}
+
+/// A bag of `cells` (each serialized with one-byte references) whose root is
+/// the first cell, followed by the pruned branch as the last cell.
+fn bag_over_pruned_branch(cells: &[&[u8]]) -> Vec<u8> {
+    let mut body: Vec<u8> = cells.concat();
+    body.extend_from_slice(&pruned_branch_cell());
+    let count = u8::try_from(cells.len() + 1).unwrap_or(u8::MAX);
+    let total = u8::try_from(body.len()).unwrap_or(u8::MAX);
+    let mut bytes = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&[1, 1, count, 1, 0, total, 0]);
+    bytes.extend_from_slice(&body);
+    bytes
+}
+
+/// A Merkle proof cell referencing cell 1, with level mask `mask`, over the
+/// pruned branch's level-0 hash and depth.
+fn merkle_proof_over_pruned(mask: u8) -> Vec<u8> {
+    let mut cell = vec![0x09 | (mask << 5), 70, 3];
+    cell.extend_from_slice(&PRUNED_HASH);
+    cell.extend_from_slice(&[0, 7, 1]);
+    cell
+}
+
+/// Each bag reader's root on `bytes`: stream, in-memory, storage from a
+/// slice and storage from a seekable stream.
+fn every_reader(bytes: &[u8]) -> [Result<Cell>; 4] {
+    let root = |result: Result<BocReaderResult>| result?.withdraw_single_root();
+    [
+        root(stream_read(bytes)),
+        root(BocReader::new().read(bytes)),
+        root(BocReader::new().read_to_storage(bytes, &mut CellsHMStorage::new())),
+        root(
+            BocReader::new()
+                .read_to_storage_from_reader(&mut Cursor::new(bytes), &mut CellsHMStorage::new()),
+        ),
+    ]
+}
+
+/// Every reader returns one root; its representation hash.
+fn one_root_hash(bytes: &[u8]) -> Result<UInt256> {
+    let verdicts = every_reader(bytes);
+    let expected = verdicts[0].as_ref().map_err(|e| error!("{e}"))?.repr_hash().clone();
+    for (reader, verdict) in verdicts.iter().enumerate() {
+        assert_eq!(
+            verdict.as_ref().ok().map(|cell| cell.repr_hash().clone()),
+            Some(expected.clone()),
+            "reader {reader}: {verdict:?}"
+        );
+    }
+    Ok(expected)
+}
+
+#[test]
+fn readers_refuse_a_zero_level_mask_over_children_with_a_level() -> Result<()> {
+    // `zero-mask-over-leveled-child`: a level-0 root over an ordinary cell
+    // serialized with level mask 0 above the level-1 pruned branch. Its
+    // computed mask is 1; native refuses the bag, and so must every reader,
+    // including the storage readers' lazy level-0 path.
+    let bag = bag_over_pruned_branch(&[&[0x01, 0, 1], &[0x01, 0, 2]]);
+    for (reader, verdict) in every_reader(&bag).iter().enumerate() {
+        let error = verdict.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(error.contains("level mask mismatch"), "reader {reader}: {verdict:?}");
+    }
+    // The middle cell claiming mask 1 is what its child gives. The bag
+    // readers then return a level-1 root, all with one hash; native's bag
+    // deserializer refuses a root of nonzero level (`mask-over-leveled-child`),
+    // a rule its callers apply, as the codec harness does.
+    let bag = bag_over_pruned_branch(&[&[0x21, 0, 1]]);
+    one_root_hash(&bag)?;
+    for verdict in every_reader(&bag) {
+        assert_eq!(verdict?.level(), 1);
+    }
+    // `merkle-zero-mask-over-pruned`: a Merkle proof shifts its child's mask
+    // down, so mask 0 over the level-1 branch is the native mask. Every
+    // reader accepts it with the root hash native reports.
+    let bag = bag_over_pruned_branch(&[&merkle_proof_over_pruned(0)]);
+    assert_eq!(
+        one_root_hash(&bag)?,
+        "6E48451DEC986979714F4CB73A54A6B8E739F325E71F6071193C1506D3FA26E0".parse::<UInt256>()?
+    );
+    // `merkle-mask-over-pruned`: the same proof claiming mask 1 is refused.
+    let bag = bag_over_pruned_branch(&[&merkle_proof_over_pruned(1)]);
+    for (reader, verdict) in every_reader(&bag).iter().enumerate() {
+        let error = verdict.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(error.contains("level mask mismatch"), "reader {reader}: {verdict:?}");
+    }
     Ok(())
 }
