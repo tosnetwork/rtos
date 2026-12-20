@@ -31,12 +31,14 @@ ROOT = Path(__file__).resolve().parents[2]
 FAMILY = "local-network-blocks"
 VARIANTS_FAMILY = "local-network-variants"
 # Window families: the network the blocks come from and how a row is named.
+# The shared runner accepts only authored, fuzz, replay and migrated:* as a
+# row source; a window row replays a real block transaction.
 WINDOW_FAMILIES = {
     FAMILY: {
         "network": "local TOS network, validator.zero_state root "
         "WCIZX65RGA7G+3ngDW6c8ko3z/xakDf+y+DPmaXIo1o=",
         "note": "Real local-network masterchain transaction",
-        "source": "local-network-block",
+        "source": "replay",
     },
     "contract-corpus": {
         "network": "same-Genesis mixed run (testnet-v17-local-network.json, two "
@@ -44,7 +46,7 @@ WINDOW_FAMILIES = {
         "plw9udcs7FpmMn2ms88Ca7dcUj947rWsV6DVvArLyXk=",
         "note": "Real masterchain transaction of the target-contract corpus "
         "(ci/interop/contract_corpus_fixture.py)",
-        "source": "mixed-run-contract-corpus",
+        "source": "replay",
     },
 }
 
@@ -127,7 +129,7 @@ def check_variants(args, cli, revision):
                             for k, v in sorted(phases.items())
                         ),
                         "reference_commit": revision,
-                        "source": "local-network-variant",
+                        "source": "authored",
                     },
                 },
                 sort_keys=True,
