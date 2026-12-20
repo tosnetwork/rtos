@@ -1127,10 +1127,11 @@ async def run(args, profile, root, artifacts):
                     if first_intent_cut is not None and index == 2:
                         environment = first_intent_cut.environment()
                     if getattr(args, "retired_member_adversary", False) and index == 3:
+                        from os import environ as inherited
                         from retired_member_fixture import prepare_retired_control
 
                         environment = {
-                            **(os.environ if environment is None else environment),
+                            **(inherited if environment is None else environment),
                             **prepare_retired_control(root),
                         }
                     rust_nodes.append(
