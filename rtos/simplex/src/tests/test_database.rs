@@ -447,6 +447,51 @@ fn test_notar_cert_lookup_by_id_uses_the_index() {
     db.mark_for_destroy();
 }
 
+/// The session bootstrap reads every certificate row, so it completes the
+/// notar cert index: a running session never scans on a lookup miss, whichever
+/// bootstrap loader the session uses.
+#[test]
+fn test_bootstrap_completes_the_notar_cert_index() {
+    for pq in [false, true] {
+        let name = if pq { "notar_index_pq_bootstrap" } else { "notar_index_bootstrap" };
+        let db_root = create_test_db_root(name);
+        let shard = create_test_shard();
+        let session_id = create_test_session_id(if pq { 0x5E } else { 0x5D });
+        let storage_id = session_id.to_hex_string();
+        let db_path = make_test_db_path(&db_root, &shard, 1, &session_id);
+        let timeout = Duration::from_secs(5);
+        let ids: Vec<_> = (0..3).map(|slot| create_candidate_id(slot, 0x60 + slot as u8)).collect();
+        {
+            let db = SimplexDb::open(&db_path, &storage_id).unwrap();
+            for (slot, id) in ids.iter().enumerate() {
+                db.save_notar_cert(id, &create_notar_cert(slot as u32, &id.hash, 3)).unwrap();
+            }
+            db.sync(Some(timeout)).unwrap();
+        }
+        let db = SimplexDb::open(&db_path, &storage_id).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let bootstrap = if pq {
+            db.load_pq_bootstrap_cancellable(&cancel, Duration::from_millis(10)).unwrap()
+        } else {
+            db.load_bootstrap_cancellable(&cancel, Duration::from_millis(10)).unwrap()
+        };
+        assert_eq!(bootstrap.notar_certs.len(), ids.len());
+        for id in &ids {
+            assert_eq!(db.load_notar_cert_by_id(id, timeout).unwrap().unwrap().candidate_id, *id);
+        }
+        assert!(db
+            .load_notar_cert_by_id(&create_candidate_id(7, 0x70), timeout)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            db.notar_index_scans.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "the bootstrap fills the index, so no lookup scans (pq={pq})"
+        );
+        db.mark_for_destroy();
+    }
+}
+
 #[test]
 fn test_save_and_load_final_cert() {
     let (_db_root, db) = create_test_db("test_save_and_load_final_cert");
