@@ -1094,7 +1094,11 @@ impl Engine {
         self.ctrls.put(3, StackItem::continuation(cont))?;
         self.ctrls.put(4, StackItem::cell(Cell::default()))?;
         self.ctrls.put(5, StackItem::cell(Cell::default()))?;
-        self.ctrls.put(7, SmartContractInfo::default().as_temp_data_item())?;
+        // The default c7 unpacks an empty configuration; skip building it when
+        // the caller supplies its own, which `apply` would install anyway.
+        if ctrls.get(7).is_none() {
+            self.ctrls.put(7, SmartContractInfo::default().as_temp_data_item())?;
+        }
         self.ctrls.apply(&mut ctrls);
         Ok(self)
     }
@@ -1904,5 +1908,26 @@ mod trace_tests {
 
         engine.trace_callback = None;
         assert!(!engine.trace_wants(&EngineTraceInfoType::Dump));
+    }
+
+    /// A caller's c7 is installed as given; without one the engine starts
+    /// from the default contract info.
+    #[test]
+    fn setup_installs_supplied_c7_or_the_default() {
+        let code = Cell::default();
+        let stack = Stack::new();
+        let gas = Gas::test_with_limit(1_000);
+        let supplied = StackItem::tuple(vec![StackItem::int(7)]);
+        let mut ctrls = SaveList::new();
+        ctrls.put(7, supplied.clone()).unwrap();
+        let engine = Engine::with_capabilities(0)
+            .setup_checked(code.clone(), ctrls, stack.clone(), gas.clone(), vec![])
+            .unwrap();
+        assert_eq!(engine.ctrls.get(7), Some(&supplied));
+
+        let engine = Engine::with_capabilities(0)
+            .setup_checked(code, SaveList::new(), stack, gas, vec![])
+            .unwrap();
+        assert_eq!(engine.ctrls.get(7), Some(&SmartContractInfo::default().as_temp_data_item()));
     }
 }
