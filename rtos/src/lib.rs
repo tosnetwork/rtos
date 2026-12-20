@@ -99,6 +99,10 @@ mod secret_io_guard_tests;
 mod panic_free_defaults_tests;
 
 #[cfg(test)]
+#[path = "tests/test_behavior_modifier_guard.rs"]
+mod behavior_modifier_guard_tests;
+
+#[cfg(test)]
 #[path = "tests/test_control_interface_matrix.rs"]
 mod control_interface_matrix_tests;
 
