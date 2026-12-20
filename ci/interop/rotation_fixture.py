@@ -361,6 +361,15 @@ async def _recover_rotation_member(
         raise RuntimeError("Recovery member exited before the intended interruption")
     if recovery_fault:
         await recovery_fault.arm()
+    if getattr(args, "unsigned_original_recovery", False):
+        from expired_member_restart_fixture import stop_at_sealed_frontier
+
+        receipt["sealed_frontier_stop"] = await stop_at_sealed_frontier(
+            old_process,
+            node["directory"] / "node_db/catchains/consensus/v2",
+            args.signer_expiry_observer.deadline,
+        )
+        write(directory / "recovery.json", receipt)
     old_process.kill()
     interrupted_at = time.time()
     code = await asyncio.wait_for(old_process.wait(), 10)

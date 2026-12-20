@@ -7,6 +7,6 @@
   "window_blocks": 3000,
   "selection": "ordinary transactions, key-block transactions, first block",
   "reference_commit": "298be03e35034100f0fa155f99f80365347f639b",
-  "fixture_sha256": "3825eb12de97cbbe52c8711f134239db12d78b5da339d5e4e9f4b19144270222",
+  "fixture_sha256": "b3c7202a3f6f3a209a3caa0b62f714672f9a88c7fd9c128f4d05fde147069cab",
   "blob_sidecar_sha256": "0a5312d8cb61321e9e8d1bc8de913fc42e0b8e4a2373bb639209467445abbf02"
 }

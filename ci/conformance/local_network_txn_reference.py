@@ -18,6 +18,12 @@ output of `local_network_txn_variants`: contexts built on the window's real
 accounts that the window does not contain. Every one must have identical
 reference effects, and `--fixture` writes them all as the
 `local-network-variants` family.
+
+With `--variants DIR --family contract-corpus --base-fixture FAMILY.jsonl`,
+the input is the output of `contract_corpus_variants`, built on the replayed
+rows of that family. `--fixture` then writes the family again: its replayed
+rows unchanged, followed by the variants as authored rows, with one blob
+sidecar and a provenance that records both.
 """
 
 import argparse
@@ -30,6 +36,25 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 FAMILY = "local-network-blocks"
 VARIANTS_FAMILY = "local-network-variants"
+# Window families: the network the blocks come from and how a row is named.
+# The shared runner accepts only authored, fuzz, replay and migrated:* as a
+# row source; a window row replays a real block transaction.
+WINDOW_FAMILIES = {
+    FAMILY: {
+        "network": "local TOS network, validator.zero_state root "
+        "WCIZX65RGA7G+3ngDW6c8ko3z/xakDf+y+DPmaXIo1o=",
+        "note": "Real local-network masterchain transaction",
+        "source": "replay",
+    },
+    "contract-corpus": {
+        "network": "same-Genesis mixed run (testnet-v17-local-network.json, two "
+        "native and two Rust validators), masterchain zero state root "
+        "plw9udcs7FpmMn2ms88Ca7dcUj947rWsV6DVvArLyXk=",
+        "note": "Real masterchain transaction of the target-contract corpus "
+        "(ci/interop/contract_corpus_fixture.py)",
+        "source": "replay",
+    },
+}
 
 
 def expand(context, blobs):
@@ -87,8 +112,31 @@ def check_variants(args, cli, revision):
         raise SystemExit(f"{len(mismatches)} variants differ from the reference")
     if args.fixture is None:
         return
+    family = VARIANTS_FAMILY if args.base_fixture is None else args.family
     used = {}
     lines = []
+    if args.base_fixture is not None:
+        base_lines = args.base_fixture.read_text().splitlines()
+        base_blobs = json.loads(
+            args.base_fixture.with_name(
+                args.base_fixture.name[: -len(".jsonl")] + ".blobs.json"
+            ).read_text()
+        )
+        replayed = 0
+        for line in base_lines:
+            row = json.loads(line)
+            meta = row["metadata"]
+            if meta["family"] != family:
+                raise SystemExit("the base fixture belongs to another family")
+            if meta["source"] != "replay":
+                continue
+            replayed += 1
+            for value in row["context"].values():
+                if isinstance(value, dict) and "blob" in value:
+                    used[value["blob"]] = base_blobs[value["blob"]]
+            lines.append(line)
+        if replayed != summary["real_rows"]:
+            raise SystemExit("the variants were built on another set of replayed rows")
     for row in rows:
         for value in row["context"].values():
             if isinstance(value, dict) and "blob" in value:
@@ -100,7 +148,7 @@ def check_variants(args, cli, revision):
                     "context": row["context"],
                     "effects": row["effects"],
                     "metadata": {
-                        "family": VARIANTS_FAMILY,
+                        "family": family,
                         "fixture_id": row["id"],
                         "harness": "txn",
                         "harness_version": 1,
@@ -110,13 +158,41 @@ def check_variants(args, cli, revision):
                             for k, v in sorted(phases.items())
                         ),
                         "reference_commit": revision,
-                        "source": "local-network-variant",
+                        "source": "authored",
                     },
                 },
                 sort_keys=True,
             )
         )
     sidecar = write_family(args.fixture, lines, used)
+    if args.base_fixture is not None:
+        provenance_path = args.base_fixture.with_name(
+            args.base_fixture.name[: -len(".jsonl")] + ".provenance.json"
+        )
+        provenance = json.loads(provenance_path.read_text())
+        provenance["cases"] = len(lines)
+        provenance["replayed_cases"] = summary["real_rows"]
+        provenance["authored_variants"] = {
+            "cases": len(rows),
+            "example": "executor/examples/contract_corpus_variants.rs",
+            "base": "configuration, accounts, logical time and seed of the replayed "
+            "rows; block time moved to the deadline each variant tests",
+            "variant_combinations": summary["variant_combinations"],
+            "combinations_not_in_the_replayed_rows": summary[
+                "combinations_not_in_the_window"
+            ],
+        }
+        provenance["reference_commit"] = revision
+        provenance["fixture_sha256"] = hashlib.sha256(
+            args.fixture.read_bytes()
+        ).hexdigest()
+        provenance["blob_sidecar_sha256"] = hashlib.sha256(
+            sidecar.read_bytes()
+        ).hexdigest()
+        args.fixture.with_name(
+            args.fixture.name[: -len(".jsonl")] + ".provenance.json"
+        ).write_text(json.dumps(provenance, indent=2) + "\n")
+        return
     provenance = {
         "family": VARIANTS_FAMILY,
         "cases": len(rows),
@@ -141,6 +217,8 @@ def main():
     parser.add_argument("--variants", type=Path)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--fixture", type=Path)
+    parser.add_argument("--family", choices=sorted(WINDOW_FAMILIES), default=FAMILY)
+    parser.add_argument("--base-fixture", type=Path)
     args = parser.parse_args()
     revision = (ROOT / "ci/conformance/VECTOR_REFERENCE").read_text().strip()
     cli = str(args.reference_cli.resolve())
@@ -152,6 +230,17 @@ def main():
     if args.variants is not None:
         if args.replay is not None or args.capture is not None:
             parser.error("--variants excludes --replay and --capture")
+        if (args.base_fixture is None) != (args.family == FAMILY):
+            parser.error(
+                "--variants of a window family other than local-network-blocks "
+                "takes --base-fixture, and only those do"
+            )
+        if (
+            args.fixture is not None
+            and args.fixture.name
+            != f"{args.family if args.base_fixture else VARIANTS_FAMILY}.jsonl"
+        ):
+            parser.error("--fixture must be named after its family")
         check_variants(args, cli, revision)
         return
     if args.replay is None or args.capture is None:
@@ -201,6 +290,7 @@ def main():
 
     if args.fixture is None:
         return
+    family = WINDOW_FAMILIES[args.family]
     first = rows[0]["block"]["seqno"]
     selected = [
         row
@@ -222,18 +312,18 @@ def main():
                     "context": row["context"],
                     "effects": row["effects"],
                     "metadata": {
-                        "family": FAMILY,
+                        "family": args.family,
                         "fixture_id": f"mc{block['seqno']}-{index:04d}-{block['kind']}",
                         "harness": "txn",
                         "harness_version": 1,
                         "note": (
-                            "Real local-network masterchain transaction "
+                            f"{family['note']} "
                             f"(block {block['seqno']}"
                             f"{', key block' if block['key_block'] else ''}); "
                             "the effects equal the transaction in the block."
                         ),
                         "reference_commit": revision,
-                        "source": "local-network-block",
+                        "source": family["source"],
                     },
                 },
                 sort_keys=True,
@@ -248,10 +338,9 @@ def main():
     )
     sidecar.write_text(json.dumps(used, sort_keys=True, indent=0) + "\n")
     provenance = {
-        "family": FAMILY,
+        "family": args.family,
         "cases": len(selected),
-        "global_config": "local TOS network, validator.zero_state root "
-        "WCIZX65RGA7G+3ngDW6c8ko3z/xakDf+y+DPmaXIo1o=",
+        "global_config": family["network"],
         "block_before_window": manifest["block_before_window"],
         "window_transactions": len(rows),
         "window_blocks": summary["blocks"],

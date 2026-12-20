@@ -671,7 +671,7 @@ retained2/new5 are validators. CPP retired members require corresponding MC
 observer startup logs. This legitimate availability/role observation does not
 replace acceptance for invalid old-group votes submitted to a new group.
 
-The `expired-member-restart` entry remains **unintegrated**. Its former oracle
+The `expired-member-restart` entry no longer uses its former oracle, which
 required unchanged, entirely expired signing configuration to restart as a full
 node. That contradicts the reference: TOS `ed8e0a80`
 `crypto/pq/consensus-key-schedule.h:128–153` refuses a load plan with no unexpired
@@ -687,7 +687,7 @@ budget. Transport-only private keys may still be required by explicit ADNL
 bindings and do not grant consensus membership. Full-state synchronization,
 complete authenticated original-output recovery and absence of signing all need
 runtime evidence; deleting pending files or removing the signing configuration
-alone proves none of them. This case is not yet qualified.
+alone proves none of them.
 
 The rotation driver now exposes this separate case with
 `--unsigned-original-recovery --intent-cleanup-library <owned-test-library>`,
@@ -697,16 +697,38 @@ transport-only keys, checks the pre-expiry capture against the stopped node, and
 executes native historical proof/full-state checks for every captured MC Final.
 It rechecks the original DB directory, unsigned configuration and pending/output
 path removal after those proofs. WC/Approval obligations fail closed. This is a
-new explicit conversion, not automatic startup fallback; catalog qualification
-remains pending real integrated execution and review.
+new explicit conversion, not automatic startup fallback.
 
 The isolated `intent_cleanup_fault.c` library can return EIO for deletion of one
 exact accepted output map while preserving its matching intent. It copies the
 map and intent before the failed deletion and lets the original process continue
 running to natural expiry. The driver must validate complete snapshots and
 identity bindings, not just the existence of `captured`. This cut covers
-accepted-but-not-cleaned work, not an unfinished pre-acceptance walk. It is not
-wired into the scenario catalog yet.
+accepted-but-not-cleaned work, not an unfinished pre-acceptance walk. The
+`expired-member-restart` catalog entry uses it.
+
+The catalog entry `expired-member-restart` (`rotation_v1`) runs exactly this
+explicit conversion. Supply `--intent-cleanup-library` and
+`--intent-cleanup-build-record` (the same source/library path, size and SHA256
+record as the packet library, naming `rtos/src/tests/intent_cleanup_fault.c`)
+alongside the packet-library arguments, and a node built with
+`interop-publication-capture`. The fixed arguments are member5 expiry and
+interruption, `--partition-restart`, `--unsigned-original-recovery`,
+`--unsigned-workchain-originals` and `--require-workchain-approval`; no source
+ACK fault is injected. Before SIGKILL the driver freezes the original process
+with SIGSTOP and kills it only where every pending intent already has its sealed
+output set. An unsealed intent is an unfinished pre-acceptance walk that this
+path cannot authenticate, so the driver resumes the process and retries within a
+bounded ten-second window inside the original budget; it never edits or skips
+an intent. The adapter requires: the expiry and restart sharing one 180-second
+budget; the cleanup capture before natural expiry; the frozen frontier equal to
+the captured original obligations; a retained Approval obligation; native WC
+proofs for every output of every retained set; the byte-exact configuration
+conversion removing only `pq_consensus` and `validator_keys`, with prepared
+authority and key files unchanged; survivor-only (0/2/4, weight 51) certificates
+and creators in at least three progressing samples over 12 seconds after restart,
+with all six endpoints, including retired observers 1/3, at the same applied
+state; and no collation in the restarted member's log.
 
 The distinct `signer-expiry` below-quorum scenario is integrated: an expired
 member remains in its original process while another member is restarted. Its
@@ -760,8 +782,8 @@ arms the cleanup library's Approval retention: the selector's third line
 `approval` makes it retain only an output set that carries an Approval
 (non-final) obligation and delete Final-only sets normally, and the input
 selection then requires that Approval. A run that never retains such a set
-fails closed; nothing is relaxed. The catalog remains unintegrated, and this
-selection is not itself a live recovery qualification. The finite
+fails closed; nothing is relaxed. This selection is not itself a live recovery
+qualification. The finite
 93dce run covers one original WC Final on retained ecb Rust/TOS ed8; it does not
 grant current-TOS or all-Approval-set recovery qualification.
 
@@ -986,6 +1008,75 @@ against the configuration of a real key block of the network.
 which changes only ConfigParams 9, 10 and 11, so `--config-change` can switch
 ConfigParam 25 under the network's own prices. Both profiles admit
 `--deploy-roundtrip` and run the two-way candidate validation matrix above.
+
+`--config-change capabilities` switches the network's version profile itself.
+It makes a critical proposal, because ConfigParam 8 is listed in ConfigParam
+10. The proposal keeps global version 17 and clears the version-reporting
+capability (0x1ee becomes 0x1e6). Both native members vote for it.
+
+After the follow-up traffic, the fixture reads every masterchain header from
+the proposal onwards. Each header up to the key block that installs the value
+must carry the creator's software version, and every later header must omit
+it. The fixture refuses the run otherwise, so an implementation that keeps
+reporting, or stops early, fails the run. Plain `--config-change` is the
+ConfigParam 25 change, as before.
+
+### Target-contract corpus
+
+The local network deploys none of the pool, Agent Account, Task Escrow or
+operator wallet contracts that the target contract list (the epoch-8 zero
+state plus the contracts of the tos-ops #97 profile) names. `--contract-corpus`
+(with `--deploy-roundtrip`) deploys them on the same-Genesis mixed run after
+the roundtrip traffic and drives each through its operation set, one
+confirmed send at a time (`contract_corpus_fixture.py`):
+
+- wallet v3 and the Genesis simple wallet: self-deployment by an external
+  StateInit after a credit-only funding, deployment by an internal StateInit,
+  send modes 0, 1, 2, 3, 16, 64, 128 and 160, four messages in one external,
+  action-phase failures, bounces from a missing account and credit-only
+  account creation;
+- the single-nominator pool and its validator controller: deployment by the
+  operator wallet, deposits, withdrawals (also by the `w` comment), new-stake
+  and recover-stake forwarded to the elector and the elector's answers,
+  controller rotation after which the old controller is ignored, raw sends,
+  code upgrade and every owner and controller refusal;
+- the Agent Account: deployment, controller native send, task send, deploy
+  send, checked contract call, sequence cancel, owner policy update and
+  controller rotation, the owner-path refusals and a failure after
+  acceptance;
+- the Task Escrow: claim, accept, result, settle with and without an attestor
+  signature, cancel, reject, dispute, resolve, timeout of an open and an
+  accepted task, attestor rotation and revocation and every refusal the
+  internal path reaches.
+
+The codes are the reference SDK's frozen constants
+(`contract-corpus-codes.json`); `ci/conformance/target-contract-sources.json`
+binds each to the FunC source that rebuilds it. Every send is recorded in
+`contract-corpus/steps.json`. The fixture then captures the masterchain window
+that carries the corpus from a native liteserver with
+`ci/conformance/local_network_txn_capture.py`. Offline,
+`local_network_txn_replay` requires every Rust transaction to equal the block's,
+`local_network_txn_reference.py --family contract-corpus` requires identical
+native effects and writes the `contract-corpus` txn family, and the two-way
+candidate validation matrix validates every block of the run.
+`ci/conformance/contract_corpus_report.py` maps every recorded send to the
+transactions it caused and fails when a required outcome of a contract kind
+(each refusal exit code, deletion, bounces, the post-acceptance failure) is
+absent. External messages refused before acceptance never reach a block; the
+executor variant families cover them. Three paths stay outside a live run: a
+successful election stake (it needs a validator key's election signature, so
+the elector's refusal and return are what the pool receives), and the escrow's
+dispute timeout and submitted-result timeout (seven days and at least an
+hour of review).
+
+```sh
+"$CPP_PYTHON" ci/interop/run_network_namespace.py "$CPP_PYTHON" ci/interop/mixed_matrix.py \
+  --snapshot "$CPP_SNAPSHOT" --genesis-profile ci/interop/testnet-v17-local-network.json \
+  --cpp-count 2 --rust-node "$RUST_NODE" --validator-preparer "$VALIDATOR_PREPARER" \
+  --block-checker "$BLOCK_CHECKER" --rust-revision "$RUST_REVISION" \
+  --verify-certificates --verify-workchain --masterchain-creator-history \
+  --deploy-roundtrip --roundtrip-traffic 6 --contract-corpus --output "$RUN" --timeout 420
+```
 
 ### Funded workchain deployment matrix
 

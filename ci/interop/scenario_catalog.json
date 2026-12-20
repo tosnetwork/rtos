@@ -25,7 +25,8 @@
     "role_matrix_fixture.py",
     "adversary_fixture.py",
     "governance_fixture.py",
-    "weighted_group_fixture.py"
+    "weighted_group_fixture.py",
+    "contract_corpus_fixture.py"
   ],
   "scenarios": [
     {
@@ -344,11 +345,11 @@
     {
       "id": "expired-member-restart",
       "driver": "rotation_fixture.py",
-      "scope": "Expired-only configured custody must refuse startup as TOS does; original automatic-observer oracle conflicts with reference. Explicit unsigned-configuration original-DB recovery needs separate qualification",
+      "scope": "Natural member5 expiry with a retained Approval-bearing WC output set, frozen sealed frontier, SIGKILL and explicit unsigned-configuration original-DB restart under partition; native proof of every retained output and no signing or collation",
       "depends_on": [
         "rotation-mixed"
       ],
-      "execution": "unintegrated"
+      "execution": "rotation_v1"
     },
     {
       "id": "followup-intent-frontier",
@@ -573,6 +574,15 @@
       "id": "governance-config-change-mixed",
       "driver": "governance_fixture.py",
       "scope": "2 C++ / 2 Rust, 35/35/10/10 weights with one-round config voting: after the roundtrip and repeated cross-workchain traffic, the genesis wallet proposes doubled ConfigParam 25 forwarding prices and forwards both native members' create-proposal-vote bodies; the live value switches in a masterchain key block and the same transfers continue under it. cross_validation_matrix.py then validates every finalized candidate, and corrupted key and post-switch candidates, with both implementations. Run via mixed_matrix.py --deploy-roundtrip --roundtrip-traffic N --config-change with testnet-v17-governance.json",
+      "depends_on": [
+        "matrix4-cpp2"
+      ],
+      "execution": "unintegrated"
+    },
+    {
+      "id": "governance-capabilities-switch-mixed",
+      "driver": "governance_fixture.py",
+      "scope": "2 C++ / 2 Rust on the local network's configuration with one-round config voting: after the roundtrip and repeated cross-workchain traffic, the genesis wallet makes a critical proposal that keeps global version 17 and clears the version-reporting capability of ConfigParam 8, and forwards both native members' create-proposal-vote bodies; the value switches in a masterchain key block, every masterchain header up to it carries the creator's software version and every later one omits it, and the same transfers continue. cross_validation_matrix.py then validates every finalized candidate, and corrupted key and post-switch candidates, with both implementations. Run via mixed_matrix.py --deploy-roundtrip --roundtrip-traffic N --config-change capabilities with testnet-v17-local-network-governance.json",
       "depends_on": [
         "matrix4-cpp2"
       ],

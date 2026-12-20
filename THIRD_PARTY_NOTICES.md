@@ -13,6 +13,19 @@ including the Apache-2.0 licenses in `common` and `adnl/raptorq`, and
 the MIT license in `lockfree`. Dependency licenses and authorship remain
 with their respective packages; this document does not replace those notices.
 
+The release container images ship, under `/usr/share/doc/rtos`, this file, the
+root license, `LICENSES/`, every license and notice file of this repository
+(under `source/`), and the license and notice files of every crate compiled
+into their binaries (under `crates/`), including those of the C and C++
+sources that `-sys` crates build and link statically. `DEPENDENCY_INVENTORY.json`
+lists each crate with its version, source, license expression, whether it links
+native code statically, and its shipped license files; `ci/release_inventory.py`
+generates it from `Cargo.lock`, and CI and the image build refuse an inventory
+that differs. A crate that ships no license file is listed with the standard
+text of its declared license from `LICENSES/` and its manifest authors.
+`RUNTIME_PACKAGES.txt` names the base image package of every shared library the
+binaries load; that package's license is in `/usr/share/doc/<package>/copyright`.
+
 On 2026-10-10, the RTOS project changed project identifiers, selected Cargo
 package names and imports, executable names, paths, build and deployment
 references, documentation, logging targets, and metric prefixes. These are

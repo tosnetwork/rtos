@@ -46,7 +46,11 @@ def export(tos: Path, revision: str, target: Path) -> Path:
 
 def build(args, revision: str, source: str) -> str:
     tree = export(args.tos, revision, args.scratch)
-    name = Path(source).stem
+    # crypto/smartcont/NAME.fc or a contract directory below it, such as
+    # crypto/smartcont/single-nominator-pool/NAME.fc; both compile against
+    # crypto/smartcont/stdlib.fc.
+    relative = Path(source).relative_to("crypto")
+    name = relative.stem
     fif = args.scratch / f"{revision}-{name}.fif"
     subprocess.run(
         [
@@ -55,7 +59,7 @@ def build(args, revision: str, source: str) -> str:
             "-o",
             str(fif),
             "smartcont/stdlib.fc",
-            f"smartcont/{name}.fc",
+            str(relative),
         ],
         cwd=tree / "crypto",
         check=True,

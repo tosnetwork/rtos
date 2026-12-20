@@ -65,6 +65,22 @@ jobs:
 
           echo "No critical RustSec advisories found."
 
+  # The release images ship DEPENDENCY_INVENTORY.json and the license files it
+  # lists; it must match Cargo.lock and the locked crate sources.
+  release-inventory:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the inventory tool
+        run: python3 ci/test_release_inventory.py
+
+      - name: Release dependency and license inventory matches Cargo.lock
+        run: python3 ci/release_inventory.py --check
+
   fmt:
     runs-on: ubuntu-latest
     defaults:
