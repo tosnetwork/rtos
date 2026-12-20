@@ -230,7 +230,11 @@ class Corpus:
         await self.client.send_external(
             MessageAny(info=ExternalMsgInfo(None, address, 0), init=init, body=body)
         )
-        after = await self.wait_lt(address, before, name)
+        try:
+            async with asyncio.timeout(90):
+                after = await self.wait_lt(address, before, name)
+        except TimeoutError:
+            raise RuntimeError(f"corpus step {name!r}: the external never executed") from None
         delivered = {}
         for target in watch:
             delivered[target.to_str(False)] = await self.wait_lt(
