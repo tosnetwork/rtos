@@ -226,15 +226,19 @@ impl ConnectionDriver {
             event_rx,
         ))
     }
+    /// The mailbox lease a command takes. Native queues a send of any size,
+    /// and the protocol's only bound on an answer is the requester's declared
+    /// limit, so a command larger than the mailbox is not refused: it leases
+    /// the whole mailbox and waits until nothing else is queued.
+    fn lease(bytes: usize) -> u32 {
+        u32::try_from(bytes.min(Self::QUEUED_BYTES)).unwrap_or(u32::MAX)
+    }
     pub(super) async fn submit(&self, command: Command) -> Result<bool> {
-        let bytes = command.bytes();
-        if bytes > Self::QUEUED_BYTES {
-            return Err(error!("RLDP2 command exceeds mailbox byte bound"));
-        }
+        let lease = Self::lease(command.bytes());
         let permit = tokio::select! {
             biased;
             _ = self.control.cancelled() => return Err(error!("RLDP2 driver closed")),
-            permit = self.bytes.clone().acquire_many_owned(bytes as u32) => permit?,
+            permit = self.bytes.clone().acquire_many_owned(lease) => permit?,
         };
         let (reply, result) = oneshot::channel();
         tokio::select! {
@@ -312,6 +316,30 @@ mod tests {
         release.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(2), driver.close()).await.unwrap();
         assert_eq!(slots.available_permits(), 1);
+        owner.wait().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn driver_queues_a_send_larger_than_its_mailbox() {
+        let owner = AdnlTasks::new();
+        let (driver, _events) =
+            ConnectionDriver::start([6; 32], owner.clone(), Arc::new(Semaphore::new(1))).unwrap();
+        let data = vec![1; ConnectionDriver::QUEUED_BYTES + 1];
+        assert!(data.capacity() > ConnectionDriver::QUEUED_BYTES);
+        assert_eq!(ConnectionDriver::lease(data.capacity()), ConnectionDriver::QUEUED_BYTES as u32);
+        let accepted = driver
+            .submit(Command::Send {
+                id: [7; 32],
+                data,
+                deadline: Some(Instant::now() + Duration::from_secs(5)),
+                answer: true,
+            })
+            .await
+            .unwrap();
+        assert!(accepted);
+        // The lease is returned once the driver has taken the command.
+        assert_eq!(driver.bytes.available_permits(), ConnectionDriver::QUEUED_BYTES);
+        driver.close().await;
         owner.wait().await.unwrap();
     }
 
