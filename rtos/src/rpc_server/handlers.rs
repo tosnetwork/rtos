@@ -727,45 +727,120 @@ impl IntOrStr {
     }
 }
 
+/// A block-selector parameter refusal worded as the reference words it.
+fn param_error(name: &str, expectation: &str) -> rtos_block::Error {
+    ApiError::InvalidArgument(format!("Invalid '{name}': {expectation}")).into()
+}
+
+/// A JSON integer in the signed 32-bit range; strings and fractions are not.
+fn json_i32(value: &serde_json::Value) -> Option<i32> {
+    value.as_i64().and_then(|value| i32::try_from(value).ok())
+}
+
+/// The `workchain` of a block selector: a required JSON integer.
+fn workchain_param(value: Option<&serde_json::Value>) -> Result<i32> {
+    let Some(value) = value else { return Err(param_error("workchain", "required")) };
+    json_i32(value).ok_or_else(|| {
+        param_error("workchain", "must be a JSON integer in the signed 32-bit range")
+    })
+}
+
+/// The `shard` of a block selector: a required string holding the signed
+/// decimal shard id, written canonically and not zero.
+fn shard_param(value: Option<&serde_json::Value>) -> Result<i64> {
+    let Some(value) = value else { return Err(param_error("shard", "required")) };
+    let Some(text) = value.as_str() else {
+        return Err(param_error("shard", "must be a string holding the signed decimal shard id"));
+    };
+    match text.parse::<i64>() {
+        Ok(shard) if shard != 0 && shard.to_string() == text => Ok(shard),
+        _ => Err(param_error(
+            "shard",
+            "must be the signed decimal shard id, e.g. \"-9223372036854775808\"",
+        )),
+    }
+}
+
+/// An optional seqno-like parameter: a JSON integer in [0, 2^31 - 1].
+fn optional_seqno_param(value: Option<&serde_json::Value>, name: &str) -> Result<Option<u32>> {
+    let Some(value) = value else { return Ok(None) };
+    match json_i32(value).and_then(|value| u32::try_from(value).ok()) {
+        Some(seqno) => Ok(Some(seqno)),
+        None => Err(param_error(name, "must be a JSON integer in [0, 2147483647]")),
+    }
+}
+
+/// A required seqno parameter.
+fn seqno_param(value: Option<&serde_json::Value>) -> Result<u32> {
+    optional_seqno_param(value, "seqno")?.ok_or_else(|| param_error("seqno", "required"))
+}
+
+/// An optional logical time: a non-negative decimal integer, as a JSON
+/// number or a string, written canonically.
+fn optional_lt_param(value: Option<&serde_json::Value>, name: &str) -> Result<Option<u64>> {
+    let Some(value) = value else { return Ok(None) };
+    let text = match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Number(number) => number.to_string(),
+        _ => return Err(param_error(name, "must be a non-negative decimal integer")),
+    };
+    match text.parse::<i64>() {
+        Ok(lt) if lt >= 0 && lt.to_string() == text => Ok(u64::try_from(lt).ok()),
+        _ => Err(param_error(name, "must be a non-negative decimal integer")),
+    }
+}
+
+/// A block selector (workchain, shard, seqno) read as the reference reads
+/// it.
+fn block_selector(
+    workchain: Option<&serde_json::Value>,
+    shard: Option<&serde_json::Value>,
+    seqno: Option<&serde_json::Value>,
+) -> Result<(i32, i64, u32)> {
+    Ok((workchain_param(workchain)?, shard_param(shard)?, seqno_param(seqno)?))
+}
+
 #[derive(Debug, serde::Deserialize)]
 struct LookupBlockParams {
-    workchain: IntOrStr,
-    shard: IntOrStr,
-    lt: Option<u64>,
-    unixtime: Option<u32>,
-    seqno: Option<u32>,
+    workchain: Option<serde_json::Value>,
+    shard: Option<serde_json::Value>,
+    lt: Option<serde_json::Value>,
+    unixtime: Option<serde_json::Value>,
+    seqno: Option<serde_json::Value>,
 }
 
 /// lookupBlock as the reference runs it: one lite-server lookupBlock with
 /// exactly one selector (seqno, lt or unixtime), answering the found block's
 /// id or the lite server's failure.
 async fn lookup_block(p: LookupBlockParams, ctx: Ctx) -> JsonResult {
-    let workchain = p.workchain.as_i32()?;
-    let shard = p.shard.as_i64()?;
-    let selectors = [p.seqno.is_some(), p.lt.is_some(), p.unixtime.is_some()];
+    let workchain = workchain_param(p.workchain.as_ref())?;
+    let shard = shard_param(p.shard.as_ref())?;
+    let seqno = optional_seqno_param(p.seqno.as_ref(), "seqno")?;
+    let lt = optional_lt_param(p.lt.as_ref(), "lt")?;
+    let unixtime = optional_seqno_param(p.unixtime.as_ref(), "unixtime")?;
+    let selectors = [seqno.is_some(), lt.is_some(), unixtime.is_some()];
     if selectors.iter().filter(|set| **set).count() != 1 {
         fail!(ApiError::InvalidArgument(
             "Provide exactly one of 'seqno', 'lt' or 'unixtime'".into()
         ))
     }
-    let mode = if p.seqno.is_some() {
+    let mode = if seqno.is_some() {
         1
-    } else if p.lt.is_some() {
+    } else if lt.is_some() {
         2
     } else {
         4
     };
-    let seqno = p.seqno.unwrap_or_default();
     let id = rtos_api::ton::ton_node::blockid::BlockId {
         workchain,
         shard,
-        seqno: i32::try_from(seqno).map_err(|_| ApiError::InvalidParam("seqno".into()))?,
+        seqno: i32::try_from(seqno.unwrap_or_default())
+            .map_err(|_| ApiError::InvalidParam("seqno".into()))?,
     };
-    let lt =
-        p.lt.map(|lt| i64::try_from(lt).map_err(|_| ApiError::InvalidParam("lt".into())))
-            .transpose()?;
-    let utime = p
-        .unixtime
+    let lt = lt
+        .map(|lt| i64::try_from(lt).map_err(|_| ApiError::InvalidParam("lt".into())))
+        .transpose()?;
+    let utime = unixtime
         .map(|utime| i32::try_from(utime).map_err(|_| ApiError::InvalidParam("unixtime".into())))
         .transpose()?;
     let block = crate::network::liteserver::LiteServerQuerySubscriber::lookup_block_stuff(
@@ -782,12 +857,14 @@ async fn lookup_block(p: LookupBlockParams, ctx: Ctx) -> JsonResult {
 
 #[derive(Debug, serde::Deserialize)]
 struct MasterchainSeqnoParams {
-    seqno: Option<u32>,
+    seqno: Option<serde_json::Value>,
 }
 
+/// getShards as the reference answers it: the shards of the named
+/// masterchain block, or of the last one when no seqno is given.
 async fn get_shards(p: MasterchainSeqnoParams, ctx: Ctx) -> JsonResult {
-    let Some(seqno) = p.seqno else { fail!(ApiError::MissingParam("seqno".into())) };
-    let mc_block_id = get_mc_state_id(&ctx, Some(seqno)).await?;
+    let seqno = optional_seqno_param(p.seqno.as_ref(), "seqno")?;
+    let mc_block_id = get_mc_state_id(&ctx, seqno).await?;
     let mc_state = ctx.engine.load_and_pin_state(&mc_block_id).await?;
     let shards = mc_state.state().top_blocks_all()?;
     Ok(serde_json::json!({
@@ -797,7 +874,11 @@ async fn get_shards(p: MasterchainSeqnoParams, ctx: Ctx) -> JsonResult {
 }
 
 async fn get_masterchain_block_signatures(p: MasterchainSeqnoParams, ctx: Ctx) -> JsonResult {
-    let Some(seqno) = p.seqno else { fail!(ApiError::MissingParam("seqno".into())) };
+    // The reference's verified view refuses a missing or malformed seqno
+    // with its bare reason.
+    let Ok(Some(seqno)) = optional_seqno_param(p.seqno.as_ref(), "seqno") else {
+        fail!(ApiError::InvalidArgument("INVALID_ARGUMENT".into()))
+    };
     let mc_block_id = get_mc_state_id(&ctx, Some(seqno)).await?;
     let Some(handle) = ctx.engine.load_block_handle(&mc_block_id)? else {
         fail!("cannot load block handle {mc_block_id}")
@@ -897,9 +978,9 @@ fn serialize_block_signatures(
 
 #[derive(Debug, serde::Deserialize)]
 struct GetShardBlockProofParams {
-    workchain: IntOrStr,
-    shard: IntOrStr,
-    seqno: u32,
+    workchain: Option<serde_json::Value>,
+    shard: Option<serde_json::Value>,
+    seqno: Option<serde_json::Value>,
 }
 
 /// The block a JSON-RPC block selector names, found by the lite server's
@@ -930,8 +1011,9 @@ async fn lookup_selected_block(
 /// getShardBlockProof as the reference answers it: the lite server's proof
 /// of the shard block from the masterchain block that commits it.
 async fn get_shard_proof(p: GetShardBlockProofParams, ctx: Ctx) -> JsonResult {
-    let block_id =
-        lookup_selected_block(&ctx, p.workchain.as_i32()?, p.shard.as_i64()?, p.seqno).await?;
+    let (workchain, shard, seqno) =
+        block_selector(p.workchain.as_ref(), p.shard.as_ref(), p.seqno.as_ref())?;
+    let block_id = lookup_selected_block(&ctx, workchain, shard, seqno).await?;
     let proof = get_shard_block_proof(&ctx.engine, block_id)
         .await
         .map_err(|e| ApiError::upstream("getShardBlockProof", &e))?;
@@ -954,7 +1036,18 @@ async fn get_shard_proof(p: GetShardBlockProofParams, ctx: Ctx) -> JsonResult {
 
 #[derive(Debug, serde::Deserialize)]
 struct SendBocParams {
-    boc: String,
+    #[serde(default)]
+    boc: Option<String>,
+}
+
+impl SendBocParams {
+    /// The message bag, refused as the reference refuses a missing one.
+    fn boc(&self) -> Result<&str> {
+        match self.boc.as_deref() {
+            Some(boc) => Ok(boc),
+            None => Err(ApiError::InvalidArgument("Missing 'boc' parameter".into()).into()),
+        }
+    }
 }
 
 /// Hands an external message to the node the way the reference's lite
@@ -966,7 +1059,7 @@ async fn forward_external_message(ctx: &Ctx, bytes: &[u8]) -> Result<()> {
 }
 
 async fn send_boc(p: SendBocParams, ctx: Ctx) -> JsonResult {
-    let body = base64_decode(&p.boc)
+    let body = base64_decode(p.boc()?)
         .map_err(|e| ApiError::bad_request(format!("Invalid base64 BOC: {e}")))?;
     forward_external_message(&ctx, &body).await?;
     Ok(serde_json::json!({
@@ -977,7 +1070,7 @@ async fn send_boc(p: SendBocParams, ctx: Ctx) -> JsonResult {
 async fn send_boc_return_hash(p: SendBocParams, ctx: Ctx) -> JsonResult {
     // The reference forwards the message first, so a bag of cells that does
     // not decode is refused with the node's own words.
-    let bytes = base64_decode(&p.boc)
+    let bytes = base64_decode(p.boc()?)
         .map_err(|e| ApiError::bad_request(format!("Invalid base64 BOC: {e}")))?;
     forward_external_message(&ctx, &bytes).await?;
     let root = read_single_root_boc(&bytes)
@@ -1008,7 +1101,7 @@ async fn send_boc_return_hash(p: SendBocParams, ctx: Ctx) -> JsonResult {
 /// message root as given, and a refused message reported as an invalid
 /// request with the node's own words.
 async fn send_boc_return_hash_no_error(p: SendBocParams, ctx: Ctx) -> JsonResult {
-    let bytes = base64_decode(&p.boc)
+    let bytes = base64_decode(p.boc()?)
         .map_err(|_| ApiError::InvalidArgument("Invalid base64 in 'boc'".into()))?;
     let hash = read_single_root_boc(&bytes)
         .map(|root| base64_encode(root.repr_hash().as_slice()))
@@ -1432,9 +1525,9 @@ async fn try_locate_source_tx(p: TryLocateResultTxParams, ctx: Ctx) -> JsonResul
 
 #[derive(Debug, serde::Deserialize)]
 struct GetBlockTransactionsParams {
-    workchain: Option<IntOrStr>,
-    shard: Option<IntOrStr>,
-    seqno: Option<u32>,
+    workchain: Option<serde_json::Value>,
+    shard: Option<serde_json::Value>,
+    seqno: Option<serde_json::Value>,
     #[serde(default)]
     after_lt: Option<IntOrStr>,
     #[serde(default)]
@@ -1497,13 +1590,8 @@ impl GetBlockTransactionsParams {
     }
 
     async fn query(&self, ctx: &Ctx) -> Result<BlockTransactionsQuery> {
-        let Some(workchain) = &self.workchain else {
-            fail!(ApiError::MissingParam("workchain".into()))
-        };
-        let workchain = workchain.as_i32()?;
-        let Some(shard) = &self.shard else { fail!(ApiError::MissingParam("shard".into())) };
-        let shard = shard.as_i64()?;
-        let Some(seqno) = self.seqno else { fail!(ApiError::MissingParam("seqno".into())) };
+        let (workchain, shard, seqno) =
+            block_selector(self.workchain.as_ref(), self.shard.as_ref(), self.seqno.as_ref())?;
         let block_id = lookup_selected_block(ctx, workchain, shard, seqno).await?;
         let after = self.cursor();
         let mode = if after.is_some() {
@@ -1841,7 +1929,23 @@ async fn get_block_data(p: GetBlockParams, ctx: Ctx) -> Result<(BlockIdExt, Vec<
     Ok((block_id, data))
 }
 
-async fn get_block_header(p: GetBlockParams, ctx: Ctx) -> JsonResult {
+#[derive(Debug, serde::Deserialize)]
+struct GetBlockHeaderParams {
+    workchain: Option<serde_json::Value>,
+    shard: Option<serde_json::Value>,
+    seqno: Option<serde_json::Value>,
+}
+
+async fn get_block_header(p: GetBlockHeaderParams, ctx: Ctx) -> JsonResult {
+    let (workchain, shard, seqno) =
+        block_selector(p.workchain.as_ref(), p.shard.as_ref(), p.seqno.as_ref())?;
+    let p = GetBlockParams {
+        workchain: Some(IntOrStr::Int(i64::from(workchain))),
+        shard: Some(IntOrStr::Int(shard)),
+        seqno: Some(seqno),
+        root_hash: String::new(),
+        file_hash: String::new(),
+    };
     let (block_id, data) = get_block_data(p, ctx).await?;
     let block = Block::construct_from_bytes(&data)?;
     let info = block.read_info()?;

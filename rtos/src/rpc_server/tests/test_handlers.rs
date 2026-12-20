@@ -622,7 +622,7 @@ async fn send_boc_family_answers_as_the_reference_answers() {
         Arc::new(MockEngine::new(vec![master_state.clone()]));
     let ctx = ctx_with_engine(accepting);
     let answer =
-        send_boc_return_hash_no_error(SendBocParams { boc: boc.clone() }, ctx).await.unwrap();
+        send_boc_return_hash_no_error(SendBocParams { boc: Some(boc.clone()) }, ctx).await.unwrap();
     pretty_assertions::assert_eq!(
         answer,
         serde_json::json!({ "@type": "raw.extMessageInfo", "hash": hash })
@@ -635,24 +635,26 @@ async fn send_boc_family_answers_as_the_reference_answers() {
         "sendBoc failed: [Error : 0 : cannot apply external message to current state : account \
          frozen]";
 
-    let error = send_boc(SendBocParams { boc: boc.clone() }, ctx.clone()).await.unwrap_err();
+    let error = send_boc(SendBocParams { boc: Some(boc.clone()) }, ctx.clone()).await.unwrap_err();
     assert_eq!(error.to_string(), words);
     assert!(error.downcast_ref::<ApiError>().is_none(), "an internal error");
 
-    let error = send_boc_return_hash(SendBocParams { boc: boc.clone() }, ctx.clone()).await;
+    let error = send_boc_return_hash(SendBocParams { boc: Some(boc.clone()) }, ctx.clone()).await;
     assert_eq!(error.unwrap_err().to_string(), words);
     // The message is forwarded before it is decoded: a bag the node refuses
     // reads the node's words, not a decoding complaint.
-    let error = send_boc_return_hash(SendBocParams { boc: "aGVsbG8=".into() }, ctx.clone()).await;
+    let error =
+        send_boc_return_hash(SendBocParams { boc: Some("aGVsbG8=".into()) }, ctx.clone()).await;
     assert_eq!(error.unwrap_err().to_string(), words);
 
-    let error = send_boc_return_hash_no_error(SendBocParams { boc }, ctx.clone()).await;
+    let error = send_boc_return_hash_no_error(SendBocParams { boc: Some(boc) }, ctx.clone()).await;
     let api = error.unwrap_err().downcast::<ApiError>().unwrap();
     assert_eq!(api.to_string(), words);
     assert_eq!(api.kind(), envelope::INVALID_REQUEST);
 
-    let error =
-        send_boc_return_hash_no_error(SendBocParams { boc: "%%%".into() }, ctx).await.unwrap_err();
+    let error = send_boc_return_hash_no_error(SendBocParams { boc: Some("%%%".into()) }, ctx)
+        .await
+        .unwrap_err();
     assert_eq!(error.to_string(), "Invalid base64 in 'boc'");
 }
 
@@ -1046,16 +1048,122 @@ async fn locate_queries_refuse_bad_parameters_with_the_reference_messages() {
 #[tokio::test(flavor = "current_thread")]
 async fn lookup_block_needs_exactly_one_selector() {
     let params = |seqno: Option<u32>, lt: Option<u64>| LookupBlockParams {
-        workchain: IntOrStr::Int(-1),
-        shard: IntOrStr::Str("-9223372036854775808".into()),
-        seqno,
-        lt,
+        workchain: Some(serde_json::json!(-1)),
+        shard: Some(serde_json::json!("-9223372036854775808")),
+        seqno: seqno.map(|seqno| serde_json::json!(seqno)),
+        lt: lt.map(|lt| serde_json::json!(lt.to_string())),
         unixtime: None,
     };
     for p in [params(None, None), params(Some(1), Some(1))] {
         let error = lookup_block(p, dummy_ctx()).await.unwrap_err();
         assert_eq!(error.to_string(), "Provide exactly one of 'seqno', 'lt' or 'unixtime'");
     }
+}
+
+#[test]
+fn block_selectors_are_read_as_the_reference_reads_them() {
+    let wc = serde_json::json!(-1);
+    let shard = serde_json::json!("-9223372036854775808");
+    let seqno = serde_json::json!(5);
+    assert_eq!(block_selector(Some(&wc), Some(&shard), Some(&seqno)).unwrap(), (-1, i64::MIN, 5));
+    let refused = |result: Result<(i32, i64, u32)>| {
+        let error = result.unwrap_err();
+        let text = error.to_string();
+        assert_eq!(error.downcast::<ApiError>().unwrap().kind(), envelope::INVALID_ARGUMENT);
+        text
+    };
+    let cases: [(
+        Option<serde_json::Value>,
+        Option<serde_json::Value>,
+        Option<serde_json::Value>,
+        &str,
+    ); 10] = [
+        (None, Some(shard.clone()), Some(seqno.clone()), "Invalid 'workchain': required"),
+        (
+            Some(serde_json::json!("-1")),
+            Some(shard.clone()),
+            Some(seqno.clone()),
+            "Invalid 'workchain': must be a JSON integer in the signed 32-bit range",
+        ),
+        (
+            Some(serde_json::json!(4294967296i64)),
+            Some(shard.clone()),
+            Some(seqno.clone()),
+            "Invalid 'workchain': must be a JSON integer in the signed 32-bit range",
+        ),
+        (Some(wc.clone()), None, Some(seqno.clone()), "Invalid 'shard': required"),
+        (
+            Some(wc.clone()),
+            Some(serde_json::json!(-9223372036854775808i64)),
+            Some(seqno.clone()),
+            "Invalid 'shard': must be a string holding the signed decimal shard id",
+        ),
+        (
+            Some(wc.clone()),
+            Some(serde_json::json!("0")),
+            Some(seqno.clone()),
+            "Invalid 'shard': must be the signed decimal shard id, e.g. \"-9223372036854775808\"",
+        ),
+        (
+            Some(wc.clone()),
+            Some(serde_json::json!("+5")),
+            Some(seqno.clone()),
+            "Invalid 'shard': must be the signed decimal shard id, e.g. \"-9223372036854775808\"",
+        ),
+        (Some(wc.clone()), Some(shard.clone()), None, "Invalid 'seqno': required"),
+        (
+            Some(wc.clone()),
+            Some(shard.clone()),
+            Some(serde_json::json!(-1)),
+            "Invalid 'seqno': must be a JSON integer in [0, 2147483647]",
+        ),
+        (
+            Some(wc.clone()),
+            Some(shard.clone()),
+            Some(serde_json::json!(1.5)),
+            "Invalid 'seqno': must be a JSON integer in [0, 2147483647]",
+        ),
+    ];
+    for (workchain, shard, seqno, expected) in cases {
+        let text = refused(block_selector(workchain.as_ref(), shard.as_ref(), seqno.as_ref()));
+        assert_eq!(text, expected);
+    }
+
+    assert_eq!(optional_lt_param(Some(&serde_json::json!("12")), "lt").unwrap(), Some(12));
+    assert_eq!(optional_lt_param(Some(&serde_json::json!(12)), "lt").unwrap(), Some(12));
+    for bad in [serde_json::json!("-1"), serde_json::json!("012"), serde_json::json!(true)] {
+        let error = optional_lt_param(Some(&bad), "lt").unwrap_err();
+        assert_eq!(error.to_string(), "Invalid 'lt': must be a non-negative decimal integer");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn seqno_parameters_follow_the_reference() {
+    let account = gen_test_account();
+    let (registry, master_state) = build_registry(&account);
+    // getShards without a seqno answers the last masterchain block's shards.
+    for method in ["getShards", "shards"] {
+        let response = call_jsonrpc(&registry, method, serde_json::json!({})).await;
+        assert!(response.get("result").is_some(), "{method}: {response}");
+    }
+    let response = call_jsonrpc(&registry, "getShards", serde_json::json!({ "seqno": "1" })).await;
+    assert_eq!(
+        response["error"]["message"],
+        "Invalid 'seqno': must be a JSON integer in [0, 2147483647]"
+    );
+    // The verified signature view refuses with its bare reason.
+    for params in [serde_json::json!({}), serde_json::json!({ "seqno": -1 })] {
+        let response =
+            call_jsonrpc(&registry, "getMasterchainBlockSignatures", params.clone()).await;
+        assert_eq!(response["error"]["message"], "INVALID_ARGUMENT", "{params}");
+        assert_eq!(response["error"]["code"], -32602);
+    }
+    for method in ["sendBoc", "sendBocReturnHash", "sendBocReturnHashNoError"] {
+        let response = call_jsonrpc(&registry, method, serde_json::json!({})).await;
+        assert_eq!(response["error"]["message"], "Missing 'boc' parameter", "{method}");
+        assert_eq!(response["error"]["code"], -32602);
+    }
+    let _ = master_state;
 }
 
 #[test]
