@@ -42,6 +42,8 @@ pub(crate) const NOT_FOUND: ErrorKind =
     ErrorKind { reason: "NOT_FOUND", code: -32004, retryable: false };
 pub(crate) const CONTRACT_KIND_UNSUPPORTED: ErrorKind =
     ErrorKind { reason: "CONTRACT_KIND_UNSUPPORTED", code: -32006, retryable: false };
+pub(crate) const CONFIG_PARAM_ABSENT: ErrorKind =
+    ErrorKind { reason: "CONFIG_PARAM_ABSENT", code: -32004, retryable: false };
 pub(crate) const UPSTREAM_UNAVAILABLE: ErrorKind =
     ErrorKind { reason: "UPSTREAM_UNAVAILABLE", code: -32603, retryable: true };
 

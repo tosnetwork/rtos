@@ -28,8 +28,8 @@ use http_body_util::BodyExt;
 use rtos_block::{
     base64_decode, base64_encode, error, read_single_root_boc, write_boc, Account,
     AccountIdPrefixFull, BlockIdExt, BuilderData, Cell, ConfigParam8, ConfigParamEnum,
-    ConfigParams, Deserializable, GlobalVersion, HashmapE, LibDescr, Libraries, MsgAddressInt,
-    Result, ShardAccount, ShardIdent, SuspendedAddressList, UInt256,
+    ConfigParams, Deserializable, GlobalVersion, LibDescr, Libraries, MsgAddressInt, Result,
+    ShardIdent, SuspendedAddressList, UInt256,
 };
 use std::{collections::HashMap, sync::Arc};
 use warp::Reply;
@@ -42,6 +42,8 @@ struct MockEngine {
     lookup_by_seqno: HashMap<(AccountIdPrefixFull, u32), (BlockIdExt, Vec<u8>)>,
     confirmed_block_events: ConfirmedBlockEvents,
     gc_resolver: Arc<AllowStateGcSmartResolver>,
+    /// Refuse every external message with this reason.
+    refuse_external: Option<String>,
 }
 
 impl MockEngine {
@@ -60,6 +62,7 @@ impl MockEngine {
             confirmed_block_events: ConfirmedBlockEvents::new(),
             gc_resolver: Arc::new(AllowStateGcSmartResolver::new(u64::MAX)),
             served_masterchain: Default::default(),
+            refuse_external: None,
         }
     }
 
@@ -129,7 +132,10 @@ impl EngineOperations for MockEngine {
     }
 
     async fn redirect_external_message(&self, _message_data: &[u8]) -> Result<()> {
-        Ok(())
+        match &self.refuse_external {
+            Some(reason) => Err(error!("{reason}")),
+            None => Ok(()),
+        }
     }
 
     async fn lookup_block_by_seqno(
@@ -146,7 +152,7 @@ impl EngineOperations for MockEngine {
 }
 
 fn ctx_with_engine(engine: Arc<dyn EngineOperations>) -> Ctx {
-    Ctx { engine, wallet_library: Arc::new(WalletLibrary::new().unwrap()) }
+    Ctx::new(engine, Arc::new(WalletLibrary::new().unwrap()))
 }
 
 fn make_master_state(account: &Account) -> Arc<ShardStateStuff> {
@@ -207,7 +213,7 @@ fn dummy_ctx() -> Ctx {
 }
 
 fn no_state_ctx() -> Ctx {
-    Ctx { engine: Arc::new(NoStateEngine), wallet_library: Arc::new(WalletLibrary::new().unwrap()) }
+    Ctx::new(Arc::new(NoStateEngine), Arc::new(WalletLibrary::new().unwrap()))
 }
 
 async fn call_jsonrpc(
@@ -254,14 +260,33 @@ async fn get_consensus_block_matches_toncenter_shape() {
     let engine: Arc<dyn EngineOperations> = Arc::new(MockEngine::new(vec![master_state.clone()]));
     let ctx = ctx_with_engine(engine);
 
-    let response = get_consensus_block(NoParams {}, ctx).await.unwrap();
+    let response = get_consensus_block(NoParams {}, ctx.clone()).await.unwrap();
 
     pretty_assertions::assert_eq!(response["@type"], "ext.blocks.consensusBlock");
     pretty_assertions::assert_eq!(
         response["consensus_block"],
         serde_json::json!(master_state.block_id().seq_no())
     );
-    assert!(response["timestamp"].as_u64().is_some());
+    pretty_assertions::assert_eq!(
+        response["last_block_utime"],
+        serde_json::json!(master_state.state().unwrap().gen_time())
+    );
+    let timestamp = response["timestamp"].as_u64().unwrap();
+    assert!(timestamp > 0);
+    // The same served block keeps the second it was first seen.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let again = get_consensus_block(NoParams {}, ctx).await.unwrap();
+    pretty_assertions::assert_eq!(again["timestamp"].as_u64(), Some(timestamp));
+}
+
+#[test]
+fn consensus_clock_restamps_only_a_new_seqno() {
+    let mut clock = super::super::ConsensusClock::default();
+    assert_eq!(clock.stamp(0, 100), 100, "an unstamped clock takes the current second");
+    assert_eq!(clock.stamp(0, 105), 100);
+    assert_eq!(clock.stamp(7, 110), 110);
+    assert_eq!(clock.stamp(7, 120), 110);
+    assert_eq!(clock.stamp(6, 130), 130, "any change of the served seqno restamps");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -280,23 +305,26 @@ async fn get_address_information_reads_account_state() {
         serde_json::json!(account.balance().unwrap().coins.to_string())
     );
     pretty_assertions::assert_eq!(response["state"], "active");
-    pretty_assertions::assert_eq!(response["suspended"], serde_json::json!(false));
+    // The reference reports no suspension flag, and the account's storage
+    // inputs as `storage_stat`.
+    assert!(response.get("suspended").is_none());
+    pretty_assertions::assert_eq!(response["storage_stat"]["@type"], "storage.stat");
     pretty_assertions::assert_eq!(
         response["block_id"],
         serialize_block_id(master_state.block_id())
     );
     pretty_assertions::assert_eq!(
         response["code"],
-        serde_json::json!(serialize_cell_opt(account.code()))
+        serde_json::json!(base64_encode(write_boc(account.code().unwrap()).unwrap()))
     );
     pretty_assertions::assert_eq!(
         response["data"],
-        serde_json::json!(serialize_cell_opt(account.data()))
+        serde_json::json!(base64_encode(write_boc(account.data().unwrap()).unwrap()))
     );
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn get_address_information_reads_suspended_config() {
+async fn get_address_information_reports_no_suspension_flag() {
     let account = gen_test_account();
     let address =
         MsgAddressInt::with_standart(None, -1, account.get_id().unwrap().clone()).unwrap();
@@ -313,7 +341,8 @@ async fn get_address_information_reads_suspended_config() {
 
     let response = get_address_information(params, ctx).await.unwrap();
 
-    pretty_assertions::assert_eq!(response["suspended"], serde_json::json!(true));
+    // The reference reports no suspension flag in the account state.
+    assert!(response.get("suspended").is_none(), "{response}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -333,7 +362,7 @@ async fn get_wallet_information_matches_toncenter_shape() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn get_extended_address_information_returns_uninited_state_for_uninit_account() {
+async fn get_extended_address_information_answers_the_raw_state_for_uninit_account() {
     let account = uninit_test_account();
     let master_state = make_master_state(&account);
     let engine: Arc<dyn EngineOperations> = Arc::new(MockEngine::new(vec![master_state]));
@@ -342,13 +371,18 @@ async fn get_extended_address_information_returns_uninited_state_for_uninit_acco
 
     let response = get_extended_address_information(params, ctx).await.unwrap();
 
-    pretty_assertions::assert_eq!(response["account_state"]["@type"], "uninited.accountState");
+    // The reference writes the raw account state whatever the account is,
+    // and the balance as a JSON number.
+    pretty_assertions::assert_eq!(response["account_state"]["@type"], "raw.accountState");
+    pretty_assertions::assert_eq!(response["account_state"]["code"], "");
+    pretty_assertions::assert_eq!(response["account_state"]["data"], "");
     pretty_assertions::assert_eq!(response["account_state"]["frozen_hash"], "");
     pretty_assertions::assert_eq!(response["revision"], 0);
+    assert!(response["balance"].is_number(), "{response}");
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn run_get_method_returns_toncenter_fallback_for_uninit_account() {
+async fn run_get_method_of_an_account_without_code_answers_the_lite_result() {
     let account = uninit_test_account();
     let master_state = make_master_state(&account);
     let engine: Arc<dyn EngineOperations> = Arc::new(MockEngine::new(vec![master_state]));
@@ -362,16 +396,18 @@ async fn run_get_method_returns_toncenter_fallback_for_uninit_account() {
 
     let response = run_get_method(params, ctx).await.unwrap();
 
+    // The reference answers from the lite server, which runs no method on an
+    // account without code: exit code -256, no stack.
     pretty_assertions::assert_eq!(response["@type"], "smc.runResult");
     pretty_assertions::assert_eq!(response["gas_used"], 0);
-    pretty_assertions::assert_eq!(response["exit_code"], -13);
-    pretty_assertions::assert_eq!(response["stack"], serde_json::json!([["num", "0x14c97"]]));
+    pretty_assertions::assert_eq!(response["exit_code"], -256);
+    pretty_assertions::assert_eq!(response["stack"], serde_json::json!([]));
     assert!(response["block_id"].is_object());
-    assert!(response["last_transaction_id"].is_object());
+    assert!(response["last_transaction_id"].is_null());
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn run_get_method_std_returns_toncenter_fallback_for_uninit_account() {
+async fn run_get_method_std_of_an_account_without_code_answers_the_lite_result() {
     let account = uninit_test_account();
     let master_state = make_master_state(&account);
     let engine: Arc<dyn EngineOperations> = Arc::new(MockEngine::new(vec![master_state]));
@@ -387,19 +423,10 @@ async fn run_get_method_std_returns_toncenter_fallback_for_uninit_account() {
 
     pretty_assertions::assert_eq!(response["@type"], "smc.runResult");
     pretty_assertions::assert_eq!(response["gas_used"], 0);
-    pretty_assertions::assert_eq!(response["exit_code"], -13);
-    pretty_assertions::assert_eq!(
-        response["stack"],
-        serde_json::json!([{
-            "@type": "tvm.stackEntryNumber",
-            "number": {
-                "@type": "tvm.numberDecimal",
-                "number": "85143"
-            }
-        }])
-    );
-    assert!(response.get("block_id").is_none());
-    assert!(response.get("last_transaction_id").is_none());
+    pretty_assertions::assert_eq!(response["exit_code"], -256);
+    pretty_assertions::assert_eq!(response["stack"], serde_json::json!([]));
+    assert!(response["block_id"].is_object());
+    assert!(response["last_transaction_id"].is_null());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -443,41 +470,18 @@ async fn jsonrpc_get_address_information() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn jsonrpc_get_account_returns_boc() {
+async fn methods_the_reference_does_not_serve_are_unknown() {
     let account = gen_test_account();
     let (registry, _) = build_registry(&account);
     let address = account_address(&account);
-
-    let response =
-        call_jsonrpc(&registry, "getAccount", serde_json::json!({ "address": address })).await;
-
-    assert!(response.get("result").is_some(), "{response}");
-    let expected = get_account(
-        GetAddressInformationParams { address: account_address(&account), seqno: None },
-        registry.ctx.clone(),
-    )
-    .await
-    .unwrap();
-    pretty_assertions::assert_eq!(response["result"], expected);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn jsonrpc_get_shard_account_cell_returns_shard_account_boc() {
-    let account = gen_test_account();
-    let (registry, master_state) = build_registry(&account);
-    let address = account_address(&account);
-
-    let response =
-        call_jsonrpc(&registry, "getShardAccountCell", serde_json::json!({ "address": address }))
-            .await;
-
-    assert!(response.get("result").is_some(), "{response}");
-    pretty_assertions::assert_eq!(response["result"]["@type"], serde_json::json!("tvm.cell"));
-    let boc = response["result"]["bytes"].as_str().unwrap();
-    let cell = read_single_root_boc(base64_decode(boc).unwrap()).unwrap();
-    let parsed = ShardAccount::construct_from_cell(cell).unwrap();
-    let expected = master_state.shard_account(account.get_id().unwrap()).unwrap().unwrap();
-    pretty_assertions::assert_eq!(parsed, expected);
+    for method in
+        ["getAccount", "getShardAccountCell", "getLibrariesExt", "getOutMsgQueueSizes", "_stack"]
+    {
+        let response =
+            call_jsonrpc(&registry, method, serde_json::json!({ "address": address })).await;
+        assert_eq!(response["error"]["code"], serde_json::json!(-32601), "{method}: {response}");
+        assert_eq!(response["error"]["data"]["reason"], "METHOD_NOT_FOUND", "{method}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -546,19 +550,6 @@ fn get_transactions_params_still_accepts_numeric_lt() {
     pretty_assertions::assert_eq!(params.to_lt, Some(74115866000000));
 }
 
-#[test]
-fn get_shard_block_proof_params_accepts_from_seqno() {
-    let params: GetShardBlockProofParams = serde_json::from_value(serde_json::json!({
-        "workchain": -1,
-        "shard": "-9223372036854775808",
-        "seqno": 10,
-        "from_seqno": 9,
-    }))
-    .unwrap();
-
-    pretty_assertions::assert_eq!(params.from, Some(9));
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn jsonrpc_get_block_not_found_returns_404() {
     let account = gen_test_account();
@@ -620,6 +611,79 @@ async fn jsonrpc_send_boc() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn send_boc_family_answers_as_the_reference_answers() {
+    let account = gen_test_account();
+    let master_state = make_master_state(&account);
+    let boc = empty_cell_boc_base64();
+    let root = read_single_root_boc(base64_decode(&boc).unwrap()).unwrap();
+    let hash = base64_encode(root.repr_hash().as_slice());
+
+    let accepting: Arc<dyn EngineOperations> =
+        Arc::new(MockEngine::new(vec![master_state.clone()]));
+    let ctx = ctx_with_engine(accepting);
+    let answer =
+        send_boc_return_hash_no_error(SendBocParams { boc: Some(boc.clone()) }, ctx).await.unwrap();
+    pretty_assertions::assert_eq!(
+        answer,
+        serde_json::json!({ "@type": "raw.extMessageInfo", "hash": hash })
+    );
+
+    let mut refusing = MockEngine::new(vec![master_state]);
+    refusing.refuse_external = Some("account frozen".into());
+    let ctx = ctx_with_engine(Arc::new(refusing));
+    let words =
+        "sendBoc failed: [Error : 0 : cannot apply external message to current state : account \
+         frozen]";
+
+    let error = send_boc(SendBocParams { boc: Some(boc.clone()) }, ctx.clone()).await.unwrap_err();
+    assert_eq!(error.to_string(), words);
+    assert!(error.downcast_ref::<ApiError>().is_none(), "an internal error");
+
+    let error = send_boc_return_hash(SendBocParams { boc: Some(boc.clone()) }, ctx.clone()).await;
+    assert_eq!(error.unwrap_err().to_string(), words);
+    // The message is forwarded before it is decoded: a bag the node refuses
+    // reads the node's words, not a decoding complaint.
+    let error =
+        send_boc_return_hash(SendBocParams { boc: Some("aGVsbG8=".into()) }, ctx.clone()).await;
+    assert_eq!(error.unwrap_err().to_string(), words);
+
+    let error = send_boc_return_hash_no_error(SendBocParams { boc: Some(boc) }, ctx.clone()).await;
+    let api = error.unwrap_err().downcast::<ApiError>().unwrap();
+    assert_eq!(api.to_string(), words);
+    assert_eq!(api.kind(), envelope::INVALID_REQUEST);
+
+    let error = send_boc_return_hash_no_error(SendBocParams { boc: Some("%%%".into()) }, ctx)
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Invalid base64 in 'boc'");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn empty_bodies_are_refused_with_the_reference_words() {
+    let account = gen_test_account();
+    let (registry, _) = build_registry(&account);
+    let address = account_address(&account);
+    let response = call_jsonrpc(
+        &registry,
+        "estimateFee",
+        serde_json::json!({ "address": address, "body": "" }),
+    )
+    .await;
+    assert_eq!(response["error"]["message"], "Missing 'body'", "{response}");
+    assert_eq!(response["error"]["code"], -32602);
+    let response =
+        call_jsonrpc(&registry, "sendQuery", serde_json::json!({ "address": address, "body": "" }))
+            .await;
+    assert_eq!(
+        response["error"]["message"],
+        "Failed to build external message: [Error : 0 : Failed to build external message: body \
+         is empty]",
+        "{response}"
+    );
+    assert_eq!(response["error"]["code"], -32602);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn jsonrpc_send_query_rejects_invalid_init_code() {
     let account = gen_test_account();
     let (registry, _) = build_registry(&account);
@@ -674,64 +738,448 @@ fn estimate_fee_storage_fee_includes_due_payment_for_fallback() {
     pretty_assertions::assert_eq!(fee.as_u128(), 2);
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn detect_address_from_friendly() {
-    let ctx = dummy_ctx();
-    let params = DetectAddressParams {
-        address: "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N".to_string(),
-    };
-
-    let response = detect_address(params, ctx).await.unwrap();
-
-    pretty_assertions::assert_eq!(
-        response,
-        serde_json::json!({
-            "@type": "ext.utils.detectedAddress",
-            "raw_form": "0:83dfd552e63729b472fcbcc8c45ebcc6691702558b68ec7527e1ba403a0f31a8",
-            "bounceable": {
-                "@type": "ext.utils.detectedAddressVariant",
-                "b64": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
-                "b64url": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
-            },
-            "non_bounceable": {
-                "@type": "ext.utils.detectedAddressVariant",
-                "b64": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
-                "b64url": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
-            },
-            "given_type": "friendly_bounceable",
-            "test_only": false,
-        })
-    );
+/// detectAddress as the reference answers it: no type tags, upper-case
+/// raw hex, url-safe friendly forms in both fields and the input's own flags
+/// (a raw input reads as bounceable).
+fn reference_detected_address() -> serde_json::Value {
+    serde_json::json!({
+        "raw_form": "0:83DFD552E63729B472FCBCC8C45EBCC6691702558B68EC7527E1BA403A0F31A8",
+        "bounceable": {
+            "b64": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
+            "b64url": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
+        },
+        "non_bounceable": {
+            "b64": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
+            "b64url": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
+        },
+        "given_type": "friendly_bounceable",
+        "test_only": false,
+    })
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn detect_address_from_raw() {
-    let ctx = dummy_ctx();
+async fn detect_address_from_friendly() {
+    for address in [
+        "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
+        "0:83dfd552e63729b472fcbcc8c45ebcc6691702558b68ec7527e1ba403a0f31a8",
+    ] {
+        let params = DetectAddressParams { address: address.to_string() };
+        let response = detect_address(params, dummy_ctx()).await.unwrap();
+        pretty_assertions::assert_eq!(response, reference_detected_address(), "{address}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn detect_address_keeps_the_flags_of_a_friendly_input() {
     let params = DetectAddressParams {
-        address: "0:83dfd552e63729b472fcbcc8c45ebcc6691702558b68ec7527e1ba403a0f31a8".to_string(),
+        address: "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI".to_string(),
     };
-
-    let response = detect_address(params, ctx).await.unwrap();
-
+    let response = detect_address(params, dummy_ctx()).await.unwrap();
+    pretty_assertions::assert_eq!(response["given_type"], "friendly_non_bounceable");
     pretty_assertions::assert_eq!(
-        response,
+        response["bounceable"],
+        reference_detected_address()["bounceable"]
+    );
+
+    let params = DetectAddressParams { address: "not an address".to_string() };
+    let error = detect_address(params, dummy_ctx()).await.unwrap_err();
+    assert_eq!(error.to_string(), "Invalid address");
+}
+
+const SAMPLE_TRANSACTION_BOC: &str = "te6cckECCgEAAjwAA698rzi1TiTv7uzX0F5ib+p1I8OSOBKJlSl/pz3EwVmgHMAAAADoSlysOqnsRVo8P/O+kGDrsbjrJa+rp2Mxq/Pu5PjkTWpbp2bwAAAA6EaMHDaRInLAADQIAQIDAgHgBAUAgnIRSaK4B/MGTv/y2QsBn6QkVAb4YKDW5V4FvbigQHTHkFgv1aAdtvLJI1N5KcSAvY7iOfoC1nqrtt6tw/dCykBMAgcMBgRACAkB34n/lecWqcSd/d2a+gvMTf1OpHhyRwJRMqUv9Oe4mCs0A5gFJ1lTlcS1/fpRrKAsTPXicV/PS9yiPoySCXe39jJuKzRSp00XytovwnvQaMbQCYisXQSAHOI/kEl6FR0sJ2IAEAAAAVNIkTtAAAAAKAwGAQHfBwBqQgBsnT5LwW+251RM0XADLzmTXSH/c5OgnJDB0EoDVagwFag34R1gAAAAAAAAAAAAAAAAAAAArUn/lecWqcSd/d2a+gvMTf1OpHhyRwJRMqUv9Oe4mCs0A5kANk6fJeC323OqJmi4AZecya6Q/7nJ0E5IYOglAarUGArUG/COsAAAAAAAHQlLlYjSJE5YQAClQXZQELB2AxOIAAAAAAAAAAAQgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAYcAAAAAAAAIAAAAAAANCgxyf9BPqeGgQHcSUpljidRCNY9Z5iPYOqJQbD/jA8EBQFYwzYJQq";
+
+#[test]
+fn transactions_render_as_the_reference_renders_them() {
+    let cell = read_single_root_boc(base64_decode(SAMPLE_TRANSACTION_BOC).unwrap()).unwrap();
+    let transaction = Transaction::construct_from_cell(cell).unwrap();
+    let mut entry = serde_json::Map::new();
+    insert_transaction_details(&mut entry, &transaction).unwrap();
+
+    let account = hex::encode_upper(transaction.account_id().get_bytestring(0));
+    assert_eq!(entry["account"], serde_json::json!(account));
+    assert_eq!(entry["fee"], serde_json::json!(transaction.total_fees().coins.to_string()));
+    let in_msg = transaction.in_msg_cell().unwrap();
+    assert_eq!(entry["in_msg_hash"], serialize_uint256(in_msg.repr_hash()));
+    assert_eq!(entry["in_msg"]["kind"], "external");
+    assert_eq!(entry["in_msg"]["hash"], serialize_uint256(in_msg.repr_hash()));
+    let out_msgs = entry["out_msgs"].as_array().unwrap();
+    assert_eq!(out_msgs.len(), usize::try_from(transaction.msg_count()).unwrap());
+    let out = transaction.get_out_msg(0).unwrap().unwrap();
+    let header = out.int_header().unwrap();
+    assert_eq!(out_msgs[0]["kind"], "internal");
+    assert_eq!(out_msgs[0]["value"], serde_json::json!(header.value.coins.to_string()));
+    assert_eq!(out_msgs[0]["created_lt"], serde_json::json!(header.created_lt.to_string()));
+    assert_eq!(out_msgs[0]["created_at"], serde_json::json!(header.created_at));
+    assert_eq!(out_msgs[0]["bounced"], serde_json::json!(header.bounced));
+    let source = out_msgs[0]["source"].as_str().unwrap();
+    assert_eq!(source.len(), 48);
+    assert!(source.starts_with("E"), "bounceable, not testnet: {source}");
+    assert_eq!(entry["transaction_type"], "ordinary");
+    assert_eq!(entry["compute"]["skipped"], false);
+    assert!(entry["action"].is_object());
+}
+
+#[test]
+fn message_summaries_follow_the_reference_kinds() {
+    let body = SliceData::default();
+    let mut header = rtos_block::InternalMessageHeader::default();
+    header.created_lt = 7;
+    header.created_at = 9;
+    header.dst = MsgAddressInt::with_standart(None, 0, [0x11; 32].into()).unwrap();
+    // A message without a source address is internal but has no ends to show.
+    let no_source = Message::with_int_header_and_body(header.clone(), body.clone());
+    let summary = message_summary(&no_source.serialize().unwrap());
+    assert_eq!(summary["kind"], "internal");
+    assert!(summary.get("source").is_none());
+
+    header.src = rtos_block::MsgAddressIntOrNone::Some(
+        MsgAddressInt::with_standart(None, -1, [0x22; 32].into()).unwrap(),
+    );
+    let internal = Message::with_int_header_and_body(header, body.clone());
+    let summary = message_summary(&internal.serialize().unwrap());
+    assert_eq!(summary["created_lt"], "7");
+    assert_eq!(summary["created_at"], 9);
+    assert_eq!(summary["value"], "0");
+    assert_eq!(summary["bounced"], false);
+
+    let external = Message::with_ext_in_header_and_body(
+        ExternalInboundMessageHeader::new(
+            Default::default(),
+            MsgAddressInt::with_standart(None, 0, [0x11; 32].into()).unwrap(),
+        ),
+        body,
+    );
+    assert_eq!(message_summary(&external.serialize().unwrap())["kind"], "external");
+
+    let not_a_message = BuilderData::with_raw(vec![0xff], 8).unwrap().into_cell().unwrap();
+    assert_eq!(message_summary(&not_a_message)["kind"], "unknown");
+}
+
+#[test]
+fn run_results_carry_the_reference_stack_forms() {
+    use rtos_vm::stack::{integer::IntegerData, StackItem};
+    let cell = BuilderData::with_raw(vec![0xab], 8).unwrap().into_cell().unwrap();
+    let block_id = BlockIdExt::default();
+    let stack = vec![
+        StackItem::int(-5),
+        StackItem::Cell(cell.clone()),
+        StackItem::Slice(SliceData::load_cell(cell.clone()).unwrap()),
+        StackItem::tuple(vec![StackItem::Integer(Arc::new(IntegerData::from_u64(3)))]),
+        StackItem::None,
+    ];
+    let cell_boc = base64_encode(write_boc(&cell).unwrap());
+
+    let legacy = run_result_json(&block_id, 0, &stack, false).unwrap();
+    assert_eq!(legacy["gas_used"], 0);
+    assert!(legacy["last_transaction_id"].is_null());
+    assert_eq!(legacy["block_id"], serialize_block_id(&block_id));
+    assert_eq!(
+        legacy["stack"],
+        serde_json::json!([
+            ["num", "-5"],
+            ["cell", {"bytes": cell_boc}],
+            ["slice", {"bytes": cell_boc}],
+            ["tuple", {"elements": [["num", "3"]]}],
+            ["null"],
+        ])
+    );
+
+    let std = run_result_json(&block_id, 0, &stack, true).unwrap();
+    assert_eq!(
+        std["stack"][0],
         serde_json::json!({
-            "@type": "ext.utils.detectedAddress",
-            "raw_form": "0:83dfd552e63729b472fcbcc8c45ebcc6691702558b68ec7527e1ba403a0f31a8",
-            "bounceable": {
-                "@type": "ext.utils.detectedAddressVariant",
-                "b64": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
-                "b64url": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
-            },
-            "non_bounceable": {
-                "@type": "ext.utils.detectedAddressVariant",
-                "b64": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
-                "b64url": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
-            },
-            "given_type": "raw_form",
-            "test_only": false,
+            "@type": "tvm.stackEntryNumber",
+            "number": {"@type": "tvm.numberDecimal", "number": "-5"},
         })
     );
+    assert_eq!(std["stack"][1]["cell"]["bytes"], serde_json::json!(cell_boc));
+    assert_eq!(std["stack"][2]["slice"]["bytes"], serde_json::json!(cell_boc));
+    assert_eq!(std["stack"][3]["tuple"]["elements"][0]["number"]["number"], "3");
+    assert_eq!(std["stack"][4], serde_json::json!({"@type": "tvm.stackEntryUnsupported"}));
+}
+
+#[test]
+fn leading_decimal_reads_as_the_reference_reads_a_number() {
+    assert_eq!(leading_decimal("123"), 123);
+    assert_eq!(leading_decimal("  42abc"), 42);
+    assert_eq!(leading_decimal("abc"), 0);
+    assert_eq!(leading_decimal(""), 0);
+    assert_eq!(leading_decimal("99999999999999999999999"), u64::MAX);
+}
+
+#[test]
+fn pq_signature_sets_carry_the_reference_signing_fields() {
+    use rtos_block::{
+        BlockSignaturesSimplex, BlockSignaturesSimplexPq, PqBlockSignaturePair, ValidatorBaseInfo,
+    };
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        17,
+        UInt256::from([1; 32]),
+        UInt256::from([2; 32]),
+    );
+    let candidate_for = |id: &BlockIdExt| {
+        let mut candidate = 0x3f6431f8u32.to_le_bytes().to_vec();
+        candidate.extend(id.shard().workchain_id().to_le_bytes());
+        candidate.extend(id.shard().shard_prefix_with_tag().to_le_bytes());
+        candidate.extend(id.seq_no.to_le_bytes());
+        candidate.extend(id.root_hash.as_slice());
+        candidate.extend(id.file_hash.as_slice());
+        candidate.extend(UInt256::calc_file_hash(&[]).as_slice());
+        let parent = rtos_api::ton::consensus::CandidateParent::Consensus_CandidateWithoutParents;
+        candidate.extend(rtos_api::WireProfile::T0.serialize(&parent).unwrap());
+        candidate
+    };
+    let candidate = candidate_for(&id);
+    let carrier = BlockSignaturesSimplexPq {
+        validator_info: ValidatorBaseInfo::with_params(775907127, 2),
+        session_id: UInt256::from([3; 32]),
+        slot: 7,
+        candidate_data: BlockSignaturesSimplex::bytes_to_cell_tree(&candidate).unwrap(),
+        sig_count: 1,
+        sig_weight: 1,
+        signatures: vec![PqBlockSignaturePair {
+            validator_id: UInt256::from([4; 32]),
+            algorithm_id: 1,
+            signature: vec![5; rtos_block::signature::PQ_SIGNATURE_BYTES],
+        }],
+    };
+    let expected_payload = rtos_api::pq_finality::final_vote_preimage(&id, &carrier).unwrap();
+    let json = serialize_block_signatures(&id, BlockSignaturesVariant::SimplexPq(carrier.clone()))
+        .unwrap();
+    assert_eq!(json["@type"], "blocks.blockSignatures.simplexPq");
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["cc_seqno"], 2);
+    assert_eq!(json["validator_set_hash"], 775907127u32);
+    assert_eq!(json["slot"], 7);
+    assert_eq!(json["candidate"], serde_json::json!(base64_encode(&candidate)));
+    assert_eq!(json["signature_context"], "TOS-CONSENSUS-SIMPLEX-v1");
+    assert_eq!(json["signing_payload"], serde_json::json!(base64_encode(&expected_payload)));
+    assert_eq!(json["signatures"][0]["@type"], "blocks.signature.pq");
+    assert_eq!(json["signatures"][0]["algorithm_id"], 1);
+    // No verification is claimed without a finality check.
+    assert!(json.get("verification").is_none());
+
+    // A carrier whose candidate names another block is refused.
+    let other = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        18,
+        UInt256::from([1; 32]),
+        UInt256::from([2; 32]),
+    );
+    assert!(serialize_block_signatures(&other, BlockSignaturesVariant::SimplexPq(carrier)).is_err());
+}
+
+#[test]
+fn block_transaction_pages_read_parameters_as_the_reference_reads_them() {
+    let params = |value: serde_json::Value| -> GetBlockTransactionsParams {
+        serde_json::from_value(value).unwrap()
+    };
+    // Page size: a positive count capped at 256, anything else 40.
+    for (count, expected) in [
+        (serde_json::json!(null), 40),
+        (serde_json::json!(0), 40),
+        (serde_json::json!(-3), 40),
+        (serde_json::json!("x"), 40),
+        (serde_json::json!(4), 4),
+        (serde_json::json!("7"), 7),
+        (serde_json::json!(256), 256),
+        (serde_json::json!(100000), 256),
+    ] {
+        assert_eq!(params(serde_json::json!({ "count": count })).page_size(), expected, "{count}");
+    }
+
+    // No cursor without a non-empty after_lt.
+    assert!(params(serde_json::json!({})).cursor().is_none());
+    assert!(params(serde_json::json!({ "after_lt": "" })).cursor().is_none());
+    assert!(params(serde_json::json!({ "after_account": "AA==" })).cursor().is_none());
+
+    let account = [0xabu8; 32];
+    let b64 = base64_encode(account);
+    let hex = hex::encode(account);
+    for (value, lt, expected) in [
+        (serde_json::json!({ "after_lt": "20000003", "after_account": b64 }), 20000003, account),
+        (serde_json::json!({ "after_lt": 5, "after_hash": hex }), 5, account),
+        // The accurate name wins over the older one.
+        (
+            serde_json::json!({ "after_lt": "1", "after_account": b64, "after_hash": "00" }),
+            1,
+            account,
+        ),
+        // An account that is neither form is zero, as strtoll-read lt is.
+        (serde_json::json!({ "after_lt": " 12abc", "after_account": "short" }), 12, [0; 32]),
+        (serde_json::json!({ "after_lt": "-4" }), -4, [0; 32]),
+        (serde_json::json!({ "after_lt": "99999999999999999999" }), i64::MAX, [0; 32]),
+    ] {
+        let cursor = params(value.clone()).cursor().unwrap();
+        assert_eq!(cursor.lt, lt, "{value}");
+        assert_eq!(cursor.account, UInt256::from(expected), "{value}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn locate_queries_refuse_bad_parameters_with_the_reference_messages() {
+    let params =
+        |source: Option<&str>, destination: Option<&str>, lt: Option<serde_json::Value>| {
+            TryLocateResultTxParams {
+                source: source.map(str::to_string),
+                destination: destination.map(str::to_string),
+                created_lt: lt,
+            }
+        };
+    let raw = "0:83dfd552e63729b472fcbcc8c45ebcc6691702558b68ec7527e1ba403a0f31a8";
+    let cases = [
+        (params(None, Some(raw), Some(1.into())), "Missing 'source'"),
+        (params(Some(raw), None, Some(1.into())), "Missing 'destination'"),
+        (params(Some(raw), Some(raw), None), "Missing 'created_lt'"),
+        (params(Some("bad"), Some(raw), Some(1.into())), "Invalid 'source' address"),
+        (params(Some(raw), Some("bad"), Some(1.into())), "Invalid 'destination' address"),
+        (params(Some(raw), Some(raw), Some(0.into())), "Invalid 'created_lt' (must be > 0)"),
+        (params(Some(raw), Some(raw), Some("x".into())), "Invalid 'created_lt' (must be > 0)"),
+    ];
+    for (p, expected) in cases {
+        let error = try_locate_tx(p, dummy_ctx()).await.unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        let api = error.downcast::<ApiError>().unwrap();
+        assert_eq!(api.kind(), envelope::INVALID_ARGUMENT);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn lookup_block_needs_exactly_one_selector() {
+    let params = |seqno: Option<u32>, lt: Option<u64>| LookupBlockParams {
+        workchain: Some(serde_json::json!(-1)),
+        shard: Some(serde_json::json!("-9223372036854775808")),
+        seqno: seqno.map(|seqno| serde_json::json!(seqno)),
+        lt: lt.map(|lt| serde_json::json!(lt.to_string())),
+        unixtime: None,
+    };
+    for p in [params(None, None), params(Some(1), Some(1))] {
+        let error = lookup_block(p, dummy_ctx()).await.unwrap_err();
+        assert_eq!(error.to_string(), "Provide exactly one of 'seqno', 'lt' or 'unixtime'");
+    }
+}
+
+#[test]
+fn block_selectors_are_read_as_the_reference_reads_them() {
+    let wc = serde_json::json!(-1);
+    let shard = serde_json::json!("-9223372036854775808");
+    let seqno = serde_json::json!(5);
+    assert_eq!(block_selector(Some(&wc), Some(&shard), Some(&seqno)).unwrap(), (-1, i64::MIN, 5));
+    let refused = |result: Result<(i32, i64, u32)>| {
+        let error = result.unwrap_err();
+        let text = error.to_string();
+        assert_eq!(error.downcast::<ApiError>().unwrap().kind(), envelope::INVALID_ARGUMENT);
+        text
+    };
+    let cases: [(
+        Option<serde_json::Value>,
+        Option<serde_json::Value>,
+        Option<serde_json::Value>,
+        &str,
+    ); 10] = [
+        (None, Some(shard.clone()), Some(seqno.clone()), "Invalid 'workchain': required"),
+        (
+            Some(serde_json::json!("-1")),
+            Some(shard.clone()),
+            Some(seqno.clone()),
+            "Invalid 'workchain': must be a JSON integer in the signed 32-bit range",
+        ),
+        (
+            Some(serde_json::json!(4294967296i64)),
+            Some(shard.clone()),
+            Some(seqno.clone()),
+            "Invalid 'workchain': must be a JSON integer in the signed 32-bit range",
+        ),
+        (Some(wc.clone()), None, Some(seqno.clone()), "Invalid 'shard': required"),
+        (
+            Some(wc.clone()),
+            Some(serde_json::json!(-9223372036854775808i64)),
+            Some(seqno.clone()),
+            "Invalid 'shard': must be a string holding the signed decimal shard id",
+        ),
+        (
+            Some(wc.clone()),
+            Some(serde_json::json!("0")),
+            Some(seqno.clone()),
+            "Invalid 'shard': must be the signed decimal shard id, e.g. \"-9223372036854775808\"",
+        ),
+        (
+            Some(wc.clone()),
+            Some(serde_json::json!("+5")),
+            Some(seqno.clone()),
+            "Invalid 'shard': must be the signed decimal shard id, e.g. \"-9223372036854775808\"",
+        ),
+        (Some(wc.clone()), Some(shard.clone()), None, "Invalid 'seqno': required"),
+        (
+            Some(wc.clone()),
+            Some(shard.clone()),
+            Some(serde_json::json!(-1)),
+            "Invalid 'seqno': must be a JSON integer in [0, 2147483647]",
+        ),
+        (
+            Some(wc.clone()),
+            Some(shard.clone()),
+            Some(serde_json::json!(1.5)),
+            "Invalid 'seqno': must be a JSON integer in [0, 2147483647]",
+        ),
+    ];
+    for (workchain, shard, seqno, expected) in cases {
+        let text = refused(block_selector(workchain.as_ref(), shard.as_ref(), seqno.as_ref()));
+        assert_eq!(text, expected);
+    }
+
+    assert_eq!(optional_lt_param(Some(&serde_json::json!("12")), "lt").unwrap(), Some(12));
+    assert_eq!(optional_lt_param(Some(&serde_json::json!(12)), "lt").unwrap(), Some(12));
+    for bad in [serde_json::json!("-1"), serde_json::json!("012"), serde_json::json!(true)] {
+        let error = optional_lt_param(Some(&bad), "lt").unwrap_err();
+        assert_eq!(error.to_string(), "Invalid 'lt': must be a non-negative decimal integer");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn seqno_parameters_follow_the_reference() {
+    let account = gen_test_account();
+    let (registry, master_state) = build_registry(&account);
+    // getShards without a seqno answers the last masterchain block's shards.
+    for method in ["getShards", "shards"] {
+        let response = call_jsonrpc(&registry, method, serde_json::json!({})).await;
+        assert!(response.get("result").is_some(), "{method}: {response}");
+    }
+    let response = call_jsonrpc(&registry, "getShards", serde_json::json!({ "seqno": "1" })).await;
+    assert_eq!(
+        response["error"]["message"],
+        "Invalid 'seqno': must be a JSON integer in [0, 2147483647]"
+    );
+    // The verified signature view refuses with its bare reason.
+    for params in [serde_json::json!({}), serde_json::json!({ "seqno": -1 })] {
+        let response =
+            call_jsonrpc(&registry, "getMasterchainBlockSignatures", params.clone()).await;
+        assert_eq!(response["error"]["message"], "INVALID_ARGUMENT", "{params}");
+        assert_eq!(response["error"]["code"], -32602);
+    }
+    for method in ["sendBoc", "sendBocReturnHash", "sendBocReturnHashNoError"] {
+        let response = call_jsonrpc(&registry, method, serde_json::json!({})).await;
+        assert_eq!(response["error"]["message"], "Missing 'boc' parameter", "{method}");
+        assert_eq!(response["error"]["code"], -32602);
+    }
+    let _ = master_state;
+}
+
+#[test]
+fn lite_failures_keep_the_reference_wording_and_retry_hint() {
+    let not_ready = ApiError::Upstream { method: "lookupBlock", code: 651, message: "x".into() };
+    assert_eq!(not_ready.to_string(), "lookupBlock: [Error : 651 : x]");
+    assert_eq!(not_ready.kind(), envelope::UPSTREAM_UNAVAILABLE);
+    for code in [652, 653] {
+        let error = ApiError::Upstream { method: "m", code, message: String::new() };
+        assert_eq!(error.kind(), envelope::UPSTREAM_UNAVAILABLE);
+    }
+    let fatal = ApiError::Upstream { method: "m", code: -400, message: String::new() };
+    assert_eq!(fatal.kind(), envelope::INTERNAL_ERROR);
+    assert!(!fatal.kind().retryable);
+    assert_eq!(ApiError::ConfigParamAbsent(99).to_string(), "config param 99 not found");
+    assert_eq!(ApiError::ConfigParamAbsent(99).kind(), envelope::CONFIG_PARAM_ABSENT);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1072,14 +1520,51 @@ async fn test_get_config_param() {
     pretty_assertions::assert_eq!(config["@type"], "tvm.cell");
     pretty_assertions::assert_eq!(config["bytes"], "te6ccgEBAQEADwAAGsQAAAARAAAAAAAAAe4=");
 
-    // for absent parameters, empty cell is returned
-    let p = r#"{"config_id":999}"#;
-    let response = get_config_param(serde_json::from_str(p).unwrap(), ctx).await.unwrap();
-    println!("response {response:#}");
-    pretty_assertions::assert_eq!(response["@type"].as_str().unwrap(), "configInfo");
-    let config = response["config"].as_object().unwrap();
-    pretty_assertions::assert_eq!(config["@type"], "tvm.cell");
-    pretty_assertions::assert_eq!(config["bytes"], "");
+    assert!(response.get("validator_set").is_none());
+
+    // The reference also takes the number as `param`.
+    let response = get_config_param(serde_json::from_str(r#"{"param":8}"#).unwrap(), ctx.clone())
+        .await
+        .unwrap();
+    pretty_assertions::assert_eq!(response["config"]["bytes"], config["bytes"]);
+
+    // An absent parameter is a typed refusal, not an empty cell.
+    for p in [r#"{"config_id":999}"#, r#"{"config_id":-1}"#] {
+        let error =
+            get_config_param(serde_json::from_str(p).unwrap(), ctx.clone()).await.unwrap_err();
+        let api = error.downcast::<ApiError>().unwrap();
+        assert_eq!(api.kind(), envelope::CONFIG_PARAM_ABSENT, "{p}");
+    }
+    let error = get_config_param(serde_json::from_str("{}").unwrap(), ctx).await.unwrap_err();
+    assert_eq!(error.to_string(), "Missing 'param' parameter");
+}
+
+#[test]
+fn validator_sets_decode_as_the_reference_decodes_them() {
+    use rtos_block::{SigPubKey, ValidatorDescr, ValidatorSet};
+    let descr = |byte: u8| {
+        let key = SigPubKey::from_bytes(&[byte; 32]).unwrap();
+        ValidatorDescr::with_params(key, 5, Some([byte + 2; 32].into()))
+    };
+    let set = ValidatorSet::new(10, 20, 1, vec![descr(7), descr(8)]).unwrap();
+    let cell = set.serialize().unwrap();
+    let json = validator_set_json(&cell).unwrap();
+    assert_eq!(json["utime_since"], 10);
+    assert_eq!(json["utime_until"], 20);
+    assert_eq!(json["total"], 2);
+    assert_eq!(json["total_weight"], "10");
+    let first = &json["validators"][0];
+    assert_eq!(first["index"], 0);
+    assert_eq!(first["public_key"], serde_json::json!(base64_encode([7; 32])));
+    assert_eq!(first["algorithm_id"], 0);
+    assert!(first["pq_public_key"].is_null());
+    assert_eq!(first["adnl_address"], serde_json::json!(base64_encode([9; 32])));
+    assert_eq!(first["weight"], "5");
+    assert_eq!(first["cumulative_weight"], "0");
+    assert_eq!(json["validators"][1]["cumulative_weight"], "5");
+
+    let not_a_set = BuilderData::with_raw(vec![0], 8).unwrap().into_cell().unwrap();
+    assert!(validator_set_json(&not_a_set).is_none());
 }
 
 #[tokio::test]
@@ -1098,6 +1583,16 @@ async fn test_get_config_all() {
     let cell = read_single_root_boc(base64_decode(bytes).unwrap()).unwrap();
     let expected = master_state.shard_state_extra().unwrap().config().root().unwrap();
     pretty_assertions::assert_eq!(cell.repr_hash(), expected.repr_hash());
+
+    // Each parameter's own cell, by number, as the reference lists them.
+    let params = response["config_params"].as_object().unwrap();
+    let config = &master_state.shard_state_extra().unwrap().config().config_params;
+    let eight = config.get(8u32.write_to_bitstring().unwrap()).unwrap().unwrap();
+    pretty_assertions::assert_eq!(
+        params["8"]["bytes"],
+        serde_json::json!(base64_encode(write_boc(&eight.reference(0).unwrap()).unwrap()))
+    );
+    assert!(!params.contains_key("999"));
 }
 
 #[tokio::test]
@@ -1105,85 +1600,69 @@ async fn test_get_libraries() {
     let account = gen_test_account();
     let (registry, _master_state) = build_registry(&account);
     let ctx = registry.ctx;
+    let call = |list: serde_json::Value| {
+        let ctx = ctx.clone();
+        async move {
+            get_libraries(
+                serde_json::from_value(serde_json::json!({"library_list": list})).unwrap(),
+                ctx,
+            )
+            .await
+        }
+    };
 
-    let key0 = "uikYyJR+myWvmsG4gzV3VBc+WBL4B6PW5kKhRwlZU5U="; // 0xba2918c8947e9b25af9ac1b883357754173e5812f807a3d6e642a14709595395
+    let absent = "uikYyJR+myWvmsG4gzV3VBc+WBL4B6PW5kKhRwlZU5U=";
     let key1 = "kK7Illr6uxbrw8ubQI665xthjXh4i8gNCYQ1k8rJjaQ=";
     let key2 = "CZCDtqBfRTwghRphsmS2QF4w1cmDATOEntZt4Yk+RVQ=";
-    let p = serde_json::json!({
-        "libraries":["ba2918c8947e9b25af9ac1b883357754173e5812f807a3d6e642a14709595395", key0]
-    });
-    println!("p {p:#}");
-    let response = get_libraries(serde_json::from_value(p).unwrap(), ctx.clone()).await.unwrap();
-    println!("response {response:#}");
-    pretty_assertions::assert_eq!(response["@type"].as_str().unwrap(), "smc.libraryResult");
-    let libraries = response["result"].as_array().unwrap();
-    pretty_assertions::assert_eq!(libraries.len(), 0);
 
-    let p = serde_json::json!({"libraries":[key1]});
-    println!("p {p:#}");
-    let response = get_libraries(serde_json::from_value(p).unwrap(), ctx.clone()).await.unwrap();
-    println!("response {response:#}");
-    pretty_assertions::assert_eq!(response["@type"].as_str().unwrap(), "smc.libraryResult");
-    let libraries = response["result"].as_array().unwrap();
-    pretty_assertions::assert_eq!(libraries.len(), 1);
-    pretty_assertions::assert_eq!(libraries[0]["@type"], "smc.libraryEntry");
-    pretty_assertions::assert_eq!(libraries[0]["hash"], key1);
-    pretty_assertions::assert_eq!(libraries[0]["data"], "te6ccgEBAQEAAwAAAUA=");
+    let response = call(serde_json::json!([absent])).await.unwrap();
+    pretty_assertions::assert_eq!(
+        response,
+        serde_json::json!({"@type": "smc.libraryResult", "result": []})
+    );
 
-    let p = serde_json::json!({"libraries":[key1, key2]});
-    println!("p {p:#}");
-    let response = get_libraries(serde_json::from_value(p).unwrap(), ctx.clone()).await.unwrap();
-    println!("response {response:#}");
-    pretty_assertions::assert_eq!(response["@type"].as_str().unwrap(), "smc.libraryResult");
-    let libraries = response["result"].as_array().unwrap();
-    pretty_assertions::assert_eq!(libraries.len(), 2);
-    pretty_assertions::assert_eq!(libraries[0]["@type"], "smc.libraryEntry");
-    pretty_assertions::assert_eq!(libraries[0]["hash"], key1);
-    pretty_assertions::assert_eq!(libraries[0]["data"], "te6ccgEBAQEAAwAAAUA=");
-    pretty_assertions::assert_eq!(libraries[1]["@type"], "smc.libraryEntry");
-    pretty_assertions::assert_eq!(libraries[1]["hash"], key2);
-    pretty_assertions::assert_eq!(libraries[1]["data"], "te6ccgEBAQEAAwAAAWA=");
+    let response = call(serde_json::json!([key1])).await.unwrap();
+    pretty_assertions::assert_eq!(
+        response["result"],
+        serde_json::json!([{"hash": key1, "data": "te6ccgEBAQEAAwAAAUA="}])
+    );
 
-    let p = serde_json::json!({"libraries":[]});
-    println!("p {p:#}");
-    let response = get_libraries(serde_json::from_value(p).unwrap(), ctx.clone()).await.unwrap();
-    println!("response {response:#}");
-    pretty_assertions::assert_eq!(response["@type"].as_str().unwrap(), "smc.libraryResult");
-    let libraries = response["result"].as_array().unwrap();
-    pretty_assertions::assert_eq!(libraries.len(), 0);
-}
+    // Sorted by hash and without duplicates, as the lite server answers.
+    let response = call(serde_json::json!([key1, key2, key1])).await.unwrap();
+    pretty_assertions::assert_eq!(
+        response["result"],
+        serde_json::json!([
+            {"hash": key2, "data": "te6ccgEBAQEAAwAAAWA="},
+            {"hash": key1, "data": "te6ccgEBAQEAAwAAAUA="},
+        ])
+    );
 
-#[tokio::test]
-async fn test_get_libraries_ext() {
-    let account = gen_test_account();
-    let (registry, master_state) = build_registry(&account);
+    let response = call(serde_json::json!([])).await.unwrap();
+    pretty_assertions::assert_eq!(response["result"], serde_json::json!([]));
 
-    let response = call_jsonrpc(&registry, "getLibrariesExt", serde_json::json!({})).await;
-    assert!(response.get("result").is_some(), "{response}");
-
-    let result = response["result"].clone();
-    pretty_assertions::assert_eq!(result["@type"], serde_json::json!("smc.libraryResultExt"));
-    pretty_assertions::assert_eq!(result["block_id"], serialize_block_id(master_state.block_id()));
-    pretty_assertions::assert_eq!(result["libraries_count"], serde_json::json!(2));
-
-    let dict_boc = result["dict_boc"].as_str().unwrap();
-    assert!(!dict_boc.is_empty());
-
-    let root = read_single_root_boc(base64_decode(dict_boc).unwrap()).unwrap();
-    let raw_libraries = HashmapE::with_hashmap(256, Some(root));
-    let source_libraries = master_state.state().unwrap().libraries();
-
-    source_libraries
-        .iterate_slices_with_keys(|mut key, mut value| -> Result<bool> {
-            let hash = UInt256::construct_from(&mut key)?;
-            let descr = LibDescr::construct_from(&mut value)?;
-            let bucket = raw_libraries.get(hash.clone().into())?.expect("library entry must exist");
-            let lib = bucket.reference(0).expect("raw dict value must point to code");
-            pretty_assertions::assert_eq!(*lib.repr_hash(), hash);
-            pretty_assertions::assert_eq!(lib, descr.lib().clone());
-            Ok(true)
-        })
-        .unwrap();
+    for (list, message) in [
+        (serde_json::Value::Null, "Missing or invalid 'library_list' (expected JSON array)"),
+        (serde_json::json!(key1), "Missing or invalid 'library_list' (expected JSON array)"),
+        (serde_json::json!([1]), "library_list entries must be base64 strings"),
+        (serde_json::json!(["AAAA"]), "Invalid base64 hash in library_list (expected 32 bytes)"),
+        (serde_json::json!(["%%%%"]), "Invalid base64 hash in library_list (expected 32 bytes)"),
+        (serde_json::json!(vec![key1; 17]), "Too many entries in 'library_list': 17, max 16"),
+    ] {
+        let error = call(list.clone()).await.unwrap_err();
+        let api = error.downcast::<ApiError>().unwrap();
+        pretty_assertions::assert_eq!(api.to_string(), message, "{list}");
+        pretty_assertions::assert_eq!(api.kind(), super::super::envelope::INVALID_ARGUMENT);
+    }
+    let response = call(serde_json::json!(vec![key1; 16])).await.unwrap();
+    pretty_assertions::assert_eq!(response["result"].as_array().map(Vec::len), Some(1));
+    // The old parameter name is not read: the list is then missing.
+    let error = get_libraries(
+        serde_json::from_value(serde_json::json!({"libraries": [key1]})).unwrap(),
+        ctx.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("library_list"), "{error}");
 }
 
 #[tokio::test]
@@ -1375,9 +1854,11 @@ async fn run_get_method_uses_pinned_masterchain_identifier() {
         assert_eq!(response["exit_code"], 0, "{version}: {response}");
         assert_eq!(
             response["stack"],
-            serde_json::json!([["num", format!("0x{}", expected.to_str_radix(16))]]),
+            serde_json::json!([["num", expected.to_str_radix(10)]]),
             "{version}"
         );
+        assert_eq!(response["gas_used"], 0);
+        assert!(response["last_transaction_id"].is_null());
         let params = RunGetMethodStdParams {
             address: account_address(&account),
             method: UIntOrStr::Int(0),
@@ -1391,6 +1872,7 @@ async fn run_get_method_uses_pinned_masterchain_identifier() {
             expected.to_str_radix(10),
             "{version}"
         );
+        assert!(response["block_id"].is_object(), "{response}");
     }
 }
 
