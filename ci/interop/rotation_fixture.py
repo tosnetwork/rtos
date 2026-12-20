@@ -1126,6 +1126,14 @@ async def run(args, profile, root, artifacts):
                         )
                     if first_intent_cut is not None and index == 2:
                         environment = first_intent_cut.environment()
+                    if getattr(args, "retired_member_adversary", False) and index == 3:
+                        from os import environ as inherited
+                        from retired_member_fixture import prepare_retired_control
+
+                        environment = {
+                            **(inherited if environment is None else environment),
+                            **prepare_retired_control(root),
+                        }
                     rust_nodes.append(
                         dict(
                             index=index,
@@ -1775,6 +1783,22 @@ async def run(args, profile, root, artifacts):
                                 profile,
                                 deadline,
                             )
+                        retired_member = None
+                        if getattr(args, "retired_member_adversary", False):
+                            from retired_member_fixture import exercise_retired_member
+
+                            retired_member = await exercise_retired_member(
+                                args,
+                                root,
+                                nodes,
+                                endpoints,
+                                lite_configs,
+                                rust_nodes,
+                                zero,
+                                governing_witnesses[checked["prev_key_block_seqno"]],
+                                checked,
+                                artifacts,
+                            )
                         recovery = None
                         network_fault = None
                         if args.network_fault:
@@ -1886,6 +1910,7 @@ async def run(args, profile, root, artifacts):
                             "mixed_rotation_qualified": bool(args.rust_node),
                             "election_rehearsal": False,
                             "observer_budget": observer_budget,
+                            "retired_member": retired_member,
                             "recovery": recovery,
                             "partition_restart": json.loads(
                                 (root / "recovery-partition/receipt.json").read_text()
@@ -2189,7 +2214,23 @@ def main():
     parser.add_argument("--network-fault-member", type=int, choices=[2, 5], default=2)
     parser.add_argument("--network-fault-seconds", type=float, default=12)
     parser.add_argument("--socket-mark-library", type=Path)
+    parser.add_argument(
+        "--retired-member-adversary",
+        action="store_true",
+        help="After the rotation, retired Rust member 3 sends invalid votes to the new group",
+    )
     args = parser.parse_args()
+    if args.retired_member_adversary and (
+        not args.rust_node
+        or args.prepare_genesis_only
+        or args.interrupt_rust_member is not None
+        or args.network_fault
+        or getattr(args, "partition_restart", False)
+        or getattr(args, "first_intent_cut_library", None)
+    ):
+        raise SystemExit(
+            "The retired-member exercise requires a live mixed rotation and no other injected fault"
+        )
     from first_intent_cut_fixture import validate_first_intent_cut
 
     validate_first_intent_cut(args)
