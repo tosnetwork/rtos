@@ -1379,6 +1379,8 @@ mod signing_anchor;
 pub use signing_anchor::{prepare_signing_anchor_dir, SIGNING_ANCHOR_DIR};
 mod signing_coordinator;
 pub use signing_coordinator::SessionSigner;
+mod signing_fence;
+pub use signing_fence::{read_signing_fence, ShardFence, SigningFence, SIGNING_FENCE_FILE};
 
 #[cfg(test)]
 #[path = "tests/authenticated_fixture.rs"]

@@ -396,3 +396,59 @@ fn the_same_node_without_shadow_opens_its_consensus_key_at_startup() {
     assert_eq!(status.code(), Some(1), "{text}");
     assert!(watch.opens() >= 1, "the validator startup never opened its consensus key: {text}");
 }
+
+fn validator_hex(dir: &Path) -> String {
+    let config: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("config.json")).unwrap()).unwrap();
+    let id = config["pq_consensus"]["validator_id"].as_str().unwrap();
+    hex::encode(rtos_block::base64_decode(id).unwrap())
+}
+
+fn write_fence(dir: &Path, fence: &serde_json::Value) {
+    let anchors = dir.join("pq-signing-anchors");
+    fs::create_dir_all(&anchors).unwrap();
+    fs::write(anchors.join("signing-fence.json"), fence.to_string()).unwrap();
+}
+
+#[test]
+fn check_config_reports_a_node_that_never_signs() {
+    let dir = tempfile::tempdir().unwrap();
+    write_default(dir.path(), "/proc/rtos-exit-code-test-db", true);
+    generate(dir.path());
+    let (status, text) = run_configs(dir.path(), &["--check-config"]);
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(text.contains("no pq_consensus section, this node never signs"), "{text}");
+}
+
+#[test]
+fn check_config_accepts_the_custody_and_refuses_a_bad_signing_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    configure_consensus_key(dir.path());
+    let validator = validator_hex(dir.path());
+    let (status, text) = run_configs(dir.path(), &["--check-config"]);
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(text.contains("consensus keys"), "{text}");
+    assert!(text.contains("signing fence: none"), "{text}");
+    assert!(text.contains(&validator), "{text}");
+
+    write_fence(
+        dir.path(),
+        &serde_json::json!({"schema": 1, "validator": validator, "stop": true, "shards": []}),
+    );
+    let (status, text) = run_configs(dir.path(), &["--check-config"]);
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(text.contains("signing fence: stop"), "{text}");
+
+    write_fence(
+        dir.path(),
+        &serde_json::json!({"schema": 1, "validator": "03".repeat(32), "stop": true, "shards": []}),
+    );
+    let (status, text) = run_configs(dir.path(), &["--check-config"]);
+    assert_eq!(status.code(), Some(2), "{text}");
+    assert!(text.contains("names validator"), "{text}");
+
+    write_fence(dir.path(), &serde_json::json!({"schema": 1, "validator": validator}));
+    let (status, text) = run_configs(dir.path(), &["--check-config"]);
+    assert_eq!(status.code(), Some(2), "{text}");
+    assert!(text.contains("signing fence"), "{text}");
+}

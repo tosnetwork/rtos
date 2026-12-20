@@ -2077,6 +2077,17 @@ impl ValidatorManagerImpl {
                  unexpired consensus key the set records for it");
             return None;
         }
+        // An operator signing fence refuses the session before its group
+        // exists: a fenced session is not built, so it holds no database,
+        // retained history or overlay while the fence stands.
+        if let (Some(signer), Some(runtime)) = (admitted.signer.as_ref(), runtime) {
+            if let Err(error) = signer.admits_fence(runtime) {
+                log::warn!(target: "validator_manager",
+                    "refusing to create validator group for {shard} catchain {}: {error}",
+                    runtime.catchain_seqno());
+                return None;
+            }
+        }
         Some((admitted.transport_key, admitted.signer))
     }
 

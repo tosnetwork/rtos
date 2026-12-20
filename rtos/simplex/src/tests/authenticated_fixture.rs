@@ -63,6 +63,17 @@ pub fn runtime_with_total_set(
     runtime_on_network(members, total, transport, shard, key_seqno, new_catchain_ids, -239)
 }
 
+/// As `runtime_with_members_at_key`, at `catchain_seqno`.
+pub fn runtime_with_members_at_catchain(
+    members: Vec<ValidatorDescr>,
+    transport: crate::PrivateKey,
+    shard: ShardIdent,
+    catchain_seqno: u32,
+) -> Arc<AuthenticatedSessionRuntime> {
+    let total = members.clone();
+    runtime_with_main_set(members, total, transport, shard, 0, true, -239, 2, catchain_seqno).0
+}
+
 /// As `runtime_with_total_set`, on the network `global_id`.
 pub fn runtime_on_network(
     members: Vec<ValidatorDescr>,
