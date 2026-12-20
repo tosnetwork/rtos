@@ -79,6 +79,9 @@ is reported as `Rejected`, by `checked` at the entry boundary.
 | `rtosctl/control-client/src/client_adnl.rs::config_params_at` | `proven-to-caller-anchor` | Missing configuration proof, or a missing state proof for a block that is not a zerostate: `Unauthenticatable`. A configuration of another state or block: `Rejected` | `config_answers_tell_a_missing_proof_from_a_rejected_one`, `several_config_params_come_from_one_proof_bound_to_the_reference` |
 | `rtosctl/control-client/src/client_adnl.rs::transaction_at` | `proven-to-caller-anchor` | A missing block proof, or a node that reports no transaction: `Unauthenticatable`, since an absence is never proven. A transaction of another time, account or block: `Rejected` | `transaction_answers_carry_their_level_and_failure_kind` |
 | `rtosctl/control-client/src/client_adnl.rs::transactions_from` | `proven-to-caller-anchor` | The list is proven by its hash chain to the caller's starting transaction. The block each entry names is `downloaded`, and `require_proof` on it is `Unauthenticatable`. A gap, a foreign start or a misplaced shard: `Rejected` | `a_chain_is_proven_to_its_start_but_its_block_ids_are_only_downloaded`, `a_chain_with_another_start_or_a_broken_link_is_refused` |
+| `rtosctl/control-client/src/client_adnl.rs::get_method_state` | `proven-to-endpoint-reported-anchor` | The account and the masterchain state a get-method reads, both proven to the node's reported newest block. A missing proof: `Unauthenticatable`. A proven absent account, a configuration proof of another state or block, or other account bytes: `Rejected` | `proven_elector_reads_equal_the_reference_answers`, `a_tampered_account_answer_is_rejected` |
+| `rtosctl/control-client/src/client_adnl.rs::get_method_state_at` | `proven-to-caller-anchor` | As `get_method_state`, against the caller's block, with the exact answers | `answers_for_another_block_are_rejected` |
+| `rtosctl/control-client/src/client_adnl.rs::get_method_state_from_raw` | `proven-to-caller-anchor` | Checks saved answers as on receipt; the caller states its trust in the block | `proven_elector_reads_equal_the_reference_answers`, `a_state_without_previous_blocks_is_refused` |
 | `rtosctl/control-client/src/client_api.rs::get_account_state` | `proven-to-endpoint-reported-anchor` | As `account_state_at`, against the node's reported newest block | `proven_accounts_carry_their_anchor_and_trust`, `account_answers_tell_a_missing_proof_from_a_rejected_one` |
 | `rtosctl/control-client/src/client_api.rs::get_blockchain_config` | `downloaded` | Returns both raw proofs unchecked; nothing in the workspace calls it | None |
 | `rtosctl/control-client/src/client_api.rs::get_validator_config` | `not chain data` | The node's own engine configuration | None |
@@ -124,7 +127,20 @@ These consumers call `require_proof`. An unproven value is refused with
 - the elections provider in `rtosctl/service/src/elections/providers/default.rs`,
   for parameters 15, 16, 17, 34 and 36 and for account state;
 - the voting provider in `rtosctl/service/src/voting/voting_provider.rs`, for
-  parameter 34.
+  parameter 34;
+- the proven elector provider in
+  `rtosctl/service/src/elections/providers/proven_elector.rs`, for the elector
+  account and the masterchain state its get-methods read. The elections runner
+  reads `active_election_id`, `participant_list_extended`, `past_elections`
+  and `compute_returned_stake` only through it, and runs them locally with
+  `rtos_vm::run_smc_method_with_block_id` over the proven state. A proof that
+  leaves out what the method reads (pruned history or libraries), a non-zero
+  exit code or a pruned cell in the result is refused; there is no JSON-RPC
+  fallback.
+
+The guard also requires the elections runner's task and runner files
+(`election_task`, `runner`) not to reach the JSON-RPC client, and the task to
+build its elector over `ProvenContractProvider`.
 
 `rtos/src/tests/test_proof_consumer_no_downgrade.rs` requires this list to be
 exactly the production files that call `require_proof` or `require_final`.
@@ -150,7 +166,7 @@ queries is the remaining work recorded there.
 | `rtosctl/service/src/http/config_handlers.rs::fetch_toncore_slot_dto` | `downloaded` | Display in the service API |
 | `rtosctl/service/src/http/config_handlers.rs::v1_master_wallet_handler` | `downloaded` | Display in the service API |
 | `rtosctl/service/src/http/config_handlers.rs::v1_elections_settings_update_handler` | `downloaded` | The parameter 17 cap. If reading it fails, the check is skipped |
-| `rtosctl/contracts/src/provider.rs::get_method` | `executed-by-endpoint` | Contract wrappers read seqno and elector state. The chain checks every message built from them again |
+| `rtosctl/contracts/src/provider.rs::get_method` | `executed-by-endpoint` | Contract wrappers read seqno, and the wallet command reads elector state. The elections runner does not use it. The chain checks every message built from them again |
 | `rtosctl/contracts/src/provider.rs::balance` | `downloaded` | Balance for building messages. The chain checks them again |
 | `rtosctl/commands/src/commands/ton_http_api/get_config_param_cmd.rs::run` | `downloaded` | The command prints the endpoint's answer |
 | `rtosctl/commands/src/commands/rtosctl/utils.rs::fetch_network_max_factor` | `downloaded` | The parameter 17 cap for a command |

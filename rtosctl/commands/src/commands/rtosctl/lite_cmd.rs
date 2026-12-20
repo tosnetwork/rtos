@@ -11,14 +11,18 @@ use base64::Engine;
 use clap::{Args, Subcommand};
 use common::app_config::AppConfig;
 use control_client::{
-    client_adnl::{ControlClientAdnl, LiteAnswer},
+    client_adnl::{ControlClientAdnl, GET_METHOD_CONFIG_MODE, LiteAnswer},
     client_api::Account,
+};
+use rtos_api::ton::tvm::{
+    Number, StackEntry, numberdecimal::NumberDecimal, stackentry::StackEntryNumber,
 };
 use rtos_block::{BlockIdExt, GetRepresentationHash, ShardIdent, Transaction, UInt256};
 use secrets_vault::{
     crypto::factory::CryptoFactory, vault_block::BlockCryptoFactory,
     vault_builder::SecretVaultBuilder,
 };
+use service::elections::providers::{reference_stack_text, run_get_method_locally};
 use std::{
     path::{Path, PathBuf},
     str::FromStr,
@@ -94,6 +98,29 @@ enum LiteQuery {
         /// Write the exact answer bytes to this file
         #[arg(long)]
         raw: Option<PathBuf>,
+    },
+    /// A get-method of an account, run in this process over the account and
+    /// masterchain state proven to the block
+    GetMethod {
+        /// Trusted masterchain block: (workchain,shard,seqno):root_hash:file_hash
+        #[arg(long)]
+        block: String,
+        /// Account address, <workchain>:<hex>
+        #[arg(allow_hyphen_values = true)]
+        address: String,
+        /// Method name
+        method: String,
+        /// Integer arguments, decimal or 0x-prefixed hexadecimal, pushed in order
+        #[arg(allow_hyphen_values = true)]
+        args: Vec<String>,
+        /// Write the exact account and configuration answers to
+        /// <prefix>.account.bin and <prefix>.config.bin
+        #[arg(long)]
+        raw: Option<PathBuf>,
+        /// Configuration query mode; the default asks for every part of the
+        /// state a get-method context reads
+        #[arg(long, default_value_t = GET_METHOD_CONFIG_MODE)]
+        config_mode: i32,
     },
     /// Configuration parameters at the block, checked against its proofs
     Config {
@@ -178,6 +205,14 @@ fn transaction_json(
     }))
 }
 
+/// A get-method argument: an integer in decimal or 0x-prefixed hexadecimal,
+/// in the decimal entry form the contract wrappers pass.
+fn number_entry(text: &str) -> StackEntry {
+    StackEntry::Tvm_StackEntryNumber(StackEntryNumber {
+        number: Number::Tvm_NumberDecimal(NumberDecimal { number: text.to_string().into() }),
+    })
+}
+
 fn keep_raw<T>(answer: &LiteAnswer<T>, path: Option<&Path>) -> anyhow::Result<()> {
     if let Some(path) = path {
         std::fs::write(path, &answer.raw)
@@ -259,6 +294,45 @@ impl LiteCmd {
                     "transactions": list,
                     "level": answer.value.level().to_string(),
                     "answer_bytes": answer.raw.len(),
+                })
+            }
+            LiteQuery::GetMethod { block, address, method, args, raw, config_mode } => {
+                let reference = parse_block_id(block)?;
+                let stack = args.iter().map(|arg| number_entry(arg)).collect::<Vec<_>>();
+                let (state, answers) =
+                    client.get_method_state_at(&reference, address, *config_mode).await?;
+                if let Some(prefix) = raw {
+                    let with = |suffix: &str| {
+                        let mut name = prefix.clone().into_os_string();
+                        name.push(suffix);
+                        PathBuf::from(name)
+                    };
+                    for (suffix, bytes) in
+                        [(".account.bin", &answers.account), (".config.bin", &answers.config)]
+                    {
+                        let path = with(suffix);
+                        std::fs::write(&path, bytes).with_context(|| {
+                            format!("cannot write the answer bytes to {}", path.display())
+                        })?;
+                    }
+                }
+                let level = state.level().to_string();
+                let state = state.value();
+                let run = run_get_method_locally(state, method, stack)?;
+                serde_json::json!({
+                    "reference": block_text(&reference),
+                    "address": address,
+                    "method": method,
+                    "args": args,
+                    "level": level,
+                    "executed": "executed-locally",
+                    "config_mode": config_mode,
+                    "gen_utime": state.gen_utime,
+                    "gen_lt": state.gen_lt,
+                    "exit_code": run.exit_code,
+                    "gas_used": run.gas_used,
+                    "result": reference_stack_text(&run.items),
+                    "answer_bytes": answers.account.len() + answers.config.len(),
                 })
             }
             LiteQuery::Config { block, params, raw } => {
