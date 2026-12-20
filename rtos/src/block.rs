@@ -739,6 +739,88 @@ pub fn visit_prev_blocks_info(custom: &McStateExtra, ss: &ShardStateUnsplit) -> 
     Ok(())
 }
 
+/// The header proof the reference lite server returns for getBlockHeader
+/// and lookupBlock (`LiteQuery::continue_getBlockHeader`). It loads the block
+/// root and its BlockInfo and visits the whole master_ref, prev_ref and
+/// prev_vert_ref subtrees, which are exactly the BlockInfo cell's references.
+/// Mode bit 1 loads the state update, bit 2 visits the value flow, bit 16
+/// loads BlockExtra with the root cells of its three dictionaries and, in
+/// the masterchain, McBlockExtra with its `^[...]` cell; there bit 32 visits the shard hashes and bit 64 the previous block
+/// signatures. A cell is loaded only where the reference loads it, so every
+/// other cell is a pruned branch of the proof.
+pub fn lite_header_proof(block_root: &Cell, masterchain: bool, mode: i32) -> Result<MerkleProof> {
+    fn visit_all(cell: &Cell, depth: usize) -> Result<()> {
+        // The visited subtrees are block links, a value flow, a shard
+        // hash tree and a 16-bit signature dictionary: all far shallower.
+        if depth > 2048 {
+            fail!("cell tree is deeper than allowed");
+        }
+        let _ = cell.data();
+        for i in 0..cell.references_count() {
+            visit_all(&cell.reference(i)?, depth.saturating_add(1))?;
+        }
+        Ok(())
+    }
+    fn bit(cell: &Cell, index: usize) -> Result<bool> {
+        let byte = cell.data().get(index / 8).ok_or_else(|| error!("cell is too short"))?;
+        Ok(byte & (0x80 >> (index % 8)) != 0)
+    }
+    let usage = UsageTree::with_root(block_root.clone());
+    let root = usage.root_cell();
+    if root.references_count() != 4 {
+        fail!("cannot unpack block header");
+    }
+    let info = root.reference(0)?;
+    let _ = info.data();
+    for i in 0..info.references_count() {
+        visit_all(&info.reference(i)?, 0)?;
+    }
+    if mode & 1 != 0 {
+        let update = root.reference(2)?;
+        let _ = update.data();
+        if update.cell_type() != rtos_block::CellType::MerkleUpdate {
+            fail!("invalid Merkle update in block");
+        }
+    }
+    if mode & 2 != 0 {
+        visit_all(&root.reference(1)?, 0)?;
+    }
+    if mode & 16 != 0 {
+        let extra = root.reference(3)?;
+        let _ = extra.data();
+        // Unpacking BlockExtra also loads the root cells of in_msg_descr,
+        // out_msg_descr and account_blocks (each a HashmapAugE), not their
+        // subtrees.
+        for i in 0..3 {
+            let _ = extra.reference(i)?.data();
+        }
+        if masterchain {
+            // BlockExtra keeps `custom:(Maybe ^McBlockExtra)` as its fourth reference.
+            if extra.references_count() != 4 {
+                fail!("cannot unpack McBlockExtra in block");
+            }
+            let mc_extra = extra.reference(3)?;
+            // masterchain_block_extra#cca5 key_block:(## 1) shard_hashes:ShardHashes ...
+            let key_block = bit(&mc_extra, 16)?;
+            let shard_hashes = bit(&mc_extra, 17)?;
+            let refs = mc_extra.references_count();
+            // The `^[...]` cell precedes the key block's configuration reference.
+            let aux_index = refs
+                .checked_sub(1 + usize::from(key_block))
+                .ok_or_else(|| error!("cannot unpack McBlockExtra in block"))?;
+            let aux = mc_extra.reference(aux_index)?;
+            let _ = aux.data();
+            if mode & 32 != 0 && shard_hashes {
+                visit_all(&mc_extra.reference(0)?, 0)?;
+            }
+            if mode & 64 != 0 && bit(&aux, 0)? {
+                visit_all(&aux.reference(0)?, 0)?;
+            }
+        }
+    }
+    MerkleProof::create_by_usage_tree(block_root, &usage)
+}
+
 pub fn header_proof(block_root: &Cell, kind: HeaderProofKind) -> Result<MerkleProof> {
     let usage = UsageTree::with_params(block_root.clone(), true);
     let blk = Block::construct_from_cell(usage.root_cell())?;

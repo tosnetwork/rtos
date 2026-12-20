@@ -297,6 +297,11 @@ impl ShardIdent {
     }
 
     pub fn with_tagged_prefix(workchain_id: i32, shard_prefix_tagged: u64) -> Result<Self> {
+        // A tagged prefix always carries its tag bit; zero names no shard and
+        // would make every key derivation (prefix length 64) fail.
+        if shard_prefix_tagged == 0 {
+            fail!(BlockError::InvalidArg("Shard prefix 0 carries no tag bit".to_string()))
+        }
         if (shard_prefix_tagged & (!0 >> (MAX_SPLIT_DEPTH + 1))) != 0 {
             fail!(BlockError::InvalidArg(format!(
                 "Shard prefix {:16X} cannot be longer than {}",

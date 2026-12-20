@@ -53,12 +53,19 @@ impl PropagationConfig {
     }
 }
 
-/// Whether a workchain's full-node overlays use Plumtree: the reference full
-/// node reads enable_plumtree_broadcast of the workchain's configuration, which
-/// holds for protocol 2 and newer, including a version this build would refuse
-/// to validate with.
-fn full_node_plumtree_enabled(config: Option<&rtos_block::SimplexConfig>) -> bool {
-    config.is_some_and(|config| u32::from(config.protocol_version) >= 2)
+/// Whether a workchain's full-node overlays use Plumtree. The pinned T0
+/// reference full node enables Plumtree on its public and fast-sync overlays
+/// for every protocol version (`FullNodeImpl::update_shard_actor` and
+/// `FullNodeFastSyncOverlays` pass a constant `true`), and sends block
+/// candidates and finality there only as Plumtree broadcasts. Any other wire
+/// profile keeps the per-protocol rule: protocol 2 and newer, including a
+/// version this build would refuse to validate with.
+fn full_node_plumtree_enabled(
+    profile: WireProfile,
+    config: Option<&rtos_block::SimplexConfig>,
+) -> bool {
+    profile == WireProfile::T0
+        || config.is_some_and(|config| u32::from(config.protocol_version) >= 2)
 }
 
 impl FullNodeOverlaysRouter {
@@ -70,9 +77,11 @@ impl FullNodeOverlaysRouter {
         signer: Option<&Arc<dyn KeyOption>>,
         binding: &FastSyncRefreshBinding,
     ) -> Result<()> {
-        let mc = full_node_plumtree_enabled(config.get_mc_simplex_config()?.as_ref());
-        let shard = full_node_plumtree_enabled(config.get_shard_simplex_config()?.as_ref());
-        if (mc || shard) && self.network.context().stack.overlay.wire_profile() != WireProfile::T0 {
+        let profile = self.network.context().stack.overlay.wire_profile();
+        let mc = full_node_plumtree_enabled(profile, config.get_mc_simplex_config()?.as_ref());
+        let shard =
+            full_node_plumtree_enabled(profile, config.get_shard_simplex_config()?.as_ref());
+        if (mc || shard) && profile != WireProfile::T0 {
             rtos_block::fail!("v2 full-node propagation requires the pinned T0 wire profile");
         }
         let sets =
@@ -302,7 +311,10 @@ impl FullNodeOverlaysRouter {
             Err(error) => return failed_selected(kind, targets, destination, error),
         };
         let mut outcome = PropagationOutcome::default();
-        let plumtree = protocol.enable_plumtree_broadcast();
+        // The carrier follows the overlay, not the session: see
+        // full_node_plumtree_enabled.
+        let plumtree = self.network.context().stack.overlay.wire_profile() == WireProfile::T0
+            || protocol.enable_plumtree_broadcast();
         let tagged = TaggedByteSlice {
             object: bytes,
             #[cfg(feature = "telemetry")]
@@ -1269,6 +1281,26 @@ mod tests {
         assert!(pq_finality_wire(&approval).is_err());
     }
 
+    /// The reference full node (298be03e) passes a constant `true` for
+    /// enable_plumtree_broadcast to its public and fast-sync overlays, so a
+    /// T0 node runs them with Plumtree whatever the session protocol. A
+    /// native node at protocol 0 or 1 sends block candidates and finality to
+    /// them only as Plumtree broadcasts.
+    #[test]
+    fn full_node_overlays_run_plumtree_for_every_t0_protocol() {
+        let config =
+            |protocol_version| rtos_block::SimplexConfig { protocol_version, ..Default::default() };
+        assert!(full_node_plumtree_enabled(WireProfile::T0, None));
+        for protocol in 0..=3 {
+            assert!(full_node_plumtree_enabled(WireProfile::T0, Some(&config(protocol))));
+            assert_eq!(
+                full_node_plumtree_enabled(WireProfile::Legacy, Some(&config(protocol))),
+                protocol >= 2
+            );
+        }
+        assert!(!full_node_plumtree_enabled(WireProfile::Legacy, None));
+    }
+
     /// The fast-sync member flags against the reference fast-sync overlays: a
     /// receiving non-member, a validator member under Plumtree, and members
     /// without Plumtree in the masterchain and in a shard overlay.
@@ -1489,16 +1521,13 @@ mod configuration_tests {
                         .await;
                     // An isolated overlay has no eligible receiver: with
                     // Plumtree active that is a completed no-op, as in the
-                    // reference; without it the transport is disabled.
-                    if protocol >= 2 {
-                        assert_eq!(
-                            sent.expect("typed protocol must activate the actual transport"),
-                            PlumtreePublication::NoEligibleReceiver
-                        );
-                    } else {
-                        let error = sent.expect_err("Plumtree is disabled").to_string();
-                        assert!(error.contains("disabled"), "{error}");
-                    }
+                    // reference. The T0 full-node overlays run Plumtree for
+                    // every protocol version, as the reference ones do.
+                    assert_eq!(
+                        sent.expect("full-node overlays must activate the actual transport"),
+                        PlumtreePublication::NoEligibleReceiver,
+                        "protocol {protocol}"
+                    );
                 }
                 if protocol == 2 && binding_mode == 0 {
                     let other = bootstrap
