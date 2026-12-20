@@ -793,7 +793,8 @@ pub fn visit_prev_blocks_info(custom: &McStateExtra, ss: &ShardStateUnsplit) -> 
 /// root and its BlockInfo and visits the whole master_ref, prev_ref and
 /// prev_vert_ref subtrees, which are exactly the BlockInfo cell's references.
 /// Mode bit 1 loads the state update, bit 2 visits the value flow, bit 16
-/// loads BlockExtra and, in the masterchain, McBlockExtra with its `^[...]` cell; there bit 32 visits the shard hashes and bit 64 the previous block
+/// loads BlockExtra and, in the masterchain, McBlockExtra with its `^[...]`
+/// cell; there bit 32 visits the shard hashes and bit 64 the previous block
 /// signatures. A cell is loaded only where the reference loads it, so every
 /// other cell is a pruned branch of the proof.
 pub fn lite_header_proof(block_root: &Cell, masterchain: bool, mode: i32) -> Result<MerkleProof> {
