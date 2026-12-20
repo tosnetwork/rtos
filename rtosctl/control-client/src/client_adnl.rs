@@ -674,6 +674,184 @@ impl ControlClientAdnl {
         let _: ton::lite_server::SendMsgStatus = self.lite_query(&query).await?;
         Ok(())
     }
+
+    /// What a get-method of the account at `address` needs, bound by proofs
+    /// to the node's newest masterchain block. That block is the node's own
+    /// claim, so the value carries [`AnchorTrust::EndpointReported`].
+    pub async fn get_method_state(
+        &mut self,
+        address: &str,
+    ) -> anyhow::Result<Leveled<GetMethodState>> {
+        let reference = self.endpoint_reference().await?;
+        let (state, _) = self
+            .query_get_method_state(
+                &reference,
+                address,
+                GET_METHOD_CONFIG_MODE,
+                AnchorTrust::EndpointReported,
+            )
+            .await?;
+        Ok(state)
+    }
+
+    /// What a get-method of the account at `address` needs, bound by proofs
+    /// to `reference`, which the caller already trusts, together with the
+    /// exact answers the node sent. `config_mode` is the configuration query
+    /// mode, normally [`GET_METHOD_CONFIG_MODE`]; a mode that leaves out part
+    /// of the get-method context gives a state the method cannot run on.
+    pub async fn get_method_state_at(
+        &mut self,
+        reference: &BlockIdExt,
+        address: &str,
+        config_mode: i32,
+    ) -> anyhow::Result<(Leveled<GetMethodState>, GetMethodRaw)> {
+        self.query_get_method_state(reference, address, config_mode, AnchorTrust::CallerTrusted)
+            .await
+    }
+
+    async fn query_get_method_state(
+        &mut self,
+        reference: &BlockIdExt,
+        address: &str,
+        config_mode: i32,
+        trust: AnchorTrust,
+    ) -> anyhow::Result<(Leveled<GetMethodState>, GetMethodRaw)> {
+        let ((address, account), account_raw) =
+            self.query_account_state(reference, address).await?;
+        let query =
+            ton::rpc::lite_server::GetConfigAll { mode: config_mode, id: reference.clone() };
+        let (config, config_raw): (ton::lite_server::ConfigInfo, _) =
+            self.lite_query_raw(&query).await?;
+        let value =
+            checked(get_method_state_from_answers(&address, reference, &account, &config.only()))?;
+        Ok((
+            Leveled::proven(value, Anchor::Block(reference.clone()), trust),
+            GetMethodRaw { account: account_raw, config: config_raw },
+        ))
+    }
+}
+
+/// The configuration query mode of [`ControlClientAdnl::get_method_state`]:
+/// the libraries root (2), the previous-block history (128) and the
+/// capabilities (512), on top of the whole configuration `getConfigAll`
+/// always proves. These are the parts of the masterchain state a get-method
+/// context reads, as the reference lite server extracts them for its own
+/// get-method runs.
+pub const GET_METHOD_CONFIG_MODE: i32 = 0x2 | 0x80 | 0x200;
+
+/// The inputs of a get-method, every one bound by proofs to `reference`.
+#[derive(Debug, Clone)]
+pub struct GetMethodState {
+    /// The masterchain block the proofs bind to.
+    pub reference: BlockIdExt,
+    /// The account's complete state: the answer's account cell, whose hash
+    /// the account proof fixes.
+    pub account: rtos_block::Account,
+    /// The root of the masterchain state of `reference`, a virtual cell over
+    /// the configuration proof. Only what the proof holds can be read: a
+    /// pruned subtree, such as history the node left out, fails on access.
+    pub mc_state: Cell,
+    /// Creation time and logical time of the proven state.
+    pub gen_utime: u32,
+    pub gen_lt: u64,
+}
+
+/// The two answers a [`GetMethodState`] is read from, as the node sent them
+/// in the network wire profile, so that another verifier can check the same
+/// replies.
+#[derive(Debug, Clone)]
+pub struct GetMethodRaw {
+    pub account: Vec<u8>,
+    pub config: Vec<u8>,
+}
+
+fn lite_answer<A: rtos_api::AnyBoxedSerialize>(raw: &[u8], what: &str) -> anyhow::Result<A> {
+    let object = WireProfile::T0.deserialize(raw)?;
+    let object = match object.downcast::<ton::lite_server::Error>() {
+        Ok(error) => {
+            let error = error.only();
+            anyhow::bail!("the {what} answer is an error: {} {}", error.code, error.message)
+        }
+        Err(object) => object,
+    };
+    downcast::<A>(object)
+}
+
+/// A [`GetMethodState`] from the exact answers of a node to the account and
+/// configuration queries [`ControlClientAdnl::get_method_state_at`] sends,
+/// checked as on receipt. `trust` states why the caller trusts `reference`.
+pub fn get_method_state_from_raw(
+    reference: &BlockIdExt,
+    address: &str,
+    account_raw: &[u8],
+    config_raw: &[u8],
+    trust: AnchorTrust,
+) -> anyhow::Result<Leveled<GetMethodState>> {
+    let address = MsgAddressInt::from_str(address)
+        .map_err(|e| anyhow::anyhow!("bad account address {address}: {e}"))?;
+    let account: ton::lite_server::AccountState = lite_answer(account_raw, "account state")?;
+    let config: ton::lite_server::ConfigInfo = lite_answer(config_raw, "configuration")?;
+    let value = checked(get_method_state_from_answers(
+        &address,
+        reference,
+        &account.only(),
+        &config.only(),
+    ))?;
+    Ok(Leveled::proven(value, Anchor::Block(reference.clone()), trust))
+}
+
+/// The get-method inputs two answers prove for `reference`: the account from
+/// its account proof, and the masterchain state from the configuration proof
+/// bound to the same block. The account must exist in the proven state; its
+/// absence is proven, but no get-method can run on it.
+fn get_method_state_from_answers(
+    address: &MsgAddressInt,
+    reference: &BlockIdExt,
+    account: &ton::lite_server::accountstate::AccountState,
+    config: &ton::lite_server::configinfo::ConfigInfo,
+) -> anyhow::Result<GetMethodState> {
+    let account = match account_from_lite_state(address, reference, account)? {
+        Account::Nonexist => {
+            anyhow::bail!("the proven state of {reference} holds no account {address}")
+        }
+        Account::ShardAccountState(state) => {
+            rtos_block::Account::construct_from_bytes(&state.data)?
+        }
+    };
+    anyhow::ensure!(
+        &config.id == reference,
+        "the configuration answer is for block {}, not the requested {reference}",
+        config.id
+    );
+    let state_proof = if config.state_proof.is_empty() {
+        None
+    } else {
+        Some(rtos_block::read_single_root_boc(&config.state_proof)?)
+    };
+    let state_hash = proven_state_hash(reference, state_proof.as_ref())?;
+    if config.config_proof.is_empty() {
+        return Err(unauthenticatable("the answer carries no configuration proof"));
+    }
+    let proof = rtos_block::MerkleProof::construct_from_cell(rtos_block::read_single_root_boc(
+        &config.config_proof,
+    )?)?;
+    anyhow::ensure!(
+        proof.hash == state_hash,
+        "the configuration proof is not a proof of the state of {reference}"
+    );
+    let mc_state = proof.proof.virtualize(1);
+    let state = rtos_block::ShardStateUnsplit::construct_from_cell(mc_state.clone())?;
+    anyhow::ensure!(
+        state.shard().is_masterchain() && state.seq_no() == reference.seq_no(),
+        "the proven state is not the masterchain state of {reference}"
+    );
+    Ok(GetMethodState {
+        reference: reference.clone(),
+        account,
+        mc_state,
+        gen_utime: state.gen_time(),
+        gen_lt: state.gen_lt(),
+    })
 }
 
 /// The account an answer proves for `reference`, at the proven level with

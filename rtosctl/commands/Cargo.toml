@@ -22,6 +22,7 @@ control-client = { path = "../control-client" }
 rtos-http-api-client = { path = "../rtos-http-api-client" }
 adnl = { features = ["client"], path = "../../adnl" }
 rtos_block = { path = "../../block" }
+rtos_api = { path = "../../tl/rtos_api" }
 contracts = { path = "../contracts" }
 rtos_block_json = { version = "0.9.41", path = "../../block-json" }
 service = { path = "../service" }

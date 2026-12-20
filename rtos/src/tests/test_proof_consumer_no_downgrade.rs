@@ -10,6 +10,11 @@
 //!   `unwrap_or*`, `or_else`, `map_or*` or by matching on the result;
 //! - nothing reaches the JSON-RPC (T2) client or accepts an unproven value, so
 //!   a failed proof cannot be filled from an endpoint's bare answer.
+//!
+//! The elections runner is a listed consumer as a whole: its task and runner
+//! files must not reach the JSON-RPC path either, and the task must read the
+//! elector through the proven provider, whose get-methods run locally over
+//! proven state.
 
 use crate::merkle_consumer_ledger_tests::{production_lines, source_files, workspace_root};
 use std::collections::BTreeSet;
@@ -110,6 +115,23 @@ fn violations(files: &[(String, String)], doc: &str) -> Vec<String> {
             }
         }
     }
+    for path in ELECTIONS_RUNNER {
+        let Some((_, text)) = files.iter().find(|(p, _)| p == path) else {
+            out.push(format!("{path}: elections runner file not found"));
+            continue;
+        };
+        for line in production_lines(text) {
+            for path_token in downgrade_paths() {
+                if code(&line).contains(path_token.as_str()) {
+                    out.push(format!("{path}: elections runner reaches {path_token}"));
+                }
+            }
+        }
+    }
+    let task = files.iter().find(|(p, _)| p == ELECTION_TASK).map(|(_, t)| t.as_str());
+    if !task.is_some_and(|text| text.contains("ProvenContractProvider::new(")) {
+        out.push(format!("{ELECTION_TASK}: the elector is not read through the proven provider"));
+    }
     let documented = documented_consumers(doc);
     if documented != consumers {
         out.push(format!(
@@ -137,7 +159,8 @@ fn proof_consumers_never_downgrade() {
     let files = rtosctl_sources();
     assert!(files.len() > 100, "scan found only {} files", files.len());
     let consumers = documented_consumers(DOC);
-    assert_eq!(consumers.len(), 2, "{consumers:?}");
+    assert_eq!(consumers.len(), 3, "{consumers:?}");
+    assert!(consumers.contains(PROVEN_ELECTOR), "{consumers:?}");
     let problems = violations(&files, DOC);
     assert!(problems.is_empty(), "proof consumers:\n{}", problems.join("\n"));
 }
@@ -153,6 +176,9 @@ fn mutate(files: &mut [(String, String)], path: &str, from: &str, to: &str) {
 
 const ELECTIONS: &str = "rtosctl/service/src/elections/providers/default.rs";
 const VOTING: &str = "rtosctl/service/src/voting/voting_provider.rs";
+const PROVEN_ELECTOR: &str = "rtosctl/service/src/elections/providers/proven_elector.rs";
+const ELECTION_TASK: &str = "rtosctl/service/src/elections/election_task.rs";
+const ELECTIONS_RUNNER: [&str; 2] = [ELECTION_TASK, "rtosctl/service/src/elections/runner.rs"];
 
 /// Red control: a missing proof turned into `None`.
 #[test]
@@ -193,4 +219,48 @@ fn guard_catches_an_unlisted_consumer() {
     ));
     let problems = violations(&files, DOC);
     assert!(problems.iter().any(|p| p.contains("documented consumers")), "{problems:?}");
+}
+
+/// Red control: the elections runner reads the elector through the JSON-RPC
+/// endpoint's execution again.
+#[test]
+fn guard_catches_an_elector_read_through_json_rpc() {
+    let mut files = rtosctl_sources();
+    let unproven = ["contract_", "provider!(runtime_cfg.rpc_client())"].concat();
+    mutate(
+        &mut files,
+        ELECTION_TASK,
+        "Arc::new(ProvenContractProvider::new(elector_nodes)?)",
+        &unproven,
+    );
+    let problems = violations(&files, DOC);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.starts_with(ELECTION_TASK) && p.contains("elections runner reaches")),
+        "{problems:?}"
+    );
+    assert!(
+        problems.iter().any(|p| p.contains("not read through the proven provider")),
+        "{problems:?}"
+    );
+}
+
+/// Red control: the proven elector provider fills a failed proof from the
+/// endpoint's unproven account answer.
+#[test]
+fn guard_catches_a_swallowed_elector_proof() {
+    let mut files = rtosctl_sources();
+    mutate(
+        &mut files,
+        PROVEN_ELECTOR,
+        "client.get_method_state(address).await?.require_proof()?",
+        "client.get_method_state(address).await?.require_proof().unwrap_or_else(|_| todo())",
+    );
+    let problems = violations(&files, DOC);
+    assert!(
+        problems.iter().any(|p| p.starts_with(PROVEN_ELECTOR) && p.contains("not propagated")),
+        "{problems:?}"
+    );
+    assert!(problems.iter().any(|p| p.contains("swallows a failed proof")), "{problems:?}");
 }

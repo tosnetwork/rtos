@@ -8,28 +8,27 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::{
-    block::{get_block_proof, get_last_liteserver_state_block, get_shard_block_proof, BlockStuff},
+    block::{get_last_liteserver_state_block, get_shard_block_proof, BlockStuff},
     rpc_server::{
         serializers::{
-            serialize_block_id, serialize_cell_opt, serialize_shard_account, serialize_stack,
-            serialize_stack_std, serialize_transaction, serialize_uint256, RPCStackEntry,
+            serialize_block_id, serialize_shard_account, serialize_uint256, RPCStackEntry,
             RPCStackEntryStd,
         },
         token::{
             parse_jetton_master_data, parse_jetton_wallet_data, parse_nft_collection,
             parse_nft_item_data,
         },
-        ApiError, Ctx, JsonResult, RpcRegistryBuilder, UPSTREAM_TESTNET_GLOBAL_ID,
+        ApiError, Ctx, JsonResult, RpcRegistryBuilder,
     },
     shard_states_keeper::PinnedShardStateGuard,
 };
-use rtos_api::ton::{lite_server::BlockLink, tvm::StackEntry, Bool};
+use rtos_api::ton::tvm::StackEntry;
 use rtos_block::{
     address_crc, base64_decode, base64_decode_url_safe, base64_encode, base64_encode_url_safe,
     error, fail, read_single_root_boc, ton_method_id, write_boc, Account, AccountIdPrefixFull,
     AccountStatus, Block, BlockIdExt, BlockSignaturesVariant, Cell, Coins, CryptoSignaturePair,
-    Deserializable, ExtBlkRef, ExternalInboundMessageHeader, HashmapAugType, HashmapE, HashmapType,
-    KeyExtBlkRef, LibDescr, Message, MsgAddressInt, Result, Serializable, ShardAccount, ShardIdent,
+    Deserializable, ExtBlkRef, ExternalInboundMessageHeader, HashmapAugType, HashmapType,
+    KeyExtBlkRef, Message, MsgAddressInt, Result, Serializable, ShardAccount, ShardIdent,
     SliceData, StateInit, StorageUsageCalc, Transaction, TransactionDescr, UInt256, UnixTime,
     ADDR_FORMAT_BOUNCE, ADDR_FORMAT_TESTNET, ADDR_FORMAT_URL_SAFE,
 };
@@ -45,7 +44,6 @@ pub(crate) fn register(registry: &mut RpcRegistryBuilder) {
     // -- [ accounts ] --
     registry.add_jsonrpc("getAddressInformation", get_address_information, true);
     registry.add_jsonrpc("getExtendedAddressInformation", get_extended_address_information, true);
-    registry.add_jsonrpc("getShardAccountCell", get_shard_account_cell, true);
     registry.add_jsonrpc("getWalletInformation", get_wallet_information, true);
     registry.add_jsonrpc("getTransactions", get_transactions, true);
     registry.add_jsonrpc("getTransactionsStd", get_transactions_std, true);
@@ -70,10 +68,9 @@ pub(crate) fn register(registry: &mut RpcRegistryBuilder) {
     registry.add_jsonrpc("getBlockHeader", get_block_header, true);
     registry.add_jsonrpc("getBlock", get_block, true);
     registry.add_jsonrpc("getOutMsgQueueSize", get_out_msg_queue_size, true);
-    registry.add_jsonrpc("getOutMsgQueueSizes", get_out_msg_queue_sizes, true);
 
     // -- [ transactions ] --
-    registry.add_jsonrpc("tryLocateTx", try_locate_result_tx, true);
+    registry.add_jsonrpc("tryLocateTx", try_locate_tx, true);
     registry.add_jsonrpc("tryLocateResultTx", try_locate_result_tx, true);
     registry.add_jsonrpc("tryLocateSourceTx", try_locate_source_tx, true);
 
@@ -81,7 +78,6 @@ pub(crate) fn register(registry: &mut RpcRegistryBuilder) {
     registry.add_jsonrpc("getConfigParam", get_config_param, true);
     registry.add_jsonrpc("getConfigAll", get_config_all, true);
     registry.add_jsonrpc("getLibraries", get_libraries, true);
-    registry.add_jsonrpc("getLibrariesExt", get_libraries_ext, true);
 
     // -- [ run method ] --
     registry.add_jsonrpc("runGetMethod", run_get_method, false);
@@ -90,12 +86,9 @@ pub(crate) fn register(registry: &mut RpcRegistryBuilder) {
     // -- [ send ] --
     registry.add_jsonrpc("sendBoc", send_boc, false);
     registry.add_jsonrpc("sendBocReturnHash", send_boc_return_hash, false);
+    registry.add_jsonrpc("sendBocReturnHashNoError", send_boc_return_hash_no_error, false);
     registry.add_jsonrpc("sendQuery", send_query, false);
     registry.add_jsonrpc("estimateFee", estimate_fee, false);
-
-    // Node-specific JSON-RPC extensions
-    registry.add_jsonrpc("getAccount", get_account, true);
-    registry.add_jsonrpc("_stack", run_stack_test, false);
 }
 
 fn read_single_root_boc_with_bytes_from_base64(boc: &str, param: &str) -> Result<(Cell, Vec<u8>)> {
@@ -173,10 +166,6 @@ impl AccountContext {
     fn last_transaction(&self) -> (u64, UInt256) {
         (self.shard_account.last_trans_lt(), self.shard_account.last_trans_hash().clone())
     }
-
-    fn is_testnet(&self) -> Result<bool> {
-        Ok(self.mc_state.state().state()?.global_id() == UPSTREAM_TESTNET_GLOBAL_ID)
-    }
 }
 
 const MAX_TRANSACTION_COUNT: u32 = 16;
@@ -249,7 +238,6 @@ async fn get_transactions_impl(
         }
     };
     let acc_ctx = AccountContext::with_address(&ctx, &p.address, None).await?;
-    let is_testnet = acc_ctx.is_testnet()?;
     let workchain_id = acc_ctx.address.workchain_id();
     let account_id = acc_ctx.address.address();
     let mut remaining = p.limit.unwrap_or(10).min(MAX_TRANSACTION_COUNT);
@@ -260,13 +248,6 @@ async fn get_transactions_impl(
     };
 
     let mut export = Vec::new();
-    let addr_mode = if is_testnet {
-        ADDR_FORMAT_BOUNCE | ADDR_FORMAT_URL_SAFE | ADDR_FORMAT_TESTNET
-    } else {
-        ADDR_FORMAT_BOUNCE | ADDR_FORMAT_URL_SAFE
-    };
-    let account_address = acc_ctx.address.to_string_custom(addr_mode)?;
-    let raw_account = acc_ctx.address.to_string().to_uppercase();
 
     // prefix for index by lt
     let prefix = AccountIdPrefixFull::prefix(&acc_ctx.address)?;
@@ -329,18 +310,19 @@ async fn get_transactions_impl(
                 fail!("previous transaction time is not less than the current one")
             }
             found_any_in_this_block = true;
-            let (type_name, account) = match format {
-                TransactionsFormat::Ext => ("ext.transaction", Some(raw_account.as_str())),
-                TransactionsFormat::Std => ("raw.transaction", None),
-            };
-            export.push(serialize_transaction(
-                &tr,
-                tr_cell,
-                &account_address,
-                type_name,
-                account,
-                is_testnet,
-            )?);
+            let mut entry = serde_json::Map::new();
+            entry.insert("@type".into(), "raw.transaction".into());
+            if let TransactionsFormat::Ext = format {
+                entry.insert("block_id".into(), serialize_block_id(&block_id));
+            }
+            entry.insert("data".into(), base64_encode(write_boc(&tr_cell)?).into());
+            entry.insert("utime".into(), tr.now().into());
+            entry.insert(
+                "transaction_id".into(),
+                serialize_transaction_id(tr.logical_time(), tr_cell.repr_hash()),
+            );
+            insert_transaction_details(&mut entry, &tr)?;
+            export.push(serde_json::Value::Object(entry));
             let prev_lt = tr.prev_trans_lt();
             let prev_hash = tr.prev_trans_hash().clone();
             remaining -= 1;
@@ -378,14 +360,25 @@ fn serialize_transaction_id(lt: u64, hash: &UInt256) -> serde_json::Value {
 #[derive(Debug, serde::Deserialize)]
 struct NoParams {}
 
+/// The masterchain block the lite server serves, the second this server
+/// first saw it and the block's generation time.
 async fn get_consensus_block(_: NoParams, ctx: Ctx) -> JsonResult {
-    let Some(mc_block_id) = &ctx.engine.load_last_applied_mc_block_id()? else {
-        fail!("Cannot load load_last_applied_mc_block_id")
-    };
+    let served = crate::block::get_last_liteserver_state(&ctx.engine)
+        .await
+        .map_err(|e| error!("getConsensusBlock: {e}"))?;
+    let state = served.state();
+    let seqno = state.block_id().seq_no();
+    let last_block_utime = state.state()?.gen_time();
+    let timestamp = ctx
+        .consensus_clock
+        .lock()
+        .map_err(|_| error!("getConsensusBlock: clock lock poisoned"))?
+        .stamp(seqno, UnixTime::now());
     Ok(serde_json::json!({
         "@type": "ext.blocks.consensusBlock",
-        "consensus_block": mc_block_id.seq_no(),
-        "timestamp": UnixTime::now(),
+        "consensus_block": seqno,
+        "timestamp": timestamp,
+        "last_block_utime": last_block_utime,
     }))
 }
 
@@ -420,99 +413,63 @@ struct GetAddressInformationParams {
     seqno: Option<u32>,
 }
 
-async fn get_account(p: GetAddressInformationParams, ctx: Ctx) -> JsonResult {
-    let acc_ctx = AccountContext::with_address(&ctx, &p.address, p.seqno).await?;
-    let boc_bytes = write_boc(&acc_ctx.shard_account.account_cell())?;
-    Ok(serde_json::json!(base64_encode(&boc_bytes)))
-}
-
-async fn get_shard_account_cell(p: GetAddressInformationParams, ctx: Ctx) -> JsonResult {
-    let acc_ctx = AccountContext::with_address(&ctx, &p.address, p.seqno).await?;
-    let cell = acc_ctx.shard_account.write_to_new_cell()?.into_cell()?;
-    Ok(serde_json::json!({
-        "@type": "tvm.cell",
-        "bytes": base64_encode(write_boc(&cell)?),
-    }))
-}
-
 async fn get_extended_address_information(p: GetAddressInformationParams, ctx: Ctx) -> JsonResult {
     let acc_ctx = AccountContext::with_address(&ctx, &p.address, p.seqno).await?;
     let account = acc_ctx.read_account()?;
     let sync_utime = acc_ctx.acc_state.state().state()?.gen_time();
-
     let balance = account.balance().cloned().unwrap_or_default();
     let frozen_hash =
         account.frozen_hash().map_or(String::new(), |h| serialize_uint256(h).to_string());
-    let (account_state, revision) = extended_account_state(&ctx, &account, &frozen_hash)?;
-
-    let result = serde_json::json!({
-          "@type": "fullAccountState",
-          "address": {
+    // The reference writes the balance as a JSON number from its exact
+    // decimal, and the account state as raw code and data whatever the
+    // contract is.
+    let balance = serde_json::Number::from_str(&balance.coins.to_string())
+        .map_err(|e| error!("balance does not render as a number: {e}"))?;
+    let mut result = serde_json::json!({
+        "@type": "fullAccountState",
+        "address": {
             "@type": "accountAddress",
             "account_address": p.address,
-          },
-          "balance": balance.coins.to_string(),
-          "extra_currencies": [],
-          "last_transaction_id": serialize_shard_account(&acc_ctx.shard_account),
-          "block_id": serialize_block_id(&acc_ctx.mc_block_id),
-          "sync_utime": sync_utime,
-          "account_state": account_state,
-          "revision": revision,
+        },
+        "balance": balance,
+        "extra_currencies": [],
+        "last_transaction_id": serialize_shard_account(&acc_ctx.shard_account),
+        "block_id": serialize_block_id(&acc_ctx.mc_block_id),
+        "sync_utime": sync_utime,
+        "account_state": {
+            "@type": "raw.accountState",
+            "code": cell_boc_opt(account.code())?,
+            "data": cell_boc_opt(account.data())?,
+            "frozen_hash": frozen_hash,
+        },
+        "revision": 0,
     });
-
+    insert_storage_stat(&mut result, &account);
     Ok(result)
 }
 
-fn extended_account_state(
-    ctx: &Ctx,
-    account: &Account,
-    frozen_hash: &str,
-) -> Result<(serde_json::Value, u32)> {
-    if account.status() != AccountStatus::AccStateActive {
-        return Ok((
+/// A cell as the reference writes code and data: a bag of cells without a
+/// checksum, or an empty string for no cell.
+fn cell_boc_opt(cell: Option<&Cell>) -> Result<String> {
+    cell.map_or(Ok(String::new()), |cell| Ok(base64_encode(write_boc(cell)?)))
+}
+
+/// The storage-phase inputs the reference serves as `storage_stat` for an
+/// account that exists.
+fn insert_storage_stat(result: &mut serde_json::Value, account: &Account) {
+    let Some(info) = account.storage_info() else { return };
+    if let Some(object) = result.as_object_mut() {
+        object.insert(
+            "storage_stat".into(),
             serde_json::json!({
-                "@type": "uninited.accountState",
-                "frozen_hash": frozen_hash,
+                "@type": "storage.stat",
+                "used_cells": info.used().cells().to_string(),
+                "used_bits": info.used().bits().to_string(),
+                "last_paid": info.last_paid(),
+                "due_payment": account.due_payment().map(|due| due.to_string()),
             }),
-            0,
-        ));
+        );
     }
-
-    if let Some(code) = account.code() {
-        if let Some(info) = ctx
-            .wallet_library
-            .find_by_code(code)
-            .map_err(|err| error!("failed to detect wallet contract: {err}"))?
-        {
-            if let (Some(account_state), Some(data)) = (info.account_state_info(), account.data()) {
-                let mut state = info
-                    .extract(data)
-                    .map_err(|err| error!("failed to extract wallet data: {err}"))?;
-                state.insert(
-                    "@type".into(),
-                    serde_json::Value::String(account_state.tl_type.into()),
-                );
-                if let Some(wallet_id) = state.get("wallet_id").and_then(serde_json::Value::as_u64)
-                {
-                    state.insert(
-                        "wallet_id".into(),
-                        serde_json::Value::String(wallet_id.to_string()),
-                    );
-                }
-                return Ok((serde_json::Value::Object(state), account_state.revision));
-            }
-        }
-    }
-
-    Ok((
-        serde_json::json!({
-            "@type": "raw.accountState",
-            "code": serialize_cell_opt(account.code()),
-            "data": serialize_cell_opt(account.data()),
-            "frozen_hash": frozen_hash,
-        }),
-        0,
-    ))
 }
 
 async fn get_address_state(p: GetAddressInformationParams, ctx: Ctx) -> JsonResult {
@@ -525,91 +482,62 @@ async fn get_address_state(p: GetAddressInformationParams, ctx: Ctx) -> JsonResu
 async fn get_wallet_information(p: GetAddressInformationParams, ctx: Ctx) -> JsonResult {
     let acc_ctx = AccountContext::with_address(&ctx, &p.address, p.seqno).await?;
     let account = acc_ctx.read_account()?;
-
     let balance = account.balance().cloned().unwrap_or_default();
     let state = account_status(&account.status());
 
-    let mut result = serde_json::Map::new();
-    result
-        .insert("@type".into(), serde_json::Value::String("ext.accounts.walletInformation".into()));
-    result.insert("wallet".into(), serde_json::Value::Bool(false));
-    result.insert("balance".into(), serde_json::Value::String(balance.coins.to_string()));
-    result.insert("account_state".into(), serde_json::Value::String(state.into()));
-    result.insert("last_transaction_id".into(), serialize_shard_account(&acc_ctx.shard_account));
-
-    /*
-    {
-        "wallet": true,
-        "balance": "9645905685270316",
-        "account_state": "active",
-        "wallet_type": "wallet v3 r2",
-        "seqno": 160,
-        "last_transaction_id": {
-          "@type": "internal.transactionId",
-          "lt": "2963494000003",
-          "hash": "EQfSgyENDUidzQ7ZelQRUg2fmtxHhB96LBNWHWcSy5o="
-        },
-        "wallet_id": 42
-    }
-    */
-
+    // The reference names the wallet and reads its seqno; it reports no
+    // wallet id on this path.
+    let mut wallet_type = serde_json::Value::Null;
+    let mut seqno = serde_json::Value::Null;
     if let Some(code) = account.code() {
         if let Some(info) = ctx
             .wallet_library
             .find_by_code(code)
             .map_err(|err| error!("failed to detect wallet contract: {err}"))?
         {
-            result.insert("wallet".into(), serde_json::Value::Bool(true));
-            result.insert(
-                "wallet_type".into(),
-                serde_json::Value::String(info.wallet_type().to_string()),
-            );
-
+            wallet_type = serde_json::Value::String(info.wallet_type().to_string());
             if let Some(data) = account.data() {
-                let extracted = info
-                    .extract(data)
-                    .map_err(|err| error!("failed to extract wallet data: {err}"))?;
-                for (key, value) in extracted {
-                    result.insert(key, value);
+                if let Ok(mut extracted) = info.extract(data) {
+                    seqno = extracted.remove("seqno").unwrap_or_default();
                 }
             }
         }
     }
-
-    Ok(serde_json::Value::Object(result))
+    Ok(serde_json::json!({
+        "@type": "ext.accounts.walletInformation",
+        "wallet": !wallet_type.is_null(),
+        "balance": balance.coins.to_string(),
+        "account_state": state,
+        "last_transaction_id": serialize_shard_account(&acc_ctx.shard_account),
+        "observed_masterchain_block": serialize_block_id(&acc_ctx.mc_block_id),
+        "observed_shard_block": serialize_block_id(acc_ctx.acc_state.state().block_id()),
+        "wallet_type": wallet_type,
+        "seqno": seqno,
+        "wallet_id": null,
+    }))
 }
 
 async fn get_address_information(p: GetAddressInformationParams, ctx: Ctx) -> JsonResult {
     let acc_ctx = AccountContext::with_address(&ctx, &p.address, p.seqno).await?;
     let account = acc_ctx.read_account()?;
     let sync_utime = acc_ctx.acc_state.state().state()?.gen_time();
-    let mc_sync_utime = acc_ctx.mc_state.state().state()?.gen_time();
     let balance = account.balance().cloned().unwrap_or_default();
     let frozen_hash =
         account.frozen_hash().map_or(String::new(), |h| serialize_uint256(h).to_string());
     let state = account_status(&account.status());
-    let suspended = acc_ctx
-        .mc_state
-        .state()
-        .shard_state_extra()?
-        .config()
-        .suspended_address_list()?
-        .map(|list| list.is_address_suspended(&acc_ctx.address, mc_sync_utime))
-        .transpose()?
-        .unwrap_or(false);
-    let result = serde_json::json!({
+    let mut result = serde_json::json!({
         "@type": "raw.fullAccountState",
         "balance": balance.coins.to_string(),
-        "extra_currencies": [], // TODO: fill extra currencies
-        "code": serialize_cell_opt(account.code()),
-        "data": serialize_cell_opt(account.data()),
+        "code": cell_boc_opt(account.code())?,
+        "data": cell_boc_opt(account.data())?,
         "last_transaction_id": serialize_shard_account(&acc_ctx.shard_account),
         "block_id": serialize_block_id(&acc_ctx.mc_block_id),
-        "frozen_hash": frozen_hash,
         "sync_utime": sync_utime,
+        "extra_currencies": [],
         "state": state,
-        "suspended": suspended,
+        "frozen_hash": frozen_hash,
     });
+    insert_storage_stat(&mut result, &account);
     Ok(result)
 }
 
@@ -670,7 +598,9 @@ async fn run_get_method_impl(
     let gen_lt = acc_ctx.acc_state.state().state()?.gen_lt();
     let account = acc_ctx.shard_account.read_account()?;
     if account.status() != AccountStatus::AccStateActive {
-        return Ok(run_get_method_inactive_response(&acc_ctx, method_id, std_stack));
+        // The lite server answers an account without code with this exit
+        // code and no result stack (`LiteQuery::finish_runSmcMethod`).
+        return run_result_json(&acc_ctx.mc_block_id, INACTIVE_ACCOUNT_EXIT_CODE, &[], std_stack);
     }
     let result = rtos_vm::run_smc_method_with_block_id(
         &account,
@@ -680,55 +610,95 @@ async fn run_get_method_impl(
         stack,
         gen_utime,
         gen_lt,
-    )?
-    .into_run_result()?;
-    let stack =
-        if std_stack { serialize_stack_std(result.stack)? } else { serialize_stack(result.stack)? };
-
-    Ok(serialize_run_result(&acc_ctx, result.gas_used, result.exit_code, stack, std_stack))
+    )?;
+    run_result_json(&acc_ctx.mc_block_id, result.exit_code, &result.stack, std_stack)
 }
 
-fn run_get_method_inactive_response(
-    acc_ctx: &AccountContext,
-    method_id: u32,
-    std_stack: bool,
-) -> serde_json::Value {
-    let stack = if std_stack {
-        serde_json::json!([{
-            "@type": "tvm.stackEntryNumber",
-            "number": {
-                "@type": "tvm.numberDecimal",
-                "number": method_id.to_string(),
-            }
-        }])
-    } else {
-        serde_json::json!([["num", format!("0x{method_id:x}")]])
-    };
+/// The exit code the lite server answers a get-method of an account
+/// without code with.
+const INACTIVE_ACCOUNT_EXIT_CODE: i32 = -0x100;
 
-    serialize_run_result(acc_ctx, 0, -13, stack, std_stack)
-}
-
-/// Builds the `smc.runResult` JSON response shared by the active and inactive
-/// execution paths. The extended (non-std) format additionally carries
-/// `block_id` and `last_transaction_id`.
-fn serialize_run_result(
-    acc_ctx: &AccountContext,
-    gas_used: i64,
+/// The `smc.runResult` the reference answers from the lite server's
+/// runSmcMethod result: the lite answer carries no gas figure and no last
+/// transaction, so both are 0 and null, and `block_id` is the masterchain
+/// block the method ran against.
+fn run_result_json(
+    block_id: &BlockIdExt,
     exit_code: i32,
-    stack: serde_json::Value,
+    stack: &[rtos_vm::stack::StackItem],
     std_stack: bool,
-) -> serde_json::Value {
-    let mut response = serde_json::Map::new();
-    response.insert("@type".into(), serde_json::Value::String("smc.runResult".into()));
-    response.insert("gas_used".into(), serde_json::Value::from(gas_used));
-    response.insert("stack".into(), stack);
-    response.insert("exit_code".into(), serde_json::Value::from(exit_code));
-    if !std_stack {
-        response.insert("block_id".into(), serialize_block_id(&acc_ctx.mc_block_id));
-        response
-            .insert("last_transaction_id".into(), serialize_shard_account(&acc_ctx.shard_account));
-    }
-    serde_json::Value::Object(response)
+) -> JsonResult {
+    let stack = stack
+        .iter()
+        .map(|item| if std_stack { std_stack_entry(item) } else { legacy_stack_entry(item) })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(serde_json::json!({
+        "@type": "smc.runResult",
+        "gas_used": 0,
+        "stack": stack,
+        "exit_code": exit_code,
+        "last_transaction_id": null,
+        "block_id": serialize_block_id(block_id),
+    }))
+}
+
+/// A slice entry as the reference writes it: the slice's remaining bits and
+/// references as one cell, in a bag of cells.
+fn slice_boc(slice: &SliceData) -> Result<String> {
+    Ok(base64_encode(write_boc(&slice.clone().into_cell()?)?))
+}
+
+/// One result stack entry in the reference's legacy form: `["num","<dec>"]`,
+/// `["cell",{"bytes"}]`, `["slice",{"bytes"}]`, `["tuple",{"elements"}]`,
+/// `["null"]`, anything else `["unsupported"]`.
+fn legacy_stack_entry(item: &rtos_vm::stack::StackItem) -> JsonResult {
+    use rtos_vm::stack::StackItem;
+    Ok(match item {
+        StackItem::Integer(value) => serde_json::json!(["num", value.to_str()]),
+        StackItem::Cell(cell) => {
+            serde_json::json!(["cell", {"bytes": base64_encode(write_boc(cell)?)}])
+        }
+        StackItem::Slice(slice) => serde_json::json!(["slice", {"bytes": slice_boc(slice)?}]),
+        StackItem::Tuple(items) => serde_json::json!([
+            "tuple",
+            {"elements": items.iter().map(legacy_stack_entry).collect::<Result<Vec<_>>>()?}
+        ]),
+        StackItem::None => serde_json::json!(["null"]),
+        StackItem::Builder(_) | StackItem::AbsentCell | StackItem::Continuation(_) => {
+            serde_json::json!(["unsupported"])
+        }
+    })
+}
+
+/// One result stack entry in the reference's `tvm.stackEntry*` form; a null
+/// entry is unsupported there.
+fn std_stack_entry(item: &rtos_vm::stack::StackItem) -> JsonResult {
+    use rtos_vm::stack::StackItem;
+    Ok(match item {
+        StackItem::Integer(value) => serde_json::json!({
+            "@type": "tvm.stackEntryNumber",
+            "number": {"@type": "tvm.numberDecimal", "number": value.to_str()},
+        }),
+        StackItem::Cell(cell) => serde_json::json!({
+            "@type": "tvm.stackEntryCell",
+            "cell": {"@type": "tvm.cell", "bytes": base64_encode(write_boc(cell)?)},
+        }),
+        StackItem::Slice(slice) => serde_json::json!({
+            "@type": "tvm.stackEntrySlice",
+            "slice": {"@type": "tvm.slice", "bytes": slice_boc(slice)?},
+        }),
+        StackItem::Tuple(items) => serde_json::json!({
+            "@type": "tvm.stackEntryTuple",
+            "tuple": {
+                "@type": "tvm.tuple",
+                "elements": items.iter().map(std_stack_entry).collect::<Result<Vec<_>>>()?,
+            },
+        }),
+        StackItem::None
+        | StackItem::Builder(_)
+        | StackItem::AbsentCell
+        | StackItem::Continuation(_) => serde_json::json!({"@type": "tvm.stackEntryUnsupported"}),
+    })
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -757,50 +727,144 @@ impl IntOrStr {
     }
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct LookupBlockParams {
-    workchain: IntOrStr,
-    shard: IntOrStr,
-    lt: Option<u64>,
-    unixtime: Option<u32>,
-    seqno: Option<u32>,
+/// A block-selector parameter refusal worded as the reference words it.
+fn param_error(name: &str, expectation: &str) -> rtos_block::Error {
+    ApiError::InvalidArgument(format!("Invalid '{name}': {expectation}")).into()
 }
 
-async fn lookup_block(p: LookupBlockParams, ctx: Ctx) -> JsonResult {
-    let prefix = p.shard.as_i64()? as u64;
-    let prefix = AccountIdPrefixFull::workchain(p.workchain.as_i32()?, prefix);
-    let mut result = None;
-    if let Some(lt) = p.lt {
-        result = ctx.engine.lookup_block_by_lt(&prefix, lt).await?;
-    } else if let Some(seqno) = p.seqno {
-        result = ctx.engine.lookup_block_by_seqno(&prefix, seqno).await?;
-    } else if let Some(utime) = p.unixtime {
-        // get first - maybe need last?
-        ctx.engine
-            .lookup_blocks_by_utime(
-                &prefix,
-                utime,
-                Box::new(|block_id, data| {
-                    result = Some((block_id, data));
-                    Ok(false)
-                }),
-            )
-            .await?
-    } else {
-        fail!("at least one of lt, unixtime, seqno must be specified")
+/// A JSON integer in the signed 32-bit range; strings and fractions are not.
+fn json_i32(value: &serde_json::Value) -> Option<i32> {
+    value.as_i64().and_then(|value| i32::try_from(value).ok())
+}
+
+/// The `workchain` of a block selector: a required JSON integer.
+fn workchain_param(value: Option<&serde_json::Value>) -> Result<i32> {
+    let Some(value) = value else { return Err(param_error("workchain", "required")) };
+    json_i32(value).ok_or_else(|| {
+        param_error("workchain", "must be a JSON integer in the signed 32-bit range")
+    })
+}
+
+/// The `shard` of a block selector: a required string holding the signed
+/// decimal shard id, written canonically and not zero.
+fn shard_param(value: Option<&serde_json::Value>) -> Result<i64> {
+    let Some(value) = value else { return Err(param_error("shard", "required")) };
+    let Some(text) = value.as_str() else {
+        return Err(param_error("shard", "must be a string holding the signed decimal shard id"));
     };
-    let Some((block_id, _data)) = result else { fail!("no block found with specified parameters") };
-    Ok(serialize_block_id(&block_id))
+    match text.parse::<i64>() {
+        Ok(shard) if shard != 0 && shard.to_string() == text => Ok(shard),
+        _ => Err(param_error(
+            "shard",
+            "must be the signed decimal shard id, e.g. \"-9223372036854775808\"",
+        )),
+    }
+}
+
+/// An optional seqno-like parameter: a JSON integer in [0, 2^31 - 1].
+fn optional_seqno_param(value: Option<&serde_json::Value>, name: &str) -> Result<Option<u32>> {
+    let Some(value) = value else { return Ok(None) };
+    match json_i32(value).and_then(|value| u32::try_from(value).ok()) {
+        Some(seqno) => Ok(Some(seqno)),
+        None => Err(param_error(name, "must be a JSON integer in [0, 2147483647]")),
+    }
+}
+
+/// A required seqno parameter.
+fn seqno_param(value: Option<&serde_json::Value>) -> Result<u32> {
+    optional_seqno_param(value, "seqno")?.ok_or_else(|| param_error("seqno", "required"))
+}
+
+/// An optional logical time: a non-negative decimal integer, as a JSON
+/// number or a string, written canonically.
+fn optional_lt_param(value: Option<&serde_json::Value>, name: &str) -> Result<Option<u64>> {
+    let Some(value) = value else { return Ok(None) };
+    let text = match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Number(number) => number.to_string(),
+        _ => return Err(param_error(name, "must be a non-negative decimal integer")),
+    };
+    match text.parse::<i64>() {
+        Ok(lt) if lt >= 0 && lt.to_string() == text => Ok(u64::try_from(lt).ok()),
+        _ => Err(param_error(name, "must be a non-negative decimal integer")),
+    }
+}
+
+/// A block selector (workchain, shard, seqno) read as the reference reads
+/// it.
+fn block_selector(
+    workchain: Option<&serde_json::Value>,
+    shard: Option<&serde_json::Value>,
+    seqno: Option<&serde_json::Value>,
+) -> Result<(i32, i64, u32)> {
+    Ok((workchain_param(workchain)?, shard_param(shard)?, seqno_param(seqno)?))
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct LookupBlockParams {
+    workchain: Option<serde_json::Value>,
+    shard: Option<serde_json::Value>,
+    lt: Option<serde_json::Value>,
+    unixtime: Option<serde_json::Value>,
+    seqno: Option<serde_json::Value>,
+}
+
+/// lookupBlock as the reference runs it: one lite-server lookupBlock with
+/// exactly one selector (seqno, lt or unixtime), answering the found block's
+/// id or the lite server's failure.
+async fn lookup_block(p: LookupBlockParams, ctx: Ctx) -> JsonResult {
+    let workchain = workchain_param(p.workchain.as_ref())?;
+    let shard = shard_param(p.shard.as_ref())?;
+    let seqno = optional_seqno_param(p.seqno.as_ref(), "seqno")?;
+    let lt = optional_lt_param(p.lt.as_ref(), "lt")?;
+    let unixtime = optional_seqno_param(p.unixtime.as_ref(), "unixtime")?;
+    let selectors = [seqno.is_some(), lt.is_some(), unixtime.is_some()];
+    if selectors.iter().filter(|set| **set).count() != 1 {
+        fail!(ApiError::InvalidArgument(
+            "Provide exactly one of 'seqno', 'lt' or 'unixtime'".into()
+        ))
+    }
+    let mode = if seqno.is_some() {
+        1
+    } else if lt.is_some() {
+        2
+    } else {
+        4
+    };
+    let id = rtos_api::ton::ton_node::blockid::BlockId {
+        workchain,
+        shard,
+        seqno: i32::try_from(seqno.unwrap_or_default())
+            .map_err(|_| ApiError::InvalidParam("seqno".into()))?,
+    };
+    let lt = lt
+        .map(|lt| i64::try_from(lt).map_err(|_| ApiError::InvalidParam("lt".into())))
+        .transpose()?;
+    let utime = unixtime
+        .map(|utime| i32::try_from(utime).map_err(|_| ApiError::InvalidParam("unixtime".into())))
+        .transpose()?;
+    let block = crate::network::liteserver::LiteServerQuerySubscriber::lookup_block_stuff(
+        &ctx.engine,
+        mode,
+        id,
+        lt,
+        utime,
+    )
+    .await
+    .map_err(|e| ApiError::upstream("lookupBlock", &e))?;
+    Ok(serialize_block_id(block.id()))
 }
 
 #[derive(Debug, serde::Deserialize)]
 struct MasterchainSeqnoParams {
-    seqno: Option<u32>,
+    seqno: Option<serde_json::Value>,
 }
 
+/// getShards as the reference answers it: the shards of the named
+/// masterchain block, or of the last one when no seqno is given.
 async fn get_shards(p: MasterchainSeqnoParams, ctx: Ctx) -> JsonResult {
-    let Some(seqno) = p.seqno else { fail!(ApiError::MissingParam("seqno".into())) };
-    let mc_block_id = get_mc_state_id(&ctx, Some(seqno)).await?;
+    let seqno = optional_seqno_param(p.seqno.as_ref(), "seqno")?;
+    let mc_block_id = get_mc_state_id(&ctx, seqno).await?;
     let mc_state = ctx.engine.load_and_pin_state(&mc_block_id).await?;
     let shards = mc_state.state().top_blocks_all()?;
     Ok(serde_json::json!({
@@ -810,7 +874,11 @@ async fn get_shards(p: MasterchainSeqnoParams, ctx: Ctx) -> JsonResult {
 }
 
 async fn get_masterchain_block_signatures(p: MasterchainSeqnoParams, ctx: Ctx) -> JsonResult {
-    let Some(seqno) = p.seqno else { fail!(ApiError::MissingParam("seqno".into())) };
+    // The reference's verified view refuses a missing or malformed seqno
+    // with its bare reason.
+    let Ok(Some(seqno)) = optional_seqno_param(p.seqno.as_ref(), "seqno") else {
+        fail!(ApiError::InvalidArgument("INVALID_ARGUMENT".into()))
+    };
     let mc_block_id = get_mc_state_id(&ctx, Some(seqno)).await?;
     let Some(handle) = ctx.engine.load_block_handle(&mc_block_id)? else {
         fail!("cannot load block handle {mc_block_id}")
@@ -837,27 +905,57 @@ fn serialize_block_signature_pairs(
     Ok(result)
 }
 
+/// Context string the post-quantum Simplex signatures are made under.
+const SIMPLEX_SIGNATURE_CONTEXT: &str = "TOS-CONSENSUS-SIMPLEX-v1";
+
+/// A post-quantum Simplex signature set with the fields the reference
+/// writes for it: the set's validator-set hash and catchain seqno, the
+/// signing context and the exact payload each signature covers.
+///
+/// The reference also adds a `verification` object, written only after its
+/// finality verifier has checked a proof chain against the trusted
+/// governing session. RTOS has no such verifier on this path, so it does not
+/// claim a verification it has not done.
+fn serialize_pq_block_signatures(
+    block_id: &BlockIdExt,
+    pq: &rtos_block::BlockSignaturesSimplexPq,
+) -> JsonResult {
+    pq.serialize()?;
+    let candidate = pq.candidate_bytes()?;
+    let payload = rtos_api::pq_finality::final_vote_preimage(block_id, pq)?;
+    let pairs: Vec<_> = pq
+        .signatures
+        .iter()
+        .map(|pair| {
+            serde_json::json!({
+                "@type": "blocks.signature.pq",
+                "validator_id": serialize_uint256(&pair.validator_id),
+                "algorithm_id": pair.algorithm_id,
+                "signature": base64_encode(&pair.signature),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "@type": "blocks.blockSignatures.simplexPq",
+        "schema_version": 1,
+        "id": serialize_block_id(block_id),
+        "cc_seqno": pq.validator_info.catchain_seqno,
+        "validator_set_hash": pq.validator_info.validator_list_hash_short,
+        "session_id": serialize_uint256(&pq.session_id),
+        "slot": pq.slot,
+        "candidate": base64_encode(&candidate),
+        "signature_context": SIMPLEX_SIGNATURE_CONTEXT,
+        "signing_payload": base64_encode(&payload),
+        "signatures": pairs,
+    }))
+}
+
 fn serialize_block_signatures(
     block_id: &BlockIdExt,
     signatures: BlockSignaturesVariant,
 ) -> JsonResult {
     if let BlockSignaturesVariant::SimplexPq(pq) = &signatures {
-        pq.serialize()?;
-        let pairs: Vec<_> = pq
-            .signatures
-            .iter()
-            .map(|pair| {
-                serde_json::json!({
-                    "validator_id": serialize_uint256(&pair.validator_id),
-                    "algorithm_id": pair.algorithm_id, "signature": base64_encode(&pair.signature),
-                })
-            })
-            .collect();
-        return Ok(serde_json::json!({
-            "@type": "blocks.blockSignatures.simplexPq", "id": serialize_block_id(block_id),
-            "signatures": pairs, "session_id": serialize_uint256(&pq.session_id),
-            "slot": pq.slot, "candidate": base64_encode(pq.candidate_bytes()?),
-        }));
+        return serialize_pq_block_signatures(block_id, pq);
     }
     let signature_pairs = serialize_block_signature_pairs(&signatures)?;
     match signatures {
@@ -880,81 +978,50 @@ fn serialize_block_signatures(
 
 #[derive(Debug, serde::Deserialize)]
 struct GetShardBlockProofParams {
-    workchain: IntOrStr,
-    shard: IntOrStr,
-    seqno: u32,
-    #[serde(default, alias = "from_seqno")]
-    from: Option<u32>,
+    workchain: Option<serde_json::Value>,
+    shard: Option<serde_json::Value>,
+    seqno: Option<serde_json::Value>,
 }
 
-async fn get_shard_proof(p: GetShardBlockProofParams, ctx: Ctx) -> JsonResult {
-    let workchain = p.workchain.as_i32()?;
-    let shard_prefix = p.shard.as_i64()? as u64;
-    let seqno = p.seqno;
-    let engine = &ctx.engine;
-    let prefix = AccountIdPrefixFull::workchain(workchain, shard_prefix);
-    let (block_id, _raw) = engine
-        .lookup_block_by_seqno(&prefix, seqno)
-        .await?
-        .ok_or_else(|| error!("no shard block found for seqno {seqno}"))?;
-
-    let shard_proof = get_shard_block_proof(engine, block_id).await?;
-    let mc_id = shard_proof.masterchain_id.clone();
-
-    let mc_prefix = AccountIdPrefixFull::any_masterchain();
-    let from_id = if let Some(from) = p.from {
-        engine
-            .lookup_block_by_seqno(&mc_prefix, from)
-            .await?
-            .ok_or_else(|| error!("cannot find masterchain block with seqno {from}"))?
-            .0
-    } else {
-        (*engine
-            .load_last_applied_mc_block_id()?
-            .ok_or_else(|| error!("Cannot load last applied mc block id"))?)
-        .clone()
+/// The block a JSON-RPC block selector names, found by the lite server's
+/// lookupBlock, its failure worded as the reference words it.
+async fn lookup_selected_block(
+    ctx: &Ctx,
+    workchain: i32,
+    shard: i64,
+    seqno: u32,
+) -> Result<BlockIdExt> {
+    let id = rtos_api::ton::ton_node::blockid::BlockId {
+        workchain,
+        shard,
+        seqno: i32::try_from(seqno).map_err(|_| ApiError::InvalidParam("seqno".into()))?,
     };
+    let block = crate::network::liteserver::LiteServerQuerySubscriber::lookup_block_stuff(
+        &ctx.engine,
+        1,
+        id,
+        None,
+        None,
+    )
+    .await
+    .map_err(|e| ApiError::upstream("lookupBlock", &e))?;
+    Ok(block.id().clone())
+}
 
-    if mc_id.seq_no > from_id.seq_no {
-        fail!("from mc block is too old");
-    }
-
-    let partial = get_block_proof(engine, 0x1001, from_id.clone(), Some(mc_id.clone())).await?;
-    if !matches!(partial.complete, Bool::BoolTrue) {
-        fail!("mc proof is not complete");
-    }
-    if partial.from != from_id || partial.to != mc_id {
-        fail!("got invalid mc proof chain (from/to mismatch)");
-    }
-    if partial.steps.len() > 1 {
-        fail!("mc proof chain is too long");
-    }
-
-    let mut mc_proof_json = Vec::new();
-    for step in partial.steps {
-        match step {
-            BlockLink::LiteServer_BlockLinkBack(back) => {
-                mc_proof_json.push(serde_json::json!({
-                    "@type": "blocks.blockLinkBack",
-                    "to_key_block": matches!(back.to_key_block, Bool::BoolTrue),
-                    "from": serialize_block_id(&back.from),
-                    "to": serialize_block_id(&back.to),
-                    "dest_proof": base64_encode(&back.dest_proof),
-                    "proof": base64_encode(&back.proof),
-                    "state_proof": base64_encode(&back.state_proof),
-                }));
-            }
-            _ => {
-                fail!("unsupported mc proof step type (expected BlockLinkBack only)")
-            }
-        }
-    }
-    let links_json: Vec<_> = shard_proof
+/// getShardBlockProof as the reference answers it: the lite server's proof
+/// of the shard block from the masterchain block that commits it.
+async fn get_shard_proof(p: GetShardBlockProofParams, ctx: Ctx) -> JsonResult {
+    let (workchain, shard, seqno) =
+        block_selector(p.workchain.as_ref(), p.shard.as_ref(), p.seqno.as_ref())?;
+    let block_id = lookup_selected_block(&ctx, workchain, shard, seqno).await?;
+    let proof = get_shard_block_proof(&ctx.engine, block_id)
+        .await
+        .map_err(|e| ApiError::upstream("getShardBlockProof", &e))?;
+    let links: Vec<_> = proof
         .links
         .into_iter()
         .map(|link| {
             serde_json::json!({
-                 "@type": "blocks.shardBlockLink",
                 "id": serialize_block_id(&link.id),
                 "proof": base64_encode(&link.proof),
             })
@@ -962,29 +1029,52 @@ async fn get_shard_proof(p: GetShardBlockProofParams, ctx: Ctx) -> JsonResult {
         .collect();
     Ok(serde_json::json!({
         "@type": "blocks.shardBlockProof",
-        "from": serialize_block_id(&from_id),
-        "mc_id": serialize_block_id(&mc_id),
-        "links": links_json,
-        "mc_proof": mc_proof_json, // getBlockProof(from -> mc_id)
+        "masterchain_id": serialize_block_id(&proof.masterchain_id),
+        "links": links,
     }))
 }
 
 #[derive(Debug, serde::Deserialize)]
 struct SendBocParams {
-    boc: String,
+    #[serde(default)]
+    boc: Option<String>,
+}
+
+impl SendBocParams {
+    /// The message bag, refused as the reference refuses a missing one.
+    fn boc(&self) -> Result<&str> {
+        match self.boc.as_deref() {
+            Some(boc) => Ok(boc),
+            None => Err(ApiError::InvalidArgument("Missing 'boc' parameter".into()).into()),
+        }
+    }
+}
+
+/// Hands an external message to the node the way the reference's lite
+/// server takes one, its refusal worded as the reference words it.
+async fn forward_external_message(ctx: &Ctx, bytes: &[u8]) -> Result<()> {
+    ctx.engine.redirect_external_message(bytes).await.map_err(|e| {
+        error!("sendBoc failed: [Error : 0 : cannot apply external message to current state : {e}]")
+    })
 }
 
 async fn send_boc(p: SendBocParams, ctx: Ctx) -> JsonResult {
-    let body = base64_decode(&p.boc)
+    let body = base64_decode(p.boc()?)
         .map_err(|e| ApiError::bad_request(format!("Invalid base64 BOC: {e}")))?;
-    ctx.engine.redirect_external_message(&body).await?;
+    forward_external_message(&ctx, &body).await?;
     Ok(serde_json::json!({
         "@type": "ok",
     }))
 }
 
 async fn send_boc_return_hash(p: SendBocParams, ctx: Ctx) -> JsonResult {
-    let (root, bytes) = read_single_root_boc_with_bytes_from_base64(&p.boc, "BOC")?;
+    // The reference forwards the message first, so a bag of cells that does
+    // not decode is refused with the node's own words.
+    let bytes = base64_decode(p.boc()?)
+        .map_err(|e| ApiError::bad_request(format!("Invalid base64 BOC: {e}")))?;
+    forward_external_message(&ctx, &bytes).await?;
+    let root = read_single_root_boc(&bytes)
+        .map_err(|e| ApiError::bad_request(format!("Invalid BOC (single-root required): {e}")))?;
     let raw_b64 = base64_encode(root.repr_hash().as_slice());
 
     let mut s = SliceData::load_cell(root)
@@ -999,12 +1089,29 @@ async fn send_boc_return_hash(p: SendBocParams, ctx: Ctx) -> JsonResult {
     let norm_cell =
         msg.serialize().map_err(|e| error!("Failed to serialize normalized message: {e}"))?;
     let hash_norm = base64_encode(norm_cell.repr_hash().as_slice());
-    ctx.engine.redirect_external_message(&bytes).await?;
 
     Ok(serde_json::json!({
         "@type": "raw.extMessageInfo",
         "hash": raw_b64,
         "hash_norm": hash_norm,
+    }))
+}
+
+/// sendBocReturnHashNoError as the reference answers it: the hash of the
+/// message root as given, and a refused message reported as an invalid
+/// request with the node's own words.
+async fn send_boc_return_hash_no_error(p: SendBocParams, ctx: Ctx) -> JsonResult {
+    let bytes = base64_decode(p.boc()?)
+        .map_err(|_| ApiError::InvalidArgument("Invalid base64 in 'boc'".into()))?;
+    let hash = read_single_root_boc(&bytes)
+        .map(|root| base64_encode(root.repr_hash().as_slice()))
+        .unwrap_or_default();
+    forward_external_message(&ctx, &bytes)
+        .await
+        .map_err(|e| ApiError::RequestRefused(e.to_string()))?;
+    Ok(serde_json::json!({
+        "@type": "raw.extMessageInfo",
+        "hash": hash,
     }))
 }
 
@@ -1021,6 +1128,9 @@ struct EstimateFeeParams {
 }
 
 async fn estimate_fee(p: EstimateFeeParams, ctx: Ctx) -> JsonResult {
+    if p.body.is_empty() {
+        fail!(ApiError::InvalidArgument("Missing 'body'".into()))
+    }
     let acc_ctx = AccountContext::with_address(&ctx, &p.address, None).await?;
     let body = read_single_root_boc_from_base64(&p.body, "body")?;
     let dst = acc_ctx.address.clone();
@@ -1174,6 +1284,13 @@ struct SendQueryParams {
 }
 
 async fn send_query(p: SendQueryParams, ctx: Ctx) -> JsonResult {
+    if p.body.is_empty() {
+        fail!(ApiError::InvalidArgument(
+            "Failed to build external message: [Error : 0 : Failed to build external message: \
+             body is empty]"
+                .into()
+        ))
+    }
     let dst: MsgAddressInt =
         p.address.parse().map_err(|e| ApiError::bad_request(format!("Invalid address: {e}")))?;
     let body = read_single_root_boc_from_base64(&p.body, "BODY")?;
@@ -1206,108 +1323,550 @@ async fn send_query(p: SendQueryParams, ctx: Ctx) -> JsonResult {
 
 #[derive(Debug, serde::Deserialize)]
 struct TryLocateResultTxParams {
-    source: String,
-    destination: String,
-    created_lt: u64,
+    source: Option<String>,
+    destination: Option<String>,
+    created_lt: Option<serde_json::Value>,
 }
 
-// lookup for block by destination and created_lt first
-// then find transaction in it by created_lt and source in inbound message
-async fn try_locate_result_tx(p: TryLocateResultTxParams, ctx: Ctx) -> JsonResult {
-    let address = p.destination.parse()?;
-    let prefix = AccountIdPrefixFull::prefix(&address)?;
-    let Some((block_id, data)) = ctx.engine.lookup_block_by_lt(&prefix, p.created_lt).await? else {
-        fail!("block not found for {prefix}:{}", p.created_lt)
+/// What a tryLocate* query looks for and how its failure is worded.
+#[derive(Clone, Copy)]
+enum Locate {
+    /// The transaction of `destination` whose inbound message `source` sent
+    /// at `created_lt` (tryLocateTx).
+    Tx,
+    /// The same transaction, under tryLocateResultTx's wording.
+    ResultTx,
+    /// The transaction of `source` that sent `destination` a message at
+    /// `created_lt` (tryLocateSourceTx).
+    SourceTx,
+}
+
+/// The most recent transactions of an account a tryLocate* query searches.
+/// The reference asks the lite server for 20, which answers at most 16.
+const LOCATE_SEARCHED: u32 = 20;
+
+/// A tryLocate* address and the friendly form the reference writes it back
+/// in: the flags of a friendly input, bounceable and not testnet for a raw one.
+struct LocateAddress {
+    address: MsgAddressInt,
+    friendly: String,
+}
+
+impl LocateAddress {
+    fn parse(text: &str, name: &str) -> std::result::Result<Self, ApiError> {
+        let invalid = || ApiError::InvalidArgument(format!("Invalid '{name}' address"));
+        let (address, bounceable, testnet) = parse_std_address(text).ok_or_else(invalid)?;
+        let friendly = friendly_form(&address, bounceable, testnet).ok_or_else(invalid)?;
+        Ok(Self { address, friendly })
+    }
+
+    /// Whether `other` is this address as a standard address (anycast
+    /// ignored, as the reference compares workchain and account only).
+    fn is(&self, other: Option<&MsgAddressInt>) -> bool {
+        matches!(other, Some(MsgAddressInt::AddrStd(std))
+            if i32::from(std.workchain_id) == self.address.workchain_id()
+                && &std.address == self.address.address())
+    }
+}
+
+/// A standard address as the reference parses one: a 48-character friendly
+/// form keeps its bounceable and testnet flags; a raw form is bounceable and
+/// not testnet.
+fn parse_std_address(text: &str) -> Option<(MsgAddressInt, bool, bool)> {
+    match parse_friendly_address(text) {
+        Ok(Some(FriendlyAddressData { address, bounceable, testnet })) => {
+            Some((address, bounceable, testnet))
+        }
+        Ok(None) => parse_address(text).ok().map(|address| (address, true, false)),
+        Err(_) => None,
+    }
+}
+
+/// The url-safe friendly form of `address` with the given flags.
+fn friendly_form(address: &MsgAddressInt, bounceable: bool, testnet: bool) -> Option<String> {
+    let mut flags = ADDR_FORMAT_URL_SAFE;
+    if bounceable {
+        flags |= ADDR_FORMAT_BOUNCE;
+    }
+    if testnet {
+        flags |= ADDR_FORMAT_TESTNET;
+    }
+    address.to_string_custom(flags).ok()
+}
+
+/// The most recent `limit` transactions of `address`, newest first, each
+/// with the id of its block, walked as the lite server's getTransactions
+/// walks them from the account's last transaction.
+async fn recent_transactions(
+    ctx: &Ctx,
+    address: &MsgAddressInt,
+    mut lt: u64,
+    mut hash: UInt256,
+    limit: u32,
+) -> Result<Vec<(Transaction, Cell, BlockIdExt)>> {
+    let prefix = AccountIdPrefixFull::prefix(address)?;
+    let account_id = address.address();
+    let mut found = Vec::new();
+    while lt != 0 && found.len() < limit.min(MAX_TRANSACTION_COUNT) as usize {
+        let Some((block_id, data)) = ctx.engine.lookup_block_by_lt(&prefix, lt).await? else {
+            break;
+        };
+        let block = BlockStuff::deserialize_block(block_id.clone(), Arc::new(data))?;
+        let Some(account_block) = block.get_account(account_id)? else { break };
+        let Some(slice) = account_block.transactions().get_as_slice(&lt)? else { break };
+        let cell = slice.reference(0)?;
+        if *cell.repr_hash() != hash {
+            fail!("transaction hash mismatch for lt {lt}")
+        }
+        let transaction = Transaction::construct_from_cell(cell.clone())?;
+        if transaction.prev_trans_lt() >= lt {
+            fail!("previous transaction time is not less than the current one")
+        }
+        lt = transaction.prev_trans_lt();
+        hash = transaction.prev_trans_hash().clone();
+        found.push((transaction, cell, block_id));
+    }
+    Ok(found)
+}
+
+/// tryLocateTx, tryLocateResultTx and tryLocateSourceTx as the reference
+/// runs them: search the last transactions of the receiving (or, for the
+/// source transaction, the sending) account for the message `source` sent
+/// `destination` at `created_lt`.
+async fn try_locate(kind: Locate, p: TryLocateResultTxParams, ctx: Ctx) -> JsonResult {
+    let missing = |name: &str| ApiError::InvalidArgument(format!("Missing '{name}'"));
+    let source_text = p.source.ok_or_else(|| missing("source"))?;
+    let destination_text = p.destination.ok_or_else(|| missing("destination"))?;
+    let created_lt = match p.created_lt.ok_or_else(|| missing("created_lt"))? {
+        serde_json::Value::Number(number) => number.as_u64(),
+        serde_json::Value::String(text) => Some(leading_decimal(&text)),
+        _ => fail!(missing("created_lt")),
     };
-    let block = Block::construct_from_bytes(&data)?;
-    let extra = block.read_extra()?;
-    let acc_blocks = extra.read_account_blocks()?;
-    let Some(acc_block) = acc_blocks.get(address.address())? else {
-        fail!("transactions for account {} not found in block {block_id}", p.destination)
+    let source = LocateAddress::parse(&source_text, "source")?;
+    let destination = LocateAddress::parse(&destination_text, "destination")?;
+    let created_lt = created_lt.unwrap_or_default();
+    if created_lt == 0 {
+        fail!(ApiError::InvalidArgument("Invalid 'created_lt' (must be > 0)".into()))
+    }
+    let (searched, no_history) = match kind {
+        Locate::Tx | Locate::ResultTx => (&destination, "Destination account has no transactions"),
+        Locate::SourceTx => (&source, "Source account has no transactions"),
     };
-    let address = p.source.parse()?;
-    let mut result = None;
-    acc_block.transactions().iterate_slices_with_keys(|_lt, slice| {
-        let tr_cell = slice.reference(0)?;
-        let tr = Transaction::construct_from_cell(tr_cell.clone())?;
-        if let Some(in_msg) = tr.read_in_msg()? {
-            if in_msg.created_lt() == Some(p.created_lt) {
-                if in_msg.src_ref() == Some(&address) {
-                    result = Some((tr, tr_cell));
-                }
+    let searched_text = match kind {
+        Locate::Tx | Locate::ResultTx => &destination_text,
+        Locate::SourceTx => &source_text,
+    };
+    let account = AccountContext::with_address(&ctx, searched_text, None).await?;
+    let (lt, hash) = account.last_transaction();
+    if lt == 0 {
+        fail!("{no_history}")
+    }
+    let transactions =
+        recent_transactions(&ctx, &searched.address, lt, hash, LOCATE_SEARCHED).await?;
+    if transactions.is_empty() {
+        fail!("Transaction not found in recent history")
+    }
+    for (transaction, cell, block_id) in &transactions {
+        let matches = match kind {
+            Locate::Tx | Locate::ResultTx => transaction.read_in_msg()?.is_some_and(|message| {
+                message.int_header().is_some()
+                    && source.is(message.src_ref())
+                    && message.created_lt() == Some(created_lt)
+            }),
+            Locate::SourceTx => {
+                let mut sent = false;
+                transaction.iterate_out_msgs(|message| {
+                    sent = message.int_header().is_some()
+                        && destination.is(message.dst_ref())
+                        && message.created_lt() == Some(created_lt);
+                    Ok(!sent)
+                })?;
+                sent
             }
+        };
+        if matches {
+            return Ok(serde_json::json!({
+                "@type": "blocks.transaction",
+                "source": source.friendly,
+                "destination": destination.friendly,
+                "lt": transaction.logical_time().to_string(),
+                "hash": serialize_uint256(cell.repr_hash()),
+                "block_id": serialize_block_id(block_id),
+            }));
         }
-        Ok(result.is_none())
-    })?;
-    let Some((tr, tr_cell)) = result else {
-        fail!(
-            "transaction with lt {} not found for account {} in block {block_id}",
-            p.created_lt,
-            p.destination
-        )
+    }
+    let what = match kind {
+        Locate::Tx => "Transaction",
+        Locate::ResultTx => "Result transaction",
+        Locate::SourceTx => "Source transaction",
     };
-    let is_testnet = ctx.is_testnet().await;
-    serialize_transaction(&tr, tr_cell, &p.destination, "raw.transaction", None, is_testnet)
+    fail!("{what} not found in recent history (searched {LOCATE_SEARCHED} transactions)")
 }
 
-// lookup for block by source account and created_lt first
-// then find transaction in it by created_lt and destination in outbound message
+/// The number a decimal string starts with, read as the reference reads it
+/// (`strtoull`): leading digits only, 0 for none, saturating on overflow.
+fn leading_decimal(text: &str) -> u64 {
+    text.trim_start().bytes().take_while(u8::is_ascii_digit).fold(0u64, |value, digit| {
+        value.saturating_mul(10).saturating_add(u64::from(digit.saturating_sub(b'0')))
+    })
+}
+
+async fn try_locate_tx(p: TryLocateResultTxParams, ctx: Ctx) -> JsonResult {
+    try_locate(Locate::Tx, p, ctx).await
+}
+
+async fn try_locate_result_tx(p: TryLocateResultTxParams, ctx: Ctx) -> JsonResult {
+    try_locate(Locate::ResultTx, p, ctx).await
+}
+
 async fn try_locate_source_tx(p: TryLocateResultTxParams, ctx: Ctx) -> JsonResult {
-    let address = p.source.parse()?;
-    let prefix = AccountIdPrefixFull::prefix(&address)?;
-    let Some((block_id, data)) = ctx.engine.lookup_block_by_lt(&prefix, p.created_lt).await? else {
-        fail!("block not found for {prefix}:{}", p.created_lt)
-    };
-    let block = Block::construct_from_bytes(&data)?;
-    let extra = block.read_extra()?;
-    let acc_blocks = extra.read_account_blocks()?;
-    let Some(acc_block) = acc_blocks.get(address.address())? else {
-        fail!("transactions for account {} not found in block {block_id}", p.source)
-    };
-    let address = p.destination.parse()?;
-    let mut result = None;
-    acc_block.transactions().iterate_slices_with_keys(|_lt, slice| {
-        let tr_cell = slice.reference(0)?;
-        let tr = Transaction::construct_from_cell(tr_cell.clone())?;
-        let found = !tr.iterate_out_msgs(|out_msg| {
-            Ok(out_msg.created_lt() != Some(p.created_lt) || out_msg.dst_ref() != Some(&address))
-        })?;
-        if found {
-            result = Some((tr, tr_cell));
-        }
-        Ok(result.is_none())
-    })?;
-    let Some((tr, tr_cell)) = result else {
-        fail!(
-            "transaction with lt {} not found for account {} in block {block_id}",
-            p.created_lt,
-            p.source
-        )
-    };
-    let is_testnet = ctx.is_testnet().await;
-    serialize_transaction(&tr, tr_cell, &p.destination, "raw.transaction", None, is_testnet)
+    try_locate(Locate::SourceTx, p, ctx).await
 }
 
 #[derive(Debug, serde::Deserialize)]
 struct GetBlockTransactionsParams {
-    workchain: Option<IntOrStr>,
-    shard: Option<IntOrStr>,
-    seqno: Option<u32>,
+    workchain: Option<serde_json::Value>,
+    shard: Option<serde_json::Value>,
+    seqno: Option<serde_json::Value>,
     #[serde(default)]
-    root_hash: String,
+    after_lt: Option<IntOrStr>,
     #[serde(default)]
-    file_hash: String,
-    #[serde(default)]
-    after_lt: Option<u64>,
+    after_account: Option<String>,
     #[serde(default)]
     after_hash: Option<String>,
     #[serde(default)]
-    count: usize,
+    count: Option<IntOrStr>,
 }
 
-struct GetBlockTransactionsResult {
+/// Page size the reference asks its lite server for when none is given.
+const BLOCK_TRANSACTIONS_DEFAULT_COUNT: i32 = 40;
+/// Largest page the reference asks its lite server for.
+const BLOCK_TRANSACTIONS_MAX_COUNT: i32 = 256;
+/// Account, logical time and hash of each listed transaction.
+const BLOCK_TRANSACTIONS_MODE: i32 = 0x07;
+/// The request carries an `after` cursor.
+const BLOCK_TRANSACTIONS_AFTER: i32 = 0x80;
+
+/// The lite server request the reference builds from getBlockTransactions
+/// parameters: the block named by the selector, a page size, and the
+/// optional (account, logical time) cursor.
+struct BlockTransactionsQuery {
     block_id: BlockIdExt,
-    all_txs: Vec<(MsgAddressInt, u64, Cell)>,
+    mode: i32,
+    count: i32,
+    after: Option<rtos_api::ton::lite_server::transactionid3::TransactionId3>,
+}
+
+impl GetBlockTransactionsParams {
+    /// The page size as the reference reads it: a positive count capped at
+    /// 256, anything else the default.
+    fn page_size(&self) -> i32 {
+        match self.count.as_ref().map(IntOrStr::as_i64) {
+            Some(Ok(count)) if count > 0 => {
+                i32::try_from(count.min(i64::from(BLOCK_TRANSACTIONS_MAX_COUNT)))
+                    .unwrap_or(BLOCK_TRANSACTIONS_MAX_COUNT)
+            }
+            _ => BLOCK_TRANSACTIONS_DEFAULT_COUNT,
+        }
+    }
+
+    /// The cursor as the reference reads it: present once `after_lt` is a
+    /// non-empty value, read as strtoll reads it; the account from
+    /// `after_account` (or its older name `after_hash`) as 32 bytes in base64
+    /// or hex, zero otherwise.
+    fn cursor(&self) -> Option<rtos_api::ton::lite_server::transactionid3::TransactionId3> {
+        let lt = match self.after_lt.as_ref()? {
+            IntOrStr::Int(lt) => *lt,
+            IntOrStr::Str(text) if text.is_empty() => return None,
+            IntOrStr::Str(text) => leading_signed_decimal(text),
+        };
+        let account = [self.after_account.as_deref(), self.after_hash.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|text| !text.is_empty())
+            .and_then(cursor_account)
+            .unwrap_or_default();
+        Some(rtos_api::ton::lite_server::transactionid3::TransactionId3 { account, lt })
+    }
+
+    async fn query(&self, ctx: &Ctx) -> Result<BlockTransactionsQuery> {
+        let (workchain, shard, seqno) =
+            block_selector(self.workchain.as_ref(), self.shard.as_ref(), self.seqno.as_ref())?;
+        let block_id = lookup_selected_block(ctx, workchain, shard, seqno).await?;
+        let after = self.cursor();
+        let mode = if after.is_some() {
+            BLOCK_TRANSACTIONS_MODE | BLOCK_TRANSACTIONS_AFTER
+        } else {
+            BLOCK_TRANSACTIONS_MODE
+        };
+        Ok(BlockTransactionsQuery { block_id, mode, count: self.page_size(), after })
+    }
+}
+
+/// A 32-byte account in base64, else in hex, as the reference decodes the
+/// cursor account.
+fn cursor_account(text: &str) -> Option<UInt256> {
+    let bytes = base64_decode(text)
+        .ok()
+        .filter(|bytes| bytes.len() == 32)
+        .or_else(|| hex::decode(text).ok().filter(|bytes| bytes.len() == 32))?;
+    let bytes: [u8; 32] = bytes.try_into().ok()?;
+    Some(UInt256::from(bytes))
+}
+
+/// A number read as strtoll reads it: optional leading blanks and sign,
+/// then digits, saturating at the i64 range.
+fn leading_signed_decimal(text: &str) -> i64 {
+    let text = text.trim_start();
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    digits.bytes().take_while(u8::is_ascii_digit).fold(0i64, |value, digit| {
+        let digit = i64::from(digit.saturating_sub(b'0'));
+        if negative {
+            value.saturating_mul(10).saturating_sub(digit)
+        } else {
+            value.saturating_mul(10).saturating_add(digit)
+        }
+    })
+}
+
+/// getBlockTransactions as the reference answers it: the lite server's
+/// listBlockTransactions page, in its order and with its `incomplete`.
+async fn get_block_transactions(p: GetBlockTransactionsParams, ctx: Ctx) -> JsonResult {
+    let query = p.query(&ctx).await?;
+    let answer = crate::network::liteserver::LiteServerQuerySubscriber::list_block_transactions(
+        &ctx.engine,
+        query.block_id.clone(),
+        query.mode,
+        query.count,
+        query.after,
+    )
+    .await
+    .map_err(|e| ApiError::upstream("listBlockTransactions", &e))?;
+    let transactions = answer
+        .ids
+        .iter()
+        .map(|id| {
+            let mut entry = serde_json::Map::new();
+            entry.insert("@type".into(), "blocks.shortTxId".into());
+            if let Some(account) = &id.account {
+                entry.insert("account".into(), hex::encode_upper(account.as_slice()).into());
+            }
+            if let Some(lt) = id.lt {
+                entry.insert("lt".into(), lt.to_string().into());
+            }
+            if let Some(hash) = &id.hash {
+                entry.insert("hash".into(), serialize_uint256(hash));
+            }
+            serde_json::Value::Object(entry)
+        })
+        .collect::<Vec<_>>();
+    Ok(serde_json::json!({
+        "@type": "blocks.transactions",
+        "id": serialize_block_id(&query.block_id),
+        "req_count": answer.req_count,
+        "incomplete": bool::from(answer.incomplete),
+        "transactions": transactions
+    }))
+}
+
+/// getBlockTransactionsExt as the reference answers it: the lite server's
+/// listBlockTransactionsExt page, each transaction rendered with its details.
+async fn get_block_transactions_ext(p: GetBlockTransactionsParams, ctx: Ctx) -> JsonResult {
+    let query = p.query(&ctx).await?;
+    let answer =
+        crate::network::liteserver::LiteServerQuerySubscriber::list_block_transactions_ext(
+            &ctx.engine,
+            query.block_id.clone(),
+            query.mode,
+            query.count,
+            query.after,
+        )
+        .await
+        .map_err(|e| ApiError::upstream("listBlockTransactionsExt", &e))?;
+    let roots = if answer.transactions.is_empty() {
+        Vec::new()
+    } else {
+        rtos_block::read_boc(&answer.transactions)?.roots
+    };
+    let mut transactions = Vec::with_capacity(roots.len());
+    for cell in roots {
+        transactions.push(serde_json::Value::Object(block_transaction_entry(&cell)?));
+    }
+    Ok(serde_json::json!({
+        "@type": "blocks.transactionsExt",
+        "id": serialize_block_id(&query.block_id),
+        "req_count": answer.req_count,
+        "incomplete": bool::from(answer.incomplete),
+        "transactions": transactions
+    }))
+}
+
+/// One transaction of a getBlockTransactionsExt page as the reference
+/// writes it.
+fn block_transaction_entry(cell: &Cell) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let transaction = Transaction::construct_from_cell(cell.clone())?;
+    let mut entry = serde_json::Map::new();
+    entry.insert("@type".into(), "raw.transaction".into());
+    entry.insert("data".into(), base64_encode(write_boc(cell)?).into());
+    entry.insert("account".into(), account_id_hex(transaction.account_id()).into());
+    entry.insert("lt".into(), transaction.logical_time().to_string().into());
+    entry.insert("utime".into(), transaction.now().into());
+    entry.insert("hash".into(), serialize_uint256(cell.repr_hash()));
+    insert_transaction_details(&mut entry, &transaction)?;
+    Ok(entry)
+}
+
+/// An account id as the reference writes it in transaction lists: upper
+/// case hex without the workchain.
+fn account_id_hex(account: &rtos_block::AccountId) -> String {
+    hex::encode_upper(account.get_bytestring(0))
+}
+
+fn account_hex(address: &MsgAddressInt) -> String {
+    account_id_hex(address.address())
+}
+
+/// The fields the reference writes for one transaction after its id: fee,
+/// account, the inbound message's hash, message summaries and the execution
+/// phases.
+fn insert_transaction_details(
+    entry: &mut serde_json::Map<String, serde_json::Value>,
+    transaction: &Transaction,
+) -> Result<()> {
+    entry.insert("fee".into(), transaction.total_fees().coins.to_string().into());
+    entry.insert("account".into(), account_id_hex(transaction.account_id()).into());
+    let in_msg = transaction.in_msg_cell();
+    if let Some(cell) = &in_msg {
+        entry.insert("in_msg_hash".into(), serialize_uint256(cell.repr_hash()));
+    }
+    entry.insert("in_msg".into(), in_msg.as_ref().map_or(serde_json::Value::Null, message_summary));
+    let mut out_msgs = Vec::new();
+    for index in 0..transaction.msg_count().min(MAX_RENDERED_OUT_MESSAGES) {
+        let Some(slice) = transaction.out_msgs.get_as_slice(&rtos_block::UInt15(index))? else {
+            continue;
+        };
+        out_msgs.push(message_summary(&slice.reference(0)?));
+    }
+    entry.insert("out_msgs".into(), out_msgs.into());
+    insert_transaction_execution(entry, transaction);
+    Ok(())
+}
+
+/// The most out messages the action phase admits, which bounds what one
+/// transaction can carry.
+const MAX_RENDERED_OUT_MESSAGES: i16 = 255;
+
+/// A message as the reference summarises it: its hash and kind, and for an
+/// internal message between standard addresses its ends, value, bounce flag
+/// and creation time.
+fn message_summary(cell: &Cell) -> serde_json::Value {
+    let hash = serialize_uint256(cell.repr_hash());
+    let unknown = serde_json::json!({"hash": hash, "kind": "unknown"});
+    let Ok(message) = Message::construct_from_cell(cell.clone()) else { return unknown };
+    let Some(header) = message.int_header() else {
+        return serde_json::json!({"hash": hash, "kind": "external"});
+    };
+    let internal = serde_json::json!({"hash": hash, "kind": "internal"});
+    let source = match &header.src {
+        rtos_block::MsgAddressIntOrNone::Some(source) => friendly_std(source),
+        rtos_block::MsgAddressIntOrNone::None => None,
+    };
+    let (Some(source), Some(destination)) = (source, friendly_std(&header.dst)) else {
+        return internal;
+    };
+    serde_json::json!({
+        "hash": hash,
+        "kind": "internal",
+        "source": source,
+        "destination": destination,
+        "value": header.value.coins.to_string(),
+        "bounced": header.bounced,
+        "created_lt": header.created_lt.to_string(),
+        "created_at": header.created_at,
+    })
+}
+
+/// A standard address in the reference's default friendly form: bounceable,
+/// not testnet, url-safe.
+fn friendly_std(address: &MsgAddressInt) -> Option<String> {
+    let MsgAddressInt::AddrStd(std) = address else { return None };
+    MsgAddressInt::with_standart(None, std.workchain_id, std.address.clone())
+        .and_then(|plain| plain.to_string_custom(ADDR_FORMAT_BOUNCE | ADDR_FORMAT_URL_SAFE))
+        .ok()
+}
+
+fn insert_transaction_execution(
+    entry: &mut serde_json::Map<String, serde_json::Value>,
+    transaction: &Transaction,
+) {
+    use rtos_block::{TransactionDescr, TransactionTickTock};
+    let Ok(description) = transaction.read_description() else {
+        entry.insert("transaction_type".into(), "unknown".into());
+        return;
+    };
+    let (kind, phases) = match &description {
+        TransactionDescr::Ordinary(ordinary) => (
+            "ordinary",
+            Some((ordinary.aborted, ordinary.destroyed, &ordinary.compute_ph, &ordinary.action)),
+        ),
+        TransactionDescr::TickTock(tick_tock) => (
+            match tick_tock.tt {
+                TransactionTickTock::Tick => "tick",
+                TransactionTickTock::Tock => "tock",
+            },
+            Some((
+                tick_tock.aborted,
+                tick_tock.destroyed,
+                &tick_tock.compute_ph,
+                &tick_tock.action,
+            )),
+        ),
+        TransactionDescr::Storage(_) => ("storage", None),
+        TransactionDescr::SplitPrepare(_) => ("split_prepare", None),
+        TransactionDescr::SplitInstall(_) => ("split_install", None),
+        TransactionDescr::MergePrepare(_) => ("merge_prepare", None),
+        TransactionDescr::MergeInstall(_) => ("merge_install", None),
+    };
+    entry.insert("transaction_type".into(), kind.into());
+    let Some((aborted, destroyed, compute, action)) = phases else { return };
+    entry.insert("aborted".into(), aborted.into());
+    entry.insert("destroyed".into(), destroyed.into());
+    let compute = match compute {
+        rtos_block::TrComputePhase::Vm(vm) => serde_json::json!({
+            "skipped": false,
+            "success": vm.success,
+            "exit_code": vm.exit_code,
+            "vm_steps": vm.vm_steps,
+            "account_activated": vm.account_activated,
+        }),
+        rtos_block::TrComputePhase::Skipped(skipped) => serde_json::json!({
+            "skipped": true,
+            // The reference numbers the reasons from 0 in their schema order.
+            "skip_reason": match skipped.reason {
+                rtos_block::ComputeSkipReason::NoState => 0,
+                rtos_block::ComputeSkipReason::BadState => 1,
+                rtos_block::ComputeSkipReason::NoGas => 2,
+                rtos_block::ComputeSkipReason::Suspended => 3,
+            },
+        }),
+    };
+    entry.insert("compute".into(), compute);
+    let action = action.as_ref().map_or(serde_json::Value::Null, |action| {
+        serde_json::json!({
+            "success": action.success,
+            "valid": action.valid,
+            "no_funds": action.no_funds,
+            "result_code": action.result_code,
+            "total_actions": action.tot_actions,
+            "skipped_actions": action.skipped_actions,
+            "messages_created": action.msgs_created,
+        })
+    });
+    entry.insert("action".into(), action);
 }
 
 macro_rules! parse_hash {
@@ -1321,108 +1880,6 @@ macro_rules! parse_hash {
             None
         }
     }};
-}
-
-async fn get_block_transactions_int(
-    p: &GetBlockTransactionsParams,
-    ctx: &Ctx,
-) -> Result<GetBlockTransactionsResult> {
-    let Some(shard) = &p.shard else { fail!(ApiError::MissingParam("shard".into())) };
-    let prefix = shard.as_i64()? as u64;
-    let Some(workchain) = &p.workchain else { fail!(ApiError::MissingParam("workchain".into())) };
-    let workchain = workchain.as_i32()?;
-    let Some(seqno) = p.seqno else { fail!(ApiError::MissingParam("seqno".into())) };
-    let root_hash = parse_hash!(&p.root_hash, "root_hash: invalid hash");
-    let file_hash = parse_hash!(&p.file_hash, "file_hash: invalid hash");
-
-    let prefix = AccountIdPrefixFull::workchain(workchain, prefix);
-    let Some((block_id, data)) = ctx.engine.lookup_block_by_seqno(&prefix, seqno).await? else {
-        fail!("block not found for {prefix}:{}", seqno)
-    };
-    if root_hash.is_some() && *block_id.root_hash() != root_hash.unwrap() {
-        fail!(ApiError::InvalidParam("root_hash".into()))
-    }
-    if file_hash.is_some() && *block_id.file_hash() != file_hash.unwrap() {
-        fail!(ApiError::InvalidParam("file_hash".into()))
-    }
-    let block = Block::construct_from_bytes(&data)?;
-    let extra = block.read_extra()?;
-    let acc_blocks = extra.read_account_blocks()?;
-
-    let mut all_txs = Vec::new();
-    acc_blocks.iterate_with_keys(|acc_id, acc_block| {
-        let address = MsgAddressInt::standard(prefix.workchain_id() as i8, acc_id.clone());
-        acc_block.transactions().iterate_slices_with_keys(|lt, slice| {
-            let tr_cell = slice.reference(0)?;
-            all_txs.push((address.clone(), lt, tr_cell));
-            Ok(true)
-        })
-    })?;
-    all_txs.sort_by(|a, b| a.1.cmp(&b.1));
-    if let (Some(after_lt), Some(after_hash)) = (p.after_lt, p.after_hash.as_ref()) {
-        let after_hash: UInt256 = after_hash.parse()?;
-        let pos = all_txs.iter().position(|a| a.1 == after_lt && *a.2.repr_hash() == after_hash);
-        if let Some(pos) = pos {
-            all_txs = all_txs.split_off(pos);
-        }
-    }
-    Ok(GetBlockTransactionsResult { block_id, all_txs })
-}
-
-async fn get_block_transactions(p: GetBlockTransactionsParams, ctx: Ctx) -> JsonResult {
-    let result = get_block_transactions_int(&p, &ctx).await?;
-    let incomplete = result.all_txs.len() > p.count;
-    let mut transactions = Vec::new();
-    for (address, lt, tr_cell) in result.all_txs.into_iter().take(p.count) {
-        transactions.push(serde_json::json!({
-            "@type": "blocks.shortTxId",
-            "mode": 135,
-            "account": address.to_string(),
-            "lt": lt.to_string(),
-            "hash": serialize_uint256(&tr_cell.repr_hash())
-        }));
-    }
-    Ok(serde_json::json!({
-        "@type": "blocks.transactions",
-        "id": serialize_block_id(&result.block_id),
-        "req_count": p.count,
-        "incomplete": incomplete,
-        "transactions": transactions
-    }))
-}
-
-async fn get_block_transactions_ext(p: GetBlockTransactionsParams, ctx: Ctx) -> JsonResult {
-    let is_testnet = ctx.is_testnet().await;
-    let addr_mode =
-        if is_testnet { ADDR_FORMAT_URL_SAFE | ADDR_FORMAT_TESTNET } else { ADDR_FORMAT_URL_SAFE };
-    let result = get_block_transactions_int(&p, &ctx).await?;
-    let incomplete = result.all_txs.len() > p.count;
-    let mut transactions = Vec::new();
-    for (address, _, tr_cell) in result.all_txs.into_iter().take(p.count) {
-        let tr = Transaction::construct_from_cell(tr_cell.clone())?;
-        // raw "wc:hex" form for raw.transactionExt.account (toncenter uses uppercase hex)
-        let account = address.to_string().to_uppercase();
-        let address = if tr.read_in_msg()?.map_or(true, |msg| msg.is_bouncable()) {
-            address.to_string_custom(addr_mode | ADDR_FORMAT_BOUNCE)
-        } else {
-            address.to_string_custom(addr_mode)
-        }?;
-        transactions.push(serialize_transaction(
-            &tr,
-            tr_cell,
-            &address,
-            "raw.transactionExt",
-            Some(&account),
-            is_testnet,
-        )?);
-    }
-    Ok(serde_json::json!({
-        "@type": "blocks.transactionsExt",
-        "id": serialize_block_id(&result.block_id),
-        "req_count": p.count,
-        "incomplete": incomplete,
-        "transactions": transactions
-    }))
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1472,7 +1929,23 @@ async fn get_block_data(p: GetBlockParams, ctx: Ctx) -> Result<(BlockIdExt, Vec<
     Ok((block_id, data))
 }
 
-async fn get_block_header(p: GetBlockParams, ctx: Ctx) -> JsonResult {
+#[derive(Debug, serde::Deserialize)]
+struct GetBlockHeaderParams {
+    workchain: Option<serde_json::Value>,
+    shard: Option<serde_json::Value>,
+    seqno: Option<serde_json::Value>,
+}
+
+async fn get_block_header(p: GetBlockHeaderParams, ctx: Ctx) -> JsonResult {
+    let (workchain, shard, seqno) =
+        block_selector(p.workchain.as_ref(), p.shard.as_ref(), p.seqno.as_ref())?;
+    let p = GetBlockParams {
+        workchain: Some(IntOrStr::Int(i64::from(workchain))),
+        shard: Some(IntOrStr::Int(shard)),
+        seqno: Some(seqno),
+        root_hash: String::new(),
+        file_hash: String::new(),
+    };
     let (block_id, data) = get_block_data(p, ctx).await?;
     let block = Block::construct_from_bytes(&data)?;
     let info = block.read_info()?;
@@ -1486,7 +1959,8 @@ async fn get_block_header(p: GetBlockParams, ctx: Ctx) -> JsonResult {
         "before_split": info.before_split(),
         "want_merge": info.want_merge(),
         "want_split": info.want_split(),
-        "validator_list_hash_short": info.gen_validator_list_hash_short() as i32,
+        // An unsigned 32-bit value, written as the reference writes it.
+        "validator_list_hash_short": info.gen_validator_list_hash_short(),
         "catchain_seqno": info.gen_catchain_seqno(),
         "min_ref_mc_seqno": info.min_ref_mc_seqno(),
         "is_key_block": info.key_block(),
@@ -1527,10 +2001,6 @@ async fn get_out_msg_queue_size(_: NoParams, ctx: Ctx) -> JsonResult {
         Some("blocks.outMsgQueueSize"),
     )
     .await
-}
-
-async fn get_out_msg_queue_sizes(p: GetOutMsgQueueSizesParams, ctx: Ctx) -> JsonResult {
-    get_out_msg_queue_sizes_with_type(p, ctx, "liteServer.outMsgQueueSizes", None).await
 }
 
 async fn get_out_msg_queue_sizes_with_type(
@@ -1604,34 +2074,95 @@ async fn get_out_msg_queue_sizes_with_type(
 
 #[derive(Debug, serde::Deserialize)]
 struct GetConfigParamParams {
-    config_id: u32,
+    param: Option<i32>,
+    config_id: Option<i32>,
     #[serde(default)]
     seqno: Option<u32>,
 }
 
-async fn get_config_param(p: GetConfigParamParams, ctx: Ctx) -> JsonResult {
+async fn config_state(ctx: &Ctx, seqno: Option<u32>) -> Result<PinnedShardStateGuard> {
     let mc_block_id = get_last_liteserver_state_block(&ctx.engine).await?;
-    let mut mc_state = ctx.engine.load_and_pin_state(&mc_block_id).await?;
-    if let Some(mc_seq_no) = p.seqno {
-        let mc_block_id = mc_state.state().find_block_id(mc_seq_no)?;
-        mc_state = ctx.engine.load_and_pin_state(&mc_block_id).await?;
+    let mc_state = ctx.engine.load_and_pin_state(&mc_block_id).await?;
+    match seqno {
+        Some(seqno) => {
+            let mc_block_id = mc_state.state().find_block_id(seqno)?;
+            ctx.engine.load_and_pin_state(&mc_block_id).await
+        }
+        None => Ok(mc_state),
     }
+}
+
+/// getConfigParam as the reference answers it: the parameter's cell, the
+/// decoded validator set for parameters 32, 34 and 36, and a typed refusal
+/// for a parameter the configuration does not hold.
+async fn get_config_param(p: GetConfigParamParams, ctx: Ctx) -> JsonResult {
+    let config_id = p
+        .param
+        .or(p.config_id)
+        .ok_or_else(|| ApiError::InvalidArgument("Missing 'param' parameter".into()))?;
+    let mc_state = config_state(&ctx, p.seqno).await?;
     let config = &mc_state.state().shard_state_extra()?.config().config_params;
-    let key = p.config_id.write_to_bitstring()?;
-    let bytes = if let Some(slice) = config.get(key)? {
-        let cell = slice
-            .reference(0)
-            .map_err(|e| error!("Failed to get config param reference cell: {e}"))?;
-        base64_encode(write_boc(&cell)?)
-    } else {
-        "".to_string()
+    let Ok(key) = u32::try_from(config_id) else { fail!(ApiError::ConfigParamAbsent(config_id)) };
+    let Some(slice) = config.get(key.write_to_bitstring()?)? else {
+        fail!(ApiError::ConfigParamAbsent(config_id))
     };
-    Ok(serde_json::json!({
+    let cell =
+        slice.reference(0).map_err(|e| error!("Failed to get config param reference cell: {e}"))?;
+    let mut result = serde_json::json!({
         "@type": "configInfo",
         "config": {
             "@type": "tvm.cell",
-            "bytes": bytes
+            "bytes": base64_encode(write_boc(&cell)?),
         }
+    });
+    if matches!(config_id, 32 | 34 | 36) {
+        if let Some(validator_set) = validator_set_json(&cell) {
+            if let Some(object) = result.as_object_mut() {
+                object.insert("validator_set".into(), validator_set);
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// A validator set parameter decoded as the reference decodes it; nothing
+/// for a cell that does not read as one. A post-quantum descriptor has no
+/// Ed25519 key to show: its public key is null and its key material is
+/// reported apart.
+fn validator_set_json(cell: &Cell) -> Option<serde_json::Value> {
+    let set = rtos_block::ValidatorSet::construct_from_cell(cell.clone()).ok()?;
+    let mut validators = Vec::new();
+    for (index, validator) in set.list().iter().enumerate() {
+        let adnl = validator.adnl_addr.clone().unwrap_or_default();
+        let (public_key, algorithm_id, pq_public_key) = match &validator.key {
+            rtos_block::ValidatorKey::Pq(key) => (
+                serde_json::Value::Null,
+                key.algorithm_id,
+                serde_json::Value::String(base64_encode(&key.public_key)),
+            ),
+            rtos_block::ValidatorKey::Ed25519(key) => {
+                (base64_encode(key.as_slice()).into(), 0, serde_json::Value::Null)
+            }
+        };
+        validators.push(serde_json::json!({
+            "index": index,
+            "public_key": public_key,
+            "validator_id": serialize_uint256(&validator.validator_id().ok()?),
+            "key_id": serialize_uint256(&validator.consensus_key_id().ok()?),
+            "algorithm_id": algorithm_id,
+            "pq_public_key": pq_public_key,
+            "adnl_address": serialize_uint256(&adnl),
+            "weight": validator.weight.to_string(),
+            "cumulative_weight": validator.prev_weight_sum.to_string(),
+        }));
+    }
+    Some(serde_json::json!({
+        "utime_since": set.utime_since(),
+        "utime_until": set.utime_until(),
+        "total": set.total(),
+        "main": set.main(),
+        "total_weight": set.total_weight().to_string(),
+        "validators": validators,
     }))
 }
 
@@ -1641,53 +2172,98 @@ struct GetConfigAllParams {
     seqno: Option<u32>,
 }
 
+/// getConfigAll as the reference answers it: the configuration cell and
+/// each parameter's cell by number.
 async fn get_config_all(p: GetConfigAllParams, ctx: Ctx) -> JsonResult {
-    let mc_block_id = get_last_liteserver_state_block(&ctx.engine).await?;
-    let mut mc_state = ctx.engine.load_and_pin_state(&mc_block_id).await?;
-    if let Some(seqno) = p.seqno {
-        let mc_block_id = mc_state.state().find_block_id(seqno)?;
-        mc_state = ctx.engine.load_and_pin_state(&mc_block_id).await?;
-    }
-
+    let mc_state = config_state(&ctx, p.seqno).await?;
     let config = mc_state.state().shard_state_extra()?.config();
     let bytes = match config.root() {
         Some(root) => base64_encode(write_boc(root)?),
         None => String::new(),
     };
+    let mut params = serde_json::Map::new();
+    config.config_params.iterate_slices(|mut key, mut value| {
+        let number = u32::construct_from(&mut key)?;
+        let cell = value.checked_drain_reference()?;
+        params.insert(
+            number.to_string(),
+            serde_json::json!({"bytes": base64_encode(write_boc(&cell)?)}),
+        );
+        Ok(true)
+    })?;
     Ok(serde_json::json!({
         "@type": "configInfo",
         "config": {
             "@type": "tvm.cell",
             "bytes": bytes
-        }
+        },
+        "config_params": params,
     }))
 }
 
 #[derive(Debug, serde::Deserialize)]
 struct GetLibrariesParams {
-    libraries: Vec<String>,
+    #[serde(default)]
+    library_list: serde_json::Value,
+}
+
+/// The most hashes one getLibraries request may name: the lite server looks
+/// up no more, so the reference refuses a longer list rather than cut it.
+const MAX_LIBRARY_LIST: usize = 16;
+
+/// The library hashes of a getLibraries request, checked as the reference
+/// checks them: a JSON array of at most 16 base64 strings of 32 bytes each.
+fn library_list(value: &serde_json::Value) -> std::result::Result<Vec<UInt256>, ApiError> {
+    let serde_json::Value::Array(entries) = value else {
+        return Err(ApiError::InvalidArgument(
+            "Missing or invalid 'library_list' (expected JSON array)".into(),
+        ));
+    };
+    if entries.len() > MAX_LIBRARY_LIST {
+        return Err(ApiError::InvalidArgument(format!(
+            "Too many entries in 'library_list': {}, max {MAX_LIBRARY_LIST}",
+            entries.len()
+        )));
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let serde_json::Value::String(text) = entry else {
+                return Err(ApiError::InvalidArgument(
+                    "library_list entries must be base64 strings".into(),
+                ));
+            };
+            base64_decode(text)
+                .ok()
+                .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+                .map(UInt256::from)
+                .ok_or_else(|| {
+                    ApiError::InvalidArgument(
+                        "Invalid base64 hash in library_list (expected 32 bytes)".into(),
+                    )
+                })
+        })
+        .collect()
 }
 
 async fn get_libraries(p: GetLibrariesParams, ctx: Ctx) -> JsonResult {
-    let mc_block_id = get_last_liteserver_state_block(&ctx.engine).await?;
-    let mc_state = ctx.engine.load_and_pin_state(&mc_block_id).await?;
-    let libraries = mc_state.state().state()?.libraries();
-    let mut result = Vec::new();
-    let mut found = std::collections::HashSet::new();
-    for id in p.libraries {
-        let key: UInt256 = id.parse()?;
-        if !found.contains(&key) {
-            if let Some(descr) = libraries.get(&key)? {
-                let data = base64_encode(write_boc(descr.lib())?);
-                result.push(serde_json::json!({
-                    "@type": "smc.libraryEntry",
-                    "hash": serialize_uint256(&key),
-                    "data": data
-                }));
-                found.insert(key);
-            }
-        }
-    }
+    let hashes = library_list(&p.library_list)?;
+    let entries = if hashes.is_empty() {
+        Vec::new()
+    } else {
+        crate::network::liteserver::library_entries(&ctx.engine, hashes)
+            .await
+            .map_err(|e| error!("getLibraries failed: {e}"))?
+    };
+    let result = entries
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "hash": base64_encode(entry.hash.as_slice()),
+                "data": base64_encode(&entry.data),
+            })
+        })
+        .collect::<Vec<_>>();
     Ok(serde_json::json!({
         "@type": "smc.libraryResult",
         "result": result,
@@ -1695,83 +2271,24 @@ async fn get_libraries(p: GetLibrariesParams, ctx: Ctx) -> JsonResult {
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct GetLibrariesExtParams {
-    seqno: Option<u32>,
-}
-
-fn serialize_libraries_dict_for_emulator(libraries: &rtos_block::Libraries) -> Result<String> {
-    let mut raw = HashmapE::with_bit_len(256);
-    libraries.iterate_slices_with_keys(|mut key, mut value| -> Result<bool> {
-        let hash = UInt256::construct_from(&mut key)?;
-        let descr = LibDescr::construct_from(&mut value)?;
-        raw.setref(hash.into(), descr.lib().clone())?;
-        Ok(true)
-    })?;
-
-    Ok(match HashmapType::data(&raw) {
-        Some(root) => base64_encode(write_boc(root)?),
-        None => String::new(),
-    })
-}
-
-async fn get_libraries_ext(p: GetLibrariesExtParams, ctx: Ctx) -> JsonResult {
-    let mc_block_id = get_mc_state_id(&ctx, p.seqno).await?;
-    let mc_state = ctx.engine.load_and_pin_state(&mc_block_id).await?;
-    let libraries = mc_state.state().state()?.libraries();
-    let dict_boc = serialize_libraries_dict_for_emulator(libraries)?;
-    let libraries_count = libraries.len()?;
-
-    Ok(serde_json::json!({
-        "@type": "smc.libraryResultExt",
-        "block_id": serialize_block_id(&mc_block_id),
-        "dict_boc": dict_boc,
-        "libraries_count": libraries_count,
-    }))
-}
-#[derive(Debug, serde::Deserialize)]
 struct DetectAddressParams {
     address: String,
 }
 
+/// detectAddress as the reference answers it: the raw form in upper case
+/// hex, both friendly forms url-safe and not testnet, and the input's own
+/// flags.
 async fn detect_address(p: DetectAddressParams, _ctx: Ctx) -> JsonResult {
-    let input = p.address.trim();
-    if input.is_empty() {
-        fail!(ApiError::bad_request("address parameter is required"))
-    }
-
-    let (address, given_type, testnet) =
-        if let Some(FriendlyAddressData { address, bounceable, testnet }) =
-            parse_friendly_address(input)?
-        {
-            let given_type =
-                if bounceable { "friendly_bounceable" } else { "friendly_non_bounceable" };
-            (address, given_type, testnet)
-        } else {
-            let address: MsgAddressInt = input
-                .parse()
-                .map_err(|e| ApiError::bad_request(format!("Invalid address: {e}")))?;
-            (address, "raw_form", false)
-        };
-
-    let addr_mode = if testnet { ADDR_FORMAT_TESTNET } else { 0 };
-    let non_bounceable_b64url = address.to_string_custom(addr_mode | ADDR_FORMAT_URL_SAFE)?;
-    let non_bounceable_b64 = base64_encode(base64_decode_url_safe(&non_bounceable_b64url)?);
+    let invalid = || ApiError::InvalidArgument("Invalid address".into());
+    let (address, bounceable, testnet) = parse_std_address(&p.address).ok_or_else(invalid)?;
+    let raw = format!("{}:{}", address.workchain_id(), account_hex(&address));
+    let bounceable_form = friendly_form(&address, true, false).ok_or_else(invalid)?;
+    let non_bounceable_form = friendly_form(&address, false, false).ok_or_else(invalid)?;
     Ok(serde_json::json!({
-        "@type": "ext.utils.detectedAddress",
-        "raw_form": address.to_string(),
-        "bounceable": {
-            "@type": "ext.utils.detectedAddressVariant",
-            "b64": address.to_string_custom(addr_mode | ADDR_FORMAT_BOUNCE)?,
-            "b64url": address.to_string_custom(
-                addr_mode | ADDR_FORMAT_BOUNCE | ADDR_FORMAT_URL_SAFE
-            )?,
-        },
-        "non_bounceable": {
-            "@type": "ext.utils.detectedAddressVariant",
-            "b64": non_bounceable_b64,
-            "b64url": non_bounceable_b64url,
-        },
-        "given_type": given_type,
+        "raw_form": raw,
+        "bounceable": {"b64": bounceable_form, "b64url": bounceable_form},
+        "non_bounceable": {"b64": non_bounceable_form, "b64url": non_bounceable_form},
+        "given_type": if bounceable { "friendly_bounceable" } else { "friendly_non_bounceable" },
         "test_only": testnet,
     }))
 }
@@ -1953,22 +2470,6 @@ async fn get_token_data(p: GetTokenDataParams, ctx: Ctx) -> JsonResult {
     };
 
     Ok(result)
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct RunStackParams {
-    address: String,
-    method_id: String,
-    stack: Vec<RPCStackEntry>,
-}
-
-async fn run_stack_test(p: RunStackParams, _ctx: Ctx) -> JsonResult {
-    let stack = serialize_stack(p.stack)?;
-    Ok(serde_json::json!({
-        "address": p.address,
-        "method": p.method_id,
-        "stack": stack,
-    }))
 }
 
 pub(crate) fn extra(ls_index: u64) -> String {
