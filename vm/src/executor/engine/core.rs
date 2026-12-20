@@ -134,6 +134,9 @@ pub struct Engine {
     last_cmd: u8,
     trace: u8,
     trace_callback: Option<Arc<TraceCallback>>,
+    /// The callback is [`Engine::simple_trace_callback`], which only logs
+    /// DUMP output while no trace bit is set.
+    simple_trace_callback: bool,
     log_string: Option<&'static str>,
     max_data_depth: u16,
     capabilities: u64,
@@ -224,6 +227,8 @@ impl Engine {
             || log::log_enabled!(target: "tvm", log::Level::Info)
             || log::log_enabled!(target: "tvm", log::Level::Error)
             || log::log_enabled!(target: "tvm", log::Level::Warn);
+        let simple_trace_callback =
+            log_enabled && !cfg!(feature = "fift_check") && !cfg!(feature = "verbose");
         let trace_callback: Option<Arc<TraceCallback>> = if !log_enabled {
             None
         } else if cfg!(feature = "fift_check") {
@@ -259,6 +264,7 @@ impl Engine {
             last_cmd: 0,
             trace,
             trace_callback,
+            simple_trace_callback,
             log_string: None,
             max_data_depth: 512,
             capabilities,
@@ -420,7 +426,20 @@ impl Engine {
         self.trace_callback.is_some()
     }
 
+    /// Whether the trace callback would use an event of `info_type`; building
+    /// the event formats the current instruction, which costs more than
+    /// executing most instructions.
+    fn trace_wants(&self, info_type: &EngineTraceInfoType) -> bool {
+        self.trace_callback.is_some()
+            && (!self.simple_trace_callback
+                || self.trace != Engine::TRACE_NONE
+                || *info_type == EngineTraceInfoType::Dump)
+    }
+
     fn trace_info(&self, info_type: EngineTraceInfoType, gas: i64, log_string: Option<String>) {
+        if !self.trace_wants(&info_type) {
+            return;
+        }
         if let Some(trace_callback) = self.trace_callback.as_ref() {
             // bigint param has been withdrawn during execution, so take it from the stack
             let cmd_str = if let Some(mut big) = self.cmd.biginteger_raw() {
@@ -997,10 +1016,12 @@ impl Engine {
         callback: impl Fn(&Engine, &EngineTraceInfo) + Send + Sync + 'static,
     ) {
         self.trace_callback = Some(Arc::new(callback));
+        self.simple_trace_callback = false;
     }
 
     pub fn set_arc_trace_callback(&mut self, callback: Arc<TraceCallback>) {
         self.trace_callback = Some(callback);
+        self.simple_trace_callback = false;
     }
 
     pub fn trace_bit(&self, trace_mask: u8) -> bool {
@@ -1136,6 +1157,7 @@ impl Engine {
             last_cmd: 0,
             trace: self.trace,
             trace_callback: self.trace_callback.clone(),
+            simple_trace_callback: self.simple_trace_callback,
             log_string: None,
             max_data_depth: self.max_data_depth,
             capabilities: self.capabilities,
@@ -1846,5 +1868,41 @@ impl Engine {
             Some(cell) => T::construct_from_cell(cell),
             None => fail!("Cannot get config param {}", index),
         }
+    }
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+
+    /// With no trace bit set, the built-in simple callback logs only DUMP
+    /// output, so no other event is built for it; any other callback, or any
+    /// trace bit, still gets every event.
+    #[test]
+    fn simple_callback_without_trace_bits_skips_instruction_events() {
+        let mut engine = Engine::with_capabilities(0);
+        engine.trace_callback = Some(Arc::new(Engine::simple_trace_callback));
+        engine.simple_trace_callback = true;
+        engine.set_trace(Engine::TRACE_NONE);
+        assert!(engine.trace_wants(&EngineTraceInfoType::Dump));
+        for info_type in [
+            EngineTraceInfoType::Start,
+            EngineTraceInfoType::Normal,
+            EngineTraceInfoType::Finish,
+            EngineTraceInfoType::Implicit,
+            EngineTraceInfoType::Exception,
+        ] {
+            assert!(!engine.trace_wants(&info_type), "{info_type:?}");
+        }
+
+        engine.set_trace(Engine::TRACE_GAS);
+        assert!(engine.trace_wants(&EngineTraceInfoType::Normal));
+
+        engine.set_trace(Engine::TRACE_NONE);
+        engine.set_trace_callback(|_, _| {});
+        assert!(engine.trace_wants(&EngineTraceInfoType::Normal));
+
+        engine.trace_callback = None;
+        assert!(!engine.trace_wants(&EngineTraceInfoType::Dump));
     }
 }
