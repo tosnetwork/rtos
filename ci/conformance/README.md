@@ -1,7 +1,7 @@
 # Shared conformance target
 
 The shared vector suite is pinned by `VECTOR_REFERENCE` to clean TOS
-`298be03e35034100f0fa155f99f80365347f639b`. Use the maintained entry point to
+`36126bf18bffe93ff892749833298bb172984bf2`. Use the maintained entry point to
 build all 11 adapters and execute the shared vectors plus local regressions:
 
 ```sh
