@@ -1478,6 +1478,20 @@ pub trait ConsensusOverlay: Send + Sync {
         extra: Option<Vec<u8>>,
     );
 
+    /// Test-only: the payload as one crafted two-step FEC broadcast carrying
+    /// `fault`, on the overlay `send_broadcast_fec_ex` would use with `extra`.
+    /// The outcome is logged with `label`.
+    #[cfg(feature = "wire-fault-injection")]
+    fn send_broadcast_twostep_fec_fault(
+        &self,
+        _payload: BlockPayloadPtr,
+        _extra: Vec<u8>,
+        fault: adnl::TwostepFecFault,
+        label: String,
+    ) {
+        log::error!("ADVERSARY_TEST: {label} fault {fault:?} not sent: overlay cannot craft parts");
+    }
+
     /// Implementation specific
     fn get_impl(&self) -> &dyn Any;
 }

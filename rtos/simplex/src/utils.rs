@@ -468,18 +468,65 @@ pub struct ExtractedBlockInfo {
     pub collated_data: Vec<u8>,
 }
 
+/// Candidate payload limits of one session (C++ `Candidate::deserialize`).
+///
+/// The decompression limit is `max_block_size + max_collated_data_size + 1024`
+/// and the decompressed block and collated data are then held to their own
+/// limits. A bare `usize` converts to one limit on every part and on their
+/// sum, for callers that know only the total.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CandidateLimits {
+    /// Bound on the declared and the compressed payload size.
+    pub payload: usize,
+    /// Bound on the decompressed block data.
+    pub block: usize,
+    /// Bound on the decompressed collated data.
+    pub collated: usize,
+    /// Bound on block plus collated data, when only a total is known.
+    pub combined: Option<usize>,
+}
+
+impl CandidateLimits {
+    /// The session limits from its configured block and collated data sizes.
+    pub fn session(max_block_size: usize, max_collated_data_size: usize) -> Self {
+        Self {
+            payload: max_block_size.saturating_add(max_collated_data_size).saturating_add(1024),
+            block: max_block_size,
+            collated: max_collated_data_size,
+            combined: None,
+        }
+    }
+}
+
+impl From<usize> for CandidateLimits {
+    fn from(max_size: usize) -> Self {
+        Self { payload: max_size, block: max_size, collated: max_size, combined: Some(max_size) }
+    }
+}
+
 /// Extract block info from consensus.candidate bytes
 ///
-/// The candidate bytes contain a serialized validatorSession_candidate (or compressed variant).
-/// This function deserializes it and computes the necessary hashes.
+/// The candidate bytes contain a serialized compressed
+/// `validatorSession.Candidate`. Simplex always runs with candidate
+/// compression, so an uncompressed `validatorSession.candidate` is refused.
 ///
-/// Matches C++ reference: `RawCandidate::deserialize()` in `consensus-types.cpp`
+/// Matches C++ reference: `deserialize_candidate(data, true, max)` and the
+/// size checks of `Candidate::deserialize()` (`candidate-codec.cpp`,
+/// `consensus/types.cpp`), in the same order and with the same limits:
+///
+/// - `compressedCandidate`: a declared size outside `0..=payload`, then
+///   compressed data longer than `payload`, are refused before anything is
+///   decompressed; LZ4 output is bounded by the declared size and must match
+///   it exactly.
+/// - `compressedCandidateV2`: compressed data longer than `payload` is
+///   refused; the BOC decompressor is bounded by `payload`.
+/// - The decompressed block and collated data must each fit their own limit.
 ///
 /// # Arguments
 ///
 /// * `candidate_bytes` - The candidate field from consensus.candidate
 /// * `shard` - Shard identifier for this consensus session
-/// * `max_size` - Maximum allowed decompressed size
+/// * `limits` - The session's candidate limits, or one total size limit
 ///
 /// # Returns
 ///
@@ -487,9 +534,10 @@ pub struct ExtractedBlockInfo {
 pub fn extract_block_info_from_candidate(
     candidate_bytes: &[u8],
     shard: &ShardIdent,
-    max_size: usize,
+    limits: impl Into<CandidateLimits>,
     proto_version: u32,
 ) -> Result<Option<ExtractedBlockInfo>> {
+    let limits = limits.into();
     // Empty candidate means empty block
     if candidate_bytes.is_empty() {
         return Ok(None);
@@ -500,57 +548,81 @@ pub fn extract_block_info_from_candidate(
     let inner_candidate =
         consensus_common::utils::deserialize_tl_boxed_object::<Candidate>(&candidate_vec)?;
 
-    // Extract fields based on variant (compressed or uncompressed)
-    let (round, root_hash, data, collated_data) = match &inner_candidate {
-        Candidate::ValidatorSession_Candidate(c) => {
-            // Validate src is zeros (C++ protocol requirement)
-            if c.src != UInt256::default() {
-                fail!("src field of the candidate broadcast must be null")
-            }
-            (c.round, c.root_hash.clone(), c.data.to_vec(), c.collated_data.to_vec())
+    // C++ simplex always uses mode 2 (CRC32 only) for collated data
+    // re-serialization, regardless of proto_version. The proto_version >= 5
+    // gate in decompress_candidate_data selects mode 2; lower versions select
+    // mode 31.
+    let effective_proto = max(proto_version, 5);
+    let (src, round, root_hash, data, collated_data) = match &inner_candidate {
+        Candidate::ValidatorSession_Candidate(_) => {
+            fail!("Received decompressed tl object, while compression_enabled=true")
         }
         Candidate::ValidatorSession_CompressedCandidate(c) => {
-            // Validate src is zeros (C++ protocol requirement)
-            if c.src != UInt256::default() {
-                fail!("src field of the candidate broadcast must be null")
-            }
-            // Check decompressed size limit
-            if c.decompressed_size as usize > max_size {
+            let declared = usize::try_from(c.decompressed_size)
+                .ok()
+                .filter(|size| *size <= limits.payload)
+                .ok_or_else(|| {
+                    error!(
+                        "invalid decompressed candidate size {} (limit {})",
+                        c.decompressed_size, limits.payload
+                    )
+                })?;
+            if c.data.len() > limits.payload {
                 fail!(
-                    "Decompressed candidate size {} exceeds limit {max_size}",
-                    c.decompressed_size
+                    "compressed candidate data is too big: {} bytes (limit {})",
+                    c.data.len(),
+                    limits.payload
                 )
             }
-
-            // C++ simplex always uses mode 2 (CRC32 only) for collated data
-            // re-serialization, regardless of proto_version. The proto_version >= 5
-            // gate in decompress_candidate_data selects mode 2; lower versions select
-            // mode 31.
-            let effective_proto = max(proto_version, 5);
             let (block_data, collated_data) =
                 consensus_common::compression::decompress_candidate_data(
                     &c.data,
                     false,
-                    c.decompressed_size as usize,
+                    declared,
                     effective_proto,
                 )?;
-
-            (c.round, c.root_hash.clone(), block_data, collated_data)
+            (&c.src, c.round, c.root_hash.clone(), block_data, collated_data)
         }
-        #[allow(unreachable_patterns)]
-        _ => {
-            fail!("Unknown validatorSession.Candidate variant")
+        Candidate::ValidatorSession_CompressedCandidateV2(c) => {
+            if c.data.len() > limits.payload {
+                fail!(
+                    "Compressed data is too big: {} bytes (limit {})",
+                    c.data.len(),
+                    limits.payload
+                )
+            }
+            let (block_data, collated_data) =
+                consensus_common::compression::decompress_candidate_data(
+                    &c.data,
+                    true,
+                    limits.payload,
+                    effective_proto,
+                )?;
+            (&c.src, c.round, c.root_hash.clone(), block_data, collated_data)
         }
     };
 
+    // Validate src is zeros (C++ protocol requirement)
+    if *src != UInt256::default() {
+        fail!("src field of the candidate broadcast must be null")
+    }
+
     // Check size limits
-    if data.len() + collated_data.len() > max_size {
+    if data.len() > limits.block || collated_data.len() > limits.collated {
         fail!(
-            "Candidate data size {} + collated {} exceeds limit {}",
+            "Too big candidate broadcast with data_size={}, collated_data_size={}",
             data.len(),
-            collated_data.len(),
-            max_size
+            collated_data.len()
         )
+    }
+    if let Some(combined) = limits.combined {
+        if data.len().saturating_add(collated_data.len()) > combined {
+            fail!(
+                "Candidate data size {} + collated {} exceeds limit {combined}",
+                data.len(),
+                collated_data.len()
+            )
+        }
     }
 
     // Compute file_hash = sha256(data)

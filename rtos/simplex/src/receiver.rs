@@ -170,6 +170,23 @@ pub(crate) trait Receiver: Send + Sync {
     #[cfg(any(test, feature = "isolated-consensus-signing"))]
     fn cache_test_candidate(&self, _slot: u32, _hash: UInt256, _candidate: CandidateData) {}
 
+    /// Isolated tests only: serialized candidate bytes broadcast for `slot`
+    /// as they are, neither checked nor cached.
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn send_test_raw_candidate(&self, _slot: u32, _bytes: Vec<u8>) {}
+
+    /// Isolated tests only: candidate bytes for `slot` as one crafted
+    /// two-step FEC broadcast carrying `fault`.
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn send_test_fec_fault(
+        &self,
+        _slot: u32,
+        _bytes: Vec<u8>,
+        _fault: crate::adversary_wire_faults::FecFault,
+        _label: String,
+    ) {
+    }
+
     /// Cache notarization certificate for query handling
     ///
     /// Called by SessionProcessor when notarization threshold is reached.
@@ -506,8 +523,9 @@ pub(crate) struct ReceiverImpl {
     accepted_certs: HashMap<u32, u8>,
     /// Shard identifier for this consensus session (for BlockIdExt construction)
     shard: ShardIdent,
-    /// Maximum block + collated data size for candidate verification
-    max_candidate_size: usize,
+    /// Decompression and part limits of received candidates (C++
+    /// `Candidate::deserialize`): block plus collated data plus 1 KiB.
+    candidate_limits: crate::utils::CandidateLimits,
     /// Maximum answer size for candidate request queries (network budget).
     /// Matches C++ PR #2195: max_block_size + max_collated_data_size + (1 << 20).
     max_candidate_query_answer_size: u64,
@@ -1363,7 +1381,7 @@ impl ReceiverImpl {
                         match crate::utils::extract_block_info_from_candidate(
                             &block.candidate,
                             &self.shard,
-                            self.max_candidate_size,
+                            self.candidate_limits,
                             self.proto_version,
                         ) {
                             Ok(Some(info)) => (Some(info.block_id), Some(info.collated_file_hash)),
@@ -1459,6 +1477,81 @@ impl ReceiverImpl {
             self.local_key.id(),
             payload,
             Some(extra),
+        );
+    }
+
+    /// The `consensus.broadcastExtra` a candidate broadcast for `slot` carries.
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn test_broadcast_extra(&self, slot: u32) -> Result<Vec<u8>> {
+        let extra = BroadcastExtra { slot: i32::try_from(slot)? };
+        self.wire_profile.serialize(&extra.into_boxed())
+    }
+
+    /// Isolated tests only: candidate bytes broadcast as they are.
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn send_raw_candidate_broadcast(&mut self, slot: u32, bytes: Vec<u8>) {
+        if self.local_idx.is_none() {
+            return;
+        }
+        let extra = match self.test_broadcast_extra(slot) {
+            Ok(extra) => extra,
+            Err(error) => {
+                log::error!("ADVERSARY_TEST: raw candidate for slot {slot} not sent: {error}");
+                return;
+            }
+        };
+        let size = bytes.len();
+        let payload = ConsensusCommonFactory::create_block_payload(bytes.into());
+        self.overlay.send_broadcast_fec_ex(
+            &self.local_adnl_id,
+            self.local_key.id(),
+            payload,
+            Some(extra),
+        );
+        log::warn!("ADVERSARY_TEST: raw candidate broadcast slot={slot} size={size}");
+    }
+
+    /// Isolated tests only: candidate bytes as a crafted two-step FEC broadcast.
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn send_fec_fault_broadcast(
+        &mut self,
+        slot: u32,
+        bytes: Vec<u8>,
+        fault: crate::adversary_wire_faults::FecFault,
+        label: String,
+    ) {
+        if self.local_idx.is_none() {
+            return;
+        }
+        let extra = match self.test_broadcast_extra(slot) {
+            Ok(extra) => extra,
+            Err(error) => {
+                log::error!("ADVERSARY_TEST: {label} not sent: {error}");
+                return;
+            }
+        };
+        #[cfg(feature = "wire-fault-injection")]
+        {
+            use crate::adversary_wire_faults::FecFault;
+            let fault = match fault {
+                FecFault::Valid => adnl::TwostepFecFault::Valid,
+                FecFault::CorruptSymbols => adnl::TwostepFecFault::CorruptSymbols,
+                FecFault::PartNotSmallerThanData => adnl::TwostepFecFault::PartNotSmallerThanData,
+                FecFault::EmptyPart => adnl::TwostepFecFault::EmptyPart,
+                FecFault::SeqnoOutOfRange => adnl::TwostepFecFault::SeqnoOutOfRange,
+                FecFault::TruncatedDataSize => adnl::TwostepFecFault::TruncatedDataSize,
+                FecFault::TooManySymbols => adnl::TwostepFecFault::TooManySymbols,
+                FecFault::DeclaredDataSize(size) => adnl::TwostepFecFault::DeclaredDataSize(size),
+            };
+            let payload = ConsensusCommonFactory::create_block_payload(bytes.into());
+            self.overlay.send_broadcast_twostep_fec_fault(payload, extra, fault, label);
+        }
+        #[cfg(not(feature = "wire-fault-injection"))]
+        log::error!(
+            "ADVERSARY_TEST: {label} {fault:?} not sent ({} bytes, {} extra): \
+             built without wire-fault-injection",
+            bytes.len(),
+            extra.len()
         );
     }
 
@@ -2040,24 +2133,16 @@ impl ReceiverImpl {
                     }
                 };
 
-                // Check candidate size
-                if block.candidate.len() > self.max_candidate_size {
-                    log::warn!(
-                        "SimplexReceiver {}: REJECT candidate from source {} - size {} exceeds max {}",
-                        self.session_id.to_hex_string(),
-                        source_idx,
-                        block.candidate.len(),
-                        self.max_candidate_size
-                    );
-                    return;
-                }
+                // Sizes are checked by the decoder below with the reference
+                // limits: on the compressed data and the decompressed parts,
+                // not on the whole candidate TL object.
 
                 // Extract block info from candidate bytes
                 let (block_id, collated_file_hash) =
                     match crate::utils::extract_block_info_from_candidate(
                         &block.candidate,
                         &self.shard,
-                        self.max_candidate_size,
+                        self.candidate_limits,
                         self.proto_version,
                     ) {
                         Ok(Some(info)) => (Some(info.block_id), Some(info.collated_file_hash)),
@@ -3295,7 +3380,7 @@ impl ReceiverImpl {
                         &self.sources,
                         self.slots_per_leader_window,
                         &self.shard,
-                        self.max_candidate_size,
+                        self.candidate_limits,
                         self.max_candidate_query_answer_size,
                         self.proto_version,
                         slot,
@@ -3407,7 +3492,7 @@ impl ReceiverImpl {
             &self.sources,
             self.slots_per_leader_window,
             &self.shard,
-            self.max_candidate_size,
+            self.candidate_limits,
             self.max_candidate_query_answer_size,
             self.proto_version,
             slot,
@@ -3954,7 +4039,7 @@ impl ReceiverImpl {
                                     &self.sources,
                                     self.slots_per_leader_window,
                                     &self.shard,
-                                    self.max_candidate_size,
+                                    self.candidate_limits,
                                     self.max_candidate_query_answer_size,
                                     self.proto_version,
                                     slot,
@@ -4309,13 +4394,14 @@ impl ReceiverImpl {
         sources: &[SourceStats],
         slots_per_leader_window: u32,
         shard: &ShardIdent,
-        max_candidate_size: usize,
+        limits: impl Into<crate::utils::CandidateLimits>,
         max_candidate_query_answer_size: u64,
         proto_version: u32,
         requested_slot: SlotIndex,
         requested_hash: &UInt256,
         candidate_bytes: &[u8],
     ) -> std::result::Result<CandidateData, String> {
+        let limits = limits.into();
         if candidate_bytes.len() as u64 > max_candidate_query_answer_size {
             return Err(format!(
                 "candidate response size {} exceeds answer budget {}",
@@ -4336,13 +4422,6 @@ impl ReceiverImpl {
                     return Err("consensus.block has empty candidate bytes; use consensus.empty"
                         .to_string());
                 }
-                if block.candidate.len() > max_candidate_size {
-                    return Err(format!(
-                        "candidate body size {} exceeds max {}",
-                        block.candidate.len(),
-                        max_candidate_size,
-                    ));
-                }
                 let parent_info = match &block.parent {
                     CandidateParent::Consensus_CandidateWithoutParents => None,
                     CandidateParent::Consensus_CandidateParent(p) => {
@@ -4353,7 +4432,7 @@ impl ReceiverImpl {
                     match crate::utils::extract_block_info_from_candidate(
                         &block.candidate,
                         shard,
-                        max_candidate_size,
+                        limits,
                         proto_version,
                     ) {
                         Ok(Some(info)) => (Some(info.block_id), Some(info.collated_file_hash)),
@@ -4890,6 +4969,11 @@ pub(crate) struct ReceiverSettings {
     pub wire_profile: rtos_api::WireProfile,
     /// Maximum candidate body size accepted from peers (bytes).
     pub max_candidate_size: usize,
+    /// Configured block data limit; a decompressed candidate's block data
+    /// must fit it (C++ `Candidate::deserialize`).
+    pub max_block_size: usize,
+    /// Configured collated data limit for decompressed candidates.
+    pub max_collated_data_size: usize,
     /// Maximum response size advertised to peers for `requestCandidate` queries (bytes).
     pub max_candidate_query_answer_size: u64,
     /// On-the-wire protocol version advertised in vote/candidate envelopes.
@@ -4936,6 +5020,8 @@ impl ReceiverSettings {
         Self {
             max_candidate_size,
             max_candidate_query_answer_size,
+            max_block_size: options.max_block_size,
+            max_collated_data_size: options.max_collated_data_size,
             wire_profile: options.wire_profile,
             proto_version: options.proto_version,
             standstill_timeout: options.standstill_timeout,
@@ -5056,6 +5142,26 @@ impl Receiver for ReceiverWrapper {
         {
             Ok(bytes) => receiver.resolver_cache.cache_candidate(SlotIndex(slot), hash, bytes),
             Err(error) => log::error!("Test candidate serialization failed: {error}"),
+        }));
+    }
+
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn send_test_raw_candidate(&self, slot: u32, bytes: Vec<u8>) {
+        self.task_queues.post_closure(Box::new(move |receiver: &mut ReceiverImpl| {
+            receiver.send_raw_candidate_broadcast(slot, bytes);
+        }));
+    }
+
+    #[cfg(any(test, feature = "isolated-consensus-signing"))]
+    fn send_test_fec_fault(
+        &self,
+        slot: u32,
+        bytes: Vec<u8>,
+        fault: crate::adversary_wire_faults::FecFault,
+        label: String,
+    ) {
+        self.task_queues.post_closure(Box::new(move |receiver: &mut ReceiverImpl| {
+            receiver.send_fec_fault_broadcast(slot, bytes, fault, label);
         }));
     }
 
@@ -5292,6 +5398,8 @@ impl ReceiverWrapper {
         let ReceiverSettings {
             wire_profile,
             max_candidate_size,
+            max_block_size,
+            max_collated_data_size,
             max_candidate_query_answer_size,
             proto_version,
             standstill_timeout,
@@ -5506,7 +5614,12 @@ impl ReceiverWrapper {
                     dedup_votes: HashMap::new(),
                     accepted_certs: HashMap::new(),
                     shard: shard_clone,
-                    max_candidate_size,
+                    candidate_limits: crate::utils::CandidateLimits {
+                        payload: max_candidate_size,
+                        block: max_block_size.min(max_candidate_size),
+                        collated: max_collated_data_size.min(max_candidate_size),
+                        combined: None,
+                    },
                     max_candidate_query_answer_size,
                     proto_version,
                     candidate_resolve_config,

@@ -35,6 +35,8 @@
 //! ```
 
 #[cfg(test)]
+pub(crate) mod candidate_fixture;
+#[cfg(test)]
 mod test_block;
 #[cfg(test)]
 mod test_certificate;

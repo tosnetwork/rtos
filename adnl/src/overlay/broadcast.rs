@@ -209,6 +209,51 @@ pub(crate) const MAX_FEC_RECEIVE_BYTES: usize = 512 << 20;
 /// divides its shared budgets, so one source cannot keep the others out.
 pub(crate) const FEC_RECEIVE_SOURCE_SHARE: usize = 8;
 
+/// Largest source symbol count of one RaptorQ block (RFC 6330 K'max), above
+/// which the reference decoder refuses the parameters.
+pub(crate) const MAX_RAPTORQ_SOURCE_SYMBOLS: u64 = 56_403;
+
+/// Why the reference node refuses one two-step FEC part from its declared
+/// dimensions alone, before any decoder exists (C++
+/// `BroadcastsTwostep::process_broadcast` with `check_source` and
+/// `raptorq::Decoder::create`), checked in the reference order:
+///
+/// 1. a part at least as large as the data: `too big part size`;
+/// 2. a symbol id at or past the fixed member count: `too big seqno`;
+/// 3. a declared size above the authorized-key limit: `broadcast is forbidden`;
+/// 4. an empty part, or more source symbols than one RaptorQ block holds:
+///    `invalid FEC parameters`.
+///
+/// `members` is `None` outside a private overlay and `max_size` is `None`
+/// when no size rule applies.
+pub(crate) fn twostep_fec_refusal(
+    data_size: u32,
+    part_size: usize,
+    seqno: u32,
+    members: Option<usize>,
+    max_size: Option<u32>,
+) -> Option<&'static str> {
+    let data = u64::from(data_size);
+    let part = u64::try_from(part_size).unwrap_or(u64::MAX);
+    if part >= data {
+        return Some("too big part size");
+    }
+    if members.is_some_and(|members| usize::try_from(seqno).map_or(true, |s| s >= members)) {
+        return Some("too big seqno");
+    }
+    if max_size.is_some_and(|max| data_size > max) {
+        return Some("broadcast is forbidden");
+    }
+    if part == 0 {
+        return Some("invalid FEC parameters");
+    }
+    let symbols = data.div_ceil(part);
+    if symbols > MAX_RAPTORQ_SOURCE_SYMBOLS {
+        return Some("invalid FEC parameters");
+    }
+    None
+}
+
 /// The source an FEC broadcast is charged to: its signing key, or one shared
 /// bucket for every source that needs an application check, as the reference
 /// node charges every unauthorized source to one limiter.
@@ -758,6 +803,9 @@ pub(crate) trait BroadcastProtocol<T: BroadcastParsed + Send + 'static>:
 pub(crate) trait FecBroadcastParsed: BroadcastParsed {
     fn data_hash(&self) -> &[u8; 32];
     fn data_size(&self) -> usize;
+    /// The wire `data_size` read as the unsigned size the reference node
+    /// checks (a negative value is a size above every limit).
+    fn declared_data_size(&self) -> u32;
     fn wire_flags(&self) -> u32;
     fn extra(&self) -> Option<&[u8]> {
         None
@@ -1163,10 +1211,30 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
         let bcast_type = Self::broadcast_type();
         let src_key = bcast.src_key()?;
         let peer = ctx.peers.other();
+        if Self::TWOSTEP {
+            if let Some(reason) = twostep_fec_refusal(
+                bcast.declared_data_size(),
+                bcast.part_data().len(),
+                bcast.seqno(),
+                ctx.overlay.persistent_member_count(),
+                ctx.overlay.max_recv_broadcast_size(),
+            ) {
+                log::warn!(
+                    target: TARGET,
+                    "Refused {bcast_type} broadcast {} part {} from {peer} in overlay {}: {reason} \
+                    (data_size={}, part_size={})",
+                    base64_encode(bcast_id),
+                    bcast.seqno(),
+                    ctx.overlay.overlay_id,
+                    bcast.declared_data_size(),
+                    bcast.part_data().len()
+                );
+                return Ok(None);
+            }
+        }
         if Self::TWOSTEP
             && ctx.overlay.has_public_policy()
-            && (bcast.data_size() > MAX_FEC_BROADCAST_SIZE as usize
-                || bcast.part_data().len() >= bcast.data_size())
+            && bcast.data_size() > MAX_FEC_BROADCAST_SIZE as usize
         {
             log::debug!(
                 target: TARGET,
@@ -1516,6 +1584,7 @@ impl BroadcastParsed for BroadcastFec {
 impl FecBroadcastParsed for BroadcastFec {
     fn data_hash(&self) -> &[u8; 32] { self.data_hash.as_slice() }
     fn data_size(&self) -> usize { self.data_size as usize }
+    fn declared_data_size(&self) -> u32 { self.data_size as u32 }
     fn wire_flags(&self) -> u32 { self.flags as u32 }
     fn part_data(&self) -> &[u8] { &self.data }
     fn seqno(&self) -> u32 { self.seqno as u32 }
@@ -2420,17 +2489,16 @@ impl BroadcastParsed for BroadcastTwostepFec {
 impl FecBroadcastParsed for BroadcastTwostepFec {
     fn data_hash(&self) -> &[u8; 32] { self.data_hash.as_slice() }
     fn data_size(&self) -> usize { self.data_size as usize }
+    fn declared_data_size(&self) -> u32 { self.data_size as u32 }
     fn wire_flags(&self) -> u32 { self.flags as u32 }
     fn fec_type(&self) -> Option<FecTypeRaptorQ> {
-        if self.part.is_empty() {
-            return None;
-        }
-        let symbol_size = self.part.len() as i32;
-        Some(FecTypeRaptorQ {
-            data_size: self.data_size,
-            symbols_count: (self.data_size + symbol_size - 1) / symbol_size,
-            symbol_size,
-        })
+        let symbol_size = i32::try_from(self.part.len()).ok().filter(|size| *size > 0)?;
+        let symbols_count = self
+            .data_size
+            .checked_add(symbol_size - 1)
+            .filter(|_| self.data_size > 0)?
+            / symbol_size;
+        Some(FecTypeRaptorQ { data_size: self.data_size, symbols_count, symbol_size })
     }
     fn extra(&self) -> Option<&[u8]> { Some(&self.extra) }
     fn part_data(&self) -> &[u8] { &self.part }
@@ -2940,6 +3008,21 @@ impl BroadcastProtocol<BroadcastTwostepSimple> for BroadcastTwostepSimpleProtoco
                 return Ok((None, false));
             }
         }
+        // The authorized-key size rule applies to the simple carrier too.
+        if let Some(max) = ctx.overlay.max_recv_broadcast_size() {
+            if u64::try_from(bcast.data.len()).map_or(true, |len| len > u64::from(max)) {
+                log::warn!(
+                    target: TARGET,
+                    "Refused twostep-simple broadcast {} in overlay {}: broadcast is forbidden \
+                    (data_size={}, limit={max})",
+                    base64_encode(bcast_id),
+                    ctx.overlay.overlay_id,
+                    bcast.data.len()
+                );
+                ctx.overlay.owned_broadcasts.remove(bcast_id);
+                return Ok((None, false));
+            }
+        }
         let src_adnl_key_id = KeyId::from_data(*bcast.src_adnl_id.as_slice());
         let resend = ctx.peers.other() == &src_adnl_key_id;
         if resend {
@@ -3032,6 +3115,15 @@ impl BroadcastProtocol<BroadcastTwostepSimple> for BroadcastTwostepSimpleProtoco
         ))
     }
 }
+
+#[cfg(any(test, feature = "wire-fault-injection"))]
+#[cfg_attr(not(feature = "wire-fault-injection"), allow(dead_code))]
+#[path = "broadcast_wire_faults.rs"]
+pub(crate) mod wire_faults;
+
+#[cfg(test)]
+#[path = "broadcast_twostep_dimension_tests.rs"]
+mod twostep_dimension_tests;
 
 #[cfg(test)]
 #[path = "broadcast_date_tests.rs"]

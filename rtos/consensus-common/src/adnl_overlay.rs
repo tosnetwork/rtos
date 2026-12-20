@@ -884,6 +884,10 @@ impl BroadcastCheck for BlockSyncCheck {
         Ok(())
     }
 
+    fn max_recv_size(&self) -> Option<u32> {
+        Some(self.max_payload_size)
+    }
+
     fn on_recv(&self, src: &Arc<KeyId>, extra: Option<&[u8]>) -> Result<()> {
         // (1) sender authority check
         if !self.authorized.contains(src) {
@@ -1819,6 +1823,51 @@ impl ConsensusOverlay for AdnlOverlay {
     /// Get implementation-specific object
     fn get_impl(&self) -> &dyn Any {
         self
+    }
+
+    #[cfg(feature = "wire-fault-injection")]
+    fn send_broadcast_twostep_fec_fault(
+        &self,
+        payload: BlockPayloadPtr,
+        extra: Vec<u8>,
+        fault: adnl::TwostepFecFault,
+        label: String,
+    ) {
+        // The same overlay and source key as a candidate broadcast.
+        let (overlay_id, src_key) = match &self.block_sync_overlay_id {
+            Some(id) => (id.clone(), self.local_adnl_key.clone()),
+            None => (self.overlay_id.clone(), self.local_validator_key.clone()),
+        };
+        let overlay_node = self.stack.overlay.clone();
+        self.tasks.background("overlay crafted two-step broadcast", async move {
+            let data = TaggedByteSlice {
+                object: payload.data(),
+                #[cfg(feature = "telemetry")]
+                tag: 0x80000002,
+            };
+            match overlay_node
+                .broadcast_twostep_fec_fault(&overlay_id, &data, Some(&src_key), extra, fault)
+                .await
+            {
+                Ok(sent) => log::warn!(
+                    target: LOG_TARGET,
+                    "ADVERSARY_TEST: {label} sent FEC fault {fault:?} overlay={overlay_id} \
+                    broadcast_id={} data_hash={} payload_size={} declared_data_size={} \
+                    part_size={} seqnos={:?} recipients={:?}",
+                    hex::encode(sent.broadcast_id),
+                    hex::encode(sent.data_hash),
+                    sent.payload_size,
+                    sent.declared_data_size,
+                    sent.part_size,
+                    sent.seqnos,
+                    sent.recipients,
+                ),
+                Err(error) => log::error!(
+                    target: LOG_TARGET,
+                    "ADVERSARY_TEST: {label} FEC fault {fault:?} not sent: {error}"
+                ),
+            }
+        });
     }
 
     /// Send direct message to specific receiver
