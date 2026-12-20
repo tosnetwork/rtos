@@ -38,7 +38,9 @@ from scenario_expiry import (
     check_expiry_authority_copies,
     check_expiry_evidence,
     check_expiry_raw_witness,
-    check_passive_recovery_components,
+    check_unsigned_recovery_components,
+    check_unsigned_recovery_evidence,
+    cleanup_artifacts,
     expiry_arguments,
 )
 from scenario_first_intent import (
@@ -101,7 +103,7 @@ ROTATIONS = (
     | {"restart-member2", "restart-member5", "propagation-receiver", "publication-io"}
     | set(PACKETS)
     | set(RESTARTS)
-    | {"signer-expiry"}
+    | set(EXPIRIES)
     | set(FIRST_INTENTS)
 )
 
@@ -264,11 +266,18 @@ def check_result(name, result):
         ):
             raise ValueError("Expiry and restart must share the original budget")
     elif name == "expired-member-restart":
-        check_passive_recovery_components(
-            result.get("source_ack_partition_restart"),
-            result.get("source_ack_fault"),
-            result.get("partition_restart"),
-            recovery,
+        if (
+            result.get("source_ack_fault") is not None
+            or result.get("source_ack_partition_restart") is not None
+        ):
+            raise ValueError(
+                "Unsigned expired restart must not require propagation ACK custody"
+            )
+        expiry = result.get("signer_expiry")
+        if not isinstance(expiry, dict):
+            raise TypeError("Missing signer expiry receipt")
+        check_unsigned_recovery_components(
+            result.get("partition_restart"), recovery, expiry
         )
     elif name in RETENTIONS:
         check_retention_result(name, result.get("source_retention_cut"), recovery)
@@ -409,14 +418,10 @@ def execute(args, names, catalog):
         for name in names
     ):
         inputs.extend(packet_artifacts(args, source))
-    if any(
-        name in ACKS
-        or name in ACK_PARTITIONS
-        or name in INTENTS
-        or name == "expired-member-restart"
-        for name in names
-    ):
+    if any(name in ACKS or name in ACK_PARTITIONS or name in INTENTS for name in names):
         inputs.extend(ack_artifacts(args, source))
+    if "expired-member-restart" in names:
+        inputs.extend(cleanup_artifacts(args, source))
     if any(name in RETENTIONS for name in names):
         inputs.extend(retention_artifacts(args, source))
     if any(name in FIRST_INTENTS for name in names):
@@ -532,7 +537,9 @@ def execute(args, names, catalog):
                 run += retention_arguments(name, args.source_retention_cut_library)
             if name in EXPIRIES:
                 run += expiry_arguments(
-                    name, args.source_ack_fault_library, args.socket_mark_library
+                    name,
+                    args.socket_mark_library,
+                    getattr(args, "intent_cleanup_library", None),
                 )
             if name == "publication-io":
                 run += publication_io_arguments(
@@ -600,12 +607,7 @@ def execute(args, names, catalog):
                     or name == "publication-io"
                 ):
                     check_restart_cleanup(case / "runtime", result["partition_restart"])
-                if (
-                    name in ACKS
-                    or name in ACK_PARTITIONS
-                    or name in INTENTS
-                    or name == "expired-member-restart"
-                ):
+                if name in ACKS or name in ACK_PARTITIONS or name in INTENTS:
                     check_ack_evidence(case / "runtime", result["source_ack_fault"])
             if name == "publication-io":
                 check_publication_io_evidence(
@@ -640,11 +642,14 @@ def execute(args, names, catalog):
                     passive=name == "expired-member-restart",
                 )
                 check_expiry_raw_witness(runtime, result["signer_expiry"])
-                check_expiry_authority_copies(runtime, result["signer_expiry"])
+                check_expiry_authority_copies(
+                    runtime, result["signer_expiry"], result["recovery"]
+                )
                 if name == "expired-member-restart":
                     check_expired_full_node_witness(
                         runtime, result["signer_expiry"], result["recovery"]
                     )
+                    check_unsigned_recovery_evidence(runtime, result["recovery"])
             if any(digest(path) != expected for path, expected in artifacts.items()):
                 raise ValueError("A scenario suite input changed during execution")
             receipt["completed"].append(

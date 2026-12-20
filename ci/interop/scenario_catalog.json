@@ -344,11 +344,11 @@
     {
       "id": "expired-member-restart",
       "driver": "rotation_fixture.py",
-      "scope": "Expired-only configured custody must refuse startup as TOS does; original automatic-observer oracle conflicts with reference. Explicit unsigned-configuration original-DB recovery needs separate qualification",
+      "scope": "Natural member5 expiry with a retained Approval-bearing WC output set, frozen sealed frontier, SIGKILL and explicit unsigned-configuration original-DB restart under partition; native proof of every retained output and no signing or collation",
       "depends_on": [
         "rotation-mixed"
       ],
-      "execution": "unintegrated"
+      "execution": "rotation_v1"
     },
     {
       "id": "followup-intent-frontier",

@@ -177,6 +177,90 @@ def snapshot_sealed_outputs(source, record, evidence):
     return {"sha256": hashlib.sha256(raw).hexdigest(), "record": value}
 
 
+def pending_intent_paths(namespaces):
+    from pathlib import Path
+
+    return sorted(
+        str(source.relative_to(namespaces))
+        for source in Path(namespaces).glob("*/finality-intents/*.json")
+    )
+
+
+def unsealed_intents(namespaces):
+    """Pending intents whose output set is not sealed yet (an unfinished walk)."""
+    from pathlib import Path
+
+    root = Path(namespaces)
+    unsealed = []
+    for relative in pending_intent_paths(root):
+        source = root / relative
+        output = source.parent / "outputs-v1" / (source.stem + ".outputs")
+        if not output.is_file():
+            unsealed.append(relative)
+    return unsealed
+
+
+def thread_group_stopped(pid):
+    """True once every thread of an owned process is in group-stop."""
+    from pathlib import Path
+
+    try:
+        states = [
+            stat.read_text().rsplit(")", 1)[1].split()[0]
+            for stat in Path(f"/proc/{pid}/task").glob("*/stat")
+        ]
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return bool(states) and all(state in ("T", "t") for state in states)
+
+
+async def stop_at_sealed_frontier(process, namespaces, deadline, *, limit=10.0):
+    """Freeze the original process where every pending intent is sealed.
+
+    The unsigned recovery path authenticates complete accepted output sets; an
+    intent still walking towards acceptance has none. SIGSTOP freezes the whole
+    thread group, so the on-disk frontier cannot change between this check and
+    the caller's SIGKILL. An unsealed frontier is resumed and retried within a
+    bounded window; it is never edited or skipped. Returns the attempt receipt
+    with the process still stopped.
+    """
+    import asyncio
+    import os
+    import signal
+
+    started = time.monotonic()
+    end = min(deadline, started + limit)
+    attempts = 0
+    while True:
+        if process.returncode is not None:
+            raise RuntimeError("Original process exited before the frontier stop")
+        os.kill(process.pid, signal.SIGSTOP)
+        attempts += 1
+        while not thread_group_stopped(process.pid):
+            if time.monotonic() >= end:
+                os.kill(process.pid, signal.SIGCONT)
+                raise TimeoutError("Original process did not enter group-stop")
+            await asyncio.sleep(0.005)
+        pending = pending_intent_paths(namespaces)
+        unsealed = unsealed_intents(namespaces)
+        if pending and not unsealed:
+            return {
+                "attempts": attempts,
+                "elapsed_seconds": time.monotonic() - started,
+                "limit_seconds": limit,
+                "pending_intents": pending,
+                "all_pending_intents_sealed": True,
+            }
+        os.kill(process.pid, signal.SIGCONT)
+        if time.monotonic() >= end:
+            raise TimeoutError(
+                "Original frontier kept an unsealed intent through the bounded stop window"
+            )
+        await asyncio.sleep(0.05)
+
+
+
+
 class PendingIntentRecovery:
     """Observe pre-restart obligations; snapshots are never input to the node."""
 
