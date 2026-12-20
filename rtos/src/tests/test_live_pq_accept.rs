@@ -268,7 +268,14 @@ async fn pq_live_top_description_authenticates_current_and_allowed_next_set() {
         };
         let top = make(carrier.clone(), false);
         assert_eq!(top.validate(&state).unwrap(), 1);
+        let remembered = vec![(state.root_cell().repr_hash().clone(), kind == "next")];
+        assert_eq!(top.pq_verified_by(), remembered, "{kind}");
+        // A repeated check of the same descriptor reuses the verification.
+        assert_eq!(top.validate(&state).unwrap(), 1);
+        assert_eq!(top.pq_verified_by(), remembered, "{kind}");
         let mut flags = 0;
+        // A verification that took the next set does not satisfy a check
+        // that allows only the current one.
         let current_only = top.prevalidate(state.block_id(), &state, Mode::empty(), &mut flags);
         assert_eq!(current_only.is_ok(), kind == "current", "{kind}: {current_only:?}");
         let mut corrupted = carrier.clone();
