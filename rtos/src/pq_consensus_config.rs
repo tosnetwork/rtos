@@ -494,7 +494,20 @@ pub fn load_pq_consensus_from_dir(
     if let Some(loaded) = &loaded {
         // Signing journals live in the session databases; their rollback
         // anchors live here, so restoring an old database cannot sign again.
-        loaded.custody.set_signing_anchor_dir(simplex::prepare_signing_anchor_dir(configs_dir)?);
+        let anchors = simplex::prepare_signing_anchor_dir(configs_dir)?;
+        // A signing fence that is not valid for this identity is refused at
+        // startup, not only by each session that would sign.
+        if let Some(fence) = simplex::read_signing_fence(&anchors)? {
+            if fence.validator_id()? != loaded.config.validator_id {
+                fail!(
+                    "signing fence in {} names validator {}, not this node's {}",
+                    anchors.display(),
+                    fence.validator,
+                    loaded.config.validator_id.to_hex_string()
+                );
+            }
+        }
+        loaded.custody.set_signing_anchor_dir(anchors);
     }
     Ok(loaded)
 }
