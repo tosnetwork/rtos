@@ -28,6 +28,7 @@
     "weighted_group_fixture.py",
     "isolated_admission_fixture.py",
     "contract_corpus_fixture.py",
+    "retired_member_fixture.py",
     "wire_fault_fixture.py"
   ],
   "scenarios": [
@@ -165,6 +166,15 @@
       "id": "rotation-mixed",
       "driver": "rotation_fixture.py",
       "scope": "Both predeclared committees: all MC/WC creators; two C++ and two Rust per active committee",
+      "depends_on": [
+        "rotation-control"
+      ],
+      "execution": "rotation_v1"
+    },
+    {
+      "id": "rotation-retired-member",
+      "driver": "rotation_fixture.py",
+      "scope": "rotation-mixed plus, after the real set change, retired Rust member 3 (test feature only) sends the new group from its observer session: votes signed by its retired key over the new and the old session, certificates where its retired key claims a new member's index to complete the quorum, and a quorum of new members' keys over the old session. Both native and both Rust new-group members refuse every message from its transport identity, none obtains a certificate for a forged candidate or a second certificate in an attacked slot, and a later masterchain block is certified by the new committee only",
       "depends_on": [
         "rotation-control"
       ],
