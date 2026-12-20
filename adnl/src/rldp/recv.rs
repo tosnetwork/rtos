@@ -114,7 +114,7 @@ impl RaptorqDecoder {
             log::debug!("Dropped RaptorQ symbol {seqno}: too big symbol id");
             return None;
         }
-        if usize::try_from(self.params.symbol_size).map_or(true, |size| size != data.len()) {
+        if usize::try_from(self.params.symbol_size) != Ok(data.len()) {
             log::debug!(
                 "Dropped RaptorQ symbol {seqno}: length {} differs from symbol size {}",
                 data.len(),
