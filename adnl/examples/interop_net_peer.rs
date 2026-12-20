@@ -320,6 +320,10 @@ async fn run(opts: Options) -> Result<()> {
         adnl.clone(),
         vec![overlay_subscriber.clone(), service.clone()],
         None,
+        #[cfg(feature = "debug")]
+        None,
+        #[cfg(feature = "debug")]
+        None,
     )?;
     overlay.set_rldp(rldp.clone())?;
     let cancellation = tokio_util::sync::CancellationToken::new();

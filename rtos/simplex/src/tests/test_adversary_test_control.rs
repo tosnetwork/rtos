@@ -530,3 +530,175 @@ fn late_invalid_withholds_its_window_and_rearms_while_it_is_still_withheld() {
         .on_own_candidate(&view, &outbox, 44, honest.clone(), sample_candidate(44))
         .is_some());
 }
+
+fn own_vote(
+    description: &SessionDescription,
+    member: usize,
+    kind: VoteKind,
+    slot: u32,
+) -> SimplexVote {
+    let store = ConsensusKeyStore::from_seed_for_suite(1, &member_seed(member), 0).unwrap();
+    let hash = UInt256::calc_file_hash(format!("own-vote-{slot}").as_bytes());
+    let vote = unsigned(kind, slot, &hash).unwrap().0;
+    let preimage =
+        create_data_to_sign(description.get_session_id(), &serialize_unsigned_vote(&vote));
+    let signature = store.sign_consensus(&preimage).unwrap().bytes.to_vec();
+    SimplexVote { vote, signature: signature.into() }
+}
+
+#[test]
+fn commands_for_resigned_traffic_are_bounded() {
+    let parse = |text: &str| serde_json::from_str::<Command>(text).unwrap().validate();
+    let vote = r#"{"schema":1,"sequence":1,"session_id":"aa","signer_seeds":[],
+        "outsider_seed":null,"action":{"resigned_vote":{"vote":"notarize","delay_ms":DELAY}}}"#;
+    assert!(parse(&vote.replace("DELAY", "1")).is_ok());
+    assert!(parse(&vote.replace("DELAY", "0")).is_err());
+    assert!(parse(&vote.replace("DELAY", "60001")).is_err());
+    let cert = r#"{"schema":1,"sequence":1,"session_id":"aa","signer_seeds":[],
+        "outsider_seed":null,"action":{"resigned_certificate":{"vote":"skip","slots_ahead":AHEAD}}}"#;
+    assert!(parse(&cert.replace("AHEAD", "12")).is_ok());
+    assert!(parse(&cert.replace("AHEAD", "0")).is_err());
+    assert!(parse(&cert.replace("AHEAD", "1001")).is_err());
+}
+
+#[test]
+fn a_resigned_own_vote_differs_only_in_its_valid_signature() {
+    let description = description(OWN, SUITES);
+    let committee = committee(&description);
+    let own = committee.own_store().unwrap();
+    let key = description.get_source_public_key(ValidatorIndex::new(OWN as u32));
+    for kind in KINDS {
+        let original = own_vote(&description, OWN, kind, 41);
+        let resigned = resign_own_vote(&description, own, &original).unwrap();
+        assert_eq!(
+            serialize_unsigned_vote(&resigned.vote.vote),
+            serialize_unsigned_vote(&original.vote)
+        );
+        assert_ne!(resigned.vote.signature, original.signature, "{kind:?}");
+        assert!(resigned.differing_bytes > 0);
+        for vote in [&original, &resigned.vote] {
+            assert!(crate::utils::verify_vote_signature(
+                &vote.clone().into_boxed(),
+                description.get_session_id(),
+                key
+            ));
+        }
+    }
+    // Another member's vote, or another member's key, is never re-signed.
+    let foreign = own_vote(&description, 0, VoteKind::Finalize, 41);
+    assert!(resign_own_vote(&description, own, &foreign).is_err());
+    let other = ConsensusKeyStore::from_seed_for_suite(1, &member_seed(0), 0).unwrap();
+    let original = own_vote(&description, OWN, VoteKind::Finalize, 41);
+    assert!(resign_own_vote(&description, &other, &original).is_err());
+    // A tampered recorded vote is refused instead of being re-signed.
+    let mut tampered = original.clone();
+    tampered.vote = unsigned(VoteKind::Finalize, 42, &UInt256::default()).unwrap().0;
+    assert!(resign_own_vote(&description, own, &tampered).is_err());
+}
+
+#[test]
+fn resigned_vote_resends_only_the_next_own_vote_of_its_kind_in_its_session() {
+    let description = description(OWN, SUITES);
+    let session = description.get_session_id().clone();
+    let other_session = UInt256::calc_file_hash(b"another-session");
+    let directory = Directory::new("adversary-resigned-vote");
+    let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+    let outbox = Recorder::default();
+    // A vote cast before the command is never the one re-signed.
+    record_vote(&session, &own_vote(&description, OWN, VoteKind::Notarize, 40));
+    directory.command(
+        1,
+        &session.to_hex_string(),
+        serde_json::json!({"resigned_vote": {"vote": "notarize", "delay_ms": 1}}),
+    );
+    run(&mut adversary, &description, &outbox);
+    assert!(directory.receipt(1).is_none());
+    std::thread::sleep(Duration::from_millis(5));
+    run(&mut adversary, &description, &outbox);
+    assert!(outbox.messages.borrow().is_empty(), "an earlier vote was re-signed");
+    // Another kind, or the same kind in another session, does not fire it.
+    record_vote(&session, &own_vote(&description, OWN, VoteKind::Skip, 41));
+    record_vote(&other_session, &own_vote(&description, OWN, VoteKind::Notarize, 41));
+    std::thread::sleep(Duration::from_millis(5));
+    run(&mut adversary, &description, &outbox);
+    assert!(outbox.messages.borrow().is_empty(), "another kind or session fired");
+    let original = own_vote(&description, OWN, VoteKind::Notarize, 42);
+    record_vote(&session, &original);
+    std::thread::sleep(Duration::from_millis(5));
+    run(&mut adversary, &description, &outbox);
+    run(&mut adversary, &description, &outbox);
+    assert_eq!(outbox.messages.borrow().len(), 1, "sent once");
+    let sent = outbox.messages.borrow()[0].clone();
+    let parsed: rtos_api::ton::consensus::simplex::Vote =
+        description.opts().wire_profile.deserialize_value(&sent).unwrap();
+    let rtos_api::ton::consensus::simplex::Vote::Consensus_Simplex_Vote(inner) = &parsed;
+    assert_eq!(serialize_unsigned_vote(&inner.vote), serialize_unsigned_vote(&original.vote));
+    assert_ne!(inner.signature, original.signature);
+    let key = description.get_source_public_key(ValidatorIndex::new(OWN as u32));
+    assert!(crate::utils::verify_vote_signature(&parsed, &session, key));
+    let receipt = directory.receipt(1).unwrap();
+    assert_eq!(receipt["action"], "resigned_vote");
+    assert_eq!(receipt["vote"], "notarize");
+    assert_eq!(receipt["slot"], 42);
+    assert_eq!(receipt["original_signature"], hex::encode(&original.signature));
+    assert_eq!(receipt["resigned_signature"], hex::encode(&inner.signature));
+    assert_ne!(receipt["original_payload_sha256"], receipt["resigned_payload_sha256"]);
+    assert_eq!(
+        receipt["resigned_payload_sha256"],
+        hex::encode(UInt256::calc_file_hash(&sent).as_slice())
+    );
+    assert!(receipt["differing_signature_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(receipt["both_signatures_verify"], true);
+    // The arm is spent: a later vote of the same kind goes out only once.
+    record_vote(&session, &own_vote(&description, OWN, VoteKind::Notarize, 43));
+    std::thread::sleep(Duration::from_millis(5));
+    run(&mut adversary, &description, &outbox);
+    assert_eq!(outbox.messages.borrow().len(), 1);
+}
+
+#[test]
+fn resigned_certificate_sends_two_valid_copies_differing_in_every_signature() {
+    let description = description(OWN, SUITES);
+    let session = description.get_session_id();
+    let directory = Directory::new("adversary-resigned-certificate");
+    let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+    let outbox = Recorder::default();
+    for (sequence, kind) in [(1, "skip"), (2, "finalize"), (3, "notarize")] {
+        directory.command(
+            sequence,
+            &session.to_hex_string(),
+            serde_json::json!({"resigned_certificate": {"vote": kind, "slots_ahead": 12}}),
+        );
+        run(&mut adversary, &description, &outbox);
+        let receipt = directory.receipt(sequence).unwrap();
+        assert_eq!(receipt["slot"], 52);
+        let messages = outbox.messages.borrow();
+        let copies: Vec<CertificateBoxed> = messages[messages.len() - 2..]
+            .iter()
+            .map(|bytes| description.opts().wire_profile.deserialize_value(bytes).unwrap())
+            .collect();
+        let mut entries = Vec::new();
+        for (copy, label) in copies.iter().zip(["first", "second"]) {
+            assert!(Certificate::<Vote>::from_tl(copy, &description, session).is_ok(), "{kind}");
+            let CertificateBoxed::Consensus_Simplex_Certificate(c) = copy;
+            let rtos_api::ton::consensus::simplex::VoteSignatureSet::Consensus_Simplex_VoteSignatureSet(set) =
+                &c.signatures;
+            let list: Vec<(i32, Vec<u8>)> =
+                set.votes.iter().map(|v| (*v.who(), v.signature().to_vec())).collect();
+            // One entry per signer: the canonical certificate form.
+            let mut who: Vec<i32> = list.iter().map(|(w, _)| *w).collect();
+            who.sort_unstable();
+            who.dedup();
+            assert_eq!(who.len(), list.len());
+            assert_eq!(receipt[label]["entries"].as_array().unwrap().len(), list.len());
+            entries.push((serialize_unsigned_vote(&c.vote), list));
+        }
+        assert_eq!(entries[0].0, entries[1].0, "the same event");
+        for ((wa, sa), (wb, sb)) in entries[0].1.iter().zip(&entries[1].1) {
+            assert_eq!(wa, wb);
+            assert_ne!(sa, sb);
+        }
+        assert_ne!(receipt["first"]["payload_sha256"], receipt["second"]["payload_sha256"]);
+    }
+    assert_eq!(outbox.messages.borrow().len(), 6);
+}

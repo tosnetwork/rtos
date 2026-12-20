@@ -795,6 +795,189 @@ async fn the_session_factory_takes_a_signer_for_validators_only() -> Result<()> 
     Ok(())
 }
 
+/// Where an isolated signing profile would sit for `runtime` under `root`: the
+/// per-session profile inside the session namespace, or the successor schedule
+/// beside every validator namespace. These are the paths the session factory
+/// probes; a file there of any content counts as a configured profile.
+fn plant_isolated_profile(
+    root: &std::path::Path,
+    runtime: &consensus_common::session_runtime::AuthenticatedSessionRuntime,
+    schedule: bool,
+) -> Result<std::path::PathBuf> {
+    let namespace = std::path::PathBuf::from(runtime.runtime_directory(&root.to_string_lossy())?);
+    let path = if schedule {
+        let parent = namespace.parent().ok_or_else(|| error!("namespace has no parent"))?;
+        std::fs::create_dir_all(parent)?;
+        parent.join("isolated-signing-schedule.json")
+    } else {
+        std::fs::create_dir_all(&namespace)?;
+        namespace.join("isolated-signing.json")
+    };
+    std::fs::write(&path, b"{\"schema\":1}")?;
+    Ok(path)
+}
+
+/// The production session factory never lets an isolated signing profile
+/// choose a signer: beside a custody signer it is refused before the signer is
+/// used, and a build without the isolated-consensus-signing capability refuses
+/// the profile outright, for a validator and for an observer session. A
+/// misplaced profile of another session or role changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_isolated_signing_profile_never_chooses_the_signer() -> Result<()> {
+    use consensus_common::session_runtime::{
+        AuthenticatedSessionRuntime, AuthorizedObserver, LocalAdmission, SessionNetworkPin,
+    };
+    let ours = Member::new(0xc0, 0)?;
+    let theirs = Member::new(0xc1, 0)?;
+    let outside = Member::new(0xc2, 0)?;
+    let custody = custody_of(&ours, &[(ours.store.clone(), 0)]);
+    let fixture = build_fixture(
+        &[&ours, &theirs],
+        &[outside.descriptor()],
+        2,
+        Some(custody.clone()),
+        &[&ours, &outside],
+    )
+    .await?;
+    let committee = masterchain_committee(&fixture)?;
+    let shard = ShardIdent::masterchain();
+    let manager = manager_of(&fixture);
+    let validator = manager.simplex_session_runtime(
+        &fixture.state,
+        &shard,
+        0,
+        0,
+        0,
+        &committee,
+        SessionAdmission::Validator(&ours.validator_id),
+    )?;
+    let observers = AuthorizedObserver::select(fixture.state.config_params()?, &committee, |d| {
+        d.validator_id().is_ok_and(|id| id == outside.validator_id)
+    })?;
+    anyhow::ensure!(observers.len() == 1, "observer selection");
+    let observer = Arc::new(AuthenticatedSessionRuntime::from_authenticated_admission(
+        SessionNetworkPin {
+            global_id: fixture.state.state()?.global_id(),
+            zerostate: fixture.bootstrap.zerostate_id.clone(),
+        },
+        fixture.state.config_params()?,
+        rtos_api::session_identity::SessionCoordinates {
+            shard: &shard,
+            catchain_seqno: 0,
+            vertical_seqno: 0,
+            last_key_block_seqno: 0,
+            new_catchain_ids: false,
+        },
+        committee.clone(),
+        LocalAdmission::Observer(observers[0].clone()),
+    )?);
+    anyhow::ensure!(observer.local_role() == LocalRole::Observer);
+    let options = SimplexSessionOptions {
+        protocol: validator.protocol(),
+        proto_version: validator.carrier_version(),
+        wire_profile: validator.wire_profile(),
+        slots_per_leader_window: validator.slots_per_leader_window(),
+        ..Default::default()
+    };
+    let signer = custody.read(|custody| {
+        simplex::SessionSigner::from_custody_match(custody, &ours.validator_id, &committee[0], 1)
+            .or_else(|_| {
+                simplex::SessionSigner::from_custody_match(
+                    custody,
+                    &ours.validator_id,
+                    &committee[1],
+                    1,
+                )
+            })
+    })?;
+    // Each case gets a fresh database root, so a profile planted for one case
+    // never leaks into another.
+    let create = |root: &std::path::Path,
+                  runtime: Arc<AuthenticatedSessionRuntime>,
+                  key: &PrivateKey,
+                  signer: Option<simplex::SessionSigner>| {
+        crate::validator::consensus::ConsensusFactory::create_simplex_authenticated_session(
+            &options,
+            runtime,
+            key,
+            root.to_string_lossy().to_string(),
+            consensus_common::ConsensusCommonFactory::create_dummy_overlay_manager(),
+            std::sync::Weak::<crate::validator::validator_session_listener::ValidatorSessionListener>::new(),
+            None,
+            None,
+            None,
+            signer,
+        )
+        .err()
+        .map(|failure| failure.to_string())
+    };
+    const BESIDE_CUSTODY: &str = "refusing to choose between them";
+    const NEEDS_BUILD: &str = "requires an explicit isolated-consensus-signing build";
+
+    // 1. A custody signer beside a profile of its own session, or beside the
+    // successor schedule shared by every validator namespace: refused before
+    // the signer is used.
+    for schedule in [false, true] {
+        let root = tempfile::tempdir()?;
+        let planted = plant_isolated_profile(root.path(), &validator, schedule)?;
+        let refused = create(root.path(), validator.clone(), &ours.transport, Some(signer.clone()))
+            .ok_or_else(|| error!("schedule={schedule}: custody signed beside a profile"))?;
+        anyhow::ensure!(refused.contains(BESIDE_CUSTODY), "schedule={schedule}: {refused}");
+        anyhow::ensure!(planted.exists(), "the refusal touched the planted profile");
+    }
+    anyhow::ensure!(
+        ours.store.consensus_signatures_produced() == 0,
+        "the custody signer signed beside an isolated profile"
+    );
+
+    // 2. Only the profile paths of this exact session and role count: a
+    // profile of the observer namespace, or a schedule in an unrelated root,
+    // never reaches the validator's admission.
+    {
+        let root = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        plant_isolated_profile(root.path(), &observer, false)?;
+        plant_isolated_profile(other.path(), &validator, true)?;
+        let outcome = create(root.path(), validator.clone(), &ours.transport, Some(signer.clone()));
+        anyhow::ensure!(
+            outcome
+                .as_deref()
+                .is_none_or(|e| !e.contains(BESIDE_CUSTODY) && !e.contains(NEEDS_BUILD)),
+            "a profile of another role or root refused the validator: {outcome:?}"
+        );
+    }
+
+    // 3. Without the isolated capability the profile is refused outright: a
+    // validator without a custody signer and an observer each get the build
+    // refusal, never a signer-less session. With the capability the profile is
+    // the isolated provisioning path, which its own fixtures exercise.
+    #[cfg(not(feature = "isolated-consensus-signing"))]
+    {
+        let root = tempfile::tempdir()?;
+        plant_isolated_profile(root.path(), &validator, true)?;
+        let refused = create(root.path(), validator.clone(), &ours.transport, None)
+            .ok_or_else(|| error!("a default build created a signer-less validator session"))?;
+        anyhow::ensure!(refused.contains(NEEDS_BUILD), "validator: {refused}");
+
+        let root = tempfile::tempdir()?;
+        plant_isolated_profile(root.path(), &observer, false)?;
+        let refused = create(root.path(), observer.clone(), &outside.transport, None)
+            .ok_or_else(|| error!("a default build created an observer from a profile"))?;
+        anyhow::ensure!(refused.contains(NEEDS_BUILD), "observer: {refused}");
+
+        // Control: the same validator without any profile is refused only for
+        // its missing custody signer.
+        let root = tempfile::tempdir()?;
+        let refused = create(root.path(), validator.clone(), &ours.transport, None)
+            .ok_or_else(|| error!("a validator session without a signer"))?;
+        anyhow::ensure!(
+            refused.contains("requires its consensus signer") && !refused.contains(NEEDS_BUILD),
+            "control: {refused}"
+        );
+    }
+    teardown(manager).await
+}
+
 /// Every observer group of the manager, checked to be an observer of its key.
 fn observer_groups_of(manager: &ValidatorManagerImpl) -> Result<Vec<(ObserverGroupId, LocalRole)>> {
     let mut groups = Vec::new();
