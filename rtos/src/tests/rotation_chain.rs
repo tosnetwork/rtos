@@ -25,9 +25,7 @@ use rtos_block::{
 use rtos_pq_consensus::ConsensusKeyStore;
 use std::{collections::HashMap, sync::Arc};
 
-#[path = "../../../tl/rtos_api/tests/common/pq_finality.rs"]
-#[allow(dead_code)]
-mod pq_fixture;
+use super::tests::pq_fixture;
 
 pub(crate) const GLOBAL_ID: i32 = -239;
 /// Governing seqnos: the zero state and the three key blocks.
@@ -319,8 +317,7 @@ impl RotationChain {
         zero.set_global_id(GLOBAL_ID);
         zero.set_shard(ShardIdent::masterchain());
         zero.set_gen_time(utime(0));
-        let mut custom = McStateExtra::default();
-        custom.config = configs[0].clone();
+        let custom = McStateExtra { config: configs[0].clone(), ..Default::default() };
         zero.write_custom(Some(&custom))?;
         let zero_root = zero.serialize()?;
         let zero_bytes = write_boc(&zero_root)?;
@@ -353,9 +350,11 @@ impl RotationChain {
             state.set_shard(ShardIdent::masterchain());
             state.set_seq_no(seqno);
             state.set_gen_time(utime(seqno));
-            let mut extra = McStateExtra::default();
-            extra.config = configs[epoch].clone();
-            extra.after_key_block = true;
+            let mut extra = McStateExtra {
+                config: configs[epoch].clone(),
+                after_key_block: true,
+                ..Default::default()
+            };
             for governing in &governing_ids {
                 extra.prev_blocks.set(
                     &governing.seq_no,
@@ -384,8 +383,7 @@ impl RotationChain {
         head.set_shard(ShardIdent::masterchain());
         head.set_seq_no(HEAD);
         head.set_gen_time(utime(HEAD));
-        let mut extra = McStateExtra::default();
-        extra.config = configs[3].clone();
+        let mut extra = McStateExtra { config: configs[3].clone(), ..Default::default() };
         for governing in &governing_ids {
             extra.prev_blocks.set(
                 &governing.seq_no,

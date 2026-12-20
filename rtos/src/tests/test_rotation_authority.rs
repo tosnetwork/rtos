@@ -194,7 +194,8 @@ async fn previous_set_member_signature_has_no_current_authority() {
     assert_ne!(a.set.list()[0].pq_key(), b.set.list()[0].pq_key());
 
     let seqno = ORDINARY[1];
-    let cases: Vec<(&str, Vec<(&super::rotation_chain::Committee, usize)>, bool)> = vec![
+    type Signers<'a> = Vec<(&'a super::rotation_chain::Committee, usize)>;
+    let cases: Vec<(&str, Signers, bool)> = vec![
         ("current quorum B0 B1 B2", vec![(b, 0), (b, 1), (b, 2)], true),
         ("current quorum B1 B2 B3", vec![(b, 1), (b, 2), (b, 3)], true),
         ("whole previous set", all(a), false),
