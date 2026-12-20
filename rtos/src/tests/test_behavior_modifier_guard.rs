@@ -131,7 +131,7 @@ fn violations(files: &[(String, String)]) -> Vec<String> {
             }
         }
     }
-    for (path, _) in &found {
+    for path in found.keys() {
         if path.starts_with("rtos/src/validator/") {
             out.push(format!("{path}: validator code names the CHKSIG bypass"));
         }
