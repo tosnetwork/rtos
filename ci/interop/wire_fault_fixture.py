@@ -26,11 +26,13 @@ and re-compressed with the second carrier), which every member must accept.
 Judged from each member's own log segment of the phase: each native node
 refuses each defect with its own reason (or, for the two declared sizes its
 overlay authorizes no sender for, silently at the source check), the honest
-Rust member refuses the same input with the same check, no defective slot is
-notarized or finalized, every control is received and notarized, all original
-processes stay alive, peak memory grows less than the declared bound (the
-bombs would exceed it twice over), and authenticated finality resumes with
-every leader.
+Rust member refuses the same input with the same check, no block other than
+the adversary's withheld honest one (which it still serves to repair) is
+certified in a defective slot, every control is received from the broadcast
+and its votes recorded, no member refuses anything beyond the defects, all
+original processes stay alive, peak memory grows less than half of what one
+expanded bomb would take, and authenticated finality resumes with every
+leader.
 """
 
 import base64
@@ -85,6 +87,7 @@ WIRE_FAULT_PLAN = {
 }
 
 FEC_LINE = "Failed to process broadcast"
+BROADCAST_ACTOR = ".PrivateOverlay]"
 CANDIDATE_LINE = "MISBEHAVIOR: Failed to deserialize block candidate broadcast"
 RUST_REFUSED = "Refused two-step datagram FEC broadcast"
 RUST_DECODE = "Error when processing two-step datagram FEC broadcast"
@@ -311,7 +314,8 @@ def judge_wire_faults(
     native_lines,
 ):
     """Each defect refused by each native node and the honest Rust member with
-    its own reason, never certified; each control received and notarized;
+    its own reason, with only the withheld honest block certifiable in its
+    slot; each control received from the broadcast; nothing else refused;
     peak memory bounded."""
     receipt = phase["receipt"]
     sent = receipt["sent"]
@@ -333,7 +337,7 @@ def judge_wire_faults(
             )
 
     # Native nodes: one logged refusal per defect, by reason; no defective slot
-    # certified; every control received and notarized.
+    # other block certified; every control received from the broadcast.
     for name, text in native_segments.items():
         node = {"refusals": {}, "controls": {}}
         expected = [
@@ -381,13 +385,17 @@ def judge_wire_faults(
         for entry in controls:
             honest = entry["honest_candidate_hash"]
             identity = f"candidate=Candidate{{id={{{entry['slot']}, {b64(honest)}, "
+            # Only the overlay broadcast handler publishes CandidateReceived
+            # from the PrivateOverlay actor; a repaired body comes another way.
             received = [
                 r["line"]
                 for r in native_lines(native_texts[name], "CandidateReceived@", cc)
-                if identity in r["line"]
+                if identity in r["line"] and BROADCAST_ACTOR in r["line"]
             ]
             if not received:
                 raise RuntimeError(f"{name} never received control {entry['fault']}")
+            # Notarization also depends on arrival before the first-block
+            # deadline, so it is recorded, not required.
             notarized = [
                 r
                 for r in rows
@@ -395,17 +403,19 @@ def judge_wire_faults(
                 and r["kind"] == "notarize"
                 and r["candidate_hash"] == honest
             ]
-            if not notarized:
-                raise RuntimeError(f"{name} did not notarize control {entry['fault']}")
-            node["controls"][entry["fault"]] = {
+            node["controls"][f"{entry['fault']}@{entry['slot']}"] = {
                 "slot": entry["slot"],
                 "received": received[0],
-                "notarize_signers": notarized[0]["signers"],
+                "notarize_signers": notarized[0]["signers"] if notarized else None,
             }
-        node["fec_refusal_lines"] = sum(FEC_LINE in line for line in text.splitlines())
-        node["candidate_refusal_lines"] = sum(
-            CANDIDATE_LINE in line for line in text.splitlines()
-        )
+        # Each defect owns a distinct line, so any surplus is a refusal of
+        # something that was not a defect.
+        if len(lines) > len(node["refusals"]):
+            raise RuntimeError(
+                f"{name} refused {len(lines)} broadcasts for {len(node['refusals'])} defects"
+            )
+        node["fec_refusal_lines"] = sum(FEC_LINE in line for line in lines)
+        node["candidate_refusal_lines"] = sum(CANDIDATE_LINE in line for line in lines)
         verdict["native"][name] = node
 
     # The honest Rust member: the same checks refuse the same input.
@@ -463,13 +473,18 @@ def judge_wire_faults(
             raise RuntimeError(
                 f"The honest Rust member voted for another block in slot {entry['slot']}"
             )
+    if len(lines) > len(expected):
+        raise RuntimeError(
+            f"The honest Rust member refused {len(lines)} candidates for {len(expected)} defects"
+        )
     for entry in controls:
-        kinds = {v["kind"] for v in votes if v["slot"] == entry["slot"]}
-        if "notarize" not in kinds:
+        stored = f"Session {session_hex[:8]} EnsureCandidateInfoStored: poll s{entry['slot']}:{entry['honest_candidate_hash'][:8]} "
+        if stored not in rust_segment:
             raise RuntimeError(
-                f"The honest Rust member did not notarize {entry['fault']}"
+                f"The honest Rust member never stored control {entry['fault']}"
             )
-        rust["controls"][entry["fault"]] = sorted(kinds)
+        kinds = {v["kind"] for v in votes if v["slot"] == entry["slot"]}
+        rust["controls"][f"{entry['fault']}@{entry['slot']}"] = sorted(kinds)
     verdict["rust"] = rust
 
     # Peak memory: one expanded bomb is twice the allowed growth, which in

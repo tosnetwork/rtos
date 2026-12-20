@@ -956,8 +956,12 @@ size`, `lz4 decompression failed`, ...); the two declared sizes no sender is
 authorized for are refused silently by the source check. The honest Rust member
 must refuse each defect with the same check (`Refused two-step datagram FEC
 broadcast`, a data hash mismatch, or `failed to extract block info from
-candidate`). No defective slot may be notarized or finalized; every control
-must be received and notarized by both native nodes and the honest Rust member.
+candidate`), and no member may refuse anything beyond the defects. No block
+may be certified in a defective slot except the adversary's withheld honest
+one, which it still votes for and serves to repair. Every control must reach
+both native nodes through the consensus overlay broadcast and be stored by the
+honest Rust member; its notarization is recorded, not required, since a
+control that arrives after the first-block deadline is skipped.
 All original processes must stay alive, and the peak resident memory
 (`VmHWM`) of every member may grow over the phase by at most half of what one
 expanded bomb would take (32 times the decompression limit, about 268 MB with

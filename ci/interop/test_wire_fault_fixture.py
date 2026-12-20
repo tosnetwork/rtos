@@ -29,10 +29,10 @@ STAMP = "2026-12-20 10:00:00.000000001"
 LIMIT = 8 * 1024 * 1024 + 1024  # 4 MiB block and collated limits
 
 
-def native(body, source="pool.cpp:1201", cc=CC):
+def native(body, source="pool.cpp:1201", cc=CC, actor="SimplexPool"):
     return (
         f"\x1b[1;33m[ 2][t 1][{STAMP}][{source}]"
-        f"[!valgroup(-1,8000000000000000).{cc}.SimplexPool]\t{body}\x1b[0m"
+        f"[!valgroup(-1,8000000000000000).{cc}.{actor}]\t{body}\x1b[0m"
     )
 
 
@@ -87,6 +87,8 @@ class WireFaultCase(unittest.TestCase):
         certify=None,
         unnotarized=None,
         unreceived=None,
+        unstored=None,
+        receive_actor="PrivateOverlay",
         rust_skip=None,
         repair=None,
         foreign_vote=None,
@@ -109,6 +111,7 @@ class WireFaultCase(unittest.TestCase):
                             "Published event tos::validator::consensus::CandidateReceived@0x2"
                             f"{{candidate=Candidate{{id={{{slot}, {hash64}, ?}}, parent={{1, x, ?}}}}",
                             "BusRuntime.h:238",
+                            actor=receive_actor,
                         )
                     )
                 if unnotarized != fault:
@@ -116,6 +119,11 @@ class WireFaultCase(unittest.TestCase):
                         native(
                             f"Obtained certificate for NotarizeVote{{id={{{slot}, {hash64}, ?}}}}: VVVV"
                         )
+                    )
+                if unstored != fault:
+                    rust_lines.append(
+                        f"Session {SESSION[:8]} EnsureCandidateInfoStored: poll "
+                        f"s{slot}:{entry['honest_candidate_hash'][:8]} info=true notar=false"
                     )
                 rust_lines.append(
                     f"Session {SESSION} broadcast_vote: Notarize(NotarizeVote {{ slot: s{slot}, h }})"
@@ -237,7 +245,7 @@ class WireFaultCase(unittest.TestCase):
             set(native["refusals"]),
             {f for f in WIRE_FAULTS if EXPECTED[f]["native"] is not None},
         )
-        self.assertEqual(set(native["controls"]), set(CONTROLS))
+        self.assertEqual({k.split("@")[0] for k in native["controls"]}, set(CONTROLS))
         self.assertEqual(verdict["memory"]["bomb_bytes"], 64 * LIMIT)
 
     def test_a_missing_native_refusal_fails(self):
@@ -263,11 +271,52 @@ class WireFaultCase(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.judge(certify="fec_data_size_over_limit")
 
-    def test_a_refused_or_unnotarized_control_fails(self):
-        with self.assertRaises(RuntimeError):
-            self.judge(unnotarized="boc_v2_valid")
+    def test_an_unreceived_control_fails(self):
         with self.assertRaises(RuntimeError):
             self.judge(unreceived="fec_valid")
+        # A body that only arrived by repair is not the broadcast received.
+        with self.assertRaises(RuntimeError):
+            self.judge(receive_actor="BlockSyncOverlay")
+        with self.assertRaises(RuntimeError):
+            self.judge(unstored="candidate_valid")
+
+    def test_a_refusal_beyond_the_defects_fails(self):
+        segments, texts, rust, adversary = self.logs()
+        extra = native(
+            "MISBEHAVIOR: Failed to deserialize block candidate broadcast from x: "
+            "[Error : 0 : decompressed size mismatch]",
+            "private-overlay.cpp:290",
+            actor="PrivateOverlay",
+        )
+        for index, args in enumerate(
+            (
+                ({**segments, "cpp-0": segments["cpp-0"] + "\n" + extra}, rust),
+                (
+                    segments,
+                    rust + "\nSimplexReceiver s: failed to extract block info from "
+                    "candidate: Truncated LZ4 literals",
+                ),
+            )
+        ):
+            with self.subTest(index), self.assertRaises(RuntimeError):
+                judge_wire_faults(
+                    self.phase,
+                    self.plan,
+                    args[0],
+                    texts,
+                    args[1],
+                    adversary,
+                    native_certificates,
+                    rust_votes,
+                    native_lines,
+                )
+
+    def test_a_control_skipped_for_lateness_is_recorded(self):
+        verdict = self.judge(unnotarized="boc_v2_valid")
+        controls = verdict["native"]["cpp-0"]["controls"]
+        late = [c for key, c in controls.items() if key.startswith("boc_v2_valid@")]
+        self.assertTrue(late)
+        self.assertTrue(all(c["notarize_signers"] is None for c in late))
 
     def test_peak_memory_growth_over_the_bound_fails(self):
         phase = copy.deepcopy(self.phase)
