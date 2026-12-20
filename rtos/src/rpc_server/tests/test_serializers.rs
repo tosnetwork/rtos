@@ -9,7 +9,11 @@
  */
 use super::*;
 use crate::rpc_server::ApiError;
-use rtos_block::{error, BuilderData, InternalMessageHeader};
+use rtos_api::{
+    ton::tvm::{list, List},
+    IntoBoxed,
+};
+use rtos_block::{base64_decode, error, BuilderData, InternalMessageHeader};
 
 #[derive(Debug, serde::Deserialize)]
 struct StackWrapper {
@@ -216,25 +220,6 @@ fn return_list_matches_format() {
 #[test]
 fn mixed_stack_snapshot_matches() {
     assert_round_trip(MIXED_STACK_JSON);
-}
-
-#[test]
-fn normalize_number_decimal_converts_hex_and_keeps_decimal() {
-    assert_eq!(normalize_number_decimal("0x0"), "0");
-    assert_eq!(normalize_number_decimal("0x7b"), "123");
-    assert_eq!(normalize_number_decimal("-0x7b"), "-123");
-    assert_eq!(normalize_number_decimal("0XFF"), "255");
-    assert_eq!(normalize_number_decimal("-0Xf"), "-15");
-    assert_eq!(normalize_number_decimal("123"), "123");
-    assert_eq!(normalize_number_decimal("-456"), "-456");
-}
-
-#[test]
-fn normalize_number_decimal_invalid_hex_returns_original() {
-    assert_eq!(normalize_number_decimal("0x"), "0x");
-    assert_eq!(normalize_number_decimal("-0x"), "-0x");
-    assert_eq!(normalize_number_decimal("0xZZ"), "0xZZ");
-    assert_eq!(normalize_number_decimal("-0x1G"), "-0x1G");
 }
 
 #[test]

@@ -12,6 +12,7 @@
 mod serialize;
 pub use self::serialize::*;
 mod deserialize;
+pub mod tvm_stack;
 
 pub use self::deserialize::*;
 #[cfg(test)]
