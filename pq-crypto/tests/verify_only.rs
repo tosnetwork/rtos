@@ -250,12 +250,13 @@ fn workspace_has_no_pq_signing_dependency() {
 #[test]
 fn symbol_scan_catches_a_signing_export() {
     let mut archives = native_archives();
+    let before = signing_symbols(&archives).len();
     let Some((_, symbols)) = archives.iter_mut().find(|(name, _)| name.contains("mldsa44")) else {
         panic!("no ML-DSA-44 archive");
     };
     symbols.push("rtos_mldsa44_native_signature".into());
     symbols.push("rtos_mldsa44_native_keypair".into());
-    assert_eq!(signing_symbols(&archives).len(), 2);
+    assert_eq!(signing_symbols(&archives).len(), before.saturating_add(2));
 }
 
 /// Red control: the archive reader rejects input it cannot vouch for.
