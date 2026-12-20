@@ -28,8 +28,10 @@ class ExpiryTests(unittest.TestCase):
                 (directory / "original-schedule.json").write_text(json.dumps(schedule))
                 prepared = directory / "prepared.json"
                 prepared.write_text("{}")
+                config = root / "config.json"
+                config.write_text('{"pq_consensus": {}}')
                 paths = [
-                    directory / "original-profile.json",
+                    config if passive else directory / "original-profile.json",
                     directory / "original-schedule.json",
                     prepared,
                 ]
@@ -39,7 +41,9 @@ class ExpiryTests(unittest.TestCase):
                     else "recovered_with_peer_still_expired",
                     "manual_database_repair": False,
                     "clock_adjusted": False,
-                    "authority_unchanged": True,
+                    "authority_unchanged": not passive,
+                    "explicit_unsigned_configuration": passive,
+                    "key_files_unchanged": True,
                     "post_expiry_all_six_states_match": True,
                     "plan": {
                         "member": 5,
@@ -80,6 +84,14 @@ class ExpiryTests(unittest.TestCase):
                     "last_checkpoint": {"seqno": 20},
                     "new_process": {"pid": 20, "start_ticks": "200"},
                 }
+                if passive:
+                    before = hashlib.sha256(config.read_bytes()).hexdigest()
+                    config.write_text("{}")
+                    recovery["unsigned_configuration"] = {
+                        "signing_configuration_removed": True,
+                        "before_sha256": before,
+                        "after_sha256": hashlib.sha256(b"{}").hexdigest(),
+                    }
                 check_expiry_evidence(root, receipt, recovery, passive=passive)
                 for change in [
                     lambda d: d.update(observed_at_unix=99),
@@ -88,11 +100,39 @@ class ExpiryTests(unittest.TestCase):
                     lambda d: d["post_expiry_certificates"][0].update(
                         validator_ids=[member_id(i) for i in (0, 2, 5)]
                     ),
-                ]:
+                ] + (
+                    [
+                        lambda d: d.update(authority_unchanged=True),
+                        lambda d: d.update(explicit_unsigned_configuration=False),
+                    ]
+                    if passive
+                    else []
+                ):
                     bad = copy.deepcopy(receipt)
                     change(bad)
                     with self.assertRaises(ValueError):
                         check_expiry_evidence(root, bad, recovery, passive=passive)
+                if passive:
+                    # The conversion must bind the original bytes and be the only change.
+                    for key, value in (
+                        ("before_sha256", "0" * 64),
+                        ("signing_configuration_removed", False),
+                    ):
+                        bad = copy.deepcopy(recovery)
+                        bad["unsigned_configuration"][key] = value
+                        with self.assertRaisesRegex(ValueError, "Unsigned conversion"):
+                            check_expiry_evidence(root, receipt, bad, passive=True)
+                    prepared.write_text("renewed")
+                    with self.assertRaisesRegex(ValueError, "authority changed"):
+                        check_expiry_evidence(root, receipt, recovery, passive=True)
+                    prepared.write_text("{}")
+                    with self.assertRaises(TypeError):
+                        check_expiry_evidence(
+                            root,
+                            receipt,
+                            {k: v for k, v in recovery.items() if k != "unsigned_configuration"},
+                            passive=True,
+                        )
                 profile["expire_at"] = 200
                 (directory / "original-profile.json").write_text(json.dumps(profile))
                 with self.assertRaisesRegex(ValueError, "finite expiry"):
@@ -211,7 +251,7 @@ class ExpiryArgumentTests(unittest.TestCase):
             ("signer-expiry", 2, 34),
             ("expired-member-restart", 5, 51),
         ]:
-            args = expiry_arguments(name, "/ack.so", "/packet.so")
+            args = expiry_arguments(name, "/packet.so", "/cleanup.so")
             self.assertEqual(
                 args[args.index("--interrupt-rust-member") + 1], str(member)
             )
@@ -223,6 +263,10 @@ class ExpiryArgumentTests(unittest.TestCase):
                 source_ack_partition_restart="--source-ack-partition-restart" in args,
                 source_ack_fault="sync-eio" if "--source-ack-fault" in args else None,
                 recovery_below_quorum="--recovery-below-quorum" in args,
+                unsigned_original_recovery="--unsigned-original-recovery" in args,
+                intent_cleanup_library="/cleanup.so"
+                if "--intent-cleanup-library" in args
+                else None,
             )
             plan = expiry_plan(profile, namespace)
             self.assertEqual(plan["surviving_weight_during_interruption"], weight)
@@ -240,7 +284,19 @@ class ExpiryArgumentTests(unittest.TestCase):
                 self.assertIsNone(quorum)
             self.assertNotIn("successor_weights", profile)
         with self.assertRaises(ValueError):
-            expiry_arguments("typo", "ack", "packet")
+            expiry_arguments("typo", "packet", "cleanup")
+        with self.assertRaisesRegex(ValueError, "cleanup library"):
+            expiry_arguments("expired-member-restart", "packet")
+        args = expiry_arguments("expired-member-restart", "/packet.so", "/c.so")
+        for flag in (
+            "--unsigned-original-recovery",
+            "--unsigned-workchain-originals",
+            "--require-workchain-approval",
+            "--expired-member-restart",
+        ):
+            self.assertIn(flag, args)
+        self.assertNotIn("--source-ack-fault", args)
+        self.assertNotIn("--recovery-below-quorum", args)
 
 
 class ExpiredFullNodeTests(unittest.TestCase):
@@ -252,8 +308,7 @@ class ExpiredFullNodeTests(unittest.TestCase):
             node = root / "rust-5"
             node.mkdir()
             session = "a" * 64
-            refusal = f"session_id={session} Isolated custody key differs from authenticated descriptor or has expired"
-            (node / "node-restart.log").write_text(refusal + "\n")
+            (node / "node-restart.log").write_text("synchronized as full node\n")
             survivors = [member_id(i) for i in (0, 2, 4)]
             samples = []
             for i, elapsed in enumerate((0, 6, 12)):
@@ -297,11 +352,10 @@ class ExpiredFullNodeTests(unittest.TestCase):
                 "signing_authority_restored": False,
                 "expire_at": 100,
                 "samples": samples,
-                "refusal_line": refusal,
             }
             recovery = {
                 "expired_full_node": observation,
-                "all_original_pending_intents_completed": True,
+                "original_obligations_authenticated_and_cleaned": True,
                 "restarted_at_unix": 150,
             }
             receipt = {
@@ -324,61 +378,15 @@ class ExpiredFullNodeTests(unittest.TestCase):
             path.write_text(json.dumps(value))
             with self.assertRaisesRegex(ValueError, "certificate vote"):
                 check_expired_full_node_witness(root, receipt, recovery)
-
-
-class PassiveComponentTests(unittest.TestCase):
-    def test_passive_member5_rejects_votes_and_ordinary_member2_mode(self):
-        import copy
-
-        from scenario_ack import check_ack_result
-        from scenario_expiry import check_passive_recovery_components
-        from scenario_matrix import member_id
-        from test_scenario_ack_partition import fixture
-
-        with TemporaryDirectory() as tmp:
-            combined, source, partition, recovery = fixture(Path(tmp), "sync-eio")
-            for value in [combined, source, partition, recovery]:
-                value["member"] = 5
-            recovery.update(
-                vote=None,
-                leaders={},
-                expired_full_node={"signing_authority_restored": False},
+            value["verified_final_certificates"][0]["validator_ids"][-1] = member_id(4)
+            path.write_text(json.dumps(value))
+            check_expired_full_node_witness(root, receipt, recovery)
+            recovery["original_obligations_authenticated_and_cleaned"] = False
+            with self.assertRaisesRegex(ValueError, "unproven"):
+                check_expired_full_node_witness(root, receipt, recovery)
+            recovery["original_obligations_authenticated_and_cleaned"] = True
+            (node / "node-restart.log").write_text(
+                "(0:8000000000000000, 40): ValidatorGroup::on_generate_slot: x Collation successful\n"
             )
-            partition["survivor_certificates"] = [
-                {
-                    "final_certificate_checked": True,
-                    "validator_ids": [member_id(i) for i in (0, 2, 4)],
-                    "verified_weight": 51,
-                }
-            ]
-            check_passive_recovery_components(combined, source, partition, recovery)
-            from scenario_execution import check_result, make_profile
-            from test_scenario_execution import rotation_result
-
-            result = rotation_result()
-            result.update(
-                source_ack_partition_restart=combined,
-                source_ack_fault=source,
-                partition_restart=partition,
-                recovery=recovery,
-            )
-            check_result("expired-member-restart", result)
-            with self.assertRaises(ValueError):
-                check_result("source-ack-partition-sync-eio", result)
-            with self.assertRaisesRegex(ValueError, "no execution adapter"):
-                make_profile("expired-member-restart", {}, 1000)
-            with self.assertRaises(ValueError):
-                check_ack_result("source-ack-sync-eio", source, recovery)
-            for mutate in [
-                lambda r: r.update(vote={"validator_id": member_id(5)}),
-                lambda r: r.update(leaders={"masterchain": {}}),
-                lambda r: r["expired_full_node"].update(
-                    signing_authority_restored=True
-                ),
-            ]:
-                changed = copy.deepcopy(recovery)
-                mutate(changed)
-                with self.assertRaises(ValueError):
-                    check_passive_recovery_components(
-                        combined, source, partition, changed
-                    )
+            with self.assertRaisesRegex(ValueError, "collated"):
+                check_expired_full_node_witness(root, receipt, recovery)

@@ -48,7 +48,6 @@ class ExecutionTest(unittest.TestCase):
             "source-ack-intent-before-write",
             "source-ack-intent-after-partial-write",
             "source-ack-intent-after-fsync",
-            "expired-member-restart",
             "source-retention-before-write",
             "source-retention-after-partial-write",
             "source-retention-after-fsync",

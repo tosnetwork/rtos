@@ -115,6 +115,8 @@ def main():
         "publication-io-build-record",
         "first-intent-cut-library",
         "first-intent-cut-build-record",
+        "intent-cleanup-library",
+        "intent-cleanup-build-record",
     ):
         parser.add_argument("--" + option, type=absolute_input_path)
     parser.add_argument("--rust-revision")
