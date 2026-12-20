@@ -17,11 +17,13 @@ use rtos_api::ton::{
     lite_server::{
         blocklink::{BlockLinkBack, BlockLinkForward},
         partialblockproof::PartialBlockProof,
+        pqsignature::PqSignature,
         shardblocklink::ShardBlockLink,
         shardblockproof::ShardBlockProof,
         signature::Signature,
         signature_set::signatureset::{
             Ordinary as TlSignatureSetOrdinary, Simplex as TlSignatureSetSimplex,
+            SimplexPq as TlSignatureSetSimplexPq,
         },
         BlockLink, SignatureSet,
     },
@@ -548,6 +550,32 @@ fn sigset_from_proof_boc(id: &BlockIdExt, boc: &[u8]) -> Result<SignatureSet> {
     let block_sigs =
         proof.drain_signatures().map_err(|_| error!("no signatures in proof for {}", id))?;
 
+    let validator_set_hash = block_sigs.validator_info().validator_list_hash_short as i32;
+    let cc_seqno = block_sigs.validator_info().catchain_seqno as i32;
+
+    // The reference's `tl_lite()` of each signature-set kind: a
+    // post-quantum set lists (validator id, algorithm, signature), the
+    // classical ones (node id, signature).
+    if let BlockSignaturesVariant::SimplexPq(pq) = &block_sigs {
+        let signatures = pq
+            .signatures
+            .iter()
+            .map(|sig| PqSignature {
+                validator_id: sig.validator_id.clone(),
+                algorithm_id: i32::from(sig.algorithm_id),
+                signature: sig.signature.clone(),
+            })
+            .collect();
+        return Ok(SignatureSet::LiteServer_SignatureSet_SimplexPq(TlSignatureSetSimplexPq {
+            cc_seqno,
+            validator_set_hash,
+            signatures,
+            session_id: pq.session_id.clone(),
+            slot: pq.slot as i32,
+            candidate: pq.candidate_bytes()?,
+        }));
+    }
+
     let mut out_sigs: Vec<Signature> =
         Vec::with_capacity(block_sigs.pure_signatures()?.count() as usize);
 
@@ -562,12 +590,10 @@ fn sigset_from_proof_boc(id: &BlockIdExt, boc: &[u8]) -> Result<SignatureSet> {
             Ok(true)
         },
     )?;
-    let validator_set_hash = block_sigs.validator_info().validator_list_hash_short as i32;
-    let cc_seqno = block_sigs.validator_info().catchain_seqno as i32;
 
     Ok(match block_sigs {
         BlockSignaturesVariant::SimplexPq(_) => {
-            fail!("PQ lite signature response format is not yet implemented")
+            fail!("post-quantum signature set reached the classical path")
         }
         BlockSignaturesVariant::Ordinary(_) => {
             SignatureSet::LiteServer_SignatureSet_Ordinary(TlSignatureSetOrdinary {
@@ -615,7 +641,7 @@ pub fn proof_mc_to_shard_top(
     mc_root: &Cell,
     target_shard: &ShardIdent,
 ) -> Result<(BlockIdExt, Vec<u8>)> {
-    let usage = UsageTree::with_params(mc_root.clone(), true);
+    let usage = UsageTree::with_root(mc_root.clone());
     let mc_blk: Block = Block::construct_from_cell(usage.root_cell())?;
 
     let _info = mc_blk.read_info()?;
@@ -822,7 +848,7 @@ pub fn lite_header_proof(block_root: &Cell, masterchain: bool, mode: i32) -> Res
 }
 
 pub fn header_proof(block_root: &Cell, kind: HeaderProofKind) -> Result<MerkleProof> {
-    let usage = UsageTree::with_params(block_root.clone(), true);
+    let usage = UsageTree::with_root(block_root.clone());
     let blk = Block::construct_from_cell(usage.root_cell())?;
     let info = blk.read_info()?;
     let _ = info.read_prev_ref()?;
@@ -1068,7 +1094,7 @@ pub async fn build_back_link(
     let to = to.clone();
     tokio::task::spawn_blocking(move || {
         let (_virt_block, virt_root) = bp_from.virtualize_block()?;
-        let usage = UsageTree::with_params(virt_root.clone(), true);
+        let usage = UsageTree::with_root(virt_root.clone());
         let blk = Block::construct_from_cell(usage.root_cell())?;
         let _ = blk.read_info()?;
         let _ = blk.read_state_update()?;
