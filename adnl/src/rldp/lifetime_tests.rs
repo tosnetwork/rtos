@@ -5100,3 +5100,104 @@ async fn legacy_inbound_transfers_are_bounded_per_peer_and_recover() {
         std::panic::resume_unwind(panic);
     }
 }
+
+// The ceiling is the requester's declared max_answer_size applied to the framed
+// answer: native delivers a 16 MiB payload whose serialized rldp.answer equals
+// the limit and refuses it one byte under, as it refuses a payload above the
+// limit before sending. The at-limit 16 MiB answer must complete well within
+// the query deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_rldp2_answer_ceiling_is_the_framed_limit() {
+    use rtos_api::{ton::rldp, IntoBoxed};
+    let native = checked_ack_native_effects(
+        include_bytes!("../../../ci/conformance/rldp2_answer_ceiling_context.tsv"),
+        include_bytes!("../../../ci/conformance/rldp2_answer_ceiling_effects.jsonl"),
+        include_bytes!("../../../ci/conformance/rldp2_answer_ceiling_reference.cpp"),
+        include_bytes!("../../../ci/conformance/rldp2_answer_ceiling_metadata.json"),
+    );
+    let context = include_str!("../../../ci/conformance/rldp2_answer_ceiling_context.tsv");
+    let cases: Vec<(usize, u64)> = context
+        .lines()
+        .map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            (fields[0].parse().unwrap(), fields[1].parse().unwrap())
+        })
+        .collect();
+    assert_eq!(cases.len(), native.len());
+    assert!(cases.iter().any(|&(payload, _)| payload == 16 << 20));
+    let (reply, _packets, nodes, rldps, peers) = default_pair().await;
+    let outcome = std::panic::AssertUnwindSafe(async {
+        let peer = rldps[0].get_peer(peers.local(), peers.other(), true, None).await.unwrap();
+        assert!(peer.native.get().is_some());
+        let bytes = serialize_boxed(&Query { overlay: UInt256::default() }).unwrap();
+        let mut actual = Vec::new();
+        let mut payloads: Vec<usize> = cases.iter().map(|&(payload, _)| payload).collect();
+        payloads.dedup();
+        for payload in payloads {
+            reply.response_bytes.store(payload, Ordering::Release);
+            let framed = serialize_boxed(
+                &rldp::message::Answer { query_id: UInt256::default(), data: vec![0; payload] }
+                    .into_boxed(),
+            )
+            .unwrap()
+            .len();
+            let group: Vec<u64> =
+                cases.iter().filter(|&&(p, _)| p == payload).map(|&(_, limit)| limit).collect();
+            // The answer at the limit runs alone, so its time is its own; the
+            // refused ones then run together, each until the query deadline.
+            let (fits, refused): (Vec<u64>, Vec<u64>) =
+                group.iter().partition(|&&limit| limit >= framed as u64);
+            let query = |limit: u64| {
+                let data = TaggedByteSlice {
+                    object: &bytes,
+                    #[cfg(feature = "telemetry")]
+                    tag: 0,
+                };
+                let rldp = rldps[0].clone();
+                let peers = peers.clone();
+                async move {
+                    let started = tokio::time::Instant::now();
+                    let result = rldp.query(&data, Some(limit), &peers, true, None).await;
+                    (limit, result, started.elapsed())
+                }
+            };
+            let mut results = Vec::new();
+            for &limit in &fits {
+                results.push(query(limit).await);
+            }
+            results
+                .extend(futures::future::join_all(refused.iter().map(|&limit| query(limit))).await);
+            results.sort_by_key(|(limit, _, _)| group.iter().position(|l| l == limit));
+            for (limit, result, elapsed) in results {
+                let delivered = match result {
+                    Ok((Some(answer), _)) => {
+                        assert_eq!(answer, vec![42; payload]);
+                        assert!(
+                            elapsed < Duration::from_secs(8),
+                            "{payload} bytes took {elapsed:?}"
+                        );
+                        true
+                    }
+                    Ok((None, _)) => false,
+                    Err(error) => {
+                        assert!(error.downcast_ref::<RldpQueryTimeout>().is_some(), "{error:#}");
+                        false
+                    }
+                };
+                actual.push(serde_json::json!({
+                    "payload": payload, "limit": limit, "framed": framed, "delivered": delivered,
+                }));
+            }
+        }
+        eprintln!("ANSWER_CEILING_EFFECTS: {}", serde_json::Value::Array(actual.clone()));
+        assert_eq!(actual, native);
+    })
+    .catch_unwind()
+    .await;
+    for result in futures::future::join_all(nodes.iter().map(|node| node.stop_checked())).await {
+        result.unwrap();
+    }
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}

@@ -83,15 +83,7 @@ async fn bench_scenario(
     rldp1: Arc<RldpNode>,
     #[cfg(feature = "debug")] rldp2: Arc<RldpNode>,
 ) {
-    let mut sizes = vec![1, 1024, 1 << 20, 2 << 20, 3 << 20, 10 << 20];
-    // A 16 MiB answer, at the 16 MiB transfer ceiling, is measured over RLDP
-    // only: over RLDP2 it ends in "RLDP2 query deadline expired" on loopback,
-    // a known open problem, so it is left out rather than allowed to fail the run.
-    if !v2 {
-        sizes.push(16 << 20);
-    } else {
-        println!("Skipping 16 MiB over RLDP2: the delivery times out (tosnetwork/rtos#86)");
-    }
+    let sizes = [1, 1024, 1 << 20, 2 << 20, 3 << 20, 10 << 20, 16 << 20];
     for size in sizes {
         print!("Testing delivering data of size {:<9}...", size);
         #[cfg(not(feature = "debug"))]
@@ -233,7 +225,12 @@ fn bench_rldp(loopback: bool, v2: bool, #[cfg(feature = "debug")] loss_percentag
         )
         .await
     });
-    rt1.block_on(async move { run.await }).unwrap();
+    if let Err(error) = rt1.block_on(run) {
+        // Unwinding from here would drop runtimes whose node tasks are still
+        // running, which can block forever; a failed scenario ends the bench.
+        eprintln!("RLDP bench scenario failed: {error}");
+        std::process::exit(101);
+    }
     rt1.block_on(async move { adnl1.stop().await });
     if let Some(rt2) = rt2 {
         rt2.block_on(async move { adnl2.stop().await });
