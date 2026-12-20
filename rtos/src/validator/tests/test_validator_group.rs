@@ -988,6 +988,81 @@ fn test_reset_after_start_failure_restores_retryable_state() {
     assert!(group.session.is_none());
 }
 
+#[test]
+fn start_backoff_doubles_from_ten_seconds_to_the_cap() {
+    let secs: Vec<u64> =
+        (1..=8).map(|failures| StartBackoff::delay_after(failures).as_secs()).collect();
+    assert_eq!(secs, [10, 20, 40, 80, 160, 300, 300, 300]);
+    assert_eq!(StartBackoff::delay_after(0), START_RETRY_INITIAL);
+    assert_eq!(StartBackoff::delay_after(u32::MAX), START_RETRY_CAP);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_start_waits_out_its_backoff_before_the_next_attempt() {
+    let mut group = make_group_impl_for_start_tests();
+    assert!(group.prepare_start());
+    group.reset_after_start_failure();
+    assert!(!group.start_pending);
+    assert!(!group.prepare_start(), "a failed start retried at once");
+    assert!(!group.start_backoff.retry_due(tokio::time::Instant::now()));
+    tokio::time::advance(Duration::from_secs(9)).await;
+    assert!(!group.prepare_start(), "retried before the first delay");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(group.start_backoff.retry_due(tokio::time::Instant::now()));
+    assert!(group.prepare_start(), "not retried after the first delay");
+
+    // A second consecutive failure doubles the delay.
+    group.reset_after_start_failure();
+    tokio::time::advance(Duration::from_secs(19)).await;
+    assert!(!group.prepare_start(), "retried before the doubled delay");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(group.prepare_start());
+
+    // A successful start clears the count: the next failure waits 10 s again.
+    group.start_backoff.record_success();
+    assert!(!group.start_backoff.retry_due(tokio::time::Instant::now()));
+    group.reset_after_start_failure();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert!(group.prepare_start());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_failing_at_every_block_is_bounded_by_the_backoff() {
+    // One masterchain block every second for an hour: without the backoff a
+    // start that always fails would be retried 3600 times (one retained
+    // history anchor each); with it, at most one attempt per delay.
+    let mut group = make_group_impl_for_start_tests();
+    let mut attempts = 0u32;
+    for _ in 0..3600 {
+        if group.prepare_start() {
+            attempts += 1;
+            group.reset_after_start_failure();
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    // 0, 10, 30, 70, 150, 310, then every 300 s: 6 + 10 attempts.
+    assert!(attempts <= 17, "{attempts} start attempts in an hour");
+    assert!(attempts >= 15, "{attempts} start attempts in an hour");
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_reports_a_due_start_retry_only_after_its_backoff() {
+    let group = make_simplex_group_for_resolver_tests();
+    assert!(!group.start_retry_due().await, "a fresh group has no failed start");
+    group
+        .group_impl
+        .execute_sync(|g| {
+            assert!(g.prepare_start());
+            g.reset_after_start_failure();
+        })
+        .await;
+    assert!(!group.start_retry_due().await);
+    tokio::time::advance(START_RETRY_INITIAL).await;
+    assert!(group.start_retry_due().await);
+    group.group_impl.execute_sync(|g| assert!(g.prepare_start())).await;
+    assert!(!group.start_retry_due().await, "a pending start is not due again");
+}
+
 // --- Status ordering / transition table tests (WS6) ---
 
 #[test]

@@ -724,3 +724,25 @@ async fn test_manager_lifecycle_disable_reasons_keep_fence_and_rotation() {
         }
     }
 }
+
+#[test]
+fn manager_restarts_back_off_while_the_same_failure_repeats() {
+    let start = tokio::time::Instant::now();
+    let mut restarts = RestartBackoff::default();
+    let mut at = start;
+    let mut delays = Vec::new();
+    for _ in 0..8 {
+        // Each invocation fails one second after it starts.
+        let failed = at + Duration::from_secs(1);
+        let delay = restarts.record_failure(at, failed);
+        delays.push(delay.as_millis());
+        at = failed + delay;
+    }
+    assert_eq!(delays, [500, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000]);
+    assert_eq!(restarts.consecutive(), 8);
+
+    // An invocation that ran for the cap starts the count again.
+    let delay = restarts.record_failure(at, at + START_RETRY_CAP);
+    assert_eq!(delay, FIRST_RESTART_DELAY);
+    assert_eq!(restarts.consecutive(), 1);
+}
