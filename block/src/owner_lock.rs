@@ -122,8 +122,7 @@ pub fn fork_holding_descriptors(
 ) -> std::io::Result<std::thread::JoinHandle<std::io::Result<std::process::ExitStatus>>> {
     let (mut forked, signal) = std::io::pipe()?;
     let spawner = std::thread::spawn(move || {
-        use std::io::Write;
-        use std::os::unix::process::CommandExt;
+        use std::{io::Write, os::unix::process::CommandExt};
         let mut command = std::process::Command::new("/bin/sh");
         command.args(["-c", "exit 0"]);
         // SAFETY: the closure only writes to a pipe and sleeps; both are

@@ -1,7 +1,9 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::network::overlay_relay::{finality_key, BroadcastSource, RelayTargets};
-use crate::validator::propagation::*;
+use crate::{
+    network::overlay_relay::{finality_key, BroadcastSource, RelayTargets},
+    validator::propagation::*,
+};
 use adnl::{PlumtreeConfig, PlumtreePublication};
 use consensus_common::simplex_protocol::SimplexProtocol;
 use rtos_api::{pq_finality::PqNetworkSignatureSet, WireProfile};
