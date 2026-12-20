@@ -154,7 +154,7 @@ by function; line numbers drift and are not kept.
 | E30 | Private overlay authorizes listed members | `adnl/src/overlay/mod.rs` `check_peer` l.962 | `overlay::private_member_tests::listed_member_without_address_is_authorized` | `$D/2026-12-19-lane-s/gate/red-control-private-members.txt`; PR #215 | K |
 | E31 | Plumtree honours DoNotReceive flags | `overlay/mod.rs` `plumtree_neighbours` l.4045 | `overlay::plumtree` `publication_without_eligible_receiver_completes_as_noop`, `publication_ignores_unavailable_local_consumer` | `$D/2026-12-19-lane-w/item0-red-b-flag-ignored.log`; PR #226 | K |
 | E32 | Overlay broadcast part signatures verified | `overlay/mod.rs` `verify_broadcast_signature` | `overlay::broadcast::privacy_tests::bad_signature_bans_the_relaying_peer` | `$D/2026-12-20-lane-aw/red-controls-ledger/E32-*` (killed) | K |
-| E33 | ADNL packets from a `from` key carry a valid signature | `adnl/src/adnl/node.rs` inner `check_signature` | none found on the node path | `$D/2026-12-20-lane-aw/red-controls-ledger/E33-*`: inconclusive, the adnl lib test process ended with SIGSEGV before any assertion named the signature | -- (test gap) |
+| E33 | ADNL packets from a `from` key carry a valid signature | `adnl/src/adnl/node.rs` inner `check_signature` | none found on the node path | `$D/2026-12-20-lane-aw/red-controls-ledger/E33-*` was inconclusive (the adnl library test process crashed in the debug timer, fixed here); `$D/2026-12-20-lane-aw/red-controls-e33-rerun/` with that fix: the adnl library and every local integration target stay green with the verification deleted | **S** (test gap) |
 
 ## F. Fail-closed startup and configuration
 
@@ -214,8 +214,8 @@ by function; line numbers drift and are not kept.
   sequence gap) have no test. Rows are verified records, so a test needs a
   forged but verifiable record written into a journal before reopening it.
 - E33: no test exercises a `from`-keyed ADNL packet with a bad signature on the
-  node path; the mutation run was inconclusive (the adnl library test process
-  ended with SIGSEGV).
+  node path. With the packet signature verification deleted, the adnl library
+  and all of its local integration targets still pass.
 
 Two-guard controls (B5, D18, F11) are counted as killed where one of the guards
 is shown by deletion; the redundant guard is recorded as a survivor.
