@@ -8,21 +8,14 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use rtos_block::{
-    base64_decode, base64_encode, fail, read_single_root_boc, write_boc, Cell, ConfigParams,
-    Deserializable, HashUpdate, HashmapE, Result, Serializable, ShardAccount, SliceData,
-    TransactionTickTock, UInt256,
-};
-use rtos_executor::{
-    BlockchainConfig, ExecuteParams, ExecutorError, OrdinaryTransactionExecutor,
-    TickTockTransactionExecutor, TransactionExecutor,
-};
-use rtos_vm::{
-    executor::BehaviorModifiers,
-    smart_contract_info::PrevBlocksInfo,
-    stack::{read_stack_item, StackItem},
+    base64_decode, fail, read_single_root_boc, Cell, ConfigParams, Deserializable, Result,
 };
 use serde_json::json;
 use std::ffi::{c_char, c_void, CStr, CString};
+
+pub mod sandbox;
+
+use sandbox::{prev_blocks_info_from_cell, Emulator};
 
 include!("../../common/src/log.rs");
 
@@ -231,14 +224,9 @@ pub extern "C" fn transaction_emulator_set_prev_blocks_info(
     match deserialize_boc(info_boc) {
         Ok(info_cell) => {
             let transaction_emulator = unsafe { &mut *(transaction_emulator as *mut Emulator) };
-            match SliceData::load_cell(info_cell).and_then(|mut slice| read_stack_item(&mut slice))
-            {
+            match prev_blocks_info_from_cell(info_cell) {
                 Ok(info) => {
-                    transaction_emulator.prev_blocks_info = if info.is_tuple() {
-                        PrevBlocksInfo::Tuple(info)
-                    } else {
-                        PrevBlocksInfo::Tuple(StackItem::tuple(Vec::new()))
-                    };
+                    transaction_emulator.prev_blocks_info = info;
                 }
                 Err(err) => {
                     log::error!("Failed to parse info_cell: {err}");
@@ -258,8 +246,17 @@ fn error_response(err: impl ToString) -> *const c_char {
         "error": err.to_string(),
         "external_not_accepted": false,
     });
-    let c_string = CString::new(format!("{result:#}")).unwrap();
-    c_string.into_raw()
+    into_c_string(format!("{result:#}"))
+}
+
+/// Hands a string to the C caller. JSON output never holds a NUL byte; should
+/// one appear, it is replaced so the caller still receives valid text.
+fn into_c_string(text: String) -> *const c_char {
+    let text = if text.contains('\0') { text.replace('\0', "\\u0000") } else { text };
+    match CString::new(text) {
+        Ok(c_string) => c_string.into_raw(),
+        Err(_) => std::ptr::null(),
+    }
 }
 
 /**
@@ -310,10 +307,7 @@ pub extern "C" fn transaction_emulator_emulate_transaction(
     };
     let transaction_emulator = unsafe { &mut *(transaction_emulator as *mut Emulator) };
     match transaction_emulator.emulate_transaction(shard_acc, Some(in_msg_cell), false) {
-        Ok(result) => {
-            let c_string = CString::new(result).unwrap();
-            c_string.into_raw()
-        }
+        Ok(result) => into_c_string(format!("{result:#}")),
         Err(err) => {
             log::error!("Failed to emulate transaction: {err}");
             error_response(err)
@@ -361,10 +355,7 @@ pub extern "C" fn transaction_emulator_emulate_tick_tock_transaction(
     };
     let transaction_emulator = unsafe { &mut *(transaction_emulator as *mut Emulator) };
     match transaction_emulator.emulate_transaction(shard_acc, None, is_tock) {
-        Ok(result) => {
-            let c_string = CString::new(result).unwrap();
-            c_string.into_raw()
-        }
+        Ok(result) => into_c_string(format!("{result:#}")),
         Err(err) => {
             log::error!("Failed to emulate transaction: {err}");
             error_response(err)
@@ -424,122 +415,7 @@ pub extern "C" fn emulator_version() -> *const c_char {
         "emulatorLibCommitHash": std::option_env!("BUILD_GIT_COMMIT").unwrap_or("Not set"),
         "emulatorLibCommitDate": std::option_env!("BUILD_GIT_DATE").unwrap_or("Not set"),
     });
-    let c_string = CString::new(result.to_string()).unwrap();
-    c_string.into_raw()
-}
-
-#[derive(Default)]
-struct Emulator {
-    config_params: ConfigParams,
-    unixtime: u32,
-    lt: u64,
-    rand_seed: UInt256,
-    ignore_chksig: bool,
-    prev_blocks_info: PrevBlocksInfo,
-    libs: Option<Cell>,
-}
-
-impl Emulator {
-    fn new(config_params: ConfigParams) -> Self {
-        Emulator { config_params, ..Default::default() }
-    }
-
-    /// Contract execution needs a deeper stack than the caller's thread is
-    /// guaranteed to have, so the emulation runs on its own thread.
-    fn emulate_transaction(
-        &self,
-        shard_acc: ShardAccount,
-        in_msg_cell: Option<Cell>,
-        is_tock: bool,
-    ) -> Result<String> {
-        rtos_vm::run_with_execution_stack("emulator", || {
-            self.emulate_transaction_here(shard_acc, in_msg_cell, is_tock)
-        })?
-    }
-
-    fn emulate_transaction_here(
-        &self,
-        mut shard_acc: ShardAccount,
-        in_msg_cell: Option<Cell>,
-        is_tock: bool,
-    ) -> Result<String> {
-        let config = BlockchainConfig::with_config(self.config_params.clone())
-            .inspect_err(|err| log::error!("Failed to create BlockchainConfig: {err}"))?;
-
-        let dict_hash_min_cells = config.size_limits_config().acc_state_cells_for_storage_dict;
-        let block_version = config.block_version();
-        let executor: Box<dyn TransactionExecutor> = if in_msg_cell.is_some() {
-            Box::new(OrdinaryTransactionExecutor::new(config))
-        } else {
-            Box::new(TickTockTransactionExecutor::new(config, TransactionTickTock::new(is_tock)))
-        };
-        let last_tr_lt = self.lt;
-        let block_lt = last_tr_lt - last_tr_lt % 1_000_000;
-        let behavior_modifiers =
-            Some(BehaviorModifiers { chksig_always_succeed: self.ignore_chksig });
-        let params = ExecuteParams {
-            block_lt,
-            last_tr_lt,
-            block_unixtime: self.unixtime,
-            seed_block: self.rand_seed.clone(),
-            state_libs: HashmapE::with_hashmap(256, self.libs.clone()),
-            behavior_modifiers,
-            prev_blocks_info: self.prev_blocks_info.clone(),
-            ..Default::default()
-        };
-        let mut account = shard_acc
-            .read_account()
-            .inspect_err(|err| log::error!("Failed to read account: {err}"))?;
-        let now = std::time::Instant::now();
-        let result = executor.execute_with_params(in_msg_cell, &mut account, params);
-        let elapsed_time = now.elapsed().as_micros() as i64;
-        let result = match result {
-            Ok(mut transaction) => {
-                account.finalize_storage_stat(block_version, dict_hash_min_cells)?;
-                transaction.set_prev_trans_lt(shard_acc.last_trans_lt());
-                transaction.set_prev_trans_hash(shard_acc.last_trans_hash().clone());
-                let old_hash = shard_acc.account_hash();
-                shard_acc.write_account(&account)?;
-                let new_hash = shard_acc.account_hash();
-                let hash_update = HashUpdate::with_hashes(old_hash, new_hash);
-                transaction.write_state_update(&hash_update)?;
-                let tr_cell = transaction.serialize()?;
-                shard_acc.set_last_trans_hash(tr_cell.repr_hash().clone());
-                shard_acc.set_last_trans_lt(transaction.logical_time());
-                let actions = json!(null);
-                json!({
-                    "success": true,
-                    "transaction": base64_encode(write_boc(&tr_cell)?),
-                    "shard_account": shard_acc.write_to_base64()?,
-                    "vm_log": "",
-                    "actions": actions,
-                    "elapsed_time": elapsed_time,
-                })
-            }
-            Err(err) => {
-                if let Some(vm_exit_code) = err
-                    .downcast_ref::<ExecutorError>()
-                    .and_then(ExecutorError::external_rejection_code)
-                {
-                    json!({
-                        "success": false,
-                        "error": "External message not accepted by smart contract",
-                        "external_not_accepted": true,
-                        "vm_log": "",
-                        "vm_exit_code": vm_exit_code,
-                        "elapsed_time": elapsed_time,
-                    })
-                } else {
-                    json!({
-                        "success": false,
-                        "error": err.to_string(),
-                        "external_not_accepted": false,
-                    })
-                }
-            }
-        };
-        Ok(format!("{result:#}"))
-    }
+    into_c_string(result.to_string())
 }
 
 #[cfg(test)]
