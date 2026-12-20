@@ -925,7 +925,10 @@ async def run_agent_and_escrow(c, codes, wallets):
     balance = (await c.state(agent.address)).balance
     await agent.act(
         "native send of the whole balance fails after acceptance", AGENT_NATIVE_SEND,
-        lambda b: b.store_address(worker.address).store_coins(balance - 1000),
+        # Below the balance by more than the storage fee the transaction
+        # deducts first (so it is accepted), and by less than the forwarding
+        # and compute reserve checked after acceptance.
+        lambda b: b.store_address(worker.address).store_coins(balance - 100_000),
         expect="exit 1711 after the sequence commit",
     )
 
