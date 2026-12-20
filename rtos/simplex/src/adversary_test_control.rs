@@ -1637,7 +1637,12 @@ impl RetiredSender {
         self.weights.get(index).copied().ok_or_else(|| error!("bad index {index}"))
     }
 
-    fn member_sign(&self, index: usize, session: &SessionId, vote: &UInt256Vote) -> Result<Vec<u8>> {
+    fn member_sign(
+        &self,
+        index: usize,
+        session: &SessionId,
+        vote: &UInt256Vote,
+    ) -> Result<Vec<u8>> {
         let store = self
             .members
             .get(index)
@@ -1759,12 +1764,7 @@ impl RetiredSender {
                         index,
                         self.member_sign(index, &self.old_session_id, &vote)?,
                     )?);
-                    described.push(Self::describe(
-                        index,
-                        "own index key",
-                        "retired session",
-                        slot,
-                    ));
+                    described.push(Self::describe(index, "own index key", "retired session", slot));
                     weight = weight
                         .checked_add(self.weight(index)?)
                         .ok_or_else(|| error!("weight overflow"))?;
@@ -1815,8 +1815,7 @@ fn execute_retired(
         .old_session_id
         .as_deref()
         .ok_or_else(|| error!("retired traffic needs the retired session"))?;
-    let old_bytes =
-        hex::decode(old_hex).map_err(|e| error!("retired session is not hex: {e}"))?;
+    let old_bytes = hex::decode(old_hex).map_err(|e| error!("retired session is not hex: {e}"))?;
     let old = <[u8; 32]>::try_from(old_bytes.as_slice())
         .map_err(|_| error!("retired session must be 32 bytes"))?;
     let sender =

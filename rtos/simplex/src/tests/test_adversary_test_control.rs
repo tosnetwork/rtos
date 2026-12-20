@@ -812,8 +812,7 @@ fn retired_member_traffic_is_refused_by_every_session_check() {
                     let certificate: CertificateBoxed =
                         wire.deserialize_value(&crafted.bytes).unwrap();
                     assert!(
-                        Certificate::<Vote>::from_tl(&certificate, &description, &session)
-                            .is_err(),
+                        Certificate::<Vote>::from_tl(&certificate, &description, &session).is_err(),
                         "{case:?} {kind:?} was verified"
                     );
                     // It claims the quorum a check that skipped the defect would count.
@@ -834,8 +833,9 @@ fn retired_member_traffic_is_refused_by_every_session_check() {
     }
     // The claimed seat: members 1 (30) and 2 (25) stay below 60; the retired
     // key takes member 0's seat (20) to claim 75.
-    let claimed =
-        sender.craft(RetiredCase::ClaimedMemberCertificate, VoteKind::Finalize, 9, 3, wire).unwrap();
+    let claimed = sender
+        .craft(RetiredCase::ClaimedMemberCertificate, VoteKind::Finalize, 9, 3, wire)
+        .unwrap();
     assert_eq!((claimed.claimed_weight, claimed.valid_distinct_weight), (75, 55));
     assert_eq!(claimed.entries[2]["index"], 0);
     assert_eq!(claimed.entries[2]["signed_by"], "retired key");
