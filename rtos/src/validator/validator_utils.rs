@@ -370,25 +370,53 @@ pub async fn get_masterchain_seqno(
     let mc_state_extra = mc_state.shard_state_extra()?;
     let master_cc_seqno = mc_state_extra.validator_info.catchain_seqno;
 
-    // Just paranoidal check
+    // Consistency check between the block and the state it produced.
     let block_id = mc_state.block_id();
     if block_id.seq_no > 0 {
         let handle =
             engine.load_block_handle(block_id)?.ok_or_else(|| error!("No block {}", block_id))?;
         let block = engine.load_block(&handle).await?;
         let gen_catchain_seqno = block.block()?.read_info()?.gen_catchain_seqno();
-        let nx_increment = mc_state_extra.validator_info.nx_cc_updated as u32;
-        if gen_catchain_seqno + nx_increment != master_cc_seqno {
-            fail!(
-                "get_masterchain_seqno: different cc_seqno: {} + {} /= {}",
-                gen_catchain_seqno,
-                nx_increment,
-                master_cc_seqno
-            )
-        }
+        check_masterchain_catchain_rotation(
+            gen_catchain_seqno,
+            mc_state_extra.validator_info.nx_cc_updated,
+            master_cc_seqno,
+        )?;
     }
 
     Ok(master_cc_seqno)
+}
+
+/// Checks the masterchain catchain seqno a block's state carries against the
+/// catchain of the session that generated the block.
+///
+/// As the reference validator checks a new masterchain state, the seqno moves
+/// by at most one per block. `nx_cc_updated` is the masterchain rotation AND
+/// the shard rotation of that block (`cc_updated & update_shard_cc` in the
+/// reference collator): when the two catchain lifetimes differ, the
+/// masterchain catchain can rotate while `nx_cc_updated` stays false, so the
+/// flag only implies a rotation, it does not equal one.
+pub(crate) fn check_masterchain_catchain_rotation(
+    gen_catchain_seqno: u32,
+    nx_cc_updated: bool,
+    master_cc_seqno: u32,
+) -> Result<()> {
+    let rotated = gen_catchain_seqno.checked_add(1) == Some(master_cc_seqno);
+    if master_cc_seqno != gen_catchain_seqno && !rotated {
+        fail!(
+            "get_masterchain_seqno: masterchain catchain moved from {} to {} (only updates by \
+             at most one are allowed)",
+            gen_catchain_seqno,
+            master_cc_seqno
+        )
+    }
+    if nx_cc_updated && !rotated {
+        fail!(
+            "get_masterchain_seqno: nx_cc_updated is set but the masterchain catchain stayed at {}",
+            master_cc_seqno
+        )
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -578,6 +606,39 @@ pub struct GeneralSessionInfo {
 impl Display for GeneralSessionInfo {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}, cc {}", self.shard, self.catchain_seqno)
+    }
+}
+
+#[cfg(test)]
+mod masterchain_catchain_rotation_tests {
+    use super::check_masterchain_catchain_rotation as check;
+
+    #[test]
+    fn masterchain_rotation_without_shard_rotation_is_accepted() {
+        // Masterchain lifetime 90 s, shard lifetime 60 s: at t = 90 only the
+        // masterchain catchain rotates, so nx_cc_updated stays false.
+        check(1, false, 2).unwrap();
+    }
+
+    #[test]
+    fn rotations_and_steady_blocks_are_accepted() {
+        check(1, true, 2).unwrap();
+        check(1, false, 1).unwrap();
+        check(0, false, 0).unwrap();
+        check(u32::MAX - 1, true, u32::MAX).unwrap();
+    }
+
+    #[test]
+    fn inconsistent_catchain_seqnos_are_refused() {
+        // nx_cc_updated without a masterchain rotation.
+        assert!(check(1, true, 1).is_err());
+        // More than one step, or backwards.
+        assert!(check(1, false, 3).is_err());
+        assert!(check(2, false, 1).is_err());
+        assert!(check(1, true, 3).is_err());
+        // No wrap past u32::MAX.
+        assert!(check(u32::MAX, true, 0).is_err());
+        assert!(check(u32::MAX, false, 0).is_err());
     }
 }
 

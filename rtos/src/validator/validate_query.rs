@@ -90,6 +90,11 @@ mod tests;
 pub const MIN_SPLIT_MERGE_INTERVAL: u32 = WcSplitMergeTimings::DEFAULT.min_split_merge_interval;
 /// Latest permitted interval end for workchains without explicit timings.
 pub const MAX_SPLIT_MERGE_DELAY: u32 = WcSplitMergeTimings::DEFAULT.max_split_merge_delay;
+/// How a masterchain validator checks a shard top block description, as the
+/// reference does: never with the next validator set, so only the current
+/// set of the governing masterchain block the description names signs for it.
+pub(crate) const CHECK_TSBD_MODE: TopBlockDescrMode =
+    TopBlockDescrMode::FAIL_NEW.union(TopBlockDescrMode::FAIL_TOO_NEW);
 
 macro_rules! error {
     ($($arg:tt)*) => {
@@ -1343,7 +1348,7 @@ impl ValidateQuery {
             )
         }
         // following checks are similar to those of Collator::import_new_shard_top_blocks()
-        let do_flags = TopBlockDescrMode::FAIL_NEW | TopBlockDescrMode::FAIL_TOO_NEW;
+        let do_flags = CHECK_TSBD_MODE;
         let mut res_flags = 0;
         let governing_id = tsbd.governing_masterchain_block_id()?;
         let governing = if governing_id == mc_data.state.block_id() {

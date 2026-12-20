@@ -25,7 +25,9 @@ use crate::{
     shard_state::ShardStateStuff,
     validator::{
         out_msg_queue::OutMsgQueueInfoStuff,
-        validator_group::{SessionSnapshot, ValidatorGroup, ValidatorGroupStatus},
+        validator_group::{
+            SessionSnapshot, StartBackoff, ValidatorGroup, ValidatorGroupStatus, START_RETRY_CAP,
+        },
         validator_utils::{
             compute_validator_list_id, get_masterchain_seqno, try_calc_subset_for_workchain,
             try_calc_subset_for_workchain_standard, validatordescr_to_consensus_node,
@@ -807,6 +809,42 @@ impl ValidatorListStatus {
 
     fn known_hashes(&self) -> HashSet<ValidatorListHash> {
         return self.known_lists.keys().cloned().collect();
+    }
+}
+
+/// Consecutive failed invocations of the validator manager. The first
+/// restart is prompt. A failure that repeats backs off as a failed group start
+/// does (10 s, doubling, at most 300 s): an error that recurs at the same
+/// masterchain block then cannot tear down and rebuild every group twice a
+/// second, nor commit a retained history anchor at each rebuild. An
+/// invocation that ran for at least the cap starts the count again.
+#[derive(Debug, Default)]
+pub(crate) struct RestartBackoff {
+    consecutive: u32,
+}
+
+pub(crate) const FIRST_RESTART_DELAY: Duration = Duration::from_millis(500);
+
+impl RestartBackoff {
+    /// Records an invocation that started at `invoked_at` and failed at `now`;
+    /// returns the delay before the next invocation.
+    pub(crate) fn record_failure(
+        &mut self,
+        invoked_at: tokio::time::Instant,
+        now: tokio::time::Instant,
+    ) -> Duration {
+        if now.saturating_duration_since(invoked_at) >= START_RETRY_CAP {
+            self.consecutive = 0;
+        }
+        self.consecutive = self.consecutive.saturating_add(1);
+        match self.consecutive.checked_sub(1) {
+            None | Some(0) => FIRST_RESTART_DELAY,
+            Some(repeats) => StartBackoff::delay_after(repeats),
+        }
+    }
+
+    pub(crate) fn consecutive(&self) -> u32 {
+        self.consecutive
     }
 }
 
@@ -1709,6 +1747,13 @@ impl ValidatorManagerImpl {
                             return Ok(Some(current.clone()));
                         }
                     }
+                    // A group whose start failed retries once its backoff has
+                    // passed, also while the masterchain waits for it.
+                    for group in self.current_sessions.values().chain(self.observer_groups.values()) {
+                        if group.start_retry_due().await {
+                            return Ok(Some(current.clone()));
+                        }
+                    }
                     retry_at = tokio::time::Instant::now() + Duration::from_secs(1);
                 }
                 _ = tokio::time::sleep(self.config.update_interval.max(Duration::from_millis(10))) => {
@@ -2076,6 +2121,17 @@ impl ValidatorManagerImpl {
                 "refusing to create validator group for {shard}: this node no longer holds an \
                  unexpired consensus key the set records for it");
             return None;
+        }
+        // An operator signing fence refuses the session before its group
+        // exists: a fenced session is not built, so it holds no database,
+        // retained history or overlay while the fence stands.
+        if let (Some(signer), Some(runtime)) = (admitted.signer.as_ref(), runtime) {
+            if let Err(error) = signer.admits_fence(runtime) {
+                log::warn!(target: "validator_manager",
+                    "refusing to create validator group for {shard} catchain {}: {error}",
+                    runtime.catchain_seqno());
+                return None;
+            }
         }
         Some((admitted.transport_key, admitted.signer))
     }
@@ -4764,10 +4820,12 @@ fn spawn_validator_manager_with_startup_gate(
 
         log::trace!(target: "validator_manager", "Starting validator manager");
 
+        let mut restarts = RestartBackoff::default();
         loop {
             if engine.check_stop() {
                 break;
             }
+            let invoked_at = tokio::time::Instant::now();
             let mut manager =
                 ValidatorManagerImpl::create(engine.clone(), runtime.clone(), config.clone());
             manager.startup_recovery_gate = startup_recovery_gate.take();
@@ -4796,11 +4854,20 @@ fn spawn_validator_manager_with_startup_gate(
                 return;
             }
             let Err(e) = res else { break };
+            let delay = restarts.record_failure(invoked_at, tokio::time::Instant::now());
             log::error!(
                 target: "validator_manager",
-                "FATAL!!! Unexpected error in validator manager, restarting: {e}"
+                "FATAL!!! Unexpected error in validator manager, restarting in {} ms \
+                 (consecutive failure {}): {e}",
+                delay.as_millis(),
+                restarts.consecutive()
             );
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            let restart_at = tokio::time::Instant::now().checked_add(delay);
+            while !engine.check_stop()
+                && restart_at.is_some_and(|at| tokio::time::Instant::now() < at)
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
         }
 
         log::info!(target: "validator_manager", "Exiting, validator manager is stopped");

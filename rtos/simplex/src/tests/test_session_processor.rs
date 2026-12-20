@@ -30,19 +30,16 @@ use consensus_common::{
 };
 use rtos_api::{
     deserialize_boxed, serialize_boxed,
-    ton::{
-        consensus::{
-            candidatehashdata::{CandidateHashDataEmpty, CandidateHashDataOrdinary},
-            candidateid::CandidateId as TlCandidateId,
-            candidateparent::CandidateParent as TlCandidateParent,
-            simplex::{
-                certificate::Certificate, unsignedvote::SkipVote, vote::Vote as TlVote,
-                votesignature::VoteSignature, votesignatureset::VoteSignatureSet, CandidateAndCert,
-                Certificate as CertificateBoxed, VoteSignature as VoteSignatureBoxed,
-            },
-            CandidateData, CandidateHashData, CandidateId as CandidateIdBoxed, CandidateParent,
+    ton::consensus::{
+        candidatehashdata::{CandidateHashDataEmpty, CandidateHashDataOrdinary},
+        candidateid::CandidateId as TlCandidateId,
+        candidateparent::CandidateParent as TlCandidateParent,
+        simplex::{
+            certificate::Certificate, unsignedvote::SkipVote, vote::Vote as TlVote,
+            votesignature::VoteSignature, votesignatureset::VoteSignatureSet, CandidateAndCert,
+            Certificate as CertificateBoxed, VoteSignature as VoteSignatureBoxed,
         },
-        validator_session::candidate::Candidate as TlCandidate,
+        CandidateData, CandidateHashData, CandidateId as CandidateIdBoxed, CandidateParent,
     },
     IntoBoxed,
 };
@@ -992,10 +989,7 @@ fn make_validator_session_candidate_bytes(
     data: Vec<u8>,
     collated_data: Vec<u8>,
 ) -> Vec<u8> {
-    let tl_candidate =
-        TlCandidate { src: UInt256::default(), round, root_hash, data, collated_data };
-
-    consensus_common::serialize_tl_boxed_object!(&tl_candidate.into_boxed())
+    crate::tests::candidate_fixture::compressed_candidate(round, root_hash, &data, &collated_data)
 }
 
 fn make_vote_record(
@@ -1360,11 +1354,15 @@ fn test_out_of_order_finalized_delivery_emits_when_body_arrives_late_and_dedups(
 
     // Finalization observed first (before full candidate body is known).
     let root_hash = UInt256::from_slice(&sha256_digest(&block_data));
+    let (decoded, _) = crate::tests::candidate_fixture::decoded(
+        &crate::tests::candidate_fixture::bytes_boc(&block_data),
+        &[],
+    );
     let block_id = BlockIdExt {
         shard_id: fixture.processor.runtime.description().get_shard().clone(),
         seq_no: slot,
-        root_hash: root_hash.clone(),
-        file_hash: root_hash,
+        root_hash,
+        file_hash: UInt256::from_slice(&sha256_digest(&decoded)),
     };
     let event = BlockFinalizedEvent {
         slot: candidate_id.slot,
@@ -4715,12 +4713,17 @@ fn make_signed_block_broadcast_with_parent(
     let collated_data: Vec<u8> = vec![];
     let root_hash = UInt256::from_slice(&sha256_digest(&block_data));
     let shard = fixture.processor.runtime.description().get_shard().clone();
+    // Simplex accepts only compressed candidates over BOC data.
+    let (block_data, collated_data) = crate::tests::candidate_fixture::decoded(
+        &crate::tests::candidate_fixture::bytes_boc(&block_data),
+        &collated_data,
+    );
 
     let block_id = BlockIdExt {
         shard_id: shard,
         seq_no: slot,
-        root_hash: root_hash.clone(),
-        file_hash: root_hash,
+        root_hash,
+        file_hash: UInt256::from_slice(&sha256_digest(&block_data)),
     };
     let collated_file_hash = UInt256::from_slice(&sha256_digest(&collated_data));
     let data_bytes = block_data;
@@ -4759,7 +4762,7 @@ fn make_signed_block_broadcast_with_parent(
         block,
         signature,
     );
-    let serialized = raw_candidate.serialize(false).expect("serialize RawCandidate");
+    let serialized = raw_candidate.serialize(true).expect("serialize RawCandidate");
     let msg = deserialize_boxed(&serialized).expect("deserialize CandidateData");
     let broadcast = msg.downcast::<CandidateData>().expect("downcast CandidateData");
 
@@ -12558,6 +12561,7 @@ fn authenticated_observer_nonempty_query_emits_leader_evidence_after_pq_verifica
     assert_eq!(evidence.len(), 1);
     assert_eq!(evidence[0].creator_index, 1);
     assert_eq!(evidence[0].creator_adnl, nodes[1].adnl_id);
+    let (data, collated) = crate::tests::candidate_fixture::decoded(&data, &collated);
     assert_eq!(evidence[0].data.data().as_slice(), data.as_slice());
     assert_eq!(evidence[0].collated_data.data().as_slice(), collated.as_slice());
     assert_eq!(evidence[0].block_id.root_hash(), cell.repr_hash());
@@ -15406,10 +15410,24 @@ fn test_backlog_clear_requeues_refused_votes_and_wakes_the_main_loop() {
 #[path = "test_crash_cut_matrix.rs"]
 mod crash_cut_matrix;
 
+/// Distinct collated bytes: equal cells would be stored once in the BOC.
+fn collated_bytes(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+/// The collated data a candidate built with `collated_payload` bytes carries
+/// once decoded.
+fn decoded_collated(collated_payload: usize) -> Vec<u8> {
+    let collated = crate::tests::candidate_fixture::bytes_boc(&collated_bytes(collated_payload));
+    let block = crate::tests::candidate_fixture::bytes_boc(&[1]);
+    crate::tests::candidate_fixture::decoded(&block, &collated).1
+}
+
 /// Session ingress of one correctly signed non-empty candidate whose collated
-/// data is `collated_len` bytes, under `max_collated_data_size`. Returns how
-/// many authenticated candidates the session surfaced.
-fn surfaced_candidates_with_collated_limit(collated_len: usize, max_collated: usize) -> usize {
+/// data carries `collated_payload` bytes, under `max_collated_data_size`.
+/// Returns how many authenticated candidates the session surfaced.
+
+fn surfaced_candidates_with_collated_limit(collated_payload: usize, max_collated: usize) -> usize {
     use rtos_block::Serializable;
     let directory = crate::authenticated_fixture::TestDirectory::new();
     let store = rtos_pq_consensus::ConsensusKeyStore::from_seed(&[0xa4; 32], 0).unwrap();
@@ -15466,7 +15484,7 @@ fn surfaced_candidates_with_collated_limit(collated_len: usize, max_collated: us
     block.write_info(&info).unwrap();
     let cell = block.serialize().unwrap();
     let data = rtos_block::write_boc(&cell).unwrap();
-    let collated = vec![0x5a; collated_len];
+    let collated = crate::tests::candidate_fixture::bytes_boc(&collated_bytes(collated_payload));
     let slot = SlotIndex::new(options.slots_per_leader_window);
     let bytes = make_validator_session_candidate_bytes(1, cell.repr_hash().clone(), data, collated);
     let hash = crate::utils::compute_candidate_id_hash_from_bytes(
@@ -15507,9 +15525,11 @@ fn surfaced_candidates_with_collated_limit(collated_len: usize, max_collated: us
 /// reference `Candidate::deserialize` does. At the limit it is accepted.
 #[test]
 fn session_refuses_candidate_with_oversized_collated_data() {
-    const LIMIT: usize = 4096;
-    assert_eq!(surfaced_candidates_with_collated_limit(LIMIT, LIMIT), 1, "at the limit");
-    assert_eq!(surfaced_candidates_with_collated_limit(LIMIT + 1, LIMIT), 0, "one byte over");
+    const PAYLOAD: usize = 4096;
+    let limit = decoded_collated(PAYLOAD).len();
+    assert!(limit > PAYLOAD);
+    assert_eq!(surfaced_candidates_with_collated_limit(PAYLOAD, limit), 1, "at the limit");
+    assert_eq!(surfaced_candidates_with_collated_limit(PAYLOAD, limit - 1), 0, "one byte over");
 }
 
 /// A Simplex session has no log replay: the factory refuses one with the typed

@@ -28,11 +28,17 @@
 //!   hold: no second weight, no equivocation.
 //! - `resigned_certificate`: one valid quorum certificate is sent twice, the
 //!   second copy with every signature freshly made over the same event.
+//! - `wire_faults`: the member's next leader windows are withheld and each own
+//!   slot carries one defective broadcast instead (see `adversary_wire_faults`):
+//!   corrupted or misdimensioned two-step FEC parts, or a compressed candidate
+//!   with a decompression bomb, an out-of-limit declared size or malformed
+//!   data. Controls sent the same ways must be accepted.
 //!
 //! Signing as other members uses the public deterministic test seeds the
 //! fixture passes in the command; each seed is matched to a session index by
 //! its derived consensus key. Nothing here is compiled into production builds.
 use crate::{
+    adversary_wire_faults::{parent_of, FecFault, Material, WireFault, MAX_WIRE_FAULTS},
     block::{SlotIndex, ValidatorIndex},
     session_description::SessionDescription,
     utils::{
@@ -44,6 +50,7 @@ use crate::{
 use rtos_api::{
     ton::{
         consensus::{
+            candidatedata::Block as TlBlockCandidate,
             candidateid::CandidateId,
             simplex::{
                 certificate::Certificate as TlCertificate,
@@ -259,6 +266,7 @@ enum Action {
     SlowVerification { delay_ms: u64, duration_ms: u64 },
     ResignedVote { vote: VoteKind, delay_ms: u64 },
     ResignedCertificate { vote: VoteKind, slots_ahead: u32 },
+    WireFaults { faults: Vec<WireFault> },
 }
 
 // No Debug: the command carries signing seeds.
@@ -297,6 +305,15 @@ impl Command {
             | Action::ResignedVote { delay_ms, .. } => {
                 if *delay_ms == 0 || *delay_ms > MAX_DELAY_MS {
                     fail!("adversary delay must be within 1..={MAX_DELAY_MS} ms");
+                }
+            }
+            Action::WireFaults { faults } => {
+                if faults.is_empty() || faults.len() > MAX_WIRE_FAULTS {
+                    fail!("a wire fault command carries 1..={MAX_WIRE_FAULTS} faults");
+                }
+                let fec = faults.iter().any(|fault| fault.fec(0).ok().flatten().is_some());
+                if fec && !cfg!(any(test, feature = "wire-fault-injection")) {
+                    fail!("this build cannot send FEC faults: wire-fault-injection is off");
                 }
             }
             Action::SlowVerification { delay_ms, duration_ms } => {
@@ -819,6 +836,10 @@ pub(crate) trait Outbox {
     fn broadcast_candidate(&self, slot: u32, hash: UInt256, candidate: CandidateData);
     /// Serve a candidate to requests without broadcasting it.
     fn cache_candidate(&self, slot: u32, hash: UInt256, candidate: CandidateData);
+    /// Serialized candidate bytes broadcast for `slot` as they are.
+    fn broadcast_raw_candidate(&self, slot: u32, bytes: Vec<u8>);
+    /// Candidate bytes for `slot` as one crafted two-step FEC broadcast.
+    fn broadcast_fec_fault(&self, slot: u32, bytes: Vec<u8>, fault: FecFault, label: String);
 }
 
 /// What the controller needs from the running session.
@@ -841,6 +862,18 @@ enum Armed {
         window: Option<u32>,
         receipt: serde_json::Value,
     },
+    WireFaults(Box<WireFaultsArm>),
+}
+
+/// An armed `wire_faults` command: the faults still to send and the window
+/// they are being sent in.
+struct WireFaultsArm {
+    sequence: u64,
+    queue: VecDeque<WireFault>,
+    committee: Committee,
+    window: Option<u32>,
+    material: Option<Material>,
+    receipt: serde_json::Value,
 }
 
 struct Pending {
@@ -1200,6 +1233,30 @@ impl Adversary {
                 });
                 Ok(())
             }
+            (Action::WireFaults { faults }, Some(committee)) => {
+                self.retire_executed();
+                if self.armed.is_some() {
+                    fail!("an adversary candidate action is already armed");
+                }
+                committee.own_store()?;
+                let mut receipt = base;
+                receipt["action"] = serde_json::json!("wire_faults");
+                receipt["faults"] = serde_json::to_value(&faults)?;
+                receipt["sent"] = serde_json::json!([]);
+                log::warn!(
+                    "ADVERSARY_TEST: sequence={sequence} armed {} wire faults",
+                    faults.len()
+                );
+                self.armed = Some(Armed::WireFaults(Box::new(WireFaultsArm {
+                    sequence,
+                    queue: faults.into_iter().collect(),
+                    committee,
+                    window: None,
+                    material: None,
+                    receipt,
+                })));
+                Ok(())
+            }
             (Action::SlowVerification { delay_ms, duration_ms }, None) => {
                 let until = unix_ms().checked_add(duration_ms).ok_or_else(|| error!("overflow"))?;
                 let before = arm_slow_verification(delay_ms, until);
@@ -1364,6 +1421,9 @@ impl Adversary {
         }
         match self.armed.take() {
             None => Ok(false),
+            Some(Armed::WireFaults(arm)) => {
+                self.wire_fault(control, view, outbox, *arm, (slot, window), hash, candidate)
+            }
             Some(Armed::CertificateFirst { sequence, delay, withhold, committee }) => {
                 if !first_in_window || !is_block {
                     self.armed =
@@ -1498,6 +1558,123 @@ impl Adversary {
                 }
             }
         }
+    }
+}
+
+impl Adversary {
+    /// Send the next wire fault in place of an own candidate for `slot`.
+    /// A fault run starts at the first slot of an own window holding a block,
+    /// and withholds every own slot of each window it uses.
+    fn wire_fault(
+        &mut self,
+        control: &Path,
+        view: &SessionView,
+        outbox: &dyn Outbox,
+        mut arm: WireFaultsArm,
+        (slot, window): (u32, u32),
+        hash: &UInt256,
+        candidate: &CandidateData,
+    ) -> Result<bool> {
+        let description = view.description;
+        let spw = description.opts().slots_per_leader_window;
+        let opts = description.opts();
+        let limits = crate::utils::CandidateLimits::session(
+            opts.max_block_size,
+            opts.max_collated_data_size,
+        );
+        // The authorized broadcast size of the session overlay (C++
+        // `private-overlay.cpp`): block plus collated data plus 1 MiB.
+        let broadcast_limit =
+            opts.max_block_size.saturating_add(opts.max_collated_data_size).saturating_add(1 << 20);
+        if arm.window != Some(window) {
+            let starts = slot.is_multiple_of(spw.max(1))
+                && matches!(candidate, CandidateData::Consensus_Block(_));
+            if !starts {
+                self.armed = Some(Armed::WireFaults(Box::new(arm)));
+                return Ok(false);
+            }
+            arm.window = Some(window);
+        }
+        // Payloads are built from this slot's own block; an empty own
+        // candidate later in the window reuses the last block.
+        if matches!(candidate, CandidateData::Consensus_Block(_)) {
+            arm.material =
+                Some(Material::of(candidate, description.get_shard(), limits, opts.proto_version)?);
+        }
+        let Some(fault) = arm.queue.pop_front() else {
+            fail!("an armed wire fault run has no fault left");
+        };
+        let wire = opts.wire_profile;
+        let label = format!("sequence={} slot={slot} fault={fault:?}", arm.sequence);
+        let mut entry = serde_json::json!({
+            "slot": slot,
+            "window": window,
+            "fault": fault,
+            "control": fault.is_control(),
+            "honest_candidate_hash": hash.to_hex_string(),
+        });
+        if let Some(fec) = fault.fec(broadcast_limit)? {
+            let bytes = wire.serialize(candidate)?;
+            entry["carrier"] = serde_json::json!("fec");
+            entry["fec"] = serde_json::json!(format!("{fec:?}"));
+            entry["payload_sha256"] =
+                serde_json::json!(json_hex(UInt256::calc_file_hash(&bytes).as_slice()));
+            entry["payload_size"] = serde_json::json!(bytes.len());
+            entry["broadcast_limit"] = serde_json::json!(broadcast_limit);
+            outbox.broadcast_fec_fault(slot, bytes, fec, label);
+        } else {
+            let material =
+                arm.material.as_ref().ok_or_else(|| error!("a fault run has no material"))?;
+            let inner = material.payload(fault, limits.payload)?;
+            let signature = if fault.is_control() {
+                // The control keeps the honest candidate's identity and signature.
+                let CandidateData::Consensus_Block(block) = candidate else {
+                    fail!("control {fault:?} needs an own block in slot {slot}");
+                };
+                block.signature.to_vec()
+            } else {
+                let fake = UInt256::calc_file_hash(&inner);
+                let preimage = create_data_to_sign(
+                    description.get_session_id(),
+                    &create_candidate_id_to_sign(SlotIndex::new(slot), &fake),
+                );
+                arm.committee
+                    .own_store()?
+                    .sign_consensus(&preimage)
+                    .map_err(|e| error!("adversary signing failed: {e}"))?
+                    .bytes
+                    .to_vec()
+            };
+            let crafted = TlBlockCandidate {
+                slot: i32::try_from(slot)?,
+                candidate: inner.clone(),
+                parent: parent_of(candidate),
+                signature: signature.into(),
+            }
+            .into_boxed();
+            let bytes = wire.serialize(&crafted)?;
+            entry["carrier"] = serde_json::json!("candidate");
+            entry["candidate_size"] = serde_json::json!(inner.len());
+            entry["payload_sha256"] =
+                serde_json::json!(json_hex(UInt256::calc_file_hash(&bytes).as_slice()));
+            entry["payload_size"] = serde_json::json!(bytes.len());
+            entry["decompression_limit"] = serde_json::json!(limits.payload);
+            outbox.broadcast_raw_candidate(slot, bytes);
+        }
+        entry["sent_at_unix_ms"] = serde_json::json!(unix_ms());
+        log::warn!("ADVERSARY_TEST: {} sent wire fault {fault:?} slot={slot}", arm.sequence);
+        if let Some(list) = arm.receipt["sent"].as_array_mut() {
+            list.push(entry);
+        }
+        if arm.queue.is_empty() {
+            arm.receipt["completed_at_unix_ms"] = serde_json::json!(unix_ms());
+            write_receipt(control, arm.sequence, &arm.receipt)?;
+            // The rest of the last window stays withheld.
+            self.withholding = Some(window);
+        } else {
+            self.armed = Some(Armed::WireFaults(Box::new(arm)));
+        }
+        Ok(true)
     }
 }
 

@@ -151,6 +151,8 @@
 // crate-internal `#[cfg(test)]` test module.
 #[cfg(any(test, feature = "isolated-consensus-signing"))]
 mod adversary_test_control;
+#[cfg(any(test, feature = "isolated-consensus-signing"))]
+mod adversary_wire_faults;
 mod block;
 mod candidate_book;
 mod candidate_controller;
@@ -1379,6 +1381,8 @@ mod signing_anchor;
 pub use signing_anchor::{prepare_signing_anchor_dir, SIGNING_ANCHOR_DIR};
 mod signing_coordinator;
 pub use signing_coordinator::SessionSigner;
+mod signing_fence;
+pub use signing_fence::{read_signing_fence, ShardFence, SigningFence, SIGNING_FENCE_FILE};
 
 #[cfg(test)]
 #[path = "tests/authenticated_fixture.rs"]

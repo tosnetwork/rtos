@@ -139,7 +139,9 @@ fn the_secret_is_wiped_before_its_memory_is_freed_however_the_store_ends() {
             assert!(store.expired_at(u64::MAX));
         }),
     ];
-    for (seed, (case, prepare)) in (0x60u8..).zip(cases) {
+    // Seeds no other test of this crate uses: retirement is latched per
+    // process, so a seed another test lets expire could not be loaded here.
+    for (seed, (case, prepare)) in (0xf0u8..).zip(cases) {
         let deadline = (now() + 3600) as u32;
         let store = Arc::new(ConsensusKeyStore::from_seed(&[seed; 32], deadline).unwrap());
         prepare(&store);
