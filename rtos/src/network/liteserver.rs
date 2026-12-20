@@ -10,7 +10,7 @@
 use crate::{
     block::{
         create_prevblocks_proof, create_shard_proof, get_block_proof,
-        get_last_liteserver_state_block, get_shard_block_proof, header_proof,
+        get_last_liteserver_state_block, get_shard_block_proof, header_proof, lite_header_proof,
         proof_mc_to_shard_top, proof_shard_prev_link, visit_prev_blocks_info, BlockIdExtExtention,
         BlockStuff, HeaderProofKind,
     },
@@ -202,17 +202,25 @@ fn transaction_query_error(code: i32, message: impl Into<String>) -> anyhow::Err
     TransactionQueryError { code, message: message.into() }.into()
 }
 
+/// The reference's answer to a query whose reference block must be a
+/// masterchain block (`LiteQuery::request_mc_block_data`).
+fn reference_block_not_masterchain() -> anyhow::Error {
+    transaction_query_error(-400, "reference block must belong to the masterchain")
+}
+
 fn make_liteserver_error(code: i32, message: String) -> TLObject {
     ErrorEnum::LiteServer_Error(LSError { code, message: message.into() }).into_tl_object()
 }
 
+/// The reference prints a lookup's shard as its tagged 64-bit prefix
+/// (`ShardIdFull::to_str`), for example `(-1,8000000000000000)`.
 fn format_block_for_error(id: &BlockId) -> String {
-    let shard_u64 = id.shard as u64;
-    let shard_no_tag = ShardIdent::with_tagged_prefix(id.workchain, shard_u64)
-        .map(|s| s.shard_prefix_without_tag())
-        .unwrap_or(shard_u64);
-    format!("({},{:016x})", id.workchain, shard_no_tag)
+    format!("({},{:016x})", id.workchain, id.shard as u64)
 }
+
+/// The reference's ErrorCode::notready, returned for a lookup beyond the
+/// server's last known masterchain block.
+const LOOKUP_NOT_READY: i32 = 651;
 
 fn map_liteserver_error(err: &anyhow::Error) -> (i32, String) {
     if let Some(status) = err.downcast_ref::<TransactionQueryError>() {
@@ -261,13 +269,16 @@ fn make_notready_block_msg(
     kind: &str,
     value: impl std::fmt::Display,
     last_mc_seqno: u32,
-) -> String {
-    format!(
-        "LITE_SERVER_NOTREADY: cannot find block {} {}={}: ltdb: block not found (last known masterchain block: {})",
-        format_block_for_error(id),
-        kind,
-        value,
-        last_mc_seqno,
+) -> anyhow::Error {
+    transaction_query_error(
+        LOOKUP_NOT_READY,
+        format!(
+            "cannot find block {} {}={}: ltdb: block not found (last known masterchain block: {})",
+            format_block_for_error(id),
+            kind,
+            value,
+            last_mc_seqno,
+        ),
     )
 }
 
@@ -1271,6 +1282,9 @@ impl LiteServerQuerySubscriber {
         engine: &Arc<dyn EngineOperations>,
         block_id: BlockIdExt,
     ) -> Result<AllShardsInfo> {
+        if !block_id.shard().is_masterchain() {
+            return Err(reference_block_not_masterchain());
+        }
         let handle = engine
             .load_block_handle(&block_id)?
             .ok_or_else(|| error!("no handle for {}", block_id))?;
@@ -1322,15 +1336,22 @@ impl LiteServerQuerySubscriber {
         mode: i32,
     ) -> Result<BlockHeader> {
         if block_id.seq_no == 0 || block_id.root_hash.is_zero() || block_id.file_hash.is_zero() {
-            fail!("invalid BlockIdExt for getBlockHeader: {}", block_id);
+            // The reference's fatal_error (ErrorCode::protoviolation).
+            return Err(transaction_query_error(-400, "invalid BlockIdExt"));
         }
-        let handle = engine
-            .load_block_handle(&block_id)?
-            .ok_or_else(|| error!("no handle for {}", block_id))?;
-        let bp = engine.load_block_proof(&handle, !block_id.is_masterchain()).await?;
-        let header_proof =
-            tokio::task::spawn_blocking(move || write_boc(bp.merkle_proof_root_cell())).await??;
+        let block = load_block_by_id(engine, &block_id).await?;
+        let header_proof = Self::mode_header_proof(&block, mode).await?;
         Ok(BlockHeader { id: block_id, mode, header_proof })
+    }
+
+    /// The reference header proof of `block` for a getBlockHeader mode.
+    async fn mode_header_proof(block: &BlockStuff, mode: i32) -> Result<Vec<u8>> {
+        let root = block.root_cell().clone();
+        let masterchain = block.id().is_masterchain();
+        tokio::task::spawn_blocking(move || {
+            lite_header_proof(&root, masterchain, mode)?.write_to_bytes()
+        })
+        .await?
     }
 
     async fn get_block_out_msg_queue_size(
@@ -2019,8 +2040,15 @@ impl LiteServerQuerySubscriber {
         shard: i64,
         exact: bool,
     ) -> Result<ShardInfo> {
+        // The reference refuses an invalid workchain first with this
+        // message. It answers the untagged shard 0 as an unknown shard, an
+        // answer this server cannot build (no shard ident has prefix 0), so
+        // that shard gets the same refusal instead of a crash.
+        if workchain == i32::MIN || shard == 0 {
+            return Err(transaction_query_error(-400, "requested shard is invalid"));
+        }
         if !block_id.shard().is_masterchain() {
-            fail!("Block {block_id} is not masterchain block");
+            return Err(reference_block_not_masterchain());
         }
         let target_shard = ShardIdent::with_tagged_prefix(workchain, shard as u64)?;
         let wc = target_shard.workchain_id();
@@ -2089,11 +2117,15 @@ impl LiteServerQuerySubscriber {
         engine: &Arc<dyn EngineOperations>,
         block_id: BlockIdExt,
     ) -> Result<BlockState> {
+        // The reference's fatal_error answers (protoviolation).
         if block_id.root_hash.is_zero() || block_id.file_hash.is_zero() {
-            fail!("invalid BlockIdExt: {block_id}");
+            return Err(transaction_query_error(-400, "invalid BlockIdExt"));
         }
         if block_id.seq_no > 1000 {
-            fail!("cannot request total state: possibly too large");
+            return Err(transaction_query_error(
+                -400,
+                "cannot request total state: possibly too large",
+            ));
         }
 
         let state = engine.load_state(&block_id).await?;
@@ -2482,12 +2514,11 @@ impl LiteServerQuerySubscriber {
         utime: Option<i32>,
     ) -> Result<BlockHeader> {
         let block_stuff = Self::lookup_block_stuff(engine, mode, id, lt, utime).await?;
-        let root = block_stuff.root_cell().clone();
-        let header_proof = tokio::task::spawn_blocking(move || {
-            header_proof(&root, HeaderProofKind::Minimal)?.write_to_bytes()
-        })
-        .await??;
-        Ok(BlockHeader { id: block_stuff.id().clone(), mode, header_proof })
+        // The reference answers with the header of getBlockHeader in the
+        // mode given by the lookup's bits 4 and up.
+        let header_mode = mode >> 4;
+        let header_proof = Self::mode_header_proof(&block_stuff, header_mode).await?;
+        Ok(BlockHeader { id: block_stuff.id().clone(), mode: header_mode, header_proof })
     }
 
     async fn lookup_block_stuff(
@@ -2517,7 +2548,7 @@ impl LiteServerQuerySubscriber {
                     let last = last.as_ref();
                     if id.seqno as u32 > last.seq_no {
                         let msg = make_notready_block_msg(&id, "seqno", id.seqno, last.seq_no);
-                        fail!("{}", msg);
+                        return Err(msg);
                     }
                 }
             }
@@ -2552,7 +2583,7 @@ impl LiteServerQuerySubscriber {
                         let last = engine.load_last_applied_mc_block_id()?;
                         let last_seqno = last.map(|id| id.as_ref().seq_no).unwrap_or_default();
                         let msg = make_notready_block_msg(&id, "lt", lt, last_seqno);
-                        fail!("{}", msg);
+                        return Err(msg);
                     }
                 }
                 return res;
@@ -2561,7 +2592,7 @@ impl LiteServerQuerySubscriber {
                 let last = engine.load_last_applied_mc_block_id()?;
                 let last_seqno = last.map(|id| id.as_ref().seq_no).unwrap_or_default();
                 let msg = make_notready_block_msg(&id, "lt", lt, last_seqno);
-                fail!("{}", msg);
+                return Err(msg);
             }
             fail!(BlockError::NotFound(format!("no block found for lt={lt}")));
         }
@@ -2593,7 +2624,7 @@ impl LiteServerQuerySubscriber {
                         let last = engine.load_last_applied_mc_block_id()?;
                         let last_seqno = last.map(|id| id.as_ref().seq_no).unwrap_or_default();
                         let msg = make_notready_block_msg(&id, "utime", utime, last_seqno);
-                        fail!("{}", msg);
+                        return Err(msg);
                     }
                 }
                 return res;
@@ -2602,7 +2633,7 @@ impl LiteServerQuerySubscriber {
                 let last = engine.load_last_applied_mc_block_id()?;
                 let last_seqno = last.map(|id| id.as_ref().seq_no).unwrap_or_default();
                 let msg = make_notready_block_msg(&id, "utime", utime, last_seqno);
-                fail!("{}", msg);
+                return Err(msg);
             }
             fail!(BlockError::NotFound(format!("no block found for utime={utime}")));
         }
@@ -2812,11 +2843,16 @@ impl LiteServerQuerySubscriber {
         engine: &Arc<dyn EngineOperations>,
         body: Vec<u8>,
     ) -> Result<SendMsgStatus> {
+        // The reference answers a refused message with liteServer.error,
+        // prefixing the refusal; only an accepted one gets sendMsgStatus 1.
         match engine.redirect_external_message(&body).await {
             Ok(_) => Ok(SendMsgStatus { status: 1 }),
             Err(e) => {
-                log::error!("SendMessage failed: {}", e);
-                Ok(SendMsgStatus { status: -1 })
+                log::debug!("SendMessage refused: {e}");
+                Err(transaction_query_error(
+                    0,
+                    format!("cannot apply external message to current state : {e}"),
+                ))
             }
         }
     }

@@ -194,6 +194,11 @@ fn test_shard_prefix_as_str_with_tag() {
         0b00000000_00000000_00000000_00000000_00000000_00000000_00000000_00000001,
     )
     .unwrap_err();
+
+    // Zero has no tag bit: refused at construction, so no key derivation
+    // ever sees a 64-bit prefix.
+    ShardIdent::with_tagged_prefix(0, 0).unwrap_err();
+    ShardIdent::with_tagged_prefix(-1, 0).unwrap_err();
 }
 
 #[test]
