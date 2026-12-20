@@ -9,7 +9,11 @@
  */
 use super::*;
 use crate::rpc_server::ApiError;
-use rtos_block::{error, BuilderData, InternalMessageHeader};
+use rtos_api::{
+    ton::tvm::{list, List},
+    IntoBoxed,
+};
+use rtos_block::{base64_decode, error, BuilderData, InternalMessageHeader};
 
 #[derive(Debug, serde::Deserialize)]
 struct StackWrapper {
@@ -219,25 +223,6 @@ fn mixed_stack_snapshot_matches() {
 }
 
 #[test]
-fn normalize_number_decimal_converts_hex_and_keeps_decimal() {
-    assert_eq!(normalize_number_decimal("0x0"), "0");
-    assert_eq!(normalize_number_decimal("0x7b"), "123");
-    assert_eq!(normalize_number_decimal("-0x7b"), "-123");
-    assert_eq!(normalize_number_decimal("0XFF"), "255");
-    assert_eq!(normalize_number_decimal("-0Xf"), "-15");
-    assert_eq!(normalize_number_decimal("123"), "123");
-    assert_eq!(normalize_number_decimal("-456"), "-456");
-}
-
-#[test]
-fn normalize_number_decimal_invalid_hex_returns_original() {
-    assert_eq!(normalize_number_decimal("0x"), "0x");
-    assert_eq!(normalize_number_decimal("-0x"), "-0x");
-    assert_eq!(normalize_number_decimal("0xZZ"), "0xZZ");
-    assert_eq!(normalize_number_decimal("-0x1G"), "-0x1G");
-}
-
-#[test]
 fn test_json_serde_block_id_ext() {
     let mc_block_id = BlockIdExt::with_params(
         rtos_block::ShardIdent::masterchain(),
@@ -413,9 +398,13 @@ fn serialize_raw_message_decodes_split_snake_text_comment() {
 
 #[test]
 fn test_api_error_display() {
+    // The message travels as error.message, worded as the reference words it.
     let err = ApiError::bad_request("Invalid input");
-    let display = format!("{}", err);
-    assert_eq!(display, "Bad Request: Invalid input (code -32400)");
+    assert_eq!(format!("{}", err), "Invalid input");
+    assert_eq!(err.kind(), crate::rpc_server::envelope::INVALID_ARGUMENT);
+    assert_eq!(format!("{}", ApiError::MissingParam("address".into())), "Missing 'address'");
+    assert_eq!(ApiError::NotFound("x".into()).kind().code, -32004);
+    assert_eq!(ApiError::ContractKindUnsupported("x".into()).kind().code, -32006);
 
     let err = error!("Some internal error");
     let display = format!("{}", err);

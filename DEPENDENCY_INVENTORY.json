@@ -7551,21 +7551,6 @@
    ]
   },
   {
-   "name": "toncenter-rs",
-   "version": "0.1.0",
-   "source": "git+https://github.com/RSquad/toncenter-rs.git?branch=main#bf7977ac34ce558cb44a8a7a8dd03b53b879d6c0",
-   "license": "MIT",
-   "authors": [],
-   "static_native": false,
-   "images": {
-    "rtosctl": "linked"
-   },
-   "license_files_from": "crate",
-   "license_files": [
-    "crates/toncenter-rs-0.1.0/LICENSE"
-   ]
-  },
-  {
    "name": "tower",
    "version": "0.5.3",
    "source": "crates.io",
@@ -8571,8 +8556,8 @@
   }
  ],
  "summary": {
-  "crates": 462,
-  "linked_crates": 436,
+  "crates": 461,
+  "linked_crates": 435,
   "static_native_crates": [
    "aws-lc-sys",
    "blst",

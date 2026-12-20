@@ -150,9 +150,10 @@ async fn a_lite_query_is_answered_on_the_lite_path_once_started() {
     node.handler.stop_and_wait().await.unwrap();
 }
 
-/// A getShardInfo for the untagged shard 0 is refused with the reference's
-/// invalid-shard error and leaves the server up: the zero prefix once
-/// reached a key derivation that panicked and took the whole node down.
+/// A getShardInfo for the untagged shard 0 leaves the server up: the zero
+/// prefix once reached a key derivation that panicked and took the whole
+/// node down. As in the reference, shard 0 is not refused by itself; this
+/// query's reference block (zero hashes) is, with the reference's error.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lite_query_for_shard_zero_is_refused_and_the_server_stays_up() {
     let node = super::key_tests::Node::start(true).await;
@@ -172,7 +173,7 @@ async fn a_lite_query_for_shard_zero_is_refused_and_the_server_stays_up() {
         let error = answer.downcast::<rtos_api::ton::lite_server::Error>().unwrap().only();
         assert_eq!(
             (error.code, error.message.as_str().unwrap()),
-            (-400, "requested shard is invalid")
+            (-400, "reference block must belong to the masterchain")
         );
     }
     let answer = client.query_raw(&lite_get_time(), rtos_api::WireProfile::Legacy).await.unwrap();

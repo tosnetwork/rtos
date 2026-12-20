@@ -4438,12 +4438,13 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "common",
+ "reqwest",
  "rtos_api",
  "rtos_block",
+ "rtos_block_json",
  "serde",
  "serde_json",
  "tokio",
- "toncenter-rs",
  "tracing",
  "uuid",
 ]
@@ -5774,18 +5775,6 @@ dependencies = [
  "futures-util",
  "pin-project-lite",
  "tokio",
-]
-
-[[package]]
-name = "toncenter-rs"
-version = "0.1.0"
-source = "git+https://github.com/RSquad/toncenter-rs.git?branch=main#bf7977ac34ce558cb44a8a7a8dd03b53b879d6c0"
-dependencies = [
- "log",
- "reqwest",
- "serde",
- "serde_json",
- "url",
 ]
 
 [[package]]

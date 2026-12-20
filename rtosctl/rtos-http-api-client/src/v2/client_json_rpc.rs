@@ -26,9 +26,61 @@ use std::{
         atomic::{AtomicU32, AtomicU64, Ordering},
     },
 };
-use toncenter_rs::client::{
-    ApiClientV2 as TonApiClientV2, ApiKey as TonApiKey, Network as TonNetwork,
-};
+
+/// A JSON-RPC 2.0 client of one node's `/jsonRPC` route. Every answer, a
+/// result or an error, is one JSON-RPC 2.0 object; an error is reported with
+/// its code, message and reason.
+struct JsonRpcTransport {
+    http: reqwest::Client,
+    url: String,
+    api_key: Option<String>,
+}
+
+impl JsonRpcTransport {
+    fn new(url: String, api_key: Option<String>) -> Self {
+        Self { http: reqwest::Client::new(), url, api_key }
+    }
+
+    async fn json_rpc(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        id: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+            "id": id,
+        });
+        let url = format!("{}/jsonRPC", self.url.trim_end_matches('/'));
+        let mut request = self.http.post(url).json(&body);
+        if let Some(key) = &self.api_key {
+            request = request.header("x-api-key", key);
+        }
+        let response = request.send().await.context("send JSON-RPC request")?;
+        let status = response.status();
+        let text = response.text().await.context("read JSON-RPC answer")?;
+        let answer: serde_json::Value = serde_json::from_str(&text)
+            .with_context(|| format!("HTTP {status}: answer is not JSON"))?;
+        if let Some(error) = answer.get("error") {
+            let code = error.get("code").and_then(serde_json::Value::as_i64);
+            let message = error.get("message").and_then(serde_json::Value::as_str);
+            let reason = error.pointer("/data/reason").and_then(serde_json::Value::as_str);
+            match (code, message) {
+                (Some(code), Some(message)) => anyhow::bail!(
+                    "JSON-RPC error {code} ({}): {message}",
+                    reason.unwrap_or("UNKNOWN")
+                ),
+                _ => anyhow::bail!("HTTP {status}: JSON-RPC error {error}"),
+            }
+        }
+        match answer.get("result") {
+            Some(result) => Ok(result.clone()),
+            None => anyhow::bail!("HTTP {status}: answer has neither result nor error"),
+        }
+    }
+}
 
 /// Marker embedded in the aggregated "all endpoints failed" error. Call sites
 /// should use [`is_endpoints_unreachable`] rather than matching on it directly.
@@ -59,7 +111,7 @@ struct EndpointFreshness {
 
 struct EndpointClient {
     url: String,
-    client: TonApiClientV2,
+    client: JsonRpcTransport,
     freshness: EndpointFreshness,
 }
 
@@ -125,10 +177,7 @@ impl ClientJsonRpc {
             .map(|(url, per_key)| {
                 let effective_key = per_key.as_ref().or(default_api_key.as_ref());
                 EndpointClient {
-                    client: TonApiClientV2::new(
-                        TonNetwork::Custom(url.clone()),
-                        effective_key.map(|v| TonApiKey::Header(v.to_string())),
-                    ),
+                    client: JsonRpcTransport::new(url.clone(), effective_key.cloned()),
                     url,
                     freshness: EndpointFreshness::default(),
                 }
@@ -520,10 +569,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind async listener");
         let addr = listener.local_addr().expect("listener local addr");
         let response_body = serde_json::json!({
-            "ok": true,
             "jsonrpc": "2.0",
+            "id": "1",
             "result": result,
-            "id": "1"
         })
         .to_string();
         let response = format!(
@@ -559,7 +607,7 @@ mod tests {
     async fn spawn_http_500_server() -> (String, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind async listener");
         let addr = listener.local_addr().expect("listener local addr");
-        let response_body = r#"{"ok":false,"error":"internal error"}"#;
+        let response_body = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"internal error","data":{"schema_version":1,"reason":"INTERNAL_ERROR","retryable":false}}}"#;
         let response = format!(
             "HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
             response_body.len(),
@@ -939,10 +987,9 @@ mod tests {
                     };
 
                     let body = serde_json::json!({
-                        "ok": true,
                         "jsonrpc": "2.0",
+                        "id": "1",
                         "result": result,
-                        "id": "1"
                     })
                     .to_string();
                     let response = format!(
@@ -995,7 +1042,7 @@ mod tests {
                         } else {
                             stats.block_header.fetch_add(1, Ordering::Relaxed);
                         }
-                        let body = r#"{"ok":false,"error":"down"}"#;
+                        let body = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"down","data":{"schema_version":1,"reason":"INTERNAL_ERROR","retryable":false}}}"#;
                         let response = format!(
                             "HTTP/1.1 500 Internal Server Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
                             body.len(),
@@ -1006,10 +1053,9 @@ mod tests {
                         stats.other.fetch_add(1, Ordering::Relaxed);
                         let result = serde_json::json!({"from": "business"});
                         let body = serde_json::json!({
-                            "ok": true,
                             "jsonrpc": "2.0",
+                            "id": "1",
                             "result": result,
-                            "id": "1"
                         })
                         .to_string();
                         let response = format!(

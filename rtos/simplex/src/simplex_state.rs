@@ -5501,6 +5501,26 @@ impl SimplexState {
         self.advance_leader_window_on_progress_cursor(desc);
     }
 
+    /// Move the progress cursor past the restored finalized boundary.
+    ///
+    /// C++ replays the saved FinalCert itself at startup, which moves `now_`
+    /// past the finalized slot (`if (now_ <= id.slot) now_ = id.slot + 1`).
+    /// Rust restores the boundary first, and the FinalCert replay then ignores
+    /// the certificate as already finalized, so recovery takes the same jump
+    /// here: otherwise a cursor left behind an uncertified slot sits below the
+    /// pruned window horizon with no slot state at all.
+    pub(crate) fn jump_progress_cursor_to_finalized_boundary(&mut self) {
+        if self.first_non_progressed_slot < self.first_non_finalized_slot {
+            log::info!(
+                "SimplexState: startup recovery moved the progress cursor from {} to the \
+                 finalized boundary {}",
+                self.first_non_progressed_slot,
+                self.first_non_finalized_slot
+            );
+            self.first_non_progressed_slot = self.first_non_finalized_slot;
+        }
+    }
+
     /// Set first non-finalized slot from bootstrap data and prune old windows
     ///
     /// Reference: C++ state.h notify_finalized() - sets first_non_finalized_slot_

@@ -1872,18 +1872,25 @@ pub(crate) async fn admit_ext_msg_broadcast(
 }
 
 /// Admission of an external message a client submits (LiteServer
-/// `sendMessage` and the JSON-RPC send methods): the node must be in sync,
-/// and the message is parsed under the limits of the last applied
-/// masterchain state (ConfigParam 43) before it is pooled and broadcast.
+/// `sendMessage` and the JSON-RPC send methods). The message is parsed
+/// first, under the limits of the last applied masterchain state
+/// (ConfigParam 43), so a malformed one gets the reference's parse refusal
+/// whatever this node's sync status; a well-formed one is pooled and
+/// broadcast only while the node is in sync.
 pub(crate) async fn admit_and_redirect_external_message(
     engine: &dyn EngineOperations,
     message_data: &[u8],
 ) -> Result<()> {
-    if !engine.check_sync().await? {
+    let limits = engine.ext_msg_limits().await?;
+    if let Some(refusal) = crate::ext_messages::native_ext_message_refusal(message_data, limits) {
+        log::warn!(target: EXT_MESSAGES_TRACE_TARGET, "{}", refusal);
+        fail!("{}", refusal);
+    }
+    let parsed = create_ext_message(message_data, limits);
+    if parsed.is_ok() && !engine.check_sync().await? {
         fail!("Can't process external message because node is out of sync");
     }
-    let limits = engine.ext_msg_limits().await?;
-    let (id, message) = match create_ext_message(message_data, limits) {
+    let (id, message) = match parsed {
         Ok(parsed) => parsed,
         Err(e) => {
             let err = format!(

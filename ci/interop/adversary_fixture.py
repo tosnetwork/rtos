@@ -14,6 +14,13 @@ and authenticated finalized blocks checked by the native block checker:
    impersonated signer, swapped signers, an outsider's key, signatures over
    another session or slot. Every native node and the honest Rust member must
    refuse each one; a valid control sent the same way must be accepted by all.
+1b. Randomized re-signature: on the masterchain and a workchain session, the
+   adversary re-broadcasts its own notarize and finalize votes with fresh valid
+   signature bytes and sends one valid skip certificate twice, the second copy
+   with every signature made again. Nobody may count the event twice, report
+   an equivocation or refuse a copy, and every committed certificate (the
+   authenticated masterchain final certificates and the honest Rust member's
+   captured workchain finality carriers) names each signer once.
 2. Certificate before candidate: a valid notarization certificate of the
    adversary's own candidate is delivered before the candidate (delayed, or
    never broadcast and only served on request). Every member must resolve it
@@ -38,6 +45,7 @@ import subprocess
 import time
 from pathlib import Path
 
+import resigned_signature
 from mixed_matrix import (
     child_checked,
     cpp_block,
@@ -49,6 +57,7 @@ from mixed_matrix import (
     write,
 )
 from network_faults import PacketFault, require_namespace
+from publication_capture import read_capture
 from quorum_profile import (
     check_committee_weights,
     matrix_committee_size,
@@ -88,6 +97,9 @@ ADVERSARY_PLAN = {
     "late_invalid_delays_ms": [900, 1600],
     "slow_verification_ms": [15, 30000],
     "loopback_impairments": ["loss", "duplicate", "reorder"],
+    "resigned_chains": ["masterchain", "workchain"],
+    "resigned_votes": [["notarize", 1], ["finalize", 1]],
+    "resigned_certificates": ["skip"],
     "observe_seconds": 12,
     "recovery_seconds": 120,
     "phase_budget_seconds": 1200,
@@ -146,11 +158,40 @@ def control_directory(root, member):
     return root / "adversary" / f"control-{member}"
 
 
+def capture_directory(root):
+    return root / "adversary" / "wc-capture"
+
+
 def prepare_control(root, member):
-    """The node's control directory exists, empty and owned, before it starts."""
+    """The node's control directory exists, empty and owned, before it starts.
+    The honest Rust member also gets an idle workchain carrier capture."""
     directory = control_directory(root, member)
     directory.mkdir(parents=True)
-    return {"RTOS_TEST_ADVERSARY_CONTROL": str(directory.resolve())}
+    environment = {"RTOS_TEST_ADVERSARY_CONTROL": str(directory.resolve())}
+    if member == ADVERSARY_PLAN["slow_member"]:
+        capture = capture_directory(root)
+        capture.mkdir()
+        environment["RTOS_TEST_PUBLICATION_CAPTURE"] = str(capture.resolve())
+    return environment
+
+
+SESSION_CREATED = re.compile(
+    r"SESSION_LIFECYCLE: created shard=(-?\d+):8000000000000000 cc_seqno=(\d+) "
+    r"session_id=([0-9a-f]{64}) "
+)
+
+
+def newest_session(text, workchain):
+    """The newest validator session of `workchain` a Rust member created."""
+    found = [
+        (int(cc), session)
+        for wc, cc, session in SESSION_CREATED.findall(text)
+        if int(wc) == workchain
+    ]
+    if not found:
+        return None
+    cc, session = max(found)
+    return {"session_id": session, "catchain_seqno": cc}
 
 
 def public_seed(member):
@@ -679,17 +720,36 @@ async def exercise_adversary_matrix(
         }
         return session, floor
 
-    async def issue(member, action, seconds, floor):
-        """Run one command in the current masterchain session. Sessions rotate
+    def active_workchain_session():
+        """The workchain validator session the adversary voted in last."""
+        text = node_text(adversary)
+        created = {
+            session: {"session_id": session, "catchain_seqno": int(cc)}
+            for wc, cc, session in SESSION_CREATED.findall(text)
+            if int(wc) == 0
+        }
+        voted = [v for v in rust_votes(text) if v["session_hex"] in created]
+        if not voted:
+            raise RuntimeError("The adversary voted in no workchain session")
+        return dict(created[voted[-1]["session_hex"]])
+
+    async def chain_session(chain, floor):
+        if chain == "masterchain":
+            session, floor = await current_session(floor)
+            return {**session, "workchain": -1}, floor
+        return {**active_workchain_session(), "workchain": 0}, floor
+
+    async def issue(member, action, seconds, floor, chain="masterchain"):
+        """Run one command in the current session of `chain`. Sessions rotate
         with the catchain; a command whose session ended unexecuted is issued
         again in its successor."""
         for _ in range(3):
-            session, floor = await current_session(floor)
+            session, floor = await chain_session(chain, floor)
             sequence = command(member, action, session["session_id"])
             try:
                 result = await wait_receipt(member, sequence, seconds)
             except TimeoutError:
-                newer, floor = await current_session(floor)
+                newer, floor = await chain_session(chain, floor)
                 late = control_directory(root, member) / f"receipt-{sequence:04}.json"
                 if newer["session_id"] == session["session_id"] and not late.exists():
                     raise
@@ -706,7 +766,8 @@ async def exercise_adversary_matrix(
             if result.get("session_id") != session["session_id"]:
                 raise RuntimeError("A command ran in another session than it named")
             result["catchain_seqno"] = session["catchain_seqno"]
-            result["session_order"] = session["session_order"]
+            result["session_order"] = session.get("session_order")
+            result["workchain"] = session["workchain"]
             return result, floor
         raise TimeoutError(f"Member {member} executed no command across three sessions")
 
@@ -717,6 +778,19 @@ async def exercise_adversary_matrix(
         if member in rust:
             return (rust[member]["directory"] / "node.log").read_text(errors="replace")
         return (Path(cpp_nodes[member]._directory) / "log").read_text(errors="replace")
+
+    def log_paths():
+        paths = {
+            f"cpp-{i}": Path(cpp_nodes[i]._directory) / "log"
+            for i in range(args.cpp_count)
+        }
+        for i in rust:
+            paths[f"rust-{i}"] = rust[i]["directory"] / "node.log"
+            paths[f"rust-{i}-verdicts"] = rust[i]["directory"] / "verdicts.log"
+        return paths
+
+    def log_sizes():
+        return {name: path.stat().st_size for name, path in log_paths().items()}
 
     save()
     floor = 0
@@ -747,6 +821,69 @@ async def exercise_adversary_matrix(
         receipt["finality_after_forgeries"], floor = await advance(
             list(range(count)), floor, "forgeries", after_forgeries
         )
+        save()
+
+        # 1b. The same events under fresh randomized signature bytes, on the
+        # masterchain and in a workchain session whose finality carriers the
+        # honest Rust member captures meanwhile.
+        honest = plan["slow_member"]
+        capture = capture_directory(root)
+        resigned = {
+            "started_at_unix": time.time(),
+            "log_offsets_before": log_sizes(),
+            "sent": [],
+        }
+        receipt["resigned"] = resigned
+        for chain in plan["resigned_chains"]:
+            if chain == "workchain":
+                wc_session = active_workchain_session()
+                selector = capture / ".selector"
+                selector.write_text(
+                    f"{processes[str(honest)]['pid']}\n{wc_session['session_id']}\n"
+                )
+                os.replace(selector, capture / "selector")
+                resigned["capture"] = {
+                    "member": honest,
+                    "pid": processes[str(honest)]["pid"],
+                    "session": wc_session,
+                    "armed_at_unix": time.time(),
+                }
+            for kind, delay_ms in plan["resigned_votes"]:
+                sent_vote, floor = await issue(
+                    adversary,
+                    {"resigned_vote": {"vote": kind, "delay_ms": delay_ms}},
+                    60,
+                    floor,
+                    chain,
+                )
+                resigned["sent"].append(sent_vote)
+            for kind in plan["resigned_certificates"]:
+                sent_certificate, floor = await issue(
+                    adversary,
+                    {
+                        "resigned_certificate": {
+                            "vote": kind,
+                            "slots_ahead": plan["slots_ahead"],
+                        }
+                    },
+                    30,
+                    floor,
+                    chain,
+                )
+                resigned["sent"].append(sent_certificate)
+                await asyncio.sleep(plan["forgery_spacing_seconds"])
+            save()
+        resigned["finality_after"], floor = await advance(
+            list(range(count)), floor, "resigned", time.time()
+        )
+        until = min(deadline, time.monotonic() + 30)
+        while len(list(capture.glob("*.bin"))) < 2 and time.monotonic() < until:
+            await asyncio.sleep(0.5)
+        os.replace(capture / "selector", capture / "selector.disarmed")
+        resigned["capture"]["disarmed_at_unix"] = time.time()
+        await asyncio.sleep(1)
+        resigned["log_offsets_after"] = log_sizes()
+        resigned["ended_at_unix"] = time.time()
         save()
 
         # 2. Certificate before candidate.
@@ -984,6 +1121,45 @@ async def exercise_adversary_matrix(
         verdict_text(honest),
         plan["forgery_spacing_seconds"],
     )
+    resigned = receipt["resigned"]
+    paths = log_paths()
+    windows = {
+        name: resigned_signature.window(
+            path,
+            resigned["log_offsets_before"][name],
+            resigned["log_offsets_after"][name],
+        )
+        for name, path in paths.items()
+    }
+    native_windows = {k: v for k, v in windows.items() if k.startswith("cpp-")}
+    honest_windows = {
+        f"rust-{honest}": windows[f"rust-{honest}"] + windows[f"rust-{honest}-verdicts"]
+    }
+    resigned["verdicts"] = [
+        resigned_signature.judge_vote(r, native_windows, honest_windows)
+        if r["action"] == "resigned_vote"
+        else resigned_signature.judge_certificate(
+            r, native_windows, windows[f"rust-{honest}-verdicts"]
+        )
+        for r in resigned["sent"]
+    ]
+    captured = read_capture(
+        capture_directory(root),
+        resigned["capture"]["pid"],
+        resigned["capture"]["session"]["session_id"],
+    )
+    resigned["workchain_canonical"] = resigned_signature.canonical_workchain(
+        captured,
+        [
+            hashlib.sha256(f"n6-validator-id-{i}".encode()).hexdigest()
+            for i in range(count)
+        ],
+        [
+            r
+            for r in resigned["sent"]
+            if r["action"] == "resigned_vote" and r["workchain"] == 0
+        ],
+    )
     rust_vote_views = {i: rust_votes(text) for i, text in rust_texts.items()}
     receipt["certificate_first_verdicts"] = [
         judge_certificate_first(
@@ -1032,6 +1208,9 @@ async def exercise_adversary_matrix(
     ]
     if leaked:
         raise RuntimeError("A forged or invalid candidate was finalized")
+    resigned["masterchain_canonical"] = resigned_signature.canonical_masterchain(
+        entries
+    )
     receipt["schedule_checked_certificates"] = len(entries)
     write(directory / "schedule.json", entries)
     if any(digest(Path(name)) != expected for name, expected in artifacts.items()):
