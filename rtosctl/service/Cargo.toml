@@ -17,6 +17,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.40", features = ["full"] }
 rtos_block = { path = "../../block" }
+rtos_api = { path = "../../tl/rtos_api" }
+rtos_vm = { path = "../../vm" }
 rtos-http-api-client = { path = "../rtos-http-api-client" }
 secrets-vault = { path = '../../secrets-vault', default-features = false, features = [
     "file-storage-json",
