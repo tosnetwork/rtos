@@ -204,7 +204,15 @@ class Corpus:
         async with asyncio.timeout_at(self.deadline):
             while await wallet_seqno(self.client, self.main.address, self.deadline) == seqno:
                 await asyncio.sleep(0.2)
-        after = await self.wait_lt(target, before, name) if target is not None else None
+        after = None
+        if target is not None:
+            try:
+                async with asyncio.timeout(90):
+                    after = await self.wait_lt(target, before, name)
+            except TimeoutError:
+                raise RuntimeError(
+                    f"corpus step {name!r}: {target.to_str(False)} never received it"
+                ) from None
         self.record(
             {
                 "name": name,
@@ -237,9 +245,15 @@ class Corpus:
             raise RuntimeError(f"corpus step {name!r}: the external never executed") from None
         delivered = {}
         for target in watch:
-            delivered[target.to_str(False)] = await self.wait_lt(
-                target, watched[target.to_str(False)], name
-            )
+            try:
+                async with asyncio.timeout(90):
+                    delivered[target.to_str(False)] = await self.wait_lt(
+                        target, watched[target.to_str(False)], name
+                    )
+            except TimeoutError:
+                raise RuntimeError(
+                    f"corpus step {name!r}: {target.to_str(False)} never received it"
+                ) from None
         self.record(
             {
                 "name": name,
@@ -686,7 +700,7 @@ async def run_agent_and_escrow(c, codes, wallets):
     worker = WalletV3(c, codes["wallet_v3"], "task agent wallet")
     verifier = WalletV3(c, codes["wallet_v3"], "task verifier wallet")
     agent_owner = WalletV3(c, codes["wallet_v3"], "agent owner wallet")
-    for wallet, amount in [(creator, 400), (worker, 50), (verifier, 20), (agent_owner, 50)]:
+    for wallet, amount in [(creator, 400), (worker, 50), (verifier, 20), (agent_owner, 100)]:
         await c.main_send(f"deploy {wallet.label}", "wallet v3", wallet.address,
                           amount * TOS, False, init=wallet.state_init)
 
