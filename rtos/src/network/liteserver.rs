@@ -302,42 +302,6 @@ async fn load_block_by_id(
     engine.load_block(&handle).await
 }
 
-fn make_shard_descr_proof(
-    mc_state_root: &Cell,
-    shard_ident: &ShardIdent,
-    expected_descr: &rtos_block::ShardDescr,
-) -> Result<MerkleProof> {
-    let usage = UsageTree::with_root(mc_state_root.clone());
-
-    let state: ShardStateUnsplit = ShardStateUnsplit::construct_from_cell(usage.root_cell())
-        .map_err(|e| error!("construct_from_cell(mc_state) failed: {e}"))?;
-
-    let custom = state
-        .read_custom()
-        .map_err(|e| error!("read_custom(mc_state) failed: {e}"))?
-        .ok_or_else(|| error!("No custom in masterchain state"))?;
-
-    let shards = custom.shards();
-
-    let rec = shards
-        .get_shard(shard_ident)?
-        .ok_or_else(|| error!("shard {shard_ident} not found in mc state"))?;
-
-    let got = rec.descr();
-    if got.seq_no != expected_descr.seq_no || got.root_hash != expected_descr.root_hash {
-        log::warn!(
-            "make_shard_descr_proof: descr mismatch; expected (seqno={}, rh={:x}) got (seqno={}, rh={:x})",
-            expected_descr.seq_no,
-            expected_descr.root_hash,
-            got.seq_no,
-            got.root_hash,
-        );
-    }
-
-    MerkleProof::create_by_usage_tree(mc_state_root, &usage)
-        .map_err(|e| error!("create_by_usage_tree failed: {e}"))
-}
-
 /// The reference's shard lookup in a masterchain state
 /// (`ShardConfig::get_shard_hash_raw_from` after `extract_shard_hashes_dict`),
 /// reading through `usage` exactly the cells the reference loads, so the

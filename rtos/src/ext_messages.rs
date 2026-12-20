@@ -852,7 +852,7 @@ pub fn native_ext_message_refusal(data: &[u8], limits: ExtMsgLimits) -> Option<S
             "cannot deserialize bag-of-cells: not enough bytes ({present} present, {size_est} required)"
         ));
     }
-    if native_bag_root_count(data).map_or(false, |roots| roots > 1) {
+    if native_bag_root_count(data).is_some_and(|roots| roots > 1) {
         return Some("Bag-of-cells has more root cells than expected".to_string());
     }
     None
