@@ -204,6 +204,7 @@ through `check_external_message`, and pool admission of a broadcast through
 | `assembler/src/bin/disasm.rs::subcommand_extract` | Operator BOC file | Local file | Default reader | None dedicated: offline only |
 | `assembler/src/bin/disasm.rs::subcommand_text` | Operator BOC file | Local file | Default reader | None dedicated: offline only |
 | `emulator/src/lib.rs::deserialize_boc` | Emulator library caller | The caller's | Default reader, one root | None dedicated: library |
+| `emulator/src/sandbox.rs::decode_boc` | `rtos-sandbox` experiment profile | Local file of at most 64 MiB; each BoC at most 16 MiB after base64 decoding | Default reader, one root | `emulator/tests/sandbox.rs::sandbox_refuses_node_configuration_and_bad_profiles` |
 | `block-json/src/deserialize.rs::parse_block_proof` | JSON the caller supplies | The caller's | Default reader, one root | None dedicated: library |
 | `block-json/src/deserialize.rs::parse_config` | JSON the caller supplies | The caller's | Default reader, one root | None dedicated: library |
 | `block-json/src/deserialize.rs::parse_state_unchecked` | JSON the caller supplies | The caller's | Default reader, one root | None dedicated: library |

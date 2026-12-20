@@ -209,6 +209,45 @@ fn reference_block_not_masterchain() -> anyhow::Error {
     transaction_query_error(-400, "reference block must belong to the masterchain")
 }
 
+/// The reference's checks of an account query's reference block
+/// (`LiteQuery::perform_getAccountState`, which runSmcMethod also runs),
+/// with its messages and code: the block must be in the masterchain or in
+/// the account's workchain, valid, and, in the account's workchain, its
+/// shard must contain the account. Answers the account's address.
+fn check_account_reference(block_id: &BlockIdExt, account: &AccountIdTl) -> Result<MsgAddressInt> {
+    let workchain = block_id.shard().workchain_id();
+    if workchain != MASTERCHAIN_ID && workchain != account.workchain {
+        return Err(transaction_query_error(
+            -400,
+            "reference block for a getAccountState() must belong to the masterchain",
+        ));
+    }
+    if workchain == INVALID_WORKCHAIN_ID {
+        return Err(transaction_query_error(
+            -400,
+            "reference block id for a getAccountState() is invalid",
+        ));
+    }
+    let workchain_id = i8::try_from(account.workchain).map_err(|_| {
+        transaction_query_error(
+            -400,
+            "requested account id is not contained in the shard of the reference block",
+        )
+    })?;
+    let address = MsgAddressInt::AddrStd(MsgAddrStd {
+        anycast: None,
+        workchain_id,
+        address: account.id.clone().into(),
+    });
+    if workchain == account.workchain && !block_id.shard().contains_address(&address)? {
+        return Err(transaction_query_error(
+            -400,
+            "requested account id is not contained in the shard of the reference block",
+        ));
+    }
+    Ok(address)
+}
+
 /// A block id as the reference prints it (`BlockIdExt::to_str`).
 fn native_block_str(id: &BlockIdExt) -> String {
     format!(
@@ -1109,28 +1148,7 @@ impl LiteServerQuerySubscriber {
         prune: bool,
         is_slow: Arc<AtomicBool>,
     ) -> Result<AccountState> {
-        if !block_id.shard_id.is_masterchain()
-            && block_id.shard_id.workchain_id() != account_id.workchain
-        {
-            fail!(
-                "Reference block workchain id must be masterchain \
-                or match the account's workchain id"
-            );
-        }
-        if block_id.shard().workchain_id() == INVALID_WORKCHAIN_ID {
-            fail!("Reference block id for a getAccountState() is invalid");
-        }
-
-        let account_address = MsgAddressInt::AddrStd(MsgAddrStd {
-            anycast: None,
-            workchain_id: account_id.workchain as i8,
-            address: account_id.id.clone().into(),
-        });
-        if block_id.shard_id.workchain_id() == account_id.workchain
-            && !block_id.shard_id.contains_address(&account_address)?
-        {
-            fail!("Requested account id is not contained in the shard of the reference block");
-        }
+        let account_address = check_account_reference(&block_id, &account_id)?;
 
         let resolved =
             resolve_account_state(engine, block_id, &account_address, account_id.workchain, true)
@@ -1193,20 +1211,12 @@ impl LiteServerQuerySubscriber {
         method_id: i64,
         params: Vec<u8>,
     ) -> Result<RunMethodResult> {
-        if block_id.shard().workchain_id() == INVALID_WORKCHAIN_ID {
-            fail!("Reference block id for runSmcMethod is invalid");
-        }
         if params.len() >= 65536 {
-            fail!("more than 64k parameter bytes passed");
+            return Err(transaction_query_error(-400, "more than 64k parameter bytes passed"));
         }
         let mode = RunSmcMethodMode::from_bits(raw_mode)
-            .ok_or_else(|| error!("unsupported mode in runSmcMethod"))?;
-
-        let account_address = MsgAddressInt::AddrStd(MsgAddrStd {
-            anycast: None,
-            workchain_id: account_id.workchain as i8,
-            address: account_id.id.clone().into(),
-        });
+            .ok_or_else(|| transaction_query_error(-400, "unsupported mode in runSmcMethod"))?;
+        let account_address = check_account_reference(&block_id, &account_id)?;
 
         let resolved = resolve_account_state(
             engine,
@@ -1838,7 +1848,7 @@ impl LiteServerQuerySubscriber {
             Ok(DispatchQueueInfo {
                 mode,
                 id,
-                account_dispatch_queues: accounts.into(),
+                account_dispatch_queues: accounts,
                 complete: complete.into(),
                 proof,
             })

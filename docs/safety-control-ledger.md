@@ -43,7 +43,7 @@ by function; line numbers drift and are not kept.
 | A22 | Anchor older than its journal never restores authority (`J > S+1`) | `signing_anchor.rs` `open` l.193 | `rollback_tests::restored_or_missing_anchor_never_restores_signing_authority` | `.../lane-aa/red-rb3.log` | K |
 | A23 | A fenced or replaced anchor stops its holder | `signing_anchor.rs` `record` l.227-243 (token/epoch and file identity) | `rollback_tests::a_fenced_or_replaced_anchor_stops_its_holder` | `.../lane-aa/red-rb4.log` (file-identity check removed) | K- (only the file-identity half was deleted; the epoch/token comparison is exercised by rb1/rb5 runs but not deleted alone) |
 | A24 | Node custody hands its anchor directory to the signer | custody to `SessionSigner::open` path; `signing_anchor.rs` `prepare_signing_anchor_dir` l.260 | `rollback_tests::node_custody_hands_its_anchor_directory_to_the_signer` (+6) | `.../lane-aa/red-rb5.log` | K |
-| A25 | Journal load refuses conflicting durable intents, duplicate sequences and gaps | `sc.rs` `admit` | none names these refusals | `$D/2026-12-20-lane-aw/red-controls-ledger/A25-*` **S**: rows are verified records, so a conflicting row needs a forged record; the decision-time conflict check (A15, A16) is the guard that is shown | -- (test gap) |
+| A25 | Journal load refuses conflicting durable intents, duplicate sequences and gaps | `sc.rs` `admit` | `signing_coordinator::tests::own_journal_load_refuses_conflicting_duplicate_and_gapped_rows` (each forged row passes `validate_record` and `verify_record` alone, so only the cross-row load checks can refuse it) | `$D/2026-12-20-lane-bc/red-a25-{conflict,duplicate,gap}/` (each of the three refusals deleted: killed at its own assertion); the earlier `$D/2026-12-20-lane-aw/red-controls-ledger/A25-*` survivor predates the test | K |
 | A26 | Namespace owner lock: a live owner is refused, forked-child descriptors do not look owned | `block/src/owner_lock.rs` `try_own` l.60, `lock_unowned_within` l.98 | `owner_lock::tests::owner_lock_refuses_a_live_local_owner_without_waiting`, `finality_delivery::tests::source_finality_scan_ignores_forked_child_reference_to_released_owner` (+5 fork-window tests) | `$D/2026-12-19-lane-k/flake-red-control-*.log` (PR #200); `$D/2026-12-19-lane-o/part1-red-control.{diff,log}` (PR #209) | K |
 
 ## B. Custody-only signer admission, isolated profile, session admission
@@ -154,7 +154,7 @@ by function; line numbers drift and are not kept.
 | E30 | Private overlay authorizes listed members | `adnl/src/overlay/mod.rs` `check_peer` l.962 | `overlay::private_member_tests::listed_member_without_address_is_authorized` | `$D/2026-12-19-lane-s/gate/red-control-private-members.txt`; PR #215 | K |
 | E31 | Plumtree honours DoNotReceive flags | `overlay/mod.rs` `plumtree_neighbours` l.4045 | `overlay::plumtree` `publication_without_eligible_receiver_completes_as_noop`, `publication_ignores_unavailable_local_consumer` | `$D/2026-12-19-lane-w/item0-red-b-flag-ignored.log`; PR #226 | K |
 | E32 | Overlay broadcast part signatures verified | `overlay/mod.rs` `verify_broadcast_signature` | `overlay::broadcast::privacy_tests::bad_signature_bans_the_relaying_peer` | `$D/2026-12-20-lane-aw/red-controls-ledger/E32-*` (killed) | K |
-| E33 | ADNL packets from a `from` key carry a valid signature | `adnl/src/adnl/node.rs` inner `check_signature` | none found on the node path | `$D/2026-12-20-lane-aw/red-controls-ledger/E33-*` was inconclusive (the adnl library test process crashed in the debug timer, fixed here); `$D/2026-12-20-lane-aw/red-controls-e33-rerun/` with that fix: the adnl library and every local integration target stay green with the verification deleted | **S** (test gap) |
+| E33 | ADNL packets from a `from` key carry a valid signature | `adnl/src/adnl/node.rs` inner `check_signature` | `adnl::node::packet_signature_tests::from_keyed_packet_is_delivered_only_with_a_valid_signature` (real datagrams to a started node: a garbage signature, another key's signature and no signature are not delivered; a correctly signed packet is) | `$D/2026-12-20-lane-bc/red-e33/` (verification deleted as in `$D/2026-12-20-lane-aw/red-controls-e33-rerun/mutant.diff`: killed, both forged packets reached the subscriber) | K |
 
 ## F. Fail-closed startup and configuration
 
@@ -210,12 +210,8 @@ by function; line numbers drift and are not kept.
 
 ## Open gaps
 
-- A25: the journal-load refusals (conflicting intents, duplicate sequence,
-  sequence gap) have no test. Rows are verified records, so a test needs a
-  forged but verifiable record written into a journal before reopening it.
-- E33: no test exercises a `from`-keyed ADNL packet with a bad signature on the
-  node path. With the packet signature verification deleted, the adnl library
-  and all of its local integration targets still pass.
+None open. A25 and E33 were closed with tests and red controls in
+`$D/2026-12-20-lane-bc/`.
 
 Two-guard controls (B5, D18, F11) are counted as killed where one of the guards
 is shown by deletion; the redundant guard is recorded as a survivor.
