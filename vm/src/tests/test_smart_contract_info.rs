@@ -646,3 +646,29 @@ fn incoming_storage_context_version_boundary_and_absence() {
         }
     }
 }
+
+/// A block builds c7 parameters 13 and 14 once for all its transactions; a
+/// contract must see exactly what it would see if they were built per
+/// transaction.
+#[test]
+fn test_block_precomputed_c7_matches_per_transaction_c7() {
+    let mc_state_name = "../block/src/tests/data/free-ton-mc-state-61884";
+    let mc_state_cell = read_single_root_boc_file(mc_state_name).unwrap();
+    let per_transaction = SmartContractInfo::with_params(None, None, Some(mc_state_cell)).unwrap();
+    assert!(matches!(per_transaction.prev_blocks_info, PrevBlocksInfo::Raw(..)));
+
+    let precomputed = SmartContractInfo {
+        prev_blocks_info: per_transaction.prev_blocks_info.clone().resolve(),
+        unpacked_config: Some(SmartContractInfo::unpacked_config(
+            &per_transaction.config_params,
+            per_transaction.unix_time,
+        )),
+        ..per_transaction.clone()
+    };
+    assert!(matches!(precomputed.prev_blocks_info, PrevBlocksInfo::Tuple(_)));
+    assert_eq!(precomputed.as_temp_data_item(), per_transaction.as_temp_data_item());
+
+    // Resolving again keeps the tuple.
+    let resolved_twice = precomputed.prev_blocks_info.clone().resolve();
+    assert!(matches!(resolved_twice, PrevBlocksInfo::Tuple(_)));
+}

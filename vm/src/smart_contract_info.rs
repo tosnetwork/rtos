@@ -52,6 +52,22 @@ impl Default for PrevBlocksInfo {
     }
 }
 
+impl PrevBlocksInfo {
+    /// The tuple a contract sees as c7 parameter 13. It depends only on the
+    /// masterchain blocks before the block being built, so a block can build
+    /// it once for all its transactions, as the reference compute phase
+    /// configuration does.
+    pub fn resolve(self) -> PrevBlocksInfo {
+        match self {
+            PrevBlocksInfo::Tuple(_) => self,
+            raw => PrevBlocksInfo::Tuple(
+                SmartContractInfo { prev_blocks_info: raw, ..Default::default() }
+                    .get_prev_blocks_info(),
+            ),
+        }
+    }
+}
+
 /// Full original external inbound message DAG, including its root cell.
 #[derive(Clone, Debug)]
 pub struct IncomingStorageStats {
@@ -79,6 +95,9 @@ pub struct SmartContractInfo {
     pub prev_blocks_info: PrevBlocksInfo,
     pub due_payment: u128,
     pub precompiled_gas_usage: u64,
+    /// c7 parameter 14 built in advance by [`Self::unpacked_config`] for the
+    /// same configuration and unix time; built on use when absent.
+    pub unpacked_config: Option<StackItem>,
 }
 
 pub struct SmcMethodResult {
@@ -496,22 +515,41 @@ impl SmartContractInfo {
         Ok(StackItem::tuple(vec![StackItem::tuple(fields)]))
     }
 
+    /// c7 parameter 14 for `config_params` at `unix_time`. Every transaction
+    /// of one block sees the same tuple, so a block can build it once, as
+    /// the reference compute phase configuration does.
+    pub fn unpacked_config(config_params: &ConfigParams, unix_time: u32) -> StackItem {
+        let info = SmartContractInfo {
+            config_params: config_params.clone(),
+            unix_time,
+            ..Default::default()
+        };
+        info.read_usage_config_params();
+        info.get_unpacked_config_tuple()
+    }
+
+    // Reads some extra configuration parameters so that they are recorded
+    // in the usage tree.
+    fn read_usage_config_params(&self) {
+        let _ = self.config_params.config(5);
+        let _ = self.config_params.config(9);
+        self.config_params
+            .suspended_address_list()
+            .unwrap_or_default()
+            .unwrap_or_default()
+            .is_empty();
+    }
+
     pub fn as_temp_data_item(&self) -> StackItem {
-        // let config = rtos_block_json::debug_config(&self.config_params).unwrap();
-        // std::fs::write("d:\\config.json", config)?;
-        // extra read some config params for usage tree
-        {
-            let _ = self.config_params.config(5);
-            let _ = self.config_params.config(9);
-            self.config_params
-                .suspended_address_list()
-                .unwrap_or_default()
-                .unwrap_or_default()
-                .is_empty();
-        }
+        let config_info = match &self.unpacked_config {
+            Some(config_info) => config_info.clone(),
+            None => {
+                self.read_usage_config_params();
+                self.get_unpacked_config_tuple()
+            }
+        };
         let version = self.config_params.global_version();
         let prev_blocks_info = self.get_prev_blocks_info();
-        let config_info = self.get_unpacked_config_tuple();
         let msg_info = self.get_message_info();
         let precompiled_gas_usage = if self.precompiled_gas_usage == 0 {
             StackItem::None

@@ -116,6 +116,29 @@ async fn deadline_fixture_collator() -> Result<(Collator, BlockIdExt)> {
     Ok((collator, mc_id))
 }
 
+#[tokio::test]
+async fn test_collator_runs_contracts_without_vm_trace() {
+    // The reference collator executes contracts without a VM log; tracing
+    // every instruction into the node log dominated masterchain collation.
+    let (collator, _) = deadline_fixture_collator().await.unwrap();
+    assert!(!collator.debug);
+}
+
+#[test]
+fn test_config_data_valid_never_remembers_an_invalid_configuration() {
+    let mut config = ConfigParams::default();
+    config
+        .set_config(rtos_block::ConfigParamEnum::ConfigParam0(rtos_block::ConfigParam0 {
+            config_addr: AccountId::from([1; 32]),
+        }))
+        .unwrap();
+    // Not a complete configuration: refused on every check, not only the first.
+    assert!(!config.valid_config_data(true, None).unwrap());
+    assert!(!config_data_valid(&config).unwrap());
+    assert!(!config_data_valid(&config).unwrap());
+    assert!(!config_data_valid(&ConfigParams::default()).unwrap());
+}
+
 #[tokio::test(start_paused = true)]
 async fn test_collator_fixture_clock_watchdog_is_real() {
     let start = tokio::time::Instant::now();

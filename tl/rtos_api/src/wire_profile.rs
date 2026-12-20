@@ -291,6 +291,8 @@ impl WireProfile {
     pub fn serialize<T: BoxedSerialize + ?Sized>(self, value: &T) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         self.serialize_append(&mut bytes, value)?;
+        // Kept by callers (votes, certificates); trim the doubling slack.
+        bytes.shrink_to_fit();
         Ok(bytes)
     }
 

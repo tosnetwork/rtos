@@ -599,6 +599,9 @@ async fn engine_owned_drain_real_service_recovery_loops_exit_before_database_shu
     // masterchain; it no longer reads GC progress that could fail later.
     let mut not_masterchain = absent.clone();
     not_masterchain.shard_id = ShardIdent::with_tagged_prefix(0, SHARD_FULL).unwrap();
+    // The state cache cleaner fails on a shard client cursor whose state is
+    // absent.
+    engine.save_shard_client_mc_block_id(&absent).unwrap();
     keeper.clone().start_workers(engine.clone(), absent.clone(), not_masterchain).unwrap();
     let master = start_masterchain_client(engine.clone(), absent.clone()).unwrap();
     let shards = start_shards_client(engine.clone(), absent.clone()).unwrap();

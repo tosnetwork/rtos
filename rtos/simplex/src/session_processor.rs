@@ -288,6 +288,8 @@ pub(crate) struct SessionProcessor {
     pending_saved_finalizations: HashMap<RawCandidateId, Option<BlockFinalizedEvent>>,
     /// Periodic fallback only; body/certificate arrivals still resume immediately.
     next_finality_retry: SystemTime,
+    /// Slots below this were pruned by [`Self::cleanup_old_slots`].
+    history_pruned_below: SlotIndex,
     /// Receiver for network communication
     receiver: ReceiverPtr,
     /// SimplexState FSM - core consensus state machine
@@ -576,6 +578,7 @@ impl SessionProcessor {
             deferred_candidate_requests: Arc::new(Mutex::new(HashMap::new())),
             pending_saved_finalizations: HashMap::new(),
             next_finality_retry: SystemTime::UNIX_EPOCH,
+            history_pruned_below: SlotIndex::new(0),
             receiver,
             simplex_state,
             #[cfg(test)]
@@ -762,6 +765,31 @@ impl SessionProcessor {
 
         // Clean up session processor's validated candidates
         self.cleanup_old_candidates(up_to_slot);
+        self.history_pruned_below = self.history_pruned_below.max(up_to_slot);
+    }
+
+    /// Prune slot history behind the finalization cursor.
+    ///
+    /// A skip prunes through `reset_slot_state`, but nothing pruned when slots
+    /// finalize, so a session without skips kept the votes, certificates,
+    /// store results and caches of every slot it ever ran. Runs whenever the
+    /// pruning boundary has moved; while a finalization is pending the
+    /// durable floor defers it, and a later pass catches up.
+    fn cleanup_finalized_history(&mut self) {
+        let Some(finalized) =
+            self.simplex_state.get_first_non_finalized_slot().value().checked_sub(1)
+        else {
+            return;
+        };
+        let Some(boundary) =
+            finalized.checked_add(1).and_then(|next| next.checked_sub(MAX_HISTORY_SLOTS))
+        else {
+            return;
+        };
+        if boundary <= self.history_pruned_below.value() {
+            return;
+        }
+        self.cleanup_old_slots(SlotIndex::new(finalized));
     }
 
     /// Clean up candidates for slots that are now old
@@ -1076,6 +1104,8 @@ impl SessionProcessor {
 
         // Process all events produced by FSM
         self.process_simplex_events();
+
+        self.cleanup_finalized_history();
 
         if self.consensus.durable_pending_floor().is_some() {
             // C++ attaches duplicate notifications to the existing InFlight

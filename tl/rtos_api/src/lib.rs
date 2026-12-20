@@ -744,7 +744,14 @@ pub fn deserialize_typed_with_suffix<D: AnyBoxedSerialize>(
 pub fn serialize_bare<T: BareSerialize>(object: &T) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     Serializer::new(&mut buf).write_into_boxed(object)?;
-    Ok(buf)
+    Ok(exact(buf))
+}
+
+/// Serialized objects are often kept (votes, certificates, candidates); the
+/// buffer grew by doubling while writing, so trim its spare capacity.
+fn exact(mut bytes: Vec<u8>) -> Vec<u8> {
+    bytes.shrink_to_fit();
+    bytes
 }
 
 /// Serialize non-boxed TL object into bytes in-place
@@ -757,7 +764,7 @@ pub fn serialize_bare_inplace<T: BareSerialize>(buf: &mut Vec<u8>, object: &T) -
 pub fn serialize_boxed<T: BoxedSerialize>(object: &T) -> Result<Vec<u8>> {
     let mut ret = Vec::new();
     Serializer::new(&mut ret).write_boxed(object)?;
-    Ok(ret)
+    Ok(exact(ret))
 }
 
 /// Serialize boxed TL object into bytes with appending

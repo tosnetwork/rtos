@@ -246,11 +246,18 @@ pub struct CellsDbConfig {
 }
 
 impl CellsDbConfig {
+    // The cell and counter LRU caches are bounded by entry count, and every
+    // saved cell enters them. A cached cell costs about 1.5-2 KB, and a node
+    // saves about 20 000 cells a minute, so 5 000 000 entries took most of a
+    // day to fill and held several GB: resident memory grew for hours. At
+    // 200 000 entries the caches fill within minutes and hold the cells of
+    // the recent states that collation and validation read; older cells are
+    // read from the database's own block cache.
     fn default_cells_lru_cache_capacity() -> usize {
-        5_000_000
+        200_000
     }
     fn default_counters_lru_cache_capacity() -> usize {
-        5_000_000
+        200_000
     }
     fn deserialize_states_db_queue_len<'de, D: serde::Deserializer<'de>>(
         d: D,
@@ -1818,3 +1825,23 @@ mod disk_full_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "tests/test_late_index_eio_ref.rs"]
 mod late_index_eio_tests;
+
+#[cfg(test)]
+mod cells_db_config_tests {
+    use super::CellsDbConfig;
+
+    /// The cell and counter caches default to a size the node fills within
+    /// minutes, both when built in code and when a config omits them.
+    #[test]
+    fn default_cell_caches_hold_recent_states_only() {
+        let config = CellsDbConfig::default();
+        assert_eq!(config.cells_lru_cache_capacity, 200_000);
+        assert_eq!(config.counters_lru_cache_capacity, 200_000);
+        let parsed: CellsDbConfig = serde_json::from_str(
+            r#"{"states_db_queue_len":1000,"cells_cache_size_bytes":1,"counters_cache_size_bytes":1}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.cells_lru_cache_capacity, 200_000);
+        assert_eq!(parsed.counters_lru_cache_capacity, 200_000);
+    }
+}
