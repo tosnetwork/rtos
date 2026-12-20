@@ -223,6 +223,8 @@ If A cannot be reached to prove it stopped, a fence on B is not enough: A may
 still be signing in later sessions. Rotate the identity to a new consensus key
 at an election instead, so that A's key leaves the validator set.
 
+The drill evidence is listed in section 6.
+
 ## 6. Evidence
 
 - Unit tests:
@@ -232,3 +234,14 @@ at an election instead, so that A's key leaves the validator set.
     covers the validator manager's refusal;
   - `rtos/tests/exit_codes.rs` covers `--check-config`;
   - `ops/test_signing_fence.py` covers the tool.
+- The live client-switch drill is `ci/interop/client_switch_drill.py`. It
+  switches one validator of a running mixed network from C++ 298be03e to
+  RTOS and back. Its README section gives the command and what each phase
+  checks. In a run:
+  - RTOS refused every session at or below the fence and signed only in the
+    workchain sessions after it;
+  - the returned C++ node fenced its unknown history and signed again only
+    in a later session;
+  - no node logged misbehavior.
+  Without the fence (`--no-fence`), RTOS signed in sessions the C++ node had
+  entered.
