@@ -152,8 +152,9 @@ fn console_queries(console: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The text before the file's test module.
 fn production(text: &str) -> &str {
-    text.split("#[cfg(test)]").next().unwrap_or(text)
+    text.split("\n#[cfg(test)]\nmod ").next().unwrap_or(text)
 }
 
 /// Types named after `prefix` in production code, `Query` wrappers excluded.
