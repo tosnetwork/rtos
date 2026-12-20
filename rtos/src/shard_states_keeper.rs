@@ -18,7 +18,7 @@ use crate::{
     engine_traits::{EngineAlloc, EngineOperations},
     internal_db::{
         state_gc_resolver::{AllowStateGcSmartResolver, FloorBoundary},
-        InternalDb, LAST_APPLIED_MC_BLOCK,
+        InternalDb, LAST_APPLIED_MC_BLOCK, SHARD_CLIENT_MC_BLOCK,
     },
     shard_state::ShardStateStuff,
     types::awaiters_pool::AwaitersPool,
@@ -1602,7 +1602,7 @@ impl ShardStatesKeeper {
             }
 
             // update gc resolver
-            let new_min_id = Self::get_min_processed_mc_id(engine)?;
+            let new_min_id = Self::cache_boundary_mc_id(engine.db())?;
             if min_id < new_min_id.seq_no() {
                 let advanced = self.cache_resolver.advance(&new_min_id, engine.deref()).await?;
                 min_id = new_min_id.seq_no();
@@ -1736,26 +1736,16 @@ impl ShardStatesKeeper {
         }
     }
 
-    fn get_min_processed_mc_id(engine: &Engine) -> Result<Arc<BlockIdExt>> {
-        let mut min_id = engine.load_shard_client_mc_block_id()?.ok_or_else(|| {
+    /// The masterchain block whose shard tips bound the in-memory state
+    /// cache: the shard client's. Only saved states leave the cache, and they
+    /// are read back from the database on demand; which saved states the
+    /// database keeps is decided by the state GC floor. Bounding the cache by
+    /// the older rotation and archive GC frontiers instead kept every state
+    /// in memory until the next rotation and archive GC.
+    pub(crate) fn cache_boundary_mc_id(db: &InternalDb) -> Result<Arc<BlockIdExt>> {
+        db.load_full_node_state(SHARD_CLIENT_MC_BLOCK)?.ok_or_else(|| {
             error!("INTERNAL ERROR: No shard client MC block id in ss keeper worker")
-        })?;
-
-        let last_rotation_block_id = engine.load_last_rotation_block_id()?;
-        if let Some(id) = last_rotation_block_id {
-            if min_id.seq_no() > id.seq_no() {
-                min_id = id
-            }
-        }
-
-        let archives_gc = engine
-            .load_archives_gc_mc_block_id()?
-            .ok_or_else(|| error!("INTERNAL ERROR: No archives GC block id in ss keeper worker"))?;
-        if archives_gc.seq_no() < min_id.seq_no() {
-            min_id = archives_gc;
-        }
-
-        Ok(min_id.clone())
+        })
     }
 }
 
