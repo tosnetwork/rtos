@@ -3861,13 +3861,18 @@ fn shard_info_for_an_unknown_shard_carries_the_reference_invalid_id() -> Result<
         "9500d18effffffff0000000000000080b4010000533cef0c95867f8db4cb3982bc2061a2775e57f9\
          aab2ea44e3bade482bbeac182307115fbd623f2e1aa51fd3e2e70c984ad5c45a3fbfde4c0718edc0\
          7a00e12a000000800000000000000000000000000000000000000000000000000000000000000000\
-         000000000000000000000000000000000000000000000000000000000000000000000000fe200400",
+         00000000000000000000000000000000000000000000000000000000000000000000000000000000\
+         00000000fe200400",
     )?;
     let id = BlockIdExt::with_params(
         ShardIdent::masterchain(),
         436,
-        UInt256::from_slice(&hex::decode("533cef0c95867f8db4cb3982bc2061a2775e57f9aab2ea44e3bade482bbeac18")?),
-        UInt256::from_slice(&hex::decode("2307115fbd623f2e1aa51fd3e2e70c984ad5c45a3fbfde4c0718edc07a00e12a")?),
+        UInt256::from_slice(&hex::decode(
+            "533cef0c95867f8db4cb3982bc2061a2775e57f9aab2ea44e3bade482bbeac18",
+        )?),
+        UInt256::from_slice(&hex::decode(
+            "2307115fbd623f2e1aa51fd3e2e70c984ad5c45a3fbfde4c0718edc07a00e12a",
+        )?),
     );
     let answer = ShardInfoAnswer {
         id,
