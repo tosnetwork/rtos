@@ -459,6 +459,24 @@ fn tamper_matrix(c: &Corpus) {
         "duplicate validator_id",
         "duplicate validator_id",
     );
+    // A consistent carrier of one signer: count, declared weight and entries
+    // agree, and every kept signature verifies, but the verified weight is
+    // below the final quorum. The corpus committee has equal weights, so one
+    // signer carries the declared weight divided by the signer count.
+    let declared = carrier(&real.proof).sig_weight;
+    let count = carrier(&real.proof).sig_count as u64;
+    assert!(count >= 2 && declared % count == 0, "{}: equal-weight corpus expected", c.name);
+    refused(
+        c,
+        "weight one consistent signer below quorum",
+        &Input::with_carrier(c, |cert| {
+            cert.signatures.truncate(1);
+            cert.sig_count = 1;
+            cert.sig_weight = declared / count;
+        }),
+        "PQ insufficient verified weight",
+        "PQ insufficient verified weight",
+    );
     refused(
         c,
         "weight count disagrees with entries",

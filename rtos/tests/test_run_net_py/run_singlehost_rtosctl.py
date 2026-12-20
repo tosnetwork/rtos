@@ -670,7 +670,7 @@ class Bootstrap:
         addr = address.strip()
         try:
             r = self._json_rpc("getAddressInformation", {"address": addr})
-            if r.get("ok") is False:
+            if r.get("error") is not None:
                 return None
             res = r.get("result")
             if not isinstance(res, dict):

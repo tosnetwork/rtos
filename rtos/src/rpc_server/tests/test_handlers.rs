@@ -17,8 +17,8 @@ use crate::{
     engine_traits::{EngineOperations, Stoppable},
     internal_db::state_gc_resolver::AllowStateGcSmartResolver,
     rpc_server::{
-        confirmed_block_events_handler, jsonrpc_handler, rest_ok, wallets::WalletLibrary,
-        ConfirmedBlockEventsQuery, Ctx, JsonRpcRequest, RpcRegistry, RpcServer,
+        confirmed_block_events_handler, envelope, wallets::WalletLibrary,
+        ConfirmedBlockEventsQuery, Ctx, RpcRegistry, RpcServer,
     },
     shard_state::ShardStateStuff,
     shard_states_keeper::PinnedShardStateGuard,
@@ -195,7 +195,7 @@ fn uninit_test_account() -> Account {
 fn build_registry(account: &Account) -> (RpcRegistry, Arc<ShardStateStuff>) {
     let master_state = make_master_state(account);
     let engine: Arc<dyn EngineOperations> = Arc::new(MockEngine::new(vec![master_state.clone()]));
-    let (registry, _) = RpcRegistry::with_context(ctx_with_engine(engine));
+    let registry = RpcRegistry::with_context(ctx_with_engine(engine));
     (registry, master_state)
 }
 
@@ -215,14 +215,10 @@ async fn call_jsonrpc(
     method: &str,
     params: serde_json::Value,
 ) -> serde_json::Value {
-    let request = JsonRpcRequest {
-        jsonrpc: "2.0".to_string(),
-        method: method.to_string(),
-        params: Some(params),
-        id: Some(serde_json::json!(1)),
-    };
-    let reply = jsonrpc_handler(request, registry.clone()).await.expect("jsonrpc call");
-    response_to_json(reply.into_response()).await
+    let request =
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let reply = registry.answer_request(&request).await.expect("a request with an id is answered");
+    serde_json::from_str(&reply).expect("response json")
 }
 
 async fn response_to_json(response: warp::reply::Response) -> serde_json::Value {
@@ -415,14 +411,15 @@ async fn rest_get_address_information() {
     let params = GetAddressInformationParams { address: account_address(&account), seqno: None };
 
     let handler_result = get_address_information(params, ctx).await.unwrap();
-    let body = response_to_json(rest_ok(handler_result)).await;
-    pretty_assertions::assert_eq!(body["ok"], serde_json::Value::Bool(true));
+    let body: serde_json::Value =
+        serde_json::from_str(&envelope::result_body(&serde_json::Value::Null, &handler_result))
+            .unwrap();
+    pretty_assertions::assert_eq!(body["jsonrpc"], serde_json::json!("2.0"));
     let result = &body["result"];
     pretty_assertions::assert_eq!(result["@type"], serde_json::json!("raw.fullAccountState"));
     pretty_assertions::assert_eq!(result["state"], serde_json::json!("active"));
     pretty_assertions::assert_eq!(result["block_id"], serialize_block_id(&master_state.block_id()));
     assert!(result["balance"].as_str().is_some());
-    assert!(body["@extra"].as_str().is_some());
     assert!(result["last_transaction_id"].is_object());
 }
 
@@ -438,8 +435,7 @@ async fn jsonrpc_get_address_information() {
     )
     .await;
 
-    pretty_assertions::assert_eq!(response["ok"], serde_json::Value::Bool(true));
-    assert!(response["@extra"].as_str().is_some());
+    assert!(response.get("result").is_some(), "{response}");
     let result = &response["result"];
     pretty_assertions::assert_eq!(result["@type"], serde_json::json!("raw.fullAccountState"));
     pretty_assertions::assert_eq!(result["block_id"], serialize_block_id(master_state.block_id()));
@@ -455,7 +451,7 @@ async fn jsonrpc_get_account_returns_boc() {
     let response =
         call_jsonrpc(&registry, "getAccount", serde_json::json!({ "address": address })).await;
 
-    pretty_assertions::assert_eq!(response["ok"], serde_json::Value::Bool(true));
+    assert!(response.get("result").is_some(), "{response}");
     let expected = get_account(
         GetAddressInformationParams { address: account_address(&account), seqno: None },
         registry.ctx.clone(),
@@ -475,7 +471,7 @@ async fn jsonrpc_get_shard_account_cell_returns_shard_account_boc() {
         call_jsonrpc(&registry, "getShardAccountCell", serde_json::json!({ "address": address }))
             .await;
 
-    pretty_assertions::assert_eq!(response["ok"], serde_json::Value::Bool(true));
+    assert!(response.get("result").is_some(), "{response}");
     pretty_assertions::assert_eq!(response["result"]["@type"], serde_json::json!("tvm.cell"));
     let boc = response["result"]["bytes"].as_str().unwrap();
     let cell = read_single_root_boc(base64_decode(boc).unwrap()).unwrap();
@@ -504,7 +500,7 @@ async fn get_block_accepts_string_shard_in_jsonrpc() {
     engine.insert_lookup_by_seqno(prefix.clone(), seqno, block_id.clone(), block_data.clone());
 
     let ctx = ctx_with_engine(Arc::new(engine));
-    let (registry, _) = RpcRegistry::with_context(ctx);
+    let registry = RpcRegistry::with_context(ctx);
     let rpc_response = call_jsonrpc(
         &registry,
         "getBlock",
@@ -517,7 +513,7 @@ async fn get_block_accepts_string_shard_in_jsonrpc() {
         }),
     )
     .await;
-    pretty_assertions::assert_eq!(rpc_response["ok"], serde_json::Value::Bool(true));
+    assert!(rpc_response.get("result").is_some(), "{rpc_response}");
     let response = rpc_response["result"].clone();
 
     pretty_assertions::assert_eq!(response["id"], serialize_block_id(&block_id));
@@ -579,9 +575,13 @@ async fn jsonrpc_get_block_not_found_returns_404() {
     )
     .await;
 
-    pretty_assertions::assert_eq!(response["ok"], serde_json::Value::Bool(false));
-    pretty_assertions::assert_eq!(response["code"], serde_json::json!(404));
-    let message = response["error"].as_str().unwrap_or_default();
+    assert!(response.get("error").is_some(), "{response}");
+    pretty_assertions::assert_eq!(response["error"]["code"], serde_json::json!(-32004));
+    pretty_assertions::assert_eq!(
+        response["error"]["data"]["reason"],
+        serde_json::json!("NOT_FOUND")
+    );
+    let message = response["error"]["message"].as_str().unwrap_or_default();
     assert!(message.contains("block not found"));
     assert!(message.contains("zerostate"));
 }
@@ -593,7 +593,7 @@ async fn jsonrpc_get_out_msg_queue_size_returns_blocks_shape() {
 
     let response = call_jsonrpc(&registry, "getOutMsgQueueSize", serde_json::json!({})).await;
 
-    pretty_assertions::assert_eq!(response["ok"], serde_json::Value::Bool(true));
+    assert!(response.get("result").is_some(), "{response}");
     let result = &response["result"];
     pretty_assertions::assert_eq!(result["@type"], serde_json::json!("blocks.outMsgQueueSizes"));
     pretty_assertions::assert_eq!(result["ext_msg_queue_size_limit"], serde_json::json!(8000));
@@ -614,8 +614,7 @@ async fn jsonrpc_send_boc() {
     let response =
         call_jsonrpc(&registry, "sendBoc", serde_json::json!({ "boc": "aGVsbG8=" })).await;
 
-    pretty_assertions::assert_eq!(response["ok"], serde_json::Value::Bool(true));
-    assert!(response["@extra"].as_str().is_some());
+    assert!(response.get("result").is_some(), "{response}");
     let result = &response["result"];
     pretty_assertions::assert_eq!(result["@type"], serde_json::json!("ok"));
 }
@@ -636,8 +635,8 @@ async fn jsonrpc_send_query_rejects_invalid_init_code() {
     )
     .await;
 
-    pretty_assertions::assert_eq!(response["ok"], serde_json::Value::Bool(false));
-    let message = response["error"].as_str().unwrap_or_default();
+    assert!(response.get("error").is_some(), "{response}");
+    let message = response["error"]["message"].as_str().unwrap_or_default();
     assert!(message.contains("init_code"));
 }
 
@@ -657,8 +656,8 @@ async fn jsonrpc_estimate_fee_rejects_invalid_init_data() {
     )
     .await;
 
-    pretty_assertions::assert_eq!(response["ok"], serde_json::Value::Bool(false));
-    let message = response["error"].as_str().unwrap_or_default();
+    assert!(response.get("error").is_some(), "{response}");
+    let message = response["error"]["message"].as_str().unwrap_or_default();
     assert!(message.contains("init_data"));
 }
 
@@ -991,6 +990,7 @@ async fn http_server_test_client_jsonrpc(address: std::net::SocketAddr, _account
     let client = reqwest::Client::new();
     let res = client
         .post(url)
+        .header("content-type", "application/json")
         .body(
             serde_json::to_string(&serde_json::json!(
                 {
@@ -1006,7 +1006,7 @@ async fn http_server_test_client_jsonrpc(address: std::net::SocketAddr, _account
         .await
         .unwrap();
     let response: serde_json::Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
-    pretty_assertions::assert_eq!(response["ok"], serde_json::Value::Bool(true));
+    assert!(response.get("result").is_some(), "{response}");
     let response = &response["result"];
     pretty_assertions::assert_eq!(response["@type"], serde_json::json!("blocks.masterchainInfo"));
     println!("JSONRPC response {:?}", response);
@@ -1033,6 +1033,7 @@ async fn http_server_test_client_jsonrpc_bad_request(
     let client = reqwest::Client::new();
     let res = client
         .post(url)
+        .header("content-type", "application/json")
         .body(
             serde_json::to_string(&serde_json::json!(
                 {
@@ -1047,11 +1048,14 @@ async fn http_server_test_client_jsonrpc_bad_request(
         .send()
         .await
         .unwrap();
-    println!("res {:?}", res);
-    pretty_assertions::assert_eq!(res.status(), 422);
+    pretty_assertions::assert_eq!(res.status(), 200);
     let response: serde_json::Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
-    println!("repsonse {:?}", response);
-    pretty_assertions::assert_eq!(response["error"].is_string(), true);
+    pretty_assertions::assert_eq!(response["id"], serde_json::json!(1));
+    pretty_assertions::assert_eq!(response["error"]["code"], serde_json::json!(-32602));
+    pretty_assertions::assert_eq!(
+        response["error"]["message"],
+        serde_json::json!("Missing 'address'")
+    );
 }
 
 #[tokio::test]
@@ -1155,8 +1159,7 @@ async fn test_get_libraries_ext() {
     let (registry, master_state) = build_registry(&account);
 
     let response = call_jsonrpc(&registry, "getLibrariesExt", serde_json::json!({})).await;
-    pretty_assertions::assert_eq!(response["ok"], serde_json::Value::Bool(true));
-    assert!(response["@extra"].as_str().is_some());
+    assert!(response.get("result").is_some(), "{response}");
 
     let result = response["result"].clone();
     pretty_assertions::assert_eq!(result["@type"], serde_json::json!("smc.libraryResultExt"));
@@ -1201,26 +1204,27 @@ async fn http_server_test_client_jsonrpc_bad_url(address: std::net::SocketAddr) 
     //wait a little while rpc_server gets ready
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
-    let url = format!("http://{}/jsonRPC11", address);
+    // GET of a path that is not a method is the one 404; a POST to any path
+    // that is not a method name is the envelope route, as on the reference.
     let client = reqwest::Client::new();
+    let res = client.get(format!("http://{}/jsonRPC11", address)).send().await.unwrap();
+    pretty_assertions::assert_eq!(res.status(), 404);
+    let response: serde_json::Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
+    pretty_assertions::assert_eq!(response["error"]["code"], serde_json::json!(-32601));
+    pretty_assertions::assert_eq!(
+        response["error"]["message"],
+        serde_json::json!("Unknown endpoint: GET /jsonRPC11")
+    );
     let res = client
-        .post(url)
-        .body(
-            serde_json::to_string(&serde_json::json!(
-                {
-                    "id":1,
-                    "jsonrpc":"2.0",
-                    "method":"getAddressInformation",
-                    "params":{}
-                }
-            ))
-            .unwrap(),
-        )
+        .post(format!("http://{}/jsonRPC11", address))
+        .header("content-type", "application/json")
+        .body(r#"{"id":1,"jsonrpc":"2.0","method":"getMasterchainInfo","params":{}}"#)
         .send()
         .await
         .unwrap();
-    println!("res {:?}", res);
-    pretty_assertions::assert_eq!(res.status(), 404);
+    pretty_assertions::assert_eq!(res.status(), 200);
+    let response: serde_json::Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
+    assert!(response.get("result").is_some(), "{response}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1234,8 +1238,9 @@ async fn http_test_jsonrpc_bad_content_type() {
     let client = reqwest::Client::new();
     let s: String = "{}".to_string();
     let res = client.post(url).body(s).send().await.unwrap();
-    println!("res {:?}", res);
-    pretty_assertions::assert_eq!(res.status(), 422);
+    pretty_assertions::assert_eq!(res.status(), 415);
+    let response: serde_json::Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
+    pretty_assertions::assert_eq!(response["error"]["code"], serde_json::json!(-32600));
     server.shutdown().await;
 }
 
@@ -1255,7 +1260,7 @@ async fn http_server_test_client_get(address: std::net::SocketAddr, _account: Ms
     let client = reqwest::Client::new();
     let res = client.get(url).send().await.unwrap();
     let response: serde_json::Value = serde_json::from_str(&res.text().await.unwrap()).unwrap();
-    pretty_assertions::assert_eq!(response["ok"], serde_json::Value::Bool(true));
+    assert!(response.get("result").is_some(), "{response}");
     let response = &response["result"];
     pretty_assertions::assert_eq!(response["@type"], serde_json::json!("blocks.masterchainInfo"));
     println!("HTTP GET response {:?}", response);
@@ -1497,4 +1502,247 @@ async fn http_connections_are_bounded_per_source() {
     assert!(other_served, "another source is served");
     assert_eq!(usage, (3, 2));
     assert!(again_served, "a released slot is used again");
+}
+
+/// One request to a served RPC listener, as status, content type and body
+/// text.
+async fn route(
+    method: &str,
+    path: &str,
+    content_type: Option<&str>,
+    body: &str,
+) -> (u16, String, String) {
+    let (status, headers, text) = send(method, path, content_type, body).await;
+    let content_type = headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    (status, content_type, text)
+}
+
+async fn send(
+    method: &str,
+    path: &str,
+    content_type: Option<&str>,
+    body: &str,
+) -> (u16, reqwest::header::HeaderMap, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("local addr");
+    let server =
+        Box::new(RpcServer::start_with_listener(listener, dummy_ctx().engine).await.unwrap());
+    let method = reqwest::Method::from_bytes(method.as_bytes()).expect("method");
+    let mut request = reqwest::Client::new()
+        .request(method, format!("http://{address}{path}"))
+        .body(body.to_string());
+    if let Some(content_type) = content_type {
+        request = request.header("content-type", content_type);
+    }
+    let response = request.send().await.expect("send");
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let text = response.text().await.expect("body");
+    server.shutdown().await;
+    (status, headers, text)
+}
+
+async fn post_json(path: &str, body: &str) -> (u16, serde_json::Value) {
+    let (status, _, text) = route("POST", path, Some("application/json"), body).await;
+    (status, serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn envelope_route_answers_json_rpc_2_at_http_200() {
+    let (status, body) = post_json(
+        "/jsonRPC",
+        r#"{"jsonrpc":"2.0","id":"q-1","method":"getMasterchainInfo","params":{}}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["jsonrpc"], serde_json::json!("2.0"));
+    assert_eq!(body["id"], serde_json::json!("q-1"));
+    assert_eq!(body["result"]["@type"], serde_json::json!("blocks.masterchainInfo"));
+    assert!(body.get("ok").is_none() && body.get("@extra").is_none(), "{body}");
+
+    let (_, _, text) = route(
+        "POST",
+        "/jsonRPC",
+        Some("application/json"),
+        r#"{"jsonrpc":"2.0","id":1,"method":"noSuchMethod","params":{}}"#,
+    )
+    .await;
+    // Byte-identical to the reference's refusal of an unknown method.
+    assert_eq!(
+        text,
+        concat!(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"#,
+            r#""message":"Method not found: noSuchMethod","#,
+            r#""data":{"schema_version":1,"reason":"METHOD_NOT_FOUND","retryable":false}}}"#
+        )
+    );
+
+    let (status, body) = post_json("/jsonRPC", "not json").await;
+    assert_eq!(status, 200);
+    assert_eq!(body["id"], serde_json::Value::Null);
+    assert_eq!(body["error"]["code"], serde_json::json!(-32700));
+    assert_eq!(body["error"]["message"], serde_json::json!("Parse error: invalid JSON"));
+
+    let (_, body) = post_json("/jsonRPC", "").await;
+    assert_eq!(body["error"]["message"], serde_json::json!("Empty request body"));
+    let (_, body) = post_json("/jsonRPC", "5").await;
+    assert_eq!(body["error"]["code"], serde_json::json!(-32600));
+
+    let (_, body) = post_json(
+        "/jsonRPC",
+        r#"{"jsonrpc":"2.0","id":2,"method":"getAddressBalance","params":{}}"#,
+    )
+    .await;
+    assert_eq!(body["error"]["code"], serde_json::json!(-32602));
+    assert_eq!(body["error"]["message"], serde_json::json!("Missing 'address'"));
+    assert_eq!(body["error"]["data"]["reason"], serde_json::json!("INVALID_ARGUMENT"));
+
+    let (_, body) = post_json(
+        "/jsonRPC",
+        r#"{"jsonrpc":"2.0","id":3,"method":"getAddressBalance","params":{"address":"zz"}}"#,
+    )
+    .await;
+    assert_eq!(body["error"]["code"], serde_json::json!(-32602));
+    assert_eq!(body["error"]["message"], serde_json::json!("Invalid address"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn notifications_and_batches_follow_the_reference() {
+    let (status, _, text) = route(
+        "POST",
+        "/jsonRPC",
+        Some("application/json"),
+        r#"{"jsonrpc":"2.0","method":"noSuchMethod"}"#,
+    )
+    .await;
+    assert_eq!((status, text.as_str()), (204, ""));
+
+    let (status, body) = post_json(
+        "/jsonRPC",
+        r#"[{"jsonrpc":"2.0","id":1,"method":"detectHash","params":{"hash":"3333333333333333333333333333333333333333333333333333333333333333"}},
+            {"jsonrpc":"2.0","method":"getMasterchainInfo"},
+            7,
+            {"jsonrpc":"1.0","id":4,"method":"m"}]"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let answers = body.as_array().cloned().unwrap_or_default();
+    assert_eq!(answers.len(), 3, "the notification is dropped: {body}");
+    assert_eq!(answers[0]["id"], serde_json::json!(1));
+    assert!(answers[0].get("result").is_some());
+    assert_eq!(answers[1]["error"]["code"], serde_json::json!(-32600));
+    assert_eq!(answers[1]["id"], serde_json::Value::Null);
+    assert_eq!(answers[2]["error"]["code"], serde_json::json!(-32600));
+    assert_eq!(answers[2]["id"], serde_json::json!(4));
+
+    let (_, body) = post_json("/jsonRPC", "[]").await;
+    assert_eq!(body["error"]["message"], serde_json::json!("Invalid Request: empty batch"));
+    let oversized = format!("[{}]", vec!["1"; 101].join(","));
+    let (_, body) = post_json("/jsonRPC", &oversized).await;
+    assert_eq!(
+        body["error"]["message"],
+        serde_json::json!("Batch too large: max 100 requests, got 101")
+    );
+    let (status, _, text) = route(
+        "POST",
+        "/jsonRPC",
+        Some("application/json"),
+        r#"[{"jsonrpc":"2.0","method":"getMasterchainInfo"}]"#,
+    )
+    .await;
+    assert_eq!((status, text.as_str()), (204, ""));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rest_routes_use_the_same_envelope() {
+    let (status, _, text) = route("GET", "/getMasterchainInfo", None, "").await;
+    assert_eq!(status, 200);
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    assert_eq!(body["id"], serde_json::Value::Null);
+    assert_eq!(body["result"]["@type"], serde_json::json!("blocks.masterchainInfo"));
+
+    let (status, _, text) = route(
+        "GET",
+        "/detectHash?hash=3333333333333333333333333333333333333333333333333333333333333333",
+        None,
+        "",
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    // A method the table does not mark for GET is not served on GET.
+    let (status, _, _) = route("GET", "/runGetMethod", None, "").await;
+    assert_eq!(status, 404);
+
+    let (status, body) = post_json(
+        "/detectHash",
+        r#"{"hash":"3333333333333333333333333333333333333333333333333333333333333333"}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["result"]["@type"], serde_json::json!("ext.utils.detectedHash"));
+    let (_, body) = post_json("/detectHash", "[]").await;
+    assert_eq!(body["error"]["message"], serde_json::json!("Body must be a JSON object"));
+    let (_, body) = post_json("/detectHash", "{").await;
+    assert_eq!(body["error"]["message"], serde_json::json!("Parse error: invalid JSON body"));
+    let (_, body) = post_json("/detectHash", "").await;
+    assert_eq!(body["error"]["message"], serde_json::json!("Missing 'hash'"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn diagnostics_endpoints_match_the_reference() {
+    assert_eq!(
+        route("GET", "/healthcheck", None, "").await,
+        (200, "text/plain".to_string(), "OK".to_string())
+    );
+    assert_eq!(route("GET", "/healthcheck/", None, "").await.0, 200);
+
+    let (status, content_type, text) = route("GET", "/api-info", None, "").await;
+    assert_eq!((status, content_type.as_str()), (200, "application/json"));
+    let info: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let methods = info["methods"].as_array().cloned().unwrap_or_default();
+    assert_eq!(info["methods_count"], serde_json::json!(methods.len()));
+    assert!(methods.contains(&serde_json::json!("getMasterchainInfo")));
+    assert_eq!(info["endpoints"]["readyz"], serde_json::json!("/readyz"));
+    let get_routes = info["endpoints"]["rest_get"].as_array().cloned().unwrap_or_default();
+    assert!(get_routes.contains(&serde_json::json!("/getMasterchainInfo")));
+    assert!(!get_routes.contains(&serde_json::json!("/runGetMethod")));
+
+    // The generated test state is far older than the readiness threshold.
+    let (status, content_type, text) = route("GET", "/readyz", None, "").await;
+    assert_eq!((status, content_type.as_str()), (503, "application/json"));
+    let readiness: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    assert_eq!(readiness["ready"], serde_json::json!(false));
+    assert!(readiness["sync_lag_seconds"].as_u64().unwrap_or_default() >= 60);
+    assert_eq!(readiness["last_block"]["@type"], serde_json::json!("tos.blockIdExt"));
+
+    // Routes the reference does not serve are not served here either.
+    for path in ["/", "/health", "/openapi.json"] {
+        let (status, _, text) = route("GET", path, None, "").await;
+        assert_eq!(status, 404, "{path}");
+        let body: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        assert_eq!(body["error"]["data"]["reason"], serde_json::json!("METHOD_NOT_FOUND"));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn http_level_refusals_match_the_reference() {
+    let (status, _, text) = route("POST", "/jsonRPC", Some("text/plain"), "{}").await;
+    assert_eq!(status, 415);
+    assert!(text.contains("write requests must use Content-Type: application/json"));
+    let (status, _, _) = route("POST", "/jsonRPC", None, "{}").await;
+    assert_eq!(status, 415);
+    let (status, _, text) = route("PUT", "/jsonRPC", Some("application/json"), "{}").await;
+    assert_eq!(status, 405);
+    assert!(text.contains("Only POST, GET, and OPTIONS are supported"));
+
+    let (status, headers, _) = send("OPTIONS", "/anything", None, "").await;
+    assert_eq!(status, 204);
+    assert_eq!(
+        headers.get("access-control-allow-methods").and_then(|v| v.to_str().ok()),
+        Some("POST, GET, OPTIONS")
+    );
 }

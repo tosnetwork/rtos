@@ -197,8 +197,8 @@ async function getConfig(id: number): Promise<Cell> {
             },
         });
         const data = await result.json();
-        if (!data.ok) {
-            throw new Error(`Failed to get config: ${data.error}`);
+        if (data.error) {
+            throw new Error(`Failed to get config: ${data.error.message}`);
         }
         return Cell.fromBase64(data.result.config.bytes as string);
     } catch (error) {
@@ -225,8 +225,8 @@ async function getTransactions(address: Address, limit: number, lt: number, hash
         }),
     });
     const data = await result.json();
-    if (!data.ok) {
-        throw new Error(`Failed to get transactions: ${data.error}`);
+    if (data.error) {
+        throw new Error(`Failed to get transactions: ${data.error.message}`);
     }
     return data.result;
 }

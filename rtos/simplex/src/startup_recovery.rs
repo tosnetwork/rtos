@@ -1638,6 +1638,7 @@ impl SessionStartupRecoveryProcessor {
             slot.value()
         );
         backend.simplex_state_mut().set_first_non_finalized_slot(slot);
+        backend.simplex_state_mut().jump_progress_cursor_to_finalized_boundary();
         let (begin, _) = backend.simplex_state().get_tracked_slots_interval();
         let progress = backend.simplex_state().get_first_non_progressed_slot().value().max(begin);
         backend.receiver().set_ingress_slot_begin(begin);

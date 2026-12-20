@@ -113,6 +113,23 @@
       "duplicate",
       "reorder"
     ],
+    "resigned_chains": [
+      "masterchain",
+      "workchain"
+    ],
+    "resigned_votes": [
+      [
+        "notarize",
+        1
+      ],
+      [
+        "finalize",
+        1
+      ]
+    ],
+    "resigned_certificates": [
+      "skip"
+    ],
     "observe_seconds": 12,
     "recovery_seconds": 120,
     "phase_budget_seconds": 1200
