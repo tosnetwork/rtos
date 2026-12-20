@@ -5518,6 +5518,15 @@ impl SimplexState {
         if slot > self.first_non_finalized_slot {
             self.first_non_finalized_slot = slot;
         }
+        // C++ replays the saved FinalCert itself, which moves `now_` past the
+        // finalized slot (`if (now_ <= id.slot) now_ = id.slot + 1`). Here the
+        // boundary is restored before that replay, which then ignores the
+        // certificate as already finalized, so the progress cursor must take
+        // the same jump: otherwise a cursor stuck behind an uncertified slot is
+        // left below the pruned window horizon and has no slot state at all.
+        if self.first_non_progressed_slot < self.first_non_finalized_slot {
+            self.first_non_progressed_slot = self.first_non_finalized_slot;
+        }
         self.prune_skip_intervals_before(self.first_non_finalized_slot);
         log::trace!(
             "SimplexState::set_first_non_finalized_slot: setting to {} (slots_per_window={})",

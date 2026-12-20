@@ -6153,6 +6153,62 @@ fn test_recovery_deferred_leader_window_advancement_during_out_of_order_notar_re
 }
 
 #[test]
+fn test_startup_finalized_boundary_moves_a_progress_cursor_stuck_behind_an_uncertified_slot() {
+    // A validator restarted beside an isolated signing profile, refused, and
+    // was restarted again later. Its saved votes rebuilt notarizations up to
+    // slot 3 and from slot 5 on, but slot 4 never got a certificate, so vote
+    // replay left the progress cursor at slot 4. The finalized boundary (slot
+    // 19 finalized) then pruned every window below it, and the saved FinalCert
+    // of slot 19 was ignored as already finalized. C++ moves `now_` past a
+    // finalized slot when it replays that certificate; without the same jump
+    // the cursor slot had no state below the window horizon and the restarted
+    // node panicked on the notarized-parent invariant.
+    let desc = create_test_desc(4, 2);
+    let mut state = SimplexState::new(&desc).expect("Failed to create state");
+    let signers = vec![ValidatorIndex::new(0), ValidatorIndex::new(1), ValidatorIndex::new(2)];
+    let hash = |slot: u32| UInt256::from([slot as u8 + 1; 32]);
+
+    state.begin_startup_replay();
+    for slot in (0..=3u32).chain(5..=19) {
+        let slot_index = SlotIndex::new(slot);
+        state
+            .set_notarize_certificate(
+                &desc,
+                slot_index,
+                &hash(slot),
+                create_test_notar_cert(&desc, slot_index, hash(slot), &signers),
+            )
+            .expect("startup notar cert should store");
+    }
+    assert_eq!(
+        state.get_first_non_progressed_slot(),
+        SlotIndex::new(4),
+        "vote replay stops at the uncertified slot"
+    );
+
+    let boundary = SlotIndex::new(20);
+    state.set_first_non_finalized_slot_for_test(boundary);
+    assert_eq!(
+        state.get_first_non_progressed_slot(),
+        boundary,
+        "the finalized boundary moves the progress cursor like a replayed FinalCert"
+    );
+
+    state.finish_startup_replay(&desc);
+
+    assert_eq!(
+        state.current_leader_window_idx,
+        WindowIndex::new(10),
+        "the restored node publishes the window after the finalized boundary"
+    );
+    assert_eq!(
+        state.get_slot_available_base(&desc, boundary),
+        Some(Some(CandidateParentInfo { slot: SlotIndex::new(19), hash: hash(19) })),
+        "the boundary slot builds on the last finalized block"
+    );
+}
+
+#[test]
 fn test_startup_replay_repairs_progress_cursor_base_from_latest_notarized_parent() {
     // Reproduces the second PR #990 deploy crash:
     // persisted recovery rebuilt first_non_progressed past many restored
