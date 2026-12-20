@@ -1075,7 +1075,7 @@ impl SimplexDb {
             match deserialize_notar_cert(&key, &value) {
                 Ok(Some(record)) => {
                     let vote_key: VoteKey = deserialize_typed::<VoteKeyBoxed>(&key)?.only();
-                    found.push((record.candidate_id, UInt256::from(vote_key.vote_hash)));
+                    found.push((record.candidate_id, vote_key.vote_hash));
                 }
                 Ok(None) => {}
                 Err(e) => {
