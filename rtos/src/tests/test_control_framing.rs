@@ -150,10 +150,9 @@ async fn a_lite_query_is_answered_on_the_lite_path_once_started() {
     node.handler.stop_and_wait().await.unwrap();
 }
 
-/// A getShardInfo for the untagged shard 0 is refused like the reference
-/// ("requested shard is invalid", protoviolation) and leaves the server up:
-/// the zero prefix once reached a key derivation that panicked and took the
-/// whole node down.
+/// A getShardInfo for the untagged shard 0 is refused with the reference's
+/// invalid-shard error and leaves the server up: the zero prefix once
+/// reached a key derivation that panicked and took the whole node down.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lite_query_for_shard_zero_is_refused_and_the_server_stays_up() {
     let node = super::key_tests::Node::start(true).await;

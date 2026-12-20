@@ -202,6 +202,12 @@ fn transaction_query_error(code: i32, message: impl Into<String>) -> anyhow::Err
     TransactionQueryError { code, message: message.into() }.into()
 }
 
+/// The reference's answer to a query whose reference block must be a
+/// masterchain block (`LiteQuery::request_mc_block_data`).
+fn reference_block_not_masterchain() -> anyhow::Error {
+    transaction_query_error(-400, "reference block must belong to the masterchain")
+}
+
 fn make_liteserver_error(code: i32, message: String) -> TLObject {
     ErrorEnum::LiteServer_Error(LSError { code, message: message.into() }).into_tl_object()
 }
@@ -1276,6 +1282,9 @@ impl LiteServerQuerySubscriber {
         engine: &Arc<dyn EngineOperations>,
         block_id: BlockIdExt,
     ) -> Result<AllShardsInfo> {
+        if !block_id.shard().is_masterchain() {
+            return Err(reference_block_not_masterchain());
+        }
         let handle = engine
             .load_block_handle(&block_id)?
             .ok_or_else(|| error!("no handle for {}", block_id))?;
@@ -2031,13 +2040,15 @@ impl LiteServerQuerySubscriber {
         shard: i64,
         exact: bool,
     ) -> Result<ShardInfo> {
-        // The reference checks the requested shard before anything else
-        // (ShardIdFull::is_valid: a workchain and a nonzero tagged prefix).
+        // The reference refuses an invalid workchain first with this
+        // message. It answers the untagged shard 0 as an unknown shard, an
+        // answer this server cannot build (no shard ident has prefix 0), so
+        // that shard gets the same refusal instead of a crash.
         if workchain == i32::MIN || shard == 0 {
             return Err(transaction_query_error(-400, "requested shard is invalid"));
         }
         if !block_id.shard().is_masterchain() {
-            fail!("Block {block_id} is not masterchain block");
+            return Err(reference_block_not_masterchain());
         }
         let target_shard = ShardIdent::with_tagged_prefix(workchain, shard as u64)?;
         let wc = target_shard.workchain_id();
@@ -2106,11 +2117,15 @@ impl LiteServerQuerySubscriber {
         engine: &Arc<dyn EngineOperations>,
         block_id: BlockIdExt,
     ) -> Result<BlockState> {
+        // The reference's fatal_error answers (protoviolation).
         if block_id.root_hash.is_zero() || block_id.file_hash.is_zero() {
-            fail!("invalid BlockIdExt: {block_id}");
+            return Err(transaction_query_error(-400, "invalid BlockIdExt"));
         }
         if block_id.seq_no > 1000 {
-            fail!("cannot request total state: possibly too large");
+            return Err(transaction_query_error(
+                -400,
+                "cannot request total state: possibly too large",
+            ));
         }
 
         let state = engine.load_state(&block_id).await?;
