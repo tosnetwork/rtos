@@ -41,18 +41,18 @@ fn packet_to(
     signing: Signing<'_>,
 ) -> Result<Vec<u8>> {
     let mut pkt = AdnlPacketContents {
-        rand1: AdnlNode::gen_rand().into(),
+        rand1: AdnlNode::gen_rand(),
         from: Some(source.try_into()?),
         from_short: Some(AdnlIdShort { id: UInt256::with_array(*source.id().data()) }),
-        message: Some(AdnlCustomMessage { data: payload.to_vec().into() }.into_boxed()),
-        rand2: AdnlNode::gen_rand().into(),
+        message: Some(AdnlCustomMessage { data: payload.to_vec() }.into_boxed()),
+        rand2: AdnlNode::gen_rand(),
         ..Default::default()
     };
     let to_sign = serialize_boxed(&pkt.clone().into_boxed())?;
     pkt.signature = match signing {
         Signing::Valid => Some(source.sign(&to_sign)?),
         Signing::By(other) => Some(other.sign(&to_sign)?),
-        Signing::Garbage => Some(vec![0x5a; 64].into()),
+        Signing::Garbage => Some(vec![0x5a; 64]),
         Signing::Unsigned => None,
     };
     let mut data = serialize_boxed(&pkt.into_boxed())?;
