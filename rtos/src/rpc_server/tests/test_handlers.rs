@@ -28,8 +28,8 @@ use http_body_util::BodyExt;
 use rtos_block::{
     base64_decode, base64_encode, error, read_single_root_boc, write_boc, Account,
     AccountIdPrefixFull, BlockIdExt, BuilderData, Cell, ConfigParam8, ConfigParamEnum,
-    ConfigParams, Deserializable, GlobalVersion, HashmapE, LibDescr, Libraries, MsgAddressInt,
-    Result, ShardAccount, ShardIdent, SuspendedAddressList, UInt256,
+    ConfigParams, Deserializable, GlobalVersion, LibDescr, Libraries, MsgAddressInt, Result,
+    ShardIdent, SuspendedAddressList, UInt256,
 };
 use std::{collections::HashMap, sync::Arc};
 use warp::Reply;
@@ -318,7 +318,7 @@ async fn get_address_information_reads_account_state() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn get_address_information_reads_suspended_config() {
+async fn get_address_information_reports_no_suspension_flag() {
     let account = gen_test_account();
     let address =
         MsgAddressInt::with_standart(None, -1, account.get_id().unwrap().clone()).unwrap();
@@ -335,7 +335,8 @@ async fn get_address_information_reads_suspended_config() {
 
     let response = get_address_information(params, ctx).await.unwrap();
 
-    pretty_assertions::assert_eq!(response["suspended"], serde_json::json!(true));
+    // The reference reports no suspension flag in the account state.
+    assert!(response.get("suspended").is_none(), "{response}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -355,7 +356,7 @@ async fn get_wallet_information_matches_toncenter_shape() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn get_extended_address_information_returns_uninited_state_for_uninit_account() {
+async fn get_extended_address_information_answers_the_raw_state_for_uninit_account() {
     let account = uninit_test_account();
     let master_state = make_master_state(&account);
     let engine: Arc<dyn EngineOperations> = Arc::new(MockEngine::new(vec![master_state]));
@@ -364,9 +365,14 @@ async fn get_extended_address_information_returns_uninited_state_for_uninit_acco
 
     let response = get_extended_address_information(params, ctx).await.unwrap();
 
-    pretty_assertions::assert_eq!(response["account_state"]["@type"], "uninited.accountState");
+    // The reference writes the raw account state whatever the account is,
+    // and the balance as a JSON number.
+    pretty_assertions::assert_eq!(response["account_state"]["@type"], "raw.accountState");
+    pretty_assertions::assert_eq!(response["account_state"]["code"], "");
+    pretty_assertions::assert_eq!(response["account_state"]["data"], "");
     pretty_assertions::assert_eq!(response["account_state"]["frozen_hash"], "");
     pretty_assertions::assert_eq!(response["revision"], 0);
+    assert!(response["balance"].is_number(), "{response}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -458,41 +464,18 @@ async fn jsonrpc_get_address_information() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn jsonrpc_get_account_returns_boc() {
+async fn methods_the_reference_does_not_serve_are_unknown() {
     let account = gen_test_account();
     let (registry, _) = build_registry(&account);
     let address = account_address(&account);
-
-    let response =
-        call_jsonrpc(&registry, "getAccount", serde_json::json!({ "address": address })).await;
-
-    assert!(response.get("result").is_some(), "{response}");
-    let expected = get_account(
-        GetAddressInformationParams { address: account_address(&account), seqno: None },
-        registry.ctx.clone(),
-    )
-    .await
-    .unwrap();
-    pretty_assertions::assert_eq!(response["result"], expected);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn jsonrpc_get_shard_account_cell_returns_shard_account_boc() {
-    let account = gen_test_account();
-    let (registry, master_state) = build_registry(&account);
-    let address = account_address(&account);
-
-    let response =
-        call_jsonrpc(&registry, "getShardAccountCell", serde_json::json!({ "address": address }))
-            .await;
-
-    assert!(response.get("result").is_some(), "{response}");
-    pretty_assertions::assert_eq!(response["result"]["@type"], serde_json::json!("tvm.cell"));
-    let boc = response["result"]["bytes"].as_str().unwrap();
-    let cell = read_single_root_boc(base64_decode(boc).unwrap()).unwrap();
-    let parsed = ShardAccount::construct_from_cell(cell).unwrap();
-    let expected = master_state.shard_account(account.get_id().unwrap()).unwrap().unwrap();
-    pretty_assertions::assert_eq!(parsed, expected);
+    for method in
+        ["getAccount", "getShardAccountCell", "getLibrariesExt", "getOutMsgQueueSizes", "_stack"]
+    {
+        let response =
+            call_jsonrpc(&registry, method, serde_json::json!({ "address": address })).await;
+        assert_eq!(response["error"]["code"], serde_json::json!(-32601), "{method}: {response}");
+        assert_eq!(response["error"]["data"]["reason"], "METHOD_NOT_FOUND", "{method}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1242,14 +1225,51 @@ async fn test_get_config_param() {
     pretty_assertions::assert_eq!(config["@type"], "tvm.cell");
     pretty_assertions::assert_eq!(config["bytes"], "te6ccgEBAQEADwAAGsQAAAARAAAAAAAAAe4=");
 
-    // for absent parameters, empty cell is returned
-    let p = r#"{"config_id":999}"#;
-    let response = get_config_param(serde_json::from_str(p).unwrap(), ctx).await.unwrap();
-    println!("response {response:#}");
-    pretty_assertions::assert_eq!(response["@type"].as_str().unwrap(), "configInfo");
-    let config = response["config"].as_object().unwrap();
-    pretty_assertions::assert_eq!(config["@type"], "tvm.cell");
-    pretty_assertions::assert_eq!(config["bytes"], "");
+    assert!(response.get("validator_set").is_none());
+
+    // The reference also takes the number as `param`.
+    let response = get_config_param(serde_json::from_str(r#"{"param":8}"#).unwrap(), ctx.clone())
+        .await
+        .unwrap();
+    pretty_assertions::assert_eq!(response["config"]["bytes"], config["bytes"]);
+
+    // An absent parameter is a typed refusal, not an empty cell.
+    for p in [r#"{"config_id":999}"#, r#"{"config_id":-1}"#] {
+        let error =
+            get_config_param(serde_json::from_str(p).unwrap(), ctx.clone()).await.unwrap_err();
+        let api = error.downcast::<ApiError>().unwrap();
+        assert_eq!(api.kind(), envelope::CONFIG_PARAM_ABSENT, "{p}");
+    }
+    let error = get_config_param(serde_json::from_str("{}").unwrap(), ctx).await.unwrap_err();
+    assert_eq!(error.to_string(), "Missing 'param' parameter");
+}
+
+#[test]
+fn validator_sets_decode_as_the_reference_decodes_them() {
+    use rtos_block::{SigPubKey, ValidatorDescr, ValidatorSet};
+    let descr = |byte: u8| {
+        let key = SigPubKey::from_bytes(&[byte; 32]).unwrap();
+        ValidatorDescr::with_params(key, 5, Some([byte + 2; 32].into()))
+    };
+    let set = ValidatorSet::new(10, 20, 1, vec![descr(7), descr(8)]).unwrap();
+    let cell = set.serialize().unwrap();
+    let json = validator_set_json(&cell).unwrap();
+    assert_eq!(json["utime_since"], 10);
+    assert_eq!(json["utime_until"], 20);
+    assert_eq!(json["total"], 2);
+    assert_eq!(json["total_weight"], "10");
+    let first = &json["validators"][0];
+    assert_eq!(first["index"], 0);
+    assert_eq!(first["public_key"], serde_json::json!(base64_encode([7; 32])));
+    assert_eq!(first["algorithm_id"], 0);
+    assert!(first["pq_public_key"].is_null());
+    assert_eq!(first["adnl_address"], serde_json::json!(base64_encode([9; 32])));
+    assert_eq!(first["weight"], "5");
+    assert_eq!(first["cumulative_weight"], "0");
+    assert_eq!(json["validators"][1]["cumulative_weight"], "5");
+
+    let not_a_set = BuilderData::with_raw(vec![0], 8).unwrap().into_cell().unwrap();
+    assert!(validator_set_json(&not_a_set).is_none());
 }
 
 #[tokio::test]
@@ -1268,6 +1288,16 @@ async fn test_get_config_all() {
     let cell = read_single_root_boc(base64_decode(bytes).unwrap()).unwrap();
     let expected = master_state.shard_state_extra().unwrap().config().root().unwrap();
     pretty_assertions::assert_eq!(cell.repr_hash(), expected.repr_hash());
+
+    // Each parameter's own cell, by number, as the reference lists them.
+    let params = response["config_params"].as_object().unwrap();
+    let config = &master_state.shard_state_extra().unwrap().config().config_params;
+    let eight = config.get(8u32.write_to_bitstring().unwrap()).unwrap().unwrap();
+    pretty_assertions::assert_eq!(
+        params["8"]["bytes"],
+        serde_json::json!(base64_encode(write_boc(&eight.reference(0).unwrap()).unwrap()))
+    );
+    assert!(!params.contains_key("999"));
 }
 
 #[tokio::test]
@@ -1338,39 +1368,6 @@ async fn test_get_libraries() {
     .await
     .unwrap_err();
     assert!(error.to_string().contains("library_list"), "{error}");
-}
-
-#[tokio::test]
-async fn test_get_libraries_ext() {
-    let account = gen_test_account();
-    let (registry, master_state) = build_registry(&account);
-
-    let response = call_jsonrpc(&registry, "getLibrariesExt", serde_json::json!({})).await;
-    assert!(response.get("result").is_some(), "{response}");
-
-    let result = response["result"].clone();
-    pretty_assertions::assert_eq!(result["@type"], serde_json::json!("smc.libraryResultExt"));
-    pretty_assertions::assert_eq!(result["block_id"], serialize_block_id(master_state.block_id()));
-    pretty_assertions::assert_eq!(result["libraries_count"], serde_json::json!(2));
-
-    let dict_boc = result["dict_boc"].as_str().unwrap();
-    assert!(!dict_boc.is_empty());
-
-    let root = read_single_root_boc(base64_decode(dict_boc).unwrap()).unwrap();
-    let raw_libraries = HashmapE::with_hashmap(256, Some(root));
-    let source_libraries = master_state.state().unwrap().libraries();
-
-    source_libraries
-        .iterate_slices_with_keys(|mut key, mut value| -> Result<bool> {
-            let hash = UInt256::construct_from(&mut key)?;
-            let descr = LibDescr::construct_from(&mut value)?;
-            let bucket = raw_libraries.get(hash.clone().into())?.expect("library entry must exist");
-            let lib = bucket.reference(0).expect("raw dict value must point to code");
-            pretty_assertions::assert_eq!(*lib.repr_hash(), hash);
-            pretty_assertions::assert_eq!(lib, descr.lib().clone());
-            Ok(true)
-        })
-        .unwrap();
 }
 
 #[tokio::test]

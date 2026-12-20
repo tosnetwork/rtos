@@ -7,19 +7,14 @@
  *
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use crate::rpc_server::JsonResult;
 use rtos_api::ton::tvm::{
     cell::Cell as TvmCell, numberdecimal::NumberDecimal, stackentry, Number, StackEntry,
 };
 use rtos_block::{
-    base64_encode, read_single_root_boc, BlockIdExt, BocFlags, BocWriter, Cell, CellType,
-    Error as TonError, ShardAccount, UInt256,
+    base64_encode, BlockIdExt, BocFlags, BocWriter, Cell, Error as TonError, ShardAccount, UInt256,
 };
 use rtos_block_json::tvm_stack::{BytesInput, ListJson, NumberInput, StackEntryJson, TupleJson};
-use std::{
-    convert::{TryFrom, TryInto},
-    fmt,
-};
+use std::{convert::TryInto, fmt};
 
 pub(crate) fn write_boc(root_cell: &Cell) -> rtos_block::Result<Vec<u8>> {
     let mut buf = Vec::new();
@@ -52,97 +47,6 @@ pub(crate) fn serialize_uint256(id: &UInt256) -> serde_json::Value {
 }
 
 type ConversionError = TonError;
-type ConvResult<T> = rtos_block::Result<T>;
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-struct CellObject {
-    data: CellDataObject,
-    refs: Vec<CellObject>,
-    special: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-struct CellDataObject {
-    b64: String,
-    len: usize,
-}
-
-fn _cell_object_from_boc(bytes: &[u8]) -> ConvResult<CellObject> {
-    let root = read_single_root_boc(bytes)?;
-    build_cell_object(&root)
-}
-
-fn build_cell_object(cell: &Cell) -> ConvResult<CellObject> {
-    let refs = (0..cell.references_count())
-        .map(|idx| {
-            let reference = cell.reference(idx)?;
-            build_cell_object(&reference)
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(CellObject {
-        data: CellDataObject { b64: base64_encode(cell.data()), len: cell.bit_length() },
-        refs,
-        special: cell.cell_type() != CellType::Ordinary,
-    })
-}
-
-#[derive(serde::Serialize)]
-struct CellEntrySerializable {
-    bytes: String,
-    object: CellObject,
-}
-
-pub(crate) fn serialize_stack<Item>(stack: impl IntoIterator<Item = Item>) -> JsonResult
-where
-    Item: Into<StackEntry>,
-{
-    stack.into_iter().map(|e| serialize_stack_entry(&e.into())).collect()
-}
-
-/// Only the round-trip tests read it: runGetMethodStd answers in the
-/// reference's own form.
-#[cfg(test)]
-pub(crate) fn serialize_stack_std<Item>(stack: impl IntoIterator<Item = Item>) -> JsonResult
-where
-    Item: Into<StackEntry>,
-{
-    let values = stack
-        .into_iter()
-        .map(|entry| -> ConvResult<_> {
-            let entry = entry.into();
-            Ok(serde_json::to_value(StackEntryJson::try_from(&entry)?)?)
-        })
-        .collect::<ConvResult<Vec<_>>>()?;
-    Ok(serde_json::Value::Array(values))
-}
-
-fn serialize_stack_entry(entry: &StackEntry) -> JsonResult {
-    let result = match entry {
-        StackEntry::Tvm_StackEntryNumber(value) => {
-            serde_json::json!(["num", value.number.number().as_str()?])
-        }
-        StackEntry::Tvm_StackEntryCell(cell) => {
-            let root_cell = read_single_root_boc(&cell.cell.bytes)?;
-            let boc = write_boc(&root_cell)?;
-            let bytes = base64_encode(&boc);
-            let object = build_cell_object(&root_cell)?;
-            serde_json::json!(["cell", CellEntrySerializable { bytes, object }])
-        }
-        StackEntry::Tvm_StackEntryList(list) => {
-            serde_json::json!(["list", ListJson::try_from(&list.list)?])
-        }
-        StackEntry::Tvm_StackEntrySlice(slice_entry) => {
-            serde_json::json!(["slice", base64_encode(&slice_entry.slice.bytes)])
-        }
-        StackEntry::Tvm_StackEntryTuple(tuple_entry) => {
-            serde_json::json!(["tuple", TupleJson::try_from(&tuple_entry.tuple)?])
-        }
-        StackEntry::Tvm_StackEntryUnsupported => {
-            serde_json::json!(["unsupported"])
-        }
-    };
-    Ok(result)
-}
 
 #[derive(Debug)]
 #[allow(non_camel_case_types)]

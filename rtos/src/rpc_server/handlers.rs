@@ -11,8 +11,8 @@ use crate::{
     block::{get_last_liteserver_state_block, get_shard_block_proof, BlockStuff},
     rpc_server::{
         serializers::{
-            serialize_block_id, serialize_shard_account, serialize_stack, serialize_uint256,
-            RPCStackEntry, RPCStackEntryStd,
+            serialize_block_id, serialize_shard_account, serialize_uint256, RPCStackEntry,
+            RPCStackEntryStd,
         },
         token::{
             parse_jetton_master_data, parse_jetton_wallet_data, parse_nft_collection,
@@ -27,8 +27,8 @@ use rtos_block::{
     address_crc, base64_decode, base64_decode_url_safe, base64_encode, base64_encode_url_safe,
     error, fail, read_single_root_boc, ton_method_id, write_boc, Account, AccountIdPrefixFull,
     AccountStatus, Block, BlockIdExt, BlockSignaturesVariant, Cell, Coins, CryptoSignaturePair,
-    Deserializable, ExtBlkRef, ExternalInboundMessageHeader, HashmapAugType, HashmapE, HashmapType,
-    KeyExtBlkRef, LibDescr, Message, MsgAddressInt, Result, Serializable, ShardAccount, ShardIdent,
+    Deserializable, ExtBlkRef, ExternalInboundMessageHeader, HashmapAugType, HashmapType,
+    KeyExtBlkRef, Message, MsgAddressInt, Result, Serializable, ShardAccount, ShardIdent,
     SliceData, StateInit, StorageUsageCalc, Transaction, TransactionDescr, UInt256, UnixTime,
     ADDR_FORMAT_BOUNCE, ADDR_FORMAT_TESTNET, ADDR_FORMAT_URL_SAFE,
 };
@@ -44,7 +44,6 @@ pub(crate) fn register(registry: &mut RpcRegistryBuilder) {
     // -- [ accounts ] --
     registry.add_jsonrpc("getAddressInformation", get_address_information, true);
     registry.add_jsonrpc("getExtendedAddressInformation", get_extended_address_information, true);
-    registry.add_jsonrpc("getShardAccountCell", get_shard_account_cell, true);
     registry.add_jsonrpc("getWalletInformation", get_wallet_information, true);
     registry.add_jsonrpc("getTransactions", get_transactions, true);
     registry.add_jsonrpc("getTransactionsStd", get_transactions_std, true);
@@ -69,7 +68,6 @@ pub(crate) fn register(registry: &mut RpcRegistryBuilder) {
     registry.add_jsonrpc("getBlockHeader", get_block_header, true);
     registry.add_jsonrpc("getBlock", get_block, true);
     registry.add_jsonrpc("getOutMsgQueueSize", get_out_msg_queue_size, true);
-    registry.add_jsonrpc("getOutMsgQueueSizes", get_out_msg_queue_sizes, true);
 
     // -- [ transactions ] --
     registry.add_jsonrpc("tryLocateTx", try_locate_tx, true);
@@ -80,7 +78,6 @@ pub(crate) fn register(registry: &mut RpcRegistryBuilder) {
     registry.add_jsonrpc("getConfigParam", get_config_param, true);
     registry.add_jsonrpc("getConfigAll", get_config_all, true);
     registry.add_jsonrpc("getLibraries", get_libraries, true);
-    registry.add_jsonrpc("getLibrariesExt", get_libraries_ext, true);
 
     // -- [ run method ] --
     registry.add_jsonrpc("runGetMethod", run_get_method, false);
@@ -91,10 +88,6 @@ pub(crate) fn register(registry: &mut RpcRegistryBuilder) {
     registry.add_jsonrpc("sendBocReturnHash", send_boc_return_hash, false);
     registry.add_jsonrpc("sendQuery", send_query, false);
     registry.add_jsonrpc("estimateFee", estimate_fee, false);
-
-    // Node-specific JSON-RPC extensions
-    registry.add_jsonrpc("getAccount", get_account, true);
-    registry.add_jsonrpc("_stack", run_stack_test, false);
 }
 
 fn read_single_root_boc_with_bytes_from_base64(boc: &str, param: &str) -> Result<(Cell, Vec<u8>)> {
@@ -417,21 +410,6 @@ struct GetAddressInformationParams {
     address: String,
     #[serde(default)]
     seqno: Option<u32>,
-}
-
-async fn get_account(p: GetAddressInformationParams, ctx: Ctx) -> JsonResult {
-    let acc_ctx = AccountContext::with_address(&ctx, &p.address, p.seqno).await?;
-    let boc_bytes = write_boc(&acc_ctx.shard_account.account_cell())?;
-    Ok(serde_json::json!(base64_encode(&boc_bytes)))
-}
-
-async fn get_shard_account_cell(p: GetAddressInformationParams, ctx: Ctx) -> JsonResult {
-    let acc_ctx = AccountContext::with_address(&ctx, &p.address, p.seqno).await?;
-    let cell = acc_ctx.shard_account.write_to_new_cell()?.into_cell()?;
-    Ok(serde_json::json!({
-        "@type": "tvm.cell",
-        "bytes": base64_encode(write_boc(&cell)?),
-    }))
 }
 
 async fn get_extended_address_information(p: GetAddressInformationParams, ctx: Ctx) -> JsonResult {
@@ -948,17 +926,31 @@ struct SendBocParams {
     boc: String,
 }
 
+/// Hands an external message to the node the way the reference's lite
+/// server takes one, its refusal worded as the reference words it.
+async fn forward_external_message(ctx: &Ctx, bytes: &[u8]) -> Result<()> {
+    ctx.engine.redirect_external_message(bytes).await.map_err(|e| {
+        error!("sendBoc failed: [Error : 0 : cannot apply external message to current state : {e}]")
+    })
+}
+
 async fn send_boc(p: SendBocParams, ctx: Ctx) -> JsonResult {
     let body = base64_decode(&p.boc)
         .map_err(|e| ApiError::bad_request(format!("Invalid base64 BOC: {e}")))?;
-    ctx.engine.redirect_external_message(&body).await?;
+    forward_external_message(&ctx, &body).await?;
     Ok(serde_json::json!({
         "@type": "ok",
     }))
 }
 
 async fn send_boc_return_hash(p: SendBocParams, ctx: Ctx) -> JsonResult {
-    let (root, bytes) = read_single_root_boc_with_bytes_from_base64(&p.boc, "BOC")?;
+    // The reference forwards the message first, so a bag of cells that does
+    // not decode is refused with the node's own words.
+    let bytes = base64_decode(&p.boc)
+        .map_err(|e| ApiError::bad_request(format!("Invalid base64 BOC: {e}")))?;
+    forward_external_message(&ctx, &bytes).await?;
+    let root = read_single_root_boc(&bytes)
+        .map_err(|e| ApiError::bad_request(format!("Invalid BOC (single-root required): {e}")))?;
     let raw_b64 = base64_encode(root.repr_hash().as_slice());
 
     let mut s = SliceData::load_cell(root)
@@ -973,7 +965,6 @@ async fn send_boc_return_hash(p: SendBocParams, ctx: Ctx) -> JsonResult {
     let norm_cell =
         msg.serialize().map_err(|e| error!("Failed to serialize normalized message: {e}"))?;
     let hash_norm = base64_encode(norm_cell.repr_hash().as_slice());
-    ctx.engine.redirect_external_message(&bytes).await?;
 
     Ok(serde_json::json!({
         "@type": "raw.extMessageInfo",
@@ -995,6 +986,9 @@ struct EstimateFeeParams {
 }
 
 async fn estimate_fee(p: EstimateFeeParams, ctx: Ctx) -> JsonResult {
+    if p.body.is_empty() {
+        fail!(ApiError::InvalidArgument("Missing 'body'".into()))
+    }
     let acc_ctx = AccountContext::with_address(&ctx, &p.address, None).await?;
     let body = read_single_root_boc_from_base64(&p.body, "body")?;
     let dst = acc_ctx.address.clone();
@@ -1148,6 +1142,13 @@ struct SendQueryParams {
 }
 
 async fn send_query(p: SendQueryParams, ctx: Ctx) -> JsonResult {
+    if p.body.is_empty() {
+        fail!(ApiError::InvalidArgument(
+            "Failed to build external message: [Error : 0 : Failed to build external message: \
+             body is empty]"
+                .into()
+        ))
+    }
     let dst: MsgAddressInt =
         p.address.parse().map_err(|e| ApiError::bad_request(format!("Invalid address: {e}")))?;
     let body = read_single_root_boc_from_base64(&p.body, "BODY")?;
@@ -1763,10 +1764,6 @@ async fn get_out_msg_queue_size(_: NoParams, ctx: Ctx) -> JsonResult {
     .await
 }
 
-async fn get_out_msg_queue_sizes(p: GetOutMsgQueueSizesParams, ctx: Ctx) -> JsonResult {
-    get_out_msg_queue_sizes_with_type(p, ctx, "liteServer.outMsgQueueSizes", None).await
-}
-
 async fn get_out_msg_queue_sizes_with_type(
     p: GetOutMsgQueueSizesParams,
     ctx: Ctx,
@@ -2035,40 +2032,6 @@ async fn get_libraries(p: GetLibrariesParams, ctx: Ctx) -> JsonResult {
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct GetLibrariesExtParams {
-    seqno: Option<u32>,
-}
-
-fn serialize_libraries_dict_for_emulator(libraries: &rtos_block::Libraries) -> Result<String> {
-    let mut raw = HashmapE::with_bit_len(256);
-    libraries.iterate_slices_with_keys(|mut key, mut value| -> Result<bool> {
-        let hash = UInt256::construct_from(&mut key)?;
-        let descr = LibDescr::construct_from(&mut value)?;
-        raw.setref(hash.into(), descr.lib().clone())?;
-        Ok(true)
-    })?;
-
-    Ok(match HashmapType::data(&raw) {
-        Some(root) => base64_encode(write_boc(root)?),
-        None => String::new(),
-    })
-}
-
-async fn get_libraries_ext(p: GetLibrariesExtParams, ctx: Ctx) -> JsonResult {
-    let mc_block_id = get_mc_state_id(&ctx, p.seqno).await?;
-    let mc_state = ctx.engine.load_and_pin_state(&mc_block_id).await?;
-    let libraries = mc_state.state().state()?.libraries();
-    let dict_boc = serialize_libraries_dict_for_emulator(libraries)?;
-    let libraries_count = libraries.len()?;
-
-    Ok(serde_json::json!({
-        "@type": "smc.libraryResultExt",
-        "block_id": serialize_block_id(&mc_block_id),
-        "dict_boc": dict_boc,
-        "libraries_count": libraries_count,
-    }))
-}
-#[derive(Debug, serde::Deserialize)]
 struct DetectAddressParams {
     address: String,
 }
@@ -2268,22 +2231,6 @@ async fn get_token_data(p: GetTokenDataParams, ctx: Ctx) -> JsonResult {
     };
 
     Ok(result)
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct RunStackParams {
-    address: String,
-    method_id: String,
-    stack: Vec<RPCStackEntry>,
-}
-
-async fn run_stack_test(p: RunStackParams, _ctx: Ctx) -> JsonResult {
-    let stack = serialize_stack(p.stack)?;
-    Ok(serde_json::json!({
-        "address": p.address,
-        "method": p.method_id,
-        "stack": stack,
-    }))
 }
 
 pub(crate) fn extra(ls_index: u64) -> String {
