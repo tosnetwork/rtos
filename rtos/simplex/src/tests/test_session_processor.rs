@@ -2241,6 +2241,40 @@ fn test_try_emit_recursive_finalized_callback_idempotent_on_same_block_id() {
     );
 }
 
+/// Slot history must be pruned as slots finalize, not only when a slot is
+/// skipped: a session without skips otherwise retains the votes,
+/// certificates and candidates of every slot it ever ran.
+#[test]
+fn test_check_all_prunes_history_behind_finalized_slots_without_skips() {
+    let mut fixture = TestFixture::new(4);
+    let cleanups = |actions: Vec<ReceiverAction>| -> Vec<u32> {
+        actions
+            .into_iter()
+            .filter_map(|a| match a {
+                ReceiverAction::Cleanup { up_to_slot } => Some(up_to_slot),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Not enough finalized history yet: nothing to prune.
+    fixture.processor.simplex_state.set_first_non_finalized_slot(SlotIndex::new(MAX_HISTORY_SLOTS));
+    fixture.processor.check_all();
+    assert!(cleanups(fixture.drain_receiver_actions()).is_empty());
+
+    // Finalization advances past the history window: the oldest slots go.
+    fixture
+        .processor
+        .simplex_state
+        .set_first_non_finalized_slot(SlotIndex::new(MAX_HISTORY_SLOTS + 10));
+    fixture.processor.check_all();
+    assert_eq!(cleanups(fixture.drain_receiver_actions()), vec![10]);
+
+    // An unchanged cursor does not prune again.
+    fixture.processor.check_all();
+    assert!(cleanups(fixture.drain_receiver_actions()).is_empty());
+}
+
 #[test]
 fn test_update_standstill_after_final_cert_updates_ingress_when_cleanup_is_skipped() {
     let mut fixture = TestFixture::new(4);
