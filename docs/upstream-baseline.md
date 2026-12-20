@@ -117,3 +117,58 @@ U0 failed two tests that now pass: `test_adnl_overlay_quic_delivery`, and
 No failure in the current tree comes from the toolchain, and none of the
 changed failures touches the protocol rules. The protocol migration's own
 conclusions rest on the conformance suites, which are recorded separately.
+
+## Attributing later failures
+
+`ci/failure_attribution.py` keeps this separation going for every later run.
+Give it cargo test or build logs:
+
+```sh
+python3 ci/failure_attribution.py --base <merge base> <log> [<log> ...]
+```
+
+It prints one record per failing test and per compiler error location:
+
+- the source file that defines the test, or the file the error points at;
+- whether that test or file exists in U0 under the naming-migration path rules;
+- the commit that introduced it, and the pull request and plan task ids
+  (`Pn-nn.nn`) that commit names. When the introducing commit names none, the
+  record uses the newest commit to the file that does;
+- the responsibility group of the path, from the table below;
+- whether the U0 results above already list the test as failing;
+- with `--base`, the files changed since the merge base that the failure
+  output names. A ledger or guard test usually names the file that broke it.
+
+`python3 ci/failure_attribution.py --coverage` checks that every Rust source
+file added since U0 resolves to an introducing commit, a later commit naming a
+pull request or task, or at least a responsibility group. It exits 1 if any
+file resolves to none of these.
+
+<!-- attribution-groups:begin -->
+| Path prefix | Group |
+|---|---|
+| `adnl/` | net-sync |
+| `assembler/` | vm-exec |
+| `block-json/` | codec |
+| `block/` | codec |
+| `common/` | build-libs |
+| `emulator/` | vm-exec |
+| `executor/` | vm-exec |
+| `lockfree/` | build-libs |
+| `pq-consensus/` | signer-durability |
+| `pq-crypto/` | build-libs |
+| `rtos/catchain/` | consensus-admission |
+| `rtos/consensus-common/` | consensus-admission |
+| `rtos/simplex/` | consensus-admission |
+| `rtos/validator-session/` | consensus-admission |
+| `rtos/tests/compat_test/` | consensus-admission |
+| `rtos/storage/` | storage-recovery |
+| `rtos/` | node-integration |
+| `rtosctl/` | production-ops |
+| `secrets-vault/` | signer-durability |
+| `tl/` | codec |
+| `vm/` | vm-exec |
+<!-- attribution-groups:end -->
+
+The groups are those of the workspace inventory. A group names who answers
+for a failure in that path when no commit names a task.
