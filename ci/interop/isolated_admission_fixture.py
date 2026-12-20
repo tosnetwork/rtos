@@ -539,15 +539,6 @@ class IsolatedAdmissionRestart:
         self.receipt.update(
             phase="removed",
             refusals_during_hold=len(refusal_lines(text)),
-            refused_sessions=sorted(
-                {
-                    line.split("session ", 1)[1].split(":", 1)[0]
-                    for line in text.splitlines()
-                    if "Cannot start group" in line
-                    and BESIDE_CUSTODY in line
-                    and "session " in line
-                }
-            ),
             moved_to=str(target),
             removed_at_unix=time.time(),
             member_alive=True,
