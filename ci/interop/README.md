@@ -1220,3 +1220,45 @@ ancestry, log scans and subprocess/task cancellation stay bounded by the shared
 deadline. These two catalog entries increase executable inventory to 48 of 61;
 that count is not a claim that every entry has passed. No whole queue,
 split/merge, fault or release qualification follows from this finite workload.
+
+## Client switch drill
+
+`client_switch_drill.py` moves one validator from the C++ node to RTOS and
+back in the middle of a running network. The validator's signing safety
+state is carried by the signing fence (`docs/operations.md`, section 5),
+never by a copied journal.
+
+The committee has four equally weighted members: 0 and 1 on C++, 2 and 3 on
+RTOS. With one member stopped, the other three keep more than two thirds of
+the weight. The workchain catchain lifetime is shortened (`--shard-lifetime`,
+60 s), so workchain sessions rotate during the drill. Masterchain sessions
+keep the Genesis default lifetime and do not rotate, so member K stays
+fenced on the masterchain for the whole drill and signs on the workchain.
+
+```sh
+PYTHONPATH="$RUNTIME/site-packages" "$CPP_PYTHON" ci/interop/client_switch_drill.py \
+  --snapshot "$CPP_SNAPSHOT" --rust-node "$RUST_NODE" \
+  --validator-preparer "$VALIDATOR_PREPARER" --member 1 \
+  --output "$DRILL_OUTPUT" --base-port 56900
+```
+
+The drill stops C++ member K and reads every shard's catchain from an RTOS
+peer. It then prepares member K on a fresh RTOS node, checks the node with
+`--check-config`, writes the fence with `ops/signing_fence.py write`, and
+starts the node. It requires all of the following:
+
+- RTOS member K refuses every session at or below the fence;
+- it opens no journal for a session at or below the observed catchain;
+- it signs in a later session (a signing anchor advances);
+- the masterchain keeps advancing.
+
+The drill then stops RTOS member K, and `prove-stopped` must report that no
+process holds its configs directory. It moves the C++ member's signing
+ledgers aside and restarts the C++ member on its old database. That member
+must fix its unknown-history fence and then sign again (its new ledger
+records grow). No node may log misbehavior during the drill.
+
+`--no-fence` is the red control. It starts RTOS member K without the fence
+and records that member K opened a signing journal for a session in which the
+C++ member may already have signed. The report is `drill.json` in the output
+directory.
