@@ -4561,6 +4561,8 @@ dependencies = [
  "rtos_assembler",
  "rtos_block",
  "rtos_block_json",
+ "rtos_pq_consensus",
+ "rtos_pq_crypto",
  "rtos_vm",
  "serde",
  "serde_json",
