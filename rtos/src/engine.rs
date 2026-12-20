@@ -4010,6 +4010,10 @@ fn proc_status_logger(engine: Arc<Engine>) -> Result<tokio::task::AbortHandle> {
 }
 
 #[cfg(feature = "telemetry")]
+/// Interval of jemalloc statistics sampling; divides the telemetry print interval.
+const JEMALLOC_SAMPLE_MS: u64 = 5_000;
+const _: () = assert!((Engine::TIMEOUT_TELEMETRY_SEC * 1000) % JEMALLOC_SAMPLE_MS == 0);
+
 fn telemetry_logger(engine: Arc<Engine>) -> Result<tokio::task::AbortHandle> {
     let tasks = engine.background_tasks.clone();
     tasks.spawn_cancelable("telemetry sampler", async move {
@@ -4025,8 +4029,8 @@ fn telemetry_logger(engine: Arc<Engine>) -> Result<tokio::task::AbortHandle> {
                 "jemalloc opts: dirty_decay_ms={dirty} muzzy_decay_ms={muzzy} background_thread={bg}"
             );
         }
-        let mut elapsed = 0;
-        let millis = 500;
+        let mut elapsed: u64 = 0;
+        let millis: u64 = 500;
         loop {
             tokio::time::sleep(Duration::from_millis(millis)).await;
 
@@ -4062,8 +4066,12 @@ fn telemetry_logger(engine: Arc<Engine>) -> Result<tokio::task::AbortHandle> {
                 .engine_telemetry
                 .arena_bytes_mb
                 .update(Cell::arena_bytes_total() / (1024 * 1024));
+            // Advancing the jemalloc epoch refreshes every arena's statistics,
+            // which costs measurable CPU on hosts with many arenas. The figures
+            // are only printed every TIMEOUT_TELEMETRY_SEC, so sample them every
+            // few seconds, on the tick that prints among others.
             #[cfg(all(feature = "jemalloc", not(target_os = "windows")))]
-            {
+            if elapsed.saturating_add(millis) % JEMALLOC_SAMPLE_MS == 0 {
                 // jemalloc stats are snapshot-based; advance epoch before reading.
                 let _ = tikv_jemalloc_ctl::epoch::advance();
                 let mb = |b: usize| (b / (1024 * 1024)) as u64;
