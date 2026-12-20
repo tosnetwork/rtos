@@ -7,7 +7,7 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use super::{
-    providers::{DefaultElectionsProvider, ElectionsProvider},
+    providers::{DefaultElectionsProvider, ElectionsProvider, ProvenContractProvider},
     runner::{ElectionRunner, PersistStaticAdnls},
 };
 use crate::{audit::log::AuditLog, runtime_config::RuntimeConfig};
@@ -17,7 +17,7 @@ use common::{
     snapshot::SnapshotStore,
     task_cancellation::CancellationCtx,
 };
-use contracts::{ElectorWrapperImpl, contract_provider};
+use contracts::{ContractProvider, ElectorWrapperImpl};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 /// Callback invoked after each tick with updated binding statuses.
@@ -41,9 +41,20 @@ pub async fn run(
         app_config.nodes.iter().map(|(node_name, cfg)| (node_name.clone(), cfg.clone())).collect();
     sorted_nodes.sort_by(|(a, _), (b, _)| a.cmp(b));
 
-    for (node_id, node_cfg) in sorted_nodes.into_iter() {
+    for (node_id, node_cfg) in sorted_nodes.iter().cloned() {
         let vault = vault.clone();
         set.spawn(async move { (node_id, node_cfg.to_node_adnl_config(vault).await) });
+    }
+
+    // The elector is read only from proven state on the configured nodes, in
+    // name order, and its get-methods run in this process.
+    let mut elector_nodes = Vec::with_capacity(sorted_nodes.len());
+    for (node_id, node_cfg) in sorted_nodes {
+        let config = node_cfg
+            .to_node_adnl_config(vault.clone())
+            .await
+            .with_context(|| format!("node [{node_id}] has wrong ADNL config"))?;
+        elector_nodes.push((node_id, config));
     }
 
     let providers: HashMap<String, Box<dyn ElectionsProvider>> = set
@@ -68,7 +79,9 @@ pub async fn run(
         anyhow::bail!("cannot proceed: some nodes have invalid configs");
     }
 
-    let elector = Arc::new(ElectorWrapperImpl::new(contract_provider!(runtime_cfg.rpc_client())));
+    let elector_provider: Arc<dyn ContractProvider> =
+        Arc::new(ProvenContractProvider::new(elector_nodes)?);
+    let elector = Arc::new(ElectorWrapperImpl::new(elector_provider));
 
     let persist_static_adnls: PersistStaticAdnls = {
         let runtime_cfg = runtime_cfg.clone();
