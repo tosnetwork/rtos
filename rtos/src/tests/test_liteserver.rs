@@ -3849,3 +3849,37 @@ async fn test_pending_queries_are_bounded_per_client() -> Result<()> {
     assert!(send(1).await?.is_some(), "an answered query returns its share");
     Ok(())
 }
+
+/// liteServer.shardInfo for a shard the masterchain state does not hold
+/// carries the reference's cleared invalid id as `shardblk`. The expected
+/// prefix (constructor, reference id, invalid id, proof length) is the
+/// reference node's answer to getShardInfo(workchain 0, shard 0, exact)
+/// captured on the mixed network.
+#[test]
+fn shard_info_for_an_unknown_shard_carries_the_reference_invalid_id() -> Result<()> {
+    let gold = hex::decode(
+        "9500d18effffffff0000000000000080b4010000533cef0c95867f8db4cb3982bc2061a2775e57f9\
+         aab2ea44e3bade482bbeac182307115fbd623f2e1aa51fd3e2e70c984ad5c45a3fbfde4c0718edc0\
+         7a00e12a000000800000000000000000000000000000000000000000000000000000000000000000\
+         000000000000000000000000000000000000000000000000000000000000000000000000fe200400",
+    )?;
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        436,
+        UInt256::from_slice(&hex::decode("533cef0c95867f8db4cb3982bc2061a2775e57f9aab2ea44e3bade482bbeac18")?),
+        UInt256::from_slice(&hex::decode("2307115fbd623f2e1aa51fd3e2e70c984ad5c45a3fbfde4c0718edc07a00e12a")?),
+    );
+    let answer = ShardInfoAnswer {
+        id,
+        shardblk: None,
+        shard_proof: vec![0xb5; 0x420],
+        shard_descr: Vec::new(),
+    };
+    let bytes = rtos_api::WireProfile::T0.serialize(&answer)?;
+    assert_eq!(&bytes[..gold.len()], &gold[..]);
+    // A found shard writes its block id as any other answer does.
+    let found = ShardInfoAnswer { shardblk: Some(answer.id.clone()), ..answer.clone() };
+    let bytes = rtos_api::WireProfile::T0.serialize(&found)?;
+    assert_eq!(&bytes[4 + 80..4 + 160], &bytes[4..4 + 80]);
+    Ok(())
+}

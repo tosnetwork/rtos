@@ -539,6 +539,11 @@ def main():
     parser.add_argument(
         "--out", type=Path, required=True, help="new evidence directory"
     )
+    parser.add_argument(
+        "--keep-differing",
+        action="store_true",
+        help="also write both full answers of every differing case under <out>/answers",
+    )
     args = parser.parse_args()
     split = lambda text: (text.rsplit(":", 1)[0], text.rsplit(":", 1)[1])
     cpp, rust = split(args.cpp), split(args.rust)
@@ -623,6 +628,13 @@ def main():
                     answers[side] = {"transport": str(error)}
             verdict = judge(codec, case, answers)
             results.append({**verdict, "name": case["name"], "expect": case["expect"]})
+            if args.keep_differing and verdict["status"] != "equal":
+                kept = args.out / "answers"
+                kept.mkdir(exist_ok=True)
+                stem = case["name"].replace("/", "_")
+                for side, a in answers.items():
+                    if "bytes" in a:
+                        (kept / f"{stem}.{side}.bin").write_bytes(a["bytes"])
             record = {
                 "name": case["name"],
                 "expect": case["expect"],
