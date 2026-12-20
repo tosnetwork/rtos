@@ -313,6 +313,18 @@ fn craft_improved_lz4_with_node_count(node_count: u32) -> Vec<u8> {
 }
 
 #[test]
+fn improved_node_limit_equals_the_reference_decompressor() {
+    // The reference decompressor refuses only node counts above 1 << 20.
+    assert_eq!(MAX_IMPROVED_NODE_COUNT, 1 << 20);
+    // A count between the former local cap and the reference cap is not
+    // refused by the cap check (the truncated payload fails later for an
+    // unrelated reason).
+    let payload = craft_improved_lz4_with_node_count(500_001);
+    let err = boc_decompress_improved_structure_lz4(payload, 16 << 20).unwrap_err().to_string();
+    assert!(!err.contains("exceeds limit"), "must not fail on node count cap: {err}");
+}
+
+#[test]
 fn test_decompress_node_count_just_over_limit_fails() {
     let payload = craft_improved_lz4_with_node_count((MAX_IMPROVED_NODE_COUNT + 1) as u32);
     let err = boc_decompress_improved_structure_lz4(payload, 16 << 20).unwrap_err().to_string();
