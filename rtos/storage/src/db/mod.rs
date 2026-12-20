@@ -19,6 +19,16 @@ mod tests;
 
 use rtos_block::UInt256;
 
+/// Whether an open or destroy failed only because another writable provider
+/// in this process still holds the same database directory. The holder
+/// releases it when its last owner drops, so the caller may wait and retry.
+pub fn is_provider_reservation_busy(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<provider_reservation::ReservationError>(),
+        Some(provider_reservation::ReservationError::Busy(_))
+    )
+}
+
 /// Trait for database key
 pub trait DbKey {
     fn key_name(&self) -> &'static str;

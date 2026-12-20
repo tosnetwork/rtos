@@ -242,6 +242,9 @@ pub struct ExecuteParams {
     pub trace_callback: Option<Arc<TraceCallback>>,
     pub behavior_modifiers: Option<BehaviorModifiers>,
     pub prev_blocks_info: PrevBlocksInfo,
+    /// c7 parameter 14 built once for the block by
+    /// `SmartContractInfo::unpacked_config`; built per transaction when absent.
+    pub unpacked_config: Option<StackItem>,
 }
 
 pub struct ActionPhaseResult {

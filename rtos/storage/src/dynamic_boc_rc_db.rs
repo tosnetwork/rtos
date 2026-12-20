@@ -91,6 +91,17 @@ pub(crate) const MAX_REFCNT: u32 = u32::MAX - 1;
 
 type VisitedMap = dashmap::DashMap<UInt256, VisitedCell, ahash::RandomState>;
 
+/// Upper bound of the save-cells pool. The reference node stores cells on a
+/// single thread; a pool sized by the host's cores added hundreds of threads,
+/// each with its own stack and allocator caches, on many-core hosts.
+const MAX_SAVE_CELLS_THREADS: usize = 8;
+
+fn save_cells_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get())
+        .clamp(1, MAX_SAVE_CELLS_THREADS)
+}
+
 pub struct DynamicBocDb {
     cell_db: Arc<CellDb>,
     counters_cf_name: String,
@@ -122,6 +133,7 @@ impl DynamicBocDb {
         }
 
         let save_cells_threadpool = rayon::ThreadPoolBuilder::new()
+            .num_threads(save_cells_threads())
             .thread_name(|i| format!("save-cells-worker-{i}"))
             .stack_size(8 * 1024 * 1024)
             .panic_handler(|payload| {
@@ -1139,3 +1151,16 @@ impl std::fmt::Display for BoundedStateWriteFailure {
     }
 }
 impl std::error::Error for BoundedStateWriteFailure {}
+
+#[cfg(test)]
+mod save_cells_pool_tests {
+    use super::*;
+
+    #[test]
+    fn save_cells_pool_is_bounded_regardless_of_host_cores() {
+        let threads = save_cells_threads();
+        assert!((1..=MAX_SAVE_CELLS_THREADS).contains(&threads), "{threads}");
+        let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
+        assert_eq!(threads, cores.min(MAX_SAVE_CELLS_THREADS));
+    }
+}

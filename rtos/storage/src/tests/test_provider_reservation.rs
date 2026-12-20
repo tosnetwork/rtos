@@ -584,3 +584,18 @@ fn oversized_registered_root_is_refused_without_an_unbounded_walk() {
     assert!(child.destroy().unwrap());
     drop(parent);
 }
+
+/// The public busy predicate recognises a second writable open of a held
+/// directory, and only that: an unrelated failure is not busy, and the
+/// directory opens again once released.
+#[test]
+fn provider_busy_predicate_matches_only_a_held_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let first = writable(&path).unwrap();
+    let error = writable(&path).err().unwrap();
+    assert!(crate::db::is_provider_reservation_busy(&error));
+    assert!(!crate::db::is_provider_reservation_busy(&anyhow::anyhow!("unrelated failure")));
+    drop(first);
+    assert!(writable(&path).is_ok());
+}

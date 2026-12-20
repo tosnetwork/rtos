@@ -182,3 +182,20 @@ fn tl_object_default_eq_and_hash_follow_the_serialization() {
     let object = crate::ton::TestObject::default();
     assert!(object == crate::ton::TestObject::default());
 }
+
+/// Serialized objects are kept by their callers; their buffers carry no
+/// spare capacity from growing while writing.
+#[test]
+fn test_serialized_buffers_have_no_spare_capacity() {
+    for size in [1, 253, 3_001, 13_313] {
+        let custom = crate::ton::adnl::message::message::Custom { data: vec![7u8; size] };
+        let object = crate::ton::adnl::Message::Adnl_Message_Custom(custom.clone());
+        let boxed = serialize_boxed(&object).unwrap();
+        assert_eq!(boxed.capacity(), boxed.len(), "{size}");
+        let profiled = crate::WireProfile::Legacy.serialize(&object).unwrap();
+        assert_eq!(profiled.capacity(), profiled.len(), "{size}");
+        assert_eq!(profiled, boxed);
+        let bare = crate::serialize_bare(&custom).unwrap();
+        assert_eq!(bare.capacity(), bare.len(), "{size}");
+    }
+}

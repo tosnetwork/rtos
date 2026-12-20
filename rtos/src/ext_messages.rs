@@ -687,6 +687,12 @@ impl MessagePoolIter {
         let id = descr.val().id.clone();
         let workchain_id = descr.val().workchain_id;
         let prefix = descr.val().prefix;
+        // A slot of another shard is never yielded here; leave it, and its
+        // cleanup, to that shard's passes and to expiry instead of paying a
+        // live-map lookup for it in every collation of this shard.
+        if !self.shard.contains_prefix(workchain_id, prefix) {
+            return None;
+        }
         if let Some(keeper) = self.pool.messages.get(&id) {
             // Yield only through the keeper's canonical slot. A remove + re-add
             // leaves stale slots pointing at this (now live again) id; matching
@@ -702,9 +708,7 @@ impl MessagePoolIter {
                 map.remove(&self.seqno);
                 return None;
             }
-            if self.shard.contains_prefix(workchain_id, prefix)
-                && keeper.val().check_active(self.now)
-            {
+            if keeper.val().check_active(self.now) {
                 return Some((keeper.val().message().clone(), id));
             }
             None

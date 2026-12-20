@@ -530,10 +530,103 @@ impl OwnSigner {
     }
 }
 
+/// Signed decisions further than this many slots behind the newest decision
+/// keep only an [`Archived`] summary in memory; the journal keeps them whole.
+const RETAINED_SLOTS: u32 = 1024;
+
+/// A signed decision whose slot left the retained window: what refuses a
+/// conflicting decision for its slot, and what authenticates its journal
+/// record when its released bytes are needed again.
+struct Archived {
+    sequence: u64,
+    kind: u8,
+    hash: Option<[u8; 32]>,
+    /// Hash of the journal record, as encoded.
+    digest: [u8; 32],
+}
+
+enum Entry {
+    Full(Record),
+    Archived(Archived),
+}
+
+impl Entry {
+    fn sequence(&self) -> u64 {
+        match self {
+            Self::Full(record) => record.sequence,
+            Self::Archived(archived) => archived.sequence,
+        }
+    }
+    /// [`compatible`] with a decision of the same slot whose journal key is
+    /// `key`. Equal journal keys mean equal decisions.
+    fn compatible_with(&self, own_key: &[u8], key: &[u8], decision: &Decision) -> bool {
+        match self {
+            Self::Full(record) => compatible(&record.decision, decision),
+            Self::Archived(archived) => {
+                if archived.kind == 3 || decision.kind == 3 {
+                    return archived.kind != decision.kind || own_key == key;
+                }
+                if archived.kind == 2 || decision.kind == 2 {
+                    return archived.kind != 1 && decision.kind != 1;
+                }
+                archived.hash == decision.hash
+            }
+        }
+    }
+}
+
+/// Journal entries by slot, then journal key.
+type Entries = BTreeMap<(u32, Vec<u8>), Entry>;
+
 struct State {
     header: Header,
-    records: BTreeMap<Vec<u8>, Record>,
+    records: Entries,
+    /// Highest journal sequence; 0 for an empty journal.
+    max_sequence: u64,
+    /// Signed entries of slots below this one are archived.
+    archived_below: u32,
     poisoned: bool,
+}
+
+impl State {
+    fn new(header: Header, records: Records) -> Self {
+        let max_sequence = records.values().map(|r| r.sequence).max().unwrap_or(0);
+        let records = records
+            .into_iter()
+            .map(|(k, record)| ((record.decision.slot, k), Entry::Full(record)))
+            .collect();
+        Self { header, records, max_sequence, archived_below: 0, poisoned: false }
+    }
+    fn slot_entries(&self, slot: u32) -> impl Iterator<Item = (&Vec<u8>, &Entry)> {
+        self.records
+            .range((slot, Vec::new())..)
+            .take_while(move |((s, _), _)| *s == slot)
+            .map(|((_, k), entry)| (k, entry))
+    }
+    /// Keep only summaries of signed entries more than [`RETAINED_SLOTS`]
+    /// behind `newest_slot`. Unsigned intents stay whole.
+    fn archive_before(&mut self, newest_slot: u32) -> Result<()> {
+        let floor = newest_slot.saturating_sub(RETAINED_SLOTS);
+        if floor <= self.archived_below {
+            return Ok(());
+        }
+        for (_, entry) in
+            self.records.range_mut((self.archived_below, Vec::new())..(floor, Vec::new()))
+        {
+            if let Entry::Full(record) = entry {
+                if record.signed.is_some() {
+                    *entry = Entry::Archived(Archived {
+                        sequence: record.sequence,
+                        kind: record.decision.kind,
+                        hash: record.decision.hash,
+                        digest: *UInt256::calc_file_hash(&encode(&*record)?).as_array(),
+                    });
+                }
+            }
+        }
+        self.archived_below = floor;
+        Ok(())
+    }
 }
 
 // No public constructor or configuration enables this capability. Provisioning
@@ -689,7 +782,7 @@ impl SigningCoordinator {
     fn attach_anchor(mut self, directory: &Path) -> Result<Self> {
         let (binding, sequence) = {
             let state = self.state.lock().map_err(|_| error!("journal lock poisoned"))?;
-            let sequence = state.records.values().map(|r| r.sequence).max().unwrap_or(0);
+            let sequence = state.max_sequence;
             (*UInt256::calc_file_hash(&encode(&state.header.binding)?).as_array(), sequence)
         };
         self.anchor =
@@ -764,13 +857,13 @@ impl SigningCoordinator {
         signer: Signer,
         owner: crate::owner_lock::OwnedLock,
         header: Header,
-        records: BTreeMap<Vec<u8>, Record>,
+        records: Records,
     ) -> Result<Self> {
         let result = Self {
             db,
             identity,
             signer,
-            state: Mutex::new(State { header, records, poisoned: false }),
+            state: Mutex::new(State::new(header, records)),
             _ownership: owner,
             anchor: None,
             #[cfg(test)]
@@ -783,17 +876,25 @@ impl SigningCoordinator {
             if state.header.retired() {
                 fail!("signing generation retired");
             }
-            let mut previous = Vec::new();
+            // Entries are ordered by slot, and only decisions of one slot can
+            // conflict, so each is compared with the earlier ones of its slot.
+            let mut previous: Vec<&Decision> = Vec::new();
             let mut sequences = std::collections::BTreeSet::new();
-            for record in state.records.values() {
+            for entry in state.records.values() {
+                let Entry::Full(record) = entry else {
+                    fail!("archived journal entry at admission");
+                };
                 Self::verify_record(&result.identity, &state.header.binding, record)?;
                 if !sequences.insert(record.sequence) {
                     fail!("duplicate journal sequence");
                 }
+                if previous.first().is_some_and(|p| p.slot != record.decision.slot) {
+                    previous.clear();
+                }
                 if previous.iter().any(|p| !compatible(p, &record.decision)) {
                     fail!("conflicting durable signing intents");
                 }
-                previous.push(record.decision.clone());
+                previous.push(&record.decision);
             }
             if sequences.iter().copied().ne(1..=sequences.len() as u64) {
                 fail!("signing journal sequence gap");
@@ -898,6 +999,23 @@ impl SigningCoordinator {
         }
         Ok(())
     }
+    /// The released bytes of an archived decision, read back from the journal
+    /// and authenticated against the archived digest.
+    fn archived_bytes(&self, key: &[u8], archived: &Archived) -> Result<Vec<u8>> {
+        let value = self
+            .db
+            .storage
+            .get(key.to_vec(), None)
+            .wait_timeout(TIMEOUT)
+            .ok_or_else(|| error!("signing journal read timeout"))??
+            .ok_or_else(|| error!("archived signing journal record missing"))?;
+        if *UInt256::calc_file_hash(&value).as_array() != archived.digest {
+            fail!("archived signing journal record changed");
+        }
+        decode::<Record>(&value)?
+            .signed
+            .ok_or_else(|| error!("archived signing journal record is unsigned"))
+    }
     fn put(&self, key: Vec<u8>, value: Vec<u8>) -> Result<()> {
         if value.len() > MAX_RECORD {
             fail!("signing journal record too large");
@@ -992,24 +1110,24 @@ impl SigningCoordinator {
         let result = (|| {
             self.live(&mut state)?;
             let k = key(&decision)?;
-            if state.records.values().any(|r| !compatible(&r.decision, &decision)) {
+            let slot_key = (decision.slot, k.clone());
+            if state
+                .slot_entries(decision.slot)
+                .any(|(own_key, entry)| !entry.compatible_with(own_key, &k, &decision))
+            {
                 fail!("conflicting durable signing decision");
             }
-            if let Some(record) = state.records.get(&k) {
-                if let Some(bytes) = &record.signed {
-                    // Committed bytes are released as stored and never signed
-                    // again: a second randomized signature is another object.
-                    return Ok(bytes.clone());
-                }
+            match state.records.get(&slot_key) {
+                // Committed bytes are released as stored and never signed
+                // again: a second randomized signature is another object.
+                Some(Entry::Full(Record { signed: Some(bytes), .. })) => return Ok(bytes.clone()),
+                Some(Entry::Archived(archived)) => return self.archived_bytes(&k, archived),
+                Some(Entry::Full(_)) | None => {}
             }
-            let sequence = match state.records.get(&k) {
-                Some(r) => r.sequence,
+            let sequence = match state.records.get(&slot_key) {
+                Some(entry) => entry.sequence(),
                 None => state
-                    .records
-                    .values()
-                    .map(|r| r.sequence)
-                    .max()
-                    .unwrap_or(0)
+                    .max_sequence
                     .checked_add(1)
                     .ok_or_else(|| error!("journal sequence exhausted"))?,
             };
@@ -1026,7 +1144,8 @@ impl SigningCoordinator {
             let persisted = self.put(k.clone(), encoded_intent);
             intent_elapsed = phase_started.elapsed();
             persisted?;
-            state.records.insert(k.clone(), record.clone());
+            state.records.insert(slot_key.clone(), Entry::Full(record.clone()));
+            state.max_sequence = state.max_sequence.max(sequence);
             // The anchor covers the intent before any signature exists, and
             // refuses if a later opener fenced this coordinator.
             if let Some(anchor) = &self.anchor {
@@ -1069,7 +1188,9 @@ impl SigningCoordinator {
             let persisted = self.put(k.clone(), encoded_signed);
             signed_elapsed = phase_started.elapsed();
             persisted?;
-            state.records.insert(k, record);
+            let newest_slot = record.decision.slot;
+            state.records.insert(slot_key, Entry::Full(record));
+            state.archive_before(newest_slot)?;
             self.checkpoint("after_signed")?;
             Ok(bytes)
         })();
@@ -1132,7 +1253,14 @@ impl SigningCoordinator {
         self.verify_bootstrap(&bootstrap.own_journal)?;
         let (binding, mut records) = {
             let state = self.state.lock().map_err(|_| error!("journal lock poisoned"))?;
-            (state.header.binding.clone(), state.records.values().cloned().collect::<Vec<_>>())
+            let mut records = Vec::new();
+            for entry in state.records.values() {
+                match entry {
+                    Entry::Full(record) => records.push(record.clone()),
+                    Entry::Archived(_) => fail!("archived journal entry before recovery"),
+                }
+            }
+            (state.header.binding.clone(), records)
         };
         records.sort_by_key(|r| r.sequence);
         for record in records {
@@ -1205,14 +1333,33 @@ impl SigningCoordinator {
     }
     pub fn verify_bootstrap(&self, raw: &[(Vec<u8>, Vec<u8>)]) -> Result<()> {
         let state = self.state.lock().map_err(|_| error!("journal lock poisoned"))?;
+        // Archived entries are compared through the digest of their record.
         let mut expected = vec![(HEADER.to_vec(), encode(&state.header)?)];
-        for (k, r) in &state.records {
-            expected.push((k.clone(), encode(r)?));
+        let mut archived = BTreeMap::new();
+        for ((_, k), entry) in &state.records {
+            match entry {
+                Entry::Full(record) => expected.push((k.clone(), encode(record)?)),
+                Entry::Archived(entry) => {
+                    archived.insert(k.as_slice(), entry.digest);
+                }
+            }
         }
-        let mut raw = raw.to_vec();
-        raw.sort();
+        let mut matched_archived = 0usize;
+        let mut rest = Vec::new();
+        for (k, v) in raw {
+            match archived.get(k.as_slice()) {
+                Some(digest) => {
+                    if UInt256::calc_file_hash(v).as_array() != digest {
+                        fail!("bootstrap journal differs from admitted journal");
+                    }
+                    matched_archived = matched_archived.saturating_add(1);
+                }
+                None => rest.push((k.clone(), v.clone())),
+            }
+        }
+        rest.sort();
         expected.sort();
-        if raw != expected {
+        if rest != expected || matched_archived != archived.len() {
             fail!("bootstrap journal differs from admitted journal");
         }
         Ok(())

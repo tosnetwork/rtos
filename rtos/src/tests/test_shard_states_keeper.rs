@@ -1624,3 +1624,22 @@ async fn test_floor_adoption_crash_cuts_restart_on_the_durable_floor() -> Result
     }
     Ok(())
 }
+
+/// The state cache follows the shard client alone: older rotation and
+/// archive GC frontiers do not hold states in memory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_state_cache_boundary_follows_the_shard_client() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = TestEngine::new_db_dir(dir.path().to_str().unwrap(), None).await?;
+    assert!(ShardStatesKeeper::cache_boundary_mc_id(&engine.db).is_err());
+    engine
+        .db
+        .save_validator_state(crate::internal_db::LAST_ROTATION_MC_BLOCK, &driver_mc(1800, 7))?;
+    engine.db.save_full_node_state(crate::internal_db::ARCHIVES_GC_BLOCK, &driver_mc(1, 2))?;
+    engine
+        .db
+        .save_full_node_state(crate::internal_db::SHARD_CLIENT_MC_BLOCK, &driver_mc(1900, 8))?;
+    assert_eq!(*ShardStatesKeeper::cache_boundary_mc_id(&engine.db)?, driver_mc(1900, 8));
+    engine.db.stop_states_db().await?;
+    Ok(())
+}

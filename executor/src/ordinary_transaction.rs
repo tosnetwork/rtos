@@ -368,6 +368,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                 due_payment: account.due_payment().map_or(0, Coins::as_u128),
                 config_params,
                 prev_blocks_info: params.prev_blocks_info.clone(),
+                unpacked_config: params.unpacked_config.clone(),
                 ..Default::default()
             };
             smc_info.calc_rand_seed(params.seed_block.clone(), &account_id.get_bytestring(0));

@@ -29,7 +29,7 @@ use std::{
     io::{Cursor, Read, Write},
     sync::{
         atomic::{self, AtomicI8},
-        Arc,
+        Arc, Mutex,
     },
 };
 
@@ -44,6 +44,9 @@ bitflags::bitflags! {
     }
 }
 
+/// Governing states remembered per descriptor by its PQ verification cache.
+const PQ_VERIFIED_BY_LIMIT: usize = 4;
+
 #[derive(Default, Debug)]
 pub struct TopBlockDescrStuff {
     tbd: TopBlockDescr,
@@ -56,6 +59,12 @@ pub struct TopBlockDescrStuff {
     is_fake: bool,
     is_own: bool,
     signarutes_validation_result: AtomicI8, // 0 did not check, -1 bad, 1 good
+    /// Root hashes of the governing masterchain states that authenticated
+    /// this descriptor's PQ signatures, with whether that took the next
+    /// validator set. Verification depends only on the descriptor and that
+    /// state, and the same descriptor is checked again on every masterchain
+    /// update and collation.
+    pq_verified_by: Mutex<Vec<(UInt256, bool)>>,
     #[cfg(feature = "xp25")]
     ref_shard_blocks: Vec<(BlockIdExt, u64)>,
 }
@@ -173,6 +182,7 @@ impl TopBlockDescrStuff {
             is_fake,
             is_own,
             signarutes_validation_result: AtomicI8::new(0),
+            pq_verified_by: Mutex::new(Vec::new()),
             #[cfg(feature = "xp25")]
             ref_shard_blocks,
         })
@@ -325,6 +335,13 @@ impl TopBlockDescrStuff {
     ) -> Result<i32> {
         *res_flags = 0;
         self.validate_internal(last_mc_block_id, last_mc_state, last_mc_state, res_flags, mode)
+    }
+
+    /// Governing states remembered by the PQ verification cache, with whether
+    /// each took the next validator set.
+    #[cfg(test)]
+    pub(crate) fn pq_verified_by(&self) -> Vec<(UInt256, bool)> {
+        self.pq_verified_by.lock().map(|v| v.clone()).unwrap_or_default()
     }
 
     pub fn governing_masterchain_block_id(&self) -> Result<&BlockIdExt> {
@@ -583,11 +600,30 @@ impl TopBlockDescrStuff {
                 )?
                 .verify_final(carrier)
             };
-            Some(match check(false) {
-                Ok(verified) => verified,
-                Err(_) if mode.intersects(Mode::ALLOW_NEXT_VSET) => check(true)?,
-                Err(error) => return Err(error),
-            })
+            let governing = governing_mc_state.root_cell().repr_hash().clone();
+            let allow_next = mode.intersects(Mode::ALLOW_NEXT_VSET);
+            let cached = self
+                .pq_verified_by
+                .lock()
+                .map_err(|_| error!("PQ verification cache poisoned"))?
+                .iter()
+                .any(|(root, next)| *root == governing && (!*next || allow_next));
+            if !cached {
+                let next = match check(false) {
+                    Ok(_) => false,
+                    Err(_) if allow_next => check(true).map(|_| true)?,
+                    Err(error) => return Err(error),
+                };
+                let mut verified_by = self
+                    .pq_verified_by
+                    .lock()
+                    .map_err(|_| error!("PQ verification cache poisoned"))?;
+                if verified_by.len() >= PQ_VERIFIED_BY_LIMIT {
+                    verified_by.remove(0);
+                }
+                verified_by.push((governing, next));
+            }
+            Some(())
         } else {
             None
         };
