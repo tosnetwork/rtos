@@ -232,6 +232,7 @@ none can be the key of a deployed node.
 | File | Origin |
 |---|---|
 | `adnl/tests/data/conformance/net/fixtures/key-agreement.jsonl` | reference-client conformance vectors; every private key is the fixed pattern `0x07` repeated after the TL key prefix |
+| `adnl/tests/data/conformance/net/fixtures/public-key-domain-matrix.jsonl` | authored TL key-domain vectors from `ci/conformance/tl_domain_matrix.py`; each private key is SHA-256 of a public label (`<constructor>/<index>`), the fixed patterns zero and all-ones, or a malformed length; no network uses them |
 | `pq-consensus/src/testdata/keygen.json` | FIPS 204 public ML-DSA-44 key-generation test vector, as embedded in the reference signer test |
 | `rtos/src/full_node/finality/testdata/v2-publication-spool.json` | `public_custody` seeds of a local test validator set, generated for this fixture and recorded in it; no network uses them |
 <!-- key-fixtures:end -->
