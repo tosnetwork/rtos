@@ -718,6 +718,17 @@ pub(crate) async fn download_zerostate(
     }
 }
 
+/// One audit line per adopted governing key block, so an operator can compare
+/// every validator-set transition the walk authenticated with another reader.
+fn log_key_block_transition(governing: &BootstrapAuthority, next: &BootstrapAuthority) {
+    match next.transition_record(governing) {
+        Ok(record) => log::info!(target: "boot", "key block authority transition: {record}"),
+        Err(error) => {
+            log::warn!(target: "boot", "key block authority transition {}: {error}", next.id())
+        }
+    }
+}
+
 /// download key block proof, check it and store
 pub(crate) async fn download_and_check_key_block_proof(
     engine: &dyn EngineOperations,
@@ -731,6 +742,7 @@ pub(crate) async fn download_and_check_key_block_proof(
                     if handle.id() != block_id {
                         fail!("Cached key-block handle identity mismatch");
                     }
+                    log_key_block_transition(history, &next);
                     return Ok((handle, next));
                 }
                 Err(err) => log::warn!(target: "boot", "cached proof failed verification: {}", err),
@@ -758,6 +770,7 @@ pub(crate) async fn download_and_check_key_block_proof(
                 if handle.id() != block_id {
                     fail!("Stored key-block handle identity mismatch");
                 }
+                log_key_block_transition(history, &next);
                 return Ok((handle, next));
             }
             Err(err) => {

@@ -11,7 +11,7 @@
 use crate::{block::BlockStuff, block_proof::BlockProofStuff};
 
 #[path = "../../../tl/rtos_api/tests/common/pq_finality.rs"]
-mod pq_fixture;
+pub(crate) mod pq_fixture;
 
 #[test]
 fn test_reject_legacy_master_blocks_proof() {

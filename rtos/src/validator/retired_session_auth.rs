@@ -922,6 +922,129 @@ mod tests {
         assert!(authenticate_retired_session(&merge, &high).await.is_err());
         Ok(())
     }
+    /// A retired workchain session of the next catchain takes the next set
+    /// (fresh members with keys of their own) exactly when the governing
+    /// state schedules it, and the current set otherwise; in neither case can
+    /// the other set, or the previous set (Param32), stand in for it.
+    #[tokio::test]
+    async fn retired_workchain_session_takes_the_next_set_only_when_scheduled() -> Result<()> {
+        let full = ShardIdent::with_tagged_prefix(0, rtos_block::SHARD_FULL)?;
+        for next_since in [1100, 1101] {
+            let original = history(next_since)?;
+            let mut state = original.state.state()?.clone();
+            let mut extra = state.read_custom()?.unwrap();
+            if extra.shards().get_shard(&full)?.is_none() {
+                extra.shards.add_workchain(
+                    0,
+                    0,
+                    UInt256::from([0x41; 32]),
+                    UInt256::from([0x42; 32]),
+                )?;
+            }
+            let current = extra.config.validator_set()?;
+            // The next set: members and keys of its own.
+            let next: Vec<_> = (0..current.list().len())
+                .map(|index| {
+                    let store = rtos_pq_consensus::ConsensusKeyStore::from_seed(
+                        &[0x9a ^ index as u8; 32],
+                        0,
+                    )
+                    .unwrap();
+                    rtos_block::ValidatorDescr::with_pq_params(
+                        UInt256::from([0xa0 + index as u8; 32]),
+                        store.consensus_key().clone(),
+                        1,
+                        UInt256::from([0xb0 + index as u8; 32]),
+                    )
+                })
+                .collect();
+            let next = ValidatorSet::with_cc_seqno(next_since, u32::MAX, current.main(), 0, next)?;
+            extra.config.set_config(rtos_block::ConfigParamEnum::ConfigParam36(
+                rtos_block::ConfigParam36 { next_validators: next },
+            ))?;
+            // The outgoing committee, kept only as history.
+            let previous: Vec<_> = (0..current.list().len())
+                .map(|index| {
+                    let store = rtos_pq_consensus::ConsensusKeyStore::from_seed(
+                        &[0x5c ^ index as u8; 32],
+                        0,
+                    )
+                    .unwrap();
+                    rtos_block::ValidatorDescr::with_pq_params(
+                        UInt256::from([0xc0 + index as u8; 32]),
+                        store.consensus_key().clone(),
+                        1,
+                        UInt256::from([0xd0 + index as u8; 32]),
+                    )
+                })
+                .collect();
+            extra.config.set_config(rtos_block::ConfigParamEnum::ConfigParam32(
+                rtos_block::ConfigParam32 {
+                    prev_validators: ValidatorSet::with_cc_seqno(
+                        0,
+                        1000,
+                        current.main(),
+                        0,
+                        previous,
+                    )?,
+                },
+            ))?;
+            state.write_custom(Some(&extra))?;
+            let engine = pinned(state)?;
+            let cc = engine.state.shard_state_extra()?.shards().calc_shard_cc_seqno(&full)?;
+            let scheduled = next_since == 1100;
+            for observer in [false, true] {
+                let now = locator_for_shard(&engine, cc, false, observer, full.clone())?;
+                authenticate_retired_session(&engine, &now).await?;
+                let wrong_now = locator_for_shard(&engine, cc, true, observer, full.clone())?;
+                assert!(authenticate_retired_session(&engine, &wrong_now).await.is_err());
+                let next = locator_for_shard(&engine, cc + 1, true, observer, full.clone())?;
+                let held = locator_for_shard(&engine, cc + 1, false, observer, full.clone())?;
+                let next_result = authenticate_retired_session(&engine, &next).await;
+                let held_result = authenticate_retired_session(&engine, &held).await;
+                assert_eq!(next_result.is_ok(), scheduled, "{next_since}: {next_result:?}");
+                assert_eq!(held_result.is_ok(), !scheduled, "{next_since}: {held_result:?}");
+                for beyond in [cc + 2, cc.wrapping_sub(1)] {
+                    for use_next in [false, true] {
+                        if let Ok(record) =
+                            locator_for_shard(&engine, beyond, use_next, observer, full.clone())
+                        {
+                            assert!(authenticate_retired_session(&engine, &record).await.is_err());
+                        }
+                    }
+                }
+            }
+            // A session the previous set would run is never recovered.
+            let config = engine.state.config_params()?;
+            let previous = config.prev_validator_set()?;
+            for catchain in [cc, cc + 1] {
+                let subset =
+                    try_calc_subset_for_workchain_standard(&previous, config, &full, catchain)?
+                        .unwrap();
+                let runtime = AuthenticatedSessionRuntime::from_authenticated_config(
+                    SessionNetworkPin {
+                        global_id: engine.state.state()?.global_id(),
+                        zerostate: engine.pin.clone(),
+                    },
+                    config,
+                    SessionCoordinates {
+                        shard: &full,
+                        catchain_seqno: catchain,
+                        vertical_seqno: 0,
+                        last_key_block_seqno: 0,
+                        new_catchain_ids: false,
+                    },
+                    subset.validators.clone(),
+                    subset.validators[0].adnl_addr()?,
+                )?
+                .bind_recovery_anchor(engine.pin.clone())?;
+                let record = recovery_record_of(&engine, &runtime, &engine.state)?;
+                let error = authenticate_retired_session(&engine, &record).await.unwrap_err();
+                assert!(!error.to_string().is_empty());
+            }
+        }
+        Ok(())
+    }
     #[tokio::test]
     async fn retired_session_auth_receipt_freezes_historical_runtime_options() -> Result<()> {
         let original = history(1100)?;
