@@ -1065,7 +1065,7 @@ fn build_native_merkle_proof(child: &Cell) -> Cell {
     data.push(0x80);
     let lm = child.level_mask().mask() >> 1;
     let raw = Cell::build_data(&data, CellType::MerkleProof, lm, 1, None).unwrap();
-    Cell::with_data_and_refs(&raw, false, &[child.clone()], None, None).unwrap()
+    Cell::with_data_and_refs(&raw, false, std::slice::from_ref(child), None, None).unwrap()
 }
 
 #[test]
