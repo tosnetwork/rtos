@@ -1045,10 +1045,7 @@ pub async fn destroy_rocks_db(path: &str, name: &str) -> rtos_block::Result<()> 
 }
 
 fn retryable_destroy_error(error: &anyhow::Error) -> bool {
-    if matches!(
-        error.downcast_ref::<super::provider_reservation::ReservationError>(),
-        Some(super::provider_reservation::ReservationError::Busy(_))
-    ) {
+    if super::is_provider_reservation_busy(error) {
         return true;
     }
     let Some(native) = error.downcast_ref::<rocksdb::Error>() else {
