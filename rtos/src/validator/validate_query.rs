@@ -7353,10 +7353,13 @@ impl ValidateQuery {
         self.compute_next_state(&mut base, &mc_data).await?;
         self.unpack_prev_state(&mut base)?;
         self.unpack_next_state(&mut base, &mc_data)?;
+        // Built once for all transactions of the block, as the reference
+        // validator's compute phase configuration does.
         base.prev_blocks_info = PrevBlocksInfo::Raw(
             mc_data.last_mc_block_id(),
             mc_data.mc_state_extra.prev_blocks.clone(),
-        );
+        )
+        .resolve();
         Self::load_block_data(&mut base)?;
         Ok((base, mc_data))
     }

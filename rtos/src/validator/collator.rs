@@ -59,7 +59,10 @@ use rtos_executor::{
     BlockchainConfig, ExecuteParams, OrdinaryTransactionExecutor, TickTockTransactionExecutor,
     TransactionExecutor,
 };
-use rtos_vm::smart_contract_info::PrevBlocksInfo;
+use rtos_vm::{
+    smart_contract_info::{PrevBlocksInfo, SmartContractInfo},
+    stack::StackItem,
+};
 use std::{
     cmp::{max, min},
     collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
@@ -868,7 +871,10 @@ struct ExecutionManager {
     debug: bool,
     lt_compatible: bool,
     config: BlockchainConfig,
+    // c7 parameters 13 and 14 are the same for every transaction of the
+    // block, so they are built once, as the reference collator does.
     prev_blocks_info: PrevBlocksInfo,
+    unpacked_config: StackItem,
     engine: Arc<dyn EngineOperations>,
     cancel_ext: tokio_util::sync::CancellationToken,
     stop_flag: tokio_util::sync::CancellationToken,
@@ -891,6 +897,7 @@ impl ExecutionManager {
     ) -> Result<Self> {
         log::trace!("{}: ExecutionManager::new", collated_block_descr);
         let (wait_tr, receive_tr) = Wait::new();
+        let unpacked_config = SmartContractInfo::unpacked_config(config.raw_config(), gen_utime);
         Ok(Self {
             changed_accounts: BTreeMap::new(),
             receive_tr,
@@ -910,7 +917,9 @@ impl ExecutionManager {
             prev_blocks_info: PrevBlocksInfo::Raw(
                 mc_data.last_mc_block_id(),
                 mc_data.state.shard_state_extra()?.prev_blocks.clone(),
-            ),
+            )
+            .resolve(),
+            unpacked_config,
             engine,
             cancel_ext,
             stop_flag,
@@ -1002,6 +1011,7 @@ impl ExecutionManager {
         let max_lt = self.max_lt.clone();
         let libraries = self.libraries.clone().inner();
         let prev_blocks_info = self.prev_blocks_info.clone();
+        let unpacked_config = self.unpacked_config.clone();
         let (sender, mut receiver) =
             tokio::sync::mpsc::unbounded_channel::<(Arc<AsyncMessage>, Option<MsgMetadata>)>();
         let engine = self.engine.clone();
@@ -1105,6 +1115,7 @@ impl ExecutionManager {
                     seed_block: seed_block.clone(),
                     debug,
                     prev_blocks_info: prev_blocks_info.clone(),
+                    unpacked_config: Some(unpacked_config.clone()),
                     ..ExecuteParams::default()
                 };
                 let new_msg1 = new_msg.clone();
