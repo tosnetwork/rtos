@@ -10,6 +10,8 @@
 # Documentation
 README.md
 *.md
+# Shipped in the image documentation directory.
+!THIRD_PARTY_NOTICES.md
 
 # Target directory (we build in container)
 target/
