@@ -7,7 +7,11 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 mod default;
+mod proven_elector;
 mod traits;
 
 pub use default::DefaultElectionsProvider;
+pub use proven_elector::{
+    LocalGetMethod, ProvenContractProvider, reference_stack_text, run_get_method_locally,
+};
 pub use traits::*;
