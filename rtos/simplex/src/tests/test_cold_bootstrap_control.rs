@@ -8,9 +8,14 @@ use rtos_block::{BlockIdExt, ShardIdent};
 fn fixture(control: &Path, slot: u32) -> (SessionDescription, Bootstrap, RawCandidateId, Vec<u8>) {
     let description = crate::authenticated_fixture::description(true);
     let runtime = description.authenticated_runtime().unwrap();
-    let data =
-        b"scope-only block bytes; consensus authentication is a separate caller gate".to_vec();
-    let collated = b"scope-only collated bytes".to_vec();
+    // Simplex accepts only compressed candidates over BOC data.
+    let (data_boc, collated_boc) = (
+        crate::tests::candidate_fixture::bytes_boc(
+            b"scope-only block bytes; consensus authentication is a separate caller gate",
+        ),
+        crate::tests::candidate_fixture::bytes_boc(b"scope-only collated bytes"),
+    );
+    let (data, collated) = crate::tests::candidate_fixture::decoded(&data_boc, &collated_boc);
     let block = BlockIdExt::with_params(
         ShardIdent::masterchain(),
         1,
@@ -27,18 +32,16 @@ fn fixture(control: &Path, slot: u32) -> (SessionDescription, Bootstrap, RawCand
         slot: SlotIndex::new(slot),
         hash: UInt256::calc_file_hash(&rtos_api::serialize_boxed(&metadata).unwrap()),
     };
-    let inner = rtos_api::ton::validator_session::candidate::Candidate {
-        src: UInt256::default(),
-        round: 1,
-        root_hash: block.root_hash().clone(),
-        data,
-        collated_data: collated,
-    }
-    .into_boxed();
+    let inner = crate::tests::candidate_fixture::compressed_candidate(
+        1,
+        block.root_hash().clone(),
+        &data_boc,
+        &collated_boc,
+    );
     let payload = rtos_api::serialize_boxed(
         &rtos_api::ton::consensus::candidatedata::Block {
             slot: slot as i32,
-            candidate: rtos_api::serialize_boxed(&inner).unwrap(),
+            candidate: inner,
             parent: rtos_api::ton::consensus::CandidateParent::Consensus_CandidateWithoutParents,
             signature: vec![],
         }

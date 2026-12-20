@@ -95,6 +95,8 @@ pub use transport::{
 };
 mod plumtree;
 mod privacy;
+#[cfg(feature = "wire-fault-injection")]
+pub use broadcast::wire_faults::{TwostepFecFault, TwostepFecFaultSent};
 use broadcast::{
     BroadcastData, BroadcastFecProtocol, BroadcastId, BroadcastProtocol, BroadcastRecvContext,
     BroadcastSendContext, BroadcastSendMethod, BroadcastSimpleProtocol,
@@ -226,6 +228,13 @@ pub type PrivateOverlayShortId = KeyId;
 pub trait BroadcastCheck: Send + Sync {
     fn on_send(&self, src: &Arc<KeyId>, payload_size: usize) -> Result<()>;
     fn on_recv(&self, src: &Arc<KeyId>, extra: Option<&[u8]>) -> Result<()>;
+    /// The largest payload a received broadcast may carry or declare: the
+    /// authorized-key size of C++ `OverlayPrivacyRules`, which refuses a
+    /// larger two-step broadcast before it allocates anything for it.
+    /// `None` leaves only the transport and FEC receive budgets.
+    fn max_recv_size(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Overlay utilities
@@ -1208,6 +1217,25 @@ impl Overlay {
             OverlayNodeInfo::V1(node)
         };
         Ok(node)
+    }
+
+    /// Size limit of received broadcasts set by the private overlay's check.
+    pub(crate) fn max_recv_broadcast_size(&self) -> Option<u32> {
+        match &self.overlay_type {
+            OverlayType::Private { bcast_check: Some(check), .. } => check.max_recv_size(),
+            _ => None,
+        }
+    }
+
+    /// The fixed member count of a private overlay, this node included (C++
+    /// `OverlayImpl::persistent_node_count`); `None` for other overlays.
+    pub(crate) fn persistent_member_count(&self) -> Option<usize> {
+        let OverlayType::Private { key, .. } = &self.overlay_type else {
+            return None;
+        };
+        let members = self.private_members.get()?;
+        let local = usize::from(!members.contains(key.id()));
+        members.len().checked_add(local)
     }
 
     fn overlay_key(&self) -> Option<&Arc<dyn KeyOption>> {
@@ -2501,6 +2529,34 @@ impl OverlayNode {
         } else {
             BroadcastTwostepSimpleProtocol::for_send(reliable, extra).send(ctx).await
         }
+    }
+
+    /// Test-only: one crafted two-step FEC broadcast of `data` carrying
+    /// `fault`, signed as `src_key` and sent to every first-hop relay.
+    #[cfg(feature = "wire-fault-injection")]
+    pub async fn broadcast_twostep_fec_fault(
+        &self,
+        overlay_id: &Arc<OverlayShortId>,
+        data: &TaggedByteSlice<'_>,
+        src_key: Option<&Arc<dyn KeyOption>>,
+        extra: Vec<u8>,
+        fault: TwostepFecFault,
+    ) -> Result<TwostepFecFaultSent> {
+        let overlay =
+            self.get_overlay(overlay_id, "Trying crafted two-step broadcast to unknown overlay")?;
+        let _lease = overlay.tasks.enter()?;
+        let src_key = self.calc_src_key_for_broadcast(&overlay, src_key);
+        let ctx = BroadcastSendContext {
+            certificate: overlay
+                .local_certificate(src_key.id())
+                .map_or(OverlayCertificateTl::Overlay_EmptyCertificate, |cert| cert.to_tl()),
+            data,
+            flags: 0,
+            overlay: &overlay,
+            src_key,
+            src_adnl_key_id: overlay.overlay_key().unwrap_or(&self.node_key).id(),
+        };
+        broadcast::wire_faults::send_twostep_fec_fault(&ctx, extra, fault).await
     }
 
     /// Calculate overlay ID for public overlay

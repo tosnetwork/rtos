@@ -572,6 +572,15 @@
       "execution": "unintegrated"
     },
     {
+      "id": "wire-fault-matrix-mixed",
+      "driver": "wire_fault_fixture.py",
+      "scope": "2 C++ / 2 Rust, 20/30/25/15 weights, Rust member 3 sends defective broadcasts in its own slots (wire-fault-injection test feature only): corrupted, misdimensioned, oversized and negative-size two-step FEC broadcasts and compressed candidates with out-of-limit or negative declared sizes, LZ4 and second-carrier decompression bombs, size mismatches, truncated, non-BOC, oversized, unknown-algorithm and uncompressed data. Each refused by both C++ nodes and the honest Rust member with the same check, never certified, controls received and notarized, peak memory bounded and authenticated finality resumed. Run via mixed_matrix.py with testnet-v17-wire-fault-matrix.json",
+      "depends_on": [
+        "matrix4-cpp2"
+      ],
+      "execution": "unintegrated"
+    },
+    {
       "id": "isolated-admission-mixed",
       "driver": "isolated_admission_fixture.py",
       "scope": "2 C++ / 2 Rust, 20/30/25/15 weights: Rust member 3 restarted beside a planted isolated signing schedule under the isolated test build and the default production build refuses to choose a signer, signs no authenticated final certificate while the other three keep finality, and is re-admitted with custody once the profile is moved away. Run via mixed_matrix.py with testnet-v17-isolated-admission.json and --production-rust-node",
