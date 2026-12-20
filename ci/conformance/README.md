@@ -27,6 +27,22 @@ process error, or a change to source, inputs or tested binaries during the run.
 The summary records commits, input/binary digests and every family command.
 `--skip-build` explicitly uses existing binaries and records that limitation.
 
+The `constructor-domain-matrix` tl family and the `public-key-domain-matrix`
+net family come from `tl_domain_matrix.py`. It reads the reference
+`tos_api.tl` and `lite_api.tl` and checks each computed constructor id against
+the generated C++ headers. It then builds an instance of every combinator,
+once with all conditional fields absent and once with all present. Each
+instance must be accepted and stored again with identical bytes. It must be
+rejected when read as the other kind, in the other schema, with one byte
+missing or with four trailing bytes. The key family binds every public key
+constructor to its short id, serialized form and ADNL text, and every private
+key to the public key it derives. Its negatives give truncated, padded,
+private and unrelated constructors where a public key is expected.
+`tl_domain_gaps.json` lists the reference combinators that the target does
+not decode, each marked network or local; these get no contexts.
+`test_tl_domain_matrix.py` requires the family and the list together to cover
+both reference schemas.
+
 The `local-network-blocks` txn family replays real transactions of the local
 TOS network. `local_network_txn_capture.py` downloads a window of masterchain
 blocks with the native lite-client, which checks each body against its id,
