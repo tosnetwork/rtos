@@ -49,7 +49,10 @@ use crate::{
     BlockPayloadPtr,
 };
 use rtos_block::{BlockIdExt, UInt256};
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::SystemTime,
+};
 #[cfg(test)]
 std::thread_local! {
     static RECEIVED_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -67,6 +70,15 @@ pub(crate) const EMPTY_CHAIN_WARN_DEPTH: u32 = 10_000;
 /// Defense-in-depth bound against corrupted / self-referential parent
 /// metadata while still allowing very deep (but finite) empty tails.
 pub(crate) const MAX_CHAIN_DEPTH: u32 = 100_000;
+
+/// Finalized slots whose received candidates stay in memory, as the reference
+/// candidate resolver keeps them (`DEFAULT_CANDIDATE_RETENTION_SLOTS`).
+///
+/// Older candidates are finalized and accepted; every parent walk stops at a
+/// finalized ancestor well inside this window, and the persisted payloads
+/// still answer late peer requests. Without the bound every candidate body of
+/// the session stayed resident, a linear heap growth.
+pub(crate) const CANDIDATE_RETENTION_SLOTS: u32 = 4096;
 
 /// Outcome of resolving a candidate's parent-chain tip. See
 /// [`CandidateBook::resolve_parent_tip`].
@@ -100,6 +112,10 @@ pub(crate) struct CandidateBook {
     /// `session_processor.rs::blocks` field.
     received_candidates: HashMap<RawCandidateId, ReceivedCandidate>,
 
+    /// Ids of `received_candidates` by slot, so the retention bound drops
+    /// whole old slots without scanning the map.
+    received_by_slot: BTreeMap<SlotIndex, Vec<RawCandidateId>>,
+
     /// Serialized `CandidateData` TL bytes cached at ingress so the
     /// `RequestCandidate` query fallback can answer without
     /// re-serializing. Populated in `on_candidate_received` and read by
@@ -124,6 +140,7 @@ impl CandidateBook {
     pub(crate) fn new() -> Self {
         Self {
             received_candidates: HashMap::new(),
+            received_by_slot: BTreeMap::new(),
             candidate_data_cache: HashMap::new(),
             seen_broadcast_candidates: HashMap::new(),
         }
@@ -201,7 +218,26 @@ impl CandidateBook {
         id: RawCandidateId,
         record: ReceivedCandidate,
     ) -> Option<ReceivedCandidate> {
-        self.received_candidates.insert(id, record)
+        let slot = id.slot;
+        let previous = self.received_candidates.insert(id.clone(), record);
+        if previous.is_none() {
+            self.received_by_slot.entry(slot).or_default().push(id);
+        }
+        previous
+    }
+
+    /// Drop the received candidates of every slot before `first_retained_slot`
+    /// and return how many were dropped.
+    pub(crate) fn prune_received_below(&mut self, first_retained_slot: SlotIndex) -> usize {
+        let retained = self.received_by_slot.split_off(&first_retained_slot);
+        let dropped = std::mem::replace(&mut self.received_by_slot, retained);
+        let mut count = 0usize;
+        for id in dropped.into_values().flatten() {
+            if self.received_candidates.remove(&id).is_some() {
+                count = count.saturating_add(1);
+            }
+        }
+        count
     }
 }
 
@@ -350,8 +386,8 @@ impl CandidateBook {
     /// remain. Used by `cleanup_old_candidates` to garbage-collect state
     /// for finalized slots.
     ///
-    /// `received_candidates` is intentionally NOT pruned here yet: a
-    /// finalized-stub-safe GC for that map is a separate follow-up.
+    /// `received_candidates` is bounded separately and later, by
+    /// [`Self::prune_received_below`] with [`CANDIDATE_RETENTION_SLOTS`].
     pub(crate) fn prune_below(&mut self, up_to_slot: SlotIndex) {
         self.candidate_data_cache.retain(|id, _| id.slot >= up_to_slot);
         self.seen_broadcast_candidates.retain(|slot, _| *slot >= up_to_slot);
@@ -431,11 +467,20 @@ pub(crate) struct ReceivedCandidate {
 #[cfg(test)]
 impl CandidateBook {
     /// Retain only the received candidates for which `f` returns `true`.
-    /// Mirrors `HashMap::retain`; the finalized-stub-safe production GC for
-    /// `received_candidates` is a separate follow-up, so this is currently
-    /// exercised only by tests.
+    /// Mirrors `HashMap::retain`; production bounds the map by slot through
+    /// `prune_received_below`, so this is exercised only by tests.
     fn retain_received(&mut self, f: impl FnMut(&RawCandidateId, &mut ReceivedCandidate) -> bool) {
         self.received_candidates.retain(f);
+        let received = &self.received_candidates;
+        self.received_by_slot.retain(|_, ids| {
+            ids.retain(|id| received.contains_key(id));
+            !ids.is_empty()
+        });
+    }
+
+    /// Number of slots indexed for the retention bound.
+    pub(crate) fn received_slot_count(&self) -> usize {
+        self.received_by_slot.len()
     }
 
     /// Whether cached serialized `CandidateData` bytes are present for this id.

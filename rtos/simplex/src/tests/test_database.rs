@@ -388,6 +388,65 @@ fn test_load_multiple_notar_certs() {
     db.mark_for_destroy();
 }
 
+/// Notar certificates are found by candidate id through an index: saves are
+/// found without a scan, rows of an earlier process are indexed by a single
+/// scan, and later misses (absent ids, other kinds) never scan again.
+#[test]
+fn test_notar_cert_lookup_by_id_uses_the_index() {
+    let db_root = create_test_db_root("test_notar_cert_lookup_by_id_uses_the_index");
+    let shard = create_test_shard();
+    let session_id = create_test_session_id(0x5C);
+    let storage_id = session_id.to_hex_string();
+    let db_path = make_test_db_path(&db_root, &shard, 1, &session_id);
+    let timeout = Duration::from_secs(5);
+    let scans = |db: &SimplexDb| db.notar_index_scans.load(std::sync::atomic::Ordering::SeqCst);
+    let ids: Vec<_> = (0..3).map(|slot| create_candidate_id(slot, 0x40 + slot as u8)).collect();
+    let final_id = create_candidate_id(9, 0x99);
+    {
+        let db = SimplexDb::open(&db_path, &storage_id).unwrap();
+        // Empty database: one scan answers the miss and completes the index.
+        assert!(db.load_notar_cert_by_id(&ids[0], timeout).unwrap().is_none());
+        assert_eq!(scans(&db), 1);
+        for (slot, id) in ids.iter().enumerate() {
+            db.save_notar_cert(id, &create_notar_cert(slot as u32, &id.hash, 3)).unwrap();
+        }
+        db.save_final_cert(&final_id, &create_final_cert(9, &final_id.hash, 3)).unwrap();
+        db.sync(Some(timeout)).unwrap();
+        for id in &ids {
+            let record = db.load_notar_cert_by_id(id, timeout).unwrap().unwrap();
+            assert_eq!(record.candidate_id, *id);
+            assert!(!record.notar_cert_bytes.is_empty());
+        }
+        // A final certificate is not a notar certificate, and an unknown id is absent.
+        assert!(db.load_notar_cert_by_id(&final_id, timeout).unwrap().is_none());
+        assert!(db
+            .load_notar_cert_by_id(&create_candidate_id(1, 0x77), timeout)
+            .unwrap()
+            .is_none());
+        assert_eq!(scans(&db), 1, "saved certificates are found without scanning");
+    }
+    // A new process indexes the stored rows once, then answers misses directly.
+    let db = SimplexDb::open(&db_path, &storage_id).unwrap();
+    assert_eq!(db.load_notar_cert_by_id(&ids[2], timeout).unwrap().unwrap().candidate_id, ids[2]);
+    assert_eq!(scans(&db), 1);
+    for _ in 0..3 {
+        assert!(db
+            .load_notar_cert_by_id(&create_candidate_id(5, 0x55), timeout)
+            .unwrap()
+            .is_none());
+    }
+    assert_eq!(db.load_notar_cert_by_id(&ids[0], timeout).unwrap().unwrap().candidate_id, ids[0]);
+    assert_eq!(scans(&db), 1);
+    // The answers equal the full-table listing.
+    let listed = db.load_notar_certs().unwrap();
+    assert_eq!(listed.len(), ids.len());
+    for record in listed {
+        let indexed = db.load_notar_cert_by_id(&record.candidate_id, timeout).unwrap().unwrap();
+        assert_eq!(indexed.notar_cert_bytes, record.notar_cert_bytes);
+    }
+    db.mark_for_destroy();
+}
+
 #[test]
 fn test_save_and_load_final_cert() {
     let (_db_root, db) = create_test_db("test_save_and_load_final_cert");

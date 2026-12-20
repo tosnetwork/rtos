@@ -1633,6 +1633,7 @@ impl Collator {
         let mut empty_attempt = 0;
         let mut error_attempt = 0;
         let mut duration;
+        let mut duration_us: u128;
         // inside the loop try to collate new block
         let (collate_result, exec_manager) = loop {
             let attempt_started = Instant::now();
@@ -1664,7 +1665,8 @@ impl Collator {
             // load messages and process them to produce block candidate
             let result =
                 self.do_collate(&mc_data, &prev_data, &mut collator_data, prev_blocks_info).await;
-            duration = attempt_started.elapsed().as_millis() as u32;
+            duration_us = attempt_started.elapsed().as_micros();
+            duration = u32::try_from(duration_us / 1000).unwrap_or(u32::MAX);
             match result {
                 Err(err) => {
                     log::warn!(
@@ -1716,12 +1718,13 @@ impl Collator {
         if let CollateResult::Ok { candidate, .. } = &collate_result {
             log::info!(
                 "{}: ASYNC COLLATED SIZE: {} ESTIMATEED SIZE: {} \
-                GAS: {} TIME: {}ms GAS_RATE: {} TRANS: {}ms ID: {}",
+                GAS: {} TIME: {}.{:03}ms GAS_RATE: {} TRANS: {}ms ID: {}",
                 self.collated_block_descr,
                 candidate.data.len(),
                 estimate_size,
                 collator_data.block_limit_status.gas_used(),
-                duration,
+                duration_us / 1000,
+                duration_us % 1000,
                 ratio,
                 exec_manager.total_trans_duration.load(Ordering::Relaxed) / 1000,
                 candidate.block_id,
