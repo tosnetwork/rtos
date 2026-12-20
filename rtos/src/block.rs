@@ -638,7 +638,7 @@ async fn build_zs_config_proof(
         let _ = cfg.prev_validator_set_present()?;
         let _ = cfg.next_validator_set_present()?;
 
-        Ok(MerkleProof::create_by_usage_tree_keeping_leaves(&zs_root, &usage)?.write_to_bytes()?)
+        MerkleProof::create_by_usage_tree_keeping_leaves(zs_root, &usage)?.write_to_bytes()
     })
     .await?
 }

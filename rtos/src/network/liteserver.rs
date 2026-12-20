@@ -1848,7 +1848,7 @@ impl LiteServerQuerySubscriber {
             Ok(DispatchQueueInfo {
                 mode,
                 id,
-                account_dispatch_queues: accounts.into(),
+                account_dispatch_queues: accounts,
                 complete: complete.into(),
                 proof,
             })
