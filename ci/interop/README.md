@@ -1009,6 +1009,18 @@ which changes only ConfigParams 9, 10 and 11, so `--config-change` can switch
 ConfigParam 25 under the network's own prices. Both profiles admit
 `--deploy-roundtrip` and run the two-way candidate validation matrix above.
 
+`--config-change capabilities` switches the network's version profile itself.
+It makes a critical proposal, because ConfigParam 8 is listed in ConfigParam
+10. The proposal keeps global version 17 and clears the version-reporting
+capability (0x1ee becomes 0x1e6). Both native members vote for it.
+
+After the follow-up traffic, the fixture reads every masterchain header from
+the proposal onwards. Each header up to the key block that installs the value
+must carry the creator's software version, and every later header must omit
+it. The fixture refuses the run otherwise, so an implementation that keeps
+reporting, or stops early, fails the run. Plain `--config-change` is the
+ConfigParam 25 change, as before.
+
 ### Target-contract corpus
 
 The local network deploys none of the pool, Agent Account, Task Escrow or
