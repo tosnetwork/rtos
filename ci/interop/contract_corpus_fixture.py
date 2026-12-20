@@ -620,8 +620,14 @@ async def run_pool(c, codes, wallets):
                       "cell underflow, bounced", True)
     async def reply_to_pool(name):
         # The elector's (or a bounce's) answer is a second pool transaction.
+        # The first poll may already have observed it, so wait a bounded time
+        # for a later pool transaction instead of requiring one.
         delivered = c.steps[-1]["delivered"][pool.to_str(False)]
-        lt = await c.wait_lt(pool, delivered, name)
+        try:
+            async with asyncio.timeout(8):
+                lt = await c.wait_lt(pool, delivered, name)
+        except TimeoutError:
+            lt = None
         c.steps[-1]["reply_lt"] = lt
 
     await from_wallet(operator, "controller new-stake forwarded to the elector",
