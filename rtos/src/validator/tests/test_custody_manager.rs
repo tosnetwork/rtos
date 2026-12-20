@@ -945,6 +945,17 @@ async fn an_isolated_signing_profile_never_chooses_the_signer() -> Result<()> {
                 .is_none_or(|e| !e.contains(BESIDE_CUSTODY) && !e.contains(NEEDS_BUILD)),
             "a profile of another role or root refused the validator: {outcome:?}"
         );
+        // The schedule names validator successors only: an observer beside it
+        // is admitted as the plain observer it is.
+        let root = tempfile::tempdir()?;
+        plant_isolated_profile(root.path(), &validator, true)?;
+        let outcome = create(root.path(), observer.clone(), &outside.transport, None);
+        anyhow::ensure!(
+            outcome
+                .as_deref()
+                .is_none_or(|e| !e.contains(BESIDE_CUSTODY) && !e.contains(NEEDS_BUILD)),
+            "the validator schedule reached an observer: {outcome:?}"
+        );
     }
 
     // 3. Without the isolated capability the profile is refused outright: a
