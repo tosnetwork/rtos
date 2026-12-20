@@ -5232,3 +5232,7 @@ impl Drop for AdnlStartupGuard {
 #[cfg(test)]
 #[path = "node_shutdown_tests.rs"]
 mod shutdown_tests;
+
+#[cfg(test)]
+#[path = "node_packet_signature_tests.rs"]
+mod packet_signature_tests;
