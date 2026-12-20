@@ -880,13 +880,26 @@ struct ExecutionManager {
     stop_flag: tokio_util::sync::CancellationToken,
 }
 
-/// Whether the configuration contract's data differs from the configuration
-/// in the state. The contract runs in every masterchain block, so its data is
-/// almost always that configuration, which is already accepted; keeping it is
-/// also what the reference collator does when it rejects contract data. Only
-/// a changed configuration needs the full validity check.
-pub(crate) fn config_changed(old_config: &ConfigParams, new_config: &ConfigParams) -> bool {
-    new_config.root().map(Cell::repr_hash) != old_config.root().map(Cell::repr_hash)
+/// Root hash of the last configuration [`config_data_valid`] accepted.
+static LAST_VALID_CONFIG: std::sync::Mutex<Option<UInt256>> = std::sync::Mutex::new(None);
+
+/// `valid_config_data(true, None)`, remembering the last configuration found
+/// valid. The configuration contract runs in every masterchain block, so its
+/// data is almost always the configuration checked the block before; the
+/// result depends on that data only. An invalid configuration is checked,
+/// and refused, every time.
+pub(crate) fn config_data_valid(config: &ConfigParams) -> Result<bool> {
+    let root = config.root().map(|root| root.repr_hash().clone());
+    if root.is_some() && LAST_VALID_CONFIG.lock().map(|last| *last == root).unwrap_or(false) {
+        return Ok(true);
+    }
+    let valid = config.valid_config_data(true, None)?;
+    if valid && root.is_some() {
+        if let Ok(mut last) = LAST_VALID_CONFIG.lock() {
+            *last = root;
+        }
+    }
+    Ok(valid)
 }
 
 impl ExecutionManager {
@@ -4725,9 +4738,7 @@ impl Collator {
         let state_extra = prev_data.state().shard_state_extra()?;
         let old_config = state_extra.config();
         let (config, is_key_block) = if let Some(new_config) = new_config_opt {
-            if config_changed(old_config, &new_config)
-                && !new_config.valid_config_data(true, None)?
-            {
+            if !config_data_valid(&new_config)? {
                 fail!(
                     "configuration smart contract {:x} \
                     contains an invalid configuration in its data",

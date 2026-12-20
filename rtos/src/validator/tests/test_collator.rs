@@ -125,26 +125,18 @@ async fn test_collator_runs_contracts_without_vm_trace() {
 }
 
 #[test]
-fn test_config_changed_compares_configuration_roots() {
-    let mut old_config = ConfigParams::default();
-    old_config
+fn test_config_data_valid_never_remembers_an_invalid_configuration() {
+    let mut config = ConfigParams::default();
+    config
         .set_config(rtos_block::ConfigParamEnum::ConfigParam0(rtos_block::ConfigParam0 {
             config_addr: AccountId::from([1; 32]),
         }))
         .unwrap();
-    // The configuration contract kept the configuration in the state.
-    assert!(!config_changed(&old_config, &old_config.clone()));
-
-    // Any edit is a changed configuration and gets the full validity check.
-    let mut new_config = old_config.clone();
-    new_config
-        .set_config(rtos_block::ConfigParamEnum::ConfigParam0(rtos_block::ConfigParam0 {
-            config_addr: AccountId::from([2; 32]),
-        }))
-        .unwrap();
-    assert!(config_changed(&old_config, &new_config));
-    assert!(config_changed(&ConfigParams::default(), &old_config));
-    assert!(config_changed(&old_config, &ConfigParams::default()));
+    // Not a complete configuration: refused on every check, not only the first.
+    assert!(!config.valid_config_data(true, None).unwrap());
+    assert!(!config_data_valid(&config).unwrap());
+    assert!(!config_data_valid(&config).unwrap());
+    assert!(!config_data_valid(&ConfigParams::default()).unwrap());
 }
 
 #[tokio::test(start_paused = true)]
