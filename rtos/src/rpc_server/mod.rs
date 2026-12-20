@@ -925,9 +925,30 @@ pub(crate) enum ApiError {
     InvalidParam(String),
     #[error("{0}")]
     ContractKindUnsupported(String),
+    /// A lite-server query the method made failed, worded as the reference
+    /// words it: `<method>: [Error : <code> : <message>]`. A not-ready, a
+    /// timeout or a cancelled answer can succeed later.
+    #[error("{method}: [Error : {code} : {message}]")]
+    Upstream { method: &'static str, code: i32, message: String },
+    /// The configuration holds no such parameter: an answer about the chain,
+    /// typed apart from a failure to look.
+    #[error("config param {0} not found")]
+    ConfigParamAbsent(i32),
 }
 
+/// The reference's error codes for a query that is not ready yet, timed
+/// out or was cancelled (`ErrorCode::notready`, `timeout`, `cancelled`).
+const LITE_NOT_READY: i32 = 651;
+const LITE_TIMEOUT: i32 = 652;
+const LITE_CANCELLED: i32 = 653;
+
 impl ApiError {
+    /// The failure of the lite-server query behind `method`.
+    pub(crate) fn upstream(method: &'static str, error: &rtos_block::Error) -> Self {
+        let (code, message) = crate::network::liteserver::map_liteserver_error(error);
+        ApiError::Upstream { method, code, message }
+    }
+
     pub(crate) fn bad_request(msg: impl ToString) -> Self {
         ApiError::BadRequest(msg.to_string())
     }
@@ -942,6 +963,11 @@ impl ApiError {
             | ApiError::InvalidParam(_) => envelope::INVALID_ARGUMENT,
             ApiError::NotFound(_) => envelope::NOT_FOUND,
             ApiError::ContractKindUnsupported(_) => envelope::CONTRACT_KIND_UNSUPPORTED,
+            ApiError::ConfigParamAbsent(_) => envelope::CONFIG_PARAM_ABSENT,
+            ApiError::Upstream { code, .. } => match *code {
+                LITE_NOT_READY | LITE_TIMEOUT | LITE_CANCELLED => envelope::UPSTREAM_UNAVAILABLE,
+                _ => envelope::INTERNAL_ERROR,
+            },
         }
     }
 }

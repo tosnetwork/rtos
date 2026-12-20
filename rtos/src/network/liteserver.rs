@@ -235,7 +235,7 @@ fn format_block_for_error(id: &BlockId) -> String {
 /// server's last known masterchain block.
 const LOOKUP_NOT_READY: i32 = 651;
 
-fn map_liteserver_error(err: &anyhow::Error) -> (i32, String) {
+pub(crate) fn map_liteserver_error(err: &anyhow::Error) -> (i32, String) {
     if let Some(status) = err.downcast_ref::<TransactionQueryError>() {
         return (status.code, status.message.clone());
     }
@@ -2756,7 +2756,7 @@ impl LiteServerQuerySubscriber {
         Ok(BlockHeader { id: block_stuff.id().clone(), mode: header_mode, header_proof })
     }
 
-    async fn lookup_block_stuff(
+    pub(crate) async fn lookup_block_stuff(
         engine: &Arc<dyn EngineOperations>,
         raw_mode: i32,
         id: BlockId,
@@ -2773,9 +2773,11 @@ impl LiteServerQuerySubscriber {
         let by_seq = selector.contains(LookupBlockMode::BY_SEQNO);
         let by_lt = selector.contains(LookupBlockMode::BY_LT);
         let by_utime = selector.contains(LookupBlockMode::BY_UTIME);
-        let shard_ident = ShardIdent::with_tagged_prefix(id.workchain, id.shard as u64)
-            .map_err(|e| error!("invalid shard ident: {e}"))?;
-        let prefix: AccountIdPrefixFull = shard_ident.account_id_prefix();
+        // The reference looks the block up by the account prefix the
+        // shard's 64 bits spell, tag bit included, whatever the shard is:
+        // a zero shard or one deeper than any real split still names the
+        // block of the shard that holds that prefix.
+        let prefix = AccountIdPrefixFull::workchain(id.workchain, id.shard as u64);
         // find by seqno
         if by_seq || (!by_lt && !by_utime) {
             if id.workchain == MASTERCHAIN_ID {
@@ -2794,6 +2796,8 @@ impl LiteServerQuerySubscriber {
                 return BlockStuff::deserialize_block(bid, Arc::new(data));
             }
 
+            let shard_ident = ShardIdent::with_tagged_prefix(id.workchain, id.shard as u64)
+                .map_err(|e| error!("invalid shard ident: {e}"))?;
             let fallback_id = BlockIdExt {
                 shard_id: shard_ident,
                 seq_no: id.seqno as u32,

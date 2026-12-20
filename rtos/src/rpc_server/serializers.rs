@@ -13,8 +13,7 @@ use rtos_api::ton::tvm::{
 };
 use rtos_block::{
     base64_encode, read_single_root_boc, BlockIdExt, BocFlags, BocWriter, Cell, CellType,
-    Deserializable, Error as TonError, Message, Serializable, ShardAccount, SliceData, Transaction,
-    TransactionDescr, UInt256, ADDR_FORMAT_BOUNCE, ADDR_FORMAT_TESTNET, ADDR_FORMAT_URL_SAFE,
+    Error as TonError, ShardAccount, UInt256,
 };
 use rtos_block_json::tvm_stack::{BytesInput, ListJson, NumberInput, StackEntryJson, TupleJson};
 use std::{
@@ -22,52 +21,11 @@ use std::{
     fmt,
 };
 
-pub(crate) fn serialize_cell_opt(cell: Option<&Cell>) -> String {
-    if let Some(cell) = cell {
-        match write_boc(cell) {
-            Ok(boc) => base64_encode(&boc),
-            Err(err) => format!("Failed to serialize cell to boc: {err}"),
-        }
-    } else {
-        String::new()
-    }
-}
-
 pub(crate) fn write_boc(root_cell: &Cell) -> rtos_block::Result<Vec<u8>> {
     let mut buf = Vec::new();
     let writer = BocWriter::with_flags([root_cell.clone()], BocFlags::Crc32)?;
     writer.write(&mut buf)?;
     Ok(buf)
-}
-
-fn decode_comment_from_body(body: &SliceData) -> Option<String> {
-    const MAX_COMMENT_SNAKE_CELLS: usize = 1024;
-
-    let mut slice = body.clone();
-    if slice.remaining_bits() < 32 {
-        return None;
-    }
-
-    let op = slice.get_next_u32().ok()?;
-    if op != 0 {
-        return None;
-    }
-
-    let mut bytes = Vec::new();
-    for _ in 0..MAX_COMMENT_SNAKE_CELLS {
-        let bits = slice.remaining_bits();
-        if bits % 8 != 0 {
-            return None;
-        }
-        bytes.extend(slice.get_next_bytes(bits / 8).ok()?);
-
-        match slice.remaining_references() {
-            0 => return String::from_utf8(bytes).ok(),
-            1 => slice = SliceData::load_cell(slice.checked_drain_reference().ok()?).ok()?,
-            _ => return None,
-        }
-    }
-    None
 }
 
 pub(crate) fn serialize_block_id(block_id: &BlockIdExt) -> serde_json::Value {
@@ -91,192 +49,6 @@ pub(crate) fn serialize_shard_account(shard_account: &ShardAccount) -> serde_jso
 
 pub(crate) fn serialize_uint256(id: &UInt256) -> serde_json::Value {
     serde_json::json!(base64_encode(id.as_slice()))
-}
-
-pub(crate) fn serialize_transaction(
-    tr: &Transaction,
-    tr_cell: Cell,
-    address: &str,
-    type_name: &str,
-    account: Option<&str>,
-    testnet: bool,
-) -> JsonResult {
-    let message_format = match type_name {
-        "ext.transaction" => MessageFormat::Ext,
-        _ => MessageFormat::Raw,
-    };
-    let descr = tr.read_description()?;
-    let action_phase_fees = match &descr {
-        TransactionDescr::Ordinary(descr) => {
-            descr.action.as_ref().map_or(0, action_phase_external_fees)
-        }
-        TransactionDescr::TickTock(descr) => {
-            descr.action.as_ref().map_or(0, action_phase_external_fees)
-        }
-        TransactionDescr::SplitPrepare(descr) => {
-            descr.action.as_ref().map_or(0, action_phase_external_fees)
-        }
-        TransactionDescr::MergeInstall(descr) => {
-            descr.action.as_ref().map_or(0, action_phase_external_fees)
-        }
-        _ => 0,
-    };
-    let fee = tr.total_fees().coins.as_u128() + action_phase_fees;
-    let storage_fee = match &descr {
-        TransactionDescr::Ordinary(descr) => {
-            descr.storage_ph.as_ref().map_or(0, |ph| ph.storage_fees_collected.as_u128())
-        }
-        TransactionDescr::TickTock(descr) => descr.storage.storage_fees_collected.as_u128(),
-        _ => 0, // wrong tr type
-    };
-    let in_msg = if let Some(msg_cell) = tr.in_msg_cell() {
-        Some(serialize_message(msg_cell, None, Some(address), testnet, message_format)?)
-    } else {
-        None
-    };
-    let mut out_msgs = Vec::new();
-    tr.out_msgs.iterate_slices(|slice| {
-        out_msgs.push(serialize_message(
-            slice.reference(0)?,
-            Some(address),
-            None,
-            testnet,
-            message_format,
-        )?);
-        Ok(true)
-    })?;
-
-    let mut obj = serde_json::Map::new();
-    obj.insert("@type".into(), serde_json::Value::String(type_name.into()));
-    obj.insert(
-        "address".into(),
-        serde_json::json!({
-            "@type": "accountAddress",
-            "account_address": address,
-        }),
-    );
-    if let Some(acc) = account {
-        obj.insert("account".into(), serde_json::Value::String(acc.to_string()));
-    }
-    obj.insert("utime".into(), serde_json::json!(tr.now()));
-    obj.insert("data".into(), serde_json::json!(serialize_cell_opt(Some(&tr_cell))));
-    obj.insert(
-        "transaction_id".into(),
-        serde_json::json!({
-            "@type": "internal.transactionId",
-            "lt": tr.logical_time().to_string(),
-            "hash": serialize_uint256(&tr_cell.repr_hash()),
-        }),
-    );
-    obj.insert("fee".into(), serde_json::json!(fee.to_string()));
-    obj.insert("storage_fee".into(), serde_json::json!(storage_fee.to_string()));
-    obj.insert("other_fee".into(), serde_json::json!((fee - storage_fee).to_string()));
-    if let Some(in_msg) = in_msg {
-        obj.insert("in_msg".into(), in_msg);
-    }
-    obj.insert("out_msgs".into(), serde_json::json!(out_msgs));
-    Ok(serde_json::Value::Object(obj))
-}
-
-fn action_phase_external_fees(action: &rtos_block::TrActionPhase) -> u128 {
-    action.total_fwd_fees().as_u128().saturating_sub(action.total_action_fees().as_u128())
-}
-
-fn serialize_message(
-    msg_cell: Cell,
-    src: Option<&str>,
-    dst: Option<&str>,
-    testnet: bool,
-    format: MessageFormat,
-) -> JsonResult {
-    let hash = msg_cell.repr_hash().clone();
-    let msg = Message::construct_from_cell(msg_cell).unwrap_or_default();
-    let int_header = msg.int_header().cloned().unwrap_or_default();
-    let (body, body_hash, body_opt) = if let Some(body) = msg.body() {
-        let body_cell = body.clone().into_cell().unwrap_or_default();
-        let bh = body_cell.repr_hash().clone();
-        (serialize_cell_opt(Some(&body_cell)), bh, Some(body))
-    } else {
-        // toncenter v2: empty body is serialized as BoC of an empty cell, not as ""
-        let empty = Cell::default();
-        let bh = empty.repr_hash().clone();
-        (serialize_cell_opt(Some(&empty)), bh, None)
-    };
-    let init_state =
-        serialize_cell_opt(msg.state_init().and_then(|init| init.serialize().ok()).as_ref());
-    let addr_mode = if testnet {
-        ADDR_FORMAT_BOUNCE | ADDR_FORMAT_URL_SAFE | ADDR_FORMAT_TESTNET
-    } else {
-        ADDR_FORMAT_BOUNCE | ADDR_FORMAT_URL_SAFE
-    };
-    let source = src.map_or_else(|| msg.src_to_string(addr_mode), |s| Ok(s.to_string()))?;
-    let destination = dst.map_or_else(|| msg.dst_to_string(addr_mode), |s| Ok(s.to_string()))?;
-    let mut msg_data_json = serde_json::json!({
-        "@type": "msg.dataRaw",
-        "body": &body,
-        "init_state": &init_state,
-    });
-
-    let body_comment = body_opt.as_ref().and_then(|body| decode_comment_from_body(body));
-    if let Some(text) = &body_comment {
-        let text_b64 = base64_encode(text.as_bytes());
-        msg_data_json = serde_json::json!({
-            "@type": "msg.dataText",
-            "text": text_b64,
-        });
-    }
-
-    let (msg_type, source, destination) = match format {
-        MessageFormat::Raw => (
-            "raw.message",
-            serde_json::json!({
-                "@type": "accountAddress",
-                "account_address": source,
-            }),
-            serde_json::json!({
-                "@type": "accountAddress",
-                "account_address": destination,
-            }),
-        ),
-        MessageFormat::Ext => {
-            ("ext.message", serde_json::json!(source), serde_json::json!(destination))
-        }
-    };
-
-    let mut result = serde_json::json!({
-        "@type": msg_type,
-        "hash": serialize_uint256(&hash),
-        "source": source,
-        "destination": destination,
-        "value": int_header.value.coins.to_string(),
-        "extra_currencies": Vec::<String>::new(), // TODO: fill extra currencies,
-        "fwd_fee": int_header.fwd_fee.to_string(),
-        "ihr_fee": int_header.extra_flags.to_string(),
-        "created_lt": int_header.created_lt.to_string(),
-        "body_hash": serialize_uint256(&body_hash),
-        "msg_data": msg_data_json,
-    });
-
-    if matches!(format, MessageFormat::Ext) {
-        let message = body_comment.unwrap_or_else(|| {
-            body_opt
-                .as_ref()
-                .map(|body| format!("{}\n", base64_encode(body.get_bytestring(0).as_slice())))
-                .unwrap_or_default()
-        });
-        result
-            .as_object_mut()
-            .expect("serialize_message returns an object")
-            .insert("message".to_string(), serde_json::Value::String(message));
-    }
-
-    Ok(result)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MessageFormat {
-    Raw,
-    Ext,
 }
 
 type ConversionError = TonError;
@@ -327,6 +99,9 @@ where
     stack.into_iter().map(|e| serialize_stack_entry(&e.into())).collect()
 }
 
+/// Only the round-trip tests read it: runGetMethodStd answers in the
+/// reference's own form.
+#[cfg(test)]
 pub(crate) fn serialize_stack_std<Item>(stack: impl IntoIterator<Item = Item>) -> JsonResult
 where
     Item: Into<StackEntry>,

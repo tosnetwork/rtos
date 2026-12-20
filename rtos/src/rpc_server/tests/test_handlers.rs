@@ -299,18 +299,21 @@ async fn get_address_information_reads_account_state() {
         serde_json::json!(account.balance().unwrap().coins.to_string())
     );
     pretty_assertions::assert_eq!(response["state"], "active");
-    pretty_assertions::assert_eq!(response["suspended"], serde_json::json!(false));
+    // The reference reports no suspension flag, and the account's storage
+    // inputs as `storage_stat`.
+    assert!(response.get("suspended").is_none());
+    pretty_assertions::assert_eq!(response["storage_stat"]["@type"], "storage.stat");
     pretty_assertions::assert_eq!(
         response["block_id"],
         serialize_block_id(master_state.block_id())
     );
     pretty_assertions::assert_eq!(
         response["code"],
-        serde_json::json!(serialize_cell_opt(account.code()))
+        serde_json::json!(base64_encode(write_boc(account.code().unwrap()).unwrap()))
     );
     pretty_assertions::assert_eq!(
         response["data"],
-        serde_json::json!(serialize_cell_opt(account.data()))
+        serde_json::json!(base64_encode(write_boc(account.data().unwrap()).unwrap()))
     );
 }
 
@@ -367,7 +370,7 @@ async fn get_extended_address_information_returns_uninited_state_for_uninit_acco
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn run_get_method_returns_toncenter_fallback_for_uninit_account() {
+async fn run_get_method_of_an_account_without_code_answers_the_lite_result() {
     let account = uninit_test_account();
     let master_state = make_master_state(&account);
     let engine: Arc<dyn EngineOperations> = Arc::new(MockEngine::new(vec![master_state]));
@@ -381,16 +384,18 @@ async fn run_get_method_returns_toncenter_fallback_for_uninit_account() {
 
     let response = run_get_method(params, ctx).await.unwrap();
 
+    // The reference answers from the lite server, which runs no method on an
+    // account without code: exit code -256, no stack.
     pretty_assertions::assert_eq!(response["@type"], "smc.runResult");
     pretty_assertions::assert_eq!(response["gas_used"], 0);
-    pretty_assertions::assert_eq!(response["exit_code"], -13);
-    pretty_assertions::assert_eq!(response["stack"], serde_json::json!([["num", "0x14c97"]]));
+    pretty_assertions::assert_eq!(response["exit_code"], -256);
+    pretty_assertions::assert_eq!(response["stack"], serde_json::json!([]));
     assert!(response["block_id"].is_object());
-    assert!(response["last_transaction_id"].is_object());
+    assert!(response["last_transaction_id"].is_null());
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn run_get_method_std_returns_toncenter_fallback_for_uninit_account() {
+async fn run_get_method_std_of_an_account_without_code_answers_the_lite_result() {
     let account = uninit_test_account();
     let master_state = make_master_state(&account);
     let engine: Arc<dyn EngineOperations> = Arc::new(MockEngine::new(vec![master_state]));
@@ -406,19 +411,10 @@ async fn run_get_method_std_returns_toncenter_fallback_for_uninit_account() {
 
     pretty_assertions::assert_eq!(response["@type"], "smc.runResult");
     pretty_assertions::assert_eq!(response["gas_used"], 0);
-    pretty_assertions::assert_eq!(response["exit_code"], -13);
-    pretty_assertions::assert_eq!(
-        response["stack"],
-        serde_json::json!([{
-            "@type": "tvm.stackEntryNumber",
-            "number": {
-                "@type": "tvm.numberDecimal",
-                "number": "85143"
-            }
-        }])
-    );
-    assert!(response.get("block_id").is_none());
-    assert!(response.get("last_transaction_id").is_none());
+    pretty_assertions::assert_eq!(response["exit_code"], -256);
+    pretty_assertions::assert_eq!(response["stack"], serde_json::json!([]));
+    assert!(response["block_id"].is_object());
+    assert!(response["last_transaction_id"].is_null());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -565,19 +561,6 @@ fn get_transactions_params_still_accepts_numeric_lt() {
     pretty_assertions::assert_eq!(params.to_lt, Some(74115866000000));
 }
 
-#[test]
-fn get_shard_block_proof_params_accepts_from_seqno() {
-    let params: GetShardBlockProofParams = serde_json::from_value(serde_json::json!({
-        "workchain": -1,
-        "shard": "-9223372036854775808",
-        "seqno": 10,
-        "from_seqno": 9,
-    }))
-    .unwrap();
-
-    pretty_assertions::assert_eq!(params.from, Some(9));
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn jsonrpc_get_block_not_found_returns_404() {
     let account = gen_test_account();
@@ -693,64 +676,232 @@ fn estimate_fee_storage_fee_includes_due_payment_for_fallback() {
     pretty_assertions::assert_eq!(fee.as_u128(), 2);
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn detect_address_from_friendly() {
-    let ctx = dummy_ctx();
-    let params = DetectAddressParams {
-        address: "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N".to_string(),
-    };
-
-    let response = detect_address(params, ctx).await.unwrap();
-
-    pretty_assertions::assert_eq!(
-        response,
-        serde_json::json!({
-            "@type": "ext.utils.detectedAddress",
-            "raw_form": "0:83dfd552e63729b472fcbcc8c45ebcc6691702558b68ec7527e1ba403a0f31a8",
-            "bounceable": {
-                "@type": "ext.utils.detectedAddressVariant",
-                "b64": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
-                "b64url": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
-            },
-            "non_bounceable": {
-                "@type": "ext.utils.detectedAddressVariant",
-                "b64": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
-                "b64url": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
-            },
-            "given_type": "friendly_bounceable",
-            "test_only": false,
-        })
-    );
+/// detectAddress as the reference answers it: no type tags, upper-case
+/// raw hex, url-safe friendly forms in both fields and the input's own flags
+/// (a raw input reads as bounceable).
+fn reference_detected_address() -> serde_json::Value {
+    serde_json::json!({
+        "raw_form": "0:83DFD552E63729B472FCBCC8C45EBCC6691702558B68EC7527E1BA403A0F31A8",
+        "bounceable": {
+            "b64": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
+            "b64url": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
+        },
+        "non_bounceable": {
+            "b64": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
+            "b64url": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
+        },
+        "given_type": "friendly_bounceable",
+        "test_only": false,
+    })
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn detect_address_from_raw() {
-    let ctx = dummy_ctx();
+async fn detect_address_from_friendly() {
+    for address in [
+        "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
+        "0:83dfd552e63729b472fcbcc8c45ebcc6691702558b68ec7527e1ba403a0f31a8",
+    ] {
+        let params = DetectAddressParams { address: address.to_string() };
+        let response = detect_address(params, dummy_ctx()).await.unwrap();
+        pretty_assertions::assert_eq!(response, reference_detected_address(), "{address}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn detect_address_keeps_the_flags_of_a_friendly_input() {
     let params = DetectAddressParams {
-        address: "0:83dfd552e63729b472fcbcc8c45ebcc6691702558b68ec7527e1ba403a0f31a8".to_string(),
+        address: "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI".to_string(),
     };
-
-    let response = detect_address(params, ctx).await.unwrap();
-
+    let response = detect_address(params, dummy_ctx()).await.unwrap();
+    pretty_assertions::assert_eq!(response["given_type"], "friendly_non_bounceable");
     pretty_assertions::assert_eq!(
-        response,
+        response["bounceable"],
+        reference_detected_address()["bounceable"]
+    );
+
+    let params = DetectAddressParams { address: "not an address".to_string() };
+    let error = detect_address(params, dummy_ctx()).await.unwrap_err();
+    assert_eq!(error.to_string(), "Invalid address");
+}
+
+const SAMPLE_TRANSACTION_BOC: &str = "te6cckECCgEAAjwAA698rzi1TiTv7uzX0F5ib+p1I8OSOBKJlSl/pz3EwVmgHMAAAADoSlysOqnsRVo8P/O+kGDrsbjrJa+rp2Mxq/Pu5PjkTWpbp2bwAAAA6EaMHDaRInLAADQIAQIDAgHgBAUAgnIRSaK4B/MGTv/y2QsBn6QkVAb4YKDW5V4FvbigQHTHkFgv1aAdtvLJI1N5KcSAvY7iOfoC1nqrtt6tw/dCykBMAgcMBgRACAkB34n/lecWqcSd/d2a+gvMTf1OpHhyRwJRMqUv9Oe4mCs0A5gFJ1lTlcS1/fpRrKAsTPXicV/PS9yiPoySCXe39jJuKzRSp00XytovwnvQaMbQCYisXQSAHOI/kEl6FR0sJ2IAEAAAAVNIkTtAAAAAKAwGAQHfBwBqQgBsnT5LwW+251RM0XADLzmTXSH/c5OgnJDB0EoDVagwFag34R1gAAAAAAAAAAAAAAAAAAAArUn/lecWqcSd/d2a+gvMTf1OpHhyRwJRMqUv9Oe4mCs0A5kANk6fJeC323OqJmi4AZecya6Q/7nJ0E5IYOglAarUGArUG/COsAAAAAAAHQlLlYjSJE5YQAClQXZQELB2AxOIAAAAAAAAAAAQgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAYcAAAAAAAAIAAAAAAANCgxyf9BPqeGgQHcSUpljidRCNY9Z5iPYOqJQbD/jA8EBQFYwzYJQq";
+
+#[test]
+fn transactions_render_as_the_reference_renders_them() {
+    let cell = read_single_root_boc(base64_decode(SAMPLE_TRANSACTION_BOC).unwrap()).unwrap();
+    let transaction = Transaction::construct_from_cell(cell).unwrap();
+    let mut entry = serde_json::Map::new();
+    insert_transaction_details(&mut entry, &transaction).unwrap();
+
+    let account = hex::encode_upper(transaction.account_id().get_bytestring(0));
+    assert_eq!(entry["account"], serde_json::json!(account));
+    assert_eq!(entry["fee"], serde_json::json!(transaction.total_fees().coins.to_string()));
+    let in_msg = transaction.in_msg_cell().unwrap();
+    assert_eq!(entry["in_msg_hash"], serialize_uint256(in_msg.repr_hash()));
+    assert_eq!(entry["in_msg"]["kind"], "external");
+    assert_eq!(entry["in_msg"]["hash"], serialize_uint256(in_msg.repr_hash()));
+    let out_msgs = entry["out_msgs"].as_array().unwrap();
+    assert_eq!(out_msgs.len(), usize::try_from(transaction.msg_count()).unwrap());
+    let out = transaction.get_out_msg(0).unwrap().unwrap();
+    let header = out.int_header().unwrap();
+    assert_eq!(out_msgs[0]["kind"], "internal");
+    assert_eq!(out_msgs[0]["value"], serde_json::json!(header.value.coins.to_string()));
+    assert_eq!(out_msgs[0]["created_lt"], serde_json::json!(header.created_lt.to_string()));
+    assert_eq!(out_msgs[0]["created_at"], serde_json::json!(header.created_at));
+    assert_eq!(out_msgs[0]["bounced"], serde_json::json!(header.bounced));
+    let source = out_msgs[0]["source"].as_str().unwrap();
+    assert_eq!(source.len(), 48);
+    assert!(source.starts_with("E"), "bounceable, not testnet: {source}");
+    assert_eq!(entry["transaction_type"], "ordinary");
+    assert_eq!(entry["compute"]["skipped"], false);
+    assert!(entry["action"].is_object());
+}
+
+#[test]
+fn message_summaries_follow_the_reference_kinds() {
+    let body = SliceData::default();
+    let mut header = rtos_block::InternalMessageHeader::default();
+    header.created_lt = 7;
+    header.created_at = 9;
+    header.dst = MsgAddressInt::with_standart(None, 0, [0x11; 32].into()).unwrap();
+    // A message without a source address is internal but has no ends to show.
+    let no_source = Message::with_int_header_and_body(header.clone(), body.clone());
+    let summary = message_summary(&no_source.serialize().unwrap());
+    assert_eq!(summary["kind"], "internal");
+    assert!(summary.get("source").is_none());
+
+    header.src = rtos_block::MsgAddressIntOrNone::Some(
+        MsgAddressInt::with_standart(None, -1, [0x22; 32].into()).unwrap(),
+    );
+    let internal = Message::with_int_header_and_body(header, body.clone());
+    let summary = message_summary(&internal.serialize().unwrap());
+    assert_eq!(summary["created_lt"], "7");
+    assert_eq!(summary["created_at"], 9);
+    assert_eq!(summary["value"], "0");
+    assert_eq!(summary["bounced"], false);
+
+    let external = Message::with_ext_in_header_and_body(
+        ExternalInboundMessageHeader::new(
+            Default::default(),
+            MsgAddressInt::with_standart(None, 0, [0x11; 32].into()).unwrap(),
+        ),
+        body,
+    );
+    assert_eq!(message_summary(&external.serialize().unwrap())["kind"], "external");
+
+    let not_a_message = BuilderData::with_raw(vec![0xff], 8).unwrap().into_cell().unwrap();
+    assert_eq!(message_summary(&not_a_message)["kind"], "unknown");
+}
+
+#[test]
+fn run_results_carry_the_reference_stack_forms() {
+    use rtos_vm::stack::{integer::IntegerData, StackItem};
+    let cell = BuilderData::with_raw(vec![0xab], 8).unwrap().into_cell().unwrap();
+    let block_id = BlockIdExt::default();
+    let stack = vec![
+        StackItem::int(-5),
+        StackItem::Cell(cell.clone()),
+        StackItem::Slice(SliceData::load_cell(cell.clone()).unwrap()),
+        StackItem::tuple(vec![StackItem::Integer(Arc::new(IntegerData::from_u64(3)))]),
+        StackItem::None,
+    ];
+    let cell_boc = base64_encode(write_boc(&cell).unwrap());
+
+    let legacy = run_result_json(&block_id, 0, &stack, false).unwrap();
+    assert_eq!(legacy["gas_used"], 0);
+    assert!(legacy["last_transaction_id"].is_null());
+    assert_eq!(legacy["block_id"], serialize_block_id(&block_id));
+    assert_eq!(
+        legacy["stack"],
+        serde_json::json!([
+            ["num", "-5"],
+            ["cell", {"bytes": cell_boc}],
+            ["slice", {"bytes": cell_boc}],
+            ["tuple", {"elements": [["num", "3"]]}],
+            ["null"],
+        ])
+    );
+
+    let std = run_result_json(&block_id, 0, &stack, true).unwrap();
+    assert_eq!(
+        std["stack"][0],
         serde_json::json!({
-            "@type": "ext.utils.detectedAddress",
-            "raw_form": "0:83dfd552e63729b472fcbcc8c45ebcc6691702558b68ec7527e1ba403a0f31a8",
-            "bounceable": {
-                "@type": "ext.utils.detectedAddressVariant",
-                "b64": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
-                "b64url": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
-            },
-            "non_bounceable": {
-                "@type": "ext.utils.detectedAddressVariant",
-                "b64": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
-                "b64url": "UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI",
-            },
-            "given_type": "raw_form",
-            "test_only": false,
+            "@type": "tvm.stackEntryNumber",
+            "number": {"@type": "tvm.numberDecimal", "number": "-5"},
         })
     );
+    assert_eq!(std["stack"][1]["cell"]["bytes"], serde_json::json!(cell_boc));
+    assert_eq!(std["stack"][2]["slice"]["bytes"], serde_json::json!(cell_boc));
+    assert_eq!(std["stack"][3]["tuple"]["elements"][0]["number"]["number"], "3");
+    assert_eq!(std["stack"][4], serde_json::json!({"@type": "tvm.stackEntryUnsupported"}));
+}
+
+#[test]
+fn leading_decimal_reads_as_the_reference_reads_a_number() {
+    assert_eq!(leading_decimal("123"), 123);
+    assert_eq!(leading_decimal("  42abc"), 42);
+    assert_eq!(leading_decimal("abc"), 0);
+    assert_eq!(leading_decimal(""), 0);
+    assert_eq!(leading_decimal("99999999999999999999999"), u64::MAX);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn locate_queries_refuse_bad_parameters_with_the_reference_messages() {
+    let params =
+        |source: Option<&str>, destination: Option<&str>, lt: Option<serde_json::Value>| {
+            TryLocateResultTxParams {
+                source: source.map(str::to_string),
+                destination: destination.map(str::to_string),
+                created_lt: lt,
+            }
+        };
+    let raw = "0:83dfd552e63729b472fcbcc8c45ebcc6691702558b68ec7527e1ba403a0f31a8";
+    let cases = [
+        (params(None, Some(raw), Some(1.into())), "Missing 'source'"),
+        (params(Some(raw), None, Some(1.into())), "Missing 'destination'"),
+        (params(Some(raw), Some(raw), None), "Missing 'created_lt'"),
+        (params(Some("bad"), Some(raw), Some(1.into())), "Invalid 'source' address"),
+        (params(Some(raw), Some("bad"), Some(1.into())), "Invalid 'destination' address"),
+        (params(Some(raw), Some(raw), Some(0.into())), "Invalid 'created_lt' (must be > 0)"),
+        (params(Some(raw), Some(raw), Some("x".into())), "Invalid 'created_lt' (must be > 0)"),
+    ];
+    for (p, expected) in cases {
+        let error = try_locate_tx(p, dummy_ctx()).await.unwrap_err();
+        assert_eq!(error.to_string(), expected);
+        let api = error.downcast::<ApiError>().unwrap();
+        assert_eq!(api.kind(), envelope::INVALID_ARGUMENT);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn lookup_block_needs_exactly_one_selector() {
+    let params = |seqno: Option<u32>, lt: Option<u64>| LookupBlockParams {
+        workchain: IntOrStr::Int(-1),
+        shard: IntOrStr::Str("-9223372036854775808".into()),
+        seqno,
+        lt,
+        unixtime: None,
+    };
+    for p in [params(None, None), params(Some(1), Some(1))] {
+        let error = lookup_block(p, dummy_ctx()).await.unwrap_err();
+        assert_eq!(error.to_string(), "Provide exactly one of 'seqno', 'lt' or 'unixtime'");
+    }
+}
+
+#[test]
+fn lite_failures_keep_the_reference_wording_and_retry_hint() {
+    let not_ready = ApiError::Upstream { method: "lookupBlock", code: 651, message: "x".into() };
+    assert_eq!(not_ready.to_string(), "lookupBlock: [Error : 651 : x]");
+    assert_eq!(not_ready.kind(), envelope::UPSTREAM_UNAVAILABLE);
+    for code in [652, 653] {
+        let error = ApiError::Upstream { method: "m", code, message: String::new() };
+        assert_eq!(error.kind(), envelope::UPSTREAM_UNAVAILABLE);
+    }
+    let fatal = ApiError::Upstream { method: "m", code: -400, message: String::new() };
+    assert_eq!(fatal.kind(), envelope::INTERNAL_ERROR);
+    assert!(!fatal.kind().retryable);
+    assert_eq!(ApiError::ConfigParamAbsent(99).to_string(), "config param 99 not found");
+    assert_eq!(ApiError::ConfigParamAbsent(99).kind(), envelope::CONFIG_PARAM_ABSENT);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1127,8 +1278,11 @@ async fn test_get_libraries() {
     let call = |list: serde_json::Value| {
         let ctx = ctx.clone();
         async move {
-            get_libraries(serde_json::from_value(serde_json::json!({"library_list": list})).unwrap(), ctx)
-                .await
+            get_libraries(
+                serde_json::from_value(serde_json::json!({"library_list": list})).unwrap(),
+                ctx,
+            )
+            .await
         }
     };
 
@@ -1137,7 +1291,10 @@ async fn test_get_libraries() {
     let key2 = "CZCDtqBfRTwghRphsmS2QF4w1cmDATOEntZt4Yk+RVQ=";
 
     let response = call(serde_json::json!([absent])).await.unwrap();
-    pretty_assertions::assert_eq!(response, serde_json::json!({"@type": "smc.libraryResult", "result": []}));
+    pretty_assertions::assert_eq!(
+        response,
+        serde_json::json!({"@type": "smc.libraryResult", "result": []})
+    );
 
     let response = call(serde_json::json!([key1])).await.unwrap();
     pretty_assertions::assert_eq!(
@@ -1405,9 +1562,11 @@ async fn run_get_method_uses_pinned_masterchain_identifier() {
         assert_eq!(response["exit_code"], 0, "{version}: {response}");
         assert_eq!(
             response["stack"],
-            serde_json::json!([["num", format!("0x{}", expected.to_str_radix(16))]]),
+            serde_json::json!([["num", expected.to_str_radix(10)]]),
             "{version}"
         );
+        assert_eq!(response["gas_used"], 0);
+        assert!(response["last_transaction_id"].is_null());
         let params = RunGetMethodStdParams {
             address: account_address(&account),
             method: UIntOrStr::Int(0),
@@ -1421,6 +1580,7 @@ async fn run_get_method_uses_pinned_masterchain_identifier() {
             expected.to_str_radix(10),
             "{version}"
         );
+        assert!(response["block_id"].is_object(), "{response}");
     }
 }
 
