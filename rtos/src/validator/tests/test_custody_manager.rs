@@ -210,7 +210,8 @@ fn simplex_options(protocol: u8) -> ConsensusOptions {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn custody_member_of_protocols_0_and_1_gets_a_group_with_its_exact_signer() -> Result<()> {
+async fn custody_member_of_protocols_0_and_1_gets_a_refused_idle_group_with_its_exact_signer(
+) -> Result<()> {
     for (protocol, seed) in [(0u8, 0x40u8), (1, 0x44)] {
         let ours = Member::new(seed, 0)?;
         let theirs = Member::new(seed + 1, 0)?;
@@ -252,6 +253,40 @@ async fn custody_member_of_protocols_0_and_1_gets_a_group_with_its_exact_signer(
         anyhow::ensure!(groups >= 2, "protocol {protocol}: expected current and future groups");
         anyhow::ensure!(masterchain.consensus_signer().is_some());
         anyhow::ensure!(manager.owned_current_shards >= 1, "protocol {protocol}");
+        // This build does not run protocol 0 or 1 consensus: every group is
+        // refused for good, stays idle and never signs, however often the
+        // manager passes over it.
+        let before: Vec<_> = manager
+            .current_sessions
+            .values()
+            .chain(manager.future_sessions.values())
+            .cloned()
+            .collect();
+        for _ in 0..3 {
+            update(&mut manager, &fixture.state).await;
+        }
+        for group in manager.current_sessions.values().chain(manager.future_sessions.values()) {
+            anyhow::ensure!(
+                before.iter().any(|old| Arc::ptr_eq(old, group)),
+                "protocol {protocol}: a refused group was recreated"
+            );
+            anyhow::ensure!(
+                group.unsupported_protocol().map(|p| p.version()) == Some(u32::from(protocol)),
+                "protocol {protocol}: the group is not refused"
+            );
+            anyhow::ensure!(group.protocol_refusal_reported.load(Ordering::Acquire));
+            anyhow::ensure!(!group.try_prepare_start().await?, "protocol {protocol}: start");
+            anyhow::ensure!(!group.is_start_pending().await, "protocol {protocol}: pending");
+            anyhow::ensure!(!group.needs_materialization_retry().await, "protocol {protocol}");
+            anyhow::ensure!(
+                group.get_status().await == ValidatorGroupStatus::Created,
+                "protocol {protocol}: a refused group built a session engine"
+            );
+        }
+        anyhow::ensure!(
+            ours.store.consensus_signatures_produced() == 0,
+            "protocol {protocol}: the custody signer signed"
+        );
         teardown(manager).await?;
     }
     Ok(())
@@ -677,9 +712,52 @@ async fn the_session_factory_takes_a_signer_for_validators_only() -> Result<()> 
             .err()
             .map(|failure| failure.to_string())
         };
-        let refused = create(validator.clone(), &ours.transport, None)
-            .ok_or_else(|| error!("protocol {protocol}: a validator session without a signer"))?;
-        anyhow::ensure!(refused.contains("requires its consensus signer"), "{protocol}: {refused}");
+        let signer = custody.read(|custody| {
+            simplex::SessionSigner::from_custody_match(
+                custody,
+                &ours.validator_id,
+                &committee[0],
+                1,
+            )
+            .or_else(|_| {
+                simplex::SessionSigner::from_custody_match(
+                    custody,
+                    &ours.validator_id,
+                    &committee[1],
+                    1,
+                )
+            })
+        })?;
+        if protocol < 2 {
+            // This build runs authenticated sessions only under protocol 2:
+            // a protocol 0 or 1 validator session is refused with or without
+            // its custody signer, before the signer is ever used.
+            for held in [None, Some(signer.clone())] {
+                let with_signer = held.is_some();
+                let refused =
+                    create(validator.clone(), &ours.transport, held).ok_or_else(|| {
+                        error!("protocol {protocol}: a validator session was created")
+                    })?;
+                anyhow::ensure!(
+                    refused.contains(&format!(
+                        "Simplex protocol {protocol} is not supported by this build"
+                    )),
+                    "{protocol} signer={with_signer}: {refused}"
+                );
+            }
+            anyhow::ensure!(
+                ours.store.consensus_signatures_produced() == 0,
+                "protocol {protocol}: the custody signer signed"
+            );
+        } else {
+            let refused = create(validator.clone(), &ours.transport, None).ok_or_else(|| {
+                error!("protocol {protocol}: a validator session without a signer")
+            })?;
+            anyhow::ensure!(
+                refused.contains("requires its consensus signer"),
+                "{protocol}: {refused}"
+            );
+        }
         let observers =
             AuthorizedObserver::select(fixture.state.config_params()?, &committee, |d| {
                 d.validator_id().is_ok_and(|id| id == outside.validator_id)
@@ -709,22 +787,6 @@ async fn the_session_factory_takes_a_signer_for_validators_only() -> Result<()> 
         }
         let observer = Arc::new(observer?);
         anyhow::ensure!(observer.local_role() == LocalRole::Observer);
-        let signer = custody.read(|custody| {
-            simplex::SessionSigner::from_custody_match(
-                custody,
-                &ours.validator_id,
-                &committee[0],
-                1,
-            )
-            .or_else(|_| {
-                simplex::SessionSigner::from_custody_match(
-                    custody,
-                    &ours.validator_id,
-                    &committee[1],
-                    1,
-                )
-            })
-        })?;
         let refused = create(observer, &outside.transport, Some(signer))
             .ok_or_else(|| error!("an observer session took a signer"))?;
         anyhow::ensure!(refused.contains("takes no consensus signer"), "{refused}");
@@ -1318,6 +1380,12 @@ async fn switch_step(
             group.block_sync_attached()
         );
         anyhow::ensure!(sessions.insert(runtime.session_id().clone()), "two groups of one session");
+        // Only protocol 2 groups run; protocol 0 and 1 groups are refused.
+        anyhow::ensure!(
+            group.unsupported_protocol().is_some() == (protocol < 2),
+            "protocol {protocol}: refusal={:?}",
+            group.unsupported_protocol()
+        );
         match (runtime.local_role(), group.consensus_signer()) {
             (LocalRole::Validator(index), Some(signer)) => {
                 anyhow::ensure!(member, "protocol {protocol}: a retired member keeps a signer");
