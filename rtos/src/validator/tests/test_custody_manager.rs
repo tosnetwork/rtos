@@ -1701,3 +1701,52 @@ async fn protocol_switches_with_member_rotation_reuse_no_generation_or_signer() 
     }
     teardown(manager).await
 }
+
+/// An operator signing fence refuses a session before its group exists: no
+/// group, no fenced session, and so no database or retained history that a
+/// retry could pile up. Lifting the fence admits the group at the next update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fenced_session_gets_no_group_until_the_fence_is_lifted() -> Result<()> {
+    let ours = Member::new(0xb0, 0)?;
+    let theirs = Member::new(0xb1, 0)?;
+    let custody = custody_of(&ours, &[(ours.store.clone(), 0)]);
+    let root = tempfile::tempdir()?;
+    let anchors = simplex::prepare_signing_anchor_dir(root.path())?;
+    custody.set_signing_anchor_dir(anchors.clone());
+    let fixture = build_fixture(&[&ours, &theirs], &[], 1, Some(custody), &[&ours]).await?;
+    let fence = anchors.join(simplex::SIGNING_FENCE_FILE);
+    let validator = ours.validator_id.to_hex_string();
+    let shard_entry = |workchain: i32| {
+        serde_json::json!({
+            "workchain": workchain, "shard": "8000000000000000", "catchain_seqno": 1_000_000
+        })
+    };
+    let fences = [
+        serde_json::json!({ "schema": 1, "validator": validator, "stop": true, "shards": [] }),
+        serde_json::json!({
+            "schema": 1, "validator": validator, "stop": false,
+            "shards": [shard_entry(-1), shard_entry(0)],
+        }),
+    ];
+    let mut manager = manager_of(&fixture);
+    for value in fences {
+        std::fs::write(&fence, value.to_string())?;
+        update(&mut manager, &fixture.state).await;
+        anyhow::ensure!(
+            manager.current_sessions.is_empty() && manager.future_sessions.is_empty(),
+            "a fenced session got a group under {value}"
+        );
+        anyhow::ensure!(manager.destroyed_sessions.is_empty(), "the refusal fenced the session");
+        let names: Vec<_> = std::fs::read_dir(&anchors)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<_>>()?;
+        anyhow::ensure!(names.len() == 1, "a fenced session took an anchor: {names:?}");
+    }
+    std::fs::remove_file(&fence)?;
+    update(&mut manager, &fixture.state).await;
+    anyhow::ensure!(
+        manager.current_sessions.values().any(|group| group.consensus_signer().is_some()),
+        "the group was not created once the fence was lifted"
+    );
+    teardown(manager).await
+}

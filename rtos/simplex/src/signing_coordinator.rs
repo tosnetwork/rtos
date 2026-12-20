@@ -434,6 +434,34 @@ impl SessionSigner {
     pub fn store(&self) -> &std::sync::Arc<rtos_pq_consensus::ConsensusKeyStore> {
         &self.store
     }
+    /// The operator fence guard of the session `runtime` describes, when the
+    /// custody has a signing anchor directory.
+    fn fence_guard(
+        &self,
+        runtime: &consensus_common::session_runtime::AuthenticatedSessionRuntime,
+    ) -> Option<crate::signing_fence::FenceGuard> {
+        self.anchor_dir.as_deref().map(|dir| {
+            crate::signing_fence::FenceGuard::new(
+                dir,
+                &self.validator,
+                runtime.shard(),
+                runtime.catchain_seqno(),
+            )
+        })
+    }
+    /// Whether the operator signing fence lets this signer sign in the session
+    /// `runtime` describes. The node asks before it creates the session's
+    /// group, so a fenced session is never built and retried; `open` checks
+    /// the fence again before it touches the journal.
+    pub fn admits_fence(
+        &self,
+        runtime: &consensus_common::session_runtime::AuthenticatedSessionRuntime,
+    ) -> Result<()> {
+        match self.fence_guard(runtime) {
+            Some(fence) => fence.check(),
+            None => Ok(()),
+        }
+    }
     /// Open the production journal of the session `runtime` admits this node to
     /// as validator. The runtime's member at the local index must be exactly
     /// the descriptor this signer was selected for.
@@ -456,19 +484,27 @@ impl SessionSigner {
         {
             fail!("The session's local member is not the descriptor this signer was selected for");
         }
+        // The operator fence is judged before the journal or its anchor is
+        // touched: a fenced session neither creates nor fences anything.
+        let fence = self.fence_guard(runtime);
+        if let Some(fence) = &fence {
+            fence.check()?;
+        }
         let binding = SigningBinding::production(runtime)?;
         let signer = Signer::Custody(CustodySigner {
             validator: *self.validator.as_array(),
             algorithm: u32::from(self.store.consensus_key().algorithm_id),
             store: self.store.clone(),
         });
-        Ok(std::sync::Arc::new(SigningCoordinator::open_namespace(
+        let mut coordinator = SigningCoordinator::open_namespace(
             db,
             binding,
             ValidatorIdentity::from_descriptor(member)?,
             signer,
             self.anchor_dir.as_deref(),
-        )?))
+        )?;
+        coordinator.fence = fence;
+        Ok(std::sync::Arc::new(coordinator))
     }
 }
 
@@ -640,6 +676,9 @@ pub(crate) struct SigningCoordinator {
     _ownership: crate::owner_lock::OwnedLock,
     /// The rollback anchor of a production journal whose custody has one.
     anchor: Option<crate::signing_anchor::SigningAnchor>,
+    /// The operator signing fence of a production session, rechecked before
+    /// every new intent.
+    fence: Option<crate::signing_fence::FenceGuard>,
     #[cfg(test)]
     pub test_time: std::sync::Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
@@ -866,6 +905,7 @@ impl SigningCoordinator {
             state: Mutex::new(State::new(header, records)),
             _ownership: owner,
             anchor: None,
+            fence: None,
             #[cfg(test)]
             test_time: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
@@ -1131,6 +1171,11 @@ impl SigningCoordinator {
                     .checked_add(1)
                     .ok_or_else(|| error!("journal sequence exhausted"))?,
             };
+            // Committed bytes were released above; anything past here makes a
+            // new signature, which a fence written since the open forbids.
+            if let Some(fence) = &self.fence {
+                fence.check()?;
+            }
             let mut record = Record {
                 sequence,
                 binding: *UInt256::calc_file_hash(&encode(&state.header.binding)?).as_array(),
@@ -1543,6 +1588,10 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "tests/test_production_signer.rs"]
 mod production_tests;
+
+#[cfg(test)]
+#[path = "tests/test_signing_fence.rs"]
+mod fence_tests;
 
 #[cfg(test)]
 #[path = "tests/test_signing_rollback.rs"]

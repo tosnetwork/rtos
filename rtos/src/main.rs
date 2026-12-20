@@ -521,6 +521,16 @@ fn build_command() -> clap::Command {
                 .help("finish node after config file processing (reading or generating)."),
         )
         .arg(
+            clap::Arg::new("check_config")
+                .long("check-config")
+                .action(clap::ArgAction::SetTrue)
+                .help(
+                    "check the configuration as a start would, including the consensus key \
+                     custody and the signing fence, print what was accepted and exit: 0 when \
+                     accepted, 2 when refused. The engine and its database are not opened",
+                ),
+        )
+        .arg(
             clap::Arg::new("truncate_db")
                 .short('T')
                 .long("truncate-db")
@@ -716,12 +726,76 @@ fn preflight_config(config: &TonNodeConfig) -> Result<()> {
     if config.shadow() && config.states_pq_consensus() {
         rtos_block::fail!("{}", crate::pq_consensus_config::SHADOW_REFUSAL)
     }
+    if config.states_pq_consensus() {
+        if let Some(refusal) = platform_refusal(std::env::consts::OS, std::env::consts::ARCH) {
+            rtos_block::fail!("{refusal}")
+        }
+    }
     config.load_global_config()?;
     config.adnl_node()?;
     config.control_server()?;
     config.lite_server()?;
     config.json_rpc_server()?;
     Ok(())
+}
+
+/// Validator signing is supported on Linux x86-64 and arm64 only; any other
+/// platform is refused before a consensus key is opened.
+fn platform_refusal(os: &str, arch: &str) -> Option<String> {
+    match (os, arch) {
+        ("linux", "x86_64" | "aarch64") => None,
+        _ => Some(format!(
+            "validator signing is supported on Linux x86-64 and arm64 only, not {os}/{arch}; \
+             remove the pq_consensus section to run a non-signing node here"
+        )),
+    }
+}
+
+/// `--check-config`: everything a start checks about signing, without the
+/// engine: the consensus key custody (key files, windows, the key file lock)
+/// and the signing fence. Returns the accepted summary.
+fn check_signing_config(configs_dir: &str, shadow: bool) -> Result<String> {
+    let platform = format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH);
+    if shadow {
+        return Ok(format!(
+            "configuration accepted: platform {platform}; shadow node, never signs"
+        ));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| rtos_block::error!("system clock is before the epoch: {e}"))?
+        .as_secs();
+    let now = u32::try_from(now).map_err(|_| rtos_block::error!("system clock is past 2106"))?;
+    let configs = std::path::Path::new(configs_dir);
+    let Some(loaded) = crate::pq_consensus_config::load_pq_consensus_from_dir(configs, now)? else {
+        return Ok(format!(
+            "configuration accepted: platform {platform}; no pq_consensus section, this node \
+             never signs"
+        ));
+    };
+    let anchors = configs.join(simplex::SIGNING_ANCHOR_DIR);
+    // The custody load above refused a fence for another validator.
+    let fence = match simplex::read_signing_fence(&anchors)? {
+        None => "none".to_string(),
+        Some(fence) if fence.stop => "stop: every new decision is refused".to_string(),
+        Some(fence) => format!(
+            "{} shard entries ({})",
+            fence.shards.len(),
+            fence
+                .shards
+                .iter()
+                .map(|s| format!("{}:{} after catchain {}", s.workchain, s.shard, s.catchain_seqno))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    Ok(format!(
+        "configuration accepted: platform {platform}; validator {}; {} consensus keys; signing \
+         anchors {}; signing fence: {fence}",
+        loaded.config.validator_id.to_hex_string(),
+        loaded.config.keys.len(),
+        anchors.display(),
+    ))
 }
 
 /// Waits for SIGINT, SIGTERM or SIGHUP, records it and requests the stop. A
@@ -851,6 +925,7 @@ fn run_node() -> i32 {
         truncate_db,
     };
     let process_conf_and_exit = matches.get_flag("process_conf_and_exit");
+    let check_config = matches.get_flag("check_config");
 
     let config_dir_path = match matches.get_one::<String>("config") {
         Some(config) => config.as_str(),
@@ -976,6 +1051,19 @@ fn run_node() -> i32 {
         log::error!("Configuration refused: {e:?}");
         eprintln!("Configuration refused: {e:?}");
         return EXIT_CONFIG;
+    }
+
+    if check_config {
+        return match check_signing_config(config_dir_path, config.shadow()) {
+            Ok(summary) => {
+                println!("{summary}");
+                0
+            }
+            Err(e) => {
+                eprintln!("Configuration refused: {e}");
+                EXIT_CONFIG
+            }
+        };
     }
 
     #[cfg(feature = "trace_alloc_detail")]
@@ -1178,6 +1266,26 @@ mod scheduled_shutdown_tests;
 #[cfg(test)]
 #[path = "tests/test_verbosity_logging.rs"]
 mod verbosity_logging_tests;
+
+#[cfg(test)]
+mod platform_tests {
+    use super::platform_refusal;
+
+    #[test]
+    fn signing_is_refused_outside_linux_x86_64_and_arm64() {
+        assert_eq!(platform_refusal("linux", "x86_64"), None);
+        assert_eq!(platform_refusal("linux", "aarch64"), None);
+        for (os, arch) in [
+            ("macos", "aarch64"),
+            ("windows", "x86_64"),
+            ("linux", "riscv64"),
+            ("freebsd", "x86_64"),
+        ] {
+            let refusal = platform_refusal(os, arch).unwrap_or_default();
+            assert!(refusal.contains(&format!("{os}/{arch}")), "{os}/{arch}: {refusal}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod overcommit_tests {
