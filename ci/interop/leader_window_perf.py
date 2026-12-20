@@ -50,9 +50,11 @@ COLLATOR = re.compile(
 )
 # The collator's own attempt time (data import, preparation and collation),
 # the span the native collator logs between start and candidate hand-off.
+# The node logs it in milliseconds with microsecond decimals; older builds
+# logged whole (truncated) milliseconds, which the pattern still accepts.
 RUST_COLLATION = re.compile(
     r"^-1:8000000000000000, (\d+): ASYNC COLLATED SIZE: \d+ ESTIMATEED SIZE: \d+ GAS: \d+ "
-    r"TIME: (\d+)ms",
+    r"TIME: (\d+(?:\.\d+)?)ms",
     re.MULTILINE,
 )
 FINALIZE_RATIO = 1.10

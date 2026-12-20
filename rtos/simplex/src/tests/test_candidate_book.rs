@@ -25,9 +25,10 @@
 //! - `candidate_data_cache` round-trip + `contains_cached_data`.
 //! - `seen_broadcast_candidates` round-trip + dedup-on-second-insert
 //!   semantics.
-//! - `prune_below` clears the two auxiliary maps but intentionally leaves
-//!   `received_candidates` untouched (finalized-stub-safety constraint
-//!   documented in the module header).
+//! - `prune_below` clears the two auxiliary maps but leaves
+//!   `received_candidates` to the longer retention window.
+//! - `prune_received_below` drops whole old slots and keeps its slot index
+//!   consistent with the map.
 //! - `Debug` impl smoke test.
 
 use super::*;
@@ -498,7 +499,7 @@ fn prune_below_clears_auxiliary_maps_only() {
 
     book.prune_below(SlotIndex::new(5));
 
-    // received_candidates is intentionally NOT pruned (finalized-stub safety).
+    // received_candidates keeps the longer retention window.
     assert!(book.contains_received(&old_id), "received_candidates must NOT be pruned");
     assert!(book.contains_received(&new_id));
 
@@ -509,6 +510,65 @@ fn prune_below_clears_auxiliary_maps_only() {
     // seen_broadcast_candidates pruned by slot.
     assert!(!book.contains_seen_broadcast(SlotIndex::new(2)));
     assert!(book.contains_seen_broadcast(SlotIndex::new(10)));
+}
+
+#[test]
+fn prune_received_below_drops_whole_old_slots() {
+    let mut book = CandidateBook::new();
+    assert_eq!(book.prune_received_below(SlotIndex::new(100)), 0, "empty book drops nothing");
+
+    // Two candidates (a conflicting pair and a stub) in old slots, two retained.
+    let old_a = make_candidate_id(3, 0xA1);
+    let old_b = make_candidate_id(3, 0xA2);
+    let old_stub = make_candidate_id(7, 0xA3);
+    let boundary = make_candidate_id(8, 0xB1);
+    let newest = make_candidate_id(12, 0xB2);
+    book.insert_received(old_a.clone(), make_received_real(3, 1, make_block_id(3, 0x01), None));
+    book.insert_received(old_b.clone(), make_received_real(3, 2, make_block_id(3, 0x02), None));
+    book.insert_received(old_stub.clone(), make_received_stub(7, make_block_id(7, 0x07)));
+    book.insert_received(boundary.clone(), make_received_real(8, 1, make_block_id(8, 0x08), None));
+    book.insert_received(newest.clone(), make_received_real(12, 1, make_block_id(12, 0x0C), None));
+    // Replacing a record must not index its id twice.
+    book.insert_received(newest.clone(), make_received_real(12, 1, make_block_id(12, 0x0C), None));
+    assert_eq!(book.received_slot_count(), 4);
+
+    assert_eq!(book.prune_received_below(SlotIndex::new(8)), 3);
+    assert!(!book.contains_received(&old_a));
+    assert!(!book.contains_received(&old_b));
+    assert!(!book.contains_received(&old_stub));
+    assert!(book.contains_received(&boundary), "the first retained slot stays");
+    assert!(book.contains_received(&newest));
+    assert_eq!(book.received_count(), 2);
+    assert_eq!(book.received_slot_count(), 2);
+
+    // Idempotent; a lower boundary later never resurrects anything.
+    assert_eq!(book.prune_received_below(SlotIndex::new(8)), 0);
+    assert_eq!(book.prune_received_below(SlotIndex::new(2)), 0);
+    assert_eq!(book.received_count(), 2);
+
+    // A candidate re-received for an old slot after the prune is held again
+    // and leaves with the next prune.
+    book.insert_received(old_a.clone(), make_received_real(3, 1, make_block_id(3, 0x01), None));
+    assert_eq!(book.prune_received_below(SlotIndex::new(8)), 1);
+    assert!(!book.contains_received(&old_a));
+
+    // Everything goes once the boundary passes the newest slot.
+    assert_eq!(book.prune_received_below(SlotIndex::new(u32::MAX)), 2);
+    assert_eq!(book.received_count(), 0);
+    assert_eq!(book.received_slot_count(), 0);
+}
+
+#[test]
+fn retain_received_keeps_the_slot_index_consistent() {
+    let mut book = CandidateBook::new();
+    let id_a = make_candidate_id(1, 0xAA);
+    let id_b = make_candidate_id(5, 0xBB);
+    book.insert_received(id_a.clone(), make_received_real(1, 1, make_block_id(11, 0x01), None));
+    book.insert_received(id_b.clone(), make_received_real(5, 1, make_block_id(55, 0x02), None));
+    book.retain_received(|id, _| id.slot.value() >= 5);
+    assert_eq!(book.received_slot_count(), 1);
+    assert_eq!(book.prune_received_below(SlotIndex::new(6)), 1);
+    assert_eq!(book.received_slot_count(), 0);
 }
 
 /*

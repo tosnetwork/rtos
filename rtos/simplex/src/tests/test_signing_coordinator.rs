@@ -1402,3 +1402,67 @@ fn own_journal_load_refuses_conflicting_duplicate_and_gapped_rows() {
     assert_eq!(reopen(), None, "a consistent intent-only row must load");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "loading never signs");
 }
+
+/// Decision records keep their byte fields as canonical base64 strings. A
+/// record with its post-quantum signature stays within 1.5 times its raw bytes
+/// (a JSON number array took about 3.6 times), and the canonical decode refuses
+/// number arrays, non-canonical base64, wrong hash lengths and bad characters.
+#[test]
+fn own_journal_records_are_compact_and_canonical() {
+    let h = Harness::new();
+    h.coordinator.vote(&vote("notarize")).unwrap();
+    let Harness { db, coordinator, .. } = h;
+    drop(coordinator);
+    let rows = db.storage.get_by_prefix(PREFIX.to_vec(), None).wait().unwrap();
+    let (k, v) =
+        rows.into_iter().find(|(k, _)| k.as_slice() != HEADER).expect("a signed decision row");
+    validate_record(&k, &v).unwrap();
+    let record: Record = decode(&v).unwrap();
+    let signed = record.signed.clone().expect("the vote was signed");
+    let raw = signed.len() + record.decision.unsigned.len() + 64;
+    assert!(signed.len() > 1000, "the fixture signs with a post-quantum key");
+    assert!(v.len() * 2 <= raw * 3, "record {} bytes for {raw} raw bytes", v.len());
+
+    let json: serde_json::Value = serde_json::from_slice(&v).unwrap();
+    assert!(json["signed"].is_string() && json["binding"].is_string());
+    assert!(json["decision"]["unsigned"].is_string() && json["decision"]["hash"].is_string());
+    let mutate = |f: &dyn Fn(&mut serde_json::Value)| {
+        let mut value = json.clone();
+        f(&mut value);
+        serde_json::to_vec(&value).unwrap()
+    };
+    let refused = [
+        // The previous number-array layout.
+        mutate(&|v| v["signed"] = serde_json::json!(signed)),
+        mutate(&|v| v["binding"] = serde_json::json!(record.binding.to_vec())),
+        // Unpadded and URL-safe alphabets are not the canonical encoding.
+        mutate(&|v| {
+            let text = v["signed"].as_str().unwrap().trim_end_matches('=').to_string();
+            v["signed"] = serde_json::json!(text);
+        }),
+        mutate(&|v| v["decision"]["unsigned"] = serde_json::json!("-_-_")),
+        // A hash must decode to exactly 32 bytes.
+        mutate(&|v| v["decision"]["hash"] = serde_json::json!("AAAA")),
+        mutate(&|v| v["binding"] = serde_json::json!("")),
+        // Non-zero trailing bits decode to the same bytes but are not canonical.
+        mutate(&|v| {
+            v["decision"]["hash"] =
+                serde_json::json!(format!("{}B=", &v["decision"]["hash"].as_str().unwrap()[..42]))
+        }),
+    ];
+    for (index, bytes) in refused.iter().enumerate() {
+        assert!(validate_record(&k, bytes).is_err(), "case {index} must be refused");
+    }
+    // A record without a signature or hash keeps JSON null for both.
+    let skip = Record {
+        sequence: 1,
+        binding: record.binding,
+        decision: vote_decision(&vote("skip")).unwrap(),
+        signed: None,
+    };
+    let encoded = encode(&skip).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    assert!(value["signed"].is_null() && value["decision"]["hash"].is_null());
+    assert_eq!(decode::<Record>(&encoded).unwrap(), skip);
+    db.close(None).unwrap();
+}

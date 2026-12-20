@@ -2276,6 +2276,58 @@ fn test_check_all_prunes_history_behind_finalized_slots_without_skips() {
 }
 
 #[test]
+fn test_check_all_bounds_received_candidates_to_the_retention_window() {
+    let (mut fixture, _recording, _listener) = backlog_fixture();
+    let oldest = seed_backlog_node(&mut fixture, 5, None, false, false);
+    let last_dropped = seed_backlog_node(&mut fixture, 99, Some(5), false, false);
+    let first_kept = seed_backlog_node(&mut fixture, 100, Some(99), false, false);
+    let newest = seed_backlog_node(&mut fixture, 5000, Some(100), false, false);
+    let held = |fixture: &TestFixture, id: &RawCandidateId| {
+        fixture.processor.candidate_book().contains_received(id)
+    };
+
+    // History is pruned (past MAX_HISTORY_SLOTS) but every candidate is still
+    // inside the longer candidate window.
+    fixture
+        .processor
+        .simplex_state
+        .set_first_non_finalized_slot(SlotIndex::new(CANDIDATE_RETENTION_SLOTS));
+    fixture.processor.check_all();
+    assert!(held(&fixture, &oldest) && held(&fixture, &newest));
+
+    // The window follows finalization: slots before first_non_finalized - 4096 go.
+    fixture
+        .processor
+        .simplex_state
+        .set_first_non_finalized_slot(SlotIndex::new(CANDIDATE_RETENTION_SLOTS + 100));
+    fixture.processor.check_all();
+    assert!(!held(&fixture, &oldest));
+    assert!(!held(&fixture, &last_dropped));
+    assert!(held(&fixture, &first_kept), "the first retained slot stays");
+    assert!(held(&fixture, &newest));
+    assert_eq!(fixture.processor.candidate_book().received_count(), 2);
+}
+
+#[test]
+fn test_received_candidate_window_waits_for_unresolved_finalization() {
+    let (mut fixture, _recording, _listener) = backlog_fixture();
+    let old = seed_backlog_node(&mut fixture, 5, None, false, true);
+    // An unresolved finalization whose parent body has not arrived.
+    let missing = backlog_id(6000);
+    notarize_slot(&mut fixture, missing.slot, &missing.hash);
+    let waiting = seed_backlog_node(&mut fixture, 6001, Some(6000), false, true);
+    finalize_backlog_trigger(&mut fixture, &waiting);
+    assert_eq!(fixture.processor.consensus.durable_pending_floor(), Some(SlotIndex::new(0)));
+
+    fixture.processor.simplex_state.set_first_non_finalized_slot(SlotIndex::new(5800));
+    fixture.processor.check_all();
+    assert!(
+        fixture.processor.candidate_book().contains_received(&old),
+        "a pending finalization pins the received candidates as it pins all history"
+    );
+}
+
+#[test]
 fn test_update_standstill_after_final_cert_updates_ingress_when_cleanup_is_skipped() {
     let mut fixture = TestFixture::new(4);
 

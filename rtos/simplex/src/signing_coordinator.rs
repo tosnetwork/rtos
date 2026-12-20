@@ -192,22 +192,97 @@ impl Header {
         self.retired == Some(true)
     }
 }
+// Byte fields of decision records are canonical standard base64 strings.
+// A JSON number array spent about 3.6 bytes per byte, so every own vote with
+// its post-quantum signature took about 12 KB, five times the reference
+// node's TL record of the same vote, and the journal was the largest share
+// of the consensus database's growth.
+mod journal_bytes {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    fn decode<E: Error>(text: &str) -> Result<Vec<u8>, E> {
+        STANDARD.decode(text).map_err(E::custom)
+    }
+    fn fixed<E: Error>(bytes: Vec<u8>) -> Result<[u8; 32], E> {
+        bytes.try_into().map_err(|bytes: Vec<u8>| {
+            E::custom(format!("expected 32 bytes, found {}", bytes.len()))
+        })
+    }
+
+    pub(super) mod vec {
+        use super::*;
+        pub(crate) fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_str(&STANDARD.encode(bytes))
+        }
+        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+            decode(&String::deserialize(d)?)
+        }
+    }
+    pub(super) mod opt_vec {
+        use super::*;
+        pub(crate) fn serialize<S: Serializer>(
+            bytes: &Option<Vec<u8>>,
+            s: S,
+        ) -> Result<S::Ok, S::Error> {
+            match bytes {
+                Some(bytes) => s.serialize_some(&STANDARD.encode(bytes)),
+                None => s.serialize_none(),
+            }
+        }
+        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+            d: D,
+        ) -> Result<Option<Vec<u8>>, D::Error> {
+            Option::<String>::deserialize(d)?.map(|text| decode(&text)).transpose()
+        }
+    }
+    pub(super) mod hash {
+        use super::*;
+        pub(crate) fn serialize<S: Serializer>(bytes: &[u8; 32], s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_str(&STANDARD.encode(bytes))
+        }
+        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> {
+            fixed(decode(&String::deserialize(d)?)?)
+        }
+    }
+    pub(super) mod opt_hash {
+        use super::*;
+        pub(crate) fn serialize<S: Serializer>(
+            bytes: &Option<[u8; 32]>,
+            s: S,
+        ) -> Result<S::Ok, S::Error> {
+            match bytes {
+                Some(bytes) => s.serialize_some(&STANDARD.encode(bytes)),
+                None => s.serialize_none(),
+            }
+        }
+        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+            d: D,
+        ) -> Result<Option<[u8; 32]>, D::Error> {
+            Option::<String>::deserialize(d)?.map(|text| fixed(decode(&text)?)).transpose()
+        }
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Decision {
     // 0=notarize, 1=finalize, 2=skip, 3=candidate. Hash absent only for skip.
     kind: u8,
     slot: u32,
+    #[serde(with = "journal_bytes::opt_hash")]
     hash: Option<[u8; 32]>,
+    #[serde(with = "journal_bytes::vec")]
     unsigned: Vec<u8>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     sequence: u64,
+    #[serde(with = "journal_bytes::hash")]
     binding: [u8; 32],
     decision: Decision,
     // Complete boxed publication object, never a signature-only cache.
+    #[serde(with = "journal_bytes::opt_vec")]
     signed: Option<Vec<u8>>,
 }
 #[derive(Serialize, Deserialize)]
