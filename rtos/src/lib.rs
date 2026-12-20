@@ -83,6 +83,10 @@ mod merkle_consumer_ledger_tests;
 mod history_authority_ledger_tests;
 
 #[cfg(test)]
+#[path = "tests/test_history_no_signing_authority.rs"]
+mod history_no_signing_authority_tests;
+
+#[cfg(test)]
 #[path = "tests/test_capability_source_ledger.rs"]
 mod capability_source_ledger_tests;
 

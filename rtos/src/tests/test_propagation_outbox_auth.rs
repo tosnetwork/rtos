@@ -77,6 +77,13 @@ impl EngineOperations for HistoryEngine {
         }
         Ok(self.zero.clone())
     }
+    /// Nothing is applied past the zero-state pin.
+    async fn load_last_applied_mc_state(&self) -> Result<Arc<ShardStateStuff>> {
+        if self.deny_history {
+            fail!("Injected unavailable authenticated history");
+        }
+        Ok(self.zero.clone())
+    }
 }
 async fn fixture(final_role: bool) -> (HistoryEngine, UnverifiedRecord) {
     // Fixed B commit d870fec; public deterministic test signatures, no production signer.

@@ -88,6 +88,70 @@ fn pq_context(
     }
 }
 
+/// What the governing lookup learned about the node's applied history.
+enum AppliedHistory {
+    /// The last applied masterchain state, loaded by the lookup.
+    Loaded(Arc<ShardStateStuff>),
+    /// The lookup did not need it.
+    NotLoaded,
+    /// A bounded repair closure, which takes no latest-state dictionary.
+    RepairClosure,
+}
+
+/// The newest key block with seqno below `target` that `state` records: the
+/// state's own block when it is a key block, otherwise its history index.
+fn newest_key_block_below(state: &ShardStateStuff, target: u32) -> Result<u32> {
+    let seqno = state.block_id().seq_no;
+    let extra = state.shard_state_extra()?;
+    if seqno < target && extra.after_key_block {
+        return Ok(seqno);
+    }
+    let Some(bound) = seqno.min(target).checked_sub(1) else {
+        return Ok(0);
+    };
+    Ok(extra.prev_blocks.get_prev_key_block(bound)?.map_or(0, |found| found.seq_no))
+}
+
+/// Audit summary of a validator set. `members_sha256` digests, in list order,
+/// each member's validator ID, consensus key ID and big-endian weight, so an
+/// independent reader of the same configuration parameter can recompute it.
+fn validator_set_record(set: &rtos_block::ValidatorSet) -> serde_json::Value {
+    let mut digest = Vec::with_capacity(set.list().len().saturating_mul(72));
+    let mut members = Vec::with_capacity(set.list().len());
+    for member in set.list() {
+        let (id, key) = match (member.validator_id(), member.consensus_key_id()) {
+            (Ok(id), Ok(key)) => (id, key),
+            (Err(error), _) | (_, Err(error)) => {
+                return serde_json::json!({ "unreadable": error.to_string() })
+            }
+        };
+        digest.extend_from_slice(id.as_slice());
+        digest.extend_from_slice(key.as_slice());
+        digest.extend_from_slice(&member.weight.to_be_bytes());
+        members.push(serde_json::json!([
+            id.as_hex_string(),
+            member.pq_key().map(|key| key.algorithm_id),
+            key.as_hex_string(),
+            member.weight,
+        ]));
+    }
+    serde_json::json!({
+        "utime_since": set.utime_since(),
+        "utime_until": set.utime_until(),
+        "total": set.total(),
+        "main": set.main(),
+        "total_weight": set.total_weight(),
+        "members_sha256": UInt256::calc_file_hash(&digest).as_hex_string(),
+        "members": members,
+    })
+}
+
+#[cfg(test)]
+#[path = "tests/test_rotation_authority.rs"]
+mod rotation_authority_tests;
+#[cfg(test)]
+#[path = "tests/rotation_chain.rs"]
+pub(crate) mod rotation_chain;
 #[cfg(test)]
 #[path = "tests/test_block_proof_target_tamper.rs"]
 mod target_tamper_tests;
@@ -286,6 +350,62 @@ impl BootstrapAuthority {
         })
     }
 
+    /// Audit record of the governing transition from `governing` to `self`:
+    /// the adopted key block, the certificate that authenticated it under the
+    /// previous authority, and the validator sets the key block commits to.
+    /// Diagnostics only; the record confers no authority and is never parsed back.
+    pub(crate) fn transition_record(
+        &self,
+        governing: &BootstrapAuthority,
+    ) -> Result<serde_json::Value> {
+        let proof =
+            self.key_block_proof().ok_or_else(|| error!("Transition target is not a key block"))?;
+        let (block, _) = proof.virtualize_block()?;
+        let info = block.read_info()?;
+        let (scheme, signers, signed_weight) = match &proof.proof.signatures {
+            Some(BlockSignaturesVariant::SimplexPq(carrier)) => {
+                ("simplex-pq", u64::from(carrier.sig_count), Some(carrier.sig_weight))
+            }
+            Some(BlockSignaturesVariant::Simplex(carrier)) => (
+                "simplex",
+                u64::from(carrier.pure_signatures.count()),
+                Some(carrier.pure_signatures.weight()),
+            ),
+            Some(BlockSignaturesVariant::Ordinary(carrier)) => (
+                "ordinary",
+                u64::from(carrier.pure_signatures.count()),
+                Some(carrier.pure_signatures.weight()),
+            ),
+            None => ("none", 0, None),
+        };
+        let config = self.config()?;
+        let governing_set = governing.config()?.validator_set()?;
+        let set = |present: Result<bool>, read: &dyn Fn() -> Result<rtos_block::ValidatorSet>| {
+            match present.and_then(|present| present.then(read).transpose()) {
+                Ok(Some(set)) => validator_set_record(&set),
+                Ok(None) => serde_json::Value::Null,
+                Err(error) => serde_json::json!({ "unreadable": error.to_string() }),
+            }
+        };
+        Ok(serde_json::json!({
+            "seqno": self.id().seq_no,
+            "root_hash": self.id().root_hash.as_hex_string(),
+            "file_hash": self.id().file_hash.as_hex_string(),
+            "gen_utime": info.gen_utime(),
+            "prev_key_block_seqno": info.prev_key_block_seqno(),
+            "governing_seqno": governing.id().seq_no,
+            "governing_cur": validator_set_record(&governing_set),
+            "certificate": {
+                "scheme": scheme,
+                "signers": signers,
+                "signed_weight": signed_weight,
+            },
+            "cur": set(Ok(true), &|| config.validator_set()),
+            "prev": set(config.prev_validator_set_present(), &|| config.prev_validator_set()),
+            "next": set(config.next_validator_set_present(), &|| config.next_validator_set()),
+        }))
+    }
+
     pub(crate) fn advance_key_block(
         &self,
         expected: &BlockIdExt,
@@ -414,7 +534,8 @@ impl MasterchainProofVerifier {
         if epoch >= proof.id().seq_no {
             fail!("Governing epoch must precede the target masterchain block");
         }
-        let history = self.governing_authority(engine, epoch, budget).await?;
+        let history =
+            self.current_governing_authority(engine, proof.id().seq_no, epoch, budget).await?;
         // A cache hit reuses only the governing authority. Every incoming
         // certificate, including repeat block IDs, must still pass verification.
         history.authenticate_block_with_budget(
@@ -424,20 +545,86 @@ impl MasterchainProofVerifier {
         )
     }
 
+    /// The authority of `epoch` for a block whose governing key block lies
+    /// below masterchain seqno `target`, refused when the node's own applied
+    /// history already records a later key block below `target`. A block is governed only by the newest key block before it, so
+    /// a committee of an older epoch holds authority there only in history.
+    async fn current_governing_authority<E: EngineOperations + ?Sized>(
+        &self,
+        engine: &E,
+        target: u32,
+        epoch: u32,
+        budget: Option<&Arc<crate::history_read_budget::HistoryReadBudget>>,
+    ) -> Result<BootstrapAuthority> {
+        let (authority, applied) =
+            self.governing_authority_with_applied(engine, epoch, budget).await?;
+        let applied = match applied {
+            AppliedHistory::Loaded(state) => Some(state),
+            // A repair closure reauthenticates retained history from the pin
+            // alone and deliberately takes no latest-state dictionary.
+            AppliedHistory::RepairClosure => None,
+            AppliedHistory::NotLoaded => {
+                let loaded = match budget {
+                    Some(budget) => engine.load_last_applied_mc_state_bounded(budget.clone()).await,
+                    None => engine.load_last_applied_mc_state().await,
+                };
+                match loaded {
+                    Ok(state) => {
+                        if let Some(budget) = budget {
+                            budget.graph(state.root_cell())?;
+                        }
+                        Some(state)
+                    }
+                    Err(error)
+                        if budget.is_some()
+                            && crate::history_read_budget::stops_fallback(&error) =>
+                    {
+                        return Err(error)
+                    }
+                    // Without an applied state there is no later local history.
+                    Err(_) => None,
+                }
+            }
+        };
+        if let Some(state) = applied {
+            config_lookup(budget.map(Arc::as_ref))?;
+            let newest = newest_key_block_below(&state, target)?;
+            if newest > epoch {
+                fail!(
+                    "Governing epoch {epoch} below masterchain seqno {target} is superseded \
+                    by applied key block {newest}"
+                );
+            }
+        }
+        Ok(authority)
+    }
+
     async fn governing_authority<E: EngineOperations + ?Sized>(
         &self,
         engine: &E,
         epoch: u32,
         budget: Option<&Arc<crate::history_read_budget::HistoryReadBudget>>,
     ) -> Result<BootstrapAuthority> {
+        Ok(self.governing_authority_with_applied(engine, epoch, budget).await?.0)
+    }
+
+    async fn governing_authority_with_applied<E: EngineOperations + ?Sized>(
+        &self,
+        engine: &E,
+        epoch: u32,
+        budget: Option<&Arc<crate::history_read_budget::HistoryReadBudget>>,
+    ) -> Result<(BootstrapAuthority, AppliedHistory)> {
         if let Some(budget) = budget {
             budget.step()?;
         }
         if let Some(budget) = budget {
             if let Some(proofs) = budget.replay_proofs()? {
-                return self.governing_repair_closure(engine, epoch, proofs, budget).await;
+                let authority =
+                    self.governing_repair_closure(engine, epoch, proofs, budget).await?;
+                return Ok((authority, AppliedHistory::RepairClosure));
             }
         }
+        let mut applied = AppliedHistory::NotLoaded;
         let pin = engine.init_mc_block_id();
         if epoch < pin.seq_no {
             fail!("Governing epoch is outside the locally pinned history");
@@ -456,6 +643,9 @@ impl MasterchainProofVerifier {
             }
             if let (Some(budget), Ok(state)) = (budget, &ordinary) {
                 budget.graph(state.root_cell())?;
+            }
+            if let Ok(state) = &ordinary {
+                applied = AppliedHistory::Loaded(state.clone());
             }
             // Refusal must propagate, never become a lookup miss and trigger fallback.
             config_lookup(budget.map(Arc::as_ref))?;
@@ -584,7 +774,7 @@ impl MasterchainProofVerifier {
         if let Some(budget) = budget {
             history.charge_budget(budget)?;
         }
-        Ok(history)
+        Ok((history, applied))
     }
 
     /// Only identities in the caller's bounded closure are locators. Every
@@ -797,8 +987,26 @@ impl MasterchainProofVerifier {
         budget: Option<&Arc<crate::history_read_budget::HistoryReadBudget>>,
     ) -> Result<rtos_api::pq_finality::PqVerificationContext> {
         let info = block.read_info()?;
-        let authority =
-            self.governing_authority(engine, info.prev_key_block_seqno(), budget).await?;
+        // A masterchain block is governed by the newest key block before it; a
+        // shard block by the newest key block up to the masterchain block it names.
+        let position = if id.shard().is_masterchain() {
+            id.seq_no
+        } else {
+            info.read_master_ref()?
+                .ok_or_else(|| error!("PQ broadcast shard block names no masterchain block"))?
+                .master
+                .seq_no
+                .checked_add(1)
+                .ok_or_else(|| error!("PQ broadcast masterchain reference overflow"))?
+        };
+        // The governing key block is known to the block's producer: it cannot
+        // lie after the masterchain block it names (or after the block itself).
+        if info.prev_key_block_seqno() >= position {
+            fail!("PQ broadcast governing epoch is not below its masterchain position");
+        }
+        let authority = self
+            .current_governing_authority(engine, position, info.prev_key_block_seqno(), budget)
+            .await?;
         if block.global_id() != authority.global_id {
             fail!("PQ broadcast global_id differs from authenticated history");
         }
