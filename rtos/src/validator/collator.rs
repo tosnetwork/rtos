@@ -842,6 +842,24 @@ impl CollatorData {
     }
 }
 
+/// The c7 previous-blocks tuple of a collation's masterchain state, resolved
+/// on a blocking thread while the collator prepares the rest of the block.
+struct PrevBlocksTask(tokio::task::JoinHandle<PrevBlocksInfo>);
+
+impl PrevBlocksTask {
+    fn spawn(mc_data: &McData) -> Result<Self> {
+        let raw = PrevBlocksInfo::Raw(
+            mc_data.last_mc_block_id(),
+            mc_data.state.shard_state_extra()?.prev_blocks.clone(),
+        );
+        Ok(Self(tokio::task::spawn_blocking(move || raw.resolve())))
+    }
+
+    async fn join(self) -> Result<PrevBlocksInfo> {
+        self.0.await.map_err(|err| error!("previous blocks info task failed: {err}"))
+    }
+}
+
 type MessageSender = tokio::sync::mpsc::UnboundedSender<(Arc<AsyncMessage>, Option<MsgMetadata>)>;
 struct ExecutionManager {
     changed_accounts: BTreeMap<
@@ -909,6 +927,7 @@ impl ExecutionManager {
         start_lt: u64,
         seed_block: UInt256,
         mc_data: &McData,
+        prev_blocks_info: PrevBlocksInfo,
         config: BlockchainConfig,
         max_collate_threads: usize,
         collated_block_descr: Arc<String>,
@@ -936,11 +955,7 @@ impl ExecutionManager {
             collated_block_descr,
             debug,
             lt_compatible,
-            prev_blocks_info: PrevBlocksInfo::Raw(
-                mc_data.last_mc_block_id(),
-                mc_data.state.shard_state_extra()?.prev_blocks.clone(),
-            )
-            .resolve(),
+            prev_blocks_info,
             unpacked_config,
             engine,
             cancel_ext,
@@ -1634,8 +1649,9 @@ impl Collator {
 
             let mc_data;
             let prev_data;
+            let prev_blocks_info;
             // unpack state, perform some checkes, import masterchain and shards blocks
-            (mc_data, prev_data, collator_data) =
+            (mc_data, prev_data, collator_data, prev_blocks_info) =
                 self.prepare_data(imported_data, error_attempt).await.inspect_err(|e| {
                     log::warn!(
                         "{}: COLLATION FAILED: TIME: {}ms prepare_data: {:?}",
@@ -1646,7 +1662,8 @@ impl Collator {
                 })?;
 
             // load messages and process them to produce block candidate
-            let result = self.do_collate(&mc_data, &prev_data, &mut collator_data).await;
+            let result =
+                self.do_collate(&mc_data, &prev_data, &mut collator_data, prev_blocks_info).await;
             duration = attempt_started.elapsed().as_millis() as u32;
             match result {
                 Err(err) => {
@@ -1857,7 +1874,7 @@ impl Collator {
         &self,
         mut imported_data: ImportedData,
         error_attempt: u32,
-    ) -> Result<(McData, PrevData, CollatorData)> {
+    ) -> Result<(McData, PrevData, CollatorData, PrevBlocksTask)> {
         log::trace!("{}: prepare_data", self.collated_block_descr);
 
         self.check_stop_flag()?;
@@ -1868,6 +1885,7 @@ impl Collator {
         CHECK!(imported_data.mc_state.block_id(), inited);
 
         let mc_data = self.unpack_last_mc_state(imported_data.mc_state)?;
+        let prev_blocks_info = PrevBlocksTask::spawn(&mc_data)?;
         let state_root = self.unpack_last_state(&mc_data, &imported_data.prev_states)?;
         let _pure_states = imported_data.prev_states.clone();
         let usage_tree =
@@ -1955,7 +1973,7 @@ impl Collator {
 
         collator_data.prev_stuff = Some(BlkPrevInfo::new(imported_data.prev_ext_blocks_refs)?);
 
-        Ok((mc_data, prev_data, collator_data))
+        Ok((mc_data, prev_data, collator_data, prev_blocks_info))
     }
 
     async fn do_collate(
@@ -1963,6 +1981,7 @@ impl Collator {
         mc_data: &McData,
         prev_data: &PrevData,
         collator_data: &mut CollatorData,
+        prev_blocks_info: PrevBlocksTask,
     ) -> Result<Option<(CollateResult, ExecutionManager)>> {
         log::debug!("{}: do_collate", self.collated_block_descr);
 
@@ -2044,6 +2063,7 @@ impl Collator {
             collator_data.start_lt()?,
             self.rand_seed.clone(),
             mc_data,
+            prev_blocks_info.join().await?,
             collator_data.config.clone(),
             max_collate_threads,
             self.collated_block_descr.clone(),
