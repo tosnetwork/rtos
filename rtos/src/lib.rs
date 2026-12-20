@@ -99,6 +99,14 @@ mod secret_io_guard_tests;
 mod panic_free_defaults_tests;
 
 #[cfg(test)]
+#[path = "tests/test_control_interface_matrix.rs"]
+mod control_interface_matrix_tests;
+
+#[cfg(test)]
+#[path = "tests/test_proof_consumer_no_downgrade.rs"]
+mod proof_consumer_no_downgrade_tests;
+
+#[cfg(test)]
 #[path = "tests/test_boc_budget_ledger.rs"]
 mod boc_budget_ledger_tests;
 
