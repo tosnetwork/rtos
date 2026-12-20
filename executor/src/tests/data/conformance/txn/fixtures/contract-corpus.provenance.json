@@ -1,0 +1,40 @@
+{
+  "family": "contract-corpus",
+  "cases": 293,
+  "global_config": "same-Genesis mixed run (testnet-v17-local-network.json, two native and two Rust validators), masterchain zero state root plw9udcs7FpmMn2ms88Ca7dcUj947rWsV6DVvArLyXk=",
+  "block_before_window": "(-1,8000000000000000,70):34021D134215D30B9774E48213DE110ACE8AB86B401400DA061255F3F843FC07:F6F71D1ED8BDD21BD39E4174BEA2DF2AB7E375F52B08E63345550BD8812E3580",
+  "window_transactions": 1720,
+  "window_blocks": 364,
+  "selection": "ordinary transactions, key-block transactions, first block",
+  "reference_commit": "298be03e35034100f0fa155f99f80365347f639b",
+  "fixture_sha256": "5fdc72cdfdb08d6e7b06fa8277f018370ec158976c11e70a8d3283c95f41dccd",
+  "blob_sidecar_sha256": "465200a608f2c7e89d1643165bdf18b0b68aa6380dd14a7b01b0871cb512716e",
+  "replayed_cases": 268,
+  "authored_variants": {
+    "cases": 25,
+    "example": "executor/examples/contract_corpus_variants.rs",
+    "base": "configuration, accounts, logical time and seed of the replayed rows; block time moved to the deadline each variant tests",
+    "variant_combinations": {
+      "storage=fees:Unchanged compute=vm:fail:exit109 action=none bounce=ok aborted=true status=active->active": 2,
+      "storage=fees:Unchanged compute=vm:fail:exit118 action=none bounce=ok aborted=true status=active->active": 1,
+      "storage=fees:Unchanged compute=vm:fail:exit122 action=none bounce=ok aborted=true status=active->active": 1,
+      "storage=fees:Unchanged compute=vm:fail:exit136 action=none bounce=ok aborted=true status=active->active": 1,
+      "storage=fees:Unchanged compute=vm:fail:exit137 action=none bounce=ok aborted=true status=active->active": 1,
+      "storage=fees:Unchanged compute=vm:fail:exit138 action=none bounce=ok aborted=true status=active->active": 1,
+      "storage=fees:Unchanged compute=vm:ok:exit0 action=ok:0msgs bounce=none aborted=false status=active->active": 4,
+      "storage=fees:Unchanged compute=vm:ok:exit0 action=ok:1msgs bounce=none aborted=false status=active->active": 4,
+      "storage=fees:Unchanged compute=vm:ok:exit0 action=ok:2msgs bounce=none aborted=false status=active->active": 3,
+      "storage=free:Unchanged compute=vm:ok:exit0 action=ok:0msgs bounce=none aborted=false status=active->active": 1,
+      "storage=free:Unchanged compute=vm:ok:exit0 action=ok:1msgs bounce=none aborted=false status=active->active": 4,
+      "storage=free:Unchanged compute=vm:ok:exit0:activated action=ok:0msgs bounce=none aborted=false status=nonexist->active": 1,
+      "tick compute=vm:ok:exit0": 1
+    },
+    "combinations_not_in_the_replayed_rows": [
+      "storage=fees:Unchanged compute=vm:fail:exit118 action=none bounce=ok aborted=true status=active->active",
+      "storage=fees:Unchanged compute=vm:fail:exit122 action=none bounce=ok aborted=true status=active->active",
+      "storage=fees:Unchanged compute=vm:fail:exit136 action=none bounce=ok aborted=true status=active->active",
+      "storage=fees:Unchanged compute=vm:fail:exit137 action=none bounce=ok aborted=true status=active->active",
+      "storage=fees:Unchanged compute=vm:fail:exit138 action=none bounce=ok aborted=true status=active->active"
+    ]
+  }
+}

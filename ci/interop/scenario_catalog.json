@@ -26,7 +26,8 @@
     "adversary_fixture.py",
     "governance_fixture.py",
     "weighted_group_fixture.py",
-    "isolated_admission_fixture.py"
+    "isolated_admission_fixture.py",
+    "contract_corpus_fixture.py"
   ],
   "scenarios": [
     {

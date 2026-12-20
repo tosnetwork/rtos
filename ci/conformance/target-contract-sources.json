@@ -1,5 +1,5 @@
 {
- "description": "Source, toolchain and deployment of every contract code of the local TOS network (its zero state and its live accounts) and of the epoch-8 zero state. target_contract_sources.py rebuilds each code and checks this file.",
+ "description": "Source, toolchain and deployment of every contract code of the local TOS network (its zero state and its live accounts) of the epoch-8 zero state, and of the tos-ops #97 contracts deployed by the contract corpus. target_contract_sources.py rebuilds each code and checks this file.",
  "toolchain": {
   "revision": "298be03e35034100f0fa155f99f80365347f639b",
   "func": "crypto/func: func -PS -o OUT smartcont/stdlib.fc smartcont/NAME.fc, run in crypto/ (the GenFif rule of crypto/CMakeLists.txt)",
@@ -16,6 +16,9 @@
   "harness": {
    "file": "rtos/src/tests/static/target-network-local/harness-zerostate.boc",
    "note": "Generated from tostester at the toolchain revision by ci/interop/testnet-v17-local-network.json"
+  },
+  "corpus": {
+   "note": "Same-Genesis mixed run of ci/interop/testnet-v17-local-network.json (masterchain zero state root plw9udcs7FpmMn2ms88Ca7dcUj947rWsV6DVvArLyXk=). ci/interop/contract_corpus_fixture.py deploys the codes the local network lacks; the escrow addresses depend on the run time."
   }
  },
  "codes": [
@@ -180,7 +183,7 @@
    "source": "crypto/smartcont/wallet3-code.fc",
    "build": "func",
    "revisions": {
-    "first": "298be03e",
+    "first": "5f5fe2068",
     "last": "298be03e"
    },
    "deployments": [
@@ -188,6 +191,160 @@
      "network": "epoch8",
      "account": "-1:1111111111111111111111111111111111111111111111111111111111111111",
      "height": "zero state"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:2D6C2BB4FBD8A16B84C89B9801485951B664647C1E50F786FFE2A36697DB9C39",
+     "height": "MC 72 of the corpus run (bootstrap wallet)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:BC134CD84D27200518989CFAFAF6C6EF9CEC17110A61B2A16E9CB8FAB231ACC3",
+     "height": "MC 73 of the corpus run (operator wallet)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:49AAFFAB53532D447F714630EDB78A1DCCC02947CD96A44F8B44942800EAF95D",
+     "height": "MC 74 of the corpus run (pool owner wallet)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:E81378857A4E11C7725B567BB559C6788019472327D785402163FAC4AEA25A06",
+     "height": "MC 75 of the corpus run (send-mode wallet)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:1C49509D4448917D946B62315382068B1CE62E120659AF7F144850F0125FC32D",
+     "height": "MC 76 of the corpus run (carry-all wallet)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:90337721531B06D8FD3C7EB3E42B6A2EBEB2B1F0F595C9FDB06896652E621F5A",
+     "height": "MC 77 of the corpus run (self-destruct wallet)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:2560634D3956A6897E3DBC5DCEA0AC3115E7041C1ADF09751BA6705B40571AE9",
+     "height": "MC 93 of the corpus run (rotated pool controller)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:1AD9D909B190FC69C5A2A13F16468473852DEE8D4B76D84C4954A6E9E758013E",
+     "height": "MC 195 of the corpus run (task creator wallet)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:C5410DADBD607DA77A344BBD3038751B75E78C244DD7E5B0E7B26916B0FB40F7",
+     "height": "MC 196 of the corpus run (task agent wallet)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:28C4D2DF1C75D5B24DD34053B849889DD87144D6E54242AEEB5BF658FE80540A",
+     "height": "MC 197 of the corpus run (task verifier wallet)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:B2470078A6684EDE1CF4E958826F6EBB4DA5015455BE9CD5264FC73DF2F92E48",
+     "height": "MC 198 of the corpus run (agent owner wallet)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:72E02990F18A90A247548209231B8DB60371ACC16D38ECE8DA96135ECA268981",
+     "height": "MC 241 of the corpus run (agent-deployed wallet)"
+    }
+   ]
+  },
+  {
+   "code_hash": "b5d248787a09c019271f6c475f67a1a96def5eb0187cbf4461c3ab2bdd531755",
+   "name": "single-nominator pool",
+   "source": "crypto/smartcont/single-nominator-pool/single-nominator-code.fc",
+   "build": "func",
+   "revisions": {
+    "first": "583385c9a",
+    "last": "298be03e"
+   },
+   "sdk_constant": "tosctl/src/node-control/contracts/src/nominator/single_nominator.rs CODE_V1_1",
+   "deployments": [
+    {
+     "network": "corpus",
+     "account": "-1:25740DDA8BBDAB55B0608D3ABE453B5DDD248CEC6DBD3EFFB117BBC08279CEE3",
+     "height": "MC 94 of the corpus run (single-nominator pool)"
+    }
+   ]
+  },
+  {
+   "code_hash": "53600f89a4849412001f3c075b8f02fe2845ff6de60866fb65dc2b6b98fa1dd1",
+   "name": "agent account",
+   "source": "crypto/smartcont/agent-account-code.fc",
+   "build": "func",
+   "revisions": {
+    "first": "a3738e75e",
+    "last": "298be03e"
+   },
+   "sdk_constant": "tosctl/src/node-control/contracts/src/agent_account.rs AGENT_ACCOUNT_CODE_B64",
+   "deployments": [
+    {
+     "network": "corpus",
+     "account": "-1:CF9F010D92BDF5BAABC5DBA556153C6DC4995195B7EFB62B8702272AB0015D93",
+     "height": "MC 199 of the corpus run (agent account)"
+    }
+   ]
+  },
+  {
+   "code_hash": "0b39a86f1d2974981b4669981b17f9aff285e10d19c007292cac7dae920d2be5",
+   "name": "task escrow",
+   "source": "crypto/smartcont/task-escrow-code.fc",
+   "build": "func",
+   "revisions": {
+    "first": "94aec4842",
+    "last": "298be03e"
+   },
+   "sdk_constant": "tosctl/src/node-control/contracts/src/task_escrow.rs TASK_ESCROW_CODE_B64",
+   "deployments": [
+    {
+     "network": "corpus",
+     "account": "-1:0529CD8B4207431BE9FD104FE20FB26E64536557A6A5093998A93B4DDE6D7A5B",
+     "height": "MC 200 of the corpus run (open task escrow)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:A824ABC0A397D0B8B051DF23194748201A7EDBC40A227FAEF0949E415960FDFF",
+     "height": "MC 201 of the corpus run (assigned task escrow)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:2605FEE6C766F4718DFFD0F5AD6566B2C58D29A6DFD8E86CC746588C6FE40CDF",
+     "height": "MC 202 of the corpus run (cancelled task escrow)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:6EFE5ED867B8FFDE5C9D188A58934E914EE19DEC6C7FF26D9901B16A0F4AFA91",
+     "height": "MC 203 of the corpus run (rejected task escrow)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:764830C4DC5449E8E76BD9CA05A4133CA77CB4DCD0BBBB929AA717E11AC58902",
+     "height": "MC 204 of the corpus run (verified task escrow)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:E7E74DC1B320432DA36BEC4F4F3FB17C1FF2F773BAAAD6C57DDCA5EB1DA60177",
+     "height": "MC 205 of the corpus run (short review escrow)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:ABE4AD17478D17273648222B52B8CCE9EAD4706BB9605814AC41BF117D970F54",
+     "height": "MC 206 of the corpus run (underfunded escrow)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:86802A17173D5D3F81DBEF9E729551E425F74446F7DD3A2538664C9D74B61564",
+     "height": "MC 207 of the corpus run (expiring open task escrow)"
+    },
+    {
+     "network": "corpus",
+     "account": "-1:ABD4B6023D072FC402B4150ED3A4EB327F4756ECFEB9644928647000AB48FA41",
+     "height": "MC 208 of the corpus run (expiring accepted task escrow)"
     }
    ]
   }

@@ -1053,6 +1053,63 @@ which changes only ConfigParams 9, 10 and 11, so `--config-change` can switch
 ConfigParam 25 under the network's own prices. Both profiles admit
 `--deploy-roundtrip` and run the two-way candidate validation matrix above.
 
+### Target-contract corpus
+
+The local network deploys none of the pool, Agent Account, Task Escrow or
+operator wallet contracts that the target contract list (the epoch-8 zero
+state plus the contracts of the tos-ops #97 profile) names. `--contract-corpus`
+(with `--deploy-roundtrip`) deploys them on the same-Genesis mixed run after
+the roundtrip traffic and drives each through its operation set, one
+confirmed send at a time (`contract_corpus_fixture.py`):
+
+- wallet v3 and the Genesis simple wallet: self-deployment by an external
+  StateInit after a credit-only funding, deployment by an internal StateInit,
+  send modes 0, 1, 2, 3, 16, 64, 128 and 160, four messages in one external,
+  action-phase failures, bounces from a missing account and credit-only
+  account creation;
+- the single-nominator pool and its validator controller: deployment by the
+  operator wallet, deposits, withdrawals (also by the `w` comment), new-stake
+  and recover-stake forwarded to the elector and the elector's answers,
+  controller rotation after which the old controller is ignored, raw sends,
+  code upgrade and every owner and controller refusal;
+- the Agent Account: deployment, controller native send, task send, deploy
+  send, checked contract call, sequence cancel, owner policy update and
+  controller rotation, the owner-path refusals and a failure after
+  acceptance;
+- the Task Escrow: claim, accept, result, settle with and without an attestor
+  signature, cancel, reject, dispute, resolve, timeout of an open and an
+  accepted task, attestor rotation and revocation and every refusal the
+  internal path reaches.
+
+The codes are the reference SDK's frozen constants
+(`contract-corpus-codes.json`); `ci/conformance/target-contract-sources.json`
+binds each to the FunC source that rebuilds it. Every send is recorded in
+`contract-corpus/steps.json`. The fixture then captures the masterchain window
+that carries the corpus from a native liteserver with
+`ci/conformance/local_network_txn_capture.py`. Offline,
+`local_network_txn_replay` requires every Rust transaction to equal the block's,
+`local_network_txn_reference.py --family contract-corpus` requires identical
+native effects and writes the `contract-corpus` txn family, and the two-way
+candidate validation matrix validates every block of the run.
+`ci/conformance/contract_corpus_report.py` maps every recorded send to the
+transactions it caused and fails when a required outcome of a contract kind
+(each refusal exit code, deletion, bounces, the post-acceptance failure) is
+absent. External messages refused before acceptance never reach a block; the
+executor variant families cover them. Three paths stay outside a live run: a
+successful election stake (it needs a validator key's election signature, so
+the elector's refusal and return are what the pool receives), and the escrow's
+dispute timeout and submitted-result timeout (seven days and at least an
+hour of review).
+
+```sh
+"$CPP_PYTHON" ci/interop/run_network_namespace.py "$CPP_PYTHON" ci/interop/mixed_matrix.py \
+  --snapshot "$CPP_SNAPSHOT" --genesis-profile ci/interop/testnet-v17-local-network.json \
+  --cpp-count 2 --rust-node "$RUST_NODE" --validator-preparer "$VALIDATOR_PREPARER" \
+  --block-checker "$BLOCK_CHECKER" --rust-revision "$RUST_REVISION" \
+  --verify-certificates --verify-workchain --masterchain-creator-history \
+  --deploy-roundtrip --roundtrip-traffic 6 --contract-corpus --output "$RUN" --timeout 420
+```
+
 ### Funded workchain deployment matrix
 
 `matrix4-deployment-mixed` depends on `matrix4-deployment-control`. Both require

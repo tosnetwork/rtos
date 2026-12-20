@@ -27,6 +27,22 @@ process error, or a change to source, inputs or tested binaries during the run.
 The summary records commits, input/binary digests and every family command.
 `--skip-build` explicitly uses existing binaries and records that limitation.
 
+The `constructor-domain-matrix` tl family and the `public-key-domain-matrix`
+net family come from `tl_domain_matrix.py`. It reads the reference
+`tos_api.tl` and `lite_api.tl` and checks each computed constructor id against
+the generated C++ headers. It then builds an instance of every combinator,
+once with all conditional fields absent and once with all present. Each
+instance must be accepted and stored again with identical bytes. It must be
+rejected when read as the other kind, in the other schema, with one byte
+missing or with four trailing bytes. The key family binds every public key
+constructor to its short id, serialized form and ADNL text, and every private
+key to the public key it derives. Its negatives give truncated, padded,
+private and unrelated constructors where a public key is expected.
+`tl_domain_gaps.json` lists the reference combinators that the target does
+not decode, each marked network or local; these get no contexts.
+`test_tl_domain_matrix.py` requires the family and the list together to cover
+both reference schemas.
+
 The `local-network-blocks` txn family replays real transactions of the local
 TOS network. `local_network_txn_capture.py` downloads a window of masterchain
 blocks with the native lite-client, which checks each body against its id,
@@ -50,6 +66,50 @@ key adds the send modes and action-phase failures. The example records the
 phases of each result and counts the phase combinations against the window.
 `local_network_txn_reference.py --variants` requires identical native effects
 and writes the family.
+
+The `contract-corpus` family comes from the same pipeline run over a
+same-Genesis mixed run instead of the local network. `--contract-corpus` of
+`ci/interop/mixed_matrix.py` deploys the target contracts that the local
+network lacks (wallet v3, the single-nominator pool with its controller, the
+Agent Account and the Task Escrow), drives their operations and refusals, and
+captures the masterchain window. `local_network_txn_replay` then matches every
+transaction with the block, and `local_network_txn_reference.py --family
+contract-corpus` requires identical native effects and writes the family. The
+replay rows also keep each transaction's account and phases, so
+`contract_corpus_report.py` can tie every recorded send to the transactions it
+caused.
+
+Three paths of these contracts cannot happen in such a run, and the family
+adds them as authored rows on its captured states. The
+`contract_corpus_variants` example reads the family's replayed rows and keeps
+their configuration, accounts, logical time and seed:
+
+- A successful election stake through the pool. The run's bootstrap validator
+  set outlives the window, so the elector never opens an election. Its own tick
+  at the first second of the election period announces one. A Genesis-wallet
+  deposit then brings the pool to the minimum stake. The controller orders a
+  stake signed with harness validator 0's real ML-DSA-44 consensus key over the
+  pool's address, and the forwarded order makes the pool a member. The elector
+  confirms, and the pool receives the confirmation. The same key staked from
+  another account, and a stake for another election, are returned.
+- The Task Escrow dispute fallback, seven days after the dispute. It runs at the
+  deadline and a day later, then one second early and one nanoton short of its
+  fees. A resolution is also tried on both sides of the deadline. The run
+  deployed every escrow without a fallback share, so the example also deploys
+  the same code with a 25% share. It drives that escrow from deployment through
+  acceptance, result and dispute to the fallback split.
+- The submitted-result timeout. It runs at the review deadline and one second
+  before it, for a task without a verifier (paid to the agent) and one with a
+  verifier (refunded). Settlement and dispute are also tried once the review
+  has closed.
+
+The block time of each row is moved to the deadline it tests. The example
+checks every row's exit code, or the elector's answer and reason. Then
+`local_network_txn_reference.py --variants DIR --family contract-corpus
+--base-fixture <family>` requires identical native effects. It writes the
+family again, with the replayed rows unchanged and the variants appended as
+authored rows. ML-DSA signing is hedged, so a rerun signs with new bytes and
+gives new transaction hashes. The frozen rows stay those that were checked.
 
 `target_contract_opcodes.py` checks the instruction coverage of the target
 contracts. These are every account code in the local and epoch-8 zero states,

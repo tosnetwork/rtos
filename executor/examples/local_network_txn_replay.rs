@@ -18,15 +18,18 @@
 //! the replay of that account and is reported.
 //!
 //! Output: `contexts.jsonl` (one row per transaction, large values as blob
-//! references), `contexts.blobs.json` and `summary.json`.
+//! references, with the account and the phases of the block's transaction),
+//! `contexts.blobs.json` and `summary.json`.
 #[allow(dead_code)]
 #[path = "txn_conformance.rs"]
 mod txn;
+#[path = "support/txn_phases.rs"]
+mod txn_phases;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use rtos_block::{
     base64_encode, read_single_root_boc, sha256_digest, write_boc, Account, Block, Cell,
-    ConfigParams, Deserializable, HashmapAugType, Serializable, ShardAccount, SliceData,
+    ConfigParams, Deserializable, HashmapAugType, Message, Serializable, ShardAccount, SliceData,
     Transaction, TransactionDescr, TransactionTickTock, UInt256,
 };
 use serde_json::{json, Map, Value};
@@ -164,11 +167,17 @@ fn replay() -> Result<()> {
             context.insert("now".into(), Value::from(info.gen_utime()));
             context.insert("lt".into(), Value::from(lt));
             context.insert("rand_seed".into(), Value::from(seed.clone()));
+            let mut inbound = Value::Null;
             let kind = match transaction.read_description()? {
                 TransactionDescr::Ordinary(_) => {
                     let message = transaction
                         .in_msg_cell()
                         .ok_or_else(|| anyhow!("ordinary without message"))?;
+                    let header = Message::construct_from_cell(message.clone())?;
+                    inbound = match header.int_header() {
+                        Some(int) => json!({"kind": "internal", "bounced": int.bounced}),
+                        None => json!({"kind": "external"}),
+                    };
                     context.insert("message".into(), inline(&message)?);
                     block_has_ordinary = true;
                     "ordinary"
@@ -204,7 +213,14 @@ fn replay() -> Result<()> {
                 continue;
             }
             matched = matched.checked_add(1).ok_or_else(|| anyhow!("counter overflow"))?;
-            let next = ShardAccount::construct_from_cell(shard_account.clone())?;
+            let mut next = ShardAccount::construct_from_cell(shard_account.clone())?;
+            // An account that does not exist after its transaction (a bounce
+            // or credit refused by a missing account, or a deletion) is not
+            // kept in the shard state, so its next transaction starts from
+            // the empty account with no previous transaction.
+            if next.read_account()?.is_none() {
+                next = ShardAccount::with_params(&Account::default(), UInt256::default(), 0)?;
+            }
             accounts.insert(address, next);
             rows.push(json!({
                 "context": context,
@@ -215,6 +231,9 @@ fn replay() -> Result<()> {
                     "shard_account_hash": format!("{:X}", shard_account.repr_hash()),
                 },
                 "block": {"seqno": seqno, "key_block": info.key_block(), "kind": kind},
+                "account": key,
+                "inbound": inbound,
+                "phases": txn_phases::phases(&cell)?,
             }));
         }
         if block_has_ordinary {
