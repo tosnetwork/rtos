@@ -1685,3 +1685,46 @@ fn signer_refusals_share_the_consensus_classification() {
         assert_eq!(error.refusal(), None);
     }
 }
+
+// A key's `valid_from` is the first election date it may sign a stake for
+// (the reference node's custody and key schedule). A stake for an earlier
+// election is never signed with it, whether or not the caller names it.
+#[test]
+fn a_key_signs_no_stake_for_an_election_before_its_valid_from() {
+    let old = store(0xd1, 0);
+    let next = store(0xd2, 0);
+    let next_id = *next.consensus_key().key_id.as_array();
+    let mut custody = PqConsensusCustody::default();
+    custody.install(validator(), old.clone(), 0, 0).unwrap();
+    custody.install(validator(), next.clone(), 100, 0).unwrap();
+
+    for election in [0, 1, 99] {
+        let chosen = custody.select_stake_store(&validator(), election, 50, None).unwrap();
+        assert!(Arc::ptr_eq(&old, &chosen), "election {election} signed with a key not yet valid");
+        assert_eq!(
+            custody.select_stake_store(&validator(), election, 50, Some(&next_id)).err(),
+            Some(Error::UnexpectedScheduledKey),
+            "election {election}: the named key is not valid yet"
+        );
+    }
+    // From its valid_from on, the next key signs, also when the clock is
+    // still before that date.
+    for (election, now) in [(100, 50), (100, 100), (u32::MAX, 1)] {
+        let chosen = custody.select_stake_store(&validator(), election, now, None).unwrap();
+        assert!(Arc::ptr_eq(&next, &chosen));
+    }
+
+    // Holding only a key that is not valid yet: no stake before its date.
+    let mut only_next = PqConsensusCustody::default();
+    only_next.install(validator(), store(0xd3, 0), 100, 0).unwrap();
+    assert_eq!(
+        only_next.select_stake_store(&validator(), 99, 1, None).err(),
+        Some(Error::NoScheduledKey)
+    );
+    let message = only_next
+        .select_stake_store_for_authorization(&validator(), 99, 1, None)
+        .err()
+        .unwrap_or_default();
+    assert!(message.contains("no consensus key is valid for election date 99"), "{message}");
+    assert!(only_next.select_stake_store(&validator(), 100, 1, None).is_ok());
+}
