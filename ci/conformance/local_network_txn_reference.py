@@ -30,6 +30,23 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 FAMILY = "local-network-blocks"
 VARIANTS_FAMILY = "local-network-variants"
+# Window families: the network the blocks come from and how a row is named.
+WINDOW_FAMILIES = {
+    FAMILY: {
+        "network": "local TOS network, validator.zero_state root "
+        "WCIZX65RGA7G+3ngDW6c8ko3z/xakDf+y+DPmaXIo1o=",
+        "note": "Real local-network masterchain transaction",
+        "source": "local-network-block",
+    },
+    "contract-corpus": {
+        "network": "same-Genesis mixed run (testnet-v17-local-network.json, two "
+        "native and two Rust validators), masterchain zero state root "
+        "plw9udcs7FpmMn2ms88Ca7dcUj947rWsV6DVvArLyXk=",
+        "note": "Real masterchain transaction of the target-contract corpus "
+        "(ci/interop/contract_corpus_fixture.py)",
+        "source": "mixed-run-contract-corpus",
+    },
+}
 
 
 def expand(context, blobs):
@@ -141,6 +158,7 @@ def main():
     parser.add_argument("--variants", type=Path)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--fixture", type=Path)
+    parser.add_argument("--family", choices=sorted(WINDOW_FAMILIES), default=FAMILY)
     args = parser.parse_args()
     revision = (ROOT / "ci/conformance/VECTOR_REFERENCE").read_text().strip()
     cli = str(args.reference_cli.resolve())
@@ -201,6 +219,7 @@ def main():
 
     if args.fixture is None:
         return
+    family = WINDOW_FAMILIES[args.family]
     first = rows[0]["block"]["seqno"]
     selected = [
         row
@@ -222,18 +241,18 @@ def main():
                     "context": row["context"],
                     "effects": row["effects"],
                     "metadata": {
-                        "family": FAMILY,
+                        "family": args.family,
                         "fixture_id": f"mc{block['seqno']}-{index:04d}-{block['kind']}",
                         "harness": "txn",
                         "harness_version": 1,
                         "note": (
-                            "Real local-network masterchain transaction "
+                            f"{family['note']} "
                             f"(block {block['seqno']}"
                             f"{', key block' if block['key_block'] else ''}); "
                             "the effects equal the transaction in the block."
                         ),
                         "reference_commit": revision,
-                        "source": "local-network-block",
+                        "source": family["source"],
                     },
                 },
                 sort_keys=True,
@@ -248,10 +267,9 @@ def main():
     )
     sidecar.write_text(json.dumps(used, sort_keys=True, indent=0) + "\n")
     provenance = {
-        "family": FAMILY,
+        "family": args.family,
         "cases": len(selected),
-        "global_config": "local TOS network, validator.zero_state root "
-        "WCIZX65RGA7G+3ngDW6c8ko3z/xakDf+y+DPmaXIo1o=",
+        "global_config": family["network"],
         "block_before_window": manifest["block_before_window"],
         "window_transactions": len(rows),
         "window_blocks": summary["blocks"],

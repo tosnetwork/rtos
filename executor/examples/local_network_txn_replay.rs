@@ -18,10 +18,13 @@
 //! the replay of that account and is reported.
 //!
 //! Output: `contexts.jsonl` (one row per transaction, large values as blob
-//! references), `contexts.blobs.json` and `summary.json`.
+//! references, with the account and the phases of the block's transaction),
+//! `contexts.blobs.json` and `summary.json`.
 #[allow(dead_code)]
 #[path = "txn_conformance.rs"]
 mod txn;
+#[path = "txn_phases.rs"]
+mod txn_phases;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use rtos_block::{
@@ -215,6 +218,8 @@ fn replay() -> Result<()> {
                     "shard_account_hash": format!("{:X}", shard_account.repr_hash()),
                 },
                 "block": {"seqno": seqno, "key_block": info.key_block(), "kind": kind},
+                "account": key,
+                "phases": txn_phases::phases(&cell)?,
             }));
         }
         if block_has_ordinary {
