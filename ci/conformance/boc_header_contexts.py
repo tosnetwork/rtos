@@ -2,7 +2,7 @@
 # Copyright 2026 TOS Blockchain Teams. SPDX-License-Identifier: GPL-3.0-only
 """Bag-of-cells header and cell-descriptor boundary contexts for the `codec` harness.
 
-Every context decodes a small bag of three cells as type `cell`, so only bag
+Every context decodes a small bag of cells as type `cell`, so only bag
 decoding and re-serialization run. One field of the header or of one cell
 descriptor is set to a boundary or an inconsistent value:
 
@@ -17,6 +17,10 @@ descriptor is set to a boundary or an inconsistent value:
 - descriptors: 5 and 7 references, a data length larger than the bytes, a
   missing completion tag, a level mask on an ordinary cell, an exotic cell of
   unknown type and a library cell of the wrong length;
+- child levels: an ordinary cell below the root serialized with level mask 0
+  over a level-1 pruned branch; an ordinary root with mask 1 over it (native
+  refuses a root of nonzero level); and a Merkle proof with mask 0 and with
+  mask 1 over the same branch (a proof shifts its child's mask down by one);
 - order: a reference back to the root, cells stored in reverse order, a
   duplicated cell and a cell no root reaches.
 
@@ -108,6 +112,21 @@ def bag(
     return base64.b64encode(data).decode()
 
 
+PRUNED_HASH = b"\x5a" * 32
+PRUNED_DEPTH = 7
+
+
+def pruned():
+    """A level-1 pruned branch: type 1, mask 1, one hash and one depth."""
+    data = b"\x01\x01" + PRUNED_HASH + PRUNED_DEPTH.to_bytes(2, "big")
+    return Cell(data, d1=0x28)
+
+
+def merkle_proof_data():
+    """Merkle proof body over `pruned()`: type 3, its level-0 hash and depth."""
+    return b"\x03" + PRUNED_HASH + PRUNED_DEPTH.to_bytes(2, "big")
+
+
 def offsets(cells, size, cache_bits=False):
     """Cumulative end offset of each cell; with cache bits, value * 2 + bit."""
     out, end = [], 0
@@ -158,6 +177,16 @@ def contexts():
         ),
         "duplicated-cell": bag(
             [Cell(b"\xab\xcd", [1, 2]), Cell(b"\x01"), Cell(b"\x01")]
+        ),
+        "zero-mask-over-leveled-child": bag(
+            [Cell(b"", [1]), Cell(b"", [2]), pruned()]
+        ),
+        "mask-over-leveled-child": bag([Cell(b"", [1], d1=0x21), pruned()]),
+        "merkle-zero-mask-over-pruned": bag(
+            [Cell(merkle_proof_data(), [1], d1=0x09), pruned()]
+        ),
+        "merkle-mask-over-pruned": bag(
+            [Cell(merkle_proof_data(), [1], d1=0x29), pruned()]
         ),
         "unreachable-cell": bag(
             [
