@@ -885,10 +885,11 @@ impl Drop for BocCellDraft {
 /// Wraps an inner `Cell`, recording every access in a shared visited map.
 /// If `visit_on_load` is `true` the cell is marked visited at
 /// construction; otherwise — on first `data()` / `raw_data()` /
-/// `reference()` call.
+/// `reference()` call. The `recorded` byte makes later accesses through the
+/// same wrapper free, and a hash already in the map is not inserted again.
 ///
 /// ```text
-/// [tag: 1] [visit_on_load: 1] [pad: 6]
+/// [tag: 1] [visit_on_load: 1] [recorded: 1 (atomic)] [pad: 5]
 /// [cell: 8] [visited: 8]                 (24 bytes total)
 /// ```
 ///
@@ -933,6 +934,8 @@ pub struct Cell {
 #[cfg(test)]
 thread_local! {
     static TEST_HEAP_ALLOCATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Visited-map insertions made by `Cell::visit` on this thread.
+    pub(crate) static USAGE_MAP_INSERTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 unsafe impl Send for Cell {}
@@ -1130,6 +1133,13 @@ impl UsageCell {
 
     fn visit_on_load(p: *const u8) -> bool {
         unsafe { *p.add(1) != 0 }
+    }
+    /// Marks this wrapper as recorded; returns whether it already was.
+    fn mark_recorded(p: *const u8) -> bool {
+        // SAFETY: byte 2 of the content is initialized to 0 in `Cell::usage`
+        // and is only ever accessed atomically afterwards.
+        let flag = unsafe { &*(p.add(2) as *const std::sync::atomic::AtomicU8) };
+        flag.swap(1, Ordering::AcqRel) != 0
     }
     fn cell_ptr(p: *mut u8) -> *mut Cell {
         unsafe { p.add(8) as *mut Cell }
@@ -2679,6 +2689,7 @@ impl Cell {
         unsafe {
             *content = CELL_VARIANT_USAGE;
             *content.add(1) = visit_on_load as u8;
+            *content.add(2) = 0;
             std::ptr::write(content.add(8) as *mut Cell, cell);
             std::ptr::write(
                 content.add(16) as *mut Weak<lockfree::map::Map<UInt256, Cell>>,
@@ -2711,9 +2722,19 @@ impl Cell {
     pub fn visit(&self) {
         if !self.is_data_cell() && self.variant_tag() == CELL_VARIANT_USAGE {
             let p = self.content_ptr();
+            if UsageCell::mark_recorded(p) {
+                return;
+            }
             let weak = UsageCell::visited(p);
             if let Some(strong) = weak.upgrade() {
-                strong.insert(self.repr_hash().clone(), UsageCell::inner(p).clone());
+                // Every wrapper of one hash holds an equal cell, so the first
+                // record stands; replacing it would only allocate.
+                let hash = self.repr_hash();
+                if strong.get(hash).is_none() {
+                    strong.insert(hash.clone(), UsageCell::inner(p).clone());
+                    #[cfg(test)]
+                    USAGE_MAP_INSERTS.with(|count| count.set(count.get().saturating_add(1)));
+                }
             }
         }
     }
