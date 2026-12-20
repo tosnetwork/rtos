@@ -553,26 +553,32 @@ def main():
             wire.ask(cpp, codec.encode("liteServer.getMasterchainInfo"))[0]
         )
 
-        def answer_field(query, field):
+        def answer_field(query, field, required=True):
             # The native answer first; the Rust one only if the native server
             # cannot answer (the comparison below still reports that case).
             for server in (cpp, rust):
                 decoded = codec.decode(wire.ask(server, query)[0])
                 if field in decoded:
                     return decoded[field]
-            raise SystemExit(f"neither server answered {field}")
+            if required:
+                raise SystemExit(f"neither server answered {field}")
+            return None
 
         def first_tx(blk):
             q = codec.encode(
                 "liteServer.listBlockTransactions", {"id": blk, "mode": 7, "count": 1}
             )
-            ids = answer_field(q, "ids")
+            # A block neither server can list yet is skipped like an empty one.
+            ids = answer_field(q, "ids", required=False)
             return (ids[0]["account"], ids[0]["lt"], ids[0]["hash"]) if ids else None
 
         # The newest masterchain block both servers have whose workchain
         # block has a transaction to query.
-        for back in range(args.behind, args.behind + 64):
-            seqno = info["last"]["seqno"] - back
+        # Blocks after the zerostate only; the first one with a masterchain
+        # transaction is kept in case no workchain block has one.
+        pin = None
+        last = info["last"]["seqno"]
+        for seqno in range(last - args.behind, max(last - args.behind - 64, 0), -1):
             q = codec.encode(
                 "liteServer.lookupBlock",
                 {
@@ -592,10 +598,14 @@ def main():
             )
             wc = block_ext(answer_field(q, "shardblk"))
             mc_tx, wc_tx = first_tx(mc), first_tx(wc)
+            if mc_tx and pin is None:
+                pin = (mc, wc, mc_tx, wc_tx)
             if mc_tx and wc_tx:
+                pin = (mc, wc, mc_tx, wc_tx)
                 break
-        if mc_tx is None:
+        if pin is None:
             raise SystemExit("no pinned masterchain block with a transaction")
+        mc, wc, mc_tx, wc_tx = pin
         # An idle workchain has blocks without transactions; its transaction
         # cases are then left out and reported in the summary.
         wc_account = wc_tx[0] if wc_tx else bytes(32)

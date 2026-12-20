@@ -26,8 +26,11 @@ impl EngineOperations for SnapshotEngine {
         }
         Ok(&self.zero)
     }
+    // A running engine: a stopped one ends each public overlay's broadcast
+    // listener at once, which drops its consumer subscription, and the T0
+    // full-node overlays then refuse to activate Plumtree.
     fn check_stop(&self) -> bool {
-        true
+        false
     }
     fn load_last_applied_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
         Ok(self.applied.read().unwrap().as_ref().map(|state| Arc::new(state.block_id().clone())))
