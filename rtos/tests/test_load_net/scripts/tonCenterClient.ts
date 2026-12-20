@@ -19,7 +19,7 @@ export interface TonBlockIdExt {
 }
 
 export interface LookupBlockResponseOk {
-    ok: true;
+    jsonrpc: "2.0";
     result: TonBlockIdExt;
 }
 
@@ -46,7 +46,7 @@ export interface ShardBlockProof {
 }
 
 export interface GetShardBlockProofResponseOk {
-    ok: true;
+    jsonrpc: "2.0";
     result: ShardBlockProof;
 }
 
@@ -81,7 +81,7 @@ export interface BlockHeader {
 }
 
 export interface GetBlockHeaderResponseOk {
-    ok: true;
+    jsonrpc: "2.0";
     result: BlockHeader;
 }
 
@@ -339,7 +339,7 @@ export class TonCenterClient {
 
             const data = (await res.json()) as LookupBlockResponseOk;
 
-            if (data?.ok && data.result && typeof data.result.shard !== "string") {
+            if (data?.result && typeof data.result.shard !== "string") {
                 data.result.shard = String(data.result.shard);
             }
 
@@ -415,7 +415,7 @@ export class TonCenterClient {
 
             const data = (await res.json()) as GetShardBlockProofResponseOk;
 
-            if (data?.ok && data.result) {
+            if (data?.result) {
                 const r = data.result as ShardBlockProof;
                 TonCenterClient.normalizeBlockIdShard(r.from as TonBlockIdExt | undefined);
                 TonCenterClient.normalizeBlockIdShard(r.mc_id as TonBlockIdExt | undefined);
@@ -510,7 +510,7 @@ export class TonCenterClient {
 
             const data = (await res.json()) as GetBlockHeaderResponseOk;
 
-            if (data?.ok && data.result?.id) {
+            if (data?.result?.id) {
                 TonCenterClient.normalizeBlockIdShard(data.result.id);
             }
 

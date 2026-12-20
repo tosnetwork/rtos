@@ -1380,6 +1380,24 @@ async def run(args, root, snapshot, artifacts):
                                 time.monotonic() + 300,
                                 args.config_change,
                             )
+                        isolated_admission = None
+                        if getattr(args, "isolated_admission", None) is not None:
+                            from isolated_admission_fixture import (
+                                exercise_isolated_admission,
+                            )
+
+                            isolated_admission = await exercise_isolated_admission(
+                                args,
+                                root,
+                                cpp_nodes,
+                                endpoints,
+                                lite_configs,
+                                rust_nodes,
+                                zero,
+                                base64.b64encode(generated.file.read_bytes()).decode(),
+                                artifacts,
+                                profile,
+                            )
                         contract_corpus = None
                         if getattr(args, "contract_corpus", False):
                             # After the roundtrip (and any configuration
@@ -1422,6 +1440,11 @@ async def run(args, root, snapshot, artifacts):
                             **(
                                 {"weighted_group": weighted_group}
                                 if weighted_group is not None
+                                else {}
+                            ),
+                            **(
+                                {"isolated_admission": isolated_admission}
+                                if isolated_admission is not None
                                 else {}
                             ),
                             **(
@@ -1803,6 +1826,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", type=Path, required=True)
     parser.add_argument("--rust-node", type=Path)
+    parser.add_argument(
+        "--production-rust-node",
+        type=Path,
+        help="default production build of the node, for the isolated admission case",
+    )
     parser.add_argument("--validator-preparer", type=Path)
     parser.add_argument("--block-checker", type=Path)
     parser.add_argument("--rust-revision")
@@ -2000,6 +2028,21 @@ def main():
         raise SystemExit(
             "The role matrix requires certificates and workchain state checks"
         )
+    from isolated_admission_fixture import isolated_admission_plan
+
+    args.isolated_admission = isolated_admission_plan(profile, args.cpp_count)
+    if args.isolated_admission is not None and not args.prepare_genesis_only and (
+        not args.verify_certificates
+        or not args.verify_workchain
+        or args.production_rust_node is None
+        or args.production_rust_node.resolve() == args.rust_node.resolve()
+    ):
+        raise SystemExit(
+            "Isolated admission requires certificates, workchain states and a separate "
+            "--production-rust-node built without the isolated test capability"
+        )
+    if args.isolated_admission is None and args.production_rust_node is not None:
+        parser.error("--production-rust-node is used only by the isolated admission case")
     from weighted_group_fixture import weighted_group_plan
 
     args.weighted_group = weighted_group_plan(profile, args.cpp_count)
@@ -2090,9 +2133,19 @@ def main():
     helper = Path(__file__).with_name("quorum_profile.py")
     artifacts[str(helper)] = digest(helper)
     if args.adversary_matrix is not None:
-        for name in ["adversary_fixture.py", "role_matrix_fixture.py", "network_faults.py"]:
+        for name in [
+            "adversary_fixture.py",
+            "role_matrix_fixture.py",
+            "network_faults.py",
+            "resigned_signature.py",
+            "publication_capture.py",
+        ]:
             helper = Path(__file__).with_name(name)
             artifacts[str(helper)] = digest(helper)
+    if args.isolated_admission is not None:
+        helper = Path(__file__).with_name("isolated_admission_fixture.py")
+        artifacts[str(helper)] = digest(helper)
+        artifacts[str(args.production_rust_node)] = digest(args.production_rust_node)
     if args.role_matrix is not None:
         role_helper = Path(__file__).with_name("role_matrix_fixture.py")
         artifacts[str(role_helper)] = digest(role_helper)

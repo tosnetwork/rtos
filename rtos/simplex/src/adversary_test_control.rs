@@ -3,7 +3,7 @@
 //!
 //! A mixed-network fixture points `RTOS_TEST_ADVERSARY_CONTROL` at a directory
 //! it owns and writes numbered command files there (`command-0001.json`, ...).
-//! The masterchain session whose identity a command names executes it once,
+//! The session (masterchain or workchain) whose identity a command names executes it once,
 //! in sequence order, and publishes `receipt-NNNN.json` beside it. The member
 //! keeps running its honest protocol; a command only adds crafted traffic on
 //! the member's own authenticated overlay, or holds back its own candidates:
@@ -22,6 +22,12 @@
 //!   its first slot after a delay.
 //! - `slow_verification`: every peer signature verification in this process
 //!   sleeps for a fixed time while the injection lasts.
+//! - `resigned_vote`: the member's next own vote of one kind in the session is
+//!   broadcast once more, unchanged except for a fresh randomized signature
+//!   over the same event. Receivers must treat it as the vote they already
+//!   hold: no second weight, no equivocation.
+//! - `resigned_certificate`: one valid quorum certificate is sent twice, the
+//!   second copy with every signature freshly made over the same event.
 //!
 //! Signing as other members uses the public deterministic test seeds the
 //! fixture passes in the command; each seed is matched to a session index by
@@ -42,6 +48,7 @@ use rtos_api::{
             simplex::{
                 certificate::Certificate as TlCertificate,
                 unsignedvote::{FinalizeVote, NotarizeVote, SkipVote},
+                vote::Vote as SimplexVote,
                 votesignature::VoteSignature,
                 votesignatureset::VoteSignatureSet,
                 Certificate as CertificateBoxed, UnsignedVote,
@@ -62,16 +69,21 @@ use rtos_block::{
 use rtos_pq_consensus::ConsensusKeyStore;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::VecDeque,
     fs::{File, OpenOptions},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, OnceLock,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const CONTROL: &str = "RTOS_TEST_ADVERSARY_CONTROL";
 const MAX_COMMAND: u64 = 16 * 1024;
 const POLL_PERIOD: Duration = Duration::from_millis(50);
+const RESIGN_POLL_PERIOD: Duration = Duration::from_millis(5);
 const MAX_DELAY_MS: u64 = 60_000;
 const MAX_SLOTS_AHEAD: u32 = 1_000;
 const OTHER_SESSION_TAG: &[u8] = b"rtos-adversary-other-session";
@@ -113,6 +125,89 @@ fn arm_slow_verification(delay_ms: u64, until_unix_ms: u64) -> u64 {
     SLOW_DELAY_MS.store(delay_ms, Ordering::Relaxed);
     SLOW_UNTIL_UNIX_MS.store(until_unix_ms, Ordering::Relaxed);
     before
+}
+
+// ---------------------------------------------------------------------------
+// Own votes, as this member cast them (process-wide)
+// ---------------------------------------------------------------------------
+
+/// The most recent own votes kept for a `resigned_vote` command.
+const MAX_RECORDED_VOTES: usize = 512;
+
+/// One vote this member signed and broadcast, with the exact bytes it sent.
+#[derive(Clone)]
+pub(crate) struct RecordedVote {
+    pub(crate) session_id: SessionId,
+    pub(crate) vote: SimplexVote,
+    pub(crate) recorded_at: Instant,
+    pub(crate) recorded_at_unix_ms: u64,
+}
+
+static OWN_VOTES: Mutex<VecDeque<RecordedVote>> = Mutex::new(VecDeque::new());
+
+fn control_configured() -> bool {
+    static CONFIGURED: OnceLock<bool> = OnceLock::new();
+    *CONFIGURED.get_or_init(|| std::env::var_os(CONTROL).is_some())
+}
+
+/// Called with each vote this member casts (not with standstill replays).
+/// Inert unless an adversary control directory is configured.
+pub(crate) fn record_own_vote(session_id: &SessionId, vote: &SimplexVote) {
+    if control_configured() {
+        record_vote(session_id, vote);
+    }
+}
+
+fn record_vote(session_id: &SessionId, vote: &SimplexVote) {
+    let Ok(mut votes) = OWN_VOTES.lock() else {
+        return;
+    };
+    if votes.len() >= MAX_RECORDED_VOTES {
+        votes.pop_front();
+    }
+    votes.push_back(RecordedVote {
+        session_id: session_id.clone(),
+        vote: vote.clone(),
+        recorded_at: Instant::now(),
+        recorded_at_unix_ms: unix_ms(),
+    });
+}
+
+fn vote_kind(vote: &UnsignedVote) -> VoteKind {
+    match vote {
+        UnsignedVote::Consensus_Simplex_NotarizeVote(_) => VoteKind::Notarize,
+        UnsignedVote::Consensus_Simplex_FinalizeVote(_) => VoteKind::Finalize,
+        UnsignedVote::Consensus_Simplex_SkipVote(_) => VoteKind::Skip,
+    }
+}
+
+fn vote_target(vote: &UnsignedVote) -> (i32, Option<UInt256>) {
+    match vote {
+        UnsignedVote::Consensus_Simplex_NotarizeVote(v) => {
+            (*v.id.slot(), Some(v.id.hash().clone()))
+        }
+        UnsignedVote::Consensus_Simplex_FinalizeVote(v) => {
+            (*v.id.slot(), Some(v.id.hash().clone()))
+        }
+        UnsignedVote::Consensus_Simplex_SkipVote(v) => (v.slot, None),
+    }
+}
+
+/// The newest own vote of `kind` in `session` recorded at or after `since`.
+fn newest_own_vote(session: &SessionId, kind: VoteKind, since: Instant) -> Option<RecordedVote> {
+    let votes = OWN_VOTES.lock().ok()?;
+    votes
+        .iter()
+        .rev()
+        .find(|v| {
+            &v.session_id == session && v.recorded_at >= since && vote_kind(&v.vote.vote) == kind
+        })
+        .cloned()
+}
+
+fn differing_bytes(a: &[u8], b: &[u8]) -> usize {
+    let common = a.iter().zip(b).filter(|(x, y)| x != y).count();
+    common.saturating_add(a.len().abs_diff(b.len()))
 }
 
 // ---------------------------------------------------------------------------
@@ -162,6 +257,8 @@ enum Action {
     CertificateBeforeCandidate { delay_ms: u64, withhold: bool },
     LateInvalidCandidate { delay_ms: u64 },
     SlowVerification { delay_ms: u64, duration_ms: u64 },
+    ResignedVote { vote: VoteKind, delay_ms: u64 },
+    ResignedCertificate { vote: VoteKind, slots_ahead: u32 },
 }
 
 // No Debug: the command carries signing seeds.
@@ -189,13 +286,15 @@ impl Command {
             fail!("unknown adversary command schema {}", self.schema);
         }
         match &self.action {
-            Action::ForgedCertificate { slots_ahead, .. } => {
+            Action::ForgedCertificate { slots_ahead, .. }
+            | Action::ResignedCertificate { slots_ahead, .. } => {
                 if *slots_ahead == 0 || *slots_ahead > MAX_SLOTS_AHEAD {
                     fail!("forged certificate slot offset must be within 1..={MAX_SLOTS_AHEAD}");
                 }
             }
             Action::CertificateBeforeCandidate { delay_ms, .. }
-            | Action::LateInvalidCandidate { delay_ms } => {
+            | Action::LateInvalidCandidate { delay_ms }
+            | Action::ResignedVote { delay_ms, .. } => {
                 if *delay_ms == 0 || *delay_ms > MAX_DELAY_MS {
                     fail!("adversary delay must be within 1..={MAX_DELAY_MS} ms");
                 }
@@ -759,6 +858,64 @@ struct SlowWatch {
     delayed_before: u64,
 }
 
+/// An armed `resigned_vote`: the next own vote of `kind` cast after
+/// `armed_at` goes out again `delay` later with a fresh signature.
+struct ResignArm {
+    sequence: u64,
+    kind: VoteKind,
+    delay: Duration,
+    armed_at: Instant,
+    committee: Committee,
+    receipt: serde_json::Value,
+}
+
+/// The same signed event with a fresh randomized signature by the member's
+/// own key: identical unsigned vote, different signature bytes, and both
+/// signatures verify under the member's session key.
+pub(crate) struct Resigned {
+    pub(crate) vote: SimplexVote,
+    pub(crate) differing_bytes: usize,
+}
+
+pub(crate) fn resign_own_vote(
+    description: &SessionDescription,
+    own: &ConsensusKeyStore,
+    original: &SimplexVote,
+) -> Result<Resigned> {
+    let index = description
+        .local_validator_index()
+        .ok_or_else(|| error!("only a committee member re-signs its own vote"))?;
+    let key = description.get_source_public_key(index);
+    if key.pq_key() != Some(own.consensus_key()) {
+        fail!("the supplied seed does not sign as this member");
+    }
+    let session = description.get_session_id();
+    let preimage = create_data_to_sign(session, &serialize_unsigned_vote(&original.vote));
+    if key.verify_simplex(&preimage, &original.signature).is_err() {
+        fail!("the recorded own vote does not verify under the member's key");
+    }
+    // A randomized signer: a repeat matching the original bytes is retried once.
+    for _ in 0..2 {
+        let signature = own
+            .sign_consensus(&preimage)
+            .map_err(|e| error!("adversary signing failed: {e}"))?
+            .bytes
+            .to_vec();
+        if signature == original.signature.as_slice() {
+            continue;
+        }
+        if key.verify_simplex(&preimage, &signature).is_err() {
+            fail!("the fresh signature does not verify under the member's key");
+        }
+        let differing = differing_bytes(&original.signature, &signature);
+        return Ok(Resigned {
+            vote: SimplexVote { vote: original.vote.clone(), signature: signature.into() },
+            differing_bytes: differing,
+        });
+    }
+    fail!("the signer repeated the original signature bytes")
+}
+
 pub(crate) struct Adversary {
     control: Option<PathBuf>,
     next_sequence: u64,
@@ -769,6 +926,7 @@ pub(crate) struct Adversary {
     withholding: Option<u32>,
     pending: Vec<Pending>,
     slow: Option<SlowWatch>,
+    resign: Option<ResignArm>,
     failed: bool,
 }
 
@@ -790,6 +948,7 @@ impl Adversary {
             withholding: None,
             pending: Vec::new(),
             slow: None,
+            resign: None,
             failed: false,
         }
     }
@@ -823,7 +982,69 @@ impl Adversary {
         for pending in &self.pending {
             wake = wake.min(pending.due.saturating_duration_since(now));
         }
+        if self.resign.is_some() {
+            // An own vote can be cast at any moment; look for it promptly.
+            wake = wake.min(RESIGN_POLL_PERIOD);
+        }
         Some(wake)
+    }
+
+    /// Broadcast the armed re-signed copy once its own vote has been cast and
+    /// the delay has passed.
+    fn resign_due(
+        &mut self,
+        control: &Path,
+        view: &SessionView,
+        outbox: &dyn Outbox,
+    ) -> Result<()> {
+        let Some(arm) = &self.resign else {
+            return Ok(());
+        };
+        let session = view.description.get_session_id();
+        let Some(original) = newest_own_vote(session, arm.kind, arm.armed_at) else {
+            return Ok(());
+        };
+        if original.recorded_at.elapsed() < arm.delay {
+            return Ok(());
+        }
+        let Some(arm) = self.resign.take() else {
+            return Ok(());
+        };
+        let resigned =
+            resign_own_vote(view.description, arm.committee.own_store()?, &original.vote)?;
+        let wire = view.description.opts().wire_profile;
+        let original_bytes = wire.serialize(&original.vote.clone().into_boxed())?;
+        let resigned_bytes = wire.serialize(&resigned.vote.clone().into_boxed())?;
+        outbox.send_to_validators(resigned_bytes.clone());
+        let (slot, hash) = vote_target(&original.vote.vote);
+        let unsigned = serialize_unsigned_vote(&original.vote.vote);
+        let mut receipt = arm.receipt;
+        receipt["action"] = serde_json::json!("resigned_vote");
+        receipt["vote"] = serde_json::to_value(arm.kind)?;
+        receipt["slot"] = serde_json::json!(slot);
+        receipt["candidate_hash"] = serde_json::json!(hash.map(|h| h.to_hex_string()));
+        receipt["unsigned_vote_sha256"] =
+            serde_json::json!(json_hex(UInt256::calc_file_hash(&unsigned).as_slice()));
+        receipt["original_signature"] = serde_json::json!(json_hex(&original.vote.signature));
+        receipt["resigned_signature"] = serde_json::json!(json_hex(&resigned.vote.signature));
+        receipt["signature_bytes"] = serde_json::json!(original.vote.signature.len());
+        receipt["differing_signature_bytes"] = serde_json::json!(resigned.differing_bytes);
+        receipt["original_payload_sha256"] =
+            serde_json::json!(json_hex(UInt256::calc_file_hash(&original_bytes).as_slice()));
+        receipt["resigned_payload_sha256"] =
+            serde_json::json!(json_hex(UInt256::calc_file_hash(&resigned_bytes).as_slice()));
+        receipt["both_signatures_verify"] = serde_json::json!(true);
+        receipt["original_cast_at_unix_ms"] = serde_json::json!(original.recorded_at_unix_ms);
+        receipt["first_non_finalized_slot"] = serde_json::json!(view.first_non_finalized_slot);
+        receipt["sent_at_unix_ms"] = serde_json::json!(unix_ms());
+        log::warn!(
+            "ADVERSARY_TEST: sequence={} re-signed own {:?} vote slot={slot} resent with {} \
+             differing signature bytes",
+            arm.sequence,
+            arm.kind,
+            resigned.differing_bytes
+        );
+        write_receipt(control, arm.sequence, &receipt)
     }
 
     fn tick_inner(
@@ -868,6 +1089,7 @@ impl Adversary {
                 self.slow = None;
             }
         }
+        self.resign_due(control, view, outbox)?;
         if self.last_poll.is_some_and(|last| now.duration_since(last) < POLL_PERIOD) {
             return Ok(());
         }
@@ -989,6 +1211,86 @@ impl Adversary {
                 receipt["until_unix_ms"] = serde_json::json!(until);
                 log::warn!(
                     "ADVERSARY_TEST: sequence={sequence} slow verification {delay_ms} ms for {duration_ms} ms"
+                );
+                write_receipt(control, sequence, &receipt)
+            }
+            (Action::ResignedVote { vote, delay_ms }, Some(committee)) => {
+                if self.resign.is_some() {
+                    fail!("a resigned-vote action is already armed");
+                }
+                // The own key must be the member's session key before arming.
+                committee.own_store()?;
+                log::warn!("ADVERSARY_TEST: sequence={sequence} armed resigned {vote:?} vote");
+                self.resign = Some(ResignArm {
+                    sequence,
+                    kind: vote,
+                    delay: Duration::from_millis(delay_ms),
+                    armed_at: Instant::now(),
+                    committee,
+                    receipt: base,
+                });
+                Ok(())
+            }
+            (Action::ResignedCertificate { vote, slots_ahead }, Some(committee)) => {
+                let slot = view
+                    .first_non_finalized_slot
+                    .checked_add(slots_ahead)
+                    .ok_or_else(|| error!("slot overflow"))?;
+                let wire = view.description.opts().wire_profile;
+                // Two independent signings of the same valid quorum: the same
+                // event, signers and order, every signature freshly randomized.
+                let first = committee.craft(Forgery::ValidQuorum, vote, slot, sequence)?;
+                let second = committee.craft(Forgery::ValidQuorum, vote, slot, sequence)?;
+                let entries = |crafted: &Crafted| -> Result<Vec<(i32, Vec<u8>)>> {
+                    let CertificateBoxed::Consensus_Simplex_Certificate(c) = &crafted.certificate;
+                    let rtos_api::ton::consensus::simplex::VoteSignatureSet::Consensus_Simplex_VoteSignatureSet(set) =
+                        &c.signatures;
+                    Ok(set.votes.iter().map(|v| (*v.who(), v.signature().to_vec())).collect())
+                };
+                let (a, b) = (entries(&first)?, entries(&second)?);
+                if a.len() != b.len()
+                    || a.iter().zip(&b).any(|((wa, sa), (wb, sb))| wa != wb || sa == sb)
+                {
+                    fail!("the re-signed certificate does not differ in every signature only");
+                }
+                let first_bytes = wire.serialize(&first.certificate)?;
+                let second_bytes = wire.serialize(&second.certificate)?;
+                outbox.send_to_validators(first_bytes.clone());
+                let first_sent = unix_ms();
+                outbox.send_to_validators(second_bytes.clone());
+                let second_sent = unix_ms();
+                let describe = |list: &[(i32, Vec<u8>)]| -> Vec<serde_json::Value> {
+                    list.iter()
+                        .map(|(who, signature)| {
+                            serde_json::json!({"index": who, "signature": json_hex(signature)})
+                        })
+                        .collect()
+                };
+                let differing: Vec<usize> =
+                    a.iter().zip(&b).map(|((_, sa), (_, sb))| differing_bytes(sa, sb)).collect();
+                let mut receipt = base;
+                receipt["action"] = serde_json::json!("resigned_certificate");
+                receipt["vote"] = serde_json::to_value(vote)?;
+                receipt["slot"] = serde_json::json!(slot);
+                receipt["first_non_finalized_slot"] =
+                    serde_json::json!(view.first_non_finalized_slot);
+                receipt["candidate_hash"] =
+                    serde_json::json!(first.candidate_hash.map(|h| h.to_hex_string()));
+                receipt["signers"] =
+                    serde_json::json!(a.iter().map(|(who, _)| *who).collect::<Vec<_>>());
+                receipt["claimed_weight"] = serde_json::json!(first.claimed_weight);
+                receipt["quorum_weight"] = serde_json::json!(committee.quorum);
+                receipt["first"] = serde_json::json!({
+                    "payload_sha256": json_hex(UInt256::calc_file_hash(&first_bytes).as_slice()),
+                    "entries": describe(&a), "sent_at_unix_ms": first_sent});
+                receipt["second"] = serde_json::json!({
+                    "payload_sha256": json_hex(UInt256::calc_file_hash(&second_bytes).as_slice()),
+                    "entries": describe(&b), "sent_at_unix_ms": second_sent});
+                receipt["differing_signature_bytes"] = serde_json::json!(differing);
+                receipt["sent_at_unix_ms"] = serde_json::json!(first_sent);
+                log::warn!(
+                    "ADVERSARY_TEST: sequence={sequence} sent {vote:?} certificate slot={slot} \
+                     twice with fresh signatures"
                 );
                 write_receipt(control, sequence, &receipt)
             }

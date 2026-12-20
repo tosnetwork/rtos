@@ -15,7 +15,7 @@ uuid = { version = "1", features = ["v4"] }
 rtos_block = { path = "../../block" }
 rtos_api = { path = "../../tl/rtos_api" }
 common = { path = "../common" }
-toncenter-rs = { git = "https://github.com/RSquad/toncenter-rs.git", branch = "main" }
+reqwest = { version = "0.12", features = ["json"] }
 tokio = { version = "1", features = ["time"] }
 
 [dev-dependencies]

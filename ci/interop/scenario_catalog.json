@@ -26,6 +26,7 @@
     "adversary_fixture.py",
     "governance_fixture.py",
     "weighted_group_fixture.py",
+    "isolated_admission_fixture.py",
     "contract_corpus_fixture.py"
   ],
   "scenarios": [
@@ -564,7 +565,16 @@
     {
       "id": "adversary-matrix-mixed",
       "driver": "adversary_fixture.py",
-      "scope": "2 C++ / 2 Rust, 20/30/25/15 weights, Rust member 3 adversarial (test feature only): forged certificates (below quorum, repeated, impersonated, swapped, outsider, other session, other slot) refused by both C++ nodes and the honest Rust member with a valid control accepted; notarization certificate before its candidate resolved and finalized; slow signature verification with late leader-signed invalid blocks rejected and their window skipped; partition, whole-loopback loss/duplicate/reorder and leader exit keep authenticated finality. Run via mixed_matrix.py with testnet-v17-adversary-matrix.json",
+      "scope": "2 C++ / 2 Rust, 20/30/25/15 weights, Rust member 3 adversarial (test feature only): forged certificates (below quorum, repeated, impersonated, swapped, outsider, other session, other slot) refused by both C++ nodes and the honest Rust member with a valid control accepted; own votes and a valid certificate re-sent with fresh randomized signatures on MC and WC neither double counted nor reported as equivocation, with one entry per signer in every MC final certificate and captured WC finality carrier; notarization certificate before its candidate resolved and finalized; slow signature verification with late leader-signed invalid blocks rejected and their window skipped; partition, whole-loopback loss/duplicate/reorder and leader exit keep authenticated finality. Run via mixed_matrix.py with testnet-v17-adversary-matrix.json",
+      "depends_on": [
+        "matrix4-cpp2"
+      ],
+      "execution": "unintegrated"
+    },
+    {
+      "id": "isolated-admission-mixed",
+      "driver": "isolated_admission_fixture.py",
+      "scope": "2 C++ / 2 Rust, 20/30/25/15 weights: Rust member 3 restarted beside a planted isolated signing schedule under the isolated test build and the default production build refuses to choose a signer, signs no authenticated final certificate while the other three keep finality, and is re-admitted with custody once the profile is moved away. Run via mixed_matrix.py with testnet-v17-isolated-admission.json and --production-rust-node",
       "depends_on": [
         "matrix4-cpp2"
       ],
