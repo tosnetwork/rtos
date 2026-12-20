@@ -6190,8 +6190,14 @@ fn test_startup_finalized_boundary_moves_a_progress_cursor_stuck_behind_an_uncer
     state.set_first_non_finalized_slot_for_test(boundary);
     assert_eq!(
         state.get_first_non_progressed_slot(),
+        SlotIndex::new(4),
+        "restoring the boundary alone keeps the cursor"
+    );
+    state.jump_progress_cursor_to_finalized_boundary();
+    assert_eq!(
+        state.get_first_non_progressed_slot(),
         boundary,
-        "the finalized boundary moves the progress cursor like a replayed FinalCert"
+        "recovery moves the progress cursor past the boundary like a replayed FinalCert"
     );
 
     state.finish_startup_replay(&desc);
