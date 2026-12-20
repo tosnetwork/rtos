@@ -1179,6 +1179,9 @@ pub struct ValidatorGroup {
     /// Block-sync overlay membership and authorization; `Some` only when this shard has
     /// `simplex_config_v2.protocol_version=1`
     block_sync_overlay_params: Option<consensus_common::BlockSyncOverlayParams>,
+    /// Set once the refusal of an unsupported Simplex protocol has been
+    /// reported, so a refused group logs one error for its whole lifetime.
+    pub(super) protocol_refusal_reported: AtomicBool,
 }
 
 impl ResolverBackend for ValidatorGroup {
@@ -1458,7 +1461,49 @@ impl ValidatorGroup {
             accepted_mc_block_tx,
             stalled: Arc::new(AtomicBool::new(false)),
             block_sync_overlay_params,
+            protocol_refusal_reported: AtomicBool::new(false),
         }
+    }
+
+    /// The Simplex protocol of this group's admission when this build cannot
+    /// run it. Every authenticated layer of this build (durable finality
+    /// sink, private overlay binding, finality records, retired history)
+    /// exists only for protocol 2, so a group admitted under protocol 0 or 1
+    /// never constructs a session: it joins no consensus overlay and never
+    /// signs. It is not served by the protocol 2 observer path either.
+    pub fn unsupported_protocol(
+        &self,
+    ) -> Option<consensus_common::simplex_protocol::SimplexProtocol> {
+        use consensus_common::simplex_protocol::SimplexProtocol;
+        let protocol = self.authenticated_runtime.as_ref()?.protocol();
+        match protocol {
+            SimplexProtocol::PrivateObserversPlumtree => None,
+            SimplexProtocol::Private | SimplexProtocol::BlockSync => Some(protocol),
+        }
+    }
+
+    /// True when this group is refused for an unsupported protocol. The first
+    /// call reports the refusal once; it is permanent for the group, so the
+    /// manager neither retries its start nor wakes up for it.
+    fn refuse_unsupported_protocol(&self) -> bool {
+        let Some(protocol) = self.unsupported_protocol() else {
+            return false;
+        };
+        if !self.protocol_refusal_reported.swap(true, Ordering::AcqRel) {
+            log::error!(target: "validator",
+                "SESSION_PROTOCOL_REFUSED: shard={} cc_seqno={} session_id={:x} \
+                 protocol_version={}: this build runs Simplex consensus only under \
+                 ConfigParam 30 protocol 2; the group stays idle, joins no consensus \
+                 overlay and never signs, and its start is not retried",
+                self.shard, self.general_session_info.catchain_seqno, self.session_id,
+                protocol.version());
+            metrics::counter!(
+                "rtos_node_validator_session_protocol_refused_total",
+                "protocol" => protocol.version().to_string()
+            )
+            .increment(1);
+        }
+        true
     }
 
     /// Mutex used inside. Needs to cache the result
@@ -1640,7 +1685,7 @@ impl ValidatorGroup {
     /// Pre-create the consensus engine without starting the validation queue.
     /// Called for future-validator groups to warm up the session ahead of time.
     pub async fn needs_materialization_retry(&self) -> bool {
-        if self.stop_requested.is_cancelled() {
+        if self.stop_requested.is_cancelled() || self.refuse_unsupported_protocol() {
             return false;
         }
         self.group_impl
@@ -1706,6 +1751,10 @@ impl ValidatorGroup {
         min_ts: SystemTime,
         rt: tokio::runtime::Handle,
     ) -> Result<()> {
+        if self.refuse_unsupported_protocol() {
+            self.group_impl.execute_sync(|group| group.release_start_reservation()).await;
+            return Ok(());
+        }
         let prepared = async {
             self.prepare_retired_history(Some(&min_masterchain_block_id)).await?;
             self.prepare_durable_finality_sink().await
@@ -2279,6 +2328,9 @@ impl ValidatorGroup {
     }
 
     pub async fn try_prepare_start(&self) -> Result<bool> {
+        if self.refuse_unsupported_protocol() {
+            return Ok(false);
+        }
         self.group_impl.execute_sync(|group_impl| Ok(group_impl.prepare_start())).await
     }
 

@@ -646,6 +646,18 @@ impl ConsensusFactory {
         let refuse =
             |message: &str| SessionCreationFailure::before_worker(rtos_block::error!("{message}"));
         options.validate_authenticated(&runtime).map_err(SessionCreationFailure::before_worker)?;
+        // Every authenticated layer of this build exists only for protocol 2;
+        // a protocol 0 or 1 session of either role is refused before any
+        // namespace, overlay or signer is touched.
+        let protocol = runtime.protocol();
+        if protocol != consensus_common::simplex_protocol::SimplexProtocol::PrivateObserversPlumtree
+        {
+            return Err(SessionCreationFailure::before_worker(rtos_block::error!(
+                "Simplex protocol {} is not supported by this build: authenticated sessions \
+                 run only under ConfigParam 30 protocol 2",
+                protocol.version()
+            )));
+        }
         let mut options = options.clone();
         options.use_callback_thread = false;
         options.wait_for_db_init = true;
