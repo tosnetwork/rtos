@@ -42,6 +42,8 @@ struct MockEngine {
     lookup_by_seqno: HashMap<(AccountIdPrefixFull, u32), (BlockIdExt, Vec<u8>)>,
     confirmed_block_events: ConfirmedBlockEvents,
     gc_resolver: Arc<AllowStateGcSmartResolver>,
+    /// Refuse every external message with this reason.
+    refuse_external: Option<String>,
 }
 
 impl MockEngine {
@@ -60,6 +62,7 @@ impl MockEngine {
             confirmed_block_events: ConfirmedBlockEvents::new(),
             gc_resolver: Arc::new(AllowStateGcSmartResolver::new(u64::MAX)),
             served_masterchain: Default::default(),
+            refuse_external: None,
         }
     }
 
@@ -129,7 +132,10 @@ impl EngineOperations for MockEngine {
     }
 
     async fn redirect_external_message(&self, _message_data: &[u8]) -> Result<()> {
-        Ok(())
+        match &self.refuse_external {
+            Some(reason) => Err(error!("{reason}")),
+            None => Ok(()),
+        }
     }
 
     async fn lookup_block_by_seqno(
@@ -605,6 +611,77 @@ async fn jsonrpc_send_boc() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn send_boc_family_answers_as_the_reference_answers() {
+    let account = gen_test_account();
+    let master_state = make_master_state(&account);
+    let boc = empty_cell_boc_base64();
+    let root = read_single_root_boc(base64_decode(&boc).unwrap()).unwrap();
+    let hash = base64_encode(root.repr_hash().as_slice());
+
+    let accepting: Arc<dyn EngineOperations> =
+        Arc::new(MockEngine::new(vec![master_state.clone()]));
+    let ctx = ctx_with_engine(accepting);
+    let answer =
+        send_boc_return_hash_no_error(SendBocParams { boc: boc.clone() }, ctx).await.unwrap();
+    pretty_assertions::assert_eq!(
+        answer,
+        serde_json::json!({ "@type": "raw.extMessageInfo", "hash": hash })
+    );
+
+    let mut refusing = MockEngine::new(vec![master_state]);
+    refusing.refuse_external = Some("account frozen".into());
+    let ctx = ctx_with_engine(Arc::new(refusing));
+    let words =
+        "sendBoc failed: [Error : 0 : cannot apply external message to current state : account \
+         frozen]";
+
+    let error = send_boc(SendBocParams { boc: boc.clone() }, ctx.clone()).await.unwrap_err();
+    assert_eq!(error.to_string(), words);
+    assert!(error.downcast_ref::<ApiError>().is_none(), "an internal error");
+
+    let error = send_boc_return_hash(SendBocParams { boc: boc.clone() }, ctx.clone()).await;
+    assert_eq!(error.unwrap_err().to_string(), words);
+    // The message is forwarded before it is decoded: a bag the node refuses
+    // reads the node's words, not a decoding complaint.
+    let error = send_boc_return_hash(SendBocParams { boc: "aGVsbG8=".into() }, ctx.clone()).await;
+    assert_eq!(error.unwrap_err().to_string(), words);
+
+    let error = send_boc_return_hash_no_error(SendBocParams { boc }, ctx.clone()).await;
+    let api = error.unwrap_err().downcast::<ApiError>().unwrap();
+    assert_eq!(api.to_string(), words);
+    assert_eq!(api.kind(), envelope::INVALID_REQUEST);
+
+    let error =
+        send_boc_return_hash_no_error(SendBocParams { boc: "%%%".into() }, ctx).await.unwrap_err();
+    assert_eq!(error.to_string(), "Invalid base64 in 'boc'");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn empty_bodies_are_refused_with_the_reference_words() {
+    let account = gen_test_account();
+    let (registry, _) = build_registry(&account);
+    let address = account_address(&account);
+    let response = call_jsonrpc(
+        &registry,
+        "estimateFee",
+        serde_json::json!({ "address": address, "body": "" }),
+    )
+    .await;
+    assert_eq!(response["error"]["message"], "Missing 'body'", "{response}");
+    assert_eq!(response["error"]["code"], -32602);
+    let response =
+        call_jsonrpc(&registry, "sendQuery", serde_json::json!({ "address": address, "body": "" }))
+            .await;
+    assert_eq!(
+        response["error"]["message"],
+        "Failed to build external message: [Error : 0 : Failed to build external message: body \
+         is empty]",
+        "{response}"
+    );
+    assert_eq!(response["error"]["code"], -32602);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn jsonrpc_send_query_rejects_invalid_init_code() {
     let account = gen_test_account();
     let (registry, _) = build_registry(&account);
@@ -826,6 +903,116 @@ fn leading_decimal_reads_as_the_reference_reads_a_number() {
     assert_eq!(leading_decimal("abc"), 0);
     assert_eq!(leading_decimal(""), 0);
     assert_eq!(leading_decimal("99999999999999999999999"), u64::MAX);
+}
+
+#[test]
+fn pq_signature_sets_carry_the_reference_signing_fields() {
+    use rtos_block::{
+        BlockSignaturesSimplex, BlockSignaturesSimplexPq, PqBlockSignaturePair, ValidatorBaseInfo,
+    };
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        17,
+        UInt256::from([1; 32]),
+        UInt256::from([2; 32]),
+    );
+    let candidate_for = |id: &BlockIdExt| {
+        let mut candidate = 0x3f6431f8u32.to_le_bytes().to_vec();
+        candidate.extend(id.shard().workchain_id().to_le_bytes());
+        candidate.extend(id.shard().shard_prefix_with_tag().to_le_bytes());
+        candidate.extend(id.seq_no.to_le_bytes());
+        candidate.extend(id.root_hash.as_slice());
+        candidate.extend(id.file_hash.as_slice());
+        candidate.extend(UInt256::calc_file_hash(&[]).as_slice());
+        let parent = rtos_api::ton::consensus::CandidateParent::Consensus_CandidateWithoutParents;
+        candidate.extend(rtos_api::WireProfile::T0.serialize(&parent).unwrap());
+        candidate
+    };
+    let candidate = candidate_for(&id);
+    let carrier = BlockSignaturesSimplexPq {
+        validator_info: ValidatorBaseInfo::with_params(775907127, 2),
+        session_id: UInt256::from([3; 32]),
+        slot: 7,
+        candidate_data: BlockSignaturesSimplex::bytes_to_cell_tree(&candidate).unwrap(),
+        sig_count: 1,
+        sig_weight: 1,
+        signatures: vec![PqBlockSignaturePair {
+            validator_id: UInt256::from([4; 32]),
+            algorithm_id: 1,
+            signature: vec![5; rtos_block::signature::PQ_SIGNATURE_BYTES],
+        }],
+    };
+    let expected_payload = rtos_api::pq_finality::final_vote_preimage(&id, &carrier).unwrap();
+    let json = serialize_block_signatures(&id, BlockSignaturesVariant::SimplexPq(carrier.clone()))
+        .unwrap();
+    assert_eq!(json["@type"], "blocks.blockSignatures.simplexPq");
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["cc_seqno"], 2);
+    assert_eq!(json["validator_set_hash"], 775907127u32);
+    assert_eq!(json["slot"], 7);
+    assert_eq!(json["candidate"], serde_json::json!(base64_encode(&candidate)));
+    assert_eq!(json["signature_context"], "TOS-CONSENSUS-SIMPLEX-v1");
+    assert_eq!(json["signing_payload"], serde_json::json!(base64_encode(&expected_payload)));
+    assert_eq!(json["signatures"][0]["@type"], "blocks.signature.pq");
+    assert_eq!(json["signatures"][0]["algorithm_id"], 1);
+    // No verification is claimed without a finality check.
+    assert!(json.get("verification").is_none());
+
+    // A carrier whose candidate names another block is refused.
+    let other = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        18,
+        UInt256::from([1; 32]),
+        UInt256::from([2; 32]),
+    );
+    assert!(serialize_block_signatures(&other, BlockSignaturesVariant::SimplexPq(carrier)).is_err());
+}
+
+#[test]
+fn block_transaction_pages_read_parameters_as_the_reference_reads_them() {
+    let params = |value: serde_json::Value| -> GetBlockTransactionsParams {
+        serde_json::from_value(value).unwrap()
+    };
+    // Page size: a positive count capped at 256, anything else 40.
+    for (count, expected) in [
+        (serde_json::json!(null), 40),
+        (serde_json::json!(0), 40),
+        (serde_json::json!(-3), 40),
+        (serde_json::json!("x"), 40),
+        (serde_json::json!(4), 4),
+        (serde_json::json!("7"), 7),
+        (serde_json::json!(256), 256),
+        (serde_json::json!(100000), 256),
+    ] {
+        assert_eq!(params(serde_json::json!({ "count": count })).page_size(), expected, "{count}");
+    }
+
+    // No cursor without a non-empty after_lt.
+    assert!(params(serde_json::json!({})).cursor().is_none());
+    assert!(params(serde_json::json!({ "after_lt": "" })).cursor().is_none());
+    assert!(params(serde_json::json!({ "after_account": "AA==" })).cursor().is_none());
+
+    let account = [0xabu8; 32];
+    let b64 = base64_encode(account);
+    let hex = hex::encode(account);
+    for (value, lt, expected) in [
+        (serde_json::json!({ "after_lt": "20000003", "after_account": b64 }), 20000003, account),
+        (serde_json::json!({ "after_lt": 5, "after_hash": hex }), 5, account),
+        // The accurate name wins over the older one.
+        (
+            serde_json::json!({ "after_lt": "1", "after_account": b64, "after_hash": "00" }),
+            1,
+            account,
+        ),
+        // An account that is neither form is zero, as strtoll-read lt is.
+        (serde_json::json!({ "after_lt": " 12abc", "after_account": "short" }), 12, [0; 32]),
+        (serde_json::json!({ "after_lt": "-4" }), -4, [0; 32]),
+        (serde_json::json!({ "after_lt": "99999999999999999999" }), i64::MAX, [0; 32]),
+    ] {
+        let cursor = params(value.clone()).cursor().unwrap();
+        assert_eq!(cursor.lt, lt, "{value}");
+        assert_eq!(cursor.account, UInt256::from(expected), "{value}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

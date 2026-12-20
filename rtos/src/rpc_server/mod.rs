@@ -934,6 +934,10 @@ pub(crate) enum ApiError {
     /// typed apart from a failure to look.
     #[error("config param {0} not found")]
     ConfigParamAbsent(i32),
+    /// A request the node refused, which the reference reports as an
+    /// invalid request.
+    #[error("{0}")]
+    RequestRefused(String),
 }
 
 /// The reference's error codes for a query that is not ready yet, timed
@@ -964,6 +968,7 @@ impl ApiError {
             ApiError::NotFound(_) => envelope::NOT_FOUND,
             ApiError::ContractKindUnsupported(_) => envelope::CONTRACT_KIND_UNSUPPORTED,
             ApiError::ConfigParamAbsent(_) => envelope::CONFIG_PARAM_ABSENT,
+            ApiError::RequestRefused(_) => envelope::INVALID_REQUEST,
             ApiError::Upstream { code, .. } => match *code {
                 LITE_NOT_READY | LITE_TIMEOUT | LITE_CANCELLED => envelope::UPSTREAM_UNAVAILABLE,
                 _ => envelope::INTERNAL_ERROR,
