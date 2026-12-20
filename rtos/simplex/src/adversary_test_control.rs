@@ -1243,7 +1243,6 @@ impl Adversary {
                 receipt["action"] = serde_json::json!("wire_faults");
                 receipt["faults"] = serde_json::to_value(&faults)?;
                 receipt["sent"] = serde_json::json!([]);
-                receipt["withheld_slots"] = serde_json::json!([]);
                 log::warn!(
                     "ADVERSARY_TEST: sequence={sequence} armed {} wire faults",
                     faults.len()
@@ -1594,9 +1593,13 @@ impl Adversary {
                 self.armed = Some(Armed::WireFaults(Box::new(arm)));
                 return Ok(false);
             }
+            arm.window = Some(window);
+        }
+        // Payloads are built from this slot's own block; an empty own
+        // candidate later in the window reuses the last block.
+        if matches!(candidate, CandidateData::Consensus_Block(_)) {
             arm.material =
                 Some(Material::of(candidate, description.get_shard(), limits, opts.proto_version)?);
-            arm.window = Some(window);
         }
         let Some(fault) = arm.queue.pop_front() else {
             fail!("an armed wire fault run has no fault left");
@@ -1625,10 +1628,10 @@ impl Adversary {
             let inner = material.payload(fault, limits.payload)?;
             let signature = if fault.is_control() {
                 // The control keeps the honest candidate's identity and signature.
-                match candidate {
-                    CandidateData::Consensus_Block(block) => block.signature.to_vec(),
-                    CandidateData::Consensus_Empty(empty) => empty.signature.to_vec(),
-                }
+                let CandidateData::Consensus_Block(block) = candidate else {
+                    fail!("control {fault:?} needs an own block in slot {slot}");
+                };
+                block.signature.to_vec()
             } else {
                 let fake = UInt256::calc_file_hash(&inner);
                 let preimage = create_data_to_sign(
