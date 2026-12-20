@@ -50,6 +50,9 @@ jobs:
           path: tos-reference
           persist-credentials: false
 
+      - name: Check the reference pin equivalence record
+        run: python3 ci/conformance/test_reference_equivalence.py
+
       - name: Install build dependencies and pinned Rust
         run: |
           sudo apt-get update
