@@ -3657,6 +3657,7 @@ async fn send_message_admission_follows_the_last_applied_param43() -> Result<()>
 
     struct AdmittingEngine {
         state: Arc<ShardStateStuff>,
+        synced: bool,
         pooled: Mutex<usize>,
         broadcast: Mutex<usize>,
         #[cfg(feature = "telemetry")]
@@ -3669,7 +3670,7 @@ async fn send_message_admission_follows_the_last_applied_param43() -> Result<()>
             &self.telemetry
         }
         async fn check_sync(&self) -> Result<bool> {
-            Ok(true)
+            Ok(self.synced)
         }
         async fn load_last_applied_mc_state(&self) -> Result<Arc<ShardStateStuff>> {
             Ok(self.state.clone())
@@ -3696,6 +3697,7 @@ async fn send_message_admission_follows_the_last_applied_param43() -> Result<()>
     let send = |param43: Param43, body: Vec<u8>| async move {
         let engine = Arc::new(AdmittingEngine {
             state: authenticated_mc_state(param43)?,
+            synced: true,
             pooled: Mutex::new(0),
             broadcast: Mutex::new(0),
             #[cfg(feature = "telemetry")]
@@ -3743,6 +3745,43 @@ async fn send_message_admission_follows_the_last_applied_param43() -> Result<()>
     let (big, _) = external_message(22, 3, 200, true)?;
     assert_eq!(send(Param43::Absent, big.clone()).await?, refused);
     assert_eq!(send(Param43::Limits { max_size: 1 << 20, max_depth: 512 }, big).await?, (1, 1, 1));
+
+    // Out of sync, a malformed message still gets the reference's parse
+    // refusal (the reference has no sync gate at all); only a well-formed one
+    // meets the sync refusal. Neither is pooled nor broadcast.
+    let engine = Arc::new(AdmittingEngine {
+        state: authenticated_mc_state(Param43::Absent)?,
+        synced: false,
+        pooled: Mutex::new(0),
+        broadcast: Mutex::new(0),
+        #[cfg(feature = "telemetry")]
+        telemetry: Default::default(),
+    });
+    let refusal = |body: Vec<u8>| {
+        let engine = engine.clone();
+        async move {
+            let error = LiteServerQuerySubscriber::send_message(
+                &(engine as Arc<dyn EngineOperations>),
+                body,
+            )
+            .await
+            .expect_err("refused");
+            map_liteserver_error(&error)
+        }
+    };
+    assert_eq!(
+        refusal(vec![1, 2, 3]).await,
+        (
+            0,
+            "cannot apply external message to current state : cannot deserialize bag-of-cells: \
+             not enough bytes (3 present, 10 required)"
+                .to_string()
+        )
+    );
+    let (code, text) = refusal(message.clone()).await;
+    assert_eq!(code, 0);
+    assert!(text.ends_with("node is out of sync"), "{text}");
+    assert_eq!((*engine.pooled.lock().unwrap(), *engine.broadcast.lock().unwrap()), (0, 0));
     Ok(())
 }
 
@@ -3808,5 +3847,44 @@ async fn test_pending_queries_are_bounded_per_client() -> Result<()> {
     }
     assert_eq!(subscriber.context.client_shares.usage(), (0, 0));
     assert!(send(1).await?.is_some(), "an answered query returns its share");
+    Ok(())
+}
+
+/// liteServer.shardInfo for a shard the masterchain state does not hold
+/// carries the reference's cleared invalid id as `shardblk`. The expected
+/// prefix (constructor, reference id, invalid id, proof length) is the
+/// reference node's answer to getShardInfo(workchain 0, shard 0, exact)
+/// captured on the mixed network.
+#[test]
+fn shard_info_for_an_unknown_shard_carries_the_reference_invalid_id() -> Result<()> {
+    let gold = hex::decode(
+        "9500d18effffffff0000000000000080b4010000533cef0c95867f8db4cb3982bc2061a2775e57f9\
+         aab2ea44e3bade482bbeac182307115fbd623f2e1aa51fd3e2e70c984ad5c45a3fbfde4c0718edc0\
+         7a00e12a000000800000000000000000000000000000000000000000000000000000000000000000\
+         00000000000000000000000000000000000000000000000000000000000000000000000000000000\
+         00000000fe200400",
+    )?;
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        436,
+        UInt256::from_slice(&hex::decode(
+            "533cef0c95867f8db4cb3982bc2061a2775e57f9aab2ea44e3bade482bbeac18",
+        )?),
+        UInt256::from_slice(&hex::decode(
+            "2307115fbd623f2e1aa51fd3e2e70c984ad5c45a3fbfde4c0718edc07a00e12a",
+        )?),
+    );
+    let answer = ShardInfoAnswer {
+        id,
+        shardblk: None,
+        shard_proof: vec![0xb5; 0x420],
+        shard_descr: Vec::new(),
+    };
+    let bytes = rtos_api::WireProfile::T0.serialize(&answer)?;
+    assert_eq!(&bytes[..gold.len()], &gold[..]);
+    // A found shard writes its block id as any other answer does.
+    let found = ShardInfoAnswer { shardblk: Some(answer.id.clone()), ..answer.clone() };
+    let bytes = rtos_api::WireProfile::T0.serialize(&found)?;
+    assert_eq!(&bytes[4 + 80..4 + 160], &bytes[4..4 + 80]);
     Ok(())
 }
