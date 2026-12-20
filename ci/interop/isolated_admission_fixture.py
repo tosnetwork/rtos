@@ -455,3 +455,134 @@ async def exercise_isolated_admission(
         receipt["ended_at_unix"] = time.time()
         save()
     return receipt
+
+
+class IsolatedAdmissionRestart:
+    """The same refusal across committee replacement, on the rotation fixture.
+
+    The interrupted successor's original database is reopened with the shared
+    schedule planted beside its session namespaces, so every session the
+    restarted node creates for the successor committee sees it. The node must
+    refuse to choose between the profile and custody and keep running for the
+    declared hold; the profile is then moved away and the rotation fixture's own
+    acceptance requires the member to vote in an authenticated certificate and
+    to lead again, which this hook checks happened only after the removal.
+    """
+
+    HOLD_SECONDS = 12
+
+    def __init__(self, args, root, node):
+        self.node = node
+        self.directory = root / "recovery-isolated-admission"
+        self.directory.mkdir()
+        self.parent = node["directory"] / "node_db/catchains/consensus/v2"
+        self.started = time.monotonic()
+        self.deadline = self.started + args.recovery_timeout + 2 * self.HOLD_SECONDS
+        self.planted = False
+        self.receipt = {
+            "phase": "prepared",
+            "member": args.interrupt_rust_member,
+            "schedule_path": str(self.parent / SCHEDULE_FILE),
+            "hold_seconds": self.HOLD_SECONDS,
+        }
+        self.save()
+
+    def save(self):
+        self.receipt["elapsed_seconds"] = time.monotonic() - self.started
+        write(self.directory / "receipt.json", self.receipt)
+
+    async def arm(self):
+        self.receipt["phase"] = "armed"
+        self.save()
+
+    async def after_interruption(self):
+        if not self.parent.is_dir():
+            raise RuntimeError(
+                "The interrupted member has no session namespace directory"
+            )
+        temporary = self.parent / f".{SCHEDULE_FILE}"
+        temporary.write_text(
+            json.dumps({"schema": 1, "planted_by": "isolated-admission-restart"})
+        )
+        os.replace(temporary, self.parent / SCHEDULE_FILE)
+        self.planted = True
+        self.receipt.update(phase="planted", planted_at_unix=time.time())
+        self.save()
+
+    def survivor(self, survivor):
+        self.receipt["survivor_checkpoint"] = survivor["block"]
+
+    def environment(self):
+        return None
+
+    async def after_restart(self, node):
+        log = node["directory"] / "node-restart.log"
+        while True:
+            if time.monotonic() >= self.deadline:
+                raise TimeoutError(
+                    "The restarted member never refused the planted profile"
+                )
+            if node["process"].returncode is not None:
+                raise RuntimeError("The restarted member exited instead of refusing")
+            lines = refusal_lines(log.read_text(errors="replace"))
+            if lines:
+                break
+            await asyncio.sleep(0.5)
+        self.receipt.update(first_refusal=lines[0], refused_at_unix=time.time())
+        await asyncio.sleep(self.HOLD_SECONDS)
+        if node["process"].returncode is not None:
+            raise RuntimeError("The restarted member exited while refusing")
+        text = log.read_text(errors="replace")
+        target = self.directory / "planted-schedule.json"
+        os.replace(self.parent / SCHEDULE_FILE, target)
+        self.planted = False
+        self.receipt.update(
+            phase="removed",
+            refusals_during_hold=len(refusal_lines(text)),
+            refused_sessions=sorted(
+                {
+                    line.split("session ", 1)[1].split(":", 1)[0]
+                    for line in text.splitlines()
+                    if "Cannot start group" in line
+                    and BESIDE_CUSTODY in line
+                    and "session " in line
+                }
+            ),
+            moved_to=str(target),
+            removed_at_unix=time.time(),
+            member_alive=True,
+        )
+        self.save()
+
+    async def complete(self, recovered):
+        vote = recovered.get("vote")
+        if not vote:
+            raise RuntimeError("The re-admitted member never voted")
+        checked = Path(vote["sample_directory"]) / "checked.json"
+        candidates = [checked] + sorted(
+            Path(vote["sample_directory"]).glob("checked*.json")
+        )
+        utime = None
+        for path in candidates:
+            if path.is_file():
+                utime = json.loads(path.read_text()).get("gen_utime")
+                if utime is not None:
+                    break
+        if utime is None or utime < int(self.receipt["removed_at_unix"]):
+            raise RuntimeError(
+                "The member's recovered vote predates the profile removal"
+            )
+        self.receipt.update(
+            phase="completed",
+            readmitted_vote=vote,
+            readmitted_vote_gen_utime=utime,
+            recovered_leaders=sorted(recovered.get("leaders", {})),
+        )
+        self.save()
+
+    def close(self):
+        if self.planted and (self.parent / SCHEDULE_FILE).exists():
+            os.replace(
+                self.parent / SCHEDULE_FILE, self.directory / "planted-at-close.json"
+            )
+            self.planted = False
