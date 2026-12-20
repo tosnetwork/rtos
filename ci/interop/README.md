@@ -921,6 +921,53 @@ window and skip it, and the network recovers through standstill resolution.
 Neither forged nor invalid hashes may appear in any authenticated final
 certificate.
 
+### Defective FEC and compressed-candidate broadcasts
+
+`testnet-v17-wire-fault-matrix.json` is the adversary-matrix Genesis with the
+declared `wire_faults` case (`wire_fault_fixture.py`) in place of the full
+matrix. Rust member 3 runs a node built with `wire-fault-injection` (which
+implies `isolated-consensus-signing`; never a release node). One `wire_faults`
+command withholds its next leader windows; each own slot carries one defective
+broadcast instead, so each receiver meets each defect in a slot whose leader
+it is, before any honest broadcast for that slot:
+
+- crafted two-step FEC broadcasts of the honest candidate, signed by the
+  adversary's overlay key: every symbol corrupted, a part as large as the
+  data, empty parts, symbol ids from the member count up, a declared size one
+  byte short, 56,404 one-byte source symbols, a declared size one byte over
+  the authorized broadcast size (block plus collated data plus 1 MiB), and a
+  negative declared size;
+- candidate broadcasts whose compressed `validatorSession.Candidate` declares
+  a size over the decompression limit (block plus collated data plus 1 KiB) or
+  a negative one, expands to 64 times the limit (with the honest declared size
+  and with the limit), declares one byte more than it expands to, is cut in
+  half, is not a BOC, is longer than the limit, uses the second compressed
+  carrier over the limit, as a bomb or with an unknown algorithm, or is not
+  compressed at all.
+
+Every window opens with a control sent the same ways intact: the honest
+candidate as a crafted FEC broadcast, through the raw candidate path, and
+re-compressed with the second carrier. Within the log window of the phase each
+native node must log one `Failed to process broadcast` (FEC) or `MISBEHAVIOR:
+Failed to deserialize block candidate broadcast` (payload) refusal per defect
+with the reference reason (`too big part size`, `too big seqno`, `invalid FEC
+parameters`, `broadcast data hash mismatch`, `invalid decompressed candidate
+size`, `lz4 decompression failed`, ...); the two declared sizes no sender is
+authorized for are refused silently by the source check. The honest Rust member
+must refuse each defect with the same check (`Refused two-step datagram FEC
+broadcast`, a data hash mismatch, or `failed to extract block info from
+candidate`), and no member may refuse anything beyond the defects. No block
+may be certified in a defective slot except the adversary's withheld honest
+one, which it still votes for and serves to repair. Every control must reach
+both native nodes through the consensus overlay broadcast and be stored by the
+honest Rust member; its notarization is recorded, not required, since a
+control that arrives after the first-block deadline is skipped.
+All original processes must stay alive, and the peak resident memory
+(`VmHWM`) of every member may grow over the phase by at most half of what one
+expanded bomb would take (32 times the decompression limit, about 268 MB with
+the 4 MiB block and collated limits; the case refuses to judge below 192 MiB),
+and authenticated finality must resume with every leader.
+
 ### Isolated-profile signer admission
 
 `testnet-v17-isolated-admission.json` is the role-matrix Genesis with the

@@ -32,6 +32,9 @@ and authenticated finalized blocks checked by the native block checker:
 4. Network faults: one member partitioned and recovered, whole-loopback loss,
    duplication and reordering, then the adversary leader exits for good. The
    survivors must keep authenticated finality throughout and resume rotation.
+
+A second declared case (`wire_fault_fixture.py`) runs only defective FEC and
+compressed-candidate broadcasts from the same adversary seat.
 """
 
 import asyncio
@@ -73,6 +76,13 @@ from role_matrix_fixture import (
     rust_votes,
     schedule_entries,
     session_orders,
+)
+from wire_fault_fixture import (
+    WIRE_FAULT_PLAN,
+    exercise_wire_faults,
+    judge_wire_faults,
+    segment,
+    wire_fault_plan,
 )
 
 ADVERSARY_WEIGHTS = {0: 20, 1: 30, 2: 25, 3: 15}
@@ -128,7 +138,9 @@ def adversary_plan(profile, cpp_count):
         raise ValueError(
             "The adversary matrix requires the declared 20/30/25/15 weights"
         )
-    if plan != ADVERSARY_PLAN:
+    if plan.get("case") == WIRE_FAULT_PLAN["case"]:
+        wire_fault_plan(plan)
+    elif plan != ADVERSARY_PLAN:
         raise ValueError("The adversary matrix differs from the declared case")
     if any(
         profile.get(key) is not None
@@ -145,11 +157,13 @@ def adversary_plan(profile, cpp_count):
     total = sum(ADVERSARY_WEIGHTS.values())
     quorum = quorum_threshold(total)
     for key in ["adversary_member", "slow_member", "partition_member"]:
+        if key not in plan:
+            continue
         if total - ADVERSARY_WEIGHTS[plan[key]] < quorum:
             raise ValueError("Losing one faulty member must leave a live quorum")
     if plan["adversary_member"] < cpp_count or plan["slow_member"] < cpp_count:
         raise ValueError("Adversary and slow-verification members must be Rust nodes")
-    if plan["partition_member"] == 0:
+    if plan.get("partition_member") == 0:
         raise ValueError("Native member zero stays connected as the certificate source")
     return json.loads(json.dumps(plan))
 
@@ -794,6 +808,8 @@ async def exercise_adversary_matrix(
 
     save()
     floor = 0
+    if plan.get("case") == WIRE_FAULT_PLAN["case"]:
+        return await wire_fault_case(locals(), plan)
     try:
         infos = await common(list(range(count)), floor)
         floor = infos[0]["last"]["seqno"]
@@ -1221,4 +1237,75 @@ async def exercise_adversary_matrix(
         completed_at_unix=time.time(),
     )
     save()
+    return receipt
+
+
+class Helpers:
+    """The matrix helpers a declared case shares, by name."""
+
+    def __init__(self, scope, **extra):
+        self.__dict__.update(scope)
+        self.__dict__.update(extra)
+
+
+async def wire_fault_case(scope, plan):
+    """The declared wire-fault case: healthy finality, the defective
+    broadcasts, finality with every leader back, then the verdict."""
+    m = Helpers(scope)
+    receipt, directory = m.receipt, m.directory
+    try:
+        infos = await m.common(list(range(m.count)), 0)
+        floor = infos[0]["last"]["seqno"]
+        await m.check(infos, f"healthy-{floor}")
+        m.floor = floor
+        phase, floor = await exercise_wire_faults(m, plan)
+    finally:
+        receipt["ended_at_unix"] = time.time()
+        m.save()
+    paths = m.log_paths()
+    before, after = phase["log_offsets_before"], phase["log_offsets_after"]
+    segments = {
+        name: segment(path, before[name], after[name]) for name, path in paths.items()
+    }
+    adversary = plan["adversary_member"]
+    honest = plan["slow_member"]
+    native_texts = {f"cpp-{i}": m.node_text(i) for i in range(m.args.cpp_count)}
+    phase["verdict"] = judge_wire_faults(
+        phase,
+        plan,
+        {name: segments[name] for name in native_texts},
+        native_texts,
+        segments[f"rust-{honest}"],
+        segments[f"rust-{adversary}"],
+        native_certificates,
+        rust_votes,
+        native_lines,
+    )
+    honest_blocks = {
+        s["slot"]: s["honest_candidate_hash"]
+        for s in phase["receipt"]["sent"]
+        if not s["control"]
+    }
+    leaked = [
+        e
+        for e in m.entries
+        if e["catchain_seqno"] == phase["receipt"]["catchain_seqno"]
+        and e["candidate_kind"] == "ordinary"
+        and e["slot"] in honest_blocks
+        and e["candidate_hash"] != honest_blocks[e["slot"]]
+    ]
+    if leaked:
+        raise RuntimeError(
+            "A block other than the honest one was finalized in a defective slot"
+        )
+    receipt["schedule_checked_certificates"] = len(m.entries)
+    write(directory / "schedule.json", m.entries)
+    if any(digest(Path(name)) != expected for name, expected in m.artifacts.items()):
+        raise RuntimeError("Wire-fault matrix artifact changed during validation")
+    receipt.update(
+        phase="completed",
+        elapsed_seconds=time.monotonic() - m.started,
+        completed_at_unix=time.time(),
+    )
+    m.save()
     return receipt

@@ -57,6 +57,7 @@ server = [  ]
 static_workers = [  ]
 telemetry = [  ]
 tokio-monitor = [  ]
+wire-fault-injection = [  ]
 xp25 = [  ]
 
 [[bench]]

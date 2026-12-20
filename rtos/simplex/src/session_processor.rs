@@ -4887,4 +4887,16 @@ impl crate::adversary_test_control::Outbox for AdversaryOutbox<'_> {
     fn cache_candidate(&self, slot: u32, hash: UInt256, candidate: CandidateData) {
         self.0.cache_test_candidate(slot, hash, candidate);
     }
+    fn broadcast_raw_candidate(&self, slot: u32, bytes: Vec<u8>) {
+        self.0.send_test_raw_candidate(slot, bytes);
+    }
+    fn broadcast_fec_fault(
+        &self,
+        slot: u32,
+        bytes: Vec<u8>,
+        fault: crate::adversary_wire_faults::FecFault,
+        label: String,
+    ) {
+        self.0.send_test_fec_fault(slot, bytes, fault, label);
+    }
 }

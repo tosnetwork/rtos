@@ -151,6 +151,8 @@
 // crate-internal `#[cfg(test)]` test module.
 #[cfg(any(test, feature = "isolated-consensus-signing"))]
 mod adversary_test_control;
+#[cfg(any(test, feature = "isolated-consensus-signing"))]
+mod adversary_wire_faults;
 mod block;
 mod candidate_book;
 mod candidate_controller;

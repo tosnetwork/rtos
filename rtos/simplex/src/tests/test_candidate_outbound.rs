@@ -219,15 +219,13 @@ fn ordinary_candidate(
     slot: u32,
     body: &[u8],
 ) -> Result<SignedCandidate> {
-    let inner = rtos_api::ton::validator_session::candidate::Candidate {
-        src: UInt256::default(),
-        round: 1,
-        root_hash: UInt256::calc_file_hash(body),
-        data: body.to_vec().into(),
-        collated_data: Vec::new().into(),
-    }
-    .into_boxed();
-    let inner = rtos_api::serialize_boxed(&inner)?;
+    // Simplex accepts only compressed candidates over BOC data.
+    let inner = crate::tests::candidate_fixture::compressed_candidate(
+        1,
+        UInt256::calc_file_hash(body),
+        &crate::tests::candidate_fixture::bytes_boc(body),
+        &[],
+    );
     let info = crate::utils::extract_block_info_from_candidate(
         &inner,
         runtime.shard(),

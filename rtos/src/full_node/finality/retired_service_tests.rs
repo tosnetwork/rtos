@@ -674,12 +674,15 @@ fn native_candidate(f: &SpoolFixture, row: &serde_json::Value) -> Vec<u8> {
     let original_index = leader.validator_id().unwrap().as_slice()[0] as usize - 1;
     let signature = decode(&row["candidate_signatures"][original_index]["signature"]);
     let wire = if slot == 99 {
-        let inner = rtos_api::ton::validator_session::candidate::Candidate {
+        // Simplex carries only compressed candidates.
+        let (data, decompressed_size) =
+            consensus_common::compression::compress_candidate_data(f.block.data(), &[]).unwrap();
+        let inner = rtos_api::ton::validator_session::candidate::CompressedCandidate {
             src: UInt256::default(),
             round: f.block.id().seq_no as i32,
             root_hash: f.block.id().root_hash.clone(),
-            data: f.block.data().to_vec(),
-            collated_data: vec![],
+            decompressed_size: decompressed_size as i32,
+            data,
         }
         .into_boxed();
         candidatedata::Block {

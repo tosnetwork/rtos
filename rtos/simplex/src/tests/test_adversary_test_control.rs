@@ -214,6 +214,8 @@ struct Recorder {
     messages: RefCell<Vec<Vec<u8>>>,
     broadcasts: RefCell<Vec<(u32, UInt256)>>,
     cached: RefCell<Vec<(u32, UInt256)>>,
+    raw: RefCell<Vec<(u32, Vec<u8>)>>,
+    fec: RefCell<Vec<(u32, Vec<u8>, FecFault)>>,
 }
 
 impl Outbox for Recorder {
@@ -225,6 +227,12 @@ impl Outbox for Recorder {
     }
     fn cache_candidate(&self, slot: u32, hash: UInt256, _candidate: CandidateData) {
         self.cached.borrow_mut().push((slot, hash));
+    }
+    fn broadcast_raw_candidate(&self, slot: u32, bytes: Vec<u8>) {
+        self.raw.borrow_mut().push((slot, bytes));
+    }
+    fn broadcast_fec_fault(&self, slot: u32, bytes: Vec<u8>, fault: FecFault, _label: String) {
+        self.fec.borrow_mut().push((slot, bytes, fault));
     }
 }
 
@@ -969,5 +977,107 @@ fn retired_member_commands_are_bounded_and_complete() {
         let view = SessionView { description: &description, first_non_finalized_slot: 0 };
         assert!(adversary.tick(&view, &outbox).is_none(), "{field}={value}");
         assert!(outbox.messages.borrow().is_empty());
+    }
+}
+
+#[test]
+fn wire_fault_commands_are_bounded() {
+    let parse = |action: serde_json::Value| {
+        let command = serde_json::json!({"schema": 1, "sequence": 1, "session_id": "aa",
+            "signer_seeds": [], "outsider_seed": null, "action": action});
+        serde_json::from_value::<Command>(command).unwrap()
+    };
+    assert!(parse(serde_json::json!({"wire_faults": {"faults": []}})).validate().is_err());
+    let many = vec!["lz4_bomb"; MAX_WIRE_FAULTS + 1];
+    assert!(parse(serde_json::json!({"wire_faults": {"faults": many}})).validate().is_err());
+    let one = parse(serde_json::json!({"wire_faults": {"faults": ["fec_valid", "lz4_bomb"]}}));
+    assert!(one.validate().is_ok());
+    assert!(one.needs_committee());
+    let unknown = serde_json::json!({"schema": 1, "sequence": 1, "session_id": "aa",
+        "signer_seeds": [], "outsider_seed": null,
+        "action": {"wire_faults": {"faults": ["no_such_fault"]}}});
+    assert!(serde_json::from_value::<Command>(unknown).is_err());
+}
+
+/// A wire fault run replaces each own slot of the windows it uses, starting
+/// at the first block of the next own window, withholds the rest of its last
+/// window, and leaves later windows alone. Each payload fault is refused by
+/// the session's own candidate decoder; the control decodes to the honest
+/// identity and keeps the honest signature.
+#[test]
+fn wire_faults_replace_own_slots_and_withhold_the_rest_of_the_window() {
+    let description = description(OWN, SUITES);
+    let session = description.get_session_id().to_hex_string();
+    let directory = Directory::new("adversary-wire-faults");
+    let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+    let outbox = Recorder::default();
+    let faults = [
+        "candidate_valid",
+        "fec_corrupt_symbols",
+        "lz4_bomb",
+        "uncompressed",
+        "fec_negative_data_size",
+        "lz4_declared_over_limit",
+    ];
+    directory.command(1, &session, serde_json::json!({"wire_faults": {"faults": faults}}));
+    run(&mut adversary, &description, &outbox);
+    let view = SessionView { description: &description, first_non_finalized_slot: 0 };
+    let honest = UInt256::from([5; 32]);
+    // Not the first slot of an own window: sent as usual, nothing started.
+    assert!(adversary
+        .on_own_candidate(&view, &outbox, 13, honest.clone(), sample_candidate(13))
+        .is_some());
+    for slot in [12, 13, 14, 15, 28, 29, 30, 31] {
+        assert!(
+            adversary
+                .on_own_candidate(
+                    &view,
+                    &outbox,
+                    slot,
+                    honest.clone(),
+                    sample_candidate(slot as i32)
+                )
+                .is_none(),
+            "slot {slot} must be withheld"
+        );
+    }
+    assert!(adversary
+        .on_own_candidate(&view, &outbox, 44, honest.clone(), sample_candidate(44))
+        .is_some());
+    let receipt = directory.receipt(1).expect("receipt after the last fault");
+    let sent = receipt["sent"].as_array().unwrap();
+    let slots: Vec<u64> = sent.iter().map(|e| e["slot"].as_u64().unwrap()).collect();
+    assert_eq!(slots, vec![12, 13, 14, 15, 28, 29]);
+    assert_eq!(sent[0]["control"], true);
+    assert_eq!(sent[1]["carrier"], "fec");
+    assert_eq!(sent[2]["carrier"], "candidate");
+    let fec = outbox.fec.borrow();
+    assert_eq!(
+        fec.iter().map(|(s, _, f)| (*s, *f)).collect::<Vec<_>>(),
+        vec![(13, FecFault::CorruptSymbols), (28, FecFault::DeclaredDataSize(-1))]
+    );
+    // The FEC carrier carries the honest candidate of its slot.
+    let wire = description.opts().wire_profile;
+    assert_eq!(fec[0].1, wire.serialize(&sample_candidate(13)).unwrap());
+    let opts = description.opts();
+    let limits =
+        crate::utils::CandidateLimits::session(opts.max_block_size, opts.max_collated_data_size);
+    let shard = ShardIdent::masterchain();
+    let raw = outbox.raw.borrow();
+    assert_eq!(raw.iter().map(|(s, _)| *s).collect::<Vec<_>>(), vec![12, 14, 15, 29]);
+    for (index, (slot, bytes)) in raw.iter().enumerate() {
+        let message = wire.deserialize(bytes).unwrap();
+        let CandidateData::Consensus_Block(block) = message.downcast::<CandidateData>().unwrap()
+        else {
+            panic!("a block candidate expected")
+        };
+        assert_eq!(block.slot as u32, *slot);
+        let decoded = extract_block_info_from_candidate(&block.candidate, &shard, limits, 5);
+        if index == 0 {
+            assert!(decoded.unwrap().is_some(), "the control decodes");
+            assert_eq!(block.signature, vec![1, 2, 3], "the control keeps the honest signature");
+        } else {
+            assert!(decoded.is_err(), "fault at slot {slot} must be refused");
+        }
     }
 }

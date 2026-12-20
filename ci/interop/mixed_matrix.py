@@ -2139,6 +2139,7 @@ def main():
             "network_faults.py",
             "resigned_signature.py",
             "publication_capture.py",
+            "wire_fault_fixture.py",
         ]:
             helper = Path(__file__).with_name(name)
             artifacts[str(helper)] = digest(helper)
