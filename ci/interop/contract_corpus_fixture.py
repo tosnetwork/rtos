@@ -922,15 +922,27 @@ async def run_agent_and_escrow(c, codes, wallets):
         lambda b: b.store_address(worker.address).store_coins(TOS),
         watch=(worker.address,),
     )
-    balance = (await c.state(agent.address)).balance
-    await agent.act(
-        "native send of the whole balance fails after acceptance", AGENT_NATIVE_SEND,
-        # Below the balance by more than the storage fee the transaction
-        # deducts first (so it is accepted), and by less than the forwarding
-        # and compute reserve checked after acceptance.
-        lambda b: b.store_address(worker.address).store_coins(balance - 100_000),
-        expect="exit 1711 after the sequence commit",
-    )
+    # A value below the balance by more than the storage fee the transaction
+    # deducts first (so it is accepted), and by less than the forwarding and
+    # compute reserve checked after acceptance. The storage fee is not known
+    # in advance, so widen the margin while the liteserver refuses the
+    # external before acceptance; a refused external leaves no trace.
+    for margin in (100_000, 1_000_000, 4_000_000, 10_000_000, 25_000_000):
+        balance = (await c.state(agent.address)).balance
+        try:
+            await agent.act(
+                "native send of the whole balance fails after acceptance",
+                AGENT_NATIVE_SEND,
+                lambda b, v=balance - margin: b.store_address(worker.address).store_coins(v),
+                expect="exit 1711 after the sequence commit",
+            )
+            c.steps[-1]["margin_nanotos"] = margin
+            break
+        except Exception as error:
+            if "exitcode=1711" not in str(error):
+                raise
+    else:
+        raise RuntimeError("no margin reached the post-acceptance failure")
 
     # Deadlines: wait for the short ones to pass, then time both tasks out.
     async with asyncio.timeout_at(c.deadline):
