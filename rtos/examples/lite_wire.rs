@@ -55,7 +55,7 @@ async fn run_line(clients: &mut HashMap<String, AdnlClient>, line: &str) -> Valu
     };
     let mut client = client;
     let query: TaggedTlObject =
-        rtos_api::ton::rpc::lite_server::Query { data: data.into() }.into_tl_object().into();
+        rtos_api::ton::rpc::lite_server::Query { data }.into_tl_object().into();
     let started = Instant::now();
     match tokio::time::timeout(QUERY_TIMEOUT, client.query_raw(&query, WireProfile::T0)).await {
         Ok(Ok(answer)) => {
