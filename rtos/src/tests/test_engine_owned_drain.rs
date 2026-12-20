@@ -7,11 +7,11 @@ fn config(dir: &Path) {
     // Both transport ports are ephemeral and distinct. The QUIC port is never
     // left to its derived default (ADNL port + 1000), which another test or
     // process may hold under load.
-    let adnl_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (adnl_socket, adnl_tcp) = crate::test_helper::reserve_adnl_bindings().unwrap();
     let quic_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let address = adnl_socket.local_addr().unwrap().to_string();
+    let address = format!("127.0.0.1:{}", adnl_socket.local_addr().unwrap().port());
     let quic_address = quic_socket.local_addr().unwrap().to_string();
-    drop((adnl_socket, quic_socket));
+    drop((adnl_socket, adnl_tcp, quic_socket));
     let (adnl, _) = adnl::node::AdnlNodeConfig::with_ip_address_and_private_key_tags(
         &address,
         vec![NodeNetwork::TAG_DHT_KEY, NodeNetwork::TAG_OVERLAY_KEY],

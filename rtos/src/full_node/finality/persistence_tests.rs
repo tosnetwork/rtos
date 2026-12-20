@@ -390,15 +390,9 @@ async fn run_engine_recovery(network_repair: bool) {
     reopened_receiver.wait_stop().await.unwrap();
 }
 
-// Match the real wildcard UDP/TCP bindings, rather than probing loopback UDP
-// alone. Keep both guards through configuration writing so QUIC stays distinct.
-fn reserve_recovery_adnl_bindings(
-    port: u16,
-) -> std::io::Result<(std::net::UdpSocket, std::net::TcpListener)> {
-    let udp = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))?;
-    let tcp = std::net::TcpListener::bind(udp.local_addr()?)?;
-    Ok((udp, tcp))
-}
+use crate::test_helper::{
+    reserve_adnl_bindings, reserve_adnl_bindings_among, reserve_adnl_bindings_at,
+};
 
 #[test]
 fn recovery_fixture_adnl_port_requires_wildcard_udp_and_tcp() {
@@ -407,21 +401,15 @@ fn recovery_fixture_adnl_port_requires_wildcard_udp_and_tcp() {
     let port = occupied_tcp.local_addr().unwrap().port();
     let udp_only_probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
     drop(udp_only_probe);
-    assert_eq!(
-        reserve_recovery_adnl_bindings(port).unwrap_err().kind(),
-        std::io::ErrorKind::AddrInUse
-    );
+    assert_eq!(reserve_adnl_bindings_at(port).unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
 
     let other_ip = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, 2), 0)).unwrap();
     let port = other_ip.local_addr().unwrap().port();
     let loopback_only_probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
     drop(loopback_only_probe);
-    assert_eq!(
-        reserve_recovery_adnl_bindings(port).unwrap_err().kind(),
-        std::io::ErrorKind::AddrInUse
-    );
+    assert_eq!(reserve_adnl_bindings_at(port).unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
 
-    let (udp, tcp) = reserve_recovery_adnl_bindings(0).unwrap();
+    let (udp, tcp) = reserve_adnl_bindings_at(0).unwrap();
     let port = udp.local_addr().unwrap().port();
     assert_eq!(tcp.local_addr().unwrap().port(), port);
     assert!(UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_err());
@@ -432,16 +420,48 @@ fn recovery_fixture_adnl_port_requires_wildcard_udp_and_tcp() {
     let _tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).unwrap();
 }
 
+#[test]
+fn recovery_fixture_skips_a_port_another_transport_holds() {
+    use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+    // A wildcard TCP listener holds the candidate; loopback UDP alone would
+    // approve it.
+    let held_tcp = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let port = held_tcp.local_addr().unwrap().port();
+    drop(UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
+    assert_eq!(
+        reserve_adnl_bindings_among([port]).unwrap_err().kind(),
+        std::io::ErrorKind::AddrInUse
+    );
+    let (udp, tcp) = reserve_adnl_bindings_among([port, 0]).unwrap();
+    let chosen = udp.local_addr().unwrap().port();
+    assert_ne!(chosen, port);
+    assert_eq!(tcp.local_addr().unwrap().port(), chosen);
+    drop((udp, tcp));
+
+    // UDP held on another loopback address: wildcard UDP cannot bind.
+    let held_udp = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, 2), 0)).unwrap();
+    let port = held_udp.local_addr().unwrap().port();
+    drop(UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
+    let (udp, tcp) = reserve_adnl_bindings_among([port, 0]).unwrap();
+    let chosen = udp.local_addr().unwrap().port();
+    assert_ne!(chosen, port);
+    assert_eq!(tcp.local_addr().unwrap().port(), chosen);
+
+    // With no candidate left the reservation reports the port as in use.
+    let denied = reserve_adnl_bindings_among(std::iter::empty()).unwrap_err();
+    assert_eq!(denied.kind(), std::io::ErrorKind::AddrInUse);
+    drop((held_tcp, held_udp));
+    let (udp, tcp) = reserve_adnl_bindings().unwrap();
+    assert_eq!(udp.local_addr().unwrap().port(), tcp.local_addr().unwrap().port());
+}
+
 fn write_recovery_config(dir: &std::path::Path, mc_id: &BlockIdExt, network: bool) {
     std::fs::create_dir_all(dir).unwrap();
+    // Both wildcard guards stay alive through config writing so QUIC below
+    // cannot take the same port.
     let adnl_bindings = network.then(|| {
-        (0..32)
-            .find_map(|_| match reserve_recovery_adnl_bindings(0) {
-                Ok(bindings) => Some(bindings),
-                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => None,
-                Err(error) => panic!("Cannot reserve recovery ADNL bindings: {error}"),
-            })
-            .expect("Cannot reserve both recovery ADNL transports after 32 candidates")
+        reserve_adnl_bindings()
+            .unwrap_or_else(|error| panic!("Cannot reserve recovery ADNL bindings: {error}"))
     });
     let address = match &adnl_bindings {
         Some((udp, _)) => format!("127.0.0.1:{}", udp.local_addr().unwrap().port()),
