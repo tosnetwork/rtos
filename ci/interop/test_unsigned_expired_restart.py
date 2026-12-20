@@ -311,6 +311,106 @@ class EvidenceTests(unittest.TestCase):
                 check_unsigned_recovery_evidence(runtime, recovery)
 
 
+class UnsignedCustodyCopyTests(unittest.TestCase):
+    def test_original_custody_bound_through_saved_pre_conversion_bytes(self):
+        from scenario_expiry import check_expiry_authority_copies
+
+        def sha(raw):
+            return hashlib.sha256(raw).hexdigest()
+
+        with TemporaryDirectory() as tmp:
+            runtime = Path(tmp)
+            node = runtime / "rust-5"
+            evidence = runtime / "recovery/unsigned-configuration"
+            directory = runtime / "signer-expiry"
+            for path in (node, evidence, directory):
+                path.mkdir(parents=True)
+            custody = {"@type": "engine.validator.pqConsensus", "keys": [{}]}
+            before = {"adnl": "transport", "pq_consensus": custody, "validator_keys": []}
+            after = {"adnl": "transport"}
+            before_raw = json.dumps(before).encode()
+            after_raw = json.dumps(after).encode()
+            (evidence / "config-before.json").write_bytes(before_raw)
+            (evidence / "config-after.json").write_bytes(after_raw)
+            (node / "config.json").write_bytes(after_raw)
+            (node / "validator-prepared.json").write_text("prepared")
+            loaded = "post-quantum consensus custody: loaded"
+            (node / "node.log").write_text("start\n" + loaded + "\n")
+            bindings = {
+                str(node.resolve() / "config.json"): sha(before_raw),
+                str(node.resolve() / "validator-prepared.json"): sha(b"prepared"),
+            }
+            (directory / "original-custody.json").write_text(json.dumps(custody))
+            (directory / "original-validator-prepared.json").write_text("prepared")
+            (directory / "original-profile.json").write_text(
+                json.dumps(
+                    {
+                        "kind": "configured_pq_custody",
+                        "loaded_line": loaded,
+                        "authority_file_hashes": bindings,
+                        "session": SESSION,
+                    }
+                )
+            )
+            (directory / "selected-runtime.json").write_text(
+                json.dumps(
+                    {"session": SESSION, "shard_workchain": -1, "role": "validator"}
+                )
+            )
+            receipt = {
+                "authority_kind": "configured_pq_custody",
+                "authority_file_hashes": bindings,
+                "custody_loaded_line": loaded,
+                "session": SESSION,
+            }
+            recovery = {
+                "unsigned_configuration": {
+                    "before_sha256": sha(before_raw),
+                    "after_sha256": sha(after_raw),
+                    "removed_fields": ["pq_consensus", "validator_keys"],
+                }
+            }
+            check_expiry_authority_copies(runtime, receipt, recovery)
+            for path, raw, message in (
+                (
+                    node / "config.json",
+                    json.dumps({"adnl": "other"}).encode(),
+                    "conversion bytes",
+                ),
+                (
+                    evidence / "config-after.json",
+                    json.dumps({"adnl": "other"}).encode(),
+                    "conversion bytes",
+                ),
+                (
+                    directory / "original-custody.json",
+                    b'{"renewed": true}',
+                    "Saved custody",
+                ),
+                (node / "node.log", b"start\n", "public summary"),
+            ):
+                original = path.read_bytes()
+                path.write_bytes(raw)
+                with self.subTest(path=path.name), self.assertRaisesRegex(
+                    ValueError, message
+                ):
+                    check_expiry_authority_copies(runtime, receipt, recovery)
+                path.write_bytes(original)
+            # A conversion that also drops a transport field is refused.
+            changed = {"other": 1}
+            changed_raw = json.dumps(changed).encode()
+            for path in (evidence / "config-after.json", node / "config.json"):
+                path.write_bytes(changed_raw)
+            bad = copy.deepcopy(recovery)
+            bad["unsigned_configuration"]["after_sha256"] = sha(changed_raw)
+            with self.assertRaisesRegex(ValueError, "more than the signing fields"):
+                check_expiry_authority_copies(runtime, receipt, bad)
+            with self.assertRaisesRegex(ValueError, "configured custody"):
+                check_expiry_authority_copies(
+                    runtime, dict(receipt, authority_kind="isolated"), recovery
+                )
+
+
 @unittest.skipUnless(sys.platform == "linux", "Linux process group-stop")
 class SealedFrontierStopTests(unittest.TestCase):
     def namespace(self, root):

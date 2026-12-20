@@ -122,6 +122,10 @@ class ExpiryTests(unittest.TestCase):
                         bad["unsigned_configuration"][key] = value
                         with self.assertRaisesRegex(ValueError, "Unsigned conversion"):
                             check_expiry_evidence(root, receipt, bad, passive=True)
+                    config.write_text('{"pq_consensus": {"renewed": true}}')
+                    with self.assertRaisesRegex(ValueError, "authority changed"):
+                        check_expiry_evidence(root, receipt, recovery, passive=True)
+                    config.write_text("{}")
                     prepared.write_text("renewed")
                     with self.assertRaisesRegex(ValueError, "authority changed"):
                         check_expiry_evidence(root, receipt, recovery, passive=True)
