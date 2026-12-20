@@ -190,11 +190,13 @@ fn shared_extra_currency_subtrees_are_counted_per_visit() {
 // one visit more.
 
 mod record_budget {
-    use super::super::{
-        check_in_msg_descr, check_in_msg_descr_with, check_out_msg_descr, check_out_msg_descr_with,
-        DescrCheck, Walk, VISIT_BUDGET,
+    use super::{
+        super::{
+            check_in_msg_descr, check_in_msg_descr_with, check_out_msg_descr,
+            check_out_msg_descr_with, DescrCheck, Walk, VISIT_BUDGET,
+        },
+        label,
     };
-    use super::label;
     use rtos_block::{BuilderData, Cell, IBitstring, UInt256};
 
     const GLOBAL_VERSION: u32 = 12;
