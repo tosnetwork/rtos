@@ -276,7 +276,7 @@ fn stored_bytes(bytes: &[u8]) -> Result<Cell> {
     let mut root = BuilderData::new();
     root.append_u32(u32::try_from(bytes.len())?)?;
     root.checked_append_reference(chain)?;
-    Ok(root.into_cell()?)
+    root.into_cell()
 }
 
 /// A NEW_STAKE order signed by a harness validator, with the stake amount
@@ -340,7 +340,7 @@ fn internal(
     header.created_at = now;
     let mut message = Message::with_int_header(header);
     message.set_body(body);
-    Ok(message.serialize()?)
+    message.serialize()
 }
 
 fn op_body(op: u32, query_id: u64, coins: Option<u128>) -> Result<SliceData> {
@@ -390,7 +390,7 @@ fn escrow_data(
     data.append_u64(deadline)?;
     data.append_u8(0)?;
     data.checked_append_reference(hashes.into_cell()?)?;
-    Ok(data.into_cell()?)
+    data.into_cell()
 }
 
 fn standard(address: &rtos_block::MsgAddress, what: &str) -> Result<MsgAddressInt> {
@@ -407,6 +407,10 @@ fn global_id(row: &Row, blobs: &Blobs) -> Result<i32> {
         Some(_) | None => bail!("the configuration has no global id"),
     }
 }
+
+/// A chained escrow step: id, note, sender, value, body (none for the
+/// deployment) and the seconds since the previous step.
+type Step = (&'static str, String, MsgAddressInt, u64, Option<SliceData>, u32);
 
 /// A case: the context it runs in and what it shows.
 struct Case {
@@ -473,7 +477,10 @@ fn body_head(message: &Message) -> Result<(u32, u64)> {
 
 /// What each case must produce: a part of its phase combination and, for an
 /// elector answer, the first outbound message's op and its 32-bit argument.
-const EXPECT: &[(&str, &str, Option<(u32, u32)>)] = &[
+/// A case id, a part of its phase combination, and the expected answer.
+type Expectation = (&'static str, &'static str, Option<(u32, u32)>);
+
+const EXPECT: &[Expectation] = &[
     ("elector-tick-announces-election", "tick compute=vm:ok:exit0", None),
     ("pool-deposit-for-minimum-stake", "exit0 action=ok:0msgs", None),
     ("pool-signed-stake-order", "exit0 action=ok:1msgs", Some((NEW_STAKE, MLDSA44 as u32))),
@@ -649,7 +656,7 @@ fn variants() -> Result<()> {
     let deposit = u64::try_from(min_stake)?
         .checked_add(10 * ONE_TOS)
         .ok_or_else(|| anyhow!("deposit overflow"))?;
-    let genesis_wallet = MsgAddressInt::standard(-1, &[0u8; 32]);
+    let genesis_wallet = MsgAddressInt::standard(-1, [0u8; 32]);
     let credit = {
         let mut header = InternalMessageHeader::with_addresses_and_bounce(
             genesis_wallet,
@@ -1059,7 +1066,7 @@ fn variants() -> Result<()> {
     let mut lt = row.lt()?.checked_add(100).ok_or_else(|| anyhow!("lt"))?;
     let mut now = start;
     let mut account = ShardAccount::default().serialize()?;
-    let steps: [(&'static str, String, MsgAddressInt, u64, Option<SliceData>, u32); 5] = [
+    let steps: [Step; 5] = [
         (
             "escrow-share-deploy",
             format!(
