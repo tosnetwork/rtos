@@ -24,6 +24,7 @@ use std::{
 };
 use warp::{Filter, Reply};
 
+mod envelope;
 mod handlers;
 mod serializers;
 mod token;
@@ -175,9 +176,22 @@ where
     P: serde::de::DeserializeOwned + Send + Sync,
 {
     async fn handle(&self, params: serde_json::Value, ctx: Ctx) -> JsonResult {
-        let params: P = serde_json::from_value(params)
-            .map_err(|e| ApiError::bad_request(format!("Invalid params: {e}")))?;
+        let params: P = serde_json::from_value(params).map_err(params_error)?;
         self.invoke(params, ctx).await
+    }
+}
+
+/// A params object the handler's parameters cannot be read from, worded as
+/// the reference words a missing parameter (`Missing 'address'`).
+fn params_error(error: serde_json::Error) -> ApiError {
+    let text = error.to_string();
+    let missing = text
+        .strip_prefix("missing field `")
+        .and_then(|rest| rest.split_once('`'))
+        .map(|(name, _)| name.to_string());
+    match missing {
+        Some(name) => ApiError::MissingParam(name),
+        None => ApiError::bad_request(format!("Invalid params: {text}")),
     }
 }
 
@@ -198,121 +212,445 @@ where
     }
 }
 
+/// One served method: its handler and whether `GET /<name>` also serves it.
+struct MethodEntry {
+    handler: Box<dyn JsonRpcHandler>,
+    rest_get: bool,
+}
+
 struct RpcRegistryBuilder {
-    json: HashMap<String, Box<dyn JsonRpcHandler>>,
-    rest: Vec<RestFilter>,
-    ctx: Ctx,
+    json: HashMap<String, MethodEntry>,
+    order: Vec<&'static str>,
 }
 
 impl RpcRegistryBuilder {
+    /// Serves `name` on the JSON-RPC envelope route and on `POST /<name>`,
+    /// and on `GET /<name>` too when `rest_get` is set.
     pub(crate) fn add_jsonrpc<T>(
         &mut self,
         name: &'static str,
         handler: impl RpcHandler<T> + 'static,
-        get_or_post: bool,
+        rest_get: bool,
     ) where
         T: serde::de::DeserializeOwned + Send + Sync + 'static,
     {
         let handler: Arc<dyn RpcHandler<T>> = Arc::new(handler);
-        self.json.insert(name.to_string(), Box::new(handler.clone()));
-        let handler = move |params: T, ctx: Ctx| {
-            let handler = handler.clone();
-            async move {
-                match handler.invoke(params, ctx).await {
-                    Ok(val) => Ok::<_, warp::Rejection>(rest_ok(val)),
-                    Err(e) => Ok::<_, warp::Rejection>(rest_err(e)),
-                }
-            }
-        };
-        let ctx = self.ctx.clone();
-        let rest = if get_or_post {
-            warp::path(name)
-                .and(warp::get())
-                .and(warp::query::<T>())
-                .and(warp::any().map(move || ctx.clone()))
-                .and_then(handler)
-                .boxed()
-        } else {
-            warp::path(name)
-                .and(warp::post())
-                .and(warp::body::content_length_limit(MAX_BODY_SIZE))
-                .and(warp::body::json())
-                .and(warp::any().map(move || ctx.clone()))
-                .and_then(handler)
-                .boxed()
-        };
-        self.rest.push(rest);
+        if self
+            .json
+            .insert(name.to_string(), MethodEntry { handler: Box::new(handler), rest_get })
+            .is_none()
+        {
+            self.order.push(name);
+        }
     }
 }
 
 #[derive(Clone)]
 struct RpcRegistry {
-    json: Arc<HashMap<String, Box<dyn JsonRpcHandler>>>,
+    json: Arc<HashMap<String, MethodEntry>>,
+    order: Arc<Vec<&'static str>>,
     ctx: Ctx,
 }
 
 impl RpcRegistry {
-    fn with_context(ctx: Ctx) -> (Self, RestFilter) {
-        let mut builder = RpcRegistryBuilder { json: HashMap::new(), rest: Vec::new(), ctx };
+    fn with_context(ctx: Ctx) -> Self {
+        let mut builder = RpcRegistryBuilder { json: HashMap::new(), order: Vec::new() };
         handlers::register(&mut builder);
-        let registry = Self { json: Arc::new(builder.json), ctx: builder.ctx };
-        let mut it = builder.rest.into_iter();
-        let rest = if let Some(first) = it.next() {
-            it.fold(first, |acc, f| acc.or(f).unify().boxed())
-        } else {
-            warp::any().and_then(|| async { Err(warp::reject::not_found()) }).boxed()
+        Self { json: Arc::new(builder.json), order: Arc::new(builder.order), ctx }
+    }
+
+    /// The machine-readable API description served at `/api-info`, derived
+    /// from the method table so it cannot drift from what is served.
+    fn api_info(&self) -> serde_json::Value {
+        let get_routes: Vec<String> = self
+            .order
+            .iter()
+            .filter(|name| self.json.get(**name).map_or(false, |entry| entry.rest_get))
+            .map(|name| format!("/{name}"))
+            .collect();
+        serde_json::json!({
+            "name": "TOS JSON-RPC API",
+            "version": "2.0.0",
+            "methods_count": self.order.len(),
+            "methods": self.order.as_slice(),
+            "readonly": false,
+            "endpoints": {
+                "jsonrpc": "/jsonRPC",
+                "rest_post": "/<method>",
+                "rest_get": get_routes,
+                "health": "/healthcheck",
+                "readyz": "/readyz",
+                "api_info": "/api-info",
+            },
+            "openapi_spec": "doc/openapi.yaml",
+            "explorer_schema": "doc/explorer-pq-rpc-v1.schema.json",
+        })
+    }
+
+    /// Runs `method` with `params` and answers under `id`, as one JSON-RPC
+    /// object. An unknown method is refused as the reference refuses it.
+    async fn dispatch(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        id: &serde_json::Value,
+    ) -> String {
+        let Some(entry) = self.json.get(method) else {
+            return envelope::error_body(
+                id,
+                &envelope::METHOD_NOT_FOUND,
+                &format!("Method not found: {method}"),
+            );
         };
-        (registry, rest)
+        match entry.handler.handle(params, self.ctx.clone()).await {
+            Ok(result) => envelope::result_body(id, &result),
+            Err(error) => {
+                let (kind, message) = error_kind(error);
+                envelope::error_body(id, &kind, &message)
+            }
+        }
+    }
+
+    /// One request object of the envelope route, or `None` for a
+    /// notification, which runs but is not answered.
+    async fn answer_request(&self, request: &serde_json::Value) -> Option<String> {
+        let checked = envelope::check_request(request);
+        if let Some(message) = &checked.invalid {
+            return Some(envelope::error_body(&checked.id, &envelope::INVALID_REQUEST, message));
+        }
+        let answer = match &checked.envelope {
+            Err((kind, message)) => envelope::error_body(&checked.id, kind, message),
+            Ok(parsed) => {
+                self.dispatch(&parsed.method, envelope::params_of(request), &checked.id).await
+            }
+        };
+        if checked.notification() {
+            None
+        } else {
+            Some(answer)
+        }
     }
 }
 
-// Convert handler result to REST JSON body: {"ok":true, "result":..., "@extra":...}
-fn rest_ok(result: serde_json::Value) -> warp::reply::Response {
-    warp::reply::json(&serde_json::json!({
-        "ok": true,
-        "result": result,
-        "@extra": handlers::extra(0),
-    }))
-    .into_response()
+/// The JSON-RPC error a handler failure is answered with.
+fn error_kind(error: rtos_block::Error) -> (envelope::ErrorKind, String) {
+    match error.downcast::<ApiError>() {
+        Ok(api) => (api.kind(), api.to_string()),
+        Err(other) => (envelope::INTERNAL_ERROR, other.to_string()),
+    }
 }
 
-fn rest_err(err: rtos_block::Error) -> warp::reply::Response {
-    let err = err.downcast::<ApiError>().unwrap_or_default();
+/// One HTTP answer: status, content type and body. A 204 has no body.
+struct HttpAnswer {
+    status: warp::http::StatusCode,
+    content_type: &'static str,
+    body: String,
+}
+
+impl HttpAnswer {
+    fn json(body: String) -> Self {
+        Self { status: warp::http::StatusCode::OK, content_type: "application/json", body }
+    }
+
+    fn status_json(status: warp::http::StatusCode, body: String) -> Self {
+        Self { status, content_type: "application/json", body }
+    }
+
+    fn no_content() -> Self {
+        Self { status: warp::http::StatusCode::NO_CONTENT, content_type: "", body: String::new() }
+    }
+
+    fn into_response(self) -> warp::reply::Response {
+        let mut response = warp::reply::Response::new(self.body.into());
+        *response.status_mut() = self.status;
+        if !self.content_type.is_empty() {
+            response.headers_mut().insert(
+                warp::http::header::CONTENT_TYPE,
+                warp::http::HeaderValue::from_static(self.content_type),
+            );
+        }
+        response
+    }
+}
+
+/// The CORS preflight answer: 204 naming the methods and headers served.
+fn preflight_response() -> warp::reply::Response {
+    let mut response = HttpAnswer::no_content().into_response();
+    let headers = response.headers_mut();
+    for (name, value) in [
+        ("access-control-allow-methods", "POST, GET, OPTIONS"),
+        ("access-control-allow-headers", "Content-Type, X-API-Key"),
+        ("access-control-max-age", "86400"),
+    ] {
+        headers.insert(name, warp::http::HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// An HTTP-level refusal: the uniform error object with id null.
+fn http_error(
+    status: warp::http::StatusCode,
+    kind: &envelope::ErrorKind,
+    message: &str,
+) -> HttpAnswer {
+    HttpAnswer::status_json(status, envelope::error_body(&serde_json::Value::Null, kind, message))
+}
+
+/// The body of a request, or `None` when it exceeds `limit` bytes or cannot
+/// be read.
+async fn read_body<S, B>(body: S, limit: u64) -> Option<Vec<u8>>
+where
+    S: futures::Stream<Item = std::result::Result<B, warp::Error>> + Send,
+    B: warp::Buf,
+{
+    use futures::StreamExt;
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let mut collected = Vec::new();
+    let mut body = std::pin::pin!(body);
+    while let Some(chunk) = body.next().await {
+        let mut chunk = chunk.ok()?;
+        while chunk.has_remaining() {
+            let piece = chunk.chunk();
+            if collected.len().checked_add(piece.len())? > limit {
+                return None;
+            }
+            collected.extend_from_slice(piece);
+            let advance = piece.len();
+            chunk.advance(advance);
+        }
+    }
+    Some(collected)
+}
+
+/// How long one readiness probe may lag the last masterchain block before
+/// the node reports itself not ready, in seconds (the reference default).
+const READYZ_THRESHOLD_SECS: u32 = 60;
+
+/// `GET /readyz`: ready while the last applied masterchain block is less
+/// than [`READYZ_THRESHOLD_SECS`] old; 503 otherwise or when it is unknown.
+async fn readyz(ctx: &Ctx) -> HttpAnswer {
+    let not_ready = |error: String| {
+        HttpAnswer::status_json(
+            warp::http::StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({ "ready": false, "error": error }).to_string(),
+        )
+    };
+    let served = match crate::block::get_last_liteserver_state(&ctx.engine).await {
+        Ok(served) => served,
+        Err(error) => return not_ready(error.to_string()),
+    };
+    let last_utime = match served.state().state() {
+        Ok(state) => state.gen_time(),
+        Err(error) => return not_ready(error.to_string()),
+    };
+    let now = rtos_block::UnixTime::now();
+    let sync_lag = now.saturating_sub(u64::from(last_utime));
+    let ready = sync_lag < u64::from(READYZ_THRESHOLD_SECS);
     let body = serde_json::json!({
-        "ok": false,
-        "error": err.to_string(),
-        "code": err.http_status().as_u16(),
-        "@extra": handlers::extra(0),
+        "ready": ready,
+        "sync_lag_seconds": sync_lag,
+        "last_block_utime": last_utime,
+        "node_time": now,
+        "last_block": serializers::serialize_block_id(served.state().block_id()),
     });
-    let mut resp = warp::reply::json(&body).into_response();
-    *resp.status_mut() = err.http_status();
-    resp
+    let status = if ready {
+        warp::http::StatusCode::OK
+    } else {
+        warp::http::StatusCode::SERVICE_UNAVAILABLE
+    };
+    HttpAnswer::status_json(status, body.to_string())
 }
 
-async fn root_handler() -> std::result::Result<warp::reply::Response, warp::Rejection> {
-    let body = std::str::from_utf8(include_bytes!("static/index.html"))
-        .map_err(|_| warp::reject::not_found())?;
-    Ok(warp::reply::with_header(
-        warp::reply::html(body),
-        warp::http::header::CONTENT_TYPE,
-        "text/html; charset=utf-8",
-    )
-    .into_response())
+/// Answers one HTTP request on every route but the confirmed-block stream,
+/// in the order the reference listener routes it.
+async fn route_request<S, B>(
+    method: warp::http::Method,
+    path: String,
+    query: String,
+    content_type: Option<String>,
+    body: S,
+    registry: RpcRegistry,
+) -> warp::reply::Response
+where
+    S: futures::Stream<Item = std::result::Result<B, warp::Error>> + Send,
+    B: warp::Buf,
+{
+    if method == warp::http::Method::OPTIONS {
+        return preflight_response();
+    }
+    route_answer(method, path, query, content_type, body, registry).await.into_response()
 }
 
-async fn openapi_json_handler() -> std::result::Result<warp::reply::Response, warp::Rejection> {
-    let body = std::str::from_utf8(include_bytes!("static/openapi.json"))
-        .map_err(|_| warp::reject::not_found())?;
-    Ok(warp::reply::with_header(
-        warp::reply::html(body),
-        warp::http::header::CONTENT_TYPE,
-        "application/json",
-    )
-    .into_response())
+async fn route_answer<S, B>(
+    method: warp::http::Method,
+    path: String,
+    query: String,
+    content_type: Option<String>,
+    body: S,
+    registry: RpcRegistry,
+) -> HttpAnswer
+where
+    S: futures::Stream<Item = std::result::Result<B, warp::Error>> + Send,
+    B: warp::Buf,
+{
+    use warp::http::{Method, StatusCode};
+    let exact = |name: &str| query.is_empty() && (path == name || path == format!("{name}/"));
+    if method == Method::GET {
+        if exact("/healthcheck") {
+            return HttpAnswer {
+                status: StatusCode::OK,
+                content_type: "text/plain",
+                body: "OK".into(),
+            };
+        }
+        if exact("/api-info") {
+            return HttpAnswer::json(registry.api_info().to_string());
+        }
+        if exact("/readyz") {
+            return readyz(&registry.ctx).await;
+        }
+        let mut name = path.as_str();
+        if name.len() > 1 {
+            name = name.strip_suffix('/').unwrap_or(name);
+        }
+        let entry = name.strip_prefix('/').and_then(|method| {
+            registry.json.get(method).filter(|entry| entry.rest_get).map(|_| method)
+        });
+        if let Some(method) = entry {
+            let params = envelope::query_to_params(&query);
+            return HttpAnswer::json(
+                registry.dispatch(method, params, &serde_json::Value::Null).await,
+            );
+        }
+        return http_error(
+            StatusCode::NOT_FOUND,
+            &envelope::METHOD_NOT_FOUND,
+            &format!("Unknown endpoint: GET {name}"),
+        );
+    }
+    if method != Method::POST {
+        return http_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            &envelope::INVALID_REQUEST,
+            "Only POST, GET, and OPTIONS are supported",
+        );
+    }
+    if !envelope::is_json_content_type(content_type.as_deref()) {
+        return http_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            &envelope::INVALID_REQUEST,
+            "write requests must use Content-Type: application/json",
+        );
+    }
+    let null = serde_json::Value::Null;
+    let Some(body) = read_body(body, MAX_BODY_SIZE).await else {
+        return HttpAnswer::json(envelope::error_body(
+            &null,
+            &envelope::INVALID_REQUEST,
+            "Request body too large",
+        ));
+    };
+    let rest_method = path
+        .trim_end_matches('/')
+        .strip_prefix('/')
+        .filter(|name| registry.json.contains_key(*name));
+    if let Some(method) = rest_method {
+        // POST /<name>: the body is the params object, with no envelope.
+        if body.is_empty() {
+            let params = serde_json::Value::Object(serde_json::Map::new());
+            return HttpAnswer::json(registry.dispatch(method, params, &null).await);
+        }
+        return HttpAnswer::json(match serde_json::from_slice::<serde_json::Value>(&body) {
+            Err(_) => envelope::error_body(
+                &null,
+                &envelope::PARSE_ERROR,
+                "Parse error: invalid JSON body",
+            ),
+            Ok(params @ serde_json::Value::Object(_)) => {
+                registry.dispatch(method, params, &null).await
+            }
+            Ok(_) => envelope::error_body(
+                &null,
+                &envelope::INVALID_ARGUMENT,
+                "Body must be a JSON object",
+            ),
+        });
+    }
+    // Every other POST path is the envelope route, as `/jsonRPC` is.
+    answer_envelope_body(&registry, &body).await
 }
 
-async fn health_handler() -> std::result::Result<warp::reply::Response, warp::Rejection> {
-    Ok(warp::reply::with_status("OK", warp::http::StatusCode::OK).into_response())
+/// The envelope route: one request object or a batch of them.
+async fn answer_envelope_body(registry: &RpcRegistry, body: &[u8]) -> HttpAnswer {
+    let null = serde_json::Value::Null;
+    if body.is_empty() {
+        return HttpAnswer::json(envelope::error_body(
+            &null,
+            &envelope::PARSE_ERROR,
+            "Empty request body",
+        ));
+    }
+    let request = match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(request) => request,
+        Err(_) => {
+            return HttpAnswer::json(envelope::error_body(
+                &null,
+                &envelope::PARSE_ERROR,
+                "Parse error: invalid JSON",
+            ))
+        }
+    };
+    match &request {
+        serde_json::Value::Array(elements) => {
+            if elements.is_empty() {
+                return HttpAnswer::json(envelope::error_body(
+                    &null,
+                    &envelope::INVALID_REQUEST,
+                    "Invalid Request: empty batch",
+                ));
+            }
+            if elements.len() > envelope::MAX_BATCH_SIZE {
+                return HttpAnswer::json(envelope::error_body(
+                    &null,
+                    &envelope::INVALID_REQUEST,
+                    &format!(
+                        "Batch too large: max {} requests, got {}",
+                        envelope::MAX_BATCH_SIZE,
+                        elements.len()
+                    ),
+                ));
+            }
+            // Sequential, as the reference runs a batch: one element in
+            // flight at a time keeps memory bounded.
+            let mut answers = Vec::with_capacity(elements.len());
+            for element in elements {
+                if !element.is_object() {
+                    answers.push(envelope::error_body(
+                        &null,
+                        &envelope::INVALID_REQUEST,
+                        "Invalid Request: batch element is not a JSON object",
+                    ));
+                    continue;
+                }
+                if let Some(answer) = registry.answer_request(element).await {
+                    answers.push(answer);
+                }
+            }
+            if answers.is_empty() {
+                return HttpAnswer::no_content();
+            }
+            HttpAnswer::json(format!("[{}]", answers.join(",")))
+        }
+        serde_json::Value::Object(_) => match registry.answer_request(&request).await {
+            Some(answer) => HttpAnswer::json(answer),
+            None => HttpAnswer::no_content(),
+        },
+        _ => HttpAnswer::json(envelope::error_body(
+            &null,
+            &envelope::INVALID_REQUEST,
+            "Invalid Request: expected JSON object or array",
+        )),
+    }
 }
 
 async fn confirmed_block_events_handler(
@@ -347,16 +685,18 @@ async fn confirmed_block_events_handler(
     Ok(reply.into_response())
 }
 
+/// A refusal of the confirmed-block stream: the uniform error object, at the
+/// HTTP status that says why.
 fn json_status(
     status: warp::http::StatusCode,
     message: impl Into<String>,
 ) -> warp::reply::Response {
-    let body = warp::reply::json(&serde_json::json!({
-        "ok": false,
-        "error": message.into(),
-        "code": status.as_u16(),
-    }));
-    warp::reply::with_status(body, status).into_response()
+    let kind = if status == warp::http::StatusCode::BAD_REQUEST {
+        envelope::INVALID_ARGUMENT
+    } else {
+        envelope::UPSTREAM_UNAVAILABLE
+    };
+    http_error(status, &kind, &message.into()).into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -468,52 +808,43 @@ fn confirmed_block_sse_event(
     Some(warp::sse::Event::default().event("confirmed_block").id(event_id).data(data))
 }
 
+/// A request warp could not take apart, answered as the reference answers a
+/// request it cannot route: the uniform error object.
 async fn handle_rejection(
     err: warp::Rejection,
 ) -> std::result::Result<warp::reply::Response, std::convert::Infallible> {
-    let (code, message) = if err.is_not_found() {
-        (warp::http::StatusCode::NOT_FOUND, "Not Found".to_string())
-    } else if let Some(_) = err.find::<warp::reject::UnsupportedMediaType>() {
-        let message = "The request's content-type is not supported".to_string();
-        (warp::http::StatusCode::BAD_REQUEST, message)
-    } else if let Some(_) = err.find::<warp::reject::InvalidQuery>() {
-        (warp::http::StatusCode::UNPROCESSABLE_ENTITY, "Invalid query string".to_string())
-    } else if let Some(_) = err.find::<warp::reject::MethodNotAllowed>() {
-        (warp::http::StatusCode::METHOD_NOT_ALLOWED, "HTTP method not allowed".to_string())
-    } else if let Some(_) = err.find::<warp::reject::PayloadTooLarge>() {
-        (
-            warp::http::StatusCode::PAYLOAD_TOO_LARGE,
-            format!("Request body exceeds {MAX_BODY_SIZE}-byte limit"),
+    use warp::http::StatusCode;
+    let answer = if err.is_not_found() {
+        http_error(StatusCode::NOT_FOUND, &envelope::METHOD_NOT_FOUND, "Not Found")
+    } else if err.find::<warp::reject::InvalidQuery>().is_some() {
+        HttpAnswer::json(envelope::error_body(
+            &serde_json::Value::Null,
+            &envelope::INVALID_ARGUMENT,
+            "Invalid query parameters",
+        ))
+    } else if err.find::<warp::reject::MethodNotAllowed>().is_some() {
+        http_error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            &envelope::INVALID_REQUEST,
+            "Only POST, GET, and OPTIONS are supported",
         )
-    } else if let Some(e) = err.find::<warp::filters::body::BodyDeserializeError>() {
-        let message = match e.source() {
-            Some(cause) => format!("Invalid JSON body: {cause}"),
-            None => "Invalid JSON body".to_string(),
-        };
-        (warp::http::StatusCode::UNPROCESSABLE_ENTITY, message)
     } else {
-        // We should have expected this... Just log and say its a 500
         log::info!("unhandled http error: {:?}", err);
-        (warp::http::StatusCode::INTERNAL_SERVER_ERROR, format!("{err:?}"))
+        HttpAnswer::json(envelope::error_body(
+            &serde_json::Value::Null,
+            &envelope::INTERNAL_ERROR,
+            "Internal error",
+        ))
     };
-
-    let body = warp::reply::json(&serde_json::json!({
-        "error": message,
-        "ok":false,
-        "code":code.as_u16(),
-    }));
-
-    Ok(warp::reply::with_status(body, code).into_response())
+    Ok(answer.into_response())
 }
 
 fn build_routes(ctx: Ctx) -> RestFilter {
-    // Box all routes to a single extract type to avoid nested `Either` explosions.
-    let (registry, rest) = RpcRegistry::with_context(ctx);
-    let root = warp::path::end().and_then(root_handler).boxed();
-    let openapi_json =
-        warp::path("openapi.json".to_string()).and_then(openapi_json_handler).boxed();
-    let health_route = warp::path("health".to_string()).and_then(health_handler).boxed();
+    let registry = RpcRegistry::with_context(ctx);
     let events_ctx = registry.ctx.clone();
+    // A stream of confirmed shard blocks with no reference counterpart; it
+    // takes no method name, and every other path is routed as the reference
+    // routes it.
     let confirmed_block_events_route = warp::path("jsonRPC".to_string())
         .and(warp::path("events".to_string()))
         .and(warp::path("confirmed-blocks".to_string()))
@@ -523,105 +854,32 @@ fn build_routes(ctx: Ctx) -> RestFilter {
         .and(warp::any().map(move || events_ctx.clone()))
         .and_then(confirmed_block_events_handler)
         .boxed();
-
-    let jsonrpc_route = warp::path("jsonRPC".to_string())
-        .and(warp::path::end())
-        .and(warp::post())
-        .and(warp::body::content_length_limit(MAX_BODY_SIZE))
-        .and(warp::body::json())
+    let routed = warp::method()
+        .and(warp::path::full())
+        .and(warp::query::raw().or(warp::any().map(String::new)).unify())
+        .and(warp::header::optional::<String>("content-type"))
+        .and(warp::body::stream())
         .and(warp::any().map(move || registry.clone()))
-        .and_then(jsonrpc_handler)
+        .then(
+            |method: warp::http::Method,
+             path: warp::path::FullPath,
+             query: String,
+             content_type: Option<String>,
+             body,
+             registry: RpcRegistry| async move {
+                route_request(
+                    method,
+                    path.as_str().to_string(),
+                    query,
+                    content_type,
+                    body,
+                    registry,
+                )
+                .await
+            },
+        )
         .boxed();
-    root.or(openapi_json)
-        .unify()
-        .or(confirmed_block_events_route)
-        .unify()
-        .or(jsonrpc_route)
-        .unify()
-        .or(health_route)
-        .unify()
-        .or(rest)
-        .unify()
-        .recover(handle_rejection)
-        .unify()
-        .boxed()
-}
-
-fn rpc_error(
-    _id: serde_json::Value,
-    code: i64,
-    message: &str,
-    jsonrpc_http_status: warp::http::StatusCode,
-) -> warp::reply::Response {
-    #[derive(serde::Serialize)]
-    struct JsonRpcErrorResp {
-        ok: serde_json::Value,
-        error: String,
-        code: i64,
-        #[serde(rename = "@extra")]
-        extra: String,
-    }
-    let body = JsonRpcErrorResp {
-        ok: serde_json::Value::Bool(false),
-        error: message.to_string(),
-        code,
-        extra: handlers::extra(0),
-    };
-    let mut resp = warp::reply::json(&body).into_response();
-    *resp.status_mut() = jsonrpc_http_status;
-    resp
-}
-
-fn rpc_ok(_id: serde_json::Value, result: serde_json::Value) -> warp::reply::Response {
-    #[derive(serde::Serialize)]
-    struct JsonRpcSuccessResp {
-        ok: serde_json::Value,
-        result: serde_json::Value,
-        #[serde(rename = "@extra")]
-        extra: String,
-    }
-    let body =
-        JsonRpcSuccessResp { ok: serde_json::Value::Bool(true), result, extra: handlers::extra(0) };
-    warp::reply::json(&body).into_response()
-}
-
-#[derive(serde::Deserialize)]
-struct JsonRpcRequest {
-    jsonrpc: String,
-    method: String,
-    #[serde(default)]
-    params: Option<serde_json::Value>, // array for our add/sub
-    #[serde(default)]
-    id: Option<serde_json::Value>, // may be number/string/null
-}
-
-async fn jsonrpc_handler(
-    req: JsonRpcRequest,
-    registry: RpcRegistry,
-) -> std::result::Result<warp::reply::Response, warp::Rejection> {
-    let id = req.id.unwrap_or(serde_json::Value::Null);
-    if req.jsonrpc != "2.0" {
-        return Ok(rpc_error(
-            id,
-            -32600,
-            "Invalid Request: jsonrpc must be \"2.0\"",
-            http::StatusCode::BAD_REQUEST,
-        ));
-    }
-
-    let params = req.params.unwrap_or(serde_json::Value::Object(serde_json::map::Map::new()));
-    let Some(handler) = registry.json.get(&req.method) else {
-        return Ok(rpc_error(id, 404, "Method not found", http::StatusCode::NOT_FOUND));
-    };
-
-    match handler.handle(params, registry.ctx).await {
-        Ok(result) => Ok(rpc_ok(id, result)),
-        Err(err) => {
-            let message = err.to_string();
-            let err = err.downcast::<ApiError>().unwrap_or_default();
-            Ok(rpc_error(id, err.jsonrpc_code(), &message, err.jsonrpc_http_status()))
-        }
-    }
+    confirmed_block_events_route.or(routed).unify().recover(handle_rejection).unify().boxed()
 }
 
 #[derive(Default, Debug, thiserror::Error)]
@@ -629,72 +887,40 @@ pub(crate) enum ApiError {
     #[error("Internal Error")]
     #[default]
     InternalError,
-    #[error("Bad Request: {0} (code {1})")]
-    BadRequest(String, i64),
-    #[error("Not Found: {0}")]
-    #[allow(dead_code)]
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
-    NotSatisfiable(String),
-    #[error("Mimic: {0}")]
-    Mimic(String),
-    #[error("Missing required parameter {0}")]
-    MissingParamTC(String), //This error returns 422/503 as TonCenter does
-    #[error("Missing required parameter {0}")]
-    MissingParam(String), //this error returns 422
-    #[error("Invalid parameter {0}")]
+    InvalidArgument(String),
+    #[error("Missing '{0}'")]
+    MissingParam(String),
+    #[error("Invalid '{0}'")]
     InvalidParam(String),
     #[error("{0}")]
-    Conflict(String),
+    ContractKindUnsupported(String),
+    /// The node cannot answer now (a block it has not applied yet); the same
+    /// request can succeed later.
+    #[error("{0}")]
+    Upstream(String),
 }
 
 impl ApiError {
     pub(crate) fn bad_request(msg: impl ToString) -> Self {
-        ApiError::BadRequest(msg.to_string(), -32400)
+        ApiError::BadRequest(msg.to_string())
     }
-    // pub fn not_found(msg: impl ToString) -> Self {
-    //     ApiError::NotFound(msg.to_string())
-    // }
-    pub(crate) fn unprocessable_entry(msg: impl ToString, code: i64) -> Self {
-        ApiError::BadRequest(msg.to_string(), code)
-    }
-    pub(crate) fn jsonrpc_code(&self) -> i64 {
+
+    /// The JSON-RPC error kind the reference answers this failure with.
+    pub(crate) fn kind(&self) -> envelope::ErrorKind {
         match self {
-            ApiError::BadRequest(_, code) => *code,
-            ApiError::NotFound(_) => 404,
-            ApiError::NotSatisfiable(_) => 416,
-            ApiError::Mimic(_) => 422,
-            ApiError::MissingParamTC(_) => 422,
-            ApiError::MissingParam(_) => 422,
-            ApiError::InvalidParam(_) => 503,
-            ApiError::InternalError => 500,
-            ApiError::Conflict(_) => 409,
-        }
-    }
-    pub(crate) fn http_status(&self) -> warp::http::StatusCode {
-        match self {
-            ApiError::BadRequest(_, _) => warp::http::StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::NotFound(_) => warp::http::StatusCode::NOT_FOUND,
-            ApiError::NotSatisfiable(_) => warp::http::StatusCode::RANGE_NOT_SATISFIABLE,
-            ApiError::Mimic(_) => warp::http::StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::InternalError => warp::http::StatusCode::INTERNAL_SERVER_ERROR,
-            ApiError::MissingParamTC(_) => warp::http::StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::MissingParam(_) => warp::http::StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::InvalidParam(_) => warp::http::StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::Conflict(_) => warp::http::StatusCode::CONFLICT,
-        }
-    }
-    pub(crate) fn jsonrpc_http_status(&self) -> warp::http::StatusCode {
-        match self {
-            ApiError::BadRequest(_, _) => warp::http::StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::NotFound(_) => warp::http::StatusCode::NOT_FOUND,
-            ApiError::NotSatisfiable(_) => warp::http::StatusCode::RANGE_NOT_SATISFIABLE,
-            ApiError::Mimic(_) => warp::http::StatusCode::OK,
-            ApiError::InternalError => warp::http::StatusCode::INTERNAL_SERVER_ERROR,
-            ApiError::MissingParamTC(_) => warp::http::StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::MissingParam(_) => warp::http::StatusCode::UNPROCESSABLE_ENTITY,
-            ApiError::InvalidParam(_) => warp::http::StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::Conflict(_) => warp::http::StatusCode::CONFLICT,
+            ApiError::InternalError => envelope::INTERNAL_ERROR,
+            ApiError::BadRequest(_)
+            | ApiError::InvalidArgument(_)
+            | ApiError::MissingParam(_)
+            | ApiError::InvalidParam(_) => envelope::INVALID_ARGUMENT,
+            ApiError::NotFound(_) => envelope::NOT_FOUND,
+            ApiError::ContractKindUnsupported(_) => envelope::CONTRACT_KIND_UNSUPPORTED,
+            ApiError::Upstream(_) => envelope::UPSTREAM_UNAVAILABLE,
         }
     }
 }

@@ -243,7 +243,9 @@ async fn get_transactions_impl(
     if let Some(x) = p.limit {
         //Mimic toncenter behaviour
         if x > 100 {
-            fail!(ApiError::Mimic("Ensure limit value is less than or equal to 100".to_string()))
+            fail!(ApiError::InvalidArgument(
+                "Ensure limit value is less than or equal to 100".to_string()
+            ))
         }
     };
     let acc_ctx = AccountContext::with_address(&ctx, &p.address, None).await?;
@@ -740,8 +742,7 @@ impl IntOrStr {
     fn as_i32(&self) -> Result<i32> {
         match self {
             IntOrStr::Str(s) => s.parse().map_err(|e| {
-                ApiError::unprocessable_entry(format!("Cannot parse integer {s}: {e}"), -63422)
-                    .into()
+                ApiError::InvalidArgument(format!("Cannot parse integer {s}: {e}")).into()
             }),
             IntOrStr::Int(i) => Ok(*i as i32),
         }
@@ -749,8 +750,7 @@ impl IntOrStr {
     fn as_i64(&self) -> Result<i64> {
         match self {
             IntOrStr::Str(s) => s.parse().map_err(|e| {
-                ApiError::unprocessable_entry(format!("Cannot parse integer {s}: {e}"), -63422)
-                    .into()
+                ApiError::InvalidArgument(format!("Cannot parse integer {s}: {e}")).into()
             }),
             IntOrStr::Int(i) => Ok(*i),
         }
@@ -810,7 +810,7 @@ async fn get_shards(p: MasterchainSeqnoParams, ctx: Ctx) -> JsonResult {
 }
 
 async fn get_masterchain_block_signatures(p: MasterchainSeqnoParams, ctx: Ctx) -> JsonResult {
-    let Some(seqno) = p.seqno else { fail!(ApiError::MissingParamTC("seqno".into())) };
+    let Some(seqno) = p.seqno else { fail!(ApiError::MissingParam("seqno".into())) };
     let mc_block_id = get_mc_state_id(&ctx, Some(seqno)).await?;
     let Some(handle) = ctx.engine.load_block_handle(&mc_block_id)? else {
         fail!("cannot load block handle {mc_block_id}")
@@ -1327,11 +1327,11 @@ async fn get_block_transactions_int(
     p: &GetBlockTransactionsParams,
     ctx: &Ctx,
 ) -> Result<GetBlockTransactionsResult> {
-    let Some(shard) = &p.shard else { fail!(ApiError::MissingParamTC("shard".into())) };
+    let Some(shard) = &p.shard else { fail!(ApiError::MissingParam("shard".into())) };
     let prefix = shard.as_i64()? as u64;
-    let Some(workchain) = &p.workchain else { fail!(ApiError::MissingParamTC("workchain".into())) };
+    let Some(workchain) = &p.workchain else { fail!(ApiError::MissingParam("workchain".into())) };
     let workchain = workchain.as_i32()?;
-    let Some(seqno) = p.seqno else { fail!(ApiError::MissingParamTC("seqno".into())) };
+    let Some(seqno) = p.seqno else { fail!(ApiError::MissingParam("seqno".into())) };
     let root_hash = parse_hash!(&p.root_hash, "root_hash: invalid hash");
     let file_hash = parse_hash!(&p.file_hash, "file_hash: invalid hash");
 
@@ -1437,11 +1437,11 @@ struct GetBlockParams {
 }
 
 async fn get_block_data(p: GetBlockParams, ctx: Ctx) -> Result<(BlockIdExt, Vec<u8>)> {
-    let Some(shard) = p.shard else { fail!(ApiError::MissingParamTC("shard".into())) };
+    let Some(shard) = p.shard else { fail!(ApiError::MissingParam("shard".into())) };
     let prefix = shard.as_i64()? as u64;
-    let Some(workchain) = p.workchain else { fail!(ApiError::MissingParamTC("workchain".into())) };
+    let Some(workchain) = p.workchain else { fail!(ApiError::MissingParam("workchain".into())) };
     let workchain = workchain.as_i32()?;
-    let Some(seqno) = p.seqno else { fail!(ApiError::MissingParamTC("seqno".into())) };
+    let Some(seqno) = p.seqno else { fail!(ApiError::MissingParam("seqno".into())) };
     let root_hash = parse_hash!(&p.root_hash, "root_hash: invalid hash");
     let file_hash = parse_hash!(&p.file_hash, "file_hash: invalid hash");
 
@@ -1888,7 +1888,7 @@ fn parse_friendly_address(input: &str) -> Result<Option<FriendlyAddressData>> {
 }
 
 fn parse_address(input: &str) -> Result<MsgAddressInt> {
-    input.parse().map_err(|_e| ApiError::NotSatisfiable(format!("Incorrect address")).into())
+    input.parse().map_err(|_e| ApiError::InvalidArgument("Invalid address".to_string()).into())
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1938,7 +1938,9 @@ async fn get_token_data(p: GetTokenDataParams, ctx: Ctx) -> JsonResult {
         }
     }
     let contract_type = contract_type.ok_or_else(|| {
-        error!(ApiError::Conflict(format!("Smart contract {} is not Jetton or NFT", p.address)))
+        error!(ApiError::ContractKindUnsupported(
+            "Smart contract is not a Token or NFT".to_string()
+        ))
     })?;
     let stack = stack.expect("stack must be Some when contract_type is Some");
 

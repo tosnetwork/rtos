@@ -413,9 +413,17 @@ fn serialize_raw_message_decodes_split_snake_text_comment() {
 
 #[test]
 fn test_api_error_display() {
+    // The message travels as error.message, worded as the reference words it.
     let err = ApiError::bad_request("Invalid input");
-    let display = format!("{}", err);
-    assert_eq!(display, "Bad Request: Invalid input (code -32400)");
+    assert_eq!(format!("{}", err), "Invalid input");
+    assert_eq!(err.kind(), crate::rpc_server::envelope::INVALID_ARGUMENT);
+    assert_eq!(format!("{}", ApiError::MissingParam("address".into())), "Missing 'address'");
+    assert_eq!(
+        ApiError::Upstream("x".into()).kind(),
+        crate::rpc_server::envelope::UPSTREAM_UNAVAILABLE
+    );
+    assert_eq!(ApiError::NotFound("x".into()).kind().code, -32004);
+    assert_eq!(ApiError::ContractKindUnsupported("x".into()).kind().code, -32006);
 
     let err = error!("Some internal error");
     let display = format!("{}", err);
