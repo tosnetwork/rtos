@@ -452,7 +452,10 @@ bag to a boundary or inconsistent value. The cases cover:
   missing completion tag, a level mask on an ordinary cell, an unknown exotic
   type and a short library cell;
 - a reference back to the root, cells in reverse order, a duplicated cell and
-  an unreachable cell.
+  an unreachable cell;
+- child levels: a cell below the root serialized with level mask 0 over a
+  level-1 pruned branch, a level-1 root, and a Merkle proof with mask 0 and
+  with mask 1 over the branch.
 
 Native accepts absent counts up to the cell count, ignores the reserved flags,
 reads each cell from the span its index entry ends, and requires every cache
@@ -461,9 +464,12 @@ level mask that the cell's type and children do not give.
 
 Before this family, the bag stream reader refused the first two cases and
 accepted the last three (seven of 32 rows). The in-memory reader accepted the
-level mask too. Both readers now follow native. The storage reader checks a
-level mask only when it is nonzero, because it builds a level-0 cell without
-loading the children.
+level mask too. Both readers now follow native. The storage readers build a
+level-0 cell without loading its children, so they record which cells of the
+bag have a nonzero level and load the children for the check whenever a cell
+references one. A bag with no such cell keeps the lazy path at the cost of one
+emptiness test per cell. Native also refuses a root of nonzero level; the bag
+readers return it and their callers apply that rule, as the codec harness does.
 
 The ignored example test `export_constructed_state_codec_contexts` writes new
 state-schema inputs to `RTOS_CODEC_CONTEXTS_OUT`. Fill effects only with the

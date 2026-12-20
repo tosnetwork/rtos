@@ -1381,6 +1381,24 @@ impl BocIndex<'_> {
     }
 }
 
+/// Bag indexes of the cells a storage read has built with a nonzero level
+/// mask. Such cells are rare, so the set stays empty for most bags and the
+/// level-zero path pays one emptiness test per cell.
+#[derive(Default)]
+struct LeveledCells(HashSet<u32>);
+
+impl LeveledCells {
+    fn record(&mut self, index: u32, cell: &Cell) {
+        if cell.level_mask().mask() != 0 {
+            self.0.insert(index);
+        }
+    }
+
+    fn any(&self, children: &[u32]) -> bool {
+        !self.0.is_empty() && children.iter().any(|child| self.0.contains(child))
+    }
+}
+
 pub struct BocReader<'a> {
     abort: &'a dyn Fn() -> bool,
     load_cell_callback: &'a dyn Fn(&Cell) -> bool,
@@ -1906,6 +1924,7 @@ impl<'a> BocReader<'a> {
         #[cfg(not(target_family = "wasm"))]
         let now1 = std::time::Instant::now();
         let mut interrupted = false;
+        let mut leveled = LeveledCells::default();
         for cell_index in (0..header.cells_count).rev() {
             check_abort(self.abort)?;
 
@@ -1927,8 +1946,14 @@ impl<'a> BocReader<'a> {
 
             // let mut cell_data = CellData::with_external_data(&data, offset)?;
 
-            let cell =
-                self.build_storage_cell(&data[offset..], &refs_indexes, cells_storage, false)?;
+            let cell = self.build_storage_cell(
+                &data[offset..],
+                cell_index as u32,
+                &refs_indexes,
+                cells_storage,
+                &mut leveled,
+                false,
+            )?;
             cells_storage.store_cell(cell_index as u32, &cell)?;
             if !(self.load_cell_callback)(&cell) {
                 interrupted = true;
@@ -2036,6 +2061,7 @@ impl<'a> BocReader<'a> {
         let mut window_start = 0;
         let mut window_end = 0;
         let mut interrupted = false;
+        let mut leveled = LeveledCells::default();
 
         for index in (0..header.cells_count).rev() {
             check_abort(self.abort)?;
@@ -2053,7 +2079,14 @@ impl<'a> BocReader<'a> {
             if !root_indices.contains(&(index as u32)) && cell::store_hashes(raw) {
                 flags |= BocFlags::IntHashes;
             }
-            let cell = self.build_storage_cell(raw, &refs, cells_storage, true)?;
+            let cell = self.build_storage_cell(
+                raw,
+                index as u32,
+                &refs,
+                cells_storage,
+                &mut leveled,
+                true,
+            )?;
             cells_storage.store_cell(index as u32, &cell)?;
             if !(self.load_cell_callback)(&cell) {
                 interrupted = true;
@@ -2186,17 +2219,25 @@ impl<'a> BocReader<'a> {
     fn build_storage_cell(
         &self,
         raw: &[u8],
+        index: u32,
         children: &[u32],
         cells_storage: &dyn CellsTempStorage,
+        leveled: &mut LeveledCells,
         validate_wire_hashes: bool,
     ) -> Result<Cell> {
-        if level_mask(raw).mask() != 0 {
+        // A cell is built from its loaded children when its serialized mask
+        // is nonzero, or when a child has a level: the serialized mask must
+        // then be checked against the children's masks, as the other readers
+        // do. Level-zero trees, the common case, keep the lazy path.
+        if level_mask(raw).mask() != 0 || leveled.any(children) {
             let mut refs = smallvec::SmallVec::<[Cell; MAX_REFERENCES_COUNT]>::new();
-            for &index in children {
-                refs.push(cells_storage.load_cell(index)?);
+            for &child in children {
+                refs.push(cells_storage.load_cell(child)?);
             }
             Cell::check_wire_level_mask(raw, &refs)?;
-            return Cell::with_data_and_refs(raw, true, &refs, Some(self.max_depth), None);
+            let cell = Cell::with_data_and_refs(raw, true, &refs, Some(self.max_depth), None)?;
+            leveled.record(index, &cell);
+            return Ok(cell);
         }
 
         // At level zero, only the representation hash and depth of each

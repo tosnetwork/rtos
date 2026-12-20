@@ -1681,5 +1681,108 @@ fn readers_refuse_a_level_mask_the_children_do_not_give() -> Result<()> {
     let bytes = three_cell_boc(1, 0, &[], &cells);
     assert!(stream_read(&bytes).is_err());
     assert!(BocReader::new().read(&bytes).is_err());
+    assert!(BocReader::new().read_to_storage(&bytes, &mut CellsHMStorage::new()).is_err());
+    assert!(BocReader::new()
+        .read_to_storage_from_reader(&mut Cursor::new(&bytes), &mut CellsHMStorage::new())
+        .is_err());
+    Ok(())
+}
+
+/// The serialized level-1 pruned branch of the `boc-header-boundaries`
+/// child-level rows: exotic, level mask 1, type 1, mask 1, hash and depth 7.
+const PRUNED_HASH: [u8; 32] = [0x5a; 32];
+
+fn pruned_branch_cell() -> Vec<u8> {
+    let mut cell = vec![0x28, 72, 1, 1];
+    cell.extend_from_slice(&PRUNED_HASH);
+    cell.extend_from_slice(&[0, 7]);
+    cell
+}
+
+/// A bag of `cells` (each serialized with one-byte references) whose root is
+/// the first cell, followed by the pruned branch as the last cell.
+fn bag_over_pruned_branch(cells: &[&[u8]]) -> Vec<u8> {
+    let mut body: Vec<u8> = cells.concat();
+    body.extend_from_slice(&pruned_branch_cell());
+    let count = u8::try_from(cells.len() + 1).unwrap_or(u8::MAX);
+    let total = u8::try_from(body.len()).unwrap_or(u8::MAX);
+    let mut bytes = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&[1, 1, count, 1, 0, total, 0]);
+    bytes.extend_from_slice(&body);
+    bytes
+}
+
+/// A Merkle proof cell referencing cell 1, with level mask `mask`, over the
+/// pruned branch's level-0 hash and depth.
+fn merkle_proof_over_pruned(mask: u8) -> Vec<u8> {
+    let mut cell = vec![0x09 | (mask << 5), 70, 3];
+    cell.extend_from_slice(&PRUNED_HASH);
+    cell.extend_from_slice(&[0, 7, 1]);
+    cell
+}
+
+/// Each bag reader's root on `bytes`: stream, in-memory, storage from a
+/// slice and storage from a seekable stream.
+fn every_reader(bytes: &[u8]) -> [Result<Cell>; 4] {
+    let root = |result: Result<BocReaderResult>| result?.withdraw_single_root();
+    [
+        root(stream_read(bytes)),
+        root(BocReader::new().read(bytes)),
+        root(BocReader::new().read_to_storage(bytes, &mut CellsHMStorage::new())),
+        root(
+            BocReader::new()
+                .read_to_storage_from_reader(&mut Cursor::new(bytes), &mut CellsHMStorage::new()),
+        ),
+    ]
+}
+
+/// Every reader returns one root; its representation hash.
+fn one_root_hash(bytes: &[u8]) -> Result<UInt256> {
+    let verdicts = every_reader(bytes);
+    let expected = verdicts[0].as_ref().map_err(|e| error!("{e}"))?.repr_hash().clone();
+    for (reader, verdict) in verdicts.iter().enumerate() {
+        assert_eq!(
+            verdict.as_ref().ok().map(|cell| cell.repr_hash().clone()),
+            Some(expected.clone()),
+            "reader {reader}: {verdict:?}"
+        );
+    }
+    Ok(expected)
+}
+
+#[test]
+fn readers_refuse_a_zero_level_mask_over_children_with_a_level() -> Result<()> {
+    // `zero-mask-over-leveled-child`: a level-0 root over an ordinary cell
+    // serialized with level mask 0 above the level-1 pruned branch. Its
+    // computed mask is 1; native refuses the bag, and so must every reader,
+    // including the storage readers' lazy level-0 path.
+    let bag = bag_over_pruned_branch(&[&[0x01, 0, 1], &[0x01, 0, 2]]);
+    for (reader, verdict) in every_reader(&bag).iter().enumerate() {
+        let error = verdict.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(error.contains("level mask mismatch"), "reader {reader}: {verdict:?}");
+    }
+    // The middle cell claiming mask 1 is what its child gives. The bag
+    // readers then return a level-1 root, all with one hash; native's bag
+    // deserializer refuses a root of nonzero level (`mask-over-leveled-child`),
+    // a rule its callers apply, as the codec harness does.
+    let bag = bag_over_pruned_branch(&[&[0x21, 0, 1]]);
+    one_root_hash(&bag)?;
+    for verdict in every_reader(&bag) {
+        assert_eq!(verdict?.level(), 1);
+    }
+    // `merkle-zero-mask-over-pruned`: a Merkle proof shifts its child's mask
+    // down, so mask 0 over the level-1 branch is the native mask. Every
+    // reader accepts it with the root hash native reports.
+    let bag = bag_over_pruned_branch(&[&merkle_proof_over_pruned(0)]);
+    assert_eq!(
+        one_root_hash(&bag)?,
+        "6E48451DEC986979714F4CB73A54A6B8E739F325E71F6071193C1506D3FA26E0".parse::<UInt256>()?
+    );
+    // `merkle-mask-over-pruned`: the same proof claiming mask 1 is refused.
+    let bag = bag_over_pruned_branch(&[&merkle_proof_over_pruned(1)]);
+    for (reader, verdict) in every_reader(&bag).iter().enumerate() {
+        let error = verdict.as_ref().err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(error.contains("level mask mismatch"), "reader {reader}: {verdict:?}");
+    }
     Ok(())
 }
