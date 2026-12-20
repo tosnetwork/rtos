@@ -78,7 +78,7 @@ impl RpcServer {
         connections: Arc<adnl::budget::SourceBudget>,
     ) -> Result<Self> {
         let wallet_library = Arc::new(wallets::WalletLibrary::new()?);
-        let ctx = Ctx { engine, wallet_library };
+        let ctx = Ctx::new(engine, wallet_library);
         let routes = build_routes(ctx);
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let join = tokio::spawn(serve_bounded(listener, routes, connections, async move {
@@ -149,9 +149,35 @@ impl Stoppable for RpcServer {
 struct Ctx {
     engine: Arc<dyn EngineOperations>,
     wallet_library: Arc<wallets::WalletLibrary>,
+    /// The served masterchain seqno getConsensusBlock last reported and the
+    /// wall-clock second at which this server first saw it.
+    consensus_clock: Arc<std::sync::Mutex<ConsensusClock>>,
+}
+
+#[derive(Default)]
+struct ConsensusClock {
+    seqno: u32,
+    timestamp: u64,
+}
+
+impl ConsensusClock {
+    /// The timestamp of `seqno`: the current second when the served seqno
+    /// changes (or was never stamped), otherwise the one stamped before, as
+    /// the reference server keeps it.
+    fn stamp(&mut self, seqno: u32, now: u64) -> u64 {
+        if self.seqno != seqno || self.timestamp == 0 {
+            self.seqno = seqno;
+            self.timestamp = now;
+        }
+        self.timestamp
+    }
 }
 
 impl Ctx {
+    fn new(engine: Arc<dyn EngineOperations>, wallet_library: Arc<wallets::WalletLibrary>) -> Self {
+        Self { engine, wallet_library, consensus_clock: Default::default() }
+    }
+
     async fn is_testnet(&self) -> bool {
         if let Ok(state) = self.engine.load_last_applied_mc_state().await {
             if let Ok(st) = state.state() {

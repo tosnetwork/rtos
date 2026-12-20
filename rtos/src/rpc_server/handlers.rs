@@ -378,14 +378,25 @@ fn serialize_transaction_id(lt: u64, hash: &UInt256) -> serde_json::Value {
 #[derive(Debug, serde::Deserialize)]
 struct NoParams {}
 
+/// The masterchain block the lite server serves, the second this server
+/// first saw it and the block's generation time.
 async fn get_consensus_block(_: NoParams, ctx: Ctx) -> JsonResult {
-    let Some(mc_block_id) = &ctx.engine.load_last_applied_mc_block_id()? else {
-        fail!("Cannot load load_last_applied_mc_block_id")
-    };
+    let served = crate::block::get_last_liteserver_state(&ctx.engine)
+        .await
+        .map_err(|e| error!("getConsensusBlock: {e}"))?;
+    let state = served.state();
+    let seqno = state.block_id().seq_no();
+    let last_block_utime = state.state()?.gen_time();
+    let timestamp = ctx
+        .consensus_clock
+        .lock()
+        .map_err(|_| error!("getConsensusBlock: clock lock poisoned"))?
+        .stamp(seqno, u64::from(UnixTime::now()));
     Ok(serde_json::json!({
         "@type": "ext.blocks.consensusBlock",
-        "consensus_block": mc_block_id.seq_no(),
-        "timestamp": UnixTime::now(),
+        "consensus_block": seqno,
+        "timestamp": timestamp,
+        "last_block_utime": last_block_utime,
     }))
 }
 
@@ -1486,7 +1497,8 @@ async fn get_block_header(p: GetBlockParams, ctx: Ctx) -> JsonResult {
         "before_split": info.before_split(),
         "want_merge": info.want_merge(),
         "want_split": info.want_split(),
-        "validator_list_hash_short": info.gen_validator_list_hash_short() as i32,
+        // An unsigned 32-bit value, written as the reference writes it.
+        "validator_list_hash_short": info.gen_validator_list_hash_short(),
         "catchain_seqno": info.gen_catchain_seqno(),
         "min_ref_mc_seqno": info.min_ref_mc_seqno(),
         "is_key_block": info.key_block(),
@@ -1665,29 +1677,67 @@ async fn get_config_all(p: GetConfigAllParams, ctx: Ctx) -> JsonResult {
 
 #[derive(Debug, serde::Deserialize)]
 struct GetLibrariesParams {
-    libraries: Vec<String>,
+    #[serde(default)]
+    library_list: serde_json::Value,
+}
+
+/// The most hashes one getLibraries request may name: the lite server looks
+/// up no more, so the reference refuses a longer list rather than cut it.
+const MAX_LIBRARY_LIST: usize = 16;
+
+/// The library hashes of a getLibraries request, checked as the reference
+/// checks them: a JSON array of at most 16 base64 strings of 32 bytes each.
+fn library_list(value: &serde_json::Value) -> std::result::Result<Vec<UInt256>, ApiError> {
+    let serde_json::Value::Array(entries) = value else {
+        return Err(ApiError::InvalidArgument(
+            "Missing or invalid 'library_list' (expected JSON array)".into(),
+        ));
+    };
+    if entries.len() > MAX_LIBRARY_LIST {
+        return Err(ApiError::InvalidArgument(format!(
+            "Too many entries in 'library_list': {}, max {MAX_LIBRARY_LIST}",
+            entries.len()
+        )));
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let serde_json::Value::String(text) = entry else {
+                return Err(ApiError::InvalidArgument(
+                    "library_list entries must be base64 strings".into(),
+                ));
+            };
+            base64_decode(text)
+                .ok()
+                .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+                .map(UInt256::from)
+                .ok_or_else(|| {
+                    ApiError::InvalidArgument(
+                        "Invalid base64 hash in library_list (expected 32 bytes)".into(),
+                    )
+                })
+        })
+        .collect()
 }
 
 async fn get_libraries(p: GetLibrariesParams, ctx: Ctx) -> JsonResult {
-    let mc_block_id = get_last_liteserver_state_block(&ctx.engine).await?;
-    let mc_state = ctx.engine.load_and_pin_state(&mc_block_id).await?;
-    let libraries = mc_state.state().state()?.libraries();
-    let mut result = Vec::new();
-    let mut found = std::collections::HashSet::new();
-    for id in p.libraries {
-        let key: UInt256 = id.parse()?;
-        if !found.contains(&key) {
-            if let Some(descr) = libraries.get(&key)? {
-                let data = base64_encode(write_boc(descr.lib())?);
-                result.push(serde_json::json!({
-                    "@type": "smc.libraryEntry",
-                    "hash": serialize_uint256(&key),
-                    "data": data
-                }));
-                found.insert(key);
-            }
-        }
-    }
+    let hashes = library_list(&p.library_list)?;
+    let entries = if hashes.is_empty() {
+        Vec::new()
+    } else {
+        crate::network::liteserver::library_entries(&ctx.engine, hashes)
+            .await
+            .map_err(|e| error!("getLibraries failed: {e}"))?
+    };
+    let result = entries
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "hash": base64_encode(entry.hash.as_slice()),
+                "data": base64_encode(&entry.data),
+            })
+        })
+        .collect::<Vec<_>>();
     Ok(serde_json::json!({
         "@type": "smc.libraryResult",
         "result": result,

@@ -146,7 +146,7 @@ impl EngineOperations for MockEngine {
 }
 
 fn ctx_with_engine(engine: Arc<dyn EngineOperations>) -> Ctx {
-    Ctx { engine, wallet_library: Arc::new(WalletLibrary::new().unwrap()) }
+    Ctx::new(engine, Arc::new(WalletLibrary::new().unwrap()))
 }
 
 fn make_master_state(account: &Account) -> Arc<ShardStateStuff> {
@@ -207,7 +207,7 @@ fn dummy_ctx() -> Ctx {
 }
 
 fn no_state_ctx() -> Ctx {
-    Ctx { engine: Arc::new(NoStateEngine), wallet_library: Arc::new(WalletLibrary::new().unwrap()) }
+    Ctx::new(Arc::new(NoStateEngine), Arc::new(WalletLibrary::new().unwrap()))
 }
 
 async fn call_jsonrpc(
@@ -254,14 +254,33 @@ async fn get_consensus_block_matches_toncenter_shape() {
     let engine: Arc<dyn EngineOperations> = Arc::new(MockEngine::new(vec![master_state.clone()]));
     let ctx = ctx_with_engine(engine);
 
-    let response = get_consensus_block(NoParams {}, ctx).await.unwrap();
+    let response = get_consensus_block(NoParams {}, ctx.clone()).await.unwrap();
 
     pretty_assertions::assert_eq!(response["@type"], "ext.blocks.consensusBlock");
     pretty_assertions::assert_eq!(
         response["consensus_block"],
         serde_json::json!(master_state.block_id().seq_no())
     );
-    assert!(response["timestamp"].as_u64().is_some());
+    pretty_assertions::assert_eq!(
+        response["last_block_utime"],
+        serde_json::json!(master_state.state().unwrap().gen_time())
+    );
+    let timestamp = response["timestamp"].as_u64().unwrap();
+    assert!(timestamp > 0);
+    // The same served block keeps the second it was first seen.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let again = get_consensus_block(NoParams {}, ctx).await.unwrap();
+    pretty_assertions::assert_eq!(again["timestamp"].as_u64(), Some(timestamp));
+}
+
+#[test]
+fn consensus_clock_restamps_only_a_new_seqno() {
+    let mut clock = super::super::ConsensusClock::default();
+    assert_eq!(clock.stamp(0, 100), 100, "an unstamped clock takes the current second");
+    assert_eq!(clock.stamp(0, 105), 100);
+    assert_eq!(clock.stamp(7, 110), 110);
+    assert_eq!(clock.stamp(7, 120), 110);
+    assert_eq!(clock.stamp(6, 130), 130, "any change of the served seqno restamps");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1105,52 +1124,63 @@ async fn test_get_libraries() {
     let account = gen_test_account();
     let (registry, _master_state) = build_registry(&account);
     let ctx = registry.ctx;
+    let call = |list: serde_json::Value| {
+        let ctx = ctx.clone();
+        async move {
+            get_libraries(serde_json::from_value(serde_json::json!({"library_list": list})).unwrap(), ctx)
+                .await
+        }
+    };
 
-    let key0 = "uikYyJR+myWvmsG4gzV3VBc+WBL4B6PW5kKhRwlZU5U="; // 0xba2918c8947e9b25af9ac1b883357754173e5812f807a3d6e642a14709595395
+    let absent = "uikYyJR+myWvmsG4gzV3VBc+WBL4B6PW5kKhRwlZU5U=";
     let key1 = "kK7Illr6uxbrw8ubQI665xthjXh4i8gNCYQ1k8rJjaQ=";
     let key2 = "CZCDtqBfRTwghRphsmS2QF4w1cmDATOEntZt4Yk+RVQ=";
-    let p = serde_json::json!({
-        "libraries":["ba2918c8947e9b25af9ac1b883357754173e5812f807a3d6e642a14709595395", key0]
-    });
-    println!("p {p:#}");
-    let response = get_libraries(serde_json::from_value(p).unwrap(), ctx.clone()).await.unwrap();
-    println!("response {response:#}");
-    pretty_assertions::assert_eq!(response["@type"].as_str().unwrap(), "smc.libraryResult");
-    let libraries = response["result"].as_array().unwrap();
-    pretty_assertions::assert_eq!(libraries.len(), 0);
 
-    let p = serde_json::json!({"libraries":[key1]});
-    println!("p {p:#}");
-    let response = get_libraries(serde_json::from_value(p).unwrap(), ctx.clone()).await.unwrap();
-    println!("response {response:#}");
-    pretty_assertions::assert_eq!(response["@type"].as_str().unwrap(), "smc.libraryResult");
-    let libraries = response["result"].as_array().unwrap();
-    pretty_assertions::assert_eq!(libraries.len(), 1);
-    pretty_assertions::assert_eq!(libraries[0]["@type"], "smc.libraryEntry");
-    pretty_assertions::assert_eq!(libraries[0]["hash"], key1);
-    pretty_assertions::assert_eq!(libraries[0]["data"], "te6ccgEBAQEAAwAAAUA=");
+    let response = call(serde_json::json!([absent])).await.unwrap();
+    pretty_assertions::assert_eq!(response, serde_json::json!({"@type": "smc.libraryResult", "result": []}));
 
-    let p = serde_json::json!({"libraries":[key1, key2]});
-    println!("p {p:#}");
-    let response = get_libraries(serde_json::from_value(p).unwrap(), ctx.clone()).await.unwrap();
-    println!("response {response:#}");
-    pretty_assertions::assert_eq!(response["@type"].as_str().unwrap(), "smc.libraryResult");
-    let libraries = response["result"].as_array().unwrap();
-    pretty_assertions::assert_eq!(libraries.len(), 2);
-    pretty_assertions::assert_eq!(libraries[0]["@type"], "smc.libraryEntry");
-    pretty_assertions::assert_eq!(libraries[0]["hash"], key1);
-    pretty_assertions::assert_eq!(libraries[0]["data"], "te6ccgEBAQEAAwAAAUA=");
-    pretty_assertions::assert_eq!(libraries[1]["@type"], "smc.libraryEntry");
-    pretty_assertions::assert_eq!(libraries[1]["hash"], key2);
-    pretty_assertions::assert_eq!(libraries[1]["data"], "te6ccgEBAQEAAwAAAWA=");
+    let response = call(serde_json::json!([key1])).await.unwrap();
+    pretty_assertions::assert_eq!(
+        response["result"],
+        serde_json::json!([{"hash": key1, "data": "te6ccgEBAQEAAwAAAUA="}])
+    );
 
-    let p = serde_json::json!({"libraries":[]});
-    println!("p {p:#}");
-    let response = get_libraries(serde_json::from_value(p).unwrap(), ctx.clone()).await.unwrap();
-    println!("response {response:#}");
-    pretty_assertions::assert_eq!(response["@type"].as_str().unwrap(), "smc.libraryResult");
-    let libraries = response["result"].as_array().unwrap();
-    pretty_assertions::assert_eq!(libraries.len(), 0);
+    // Sorted by hash and without duplicates, as the lite server answers.
+    let response = call(serde_json::json!([key1, key2, key1])).await.unwrap();
+    pretty_assertions::assert_eq!(
+        response["result"],
+        serde_json::json!([
+            {"hash": key2, "data": "te6ccgEBAQEAAwAAAWA="},
+            {"hash": key1, "data": "te6ccgEBAQEAAwAAAUA="},
+        ])
+    );
+
+    let response = call(serde_json::json!([])).await.unwrap();
+    pretty_assertions::assert_eq!(response["result"], serde_json::json!([]));
+
+    for (list, message) in [
+        (serde_json::Value::Null, "Missing or invalid 'library_list' (expected JSON array)"),
+        (serde_json::json!(key1), "Missing or invalid 'library_list' (expected JSON array)"),
+        (serde_json::json!([1]), "library_list entries must be base64 strings"),
+        (serde_json::json!(["AAAA"]), "Invalid base64 hash in library_list (expected 32 bytes)"),
+        (serde_json::json!(["%%%%"]), "Invalid base64 hash in library_list (expected 32 bytes)"),
+        (serde_json::json!(vec![key1; 17]), "Too many entries in 'library_list': 17, max 16"),
+    ] {
+        let error = call(list.clone()).await.unwrap_err();
+        let api = error.downcast::<ApiError>().unwrap();
+        pretty_assertions::assert_eq!(api.to_string(), message, "{list}");
+        pretty_assertions::assert_eq!(api.kind(), super::super::envelope::INVALID_ARGUMENT);
+    }
+    let response = call(serde_json::json!(vec![key1; 16])).await.unwrap();
+    pretty_assertions::assert_eq!(response["result"].as_array().map(Vec::len), Some(1));
+    // The old parameter name is not read: the list is then missing.
+    let error = get_libraries(
+        serde_json::from_value(serde_json::json!({"libraries": [key1]})).unwrap(),
+        ctx.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("library_list"), "{error}");
 }
 
 #[tokio::test]
