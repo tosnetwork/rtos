@@ -130,6 +130,7 @@ Programs that read `std::env::args` themselves take no secret:
 <!-- argv-parsers:begin -->
 | Source | Arguments |
 |---|---|
+| `emulator/src/bin/rtos-sandbox.rs` | the `run` subcommand and an experiment profile path; the profile holds no secret |
 | `rtos/bin/adnl_ping.rs` | public key, address, global configuration path, local configuration path |
 | `rtos/bin/adnl_resolve.rs` | ADNL id, global configuration path |
 | `rtos/bin/archive_recovery_check.rs` | paths and flags |
