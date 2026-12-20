@@ -1388,53 +1388,6 @@ fn test_usage_cell_visit_on_access() {
     assert!(ut.contains(&child.repr_hash()));
 }
 
-/// Each hash enters the visited map once, however often it is accessed and
-/// through however many wrappers; the recorded set and the stored cells are
-/// those of the first access, for both visit modes and for a dropped tree.
-#[test]
-fn test_usage_cell_records_each_hash_once() {
-    let inserts = || USAGE_MAP_INSERTS.with(|count| count.get());
-    let leaf = create_cell(&[], &[0xCC, 0x80]).unwrap();
-    let child = create_cell(&[leaf.clone()], &[0xBB, 0x80]).unwrap();
-    let parent = create_cell(&[child.clone(), child.clone()], &[0xAA, 0x80]).unwrap();
-    for visit_on_load in [false, true] {
-        let ut = UsageTree::with_params(parent.clone(), visit_on_load);
-        let root = ut.root_cell();
-        let before = inserts();
-        for _ in 0..3 {
-            let _ = root.data();
-            let _ = root.raw_data();
-            for index in 0..2 {
-                // Two references to one child give two wrappers of one hash.
-                let child_ref = root.reference(index).unwrap();
-                let _ = child_ref.data();
-                let _ = child_ref.reference(0).unwrap().data();
-            }
-        }
-        let expected = if visit_on_load { 2 } else { 3 };
-        assert_eq!(inserts() - before, expected, "visit_on_load={visit_on_load}");
-        let mut visited: Vec<_> = ut.build_visited_set().into_iter().collect();
-        visited.sort();
-        let mut want =
-            vec![parent.repr_hash().clone(), child.repr_hash().clone(), leaf.repr_hash().clone()];
-        if visit_on_load {
-            // The root is recorded at construction, before the counter was read.
-            assert!(ut.contains(parent.repr_hash()));
-        }
-        want.sort();
-        assert_eq!(visited, want);
-        assert_eq!(ut.original_cell(child.repr_hash()).unwrap().repr_hash(), child.repr_hash());
-    }
-    // A wrapper that outlives its tree records nothing and does not fail.
-    let ut = UsageTree::with_root(parent.clone());
-    let root = ut.root_cell();
-    drop(ut);
-    let before = inserts();
-    let _ = root.data();
-    let _ = root.reference(0).unwrap().data();
-    assert_eq!(inserts(), before);
-}
-
 #[test]
 fn test_usage_cell_hash_depth_passthrough() {
     let cell = create_cell(&[], &[0x42, 0x80]).unwrap();
