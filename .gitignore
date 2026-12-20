@@ -17,3 +17,7 @@ rtos/tests/test_run_net_py/.ruff_cache
 rtos/tests/compat_test/cpp_src/build
 rtos/tests/mirrornet/mirrornet.json
 rtos/tests/mirrornet/mirrornet_global_config.json
+
+# Python bytecode written by local runs
+__pycache__/
+*.py[cod]
