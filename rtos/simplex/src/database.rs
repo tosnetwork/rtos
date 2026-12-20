@@ -86,10 +86,11 @@ use rtos_block::{error, sha256_digest, BlockIdExt, Result, UInt256};
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
 use std::{
+    collections::HashMap,
     path::Path,
     sync::{
         atomic::{AtomicI64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -445,6 +446,13 @@ fn serialize_vote_value(record: &VoteRecord) -> Result<Vec<u8>> {
 }
 
 fn serialize_cert_vote_entry(cert_tl: TlCertificateBoxed) -> Result<(Vec<u8>, Vec<u8>)> {
+    let (_, key, value) = serialize_cert_vote_entry_with_hash(cert_tl)?;
+    Ok((key, value))
+}
+
+fn serialize_cert_vote_entry_with_hash(
+    cert_tl: TlCertificateBoxed,
+) -> Result<(UInt256, Vec<u8>, Vec<u8>)> {
     let cert = cert_tl.only();
     let cert_boxed = cert.clone().into_boxed();
     let cert_bytes = serialize_boxed(&cert_boxed)
@@ -454,7 +462,7 @@ fn serialize_cert_vote_entry(cert_tl: TlCertificateBoxed) -> Result<(Vec<u8>, Ve
     let value = CertValue { cert };
     let value_bytes = serialize_boxed(&value.into_boxed())
         .map_err(|e| error!("Failed to serialize db.cert value: {}", e))?;
-    Ok((key, value_bytes))
+    Ok((cert_hash, key, value_bytes))
 }
 
 enum VoteStorageEntry {
@@ -620,6 +628,19 @@ pub type SimplexDbPtr = Arc<SimplexDb>;
 /// All operations are async via `AsyncKeyValueStorage`.
 /// Fire-and-forget writes (like C++ `.start().detach()`), blocking reads (startup only).
 ///
+/// Notarization certificates are stored under the hash of the certificate,
+/// so finding one by candidate id would otherwise read and decode every vote
+/// and certificate row of the session. The reference node keys them by
+/// candidate id; this index gives the same point lookup without a second copy
+/// of each certificate. Saves add entries as they are issued; rows written by
+/// an earlier process are indexed by one full scan on the first miss, after
+/// which a miss is answered without reading the database.
+#[derive(Default)]
+struct NotarCertIndex {
+    keys: HashMap<RawCandidateId, UInt256>,
+    complete: bool,
+}
+
 pub struct SimplexDb {
     /// Underlying async key-value storage
     pub(crate) storage: AsyncKeyValueStoragePtr,
@@ -627,12 +648,17 @@ pub struct SimplexDb {
     storage_id: String,
     /// Monotonic vote seqno counter (C++ parity: db.cpp next_seqno_)
     next_vote_seqno: AtomicI64,
+    /// Candidate id to the key hash of its notarization certificate row.
+    notar_cert_index: Mutex<NotarCertIndex>,
     #[cfg(test)]
     /// Fail-next hook for notar cert save path (tests only).
     fail_next_notar_cert_save: AtomicBool,
     #[cfg(test)]
     /// Fail-next hook for finalized block save path (tests only).
     fail_next_finalized_block_save: AtomicBool,
+    #[cfg(test)]
+    /// Full scans made to build the notar cert index (tests only).
+    pub(crate) notar_index_scans: std::sync::atomic::AtomicUsize,
 }
 
 impl SimplexDb {
@@ -685,10 +711,13 @@ impl SimplexDb {
             storage,
             storage_id,
             next_vote_seqno: AtomicI64::new(0),
+            notar_cert_index: Mutex::new(NotarCertIndex::default()),
             #[cfg(test)]
             fail_next_notar_cert_save: AtomicBool::new(false),
             #[cfg(test)]
             fail_next_finalized_block_save: AtomicBool::new(false),
+            #[cfg(test)]
+            notar_index_scans: std::sync::atomic::AtomicUsize::new(0),
         }))
     }
 
@@ -774,7 +803,7 @@ impl SimplexDb {
     /// Save notarization certificate (async result).
     pub fn save_notar_cert_async(
         &self,
-        _candidate_id: &RawCandidateId,
+        candidate_id: &RawCandidateId,
         cert: &NotarCert,
     ) -> Result<StorageAsyncResultPtr<()>> {
         #[cfg(test)]
@@ -783,7 +812,12 @@ impl SimplexDb {
         }
 
         let cert_tl = cert.to_tl()?;
-        let (key, value) = serialize_cert_vote_entry(cert_tl)?;
+        let (cert_hash, key, value) = serialize_cert_vote_entry_with_hash(cert_tl)?;
+        self.notar_cert_index
+            .lock()
+            .map_err(|_| error!("SimplexDb {}: notar cert index poisoned", self.storage_id))?
+            .keys
+            .insert(candidate_id.clone(), cert_hash);
         Ok(self.storage.set(key, value, None))
     }
 
@@ -990,30 +1024,82 @@ impl SimplexDb {
         candidate_id: &RawCandidateId,
         timeout: Duration,
     ) -> Result<Option<NotarCertRecord>> {
-        let result = self.storage.get_by_prefix_u32(prefix_vote(), None);
-        match result.wait_timeout(timeout) {
-            Some(Ok(entries)) => {
-                for (key, value) in entries {
-                    match deserialize_notar_cert(&key, &value) {
-                        Ok(Some(record)) if record.candidate_id == *candidate_id => {
-                            return Ok(Some(record));
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            log::debug!(
-                                target: TARGET,
-                                "SimplexDb {}: skipping malformed cert vote entry: {}",
-                                self.storage_id,
-                                e
-                            );
-                        }
-                    }
-                }
-                Ok(None)
+        let indexed = {
+            let index = self
+                .notar_cert_index
+                .lock()
+                .map_err(|_| error!("SimplexDb {}: notar cert index poisoned", self.storage_id))?;
+            match index.keys.get(candidate_id) {
+                Some(hash) => Some(hash.clone()),
+                None if index.complete => return Ok(None),
+                None => None,
             }
+        };
+        let cert_hash = match indexed {
+            Some(hash) => hash,
+            None => match self.index_stored_notar_certs(candidate_id, timeout)? {
+                Some(hash) => hash,
+                None => return Ok(None),
+            },
+        };
+        let key = serialize_vote_key(&cert_hash)?;
+        match self.storage.get(key.clone(), None).wait_timeout(timeout) {
+            Some(Ok(Some(value))) => match deserialize_notar_cert(&key, &value)? {
+                Some(record) if record.candidate_id == *candidate_id => Ok(Some(record)),
+                // Not a notarization certificate of this candidate: absent, as
+                // the full scan would report it.
+                Some(_) | None => Ok(None),
+            },
+            // A save whose write has not landed yet.
+            Some(Ok(None)) => Ok(None),
             Some(Err(e)) => Err(e),
             None => Err(error!("SimplexDb: timeout loading notar cert by id")),
         }
+    }
+
+    /// Index every notarization certificate already stored (one scan per
+    /// database) and return the key hash for `candidate_id`, if stored.
+    fn index_stored_notar_certs(
+        &self,
+        candidate_id: &RawCandidateId,
+        timeout: Duration,
+    ) -> Result<Option<UInt256>> {
+        let entries =
+            match self.storage.get_by_prefix_u32(prefix_vote(), None).wait_timeout(timeout) {
+                Some(Ok(entries)) => entries,
+                Some(Err(e)) => return Err(e),
+                None => return Err(error!("SimplexDb: timeout loading notar cert by id")),
+            };
+        let mut found = Vec::new();
+        for (key, value) in entries {
+            match deserialize_notar_cert(&key, &value) {
+                Ok(Some(record)) => {
+                    let vote_key: VoteKey = deserialize_typed::<VoteKeyBoxed>(&key)?.only();
+                    found.push((record.candidate_id, vote_key.vote_hash));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    log::debug!(
+                        target: TARGET,
+                        "SimplexDb {}: skipping malformed cert vote entry: {}",
+                        self.storage_id,
+                        e
+                    );
+                }
+            }
+        }
+        let mut index = self
+            .notar_cert_index
+            .lock()
+            .map_err(|_| error!("SimplexDb {}: notar cert index poisoned", self.storage_id))?;
+        for (id, hash) in found {
+            // A save issued during the scan already holds the newest entry.
+            index.keys.entry(id).or_insert(hash);
+        }
+        index.complete = true;
+        #[cfg(test)]
+        self.notar_index_scans.fetch_add(1, Ordering::SeqCst);
+        Ok(index.keys.get(candidate_id).cloned())
     }
 
     /// Look up a single final cert record by candidate ID (blocking).

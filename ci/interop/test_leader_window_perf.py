@@ -119,6 +119,17 @@ class ParsingTests(unittest.TestCase):
         )
         self.assertEqual(rust_collations(text), [{"seqno": 7, "ms": 13.0}])
 
+    def test_rust_collations_keep_microseconds(self):
+        text = (
+            "-1:8000000000000000, 9: ASYNC COLLATED SIZE: 7855 ESTIMATEED SIZE: 8940 GAS: 25189 "
+            "TIME: 4.087ms GAS_RATE: 6297 TRANS: 3ms ID: (-1:8000000000000000, 9, rh 09, fh 70)\n"
+            "-1:8000000000000000, 10: ASYNC COLLATED SIZE: 7855 ESTIMATEED SIZE: 8940 GAS: 25189 "
+            "TIME: 0.912ms GAS_RATE: 25189 TRANS: 0ms ID: (-1:8000000000000000, 10, rh 0a, fh 71)\n"
+        )
+        self.assertEqual(
+            rust_collations(text), [{"seqno": 9, "ms": 4.087}, {"seqno": 10, "ms": 0.912}]
+        )
+
     def test_session_orders(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "checked.json"

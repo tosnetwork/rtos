@@ -112,7 +112,7 @@ use crate::simplex_state::BlockFinalizedEvent;
 use crate::task_queue::TaskPtr;
 use crate::{
     block::{RawCandidateId, SlotIndex, ValidatorIndex, WindowIndex},
-    candidate_book::{CandidateBook, ParentTipResolution},
+    candidate_book::{CandidateBook, ParentTipResolution, CANDIDATE_RETENTION_SLOTS},
     candidate_controller::{CandidateBackend, CandidateController, IngressOutcome},
     collation_controller::{CollationBackend, CollationController},
     consensus_controller::{ConsensusBackend, ConsensusController},
@@ -766,6 +766,37 @@ impl SessionProcessor {
         // Clean up session processor's validated candidates
         self.cleanup_old_candidates(up_to_slot);
         self.history_pruned_below = self.history_pruned_below.max(up_to_slot);
+        self.prune_retained_candidates();
+    }
+
+    /// Bound the received candidates to the last `CANDIDATE_RETENTION_SLOTS`
+    /// finalized slots, as the reference candidate resolver does. The window
+    /// follows the finalization cursor, never a skipped slot, and an
+    /// unresolved finalization holds it (as every other history prune).
+    fn prune_retained_candidates(&mut self) {
+        let Some(first_retained) = self
+            .simplex_state
+            .get_first_non_finalized_slot()
+            .value()
+            .checked_sub(CANDIDATE_RETENTION_SLOTS)
+            .map(SlotIndex::new)
+        else {
+            return;
+        };
+        let first_retained = self
+            .consensus
+            .durable_pending_floor()
+            .map_or(first_retained, |floor| first_retained.min(floor));
+        if first_retained.value() == 0 {
+            return;
+        }
+        let dropped = self.candidate.book_mut().prune_received_below(first_retained);
+        if dropped > 0 {
+            log::trace!(
+                "Session {} dropped {dropped} received candidates before slot {first_retained}",
+                self.session_id().to_hex_string(),
+            );
+        }
     }
 
     /// Prune slot history behind the finalization cursor.
@@ -819,8 +850,7 @@ impl SessionProcessor {
         self.database.prune_below(up_to_slot);
 
         // Prune CandidateBook auxiliary maps in sync. received_candidates
-        // GC is intentionally deferred; see CandidateBook::prune_below /
-        // CandidateBook::retain_received.
+        // keeps the longer reference window; see `prune_retained_candidates`.
         self.candidate.book_mut().prune_below(up_to_slot);
 
         // Prune the consensus finalization journal for old slots. Single fan-out
