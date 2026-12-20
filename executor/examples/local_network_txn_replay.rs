@@ -213,7 +213,14 @@ fn replay() -> Result<()> {
                 continue;
             }
             matched = matched.checked_add(1).ok_or_else(|| anyhow!("counter overflow"))?;
-            let next = ShardAccount::construct_from_cell(shard_account.clone())?;
+            let mut next = ShardAccount::construct_from_cell(shard_account.clone())?;
+            // An account that does not exist after its transaction (a bounce
+            // or credit refused by a missing account, or a deletion) is not
+            // kept in the shard state, so its next transaction starts from
+            // the empty account with no previous transaction.
+            if next.read_account()?.is_none() {
+                next = ShardAccount::with_params(&Account::default(), UInt256::default(), 0)?;
+            }
             accounts.insert(address, next);
             rows.push(json!({
                 "context": context,

@@ -32,12 +32,12 @@ use rtos_block::{
     Message, MsgAddressExt, MsgAddressInt, Serializable, ShardAccount, SliceData, StateInit,
     UInt256,
 };
-use txn_phases::phases;
 use serde_json::{json, Map, Value};
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
 };
+use txn_phases::phases;
 
 const ELECTOR: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 const CONFIG: &str = "5555555555555555555555555555555555555555555555555555555555555555";

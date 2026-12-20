@@ -66,7 +66,9 @@ REQUIRED = {
         "compute:vm:fail:exit1701",
         "compute:vm:fail:exit1702",
         "compute:vm:fail:exit1703",
-        "compute:vm:fail:exit1711",
+        # Thrown after commit(): the committed state (the sequence advance)
+        # stands, so the compute phase counts as successful with exit 1711.
+        "compute:vm:ok:exit1711",
         "bounce:ok",
         "bounced-in",
         "action:ok:1msgs",

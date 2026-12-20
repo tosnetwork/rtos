@@ -325,6 +325,50 @@ mod tests {
     }
 
     #[test]
+    fn contract_corpus_transactions_match_blocks_and_reference() {
+        // Real transactions of the target contracts deployed and driven on a
+        // same-Genesis mixed run (ci/interop/contract_corpus_fixture.py).
+        let blobs: Value = serde_json::from_str(include_str!(
+            "../src/tests/data/conformance/txn/fixtures/contract-corpus.blobs.json"
+        ))
+        .unwrap();
+        let mut codes = std::collections::BTreeMap::new();
+        let mut ordinary = 0;
+        for line in
+            include_str!("../src/tests/data/conformance/txn/fixtures/contract-corpus.jsonl").lines()
+        {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let context = resolve(row["context"].clone(), &blobs);
+            if context.get("message").is_some() {
+                ordinary += 1;
+            }
+            let shard =
+                ShardAccount::construct_from_cell(boc(&context["shard_account"]).unwrap()).unwrap();
+            if let Some(code) = shard.read_account().unwrap().get_code() {
+                *codes.entry(format!("{:x}", code.repr_hash())).or_insert(0) += 1;
+            }
+            assert_eq!(
+                run_txn(&context).unwrap(),
+                row["effects"],
+                "{}",
+                row["metadata"]["fixture_id"]
+            );
+        }
+        assert!(ordinary >= 250, "{ordinary}");
+        // Every target code executes from a deployed state: simple wallet,
+        // wallet v3, single-nominator pool, Agent Account and Task Escrow.
+        for (code, minimum) in [
+            ("babebe93ee699d0f43a5719e5cb5bb379151d7e8bccdca654838a83cabed01ca", 10),
+            ("5829bd66ea5884eef70788d0609acad76af5c418aed2fc17709def2224cf9164", 50),
+            ("b5d248787a09c019271f6c475f67a1a96def5eb0187cbf4461c3ab2bdd531755", 15),
+            ("53600f89a4849412001f3c075b8f02fe2845ff6de60866fb65dc2b6b98fa1dd1", 10),
+            ("0b39a86f1d2974981b4669981b17f9aff285e10d19c007292cac7dae920d2be5", 25),
+        ] {
+            assert!(codes.get(code).copied().unwrap_or(0) >= minimum, "{code}: {codes:?}");
+        }
+    }
+
+    #[test]
     fn local_network_variants_match_reference_across_phases() {
         let blobs: Value = serde_json::from_str(include_str!(
             "../src/tests/data/conformance/txn/fixtures/local-network-variants.blobs.json"

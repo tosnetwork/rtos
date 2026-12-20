@@ -94,4 +94,3 @@ pub fn phases(cell: &Cell) -> Result<Value> {
         other => bail!("unexpected transaction kind {other:?}"),
     })
 }
-
