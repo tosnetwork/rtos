@@ -265,7 +265,7 @@ impl RpcRegistry {
         let get_routes: Vec<String> = self
             .order
             .iter()
-            .filter(|name| self.json.get(**name).map_or(false, |entry| entry.rest_get))
+            .filter(|name| self.json.get(**name).is_some_and(|entry| entry.rest_get))
             .map(|name| format!("/{name}"))
             .collect();
         serde_json::json!({
@@ -899,10 +899,6 @@ pub(crate) enum ApiError {
     InvalidParam(String),
     #[error("{0}")]
     ContractKindUnsupported(String),
-    /// The node cannot answer now (a block it has not applied yet); the same
-    /// request can succeed later.
-    #[error("{0}")]
-    Upstream(String),
 }
 
 impl ApiError {
@@ -920,7 +916,6 @@ impl ApiError {
             | ApiError::InvalidParam(_) => envelope::INVALID_ARGUMENT,
             ApiError::NotFound(_) => envelope::NOT_FOUND,
             ApiError::ContractKindUnsupported(_) => envelope::CONTRACT_KIND_UNSUPPORTED,
-            ApiError::Upstream(_) => envelope::UPSTREAM_UNAVAILABLE,
         }
     }
 }

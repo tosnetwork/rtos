@@ -80,10 +80,12 @@ pub(crate) struct Envelope {
 
 /// Everything decided about one request (a single body or one batch element)
 /// before it may run, so every path applies the same rules in the same order:
-///   1. not an object, or an id that cannot be echoed: invalid, id null;
-///   2. an envelope refused with -32600: invalid, id echoed;
-///   3. otherwise `envelope`, which may still be the -32602 refusal of
-///      positional parameters.
+///
+/// 1. not an object, or an id that cannot be echoed: invalid, id null;
+/// 2. an envelope refused with -32600: invalid, id echoed;
+/// 3. otherwise `envelope`, which may still be the -32602 refusal of
+///    positional parameters.
+///
 /// Only a request that is not invalid and has no `id` member is a
 /// notification.
 #[derive(Debug)]

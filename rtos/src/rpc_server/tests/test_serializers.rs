@@ -418,10 +418,6 @@ fn test_api_error_display() {
     assert_eq!(format!("{}", err), "Invalid input");
     assert_eq!(err.kind(), crate::rpc_server::envelope::INVALID_ARGUMENT);
     assert_eq!(format!("{}", ApiError::MissingParam("address".into())), "Missing 'address'");
-    assert_eq!(
-        ApiError::Upstream("x".into()).kind(),
-        crate::rpc_server::envelope::UPSTREAM_UNAVAILABLE
-    );
     assert_eq!(ApiError::NotFound("x".into()).kind().code, -32004);
     assert_eq!(ApiError::ContractKindUnsupported("x".into()).kind().code, -32006);
 
