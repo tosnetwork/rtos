@@ -8,312 +8,15 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use base64::Engine;
-use rtos_api::{
-    IntoBoxed,
-    ton::tvm::{
-        List, Number, StackEntry, Tuple, cell::Cell as TvmCell, list, numberdecimal::NumberDecimal,
-        slice, stackentry, tuple,
-    },
+use rtos_api::ton::tvm::{
+    Number, StackEntry, cell::Cell as TvmCell, numberdecimal::NumberDecimal, stackentry,
 };
-use rtos_block::{Result as BlockResult, base64_encode};
+use rtos_block::base64_encode;
+use rtos_block_json::tvm_stack::{BytesInput, ListJson, NumberInput, TupleJson};
 use serde::ser::SerializeSeq;
 use std::fmt::Formatter;
 
 type ConversionError = anyhow::Error;
-type ConvResult<T> = BlockResult<T>;
-
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "@type")]
-enum NumberJson {
-    #[serde(rename = "tvm.numberDecimal")]
-    Decimal { number: String },
-}
-
-impl TryFrom<&Number> for NumberJson {
-    type Error = ConversionError;
-    fn try_from(value: &Number) -> ConvResult<Self> {
-        Ok(match value {
-            Number::Tvm_NumberDecimal(inner) => {
-                NumberJson::Decimal { number: inner.number.as_str()?.to_owned() }
-            }
-        })
-    }
-}
-
-impl TryFrom<NumberJson> for Number {
-    type Error = ConversionError;
-
-    fn try_from(value: NumberJson) -> ConvResult<Self> {
-        match value {
-            NumberJson::Decimal { number } => {
-                Ok(Number::Tvm_NumberDecimal(NumberDecimal { number: number.into() }))
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "@type")]
-enum CellJson {
-    #[serde(rename = "tvm.cell")]
-    Cell { bytes: String },
-}
-
-impl From<&TvmCell> for CellJson {
-    fn from(value: &TvmCell) -> Self {
-        CellJson::Cell { bytes: base64_encode(&value.bytes) }
-    }
-}
-
-impl TryFrom<CellJson> for TvmCell {
-    type Error = ConversionError;
-
-    fn try_from(value: CellJson) -> ConvResult<Self> {
-        match value {
-            CellJson::Cell { bytes } => {
-                let decoded = base64_decode(&bytes)?;
-                Ok(TvmCell { bytes: decoded })
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "@type")]
-enum SliceJson {
-    #[serde(rename = "tvm.slice")]
-    Slice { bytes: String },
-}
-
-impl From<&slice::Slice> for SliceJson {
-    fn from(value: &slice::Slice) -> Self {
-        SliceJson::Slice { bytes: base64_encode(&value.bytes) }
-    }
-}
-
-impl TryFrom<SliceJson> for slice::Slice {
-    type Error = ConversionError;
-    fn try_from(value: SliceJson) -> ConvResult<Self> {
-        match value {
-            SliceJson::Slice { bytes } => {
-                let decoded = base64_decode(&bytes)?;
-                Ok(slice::Slice { bytes: decoded })
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "@type")]
-enum ListJson {
-    #[serde(rename = "tvm.list")]
-    List { elements: Vec<StackEntryJson> },
-}
-
-impl TryFrom<&List> for ListJson {
-    type Error = ConversionError;
-    fn try_from(value: &List) -> ConvResult<Self> {
-        Ok(match value {
-            List::Tvm_List(inner) => {
-                let elements = inner
-                    .elements
-                    .iter()
-                    .map(StackEntryJson::try_from)
-                    .collect::<ConvResult<Vec<_>>>()?;
-                ListJson::List { elements }
-            }
-        })
-    }
-}
-
-impl TryFrom<ListJson> for List {
-    type Error = ConversionError;
-    fn try_from(value: ListJson) -> ConvResult<Self> {
-        match value {
-            ListJson::List { elements } => {
-                let elements: Vec<StackEntry> = elements
-                    .into_iter()
-                    .map(StackEntry::try_from)
-                    .collect::<std::result::Result<_, _>>()?;
-                Ok(List::Tvm_List(list::List { elements }))
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "@type")]
-enum TupleJson {
-    #[serde(rename = "tvm.tuple")]
-    Tuple { elements: Vec<StackEntryJson> },
-}
-
-impl TryFrom<&Tuple> for TupleJson {
-    type Error = ConversionError;
-    fn try_from(value: &Tuple) -> ConvResult<Self> {
-        Ok(match value {
-            Tuple::Tvm_Tuple(inner) => {
-                let elements = inner
-                    .elements
-                    .iter()
-                    .map(StackEntryJson::try_from)
-                    .collect::<ConvResult<Vec<_>>>()?;
-                TupleJson::Tuple { elements }
-            }
-        })
-    }
-}
-
-impl TryFrom<TupleJson> for Tuple {
-    type Error = ConversionError;
-    fn try_from(value: TupleJson) -> ConvResult<Self> {
-        match value {
-            TupleJson::Tuple { elements } => {
-                let elements: Vec<StackEntry> = elements
-                    .into_iter()
-                    .map(StackEntry::try_from)
-                    .collect::<std::result::Result<_, _>>()?;
-                Ok(Tuple::Tvm_Tuple(tuple::Tuple { elements }))
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "@type")]
-enum StackEntryJson {
-    #[serde(rename = "tvm.stackEntryNumber")]
-    Number { number: NumberJson },
-    #[serde(rename = "tvm.stackEntryCell")]
-    Cell { cell: CellJson },
-    #[serde(rename = "tvm.stackEntryList")]
-    List { list: ListJson },
-    #[serde(rename = "tvm.stackEntrySlice")]
-    Slice { slice: SliceJson },
-    #[serde(rename = "tvm.stackEntryTuple")]
-    Tuple { tuple: TupleJson },
-    #[serde(rename = "tvm.stackEntryUnsupported")]
-    Unsupported,
-}
-
-impl TryFrom<&StackEntry> for StackEntryJson {
-    type Error = ConversionError;
-    fn try_from(value: &StackEntry) -> ConvResult<Self> {
-        Ok(match value {
-            StackEntry::Tvm_StackEntryNumber(inner) => {
-                StackEntryJson::Number { number: NumberJson::try_from(&inner.number)? }
-            }
-            StackEntry::Tvm_StackEntryCell(inner) => {
-                StackEntryJson::Cell { cell: CellJson::from(&inner.cell) }
-            }
-            StackEntry::Tvm_StackEntryList(inner) => {
-                StackEntryJson::List { list: ListJson::try_from(&inner.list)? }
-            }
-            StackEntry::Tvm_StackEntrySlice(inner) => {
-                StackEntryJson::Slice { slice: SliceJson::from(&inner.slice) }
-            }
-            StackEntry::Tvm_StackEntryTuple(inner) => {
-                StackEntryJson::Tuple { tuple: TupleJson::try_from(&inner.tuple)? }
-            }
-            StackEntry::Tvm_StackEntryUnsupported => StackEntryJson::Unsupported,
-        })
-    }
-}
-
-impl TryFrom<StackEntryJson> for StackEntry {
-    type Error = ConversionError;
-
-    fn try_from(value: StackEntryJson) -> ConvResult<Self> {
-        Ok(match value {
-            StackEntryJson::Number { number } => {
-                stackentry::StackEntryNumber { number: number.try_into()? }.into_boxed()
-            }
-            StackEntryJson::Cell { cell } => {
-                stackentry::StackEntryCell { cell: cell.try_into()? }.into_boxed()
-            }
-            StackEntryJson::List { list } => {
-                stackentry::StackEntryList { list: list.try_into()? }.into_boxed()
-            }
-            StackEntryJson::Slice { slice } => {
-                stackentry::StackEntrySlice { slice: slice.try_into()? }.into_boxed()
-            }
-            StackEntryJson::Tuple { tuple } => {
-                StackEntry::Tvm_StackEntryTuple(stackentry::StackEntryTuple {
-                    tuple: tuple.try_into()?,
-                })
-            }
-            StackEntryJson::Unsupported => StackEntry::Tvm_StackEntryUnsupported,
-        })
-    }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum CellInput {
-    Simple(String),
-    Detailed {
-        bytes: String,
-        #[serde(default)]
-        _object: Option<serde::de::IgnoredAny>,
-    },
-}
-
-impl CellInput {
-    fn into_bytes(self) -> ConvResult<Vec<u8>> {
-        let data = match self {
-            CellInput::Simple(bytes) => bytes,
-            CellInput::Detailed { bytes, .. } => bytes,
-        };
-        base64_decode(&data).map_err(ConversionError::from)
-    }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum SliceInput {
-    Simple(String),
-    Detailed {
-        bytes: String,
-        #[serde(default)]
-        _object: Option<serde::de::IgnoredAny>,
-    },
-}
-
-impl SliceInput {
-    fn into_bytes(self) -> ConvResult<Vec<u8>> {
-        let data = match self {
-            SliceInput::Simple(bytes) => bytes,
-            SliceInput::Detailed { bytes, .. } => bytes,
-        };
-        base64_decode(&data).map_err(ConversionError::from)
-    }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum NumberInput {
-    String(String),
-    Int(i64),
-    UInt(u64),
-    Float(f64),
-}
-
-impl NumberInput {
-    fn into_string(self) -> String {
-        match self {
-            NumberInput::String(s) => s,
-            NumberInput::Int(v) => v.to_string(),
-            NumberInput::UInt(v) => v.to_string(),
-            NumberInput::Float(v) => {
-                if v.fract() == 0.0 {
-                    format!("{:.0}", v)
-                } else {
-                    v.to_string()
-                }
-            }
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 #[allow(non_camel_case_types)]
@@ -387,7 +90,7 @@ impl<'de> serde::Deserialize<'de> for RPCStackEntry {
                         Ok(RPCStackEntry::Tvm_StackEntryNumber(inner))
                     }
                     "cell" | "tvm.cell" => {
-                        let payload: CellInput = seq.next_element()?.ok_or_else(|| {
+                        let payload: BytesInput = seq.next_element()?.ok_or_else(|| {
                             serde::de::Error::invalid_length(1, &"payload for `cell`")
                         })?;
                         let bytes = payload.into_bytes().map_err(|e| {
@@ -397,7 +100,7 @@ impl<'de> serde::Deserialize<'de> for RPCStackEntry {
                         Ok(RPCStackEntry::Tvm_StackEntryCell(inner))
                     }
                     "slice" | "tvm.slice" => {
-                        let payload: SliceInput = seq.next_element()?.ok_or_else(|| {
+                        let payload: BytesInput = seq.next_element()?.ok_or_else(|| {
                             serde::de::Error::invalid_length(1, &"payload for `slice`")
                         })?;
                         let bytes = payload.into_bytes().map_err(|e| {
@@ -487,4 +190,67 @@ fn serialize_stack_entry(entry: &StackEntry) -> Result<serde_json::Value, String
 
 pub fn base64_decode(input: impl AsRef<[u8]>) -> Result<Vec<u8>, base64::DecodeError> {
     Ok(base64::engine::general_purpose::STANDARD.decode(input)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rtos_api::ton::tvm::{List, Tuple};
+
+    fn read(text: &str) -> anyhow::Result<StackEntry> {
+        Ok(serde_json::from_str::<RPCStackEntry>(text)?.into())
+    }
+
+    #[test]
+    fn reads_the_tagged_sequence_entries_the_server_writes() -> anyhow::Result<()> {
+        let StackEntry::Tvm_StackEntryNumber(number) = read(r#"["num", "0x7b"]"#)? else {
+            anyhow::bail!("not a number");
+        };
+        assert_eq!(number.number.number().as_str()?, "0x7b");
+        let StackEntry::Tvm_StackEntrySlice(slice) = read(r#"["slice", "AQID"]"#)? else {
+            anyhow::bail!("not a slice");
+        };
+        assert_eq!(slice.slice.bytes, vec![1, 2, 3]);
+        let StackEntry::Tvm_StackEntryCell(cell) =
+            read(r#"["cell", {"bytes": "AQID", "object": {"data": {}}}]"#)?
+        else {
+            anyhow::bail!("not a cell");
+        };
+        assert_eq!(cell.cell.bytes, vec![1, 2, 3]);
+
+        let list = r#"["list", {"@type": "tvm.list", "elements": [
+            {"@type": "tvm.stackEntryNumber",
+             "number": {"@type": "tvm.numberDecimal", "number": "5"}},
+            {"@type": "tvm.stackEntryTuple", "tuple": {"@type": "tvm.tuple", "elements": []}}
+        ]}]"#;
+        let StackEntry::Tvm_StackEntryList(list) = read(list)? else {
+            anyhow::bail!("not a list");
+        };
+        let List::Tvm_List(list) = list.list;
+        assert_eq!(list.elements.len(), 2);
+        assert!(matches!(list.elements[1], StackEntry::Tvm_StackEntryTuple(_)));
+
+        let tuple = r#"["tuple", {"@type": "tvm.tuple", "elements": [
+            {"@type": "tvm.stackEntrySlice", "slice": {"@type": "tvm.slice", "bytes": "AQID"}}
+        ]}]"#;
+        let StackEntry::Tvm_StackEntryTuple(tuple) = read(tuple)? else {
+            anyhow::bail!("not a tuple");
+        };
+        let Tuple::Tvm_Tuple(tuple) = tuple.tuple;
+        assert_eq!(tuple.elements.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_malformed_entries() {
+        for text in [
+            r#"["list", {"@type": "tvm.tuple", "elements": []}]"#,
+            r#"["tuple", {"@type": "tvm.tuple", "elements": [{"@type": "tvm.stackEntryNone"}]}]"#,
+            r#"["cell", "%%"]"#,
+            r#"["num"]"#,
+            r#"["map", 1]"#,
+        ] {
+            assert!(read(text).is_err(), "{text}");
+        }
+    }
 }
