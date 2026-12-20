@@ -580,6 +580,15 @@
       "execution": "unintegrated"
     },
     {
+      "id": "governance-capabilities-switch-mixed",
+      "driver": "governance_fixture.py",
+      "scope": "2 C++ / 2 Rust on the local network's configuration with one-round config voting: after the roundtrip and repeated cross-workchain traffic, the genesis wallet makes a critical proposal that keeps global version 17 and clears the version-reporting capability of ConfigParam 8, and forwards both native members' create-proposal-vote bodies; the value switches in a masterchain key block, every masterchain header up to it carries the creator's software version and every later one omits it, and the same transfers continue. cross_validation_matrix.py then validates every finalized candidate, and corrupted key and post-switch candidates, with both implementations. Run via mixed_matrix.py --deploy-roundtrip --roundtrip-traffic N --config-change capabilities with testnet-v17-local-network-governance.json",
+      "depends_on": [
+        "matrix4-cpp2"
+      ],
+      "execution": "unintegrated"
+    },
+    {
       "id": "weighted-group-mixed",
       "driver": "weighted_group_fixture.py",
       "scope": "3 C++ / 3 Rust, unequal 8/6/6/6/4/30 weights: a high-weight Rust member with two native members finalizes with three of six signers (exact weight 44 of 60, native- and Rust-served certificates); the five low-weight members, a majority by count, hold finality and recover after the high-weight member resumes; every native certificate is a weighted quorum that includes the high-weight member; a loopback delay forces empty candidates that native nodes and Rust members notarize across implementations, chain, reference the block their parent resolves to and are continued by a finalized ordinary block. Run via mixed_matrix.py with testnet-v17-weighted-group.json",
