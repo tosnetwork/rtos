@@ -144,6 +144,34 @@ def cpp_signed_sessions(db: Path, text: str) -> list[tuple[int, str, int]]:
     return sorted(signed)
 
 
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def provenance(args) -> dict:
+    """The C++ snapshot, RTOS binaries and profile this run used. A snapshot
+    built from another revision than the profile names is refused."""
+    manifest = json.loads((args.snapshot / "manifest.json").read_text())
+    profile = json.loads(args.genesis_profile.read_text())
+    if manifest["cpp_source_commit"] != profile["cpp_revision"]:
+        raise RuntimeError(
+            f"snapshot revision {manifest['cpp_source_commit']} differs from the profile's "
+            f"cpp_revision {profile['cpp_revision']}"
+        )
+    return {
+        "cpp_source_commit": manifest["cpp_source_commit"],
+        "cpp_binaries": manifest["binaries"],
+        "rust_node_sha256": file_sha256(args.rust_node),
+        "validator_preparer_sha256": file_sha256(args.validator_preparer),
+        "genesis_profile_sha256": file_sha256(args.genesis_profile),
+        "drill_sha256": file_sha256(Path(__file__)),
+    }
+
+
 def misbehavior(root: Path) -> dict[str, int]:
     counts = {}
     for path in root.rglob("*"):
@@ -173,7 +201,12 @@ async def run(args, root: Path, report: dict) -> dict:
     from tostester.key import Key
     from tostester.network import Network, StartOptions, _write_model
 
-    report.update({"member": args.member, "fence": not args.no_fence, "phases": {}})
+    report.update({
+        "member": args.member,
+        "fence": not args.no_fence,
+        "provenance": provenance(args),
+        "phases": {},
+    })
     tcp_used = udp_used = set()
     network_dir = root / "network"
     network_dir.mkdir()
