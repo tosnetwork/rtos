@@ -25,7 +25,8 @@
     "role_matrix_fixture.py",
     "adversary_fixture.py",
     "governance_fixture.py",
-    "weighted_group_fixture.py"
+    "weighted_group_fixture.py",
+    "contract_corpus_fixture.py"
   ],
   "scenarios": [
     {

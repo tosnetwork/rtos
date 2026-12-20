@@ -51,6 +51,18 @@ phases of each result and counts the phase combinations against the window.
 `local_network_txn_reference.py --variants` requires identical native effects
 and writes the family.
 
+The `contract-corpus` family comes from the same pipeline run over a
+same-Genesis mixed run instead of the local network. `--contract-corpus` of
+`ci/interop/mixed_matrix.py` deploys the target contracts that the local
+network lacks (wallet v3, the single-nominator pool with its controller, the
+Agent Account and the Task Escrow), drives their operations and refusals, and
+captures the masterchain window. `local_network_txn_replay` then matches every
+transaction with the block, and `local_network_txn_reference.py --family
+contract-corpus` requires identical native effects and writes the family. The
+replay rows also keep each transaction's account and phases, so
+`contract_corpus_report.py` can tie every recorded send to the transactions it
+caused.
+
 `target_contract_opcodes.py` checks the instruction coverage of the target
 contracts. These are every account code in the local and epoch-8 zero states,
 plus the live codes saved with the lite-client. The `target_contract_opcodes`

@@ -55,6 +55,6 @@
     "storage=free:due:Deleted compute=skipped:NoState action=none bounce=ok aborted=true status=uninit->nonexist"
   ],
   "reference_commit": "298be03e35034100f0fa155f99f80365347f639b",
-  "fixture_sha256": "6e3b412ae993dd9053fd8e618271b10ca689d7f0e84ce9c3f7b5d1654052f727",
+  "fixture_sha256": "0331c6e036b9d5cfc69f2a2ad4ba6517a76632af79f6134b6961d3b6e05e23eb",
   "blob_sidecar_sha256": "bc865817d68c62931855bd5c771b3a09324076cf69101a8fe6b36a6f1ba4027c"
 }

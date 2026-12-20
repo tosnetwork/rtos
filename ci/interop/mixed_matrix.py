@@ -1376,6 +1376,17 @@ async def run(args, root, snapshot, artifacts):
                             config_change = await exercise_config_change(
                                 root, workload, cpp_nodes, time.monotonic() + 300
                             )
+                        contract_corpus = None
+                        if getattr(args, "contract_corpus", False):
+                            # After the roundtrip (and any configuration
+                            # change): deploy and drive the target contracts,
+                            # then capture the masterchain window that carries
+                            # them while the native liteserver still serves it.
+                            from contract_corpus_fixture import exercise_contract_corpus
+
+                            contract_corpus = await exercise_contract_corpus(
+                                args, root, workload, cpp_nodes, time.monotonic() + 900
+                            )
                         weighted_group = None
                         if getattr(args, "weighted_group", None) is not None:
                             from weighted_group_fixture import exercise_weighted_group
@@ -1397,6 +1408,11 @@ async def run(args, root, snapshot, artifacts):
                             **(
                                 {"config_change": config_change}
                                 if config_change is not None
+                                else {}
+                            ),
+                            **(
+                                {"contract_corpus": contract_corpus}
+                                if contract_corpus is not None
                                 else {}
                             ),
                             **(
@@ -1827,6 +1843,11 @@ def main():
         help="After the roundtrip traffic, change ConfigParam 25 by native validator votes",
     )
     parser.add_argument(
+        "--contract-corpus",
+        action="store_true",
+        help="After the roundtrip traffic, deploy and drive the target contracts and capture their blocks",
+    )
+    parser.add_argument(
         "--masterchain-creator-history",
         action="store_true",
         help="Recover missed MC creators from native finality witnesses and all endpoint states",
@@ -1905,6 +1926,8 @@ def main():
         parser.error(
             "--config-change requires --deploy-roundtrip, a native member and a config_voting profile"
         )
+    if args.contract_corpus and (not args.deploy_roundtrip or args.cpp_count < 1):
+        parser.error("--contract-corpus requires --deploy-roundtrip and a native member")
     require_history_scope(args, member_count)
     args.private_observer = private_observer_plan(profile)
     if args.private_observer is not None and not args.prepare_genesis_only and (
@@ -2026,6 +2049,13 @@ def main():
     if args.config_change:
         helper = Path(__file__).with_name("governance_fixture.py")
         artifacts[str(helper)] = digest(helper)
+    if args.contract_corpus:
+        for helper in (
+            Path(__file__).with_name("contract_corpus_fixture.py"),
+            Path(__file__).with_name("contract-corpus-codes.json"),
+            Path(__file__).parents[1] / "conformance" / "local_network_txn_capture.py",
+        ):
+            artifacts[str(helper)] = digest(helper)
     if args.deploy_workchain_account or args.deploy_roundtrip:
         workload_helper = Path(__file__).with_name("workchain_deployment_fixture.py")
         artifacts[str(workload_helper)] = digest(workload_helper)
