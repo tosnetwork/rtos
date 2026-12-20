@@ -9,6 +9,7 @@ from pathlib import Path
 
 from retired_member_fixture import (
     RETIRED_PLAN,
+    RetiredVerdictError,
     judge,
     key_forms,
     select_sessions,
@@ -34,8 +35,9 @@ def native(body, second, cc=CC, source="pool.cpp:466"):
     )
 
 
-def rust(second, body):
-    return f"{STAMP.format(second)[:26]} {body}"
+def rust(_second, body):
+    # The rotation fixture's Rust log has no timestamps.
+    return body
 
 
 def sent(sequence, case, vote, second, hash_=HASH):
@@ -114,53 +116,69 @@ class Judging(unittest.TestCase):
         vote_native, vote_rust = refusing_logs(0, True)
         cert_native, cert_rust = refusing_logs(10, False)
         self.native = "\n".join([vote_native, cert_native])
-        self.rust = "\n".join([vote_rust, cert_rust])
+        # The Rust log text written while each case was the latest one sent.
+        self.windows = [vote_rust, cert_rust]
 
-    def run_judge(self, native=None, rust=None):
+    def run_judge(self, native=None, windows=None, extra=""):
         native = self.native if native is None else native
-        rust = self.rust if rust is None else rust
+        windows = self.windows if windows is None else windows
+        rust = "\n".join([*windows, extra])
         return judge(
             self.receipts,
             CHOSEN,
             {"cpp-0": native, "cpp-4": native},
             {"rust-2": rust, "rust-5": rust},
+            {"rust-2": windows, "rust-5": windows},
             7,
         )
 
-    def test_every_member_refuses_every_case(self):
+    def test_every_member_refuses_every_case_once(self):
         verdicts = self.run_judge()
-        self.assertEqual([v["case"] for v in verdicts], ["old_key_vote", "claimed_member_certificate"])
+        self.assertEqual(
+            [v["case"] for v in verdicts], ["old_key_vote", "claimed_member_certificate"]
+        )
         for verdict in verdicts:
             self.assertEqual(set(verdict["native"]), {"cpp-0", "cpp-4"})
             self.assertEqual(set(verdict["rust"]), {"rust-2", "rust-5"})
             for entry in [*verdict["native"].values(), *verdict["rust"].values()]:
                 self.assertEqual(len(entry["refusals"]), 1)
 
-    def test_a_missing_refusal_fails(self):
+    def test_a_missing_or_repeated_refusal_fails(self):
         native = self.native.splitlines()
-        with self.assertRaisesRegex(RuntimeError, "did not refuse"):
+        with self.assertRaisesRegex(RetiredVerdictError, "cpp-0 logged 0 refusals"):
             self.run_judge(native=native[0])
-        rust = self.rust.splitlines()
-        with self.assertRaisesRegex(RuntimeError, "did not refuse"):
-            self.run_judge(rust=rust[1])
+        with self.assertRaisesRegex(RetiredVerdictError, "rust-2 logged 0 refusals"):
+            self.run_judge(windows=[self.windows[0], ""])
+        doubled = [self.windows[0], self.windows[1] + "\n" + self.windows[1]]
+        with self.assertRaisesRegex(RetiredVerdictError, "rust-5 logged 2 refusals"):
+            self.run_judge(windows=doubled)
+        # A refusal in the wrong case's window does not count for its case.
+        swapped = [self.windows[0] + "\n" + self.windows[1], ""]
+        with self.assertRaisesRegex(RetiredVerdictError, "logged 0 refusals"):
+            self.run_judge(windows=swapped)
+
+    def test_every_failure_is_reported_together(self):
+        with self.assertRaises(RetiredVerdictError) as raised:
+            self.run_judge(native="", windows=["", ""])
+        self.assertEqual(len(raised.exception.problems), 8)
+        self.assertEqual(len(raised.exception.verdicts), 2)
 
     def test_a_refusal_outside_the_window_or_session_does_not_count(self):
         late = native("Dropping vote from non-validator " + RAW.hex().upper(), 8)
-        with self.assertRaisesRegex(RuntimeError, "did not refuse"):
+        with self.assertRaisesRegex(RetiredVerdictError, "logged 0 refusals"):
             self.run_judge(native="\n".join([late, self.native.splitlines()[1]]))
         other = self.native.replace(".1.SimplexPool", ".0.SimplexPool")
-        with self.assertRaisesRegex(RuntimeError, "did not refuse"):
+        with self.assertRaisesRegex(RetiredVerdictError, "logged 0 refusals"):
             self.run_judge(native=other)
-        foreign = self.rust.replace(NEW, "6f" * 32)
-        with self.assertRaisesRegex(RuntimeError, "did not refuse"):
-            self.run_judge(rust=foreign)
+        foreign = [window.replace(NEW, "6f" * 32) for window in self.windows]
+        with self.assertRaisesRegex(RetiredVerdictError, "logged 0 refusals"):
+            self.run_judge(windows=foreign)
 
     def test_a_refusal_of_another_sender_does_not_count(self):
-        _, rust_other = refusing_logs(0, True)
-        rust_other = rust_other.replace(LOCAL_KEY, OTHER_KEY)
-        with self.assertRaisesRegex(RuntimeError, "another source"):
-            self.run_judge(rust="\n".join([rust_other, self.rust.splitlines()[1]]))
-        with self.assertRaisesRegex(RuntimeError, "another source"):
+        other = [self.windows[0].replace(LOCAL_KEY, OTHER_KEY), self.windows[1]]
+        with self.assertRaisesRegex(RetiredVerdictError, "another source"):
+            self.run_judge(windows=other)
+        with self.assertRaisesRegex(RetiredVerdictError, "another source"):
             self.run_judge(native=self.native.replace(RAW.hex().upper(), bytes(32).hex()))
 
     def test_an_accepted_forged_certificate_fails(self):
@@ -170,7 +188,7 @@ class Judging(unittest.TestCase):
             12,
             source="pool.cpp:1201",
         )
-        with self.assertRaisesRegex(RuntimeError, "forged candidate"):
+        with self.assertRaisesRegex(RetiredVerdictError, "forged candidate"):
             self.run_judge(native="\n".join([self.native, accepted]))
 
     def test_a_second_certificate_in_an_attacked_slot_fails(self):
@@ -185,13 +203,13 @@ class Judging(unittest.TestCase):
         )
         verdicts = self.run_judge(native="\n".join([self.native, first]))
         self.assertEqual(len(verdicts[0]["native"]["cpp-0"]["slot_certificates"]), 1)
-        with self.assertRaisesRegex(RuntimeError, "two candidates"):
+        with self.assertRaisesRegex(RetiredVerdictError, "two candidates"):
             self.run_judge(native="\n".join([self.native, first, second]))
 
     def test_a_rust_member_acting_on_a_forged_candidate_fails(self):
-        acted = rust(12, f"Session {NEW} notarized candidate {HASH}")
-        with self.assertRaisesRegex(RuntimeError, "acted on a forged candidate"):
-            self.run_judge(rust="\n".join([self.rust, acted]))
+        acted = f"Session {NEW} notarized candidate {HASH}"
+        with self.assertRaisesRegex(RetiredVerdictError, "acted on a forged candidate"):
+            self.run_judge(extra=acted)
 
     def test_the_message_kind_must_match_the_case(self):
         self.receipts[0]["message"] = "certificate"

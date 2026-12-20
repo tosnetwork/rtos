@@ -70,7 +70,6 @@ RETIRED_PLAN = {
 }
 VOTE_CASES = {"old_key_vote", "old_session_vote"}
 NATIVE_STAMP = re.compile(r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)\]")
-RUST_STAMP = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+) ")
 NATIVE_TAG = "[!valgroup(-1,8000000000000000).{}."
 CREATED = re.compile(
     r"SESSION_LIFECYCLE: created shard=-1:8000000000000000 cc_seqno=(\d+) "
@@ -161,17 +160,16 @@ def native_rows(text, needle, catchain_seqno, start, end):
     return rows
 
 
-def rust_rows(text, needle, session_hex, start, end):
+def rust_rows(window, needle, session_hex):
+    """Rust log lines of one case. The rotation fixture's Rust log carries no
+    timestamps, so a case's window is the log text written between sending it
+    and sending the next one."""
     rows = []
-    for line in text.splitlines():
-        if needle not in line or session_hex[:8] not in line:
+    for line in window.splitlines():
+        if needle not in line or session_hex not in line:
             continue
-        stamp = RUST_STAMP.match(line)
-        if stamp and start <= stamp.group(1) < end:
-            source = line.split(needle, 1)[1].split()[0] if needle.endswith(" ") else ""
-            rows.append(
-                {"time": stamp.group(1), "line": line.strip(), "source": source}
-            )
+        source = line.split(needle, 1)[1].split()[0] if needle.endswith(" ") else ""
+        rows.append({"line": line.strip(), "source": source})
     return rows
 
 
@@ -201,14 +199,17 @@ class RetiredVerdictError(RuntimeError):
         self.verdicts = verdicts
 
 
-def judge(receipts, chosen, native_texts, rust_texts, spacing):
-    """Every message refused by every new-group member, none accepted."""
+def judge(receipts, chosen, native_texts, rust_texts, rust_windows, spacing):
+    """Every message refused by every new-group member, none accepted.
+
+    `rust_windows[name][k]` is the Rust log text written while case `k` was
+    the latest one sent; native logs are windowed by their own timestamps."""
     retired_forms = key_forms(chosen["observer_local_key"])
     cc = chosen["new_catchain_seqno"]
     session = chosen["new_session_id"]
     verdicts = []
     problems = []
-    for receipt in receipts:
+    for position, receipt in enumerate(receipts):
         vote = receipt["case"] in VOTE_CASES
         if (receipt["message"] == "vote") != vote:
             raise RuntimeError("A retired case sent the wrong message kind")
@@ -232,8 +233,8 @@ def judge(receipts, chosen, native_texts, rust_texts, spacing):
         }
         for name, text in native_texts.items():
             refused = native_rows(text, native_needle, cc, start, end)
-            if not refused:
-                problems.append(f"{name} did not refuse {label}")
+            if len(refused) != 1:
+                problems.append(f"{name} logged {len(refused)} refusals of {label}")
             if any(row["source"] not in retired_forms for row in refused):
                 problems.append(f"{name} refused a message from another source ({label})")
             obtained = [
@@ -262,9 +263,9 @@ def judge(receipts, chosen, native_texts, rust_texts, spacing):
                 "forged_mentions": mentions,
             }
         for name, text in rust_texts.items():
-            refused = rust_rows(text, rust_needle, session, start, end)
-            if not refused:
-                problems.append(f"{name} did not refuse {label}")
+            refused = rust_rows(rust_windows[name][position], rust_needle, session)
+            if len(refused) != 1:
+                problems.append(f"{name} logged {len(refused)} refusals of {label}")
             if vote and any(row["source"] not in retired_forms for row in refused):
                 problems.append(f"{name} refused a vote from another source ({label})")
             mentions = forged_mentions(text, receipt["candidate_hash"], rust_needle)
@@ -365,8 +366,16 @@ async def exercise_retired_member(
 
     seeds = [public_seed(RETIRED_MEMBER)] + [public_seed(i) for i in SUCCESSOR]
     sent = []
+    # Byte offsets of each honest Rust log at every case boundary.
+    offsets = {index: [] for index in NEW_RUST}
+
+    def mark():
+        for index in NEW_RUST:
+            offsets[index].append((rust[index]["directory"] / "node.log").stat().st_size)
+
     for sequence, (case, vote) in enumerate(plan["cases"], 1):
         audit()
+        mark()
         command = {
             "schema": 1,
             "sequence": sequence,
@@ -408,15 +417,31 @@ async def exercise_retired_member(
         save()
         await asyncio.sleep(plan["spacing_seconds"])
     await asyncio.sleep(plan["observe_seconds"])
+    mark()
     last_sent = max(item["sent_at_unix_ms"] for item in sent) / 1000
 
     receipt["phase"] = "judging"
     save()
     native_texts = {f"cpp-{i}": native_text(i) for i in NEW_NATIVE}
-    rust_texts = {f"rust-{i}": rust_text(i) for i in NEW_RUST}
+    rust_texts = {}
+    rust_windows = {}
+    for index in NEW_RUST:
+        data = (rust[index]["directory"] / "node.log").read_bytes()
+        bounds = offsets[index]
+        rust_texts[f"rust-{index}"] = data.decode(errors="replace")
+        rust_windows[f"rust-{index}"] = [
+            data[bounds[k] : bounds[k + 1]].decode(errors="replace")
+            for k in range(len(sent))
+        ]
+    receipt["rust_log_offsets"] = {f"rust-{i}": offsets[i] for i in NEW_RUST}
     try:
         receipt["verdicts"] = judge(
-            sent, chosen, native_texts, rust_texts, plan["spacing_seconds"]
+            sent,
+            chosen,
+            native_texts,
+            rust_texts,
+            rust_windows,
+            plan["spacing_seconds"],
         )
     except RetiredVerdictError as error:
         receipt.update(phase="not_refused", verdicts=error.verdicts, problems=error.problems)
