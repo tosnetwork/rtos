@@ -71,8 +71,8 @@ fn observer_description() -> SessionDescription {
 fn description(local: usize, suites: [u16; 4]) -> SessionDescription {
     let mut nodes = Vec::new();
     let mut keys = Vec::new();
-    for member in 0..4 {
-        let (descriptor, transport) = member_descriptor(member, suites[member]);
+    for (member, suite) in suites.into_iter().enumerate() {
+        let (descriptor, transport) = member_descriptor(member, suite);
         nodes.push(SimplexSessionNode::from_descriptor(&descriptor).unwrap());
         keys.push(transport);
     }

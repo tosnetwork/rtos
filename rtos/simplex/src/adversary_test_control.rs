@@ -1687,7 +1687,7 @@ impl RetiredSender {
                     (&self.old_session_id, "retired session")
                 };
                 let signature = Committee::sign_with(&self.retired, session, &vote)?;
-                let signed = SimplexVote { vote: vote.0, signature: signature.into() };
+                let signed = SimplexVote { vote: vote.0, signature };
                 Ok(RetiredCrafted {
                     bytes: wire.serialize(&signed.into_boxed())?,
                     message: "vote",
