@@ -49,6 +49,7 @@ default = [ 'telemetry' ]
 telemetry = [ 'adnl/telemetry', 'storage/telemetry' ]
 export_key = [ 'rtos_block/export_key' ]
 test-utils = [ 'external-ip', 'serde_json', 'tokio-util' ]
+wire-fault-injection = [ 'adnl/wire-fault-injection' ]
 
 [[test]]
 name = "test_adnl_overlay"

@@ -157,7 +157,13 @@ fn release_profile_uses_only_release_features() -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
     assert_eq!(check(&table, &recorded, &dockerfiles), Vec::<String>::new());
     // The experimental and test features exist and stay outside the release set.
-    for name in ["xp25", "mirrornet", "isolated-consensus-signing", "interop-publication-capture"] {
+    for name in [
+        "xp25",
+        "mirrornet",
+        "isolated-consensus-signing",
+        "interop-publication-capture",
+        "wire-fault-injection",
+    ] {
         assert!(matches!(recorded.get(name).map(String::as_str), Some("experimental" | "test")));
     }
     Ok(())

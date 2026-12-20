@@ -45,3 +45,4 @@ simplex = { path = '.', features = ['integration-test-support'] }
 default = []
 integration-test-support = []
 isolated-consensus-signing = ["integration-test-support"]
+wire-fault-injection = ["isolated-consensus-signing", "consensus-common/wire-fault-injection"]

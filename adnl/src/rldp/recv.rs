@@ -51,6 +51,9 @@ enum Confirm {
 }
 
 /// RaptorQ decoder
+/// RaptorQ encoding symbol ids are 24-bit (RFC 6330 §3.2).
+const MAX_SYMBOL_ID: u32 = 1 << 24;
+
 pub struct RaptorqDecoder {
     engine: raptorq::Decoder,
     params: FecTypeRaptorQ,
@@ -102,7 +105,23 @@ impl RaptorqDecoder {
     }
 
     /// Decode
+    ///
+    /// A symbol the reference decoder refuses (`raptorq::Decoder::add_symbol`:
+    /// an id of 2^24 or more, or a length other than the symbol size) is
+    /// dropped and decoding goes on without it.
     pub fn decode(&mut self, seqno: u32, data: &[u8]) -> Option<Vec<u8>> {
+        if seqno >= MAX_SYMBOL_ID {
+            log::debug!("Dropped RaptorQ symbol {seqno}: too big symbol id");
+            return None;
+        }
+        if usize::try_from(self.params.symbol_size) != Ok(data.len()) {
+            log::debug!(
+                "Dropped RaptorQ symbol {seqno}: length {} differs from symbol size {}",
+                data.len(),
+                self.params.symbol_size
+            );
+            return None;
+        }
         let packet = raptorq::EncodingPacket::new(raptorq::PayloadId::new(0, seqno), data.to_vec());
         self.engine.decode(packet)
     }

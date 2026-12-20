@@ -27,7 +27,8 @@
     "governance_fixture.py",
     "weighted_group_fixture.py",
     "isolated_admission_fixture.py",
-    "contract_corpus_fixture.py"
+    "contract_corpus_fixture.py",
+    "wire_fault_fixture.py"
   ],
   "scenarios": [
     {
@@ -566,6 +567,15 @@
       "id": "adversary-matrix-mixed",
       "driver": "adversary_fixture.py",
       "scope": "2 C++ / 2 Rust, 20/30/25/15 weights, Rust member 3 adversarial (test feature only): forged certificates (below quorum, repeated, impersonated, swapped, outsider, other session, other slot) refused by both C++ nodes and the honest Rust member with a valid control accepted; own votes and a valid certificate re-sent with fresh randomized signatures on MC and WC neither double counted nor reported as equivocation, with one entry per signer in every MC final certificate and captured WC finality carrier; notarization certificate before its candidate resolved and finalized; slow signature verification with late leader-signed invalid blocks rejected and their window skipped; partition, whole-loopback loss/duplicate/reorder and leader exit keep authenticated finality. Run via mixed_matrix.py with testnet-v17-adversary-matrix.json",
+      "depends_on": [
+        "matrix4-cpp2"
+      ],
+      "execution": "unintegrated"
+    },
+    {
+      "id": "wire-fault-matrix-mixed",
+      "driver": "wire_fault_fixture.py",
+      "scope": "2 C++ / 2 Rust, 20/30/25/15 weights, Rust member 3 sends defective broadcasts in its own slots (wire-fault-injection test feature only): corrupted, misdimensioned, oversized and negative-size two-step FEC broadcasts and compressed candidates with out-of-limit or negative declared sizes, LZ4 and second-carrier decompression bombs, size mismatches, truncated, non-BOC, oversized, unknown-algorithm and uncompressed data. Each refused by both C++ nodes and the honest Rust member with the same check, never certified, controls received and notarized, peak memory bounded and authenticated finality resumed. Run via mixed_matrix.py with testnet-v17-wire-fault-matrix.json",
       "depends_on": [
         "matrix4-cpp2"
       ],

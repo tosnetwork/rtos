@@ -42,7 +42,6 @@ use rtos_api::{
             candidateparent::CandidateParent as TlCandidateParent,
             CandidateData, CandidateHashData, CandidateId as CandidateIdBoxed, CandidateParent,
         },
-        validator_session::candidate::Candidate as TlCandidate,
     },
     IntoBoxed,
 };
@@ -170,10 +169,7 @@ fn make_validator_session_candidate_bytes(
     data: Vec<u8>,
     collated_data: Vec<u8>,
 ) -> Vec<u8> {
-    let tl_candidate =
-        TlCandidate { src: UInt256::default(), round, root_hash, data, collated_data };
-
-    consensus_common::serialize_tl_boxed_object!(&tl_candidate.into_boxed())
+    crate::tests::candidate_fixture::compressed_candidate(round, root_hash, &data, &collated_data)
 }
 
 // ============================================================================

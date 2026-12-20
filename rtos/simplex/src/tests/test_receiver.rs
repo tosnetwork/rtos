@@ -29,22 +29,19 @@ use colored::Colorize;
 use rand::Rng;
 use rtos_api::{
     serialize_boxed,
-    ton::{
-        consensus::{
-            candidatedata::Block as CandidateDataBlock,
-            candidateid::CandidateId as TlCandidateId,
-            simplex::{
-                candidateandcert::CandidateAndCert as TlCandidateAndCert,
-                certificate::Certificate,
-                unsignedvote::{FinalizeVote, SkipVote},
-                vote::Vote as TlVote,
-                votesignature::VoteSignature,
-                votesignatureset::VoteSignatureSet,
-                Certificate as CertificateBoxed, Vote as TlVoteBoxed,
-            },
-            CandidateData, CandidateParent,
+    ton::consensus::{
+        candidatedata::Block as CandidateDataBlock,
+        candidateid::CandidateId as TlCandidateId,
+        simplex::{
+            candidateandcert::CandidateAndCert as TlCandidateAndCert,
+            certificate::Certificate,
+            unsignedvote::{FinalizeVote, SkipVote},
+            vote::Vote as TlVote,
+            votesignature::VoteSignature,
+            votesignatureset::VoteSignatureSet,
+            Certificate as CertificateBoxed, Vote as TlVoteBoxed,
         },
-        validator_session::candidate::Candidate as TlCandidate,
+        CandidateData, CandidateParent,
     },
     IntoBoxed,
 };
@@ -498,16 +495,18 @@ impl ReceiverInstance {
         // Create dummy block data and serialize as validatorSession.candidate
         let block_data = vec![1u8, 2, 3, 4]; // Dummy data
         let collated_data = vec![]; // Empty collated data
+                                    // Simplex accepts only compressed candidates over BOC data.
+        let block_boc = crate::tests::candidate_fixture::bytes_boc(&block_data);
+        let (block_data, collated_data) =
+            crate::tests::candidate_fixture::decoded(&block_boc, &collated_data);
         let root_hash = UInt256::from_slice(&sha256_digest(&block_data));
 
-        let tl_inner = TlCandidate {
-            src: UInt256::default(),
-            round: slot as i32,
-            root_hash: root_hash.clone(),
-            data: block_data.clone().into(),
-            collated_data: collated_data.clone().into(),
-        };
-        let candidate_bytes = consensus_common::serialize_tl_boxed_object!(&tl_inner.into_boxed());
+        let candidate_bytes = crate::tests::candidate_fixture::compressed_candidate(
+            slot as i32,
+            root_hash.clone(),
+            &block_boc,
+            &collated_data,
+        );
 
         // Compute file_hash and collated_file_hash the same way as generated_block
         let file_hash = UInt256::from_slice(&sha256_digest(&block_data));
@@ -893,18 +892,20 @@ fn test_receiver_candidate_resolver_forwards_candidate_before_notar() {
     let slot = 11u32;
     let block_data = vec![0x11u8, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
     let collated_data: Vec<u8> = vec![];
+    // Simplex accepts only compressed candidates over BOC data.
+    let block_boc = crate::tests::candidate_fixture::bytes_boc(&block_data);
+    let (block_data, collated_data) =
+        crate::tests::candidate_fixture::decoded(&block_boc, &collated_data);
     let root_hash = UInt256::from_slice(&sha256_digest(&block_data));
     let file_hash = UInt256::from_slice(&sha256_digest(&block_data));
     let collated_file_hash = UInt256::from_slice(&sha256_digest(&collated_data));
 
-    let tl_inner = TlCandidate {
-        src: UInt256::default(),
-        round: slot as i32,
-        root_hash: root_hash.clone(),
-        data: block_data.clone().into(),
-        collated_data: collated_data.clone().into(),
-    };
-    let candidate_bytes = consensus_common::serialize_tl_boxed_object!(&tl_inner.into_boxed());
+    let candidate_bytes = crate::tests::candidate_fixture::compressed_candidate(
+        slot as i32,
+        root_hash.clone(),
+        &block_boc,
+        &collated_data,
+    );
 
     let block_id = BlockIdExt {
         shard_id: shard.clone(),
@@ -1081,19 +1082,21 @@ fn test_receiver_candidate_resolver() {
     let slot = 5u32;
     let block_data = vec![1u8, 2, 3, 4, 5, 6, 7, 8];
     let collated_data: Vec<u8> = vec![];
+    // Simplex accepts only compressed candidates over BOC data.
+    let block_boc = crate::tests::candidate_fixture::bytes_boc(&block_data);
+    let (block_data, collated_data) =
+        crate::tests::candidate_fixture::decoded(&block_boc, &collated_data);
     let root_hash = UInt256::from_slice(&sha256_digest(&block_data));
     let file_hash = UInt256::from_slice(&sha256_digest(&block_data));
     let collated_file_hash = UInt256::from_slice(&sha256_digest(&collated_data));
 
     // Serialize as validatorSession.candidate
-    let tl_inner = TlCandidate {
-        src: UInt256::default(),
-        round: slot as i32,
-        root_hash: root_hash.clone(),
-        data: block_data.clone().into(),
-        collated_data: collated_data.clone().into(),
-    };
-    let candidate_bytes = consensus_common::serialize_tl_boxed_object!(&tl_inner.into_boxed());
+    let candidate_bytes = crate::tests::candidate_fixture::compressed_candidate(
+        slot as i32,
+        root_hash.clone(),
+        &block_boc,
+        &collated_data,
+    );
 
     // Create BlockIdExt for hash computation
     let block_id = BlockIdExt {
@@ -1308,18 +1311,20 @@ fn test_receiver_candidate_resolver_large_payload() {
     let slot = 7u32;
     let block_data = vec![0xABu8; 1 << 20]; // 1 MiB of data
     let collated_data: Vec<u8> = vec![];
+    // Simplex accepts only compressed candidates over BOC data.
+    let block_boc = crate::tests::candidate_fixture::bytes_boc(&block_data);
+    let (block_data, collated_data) =
+        crate::tests::candidate_fixture::decoded(&block_boc, &collated_data);
     let root_hash = UInt256::from_slice(&sha256_digest(&block_data));
     let file_hash = UInt256::from_slice(&sha256_digest(&block_data));
     let collated_file_hash = UInt256::from_slice(&sha256_digest(&collated_data));
 
-    let tl_inner = TlCandidate {
-        src: UInt256::default(),
-        round: slot as i32,
-        root_hash: root_hash.clone(),
-        data: block_data.clone().into(),
-        collated_data: collated_data.clone().into(),
-    };
-    let candidate_bytes = consensus_common::serialize_tl_boxed_object!(&tl_inner.into_boxed());
+    let candidate_bytes = crate::tests::candidate_fixture::compressed_candidate(
+        slot as i32,
+        root_hash.clone(),
+        &block_boc,
+        &collated_data,
+    );
 
     let block_id = BlockIdExt {
         shard_id: shard.clone(),
@@ -2572,8 +2577,10 @@ fn restored_cache_delivery_case(mode: &str) {
         .unwrap();
         receiver.receiver.set_ingress_progress_slot(200);
         let slot = 99;
-        let body = vec![7u8; 1024];
-        let collated = vec![9u8; 128];
+        // Simplex accepts only compressed candidates over BOC data.
+        let body_boc = crate::tests::candidate_fixture::bytes_boc(&[7u8; 1024]);
+        let collated_boc = crate::tests::candidate_fixture::bytes_boc(&[9u8; 128]);
+        let (body, collated) = crate::tests::candidate_fixture::decoded(&body_boc, &collated_boc);
         let root_hash = UInt256::from_slice(&sha256_digest(&body));
         let file_hash = UInt256::from_slice(&sha256_digest(&body));
         let collated_hash = UInt256::from_slice(&sha256_digest(&collated));
@@ -2587,17 +2594,15 @@ fn restored_cache_delivery_case(mode: &str) {
         );
         let leader =
             (slot / crate::SessionOptions::default().slots_per_leader_window) as usize % keys.len();
-        let inner = TlCandidate {
-            src: UInt256::default(),
-            round: slot as i32,
+        let inner = crate::tests::candidate_fixture::compressed_candidate(
+            slot as i32,
             root_hash,
-            data: body.into(),
-            collated_data: collated.into(),
-        }
-        .into_boxed();
+            &body_boc,
+            &collated_boc,
+        );
         let candidate = CandidateDataBlock {
             slot: slot as i32,
-            candidate: serialize_boxed(&inner).unwrap().into(),
+            candidate: inner.into(),
             parent: CandidateParent::Consensus_CandidateWithoutParents,
             signature: crate::utils::sign_candidate_u32(&session, slot, &hash, &keys[leader])
                 .unwrap()
