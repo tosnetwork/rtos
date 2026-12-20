@@ -509,6 +509,56 @@ fn build_lifecycle_ctx(
     })
 }
 
+/// First delay before a failed group start is tried again; it doubles after
+/// each further failure up to `START_RETRY_CAP`. These are the delays with
+/// which the reference consensus group retries resolving its initial state.
+pub(crate) const START_RETRY_INITIAL: Duration = Duration::from_secs(10);
+pub(crate) const START_RETRY_CAP: Duration = Duration::from_secs(300);
+
+/// Consecutive failed starts of one group and when the next may run.
+#[derive(Debug, Default)]
+pub(crate) struct StartBackoff {
+    failures: u32,
+    retry_at: Option<tokio::time::Instant>,
+}
+
+impl StartBackoff {
+    /// The delay after the `failures`-th consecutive failure (counted from 1).
+    pub(crate) fn delay_after(failures: u32) -> Duration {
+        let doublings = failures.saturating_sub(1).min(31);
+        START_RETRY_INITIAL
+            .checked_mul(1u32 << doublings)
+            .map_or(START_RETRY_CAP, |delay| delay.min(START_RETRY_CAP))
+    }
+
+    /// Records a failure at `now` and returns the delay before the next attempt.
+    pub(crate) fn record_failure(&mut self, now: tokio::time::Instant) -> Duration {
+        self.failures = self.failures.saturating_add(1);
+        let delay = Self::delay_after(self.failures);
+        self.retry_at = Some(now.checked_add(delay).unwrap_or(now));
+        delay
+    }
+
+    pub(crate) fn record_success(&mut self) {
+        self.failures = 0;
+        self.retry_at = None;
+    }
+
+    pub(crate) fn failures(&self) -> u32 {
+        self.failures
+    }
+
+    /// Whether an attempt may run at `now`.
+    pub(crate) fn admits(&self, now: tokio::time::Instant) -> bool {
+        self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    /// Whether a failed start has waited out its delay at `now`.
+    pub(crate) fn retry_due(&self, now: tokio::time::Instant) -> bool {
+        self.failures > 0 && self.admits(now)
+    }
+}
+
 pub struct ValidatorGroupImpl {
     local_id: PublicKeyHash,
     prev_block_ids: PrevBlockHistory, //Vec<BlockIdExt>,
@@ -534,6 +584,8 @@ pub struct ValidatorGroupImpl {
 
     status: ValidatorGroupStatus,
     start_pending: bool,
+    /// Spaces out the attempts to start a group whose start failed.
+    start_backoff: StartBackoff,
 
     /// Highest MC block seqno accepted (committed) in this session.
     /// Used for MC fork prevention: reject candidates building on stale heads.
@@ -735,6 +787,9 @@ impl ValidatorGroupImpl {
             ValidatorGroupStatus::Created | ValidatorGroupStatus::EngineCreated => {}
             _ => return false,
         }
+        if !self.start_backoff.admits(tokio::time::Instant::now()) {
+            return false;
+        }
         self.start_pending = true;
         true
     }
@@ -745,11 +800,17 @@ impl ValidatorGroupImpl {
         self.start_pending = false;
     }
 
+    /// The consensus engine refused to start. The next attempt waits out the
+    /// backoff, so a start that keeps failing neither retries at every
+    /// masterchain block nor commits a retained history anchor (one per start
+    /// masterchain block) for each of them.
     fn reset_after_start_failure(&mut self) {
+        let delay = self.start_backoff.record_failure(tokio::time::Instant::now());
         log::warn!(target: "validator",
             "SESSION_LIFECYCLE: reset_after_failure shard={} cc_seqno={} session_id={:x} \
-             status={} -> retry (existing session ownership retained)",
-            self.shard, self.cc_seqno, self.session_id, self.status);
+             status={} failures={} -> retry in {}s (existing session ownership retained)",
+            self.shard, self.cc_seqno, self.session_id, self.status,
+            self.start_backoff.failures(), delay.as_secs());
         self.start_pending = false;
         self.status = if self.session.is_some() {
             ValidatorGroupStatus::EngineCreated
@@ -960,6 +1021,7 @@ impl ValidatorGroupImpl {
             min_ts: SystemTime::now(),
             status: ValidatorGroupStatus::Created,
             start_pending: false,
+            start_backoff: StartBackoff::default(),
             expected_current_round: 0,
             expected_collation_round: 0,
             is_collator: false,
@@ -1790,6 +1852,7 @@ impl ValidatorGroup {
                             );
                         } else {
                             group_impl.start_pending = false;
+                            group_impl.start_backoff.record_success();
                         }
                     } else {
                         group_impl.start_pending = false;
@@ -2325,6 +2388,23 @@ impl ValidatorGroup {
 
     pub async fn is_start_pending(&self) -> bool {
         self.group_impl.execute_sync(|group_impl| group_impl.start_pending).await
+    }
+
+    /// A start failed earlier and its backoff has passed: the manager should
+    /// run another pass even if no new masterchain block arrives.
+    pub async fn start_retry_due(&self) -> bool {
+        if self.stop_requested.is_cancelled() || self.refuse_unsupported_protocol() {
+            return false;
+        }
+        self.group_impl
+            .execute_sync(|g| {
+                matches!(
+                    g.status,
+                    ValidatorGroupStatus::Created | ValidatorGroupStatus::EngineCreated
+                ) && !g.start_pending
+                    && g.start_backoff.retry_due(tokio::time::Instant::now())
+            })
+            .await
     }
 
     pub async fn try_prepare_start(&self) -> Result<bool> {
