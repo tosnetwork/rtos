@@ -142,13 +142,13 @@ pub(super) async fn run(
         for source in &entries {
             copy_fixture(source, &node.join(source.file_name().unwrap()))?;
         }
-        let adnl = std::net::UdpSocket::bind("127.0.0.1:0")?;
+        let (adnl, adnl_tcp) = crate::test_helper::reserve_adnl_bindings()?;
         let quic = std::net::UdpSocket::bind("127.0.0.1:0")?;
         let port = adnl.local_addr()?.port();
         let mut config: serde_json::Value =
             serde_json::from_slice(&fs::read(node.join("default_config.json"))?)?;
         config["internal_db_path"] = serde_json::json!(node.join("node_db"));
-        config["ip_address"] = adnl.local_addr()?.to_string().into();
+        config["ip_address"] = format!("127.0.0.1:{port}").into();
         config["ip_address_quic"] = quic.local_addr()?.to_string().into();
         fs::write(node.join("default_config.json"), serde_json::to_vec(&config)?)?;
         let expire_at =
@@ -200,7 +200,7 @@ pub(super) async fn run(
         }
         fs::write(node.join("config.json"), serde_json::to_vec(&config)?)?;
         roots.push(node);
-        sockets.push((adnl, quic));
+        sockets.push((adnl, adnl_tcp, quic));
     }
     for node in &roots {
         let path = node.join("authenticated-global.json");
