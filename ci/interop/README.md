@@ -671,7 +671,7 @@ retained2/new5 are validators. CPP retired members require corresponding MC
 observer startup logs. This legitimate availability/role observation does not
 replace acceptance for invalid old-group votes submitted to a new group.
 
-The `expired-member-restart` entry remains **unintegrated**. Its former oracle
+The `expired-member-restart` entry no longer uses its former oracle, which
 required unchanged, entirely expired signing configuration to restart as a full
 node. That contradicts the reference: TOS `ed8e0a80`
 `crypto/pq/consensus-key-schedule.h:128–153` refuses a load plan with no unexpired
@@ -687,7 +687,7 @@ budget. Transport-only private keys may still be required by explicit ADNL
 bindings and do not grant consensus membership. Full-state synchronization,
 complete authenticated original-output recovery and absence of signing all need
 runtime evidence; deleting pending files or removing the signing configuration
-alone proves none of them. This case is not yet qualified.
+alone proves none of them.
 
 The rotation driver now exposes this separate case with
 `--unsigned-original-recovery --intent-cleanup-library <owned-test-library>`,
@@ -697,16 +697,38 @@ transport-only keys, checks the pre-expiry capture against the stopped node, and
 executes native historical proof/full-state checks for every captured MC Final.
 It rechecks the original DB directory, unsigned configuration and pending/output
 path removal after those proofs. WC/Approval obligations fail closed. This is a
-new explicit conversion, not automatic startup fallback; catalog qualification
-remains pending real integrated execution and review.
+new explicit conversion, not automatic startup fallback.
 
 The isolated `intent_cleanup_fault.c` library can return EIO for deletion of one
 exact accepted output map while preserving its matching intent. It copies the
 map and intent before the failed deletion and lets the original process continue
 running to natural expiry. The driver must validate complete snapshots and
 identity bindings, not just the existence of `captured`. This cut covers
-accepted-but-not-cleaned work, not an unfinished pre-acceptance walk. It is not
-wired into the scenario catalog yet.
+accepted-but-not-cleaned work, not an unfinished pre-acceptance walk. The
+`expired-member-restart` catalog entry uses it.
+
+The catalog entry `expired-member-restart` (`rotation_v1`) runs exactly this
+explicit conversion. Supply `--intent-cleanup-library` and
+`--intent-cleanup-build-record` (the same source/library path, size and SHA256
+record as the packet library, naming `rtos/src/tests/intent_cleanup_fault.c`)
+alongside the packet-library arguments, and a node built with
+`interop-publication-capture`. The fixed arguments are member5 expiry and
+interruption, `--partition-restart`, `--unsigned-original-recovery`,
+`--unsigned-workchain-originals` and `--require-workchain-approval`; no source
+ACK fault is injected. Before SIGKILL the driver freezes the original process
+with SIGSTOP and kills it only where every pending intent already has its sealed
+output set. An unsealed intent is an unfinished pre-acceptance walk that this
+path cannot authenticate, so the driver resumes the process and retries within a
+bounded ten-second window inside the original budget; it never edits or skips
+an intent. The adapter requires: the expiry and restart sharing one 180-second
+budget; the cleanup capture before natural expiry; the frozen frontier equal to
+the captured original obligations; a retained Approval obligation; native WC
+proofs for every output of every retained set; the byte-exact configuration
+conversion removing only `pq_consensus` and `validator_keys`, with prepared
+authority and key files unchanged; survivor-only (0/2/4, weight 51) certificates
+and creators in at least three progressing samples over 12 seconds after restart,
+with all six endpoints, including retired observers 1/3, at the same applied
+state; and no collation in the restarted member's log.
 
 The distinct `signer-expiry` below-quorum scenario is integrated: an expired
 member remains in its original process while another member is restarted. Its
@@ -760,8 +782,8 @@ arms the cleanup library's Approval retention: the selector's third line
 `approval` makes it retain only an output set that carries an Approval
 (non-final) obligation and delete Final-only sets normally, and the input
 selection then requires that Approval. A run that never retains such a set
-fails closed; nothing is relaxed. The catalog remains unintegrated, and this
-selection is not itself a live recovery qualification. The finite
+fails closed; nothing is relaxed. This selection is not itself a live recovery
+qualification. The finite
 93dce run covers one original WC Final on retained ecb Rust/TOS ed8; it does not
 grant current-TOS or all-Approval-set recovery qualification.
 
