@@ -191,3 +191,66 @@ fn serialize_stack_entry(entry: &StackEntry) -> Result<serde_json::Value, String
 pub fn base64_decode(input: impl AsRef<[u8]>) -> Result<Vec<u8>, base64::DecodeError> {
     Ok(base64::engine::general_purpose::STANDARD.decode(input)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rtos_api::ton::tvm::{List, Tuple};
+
+    fn read(text: &str) -> anyhow::Result<StackEntry> {
+        Ok(serde_json::from_str::<RPCStackEntry>(text)?.into())
+    }
+
+    #[test]
+    fn reads_the_tagged_sequence_entries_the_server_writes() -> anyhow::Result<()> {
+        let StackEntry::Tvm_StackEntryNumber(number) = read(r#"["num", "0x7b"]"#)? else {
+            anyhow::bail!("not a number");
+        };
+        assert_eq!(number.number.number().as_str()?, "0x7b");
+        let StackEntry::Tvm_StackEntrySlice(slice) = read(r#"["slice", "AQID"]"#)? else {
+            anyhow::bail!("not a slice");
+        };
+        assert_eq!(slice.slice.bytes, vec![1, 2, 3]);
+        let StackEntry::Tvm_StackEntryCell(cell) =
+            read(r#"["cell", {"bytes": "AQID", "object": {"data": {}}}]"#)?
+        else {
+            anyhow::bail!("not a cell");
+        };
+        assert_eq!(cell.cell.bytes, vec![1, 2, 3]);
+
+        let list = r#"["list", {"@type": "tvm.list", "elements": [
+            {"@type": "tvm.stackEntryNumber",
+             "number": {"@type": "tvm.numberDecimal", "number": "5"}},
+            {"@type": "tvm.stackEntryTuple", "tuple": {"@type": "tvm.tuple", "elements": []}}
+        ]}]"#;
+        let StackEntry::Tvm_StackEntryList(list) = read(list)? else {
+            anyhow::bail!("not a list");
+        };
+        let List::Tvm_List(list) = list.list;
+        assert_eq!(list.elements.len(), 2);
+        assert!(matches!(list.elements[1], StackEntry::Tvm_StackEntryTuple(_)));
+
+        let tuple = r#"["tuple", {"@type": "tvm.tuple", "elements": [
+            {"@type": "tvm.stackEntrySlice", "slice": {"@type": "tvm.slice", "bytes": "AQID"}}
+        ]}]"#;
+        let StackEntry::Tvm_StackEntryTuple(tuple) = read(tuple)? else {
+            anyhow::bail!("not a tuple");
+        };
+        let Tuple::Tvm_Tuple(tuple) = tuple.tuple;
+        assert_eq!(tuple.elements.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_malformed_entries() {
+        for text in [
+            r#"["list", {"@type": "tvm.tuple", "elements": []}]"#,
+            r#"["tuple", {"@type": "tvm.tuple", "elements": [{"@type": "tvm.stackEntryNone"}]}]"#,
+            r#"["cell", "%%"]"#,
+            r#"["num"]"#,
+            r#"["map", 1]"#,
+        ] {
+            assert!(read(text).is_err(), "{text}");
+        }
+    }
+}

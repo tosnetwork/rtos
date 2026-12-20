@@ -39,6 +39,9 @@ fn stack_entries_round_trip_through_the_tagged_json() -> Result<()> {
     assert_eq!(json["tuple"]["@type"], "tvm.tuple");
     assert_eq!(json["tuple"]["elements"][0]["number"]["number"], "123");
     assert_eq!(json["tuple"]["elements"][1]["cell"]["bytes"], "te6c");
+    assert_eq!(json["tuple"]["elements"][2]["slice"]["@type"], "tvm.slice");
+    assert_eq!(json["tuple"]["elements"][3]["list"]["@type"], "tvm.list");
+    assert_eq!(json["tuple"]["elements"][3]["list"]["elements"][0]["number"]["number"], "-7");
     assert_eq!(json["tuple"]["elements"][4]["@type"], "tvm.stackEntryUnsupported");
     let back = StackEntry::try_from(serde_json::from_value::<StackEntryJson>(json)?)?;
     assert_eq!(back, entry);
