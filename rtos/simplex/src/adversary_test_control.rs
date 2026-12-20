@@ -28,6 +28,11 @@
 //!   hold: no second weight, no equivocation.
 //! - `resigned_certificate`: one valid quorum certificate is sent twice, the
 //!   second copy with every signature freshly made over the same event.
+//! - `retired_member`: run by a session in which this node is only an
+//!   observer, because it was a member of an earlier set and no longer is.
+//!   It sends that session's validators a vote signed by its retired key, a
+//!   vote over the session it belonged to, or a certificate in which the
+//!   retired key claims a current member's index (see [`RetiredCase`]).
 //!
 //! Signing as other members uses the public deterministic test seeds the
 //! fixture passes in the command; each seed is matched to a session index by
@@ -259,6 +264,7 @@ enum Action {
     SlowVerification { delay_ms: u64, duration_ms: u64 },
     ResignedVote { vote: VoteKind, delay_ms: u64 },
     ResignedCertificate { vote: VoteKind, slots_ahead: u32 },
+    RetiredMember { case: RetiredCase, vote: VoteKind, slots_ahead: u32 },
 }
 
 // No Debug: the command carries signing seeds.
@@ -272,6 +278,14 @@ struct Command {
     signer_seeds: Vec<String>,
     /// Hex seed of a key outside the committee.
     outsider_seed: Option<String>,
+    /// `retired_member` only: hex identity of the session the retired member
+    /// belonged to.
+    #[serde(default)]
+    old_session_id: Option<String>,
+    /// `retired_member` only: suite of the retired member's own key, whose
+    /// seed is the first entry of `signer_seeds`.
+    #[serde(default)]
+    retired_algorithm: Option<u16>,
     action: Action,
 }
 
@@ -287,7 +301,8 @@ impl Command {
         }
         match &self.action {
             Action::ForgedCertificate { slots_ahead, .. }
-            | Action::ResignedCertificate { slots_ahead, .. } => {
+            | Action::ResignedCertificate { slots_ahead, .. }
+            | Action::RetiredMember { slots_ahead, .. } => {
                 if *slots_ahead == 0 || *slots_ahead > MAX_SLOTS_AHEAD {
                     fail!("forged certificate slot offset must be within 1..={MAX_SLOTS_AHEAD}");
                 }
@@ -312,7 +327,7 @@ impl Command {
     }
 
     fn needs_committee(&self) -> bool {
-        !matches!(self.action, Action::SlowVerification { .. })
+        !matches!(self.action, Action::SlowVerification { .. } | Action::RetiredMember { .. })
     }
 }
 
@@ -1122,6 +1137,9 @@ impl Adversary {
         view: &SessionView,
         outbox: &dyn Outbox,
     ) -> Result<()> {
+        if let Action::RetiredMember { case, vote, slots_ahead } = &command.action {
+            return execute_retired(control, &command, *case, *vote, *slots_ahead, view, outbox);
+        }
         let committee = if command.needs_committee() {
             let seeds = command.signer_seeds.iter().map(|s| seed(s)).collect::<Result<Vec<_>>>()?;
             let outsider = command.outsider_seed.as_deref().map(seed).transpose()?;
@@ -1499,6 +1517,346 @@ impl Adversary {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// A retired member's traffic into a session it no longer belongs to
+// ---------------------------------------------------------------------------
+
+/// What a member of an earlier set, outside this session's committee, sends
+/// to the session's validators. Every case must be refused: the sender holds
+/// no index here and its retired key signs for no current member.
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RetiredCase {
+    /// A vote for one of this session's slots, signed by the retired key over
+    /// this session.
+    OldKeyVote,
+    /// The same vote signed by the retired key over the session the member
+    /// belonged to.
+    OldSessionVote,
+    /// Valid signatures of current members below the quorum, completed by the
+    /// retired key's signature under the index of a current member: the
+    /// retired key claims a seat it does not hold.
+    ClaimedMemberCertificate,
+    /// A quorum of current members' own keys, signed over the session the
+    /// retired member belonged to.
+    OldSessionQuorum,
+}
+
+/// One crafted retired-member message and what it claims.
+pub(crate) struct RetiredCrafted {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) message: &'static str,
+    pub(crate) candidate_hash: Option<UInt256>,
+    pub(crate) entries: Vec<serde_json::Value>,
+    pub(crate) claimed_weight: u64,
+    pub(crate) valid_distinct_weight: u64,
+}
+
+/// The retired key and the current members this observer can sign as.
+pub(crate) struct RetiredSender {
+    session_id: SessionId,
+    old_session_id: SessionId,
+    retired: ConsensusKeyStore,
+    weights: Vec<u64>,
+    quorum: u64,
+    /// The store of each current member whose public test seed was supplied.
+    members: Vec<Option<ConsensusKeyStore>>,
+}
+
+impl RetiredSender {
+    pub(crate) fn new(
+        description: &SessionDescription,
+        retired_seed: &[u8; 32],
+        retired_algorithm: u16,
+        member_seeds: &[[u8; 32]],
+        old_session_id: SessionId,
+    ) -> Result<Self> {
+        if let Some(index) = description.local_validator_index() {
+            fail!("a retired member holds no index in the session it sends to, not {index}");
+        }
+        let session_id = description.get_session_id().clone();
+        if old_session_id == session_id {
+            fail!("the retired session must differ from the receiving session");
+        }
+        let total = description.get_total_nodes();
+        if total == 0 {
+            fail!("the receiving session has no committee");
+        }
+        let retired = ConsensusKeyStore::from_seed_for_suite(retired_algorithm, retired_seed, 0)
+            .map_err(|e| error!("retired key derivation failed: {e}"))?;
+        let mut weights = Vec::with_capacity(total);
+        let mut members = Vec::with_capacity(total);
+        for index in 0..total {
+            let index32 = u32::try_from(index)?;
+            let key = description
+                .get_source_public_key(ValidatorIndex::new(index32))
+                .pq_key()
+                .ok_or_else(|| error!("retired traffic requires post-quantum session keys"))?;
+            if key.public_key == retired.consensus_key().public_key {
+                fail!("the retired key is the key of current member {index}");
+            }
+            let mut found = None;
+            for candidate in member_seeds {
+                let store = ConsensusKeyStore::from_seed_for_suite(key.algorithm_id, candidate, 0)
+                    .map_err(|e| error!("public test seed derivation failed: {e}"))?;
+                if store.consensus_key() == key {
+                    found = Some(store);
+                    break;
+                }
+            }
+            weights.push(description.get_node_weight(ValidatorIndex::new(index32)));
+            members.push(found);
+        }
+        Ok(Self {
+            session_id,
+            old_session_id,
+            retired,
+            weights,
+            quorum: description.get_threshold_66(),
+            members,
+        })
+    }
+
+    /// The retired key's public key digest, for the fixture's record.
+    pub(crate) fn retired_key_sha256(&self) -> String {
+        json_hex(UInt256::calc_file_hash(&self.retired.consensus_key().public_key).as_slice())
+    }
+
+    /// Seeded members by descending weight (index breaks ties).
+    fn seeded_by_weight(&self) -> Vec<usize> {
+        let mut seeded: Vec<usize> = (0..self.members.len())
+            .filter(|index| self.members.get(*index).is_some_and(|m| m.is_some()))
+            .collect();
+        seeded.sort_by(|a, b| self.weights[*b].cmp(&self.weights[*a]).then(a.cmp(b)));
+        seeded
+    }
+
+    fn weight(&self, index: usize) -> Result<u64> {
+        self.weights.get(index).copied().ok_or_else(|| error!("bad index {index}"))
+    }
+
+    fn member_sign(&self, index: usize, session: &SessionId, vote: &UInt256Vote) -> Result<Vec<u8>> {
+        let store = self
+            .members
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| error!("no seed for current member {index}"))?;
+        Committee::sign_with(store, session, vote)
+    }
+
+    fn describe(index: usize, signer: &str, session: &str, slot: u32) -> serde_json::Value {
+        serde_json::json!({
+            "index": index,
+            "signed_by": signer,
+            "signed_session": session,
+            "signed_slot": slot,
+        })
+    }
+
+    pub(crate) fn craft(
+        &self,
+        case: RetiredCase,
+        kind: VoteKind,
+        slot: u32,
+        sequence: u64,
+        wire: rtos_api::WireProfile,
+    ) -> Result<RetiredCrafted> {
+        let hash = match kind {
+            VoteKind::Skip => UInt256::default(),
+            VoteKind::Notarize | VoteKind::Finalize => {
+                let mut preimage = FAKE_CANDIDATE_TAG.to_vec();
+                preimage.extend_from_slice(b"-retired-");
+                preimage.extend_from_slice(&sequence.to_be_bytes());
+                UInt256::calc_file_hash(&preimage)
+            }
+        };
+        let vote = unsigned(kind, slot, &hash)?;
+        let candidate_hash = (kind != VoteKind::Skip).then(|| hash.clone());
+        match case {
+            RetiredCase::OldKeyVote | RetiredCase::OldSessionVote => {
+                let (session, label) = if case == RetiredCase::OldKeyVote {
+                    (&self.session_id, "session")
+                } else {
+                    (&self.old_session_id, "retired session")
+                };
+                let signature = Committee::sign_with(&self.retired, session, &vote)?;
+                let signed = SimplexVote { vote: vote.0, signature: signature.into() };
+                Ok(RetiredCrafted {
+                    bytes: wire.serialize(&signed.into_boxed())?,
+                    message: "vote",
+                    candidate_hash,
+                    entries: vec![serde_json::json!({
+                        "signed_by": "retired key",
+                        "signed_session": label,
+                        "signed_slot": slot,
+                    })],
+                    claimed_weight: 0,
+                    valid_distinct_weight: 0,
+                })
+            }
+            RetiredCase::ClaimedMemberCertificate => {
+                let mut entries = Vec::new();
+                let mut described = Vec::new();
+                let mut weight = 0u64;
+                let mut used = Vec::new();
+                for index in self.seeded_by_weight() {
+                    let next = weight
+                        .checked_add(self.weight(index)?)
+                        .ok_or_else(|| error!("weight overflow"))?;
+                    if next < self.quorum {
+                        entries.push(Committee::entry(
+                            index,
+                            self.member_sign(index, &self.session_id, &vote)?,
+                        )?);
+                        described.push(Self::describe(index, "own index key", "session", slot));
+                        weight = next;
+                        used.push(index);
+                    }
+                }
+                let valid = weight;
+                // The seat the retired key claims: the heaviest current member
+                // left out whose weight completes the quorum.
+                let mut seats: Vec<usize> =
+                    (0..self.weights.len()).filter(|index| !used.contains(index)).collect();
+                seats.sort_by(|a, b| self.weights[*b].cmp(&self.weights[*a]).then(a.cmp(b)));
+                let mut claimed = None;
+                for seat in seats {
+                    let total = valid
+                        .checked_add(self.weight(seat)?)
+                        .ok_or_else(|| error!("weight overflow"))?;
+                    if total >= self.quorum {
+                        claimed = Some((seat, total));
+                        break;
+                    }
+                }
+                let (seat, total) =
+                    claimed.ok_or_else(|| error!("no current seat completes the quorum"))?;
+                entries.push(Committee::entry(
+                    seat,
+                    Committee::sign_with(&self.retired, &self.session_id, &vote)?,
+                )?);
+                described.push(Self::describe(seat, "retired key", "session", slot));
+                Ok(RetiredCrafted {
+                    bytes: wire.serialize(&Self::certificate(vote, entries))?,
+                    message: "certificate",
+                    candidate_hash,
+                    entries: described,
+                    claimed_weight: total,
+                    valid_distinct_weight: valid,
+                })
+            }
+            RetiredCase::OldSessionQuorum => {
+                let mut entries = Vec::new();
+                let mut described = Vec::new();
+                let mut weight = 0u64;
+                for index in self.seeded_by_weight() {
+                    if weight >= self.quorum {
+                        break;
+                    }
+                    entries.push(Committee::entry(
+                        index,
+                        self.member_sign(index, &self.old_session_id, &vote)?,
+                    )?);
+                    described.push(Self::describe(
+                        index,
+                        "own index key",
+                        "retired session",
+                        slot,
+                    ));
+                    weight = weight
+                        .checked_add(self.weight(index)?)
+                        .ok_or_else(|| error!("weight overflow"))?;
+                }
+                if weight < self.quorum {
+                    fail!("the supplied seeds cannot reach the quorum");
+                }
+                Ok(RetiredCrafted {
+                    bytes: wire.serialize(&Self::certificate(vote, entries))?,
+                    message: "certificate",
+                    candidate_hash,
+                    entries: described,
+                    claimed_weight: weight,
+                    valid_distinct_weight: 0,
+                })
+            }
+        }
+    }
+
+    fn certificate(vote: UInt256Vote, entries: Vec<(i32, Vec<u8>)>) -> CertificateBoxed {
+        let votes = entries
+            .into_iter()
+            .map(|(who, signature)| VoteSignature { who, signature }.into_boxed())
+            .collect();
+        TlCertificate { vote: vote.0, signatures: VoteSignatureSet { votes }.into_boxed() }
+            .into_boxed()
+    }
+}
+
+fn execute_retired(
+    control: &Path,
+    command: &Command,
+    case: RetiredCase,
+    kind: VoteKind,
+    slots_ahead: u32,
+    view: &SessionView,
+    outbox: &dyn Outbox,
+) -> Result<()> {
+    let (retired_seed, member_seeds) = command
+        .signer_seeds
+        .split_first()
+        .ok_or_else(|| error!("retired traffic needs the retired member's seed first"))?;
+    let retired_seed = seed(retired_seed)?;
+    let member_seeds = member_seeds.iter().map(|s| seed(s)).collect::<Result<Vec<_>>>()?;
+    let algorithm =
+        command.retired_algorithm.ok_or_else(|| error!("retired traffic needs its key suite"))?;
+    let old_hex = command
+        .old_session_id
+        .as_deref()
+        .ok_or_else(|| error!("retired traffic needs the retired session"))?;
+    let old_bytes =
+        hex::decode(old_hex).map_err(|e| error!("retired session is not hex: {e}"))?;
+    let old = <[u8; 32]>::try_from(old_bytes.as_slice())
+        .map_err(|_| error!("retired session must be 32 bytes"))?;
+    let sender =
+        RetiredSender::new(view.description, &retired_seed, algorithm, &member_seeds, old.into())?;
+    let slot = view
+        .first_non_finalized_slot
+        .checked_add(slots_ahead)
+        .ok_or_else(|| error!("slot overflow"))?;
+    let crafted =
+        sender.craft(case, kind, slot, command.sequence, view.description.opts().wire_profile)?;
+    let payload_sha256 = json_hex(UInt256::calc_file_hash(&crafted.bytes).as_slice());
+    outbox.send_to_validators(crafted.bytes);
+    let receipt = serde_json::json!({
+        "schema": 1,
+        "sequence": command.sequence,
+        "action": "retired_member",
+        "case": case,
+        "vote": kind,
+        "message": crafted.message,
+        "session_id": command.session_id,
+        "old_session_id": old_hex,
+        "pid": std::process::id(),
+        "local_index": serde_json::Value::Null,
+        "retired_key_sha256": sender.retired_key_sha256(),
+        "slot": slot,
+        "first_non_finalized_slot": view.first_non_finalized_slot,
+        "candidate_hash": crafted.candidate_hash.map(|h| h.to_hex_string()),
+        "entries": crafted.entries,
+        "claimed_weight": crafted.claimed_weight,
+        "valid_distinct_weight": crafted.valid_distinct_weight,
+        "quorum_weight": sender.quorum,
+        "payload_sha256": payload_sha256,
+        "sent_at_unix_ms": unix_ms(),
+    });
+    log::warn!(
+        "ADVERSARY_TEST: sequence={} retired member sent {case:?} {kind:?} {} slot={slot}",
+        command.sequence,
+        crafted.message
+    );
+    write_receipt(control, command.sequence, &receipt)
 }
 
 // ---------------------------------------------------------------------------

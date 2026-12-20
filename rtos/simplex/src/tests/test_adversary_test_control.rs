@@ -16,22 +16,63 @@ fn member_seed(member: usize) -> [u8; 32] {
     *UInt256::calc_file_hash(format!("adversary-test-seed-{member}").as_bytes()).as_array()
 }
 
+fn member_descriptor(member: usize, suite: u16) -> (ValidatorDescr, crate::PrivateKey) {
+    let transport =
+        Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[0x60 + member as u8; 32]).unwrap();
+    let store = ConsensusKeyStore::from_seed_for_suite(suite, &member_seed(member), 0).unwrap();
+    let key: PqConsensusKey = store.consensus_key().clone();
+    let weight = WEIGHTS.get(member).copied().unwrap_or(10);
+    let descriptor = ValidatorDescr::with_pq_params(
+        UInt256::from([member as u8 + 1; 32]),
+        key,
+        weight,
+        UInt256::from(*transport.id().data()),
+    );
+    (descriptor, transport)
+}
+
+/// The committee seen by a member of an earlier set that is now only in the
+/// total set: an authenticated private-overlay observer.
+fn observer_description() -> SessionDescription {
+    let members: Vec<ValidatorDescr> = (0..4).map(|m| member_descriptor(m, 1).0).collect();
+    let (retired, transport) = member_descriptor(RETIRED, 1);
+    let mut total = members.clone();
+    total.push(retired);
+    let (runtime, key, options) = crate::authenticated_fixture::runtime_with_total_set(
+        members,
+        total,
+        transport,
+        ShardIdent::masterchain(),
+        0,
+        true,
+    );
+    let nodes = runtime
+        .committee()
+        .iter()
+        .map(SimplexSessionNode::from_descriptor)
+        .collect::<Result<Vec<_>>>()
+        .unwrap();
+    SessionDescription::new_with_runtime(
+        &options,
+        runtime.session_id().clone(),
+        1,
+        &nodes,
+        key,
+        runtime.shard(),
+        SystemTime::now(),
+        None,
+        Some(&runtime),
+    )
+    .unwrap()
+    .bind_pq_session(runtime.catchain_seqno())
+    .unwrap()
+}
+
 fn description(local: usize, suites: [u16; 4]) -> SessionDescription {
     let mut nodes = Vec::new();
     let mut keys = Vec::new();
     for member in 0..4 {
-        let transport =
-            Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[0x60 + member as u8; 32])
-                .unwrap();
-        let store = ConsensusKeyStore::from_seed_for_suite(suites[member], &member_seed(member), 0)
-            .unwrap();
-        let key: PqConsensusKey = store.consensus_key().clone();
-        let descriptor = ValidatorDescr::with_pq_params(
-            UInt256::from([member as u8 + 1; 32]),
-            key,
-            WEIGHTS[member],
-            UInt256::from(*transport.id().data()),
-        );
+        let (descriptor, transport) = member_descriptor(member, suites[member]);
         nodes.push(SimplexSessionNode::from_descriptor(&descriptor).unwrap());
         keys.push(transport);
     }
@@ -701,4 +742,232 @@ fn resigned_certificate_sends_two_valid_copies_differing_in_every_signature() {
         assert_ne!(receipt["first"]["payload_sha256"], receipt["second"]["payload_sha256"]);
     }
     assert_eq!(outbox.messages.borrow().len(), 6);
+}
+
+// ---------------------------------------------------------------------------
+// A retired member sending into a session it no longer belongs to
+// ---------------------------------------------------------------------------
+
+const RETIRED: usize = 7;
+const RETIRED_CASES: [RetiredCase; 4] = [
+    RetiredCase::OldKeyVote,
+    RetiredCase::OldSessionVote,
+    RetiredCase::ClaimedMemberCertificate,
+    RetiredCase::OldSessionQuorum,
+];
+
+fn old_session() -> SessionId {
+    UInt256::from([0x3c; 32])
+}
+
+fn retired_sender(description: &SessionDescription) -> Result<RetiredSender> {
+    let members = [member_seed(1), member_seed(3), member_seed(0), member_seed(2)];
+    RetiredSender::new(description, &member_seed(RETIRED), 1, &members, old_session())
+}
+
+#[test]
+fn retired_member_traffic_is_refused_by_every_session_check() {
+    let description = observer_description();
+    assert!(description.local_validator_index().is_none());
+    let session = description.get_session_id().clone();
+    let sender = retired_sender(&description).unwrap();
+    let retired = ConsensusKeyStore::from_seed_for_suite(1, &member_seed(RETIRED), 0).unwrap();
+    let retired_key =
+        consensus_common::ValidatorIdentity::from_descriptor(&ValidatorDescr::with_pq_params(
+            UInt256::from([RETIRED as u8 + 1; 32]),
+            retired.consensus_key().clone(),
+            1,
+            UInt256::from([0x77; 32]),
+        ))
+        .unwrap();
+    let wire = description.opts().wire_profile;
+    for kind in KINDS {
+        for case in RETIRED_CASES {
+            let crafted = sender.craft(case, kind, 9, 3, wire).unwrap();
+            assert_eq!(crafted.candidate_hash.is_some(), kind != VoteKind::Skip);
+            match case {
+                RetiredCase::OldKeyVote | RetiredCase::OldSessionVote => {
+                    assert_eq!(crafted.message, "vote");
+                    let vote: rtos_api::ton::consensus::simplex::Vote =
+                        wire.deserialize_value(&crafted.bytes).unwrap();
+                    // No current member's key verifies it over this session:
+                    // a receiver that attributed it to any seat would refuse it.
+                    for index in 0..4u32 {
+                        let key = description.get_source_public_key(ValidatorIndex::new(index));
+                        assert!(
+                            !crate::utils::verify_vote_signature(&vote, &session, key),
+                            "{case:?} {kind:?} verified for member {index}"
+                        );
+                    }
+                    // It is a genuine signature of the retired key.
+                    let signed = if case == RetiredCase::OldKeyVote {
+                        session.clone()
+                    } else {
+                        old_session()
+                    };
+                    assert!(crate::utils::verify_vote_signature(&vote, &signed, &retired_key));
+                }
+                RetiredCase::ClaimedMemberCertificate | RetiredCase::OldSessionQuorum => {
+                    assert_eq!(crafted.message, "certificate");
+                    let certificate: CertificateBoxed =
+                        wire.deserialize_value(&crafted.bytes).unwrap();
+                    assert!(
+                        Certificate::<Vote>::from_tl(&certificate, &description, &session)
+                            .is_err(),
+                        "{case:?} {kind:?} was verified"
+                    );
+                    // It claims the quorum a check that skipped the defect would count.
+                    assert!(crafted.claimed_weight >= 60, "{case:?}");
+                    assert!(crafted.valid_distinct_weight < 60, "{case:?}");
+                    if case == RetiredCase::OldSessionQuorum {
+                        // A genuine quorum, but of the retired session.
+                        assert!(Certificate::<Vote>::from_tl(
+                            &certificate,
+                            &description,
+                            &old_session()
+                        )
+                        .is_ok());
+                    }
+                }
+            }
+        }
+    }
+    // The claimed seat: members 1 (30) and 2 (25) stay below 60; the retired
+    // key takes member 0's seat (20) to claim 75.
+    let claimed =
+        sender.craft(RetiredCase::ClaimedMemberCertificate, VoteKind::Finalize, 9, 3, wire).unwrap();
+    assert_eq!((claimed.claimed_weight, claimed.valid_distinct_weight), (75, 55));
+    assert_eq!(claimed.entries[2]["index"], 0);
+    assert_eq!(claimed.entries[2]["signed_by"], "retired key");
+    // Distinct forged candidates per sequence.
+    let first = sender.craft(RetiredCase::OldKeyVote, VoteKind::Notarize, 9, 1, wire).unwrap();
+    let second = sender.craft(RetiredCase::OldKeyVote, VoteKind::Notarize, 9, 2, wire).unwrap();
+    assert_ne!(first.candidate_hash, second.candidate_hash);
+}
+
+#[test]
+fn a_retired_sender_must_be_outside_the_session() {
+    // A member of the session is not retired from it.
+    assert!(retired_sender(&description(OWN, SUITES)).is_err());
+    let observer = observer_description();
+    // The retired session must be another session.
+    let members = [member_seed(0)];
+    let same = observer.get_session_id().clone();
+    assert!(RetiredSender::new(&observer, &member_seed(RETIRED), 1, &members, same).is_err());
+    // A current member's key is not a retired key.
+    assert!(RetiredSender::new(&observer, &member_seed(2), 1, &members, old_session()).is_err());
+    // Without current members' seeds only the votes can be made.
+    let lone = RetiredSender::new(&observer, &member_seed(RETIRED), 1, &[], old_session()).unwrap();
+    let wire = observer.opts().wire_profile;
+    assert!(lone.craft(RetiredCase::OldKeyVote, VoteKind::Skip, 1, 1, wire).is_ok());
+    assert!(lone.craft(RetiredCase::OldSessionVote, VoteKind::Skip, 1, 1, wire).is_ok());
+    assert!(lone.craft(RetiredCase::OldSessionQuorum, VoteKind::Skip, 1, 1, wire).is_err());
+    // Below-quorum signers are optional; the claimed seat alone may not reach
+    // the quorum, so nothing is sent.
+    assert!(lone.craft(RetiredCase::ClaimedMemberCertificate, VoteKind::Skip, 1, 1, wire).is_err());
+}
+
+fn retired_command(directory: &Directory, sequence: u64, session: &str, action: serde_json::Value) {
+    let mut seeds = vec![hex::encode(member_seed(RETIRED))];
+    seeds.extend((0..4).map(|m| hex::encode(member_seed(m))));
+    let command = serde_json::json!({"schema": 1, "sequence": sequence, "session_id": session,
+        "signer_seeds": seeds, "outsider_seed": null,
+        "old_session_id": old_session().to_hex_string(), "retired_algorithm": 1,
+        "action": action});
+    std::fs::write(directory.0.join(format!("command-{sequence:04}.json")), command.to_string())
+        .unwrap();
+}
+
+#[test]
+fn retired_member_command_runs_in_an_observer_session_and_publishes_its_receipt() {
+    let description = observer_description();
+    let session = description.get_session_id().to_hex_string();
+    let directory = Directory::new("adversary-retired-command");
+    let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+    let outbox = Recorder::default();
+    retired_command(
+        &directory,
+        1,
+        &session,
+        serde_json::json!({"retired_member":
+            {"case": "claimed_member_certificate", "vote": "finalize", "slots_ahead": 12}}),
+    );
+    run(&mut adversary, &description, &outbox);
+    run(&mut adversary, &description, &outbox);
+    assert_eq!(outbox.messages.borrow().len(), 1);
+    let receipt = directory.receipt(1).unwrap();
+    assert_eq!(receipt["action"], "retired_member");
+    assert_eq!(receipt["case"], "claimed_member_certificate");
+    assert_eq!(receipt["message"], "certificate");
+    assert_eq!(receipt["slot"], 52);
+    assert_eq!(receipt["local_index"], serde_json::Value::Null);
+    assert_eq!(receipt["old_session_id"], old_session().to_hex_string());
+    let sent = outbox.messages.borrow()[0].clone();
+    assert_eq!(receipt["payload_sha256"], hex::encode(UInt256::calc_file_hash(&sent).as_slice()));
+    retired_command(
+        &directory,
+        2,
+        &session,
+        serde_json::json!({"retired_member":
+            {"case": "old_session_vote", "vote": "skip", "slots_ahead": 3}}),
+    );
+    run(&mut adversary, &description, &outbox);
+    let receipt = directory.receipt(2).unwrap();
+    assert_eq!((receipt["message"].as_str(), receipt["slot"].as_u64()), (Some("vote"), Some(43)));
+    assert_eq!(outbox.messages.borrow().len(), 2);
+    // A member session is not where a retired member sends from: the command
+    // stops that controller.
+    let member = description_for_member();
+    let directory = Directory::new("adversary-retired-member-session");
+    let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+    retired_command(
+        &directory,
+        1,
+        &member.get_session_id().to_hex_string(),
+        serde_json::json!({"retired_member":
+            {"case": "old_key_vote", "vote": "skip", "slots_ahead": 3}}),
+    );
+    let view = SessionView { description: &member, first_non_finalized_slot: 0 };
+    assert!(adversary.tick(&view, &outbox).is_none());
+    assert!(directory.0.join("failure-0001.json").exists());
+    assert_eq!(outbox.messages.borrow().len(), 2);
+}
+
+fn description_for_member() -> SessionDescription {
+    description(OWN, SUITES)
+}
+
+#[test]
+fn retired_member_commands_are_bounded_and_complete() {
+    let parse = |text: &str| serde_json::from_str::<Command>(text);
+    let ok = r#"{"schema":1,"sequence":1,"session_id":"aa","signer_seeds":[],
+        "outsider_seed":null,"old_session_id":"bb","retired_algorithm":1,
+        "action":{"retired_member":{"case":"old_key_vote","vote":"skip","slots_ahead":AHEAD}}}"#;
+    assert!(parse(&ok.replace("AHEAD", "12")).unwrap().validate().is_ok());
+    assert!(parse(&ok.replace("AHEAD", "0")).unwrap().validate().is_err());
+    assert!(parse(&ok.replace("AHEAD", "1001")).unwrap().validate().is_err());
+    assert!(parse(&ok.replace("old_key_vote", "new_key_vote")).is_err());
+    // Missing pieces stop the controller instead of sending anything.
+    let description = observer_description();
+    let session = description.get_session_id().to_hex_string();
+    for (field, value) in [
+        ("old_session_id", serde_json::Value::Null),
+        ("retired_algorithm", serde_json::Value::Null),
+        ("signer_seeds", serde_json::json!([])),
+        ("old_session_id", serde_json::json!("abcd")),
+    ] {
+        let directory = Directory::new(&format!("adversary-retired-missing-{field}"));
+        let mut adversary = Adversary::with_control(Some(directory.0.clone()));
+        let mut command = serde_json::json!({"schema": 1, "sequence": 1, "session_id": session,
+            "signer_seeds": [hex::encode(member_seed(RETIRED))], "outsider_seed": null,
+            "old_session_id": old_session().to_hex_string(), "retired_algorithm": 1,
+            "action": {"retired_member":
+                {"case": "old_key_vote", "vote": "skip", "slots_ahead": 3}}});
+        command[field] = value.clone();
+        std::fs::write(directory.0.join("command-0001.json"), command.to_string()).unwrap();
+        let outbox = Recorder::default();
+        let view = SessionView { description: &description, first_non_finalized_slot: 0 };
+        assert!(adversary.tick(&view, &outbox).is_none(), "{field}={value}");
+        assert!(outbox.messages.borrow().is_empty());
+    }
 }
