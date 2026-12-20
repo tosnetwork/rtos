@@ -105,11 +105,13 @@ pub enum CompressionAlgorithm {
 const K_DECOMPRESSED_SIZE: usize = 4;
 
 /// Maximum number of nodes (tvm cells) accepted by the ImprovedStructureLZ4 (de)compressor.
-/// The format is dense (down to ~1 byte per node), so a 16 MiB decompressed
-/// payload could otherwise encode up to ~16M nodes and trigger multi-GB
-/// pre-allocations on the receiver. Real TOS blocks fit comfortably below this
-/// limit even at maximum cell density.
-const MAX_IMPROVED_NODE_COUNT: usize = 500_000;
+/// Equal to the reference decompressor's node limit (1 << 20): a payload the
+/// reference node accepts must not be refused here, or the two clients would
+/// disagree on a valid candidate. The format is dense (down to ~1 byte per
+/// node), so without a cap a 16 MiB decompressed payload could encode ~16M
+/// nodes and trigger multi-GB pre-allocations; the node count is also bounded
+/// by the decompressed size, as in the reference.
+const MAX_IMPROVED_NODE_COUNT: usize = 1 << 20;
 
 /// Decompresses BOC data using the algorithm specified in the first byte.
 ///
