@@ -180,3 +180,7 @@ mod block_schema_tests;
 #[cfg(test)]
 #[path = "tests/test_offline_account_blocks.rs"]
 mod account_blocks_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_descr_records.rs"]
+mod descr_records_tests;

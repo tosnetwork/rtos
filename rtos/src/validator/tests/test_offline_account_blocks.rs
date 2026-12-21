@@ -34,7 +34,7 @@ const UNLIMITED: usize = 1 << 30;
 /// Bits of an AccountBlock before its transactions: tag and address.
 const ACCOUNT_BLOCK_HEAD_BITS: usize = 4 + 256;
 
-fn family_rows(family: &str) -> (Vec<Value>, Map<String, Value>) {
+pub(super) fn family_rows(family: &str) -> (Vec<Value>, Map<String, Value>) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURES);
     let rows = fs::read_to_string(dir.join(format!("{family}.jsonl")))
         .unwrap()
@@ -52,7 +52,7 @@ fn family_rows(family: &str) -> (Vec<Value>, Map<String, Value>) {
     (rows, blobs)
 }
 
-fn resolve(value: &Value, blobs: &Map<String, Value>) -> Value {
+pub(super) fn resolve(value: &Value, blobs: &Map<String, Value>) -> Value {
     match value {
         Value::Object(object) if object.len() == 1 && object.contains_key("blob") => {
             blobs[object["blob"].as_str().unwrap()].clone()
@@ -66,18 +66,18 @@ fn resolve(value: &Value, blobs: &Map<String, Value>) -> Value {
 }
 
 /// The context of an accepted native candidate.
-fn source_context(family: &str, fixture: &str) -> Value {
+pub(super) fn source_context(family: &str, fixture: &str) -> Value {
     let (rows, blobs) = family_rows(family);
     let row = rows.into_iter().find(|row| row["metadata"]["fixture_id"] == fixture).unwrap();
     assert_eq!(row["effects"]["outcome"], "accepted", "{family}/{fixture}");
     resolve(&row["context"], &blobs)
 }
 
-fn block_of(context: &Value) -> Cell {
+pub(super) fn block_of(context: &Value) -> Cell {
     read_single_root_boc(base64_decode(context["block"].as_str().unwrap()).unwrap()).unwrap()
 }
 
-fn with_child(cell: &Cell, index: usize, child: Cell) -> Cell {
+pub(super) fn with_child(cell: &Cell, index: usize, child: Cell) -> Cell {
     let mut builder = BuilderData::from_cell(cell).unwrap();
     builder.replace_reference_cell(index, child);
     builder.into_cell().unwrap()
@@ -407,7 +407,7 @@ fn mutant_context(mutant: &Mutant) -> (Cell, Value) {
 }
 
 /// The block of every accepted fixture of every validate family.
-fn accepted_blocks() -> Vec<(String, Cell)> {
+pub(super) fn accepted_blocks() -> Vec<(String, Cell)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURES);
     let mut names = fs::read_dir(&dir)
         .unwrap()
@@ -528,7 +528,7 @@ fn write_account_blocks_fixtures() {
     fs::write(std::env::var("ACCOUNT_BLOCKS_CONTEXTS").unwrap(), contexts).unwrap();
 }
 
-async fn rejection(request: super::Request) -> String {
+pub(super) async fn rejection(request: super::Request) -> String {
     match run(request).await.unwrap() {
         Outcome::Accepted(_) => panic!("candidate accepted"),
         Outcome::Failed(e) => {
