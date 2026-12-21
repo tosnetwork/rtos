@@ -144,7 +144,7 @@ fn shared_subtree(m: usize, forks: usize, value: &Cell) -> Cell {
     if forks == 0 {
         // hml_same$11 v:Bit n:(#<= m)
         let width = (usize::BITS - m.leading_zeros()) as usize;
-        return cell(None, &[(0b11, 2), (0, 1), (m as u64, width)], &[value.clone()]);
+        return cell(None, &[(0b11, 2), (0, 1), (m as u64, width)], std::slice::from_ref(value));
     }
     let child = shared_subtree(m - 1, forks - 1, value);
     // hml_short$0 with an empty label, then the fork.
@@ -333,7 +333,7 @@ pub(super) fn cases() -> Vec<(&'static str, Vec<Cell>)> {
     };
     vec![
         ("ced_trailing_bit", vec![ced_with(&[(0, 1)], &[])]),
-        ("ced_reference", vec![ced_with(&[], &[leaf.clone()])]),
+        ("ced_reference", vec![ced_with(&[], std::slice::from_ref(&leaf))]),
         (
             "ced_short",
             vec![cell(Some(CONSENSUS_EXTRA_DATA), &[(flags, 32), (utime_ms >> 1, 63)], &[])],
@@ -346,15 +346,21 @@ pub(super) fn cases() -> Vec<(&'static str, Vec<Cell>)> {
             ],
         ),
         ("short_datum_ignored", with(vec![cell(None, &[(0x638e, 16)], &[])])),
-        ("unknown_tag_ignored", with(vec![cell(Some(0x01020304), &[(7, 8)], &[leaf.clone()])])),
-        ("asdp_valid", with(vec![asdp(&[], &[proof.clone()])])),
-        ("asdp_trailing_bit", with(vec![asdp(&[(1, 1)], &[proof.clone()])])),
+        (
+            "unknown_tag_ignored",
+            with(vec![cell(Some(0x01020304), &[(7, 8)], std::slice::from_ref(&leaf))]),
+        ),
+        ("asdp_valid", with(vec![asdp(&[], std::slice::from_ref(&proof))])),
+        ("asdp_trailing_bit", with(vec![asdp(&[(1, 1)], std::slice::from_ref(&proof))])),
         ("asdp_two_references", with(vec![asdp(&[], &[proof.clone(), leaf.clone()])])),
         ("asdp_no_reference", with(vec![asdp(&[], &[])])),
-        ("asdp_ordinary_reference", with(vec![asdp(&[], &[tree.clone()])])),
+        ("asdp_ordinary_reference", with(vec![asdp(&[], std::slice::from_ref(&tree))])),
         (
             "asdp_duplicate",
-            with(vec![asdp(&[], &[proof.clone()]), asdp(&[], &[proof_pruned.clone()])]),
+            with(vec![
+                asdp(&[], std::slice::from_ref(&proof)),
+                asdp(&[], std::slice::from_ref(&proof_pruned)),
+            ]),
         ),
         ("merkle_proof_other", with(vec![proof.clone()])),
         ("merkle_proof_duplicate", with(vec![proof.clone(), proof_pruned.clone()])),
@@ -364,7 +370,7 @@ pub(super) fn cases() -> Vec<(&'static str, Vec<Cell>)> {
         ("tbds_twice", with(vec![tbds_empty.clone(), tbds_one])),
         (
             "tbds_trailing_reference",
-            with(vec![cell(Some(TOP_BLOCK_DESCR_SET), &[(0, 1)], &[leaf.clone()])]),
+            with(vec![cell(Some(TOP_BLOCK_DESCR_SET), &[(0, 1)], std::slice::from_ref(&leaf))]),
         ),
         ("tbds_trailing_bit", with(vec![cell(Some(TOP_BLOCK_DESCR_SET), &[(0, 2)], &[])])),
         ("tbds_zero_links", with(vec![descriptor_set("zero_links")])),
