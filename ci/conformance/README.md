@@ -152,6 +152,17 @@ generated-constraint violations. `descr_record_budget_reference.py` takes
 `block_*.boc` files and prints the native verdict and visit count of that pass;
 `block/examples/block_schema_pass.rs` prints the Rust ones in the same shape.
 
+The `native-account-blocks-aug-mutants` family pins the handwritten
+ShardAccountBlocks pass the native validator runs after its descriptor
+checks: every AccountBlock leaf must carry its transactions total, every
+transaction leaf the transaction's total fees and every fork, at both levels,
+the sum of its children, within 10,000,000 visits. Its rows break one of these
+relations in real candidates (two sibling leaves swapped, fork and leaf sums
+off by one, an extra currency at the account level). For blocks, and for
+`accounts_*.boc` dictionaries, `descr_record_budget_reference.py` also prints
+that pass's verdict and visits under `account_blocks`; the ignored test
+`print_account_blocks_passes` prints the Rust ones in the same shape.
+
 The suite contains 269116 fixture rows in 287 files across all 11 harnesses,
 including local regressions (179323 VM rows). The shared and local sets each
 contain an identical 7417-row `vm-dict-depth` family; these repeated rows are not

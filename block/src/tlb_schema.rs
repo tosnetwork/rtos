@@ -273,6 +273,27 @@ fn shard_ident(slice: &mut SliceData, profile: TlbProfile) -> bool {
     };
     workchain != 0x8000_0000 && prefix & ((1u64 << (63 - bits)) - 1) == 0
 }
+/// A `SplitMergeInfo`. The handwritten validator also requires the current
+/// prefix length below the split depth, and the two addresses to differ in
+/// exactly the bit at the current prefix length.
+fn split_merge_info(slice: &mut SliceData, profile: TlbProfile) -> bool {
+    let (Some(prefix_len), Some(split_depth)) = (uint(slice, 6), uint(slice, 6)) else {
+        return false;
+    };
+    let (Ok(this_addr), Ok(sibling_addr)) = (slice.get_next_bytes(32), slice.get_next_bytes(32))
+    else {
+        return false;
+    };
+    if profile == TlbProfile::Generated {
+        return true;
+    }
+    let bit = prefix_len as usize;
+    prefix_len < split_depth
+        && this_addr.iter().zip(&sibling_addr).enumerate().all(|(index, (this, sibling))| {
+            let flip = if index == bit / 8 { 0x80u8 >> (bit % 8) } else { 0 };
+            *this == sibling ^ flip
+        })
+}
 fn intermediate_address(slice: &mut SliceData) -> bool {
     match bool_bit(slice) {
         Some(false) => matches!(uint(slice, 7), Some(bits) if bits <= 96),
@@ -701,20 +722,22 @@ impl Walker {
                     && skip(slice, 2)
             }
             Some(4) => {
-                skip(slice, 524)
+                split_merge_info(slice, profile)
                     && maybe(slice, |s| storage_phase(s, profile))
                     && self.compute_phase(slice, profile)
                     && self.maybe_ref(slice, Node::Typed(ActionPhase, profile))
                     && skip(slice, 2)
             }
             Some(5) => {
-                skip(slice, 524)
+                split_merge_info(slice, profile)
                     && self.push_ref(slice, Node::Typed(Transaction, profile))
                     && skip(slice, 1)
             }
-            Some(6) => skip(slice, 524) && storage_phase(slice, profile) && skip(slice, 1),
+            Some(6) => {
+                split_merge_info(slice, profile) && storage_phase(slice, profile) && skip(slice, 1)
+            }
             Some(7) => {
-                skip(slice, 524)
+                split_merge_info(slice, profile)
                     && self.push_ref(slice, Node::Typed(Transaction, profile))
                     && maybe(slice, |s| storage_phase(s, profile))
                     && maybe(slice, |s| self.credit_phase(s, profile))

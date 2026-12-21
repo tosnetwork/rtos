@@ -1,0 +1,14 @@
+{
+  "reference_commit": "36126bf18bffe93ff892749833298bb172984bf2",
+  "reference_build": "/tos/build/mixed-36126bf18-operator (clean 36126bf18, operator flags)",
+  "filler": {
+    "command": "ACCOUNT_BLOCKS_FIXTURES=DIR ACCOUNT_BLOCKS_CONTEXTS=CONTEXTS.jsonl cargo test --release -p rtos --lib -- --ignored --exact validator::offline::account_blocks_tests::write_account_blocks_fixtures, then the shared runner create --harness validate --family native-account-blocks-aug-mutants --source authored",
+    "source": "rtos/src/validator/tests/test_offline_account_blocks.rs",
+    "contexts_sha256": "1b154e9d56fbf3c28bddd86483504caf8e404e7943740919d6235f06695c1648"
+  },
+  "source_fixtures": ["native-critical-cp5-three-wins/mc-16", "native-roundtrip/mc-16"],
+  "scope": "Accepted native masterchain candidates with their ShardAccountBlocks changed; the previous states, collated data and every other context field are the captured native inputs, the block id is recomputed, and the clean reference validator fills each effect. Every block passes the whole-block schema pass; the reference then runs its handwritten pass, block::tlb::t_ShardAccountBlocks.validate_ref(10000000, extra.account_blocks), and refuses each row as ShardAccountBlocks of the new block failed to pass handwritten validity tests (reason account_update_invalid). Rows: the extras of two sibling AccountBlock leaves swapped in each source (fork sums and total unchanged); the root fork one more than the sum of its children; an AccountBlock leaf one more than its transactions total; the only transaction leaf of an AccountBlock one more than the transaction's total fees; the root fork of an AccountBlock's transactions one more than its children; an AccountBlock leaf with an extra currency its transactions do not hold. Outside the swaps, the forks above the changed node and the dictionary total follow the change, so only the named relation is broken.",
+  "native_probe": "ci/conformance/descr_record_budget_reference.py block mode (account_blocks field) on the same blocks: /datax/rtos-conformance/2026-12-21-lane-bo/native-probe-r1 and native-probe-r2",
+  "before": "Without the ShardAccountBlocks pass (red control in /datax/rtos-conformance/2026-12-21-lane-bo/red-control) every row is accepted.",
+  "limits": "Masterchain candidates only; workchain account blocks are covered by the real-block agreement runs (1,964 accepted blocks with equal visit counts)."
+}

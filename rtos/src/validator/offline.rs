@@ -178,6 +178,10 @@ mod first_merge_tests;
 mod block_schema_tests;
 
 #[cfg(test)]
+#[path = "tests/test_offline_account_blocks.rs"]
+mod account_blocks_tests;
+
+#[cfg(test)]
 #[path = "tests/test_offline_collated_data.rs"]
 mod collated_data_tests;
 
