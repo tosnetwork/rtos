@@ -80,8 +80,11 @@ fn var32(bytes: &[u8]) -> BuilderData {
 /// The serialization of `value` with extra currency 7 set to raw bytes.
 fn with_extra(value: &CurrencyCollection, raw: &[u8]) -> BuilderData {
     let mut dict = value.other.clone().inner();
-    dict.set_builder(SliceData::load_builder(7u32.write_to_new_cell().unwrap()).unwrap(), &var32(raw))
-        .unwrap();
+    dict.set_builder(
+        SliceData::load_builder(7u32.write_to_new_cell().unwrap()).unwrap(),
+        &var32(raw),
+    )
+    .unwrap();
     let mut b = BuilderData::new();
     value.coins.write_to(&mut b).unwrap();
     dict.write_hashmap_data(&mut b).unwrap();
@@ -218,7 +221,10 @@ fn blocks() -> Vec<(&'static str, Cell)> {
     let block = source_block();
     let prev = Block::construct_from_cell(block.clone()).unwrap().read_info().unwrap().seq_no() - 1;
     vec![
-        ("total_balance_zero_extra", with_new_state(&block, |root| header_currency(root, false, &[]))),
+        (
+            "total_balance_zero_extra",
+            with_new_state(&block, |root| header_currency(root, false, &[])),
+        ),
         (
             "total_validator_fees_zero_extra",
             with_new_state(&block, |root| header_currency(root, true, &[])),
@@ -232,7 +238,10 @@ fn blocks() -> Vec<(&'static str, Cell)> {
             "global_balance_leading_zero_byte",
             with_new_state(&block, |root| global_balance(root, &[0, 1])),
         ),
-        ("prev_blocks_leaf_trailing_bit", with_new_state(&block, |root| prev_blocks_leaf(root, prev))),
+        (
+            "prev_blocks_leaf_trailing_bit",
+            with_new_state(&block, |root| prev_blocks_leaf(root, prev)),
+        ),
     ]
 }
 
@@ -287,17 +296,17 @@ fn expected_refusal(name: &str) -> &'static str {
 async fn new_state_value_verdicts_match_the_reference() {
     let rows = family_contexts(MUTANTS);
     assert_eq!(rows.len(), blocks().len());
+    let mut differences = vec![];
     for (id, effects, request) in rows {
         let name = id.rsplit(':').next().unwrap();
         assert_eq!(effects["outcome"], "rejected", "{id}");
         match run(request).await.unwrap() {
-            Outcome::Accepted(_) => panic!("{id} accepted"),
-            Outcome::Failed(e) => {
-                let message = e.to_string();
-                assert!(message.contains(expected_refusal(name)), "{id}: {message}");
-            }
+            Outcome::Accepted(_) => differences.push(format!("{id}: accepted")),
+            Outcome::Failed(e) if e.to_string().contains(expected_refusal(name)) => {}
+            Outcome::Failed(e) => differences.push(format!("{id}: refused: {e}")),
         }
     }
+    assert!(differences.is_empty(), "differences from the reference:\n{}", differences.join("\n"));
 }
 
 #[test]

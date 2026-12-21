@@ -133,7 +133,10 @@ fn config(params: &[(u32, Cell)]) -> ConfigParams {
     for (index, cell) in params {
         config
             .config_params
-            .setref(SliceData::load_builder(index.write_to_new_cell().unwrap()).unwrap(), cell.clone())
+            .setref(
+                SliceData::load_builder(index.write_to_new_cell().unwrap()).unwrap(),
+                cell.clone(),
+            )
             .unwrap();
     }
     config

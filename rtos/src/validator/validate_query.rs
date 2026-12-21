@@ -42,13 +42,13 @@ use crate::{
 use adnl::common::add_unbound_object_to_map_with_update;
 #[cfg(test)]
 use rtos_block::{base64_encode, write_boc, UsageTree};
-use rtos_block::config_param_schema::{tlb_type_is_valid, TlbProfile, TlbType};
 use rtos_block::{
+    config_param_schema::{tlb_type_is_valid, TlbProfile, TlbType},
     fail, read_boc, Account, AccountBlock, AccountDispatchQueue, AccountId, AccountIdPrefixFull,
-    AccountStatus, AddSub, Augmentation, ExtraCurrencyEncoding, Block, BlockCreateStats,
-    BlockExtra, BlockIdExt, BlockInfo, BlockLimits, Cell, CellType, Coins,
-    ConfigParamEnum, ConfigParams, ConsensusExtraData, Counters, CreatorStats, CurrencyCollection,
-    DepthBalanceInfo, Deserializable, EnqueuedMsg, ExceptionCode, FundamentalSmcAddresses,
+    AccountStatus, AddSub, Augmentation, Block, BlockCreateStats, BlockExtra, BlockIdExt,
+    BlockInfo, BlockLimits, Cell, CellType, Coins, ConfigParamEnum, ConfigParams,
+    ConsensusExtraData, Counters, CreatorStats, CurrencyCollection, DepthBalanceInfo,
+    Deserializable, EnqueuedMsg, ExceptionCode, ExtraCurrencyEncoding, FundamentalSmcAddresses,
     GlobalCapabilities, HashmapAugType, HashmapType, InMsg, InMsgDescr, InternalMessageHeader,
     KeyExtBlkRef, KeyMaxLt, LibDescr, Libraries, McBlockExtra, McShardRecord, McStateExtra,
     MerkleProof, MerkleUpdate, Message, MsgAddressInt, MsgEnvelope, MsgMetadata, OutMsg,
@@ -851,7 +851,8 @@ impl ValidateQuery {
                     let datum = SliceData::load_cell_ref(croot)?;
                     // The reference classifies a datum by its first 32 bits
                     // and ignores one that is too short to hold a tag.
-                    let tag = if datum.remaining_bits() >= 32 { datum.get_int(32).ok() } else { None };
+                    let tag =
+                        if datum.remaining_bits() >= 32 { datum.get_int(32).ok() } else { None };
                     match tag {
                         Some(TOP_BLOCK_DESCR_SET_TAG) => {
                             log::debug!(
@@ -2900,8 +2901,7 @@ impl ValidateQuery {
         };
         to_mint_config
             .iterate_with_keys(|curr_id: u32, amount| {
-                let amount2 =
-                    global_balance.get_other(curr_id)?.unwrap_or_default();
+                let amount2 = global_balance.get_other(curr_id)?.unwrap_or_default();
                 if amount > amount2 {
                     let mut delta = amount.clone();
                     delta.sub(&amount2)?;

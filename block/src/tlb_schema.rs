@@ -314,7 +314,8 @@ fn proof_chain(walker: &mut Walker, slice: &mut SliceData, len: u8) -> bool {
     };
     slice.checked_drain_reference().is_ok()
         && (rest == 0
-            || walker.push_ref(slice, Node::Typed(TlbType::ProofChain(rest), TlbProfile::Generated)))
+            || walker
+                .push_ref(slice, Node::Typed(TlbType::ProofChain(rest), TlbProfile::Generated)))
 }
 fn intermediate_address(slice: &mut SliceData) -> bool {
     match bool_bit(slice) {

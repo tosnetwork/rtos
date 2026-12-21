@@ -14,10 +14,10 @@ use super::{
     Outcome,
 };
 use rtos_block::{
+    base64_decode, base64_encode,
     config_param_schema::{tlb_type_pass, TlbProfile, TlbType},
-    base64_decode, base64_encode, read_boc, write_boc, write_boc_multi, BuilderData, Cell,
-    ConsensusExtraData, Deserializable, HashmapE, HashmapType, IBitstring, MerkleProof,
-    Serializable, SliceData,
+    read_boc, write_boc, write_boc_multi, BuilderData, Cell, ConsensusExtraData, Deserializable,
+    HashmapE, HashmapType, IBitstring, MerkleProof, Serializable, SliceData,
 };
 use serde_json::json;
 use std::{fs, path::PathBuf};
@@ -161,11 +161,8 @@ fn shared_set(quarters: [Shape; 4]) -> Cell {
         shared_subtree(94, forks, &descr)
     };
     let fork = |left: Shape, right: Shape| cell(None, &[(0, 2)], &[quarter(left), quarter(right)]);
-    let root = cell(
-        None,
-        &[(0, 2)],
-        &[fork(quarters[0], quarters[1]), fork(quarters[2], quarters[3])],
-    );
+    let root =
+        cell(None, &[(0, 2)], &[fork(quarters[0], quarters[1]), fork(quarters[2], quarters[3])]);
     cell(Some(TOP_BLOCK_DESCR_SET), &[(1, 1)], &[root])
 }
 
@@ -270,7 +267,8 @@ const NATIVE_DESCRIPTOR_SETS: &[(&str, bool, u32)] = &[
 fn descriptor_set_walk_matches_the_reference() {
     let sets = descriptor_sets();
     assert_eq!(sets.len(), NATIVE_DESCRIPTOR_SETS.len());
-    for ((name, root), (native_name, accepted, visits)) in sets.into_iter().zip(NATIVE_DESCRIPTOR_SETS)
+    for ((name, root), (native_name, accepted, visits)) in
+        sets.into_iter().zip(NATIVE_DESCRIPTOR_SETS)
     {
         assert_eq!(name, *native_name);
         let budgeted =
@@ -303,9 +301,8 @@ pub(super) fn cases() -> Vec<(&'static str, Vec<Cell>)> {
     let leaf = cell(None, &[(0xabcd, 16)], &[]);
     let tree = cell(None, &[(1, 8)], &[leaf.clone(), cell(None, &[(2, 8)], &[])]);
     let (proof, proof_pruned) = proofs(&tree);
-    let asdp = |bits: &[(u64, usize)], refs: &[Cell]| {
-        cell(Some(ACCOUNT_STORAGE_DICT_PROOF), bits, refs)
-    };
+    let asdp =
+        |bits: &[(u64, usize)], refs: &[Cell]| cell(Some(ACCOUNT_STORAGE_DICT_PROOF), bits, refs);
     let block = source_block();
     let block_proof = MerkleProof::create(&block, |_| true).unwrap().serialize().unwrap();
     let tbds_empty = cell(Some(TOP_BLOCK_DESCR_SET), &[(0, 1)], &[]);
@@ -318,10 +315,16 @@ pub(super) fn cases() -> Vec<(&'static str, Vec<Cell>)> {
     vec![
         ("ced_trailing_bit", vec![ced_with(&[(0, 1)], &[])]),
         ("ced_reference", vec![ced_with(&[], &[leaf.clone()])]),
-        ("ced_short", vec![cell(Some(CONSENSUS_EXTRA_DATA), &[(flags, 32), (utime_ms >> 1, 63)], &[])]),
+        (
+            "ced_short",
+            vec![cell(Some(CONSENSUS_EXTRA_DATA), &[(flags, 32), (utime_ms >> 1, 63)], &[])],
+        ),
         (
             "ced_duplicate",
-            vec![ced.clone(), cell(Some(CONSENSUS_EXTRA_DATA), &[(flags, 32), (utime_ms + 1, 64)], &[])],
+            vec![
+                ced.clone(),
+                cell(Some(CONSENSUS_EXTRA_DATA), &[(flags, 32), (utime_ms + 1, 64)], &[]),
+            ],
         ),
         ("short_datum_ignored", with(vec![cell(None, &[(0x638e, 16)], &[])])),
         ("unknown_tag_ignored", with(vec![cell(Some(0x01020304), &[(7, 8)], &[leaf.clone()])])),
@@ -419,18 +422,18 @@ fn expected_refusal(name: &str) -> Option<&'static str> {
 async fn collated_data_verdicts_match_the_reference() {
     let rows = family_contexts(MUTANTS);
     assert_eq!(rows.len(), cases().len());
+    let mut differences = vec![];
     for (id, effects, request) in rows {
         let name = id.rsplit(':').next().unwrap();
-        let outcome = run(request).await.unwrap();
-        match (expected_refusal(name), outcome) {
-            (None, Outcome::Accepted(_)) => assert_eq!(effects["outcome"], "accepted", "{id}"),
-            (Some(reason), Outcome::Failed(e)) => {
-                assert_eq!(effects["outcome"], "rejected", "{id}");
-                let message = e.to_string();
-                assert!(message.contains(reason), "{id}: {message}");
-            }
-            (expected, Outcome::Accepted(_)) => panic!("{id} accepted, expected {expected:?}"),
-            (expected, Outcome::Failed(e)) => panic!("{id} refused ({e}), expected {expected:?}"),
+        let expected = expected_refusal(name);
+        let native = if expected.is_some() { "rejected" } else { "accepted" };
+        assert_eq!(effects["outcome"], native, "{id}");
+        match (expected, run(request).await.unwrap()) {
+            (None, Outcome::Accepted(_)) => {}
+            (Some(reason), Outcome::Failed(e)) if e.to_string().contains(reason) => {}
+            (_, Outcome::Accepted(_)) => differences.push(format!("{id}: accepted")),
+            (_, Outcome::Failed(e)) => differences.push(format!("{id}: refused: {e}")),
         }
     }
+    assert!(differences.is_empty(), "differences from the reference:\n{}", differences.join("\n"));
 }
