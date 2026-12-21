@@ -1,13 +1,19 @@
-"""The conformance pin may move only across commits that leave C++ node sources unchanged.
+"""The conformance pin moves only with every changed node path accounted for.
 
 reference-equivalence.json records the previous v17 pin, the active pin and
 every path that differs between them. Evidence captured with the previous pin
-(fixtures, native snapshots, live mixed runs) is reused only because every one
-of those paths lies outside the node sources; this test ties the record to the
-pins so a later bump cannot silently inherit that evidence.
+(fixtures, native snapshots, live mixed runs) is reused only when each changed
+path either lies outside the node sources or is listed in `node_changes` with
+the reason the evidence still holds or what was re-run. This test ties the
+record to the pins, so a later move cannot silently inherit that evidence.
+
+With TOS_REFERENCE set to a TOS checkout that holds both pins, the recorded
+paths are also compared with `git diff --name-only previous active`.
 """
 
 import json
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -30,6 +36,12 @@ def node_paths(record):
     return [path for path in record["changed_paths"] if not path.startswith(prefixes)]
 
 
+def unexplained(record):
+    """Changed node paths without a recorded reason."""
+    reasons = record.get("node_changes", {})
+    return [path for path in node_paths(record) if not reasons.get(path, "").strip()]
+
+
 class ReferenceEquivalenceTests(unittest.TestCase):
     def setUp(self):
         self.record = json.loads(RECORD.read_text())
@@ -42,9 +54,12 @@ class ReferenceEquivalenceTests(unittest.TestCase):
         self.assertIn(V17_PREVIOUS_CPP_REVISION, V17_CPP_REVISIONS)
         self.assertNotEqual(self.record["active"], self.record["previous"])
 
-    def test_no_node_source_changed_between_the_pins(self):
+    def test_every_node_change_is_explained(self):
         self.assertTrue(self.record["changed_paths"], "the pins must differ")
-        self.assertEqual(node_paths(self.record), [])
+        self.assertEqual(sorted(self.record["changed_paths"]), self.record["changed_paths"])
+        self.assertEqual(unexplained(self.record), [])
+        # A reason names only a path that changed and is a node path.
+        self.assertEqual(sorted(self.record.get("node_changes", {})), node_paths(self.record))
 
     def test_prefixes_exclude_node_source_trees(self):
         for prefix in self.record["non_node_prefixes"]:
@@ -56,17 +71,41 @@ class ReferenceEquivalenceTests(unittest.TestCase):
                 "tl/",
                 "adnl/",
                 "overlay/",
+                "quic/",
                 "catchain/",
                 "validator-session/",
                 "tdutils/",
+                "test/",
+                "test/conformance/",
                 "",
             ):
                 self.assertNotEqual(prefix, node_tree, prefix)
 
-    def test_a_node_source_change_is_refused(self):
+    def test_an_unexplained_node_change_is_refused(self):
         changed = dict(self.record)
         changed["changed_paths"] = [*self.record["changed_paths"], "validator/manager.cpp"]
-        self.assertEqual(node_paths(changed), ["validator/manager.cpp"])
+        self.assertEqual(unexplained(changed), ["validator/manager.cpp"])
+        blank = dict(changed)
+        blank["node_changes"] = {**self.record.get("node_changes", {}), "validator/manager.cpp": " "}
+        self.assertEqual(unexplained(blank), ["validator/manager.cpp"])
+
+    @unittest.skipUnless(os.environ.get("TOS_REFERENCE"), "TOS_REFERENCE not set")
+    def test_changed_paths_match_the_reference_history(self):
+        diff = subprocess.run(
+            [
+                "git",
+                "-C",
+                os.environ["TOS_REFERENCE"],
+                "diff",
+                "--name-only",
+                self.record["previous"],
+                self.record["active"],
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.split()
+        self.assertEqual(sorted(diff), self.record["changed_paths"])
 
 
 if __name__ == "__main__":

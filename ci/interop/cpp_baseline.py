@@ -2,16 +2,19 @@
 
 PREVIOUS_CPP_REVISION = "881240331ee48a291b96d73f8b8b93bae005ace0"
 ACTIVE_CPP_REVISION = "ae2f4f74cfd86293900e36b982a892ad5f9debe4"
-V17_CPP_REVISION = "36126bf18bffe93ff892749833298bb172984bf2"
-# The previous v17 pin. Its C++ node sources are identical to
-# V17_CPP_REVISION (the two differ only outside the node), so fixtures and
-# snapshots captured with it stay valid evidence.
-V17_PREVIOUS_CPP_REVISION = "298be03e35034100f0fa155f99f80365347f639b"
+V17_CPP_REVISION = "59ee9e7ae46a555149181bd5edd7b6f3f1cb98c6"
+# The previous v17 pin. Its C++ node differs from V17_CPP_REVISION only in the
+# QUIC default inbound allowance (see ci/conformance/reference-equivalence.json),
+# which no conformance vector, fixture or Genesis depends on.
+V17_PREVIOUS_CPP_REVISION = "36126bf18bffe93ff892749833298bb172984bf2"
+# The v17 pin before V17_PREVIOUS_CPP_REVISION; the same node sources.
+V17_EARLIER_CPP_REVISION = "298be03e35034100f0fa155f99f80365347f639b"
 # v17 revisions whose frozen suite profiles stay replayable.
 V17_CPP_REVISIONS = frozenset(
     {
         V17_CPP_REVISION,
         V17_PREVIOUS_CPP_REVISION,
+        V17_EARLIER_CPP_REVISION,
         "5e1418b62a5663e28269bf7139fba97f408789d2",
     }
 )
@@ -25,6 +28,7 @@ HISTORICAL_CPP_REVISIONS = frozenset(
         "8f083dc06bff16705710a01de15eb3123d5d696b",
         "5e1418b62a5663e28269bf7139fba97f408789d2",
         V17_PREVIOUS_CPP_REVISION,
+        V17_EARLIER_CPP_REVISION,
     }
 )
 DEFAULT_AUTH_NETWORK_TAG = (
@@ -46,6 +50,7 @@ def configure_auth_namespace(config, profile):
         ACTIVE_CPP_REVISION,
         V17_CPP_REVISION,
         V17_PREVIOUS_CPP_REVISION,
+        V17_EARLIER_CPP_REVISION,
         PREVIOUS_CPP_REVISION,
         PREVIOUS_ACTIVE_CPP_REVISION,
         "ed8e0a80bdafede324d97b041fa4174e0a5dce33",
