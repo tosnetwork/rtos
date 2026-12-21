@@ -8,8 +8,10 @@
 //! durable, a conflicting decision is never signed, a write that is only late
 //! poisons nothing, and a write storage reports as failed poisons the
 //! coordinator as before.
-use super::signer_fault_tests::{assert_signs, finalize, held, open, skip, Held};
-use super::*;
+use super::{
+    signer_fault_tests::{assert_signs, finalize, held, open, skip, Held},
+    *,
+};
 use crate::{authenticated_fixture::TestDirectory, simplex_state::NotarizeVote};
 use consensus_common::{StorageAsyncResult, StorageAsyncResultPtr};
 use std::sync::{
@@ -171,10 +173,17 @@ impl Fixture {
     }
 }
 fn notarize(slot: u32) -> Vote {
-    Vote::Notarize(NotarizeVote { slot: SlotIndex::new(slot), block_hash: UInt256::from([0x4d; 32]) })
+    Vote::Notarize(NotarizeVote {
+        slot: SlotIndex::new(slot),
+        block_hash: UInt256::from([0x4d; 32]),
+    })
 }
 /// Drop `coordinator` and open the journal again.
-fn reopen(held: &Held, db: &SimplexDbPtr, coordinator: Arc<SigningCoordinator>) -> Arc<SigningCoordinator> {
+fn reopen(
+    held: &Held,
+    db: &SimplexDbPtr,
+    coordinator: Arc<SigningCoordinator>,
+) -> Arc<SigningCoordinator> {
     drop(coordinator);
     open(held, db).unwrap()
 }

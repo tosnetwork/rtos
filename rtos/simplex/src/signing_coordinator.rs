@@ -1418,8 +1418,11 @@ impl SigningCoordinator {
             let persisted = self.write(k.clone(), encoded_intent);
             intent_elapsed = phase_started.elapsed();
             if let Written::Pending(result) = persisted? {
-                state.pending =
-                    Some(PendingWrite { slot_key: slot_key.clone(), record: record.clone(), result });
+                state.pending = Some(PendingWrite {
+                    slot_key: slot_key.clone(),
+                    record: record.clone(),
+                    result,
+                });
                 deferred = true;
                 fail!("signing journal intent write still pending; not signing");
             }
