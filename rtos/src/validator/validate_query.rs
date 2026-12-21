@@ -133,6 +133,33 @@ fn enqueued_msg_is_valid(enq: &EnqueuedMsg, handwritten: bool) -> Result<bool> {
     Ok(tlb_slice_pass(TlbType::EnqueuedMsg, profile, slice, DEFAULT_VISIT_BUDGET, true).accepted)
 }
 
+/// The reference's `tlb ShardAccount.validate_csr(10000)` of a new account
+/// state.
+fn new_account_is_valid(state: &ShardAccount) -> Result<bool> {
+    let slice = SliceData::load_cell(state.serialize()?)?;
+    let profile = TlbProfile::Handwritten;
+    let pass =
+        tlb_slice_pass(TlbType::ShardAccount, profile, slice, SHARD_ACCOUNT_VISIT_BUDGET, true);
+    Ok(pass.accepted)
+}
+
+/// The reference's `gen AccountBlock.validate_upto(1000000)`. The
+/// handwritten check with the same budget never charges more visits, and
+/// its other rules are those of the whole ShardAccountBlocks pass.
+fn account_block_is_valid(block: &AccountBlock) -> Result<bool> {
+    let slice = SliceData::load_cell(block.serialize()?)?;
+    let profile = TlbProfile::Generated;
+    let pass =
+        tlb_slice_pass(TlbType::AccountBlock, profile, slice, ACCOUNT_BLOCK_VISIT_BUDGET, false);
+    Ok(pass.accepted)
+}
+
+/// The reference's `gen MsgEnvelope.validate_ref` of a dispatch queue entry.
+fn dispatch_envelope_is_valid(enq: &EnqueuedMsg) -> bool {
+    let envelope = enq.envelope_cell();
+    tlb_type_is_valid(TlbType::MsgEnvelope, TlbProfile::Generated, envelope, DEFAULT_VISIT_BUDGET)
+}
+
 /// The cell visits `CurrencyCollection::validate_unpack` allows its
 /// extra-currency dictionary in the reference.
 const CURRENCY_VISIT_BUDGET: usize = 1024;
@@ -2974,15 +3001,7 @@ impl ValidateQuery {
             )
         };
         if let Some((new_state, _)) = &new_val_extra {
-            let slice = SliceData::load_cell(new_state.serialize()?)?;
-            let pass = tlb_slice_pass(
-                TlbType::ShardAccount,
-                TlbProfile::Handwritten,
-                slice,
-                SHARD_ACCOUNT_VISIT_BUDGET,
-                true,
-            );
-            if !pass.accepted {
+            if !new_account_is_valid(new_state)? {
                 reject_query!(
                     "new state of account {acc_id:x} failed to pass hand-written validity checks \
                     for ShardAccount"
@@ -3204,15 +3223,7 @@ impl ValidateQuery {
                 acc_id
             )
         }
-        let slice = SliceData::load_cell(acc_blk.serialize()?)?;
-        let pass = tlb_slice_pass(
-            TlbType::AccountBlock,
-            TlbProfile::Generated,
-            slice,
-            ACCOUNT_BLOCK_VISIT_BUDGET,
-            false,
-        );
-        if !pass.accepted {
+        if !account_block_is_valid(&acc_blk)? {
             reject_query!("AccountBlock of {acc_id:x} failed to pass automated validity checks")
         }
         let min_trans = acc_blk.transactions().get_minmax_key(true, false)?;
@@ -3692,12 +3703,7 @@ impl ValidateQuery {
                     enq.enqueued_lt(),
                 )
             }
-            if !tlb_type_is_valid(
-                TlbType::MsgEnvelope,
-                TlbProfile::Generated,
-                enq.envelope_cell(),
-                DEFAULT_VISIT_BUDGET,
-            ) {
+            if !dispatch_envelope_is_valid(&enq) {
                 reject_query!("invalid EnqueuedMsg in AccountDispatchQueue for {addr:x}")
             }
             let env = enq.read_envelope_msg()?;

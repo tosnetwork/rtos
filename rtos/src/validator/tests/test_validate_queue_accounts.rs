@@ -342,7 +342,8 @@ fn new_account_states_match_the_reference() {
     assert_eq!(cases.len(), NATIVE_ACCOUNT.len());
     for ((name, cell), (native_name, valid)) in cases.into_iter().zip(NATIVE_ACCOUNT) {
         assert_eq!(name, *native_name);
-        assert_eq!(account_visits(cell, SHARD_ACCOUNT_VISIT_BUDGET).accepted, *valid, "{name}");
+        let state = ShardAccount::construct_from_cell(cell).unwrap();
+        assert_eq!(new_account_is_valid(&state).unwrap(), *valid, "{name}");
     }
 }
 
@@ -354,8 +355,8 @@ fn account_blocks_match_the_reference() {
         cases.into_iter().zip(NATIVE_ACCOUNT_BLOCK)
     {
         assert_eq!(name, *native_name);
-        let pass = account_block_visits(cell.clone(), ACCOUNT_BLOCK_VISIT_BUDGET);
-        assert_eq!(pass.accepted, *generated, "{name}");
+        let block = AccountBlock::construct_from_cell(cell.clone()).unwrap();
+        assert_eq!(account_block_is_valid(&block).unwrap(), *generated, "{name}");
         let free = account_block_visits(cell, UNLIMITED);
         assert_eq!(free.visits, *visits, "{name}");
         // The handwritten check charges the same cells except a message
@@ -391,13 +392,8 @@ fn dispatch_queue_envelopes_match_the_reference() {
     assert_eq!(cases.len(), NATIVE_ENVELOPE.len());
     for ((name, cell), (native_name, valid)) in cases.into_iter().zip(NATIVE_ENVELOPE) {
         assert_eq!(name, *native_name);
-        let rust = tlb_type_is_valid(
-            TlbType::MsgEnvelope,
-            TlbProfile::Generated,
-            cell,
-            DEFAULT_VISIT_BUDGET,
-        );
-        assert_eq!(rust, *valid, "{name}");
+        let enq = EnqueuedMsg::construct_from_cell(enqueued(cell, false)).unwrap();
+        assert_eq!(dispatch_envelope_is_valid(&enq), *valid, "{name}");
     }
 }
 
