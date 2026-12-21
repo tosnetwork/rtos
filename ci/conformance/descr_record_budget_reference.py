@@ -2,11 +2,15 @@
 """Run the native visit-budget probe on the Rust fixtures.
 
 Builds descr_record_budget_reference.cpp against the pinned clean TOS Ninja
-build, runs it on every `in_*.boc`, `out_*.boc` and `block_*.boc` in the
-fixture directory and prints one JSON verdict per fixture. Descriptor
-fixtures come from the ignored Rust test `write_record_budget_fixtures`;
-block fixtures from `write_block_schema_fixtures` or any captured block,
-which the probe runs through the validator's whole-block schema pass.
+build, runs it on every `in_*.boc`, `out_*.boc`, `accounts_*.boc` and
+`block_*.boc` in the fixture directory and prints one JSON verdict per
+fixture. Descriptor fixtures come from the ignored Rust test
+`write_record_budget_fixtures`; ShardAccountBlocks fixtures from
+`write_account_blocks_fixtures`; block fixtures from
+`write_block_schema_fixtures`, `write_account_blocks_fixtures`,
+`write_descr_records_fixtures` or any captured block, which the probe runs
+through the validator's whole-block schema pass and its handwritten
+ShardAccountBlocks, InMsgDescr and OutMsgDescr passes.
 """
 
 import argparse

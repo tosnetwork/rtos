@@ -1,12 +1,21 @@
 // Native oracle for the message descriptor visit budget.
 //
-// Each argument is `in:<path>`, `out:<path>` or `block:<path>`: a bag of
-// cells whose root is an encoded InMsgDescr, OutMsgDescr or Block.
+// Each argument is `in:<path>`, `out:<path>`, `accounts:<path>` or
+// `block:<path>`: a bag of cells whose root is an encoded InMsgDescr,
+// OutMsgDescr, ShardAccountBlocks or Block.
 //
 // For a block the probe runs the validator's automated validity checks,
 // block::gen::t_Block.validate_ref(10000000, block_root_) as
 // validator/impl/validate-query.cpp runs them, and again with an unlimited
-// budget to report the exact visits that pass charges.
+// budget to report the exact visits that pass charges. It then runs the
+// handwritten ShardAccountBlocks pass on the block's account blocks,
+// block::tlb::t_ShardAccountBlocks.validate_ref(10000000,
+// extra.account_blocks) as unpack_block_data runs it, within the budget and
+// without one, and the handwritten InMsgDescr and OutMsgDescr passes,
+// t_InMsgDescr.validate_upto(10000000, ...) and the OutMsgDescr counterpart,
+// the same way. These fields are null when the header does not unpack.
+// For `accounts` the probe runs the ShardAccountBlocks pass on the cell
+// itself.
 //
 // For a descriptor the probe runs the
 // reference's handwritten descriptor pass with the validator's budget of
@@ -53,6 +62,28 @@ Pass run_ref(const T &type, const td::Ref<vm::Cell> &root, int budget) {
   return {ok, budget - ops};
 }
 
+// The handwritten ShardAccountBlocks pass on `root`, as one JSON object.
+std::string account_blocks(const td::Ref<vm::Cell> &root) {
+  Pass budgeted = run_ref(block::tlb::t_ShardAccountBlocks, root, kBudget);
+  Pass unlimited = run_ref(block::tlb::t_ShardAccountBlocks, root, kUnlimited);
+  return std::string("{\"accepted\":") + (budgeted.ok ? "true" : "false") +
+         ",\"budgeted_visits\":" + std::to_string(budgeted.visits) +
+         ",\"unlimited_accepted\":" + (unlimited.ok ? "true" : "false") +
+         ",\"visits\":" + std::to_string(unlimited.visits) + "}";
+}
+
+// A handwritten descriptor pass on the descriptor cell `root`, as one JSON
+// object: unpack_block_data validates the loaded slice with validate_upto.
+template <class T>
+std::string descr_pass(const T &type, const td::Ref<vm::Cell> &root) {
+  Pass budgeted = run(type, root, kBudget, false);
+  Pass unlimited = run(type, root, kUnlimited, false);
+  return std::string("{\"accepted\":") + (budgeted.ok ? "true" : "false") +
+         ",\"budgeted_visits\":" + std::to_string(budgeted.visits) +
+         ",\"unlimited_accepted\":" + (unlimited.ok ? "true" : "false") +
+         ",\"visits\":" + std::to_string(unlimited.visits) + "}";
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -83,10 +114,24 @@ int main(int argc, char **argv) {
     if (kind == "block") {
       Pass budgeted = run_ref(block::gen::t_Block, cell, kBudget);
       Pass unlimited = run_ref(block::gen::t_Block, cell, kUnlimited);
+      block::gen::Block::Record blk;
+      block::gen::BlockExtra::Record extra;
+      std::string accounts = "null", inbound = "null", outbound = "null";
+      if (tlb::unpack_cell(cell, blk) && tlb::unpack_cell(blk.extra, extra)) {
+        accounts = account_blocks(extra.account_blocks);
+        inbound = descr_pass(in_descr, extra.in_msg_descr);
+        outbound = descr_pass(out_descr, extra.out_msg_descr);
+      }
       std::cout << "{\"fixture\":\"" << name << "\",\"kind\":\"block\",\"accepted\":"
                 << (budgeted.ok ? "true" : "false") << ",\"budgeted_visits\":" << budgeted.visits
                 << ",\"unlimited_accepted\":" << (unlimited.ok ? "true" : "false")
-                << ",\"visits\":" << unlimited.visits << "}\n";
+                << ",\"visits\":" << unlimited.visits << ",\"account_blocks\":" << accounts
+                << ",\"in_msg_descr\":" << inbound << ",\"out_msg_descr\":" << outbound << "}\n";
+      continue;
+    }
+    if (kind == "accounts") {
+      std::cout << "{\"fixture\":\"" << name << "\",\"kind\":\"accounts\",\"account_blocks\":"
+                << account_blocks(cell) << "}\n";
       continue;
     }
     Pass budgeted{}, unlimited{}, schema{};

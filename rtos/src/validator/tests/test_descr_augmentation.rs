@@ -192,8 +192,8 @@ fn shared_extra_currency_subtrees_are_counted_per_visit() {
 pub(crate) mod record_budget {
     use super::{
         super::{
-            check_in_msg_descr, check_in_msg_descr_with, check_out_msg_descr,
-            check_out_msg_descr_with, DescrCheck, Walk, VISIT_BUDGET,
+            check_account_blocks_with, check_in_msg_descr, check_in_msg_descr_with,
+            check_out_msg_descr, check_out_msg_descr_with, DescrCheck, Walk, VISIT_BUDGET,
         },
         label,
     };
@@ -682,6 +682,286 @@ pub(crate) mod record_budget {
         descr
     }
 
+    /// An inline AccountBlock holding `transactions`, every fee zero.
+    fn account_block(transactions: Vec<Cell>) -> BuilderData {
+        let mut zero = BuilderData::new();
+        put(&mut zero, 0, OUT_ZERO_BITS);
+        let entries = transactions
+            .into_iter()
+            .enumerate()
+            .map(|(index, tx)| {
+                let mut leaf = zero.clone();
+                reference(&mut leaf, tx);
+                (key(index, 64), leaf)
+            })
+            .collect::<Vec<_>>();
+        let mut b = BuilderData::new();
+        put(&mut b, 5, 4); // acc_trans#5
+        zeros(&mut b, 256);
+        // The transactions root is inline.
+        b.append_builder(&BuilderData::from_cell(&node(&entries, &zero)).unwrap()).unwrap();
+        reference(&mut b, hash_update());
+        b
+    }
+
+    /// A ShardAccountBlocks of two accounts, every fee zero: the first holds
+    /// one transaction importing a message whose extra-currency dictionary
+    /// costs `extra_visits` visits and, when `init_ref`, a referenced
+    /// StateInit; the second holds two transactions.
+    pub(crate) fn accounts(extra_visits: usize, init_ref: bool) -> Cell {
+        let p = parts();
+        let mut zero = BuilderData::new();
+        put(&mut zero, 0, OUT_ZERO_BITS);
+        let heavy = message(Some(extra_with_visits(extra_visits, 32)), init_ref, false);
+        let heavy = transaction(Some(heavy), vec![], descr_storage());
+        let entries = [account_block(vec![heavy]), account_block(vec![p.tx_ord, p.tx_split])]
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let mut leaf = zero.clone();
+                leaf.append_builder(&value).unwrap();
+                (key(index, 256), leaf)
+            })
+            .collect::<Vec<_>>();
+        let mut b = BuilderData::new();
+        put(&mut b, 1, 1);
+        reference(&mut b, node(&entries, &zero));
+        b.append_builder(&zero).unwrap();
+        finish(b)
+    }
+
+    fn accounts_visits(blocks: &Cell) -> (DescrCheck, usize) {
+        let mut walk = Walk::with_budget(usize::MAX);
+        let check = check_account_blocks_with(blocks, &mut walk);
+        (check, walk.visits)
+    }
+
+    /// A ShardAccountBlocks of one account whose only transaction is `tx`,
+    /// every fee zero.
+    fn one_transaction(tx: Cell) -> Cell {
+        let mut leaf = BuilderData::new();
+        put(&mut leaf, 0, OUT_ZERO_BITS);
+        leaf.append_builder(&account_block(vec![tx])).unwrap();
+        let mut b = BuilderData::new();
+        put(&mut b, 1, 1);
+        reference(&mut b, node(&[(key(0, 256), leaf)], &BuilderData::new()));
+        put(&mut b, 0, OUT_ZERO_BITS);
+        finish(b)
+    }
+
+    /// A split install whose split information has prefix length
+    /// `prefix_len`, split depth `depth`, and addresses that differ in the
+    /// bits of `diff`.
+    fn split_install(prefix_len: usize, depth: usize, diff: &[usize]) -> Cell {
+        let tx_storage = transaction(None, vec![], descr_storage());
+        let mut b = BuilderData::new();
+        put(&mut b, 0b0101, 4);
+        put(&mut b, prefix_len, 6);
+        put(&mut b, depth, 6);
+        zeros(&mut b, 256); // this_addr
+        let mut sibling = [0u8; 32];
+        for bit in diff {
+            sibling[bit / 8] |= 0x80 >> (bit % 8);
+        }
+        b.append_raw(&sibling, 256).unwrap();
+        reference(&mut b, tx_storage);
+        put(&mut b, 1, 1); // installed
+        transaction(None, vec![], finish(b))
+    }
+
+    /// A storage transaction whose collected storage fee is a zero amount
+    /// stored in one byte, not in none.
+    fn non_minimal_fee() -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, 0b0001, 4);
+        put(&mut b, 1, 4); // storage_fees_collected: one byte
+        put(&mut b, 0, 8);
+        put(&mut b, 0, 1 + 1); // no storage_fees_due, acst_unchanged
+        transaction(None, vec![], finish(b))
+    }
+
+    /// A transaction importing an internal message whose source is an
+    /// `addr_var` in workchain 0 with a 256-bit address, a form the
+    /// handwritten validator reserves for `addr_std`.
+    fn addr_var_source() -> Cell {
+        let mut msg = BuilderData::new();
+        put(&mut msg, 0b0100, 4); // int_msg_info$0 ihr_disabled bounce bounced
+        put(&mut msg, 0b110, 3); // addr_var$11 anycast:nothing
+        put(&mut msg, 256, 9);
+        put(&mut msg, 0, 32); // workchain_id 0
+        zeros(&mut msg, 256);
+        address(&mut msg);
+        put(&mut msg, 0, 4 + 1 + 4 + 4); // value, no extras, extra_flags, fwd_fee
+        zeros(&mut msg, 64 + 32);
+        put(&mut msg, 0, 1 + 1); // no init, inline empty body
+        transaction(Some(finish(msg)), vec![], descr_storage())
+    }
+
+    /// The ShardAccountBlocks fixtures by name: a small one, one at the
+    /// budget and one visit past it, and transactions the handwritten
+    /// transaction validator refuses (or, for the control, accepts).
+    pub(crate) fn account_fixtures() -> Vec<(&'static str, Cell)> {
+        vec![
+            ("accounts_split_info_valid", one_transaction(split_install(3, 5, &[3]))),
+            ("accounts_split_prefix_at_depth", one_transaction(split_install(5, 5, &[5]))),
+            ("accounts_split_other_bit", one_transaction(split_install(3, 5, &[3, 200]))),
+            ("accounts_non_minimal_fee", one_transaction(non_minimal_fee())),
+            ("accounts_addr_var_workchain_zero", one_transaction(addr_var_source())),
+            ("accounts_small", accounts(1, false)),
+            ("accounts_under", at(accounts, accounts_visits, VISIT_BUDGET)),
+            ("accounts_over", at(accounts, accounts_visits, VISIT_BUDGET + 1)),
+        ]
+    }
+
+    /// A descriptor holding only `record`, whose augmentation is zero.
+    fn single(record: BuilderData, zero_bits: usize) -> Cell {
+        let mut leaf = BuilderData::new();
+        put(&mut leaf, 0, zero_bits);
+        leaf.append_builder(&record).unwrap();
+        let mut b = BuilderData::new();
+        put(&mut b, 1, 1);
+        reference(&mut b, node(&[(key(0, 256), leaf)], &BuilderData::new()));
+        put(&mut b, 0, zero_bits);
+        finish(b)
+    }
+
+    /// An inbound external message to a workchain 0 account, its destination
+    /// an `addr_std` or the same address as an `addr_var`.
+    fn ext_in(addr_var: bool) -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, 0b10, 2); // ext_in_msg_info$10
+        put(&mut b, 0b00, 2); // src: addr_none
+        if addr_var {
+            put(&mut b, 0b110, 3); // addr_var$11 anycast:nothing
+            put(&mut b, 256, 9);
+            put(&mut b, 0, 32);
+            zeros(&mut b, 256);
+        } else {
+            address(&mut b);
+        }
+        put(&mut b, 0, 4); // import_fee
+        put(&mut b, 0, 1 + 1); // no init, inline empty body
+        finish(b)
+    }
+
+    /// `msg_import_ext` of `msg` with a storage transaction.
+    fn import_ext(msg: Cell) -> Cell {
+        let p = parts();
+        single(
+            record(0b000, 3, |b| {
+                reference(b, msg);
+                reference(b, p.tx_storage);
+            }),
+            IN_ZERO_BITS,
+        )
+    }
+
+    /// An envelope of `msg` whose fields are given: `cur_addr` as encoded
+    /// bits, `fwd_fee_remaining` with a non-minimal encoding when asked, and
+    /// for a version 2 envelope an initiator address as an `addr_var` in
+    /// workchain 0 when asked.
+    fn envelope_with(
+        cur_addr: &[(usize, usize)],
+        fee_non_minimal: bool,
+        metadata_addr_var: bool,
+    ) -> Cell {
+        let p = parts();
+        let mut b = BuilderData::new();
+        put(&mut b, if metadata_addr_var { 5 } else { 4 }, 4);
+        for (value, bits) in cur_addr {
+            put(&mut b, *value, *bits);
+        }
+        put(&mut b, 0, 8); // next_addr: interm_addr_regular$0 use_dest_bits:0
+        if fee_non_minimal {
+            put(&mut b, 1, 4); // fwd_fee_remaining: a zero stored in one byte
+            put(&mut b, 0, 8);
+        } else {
+            put(&mut b, 0, 4);
+        }
+        reference(&mut b, p.msg_a);
+        if metadata_addr_var {
+            put(&mut b, 0, 1); // no emitted_lt
+            put(&mut b, 1, 1);
+            put(&mut b, 0, 4 + 32); // msg_metadata#0 depth
+            put(&mut b, 0b110, 3); // initiator_addr: addr_var$11 anycast:nothing
+            put(&mut b, 256, 9);
+            put(&mut b, 0, 32);
+            zeros(&mut b, 256);
+            zeros(&mut b, 64);
+        }
+        finish(b)
+    }
+
+    /// `interm_addr_regular$0 use_dest_bits:0`.
+    const REGULAR: &[(usize, usize)] = &[(0, 8)];
+
+    /// `interm_addr_ext$11` in workchain `workchain`, prefix zero.
+    fn interm_ext(workchain: i32) -> [(usize, usize); 4] {
+        [(0b11, 2), (workchain as u32 as usize, 32), (0, 32), (0, 32)]
+    }
+
+    /// `msg_discard_fin` of `envelope`, with a fee stored in one byte when
+    /// asked.
+    fn discard_fin(envelope: Cell, fee_non_minimal: bool) -> Cell {
+        single(
+            record(0b110, 3, |b| {
+                reference(b, envelope);
+                zeros(b, 64); // transaction_id
+                if fee_non_minimal {
+                    put(b, 1, 4);
+                    put(b, 0, 8);
+                } else {
+                    put(b, 0, 4);
+                }
+            }),
+            IN_ZERO_BITS,
+        )
+    }
+
+    /// `msg_export_deq` of `envelope`.
+    fn export_deq(envelope: Cell) -> Cell {
+        single(
+            record(0b1100, 4, |b| {
+                reference(b, envelope);
+                zeros(b, 63);
+            }),
+            OUT_ZERO_BITS,
+        )
+    }
+
+    /// Single-record descriptors whose record the reference's handwritten
+    /// validators refuse, each next to the control it differs from.
+    pub(crate) fn record_fixtures() -> Vec<(&'static str, Cell)> {
+        let regular = || envelope_with(REGULAR, false, false);
+        vec![
+            ("in_ext_dest_addr_std", import_ext(ext_in(false))),
+            ("in_ext_dest_addr_var_workchain_zero", import_ext(ext_in(true))),
+            ("in_discard_fin", discard_fin(regular(), false)),
+            ("in_discard_fin_fee_non_minimal", discard_fin(regular(), true)),
+            (
+                "in_discard_fin_envelope_fee_non_minimal",
+                discard_fin(envelope_with(REGULAR, true, false), false),
+            ),
+            (
+                "in_discard_fin_interm_ext_workchain_zero",
+                discard_fin(envelope_with(&interm_ext(0), false, false), false),
+            ),
+            (
+                "in_discard_fin_interm_ext_workchain_1000",
+                discard_fin(envelope_with(&interm_ext(1000), false, false), false),
+            ),
+            (
+                "in_discard_fin_metadata_addr_var",
+                discard_fin(envelope_with(REGULAR, false, true), false),
+            ),
+            ("out_deq", export_deq(regular())),
+            (
+                "out_deq_interm_ext_workchain_minus_one",
+                export_deq(envelope_with(&interm_ext(-1), false, false)),
+            ),
+        ]
+    }
+
     /// The fixtures by name.
     pub(crate) fn fixtures() -> Vec<(&'static str, Cell)> {
         vec![
@@ -766,7 +1046,7 @@ pub(crate) mod record_budget {
             super::super::check_descr::<rtos_block::ImportFees>(
                 &over,
                 256,
-                &|slice: &mut rtos_block::SliceData| {
+                &|slice: &mut rtos_block::SliceData, _: &mut Walk| {
                     <rtos_block::InMsg as rtos_block::Deserializable>::construct_from(slice)?;
                     Ok(Some(Default::default()))
                 },
@@ -777,13 +1057,110 @@ pub(crate) mod record_budget {
         assert!(walk.visits < 100, "{}", walk.visits);
     }
 
+    /// The reference's verdicts on the record fixtures, from
+    /// `ci/conformance/descr_record_budget_reference.py` at TOS 36126bf18:
+    /// SHA-256 of the bag of cells, whether its handwritten descriptor pass
+    /// accepts, and the visits that pass charges when it does. The generated
+    /// schema pass accepts every one of them.
+    const NATIVE_RECORDS: [(&str, &str, bool, usize); 10] = [
+        (
+            "in_ext_dest_addr_std",
+            "7d760113d22722424b7924d69da0a7d5e6031b487c30afecc07ec7a5886f1147",
+            true,
+            6,
+        ),
+        (
+            "in_ext_dest_addr_var_workchain_zero",
+            "5eae2b7455c13fec1dd867d0411bf9986f3442b0d4c9a56f907b2b9f89b4511d",
+            false,
+            0,
+        ),
+        (
+            "in_discard_fin",
+            "07f374f6db4c06934e12ad2a90eca4e4ca117350f357e61ac9935f1dee7395c2",
+            true,
+            3,
+        ),
+        (
+            "in_discard_fin_fee_non_minimal",
+            "9cd09d0f65c122cdc0f9442fe09073e1e9b239f3d537898e23ae91107c0f5db7",
+            false,
+            0,
+        ),
+        (
+            "in_discard_fin_envelope_fee_non_minimal",
+            "c005a29facb4186cd90fec40304284bac33b6e1f185b26833e0213676af117a5",
+            false,
+            0,
+        ),
+        (
+            "in_discard_fin_interm_ext_workchain_zero",
+            "013e17a3cf1ece5bec78b2382798c5debedb46657915218bc74b0b442d6fe898",
+            false,
+            0,
+        ),
+        (
+            "in_discard_fin_interm_ext_workchain_1000",
+            "4a6440cf08778fd76960eff7198e7491afb937224ce90dc72ccc4bb073ad8e53",
+            true,
+            3,
+        ),
+        (
+            "in_discard_fin_metadata_addr_var",
+            "03bf2f2ebdd3836661b4b554f4b4aa9144339e761a88210e47b0e997d6b24032",
+            true,
+            3,
+        ),
+        ("out_deq", "d501cd538a1393881db9f6e04a19e112ec77f5208fe0496672dccfb8ae5e9412", true, 3),
+        (
+            "out_deq_interm_ext_workchain_minus_one",
+            "27bed5295b88d68b2deafcdedc0d752909aaf091b76a24cd91ddf4d2d52b194d",
+            false,
+            0,
+        ),
+    ];
+
+    #[test]
+    fn records_are_validated_with_the_handwritten_rules() {
+        for ((name, cell), (native_name, sha256, accepted, visits)) in
+            record_fixtures().into_iter().zip(NATIVE_RECORDS)
+        {
+            assert_eq!(name, native_name);
+            let boc = rtos_block::write_boc(&cell).unwrap();
+            assert_eq!(UInt256::calc_file_hash(&boc).as_hex_string(), sha256, "{name}");
+            let schema = if name.starts_with("in") {
+                rtos_block::config_param_schema::TlbType::InMsgDescr
+            } else {
+                rtos_block::config_param_schema::TlbType::OutMsgDescr
+            };
+            assert!(
+                rtos_block::config_param_schema::tlb_type_pass(
+                    schema,
+                    rtos_block::config_param_schema::TlbProfile::Generated,
+                    cell.clone(),
+                    u32::MAX,
+                )
+                .accepted,
+                "{name}"
+            );
+            let (check, charged) =
+                if name.starts_with("in") { in_visits(&cell) } else { out_visits(&cell) };
+            if accepted {
+                assert_eq!((check, charged), (DescrCheck::Valid, visits), "{name}");
+            } else {
+                // Refused with the handwritten message, as the reference does.
+                assert_eq!(check, DescrCheck::Inconsistent, "{name}");
+            }
+        }
+    }
+
     /// Writes the fixtures for the native probe into `RECORD_BUDGET_FIXTURES`.
     #[test]
     #[ignore]
     fn write_record_budget_fixtures() {
         let dir = std::path::PathBuf::from(std::env::var("RECORD_BUDGET_FIXTURES").unwrap());
         std::fs::create_dir_all(&dir).unwrap();
-        let fixtures = fixtures();
+        let fixtures = fixtures().into_iter().chain(record_fixtures());
         for (name, cell) in fixtures {
             let boc = rtos_block::write_boc(&cell).unwrap();
             std::fs::write(dir.join(format!("{name}.boc")), boc).unwrap();
