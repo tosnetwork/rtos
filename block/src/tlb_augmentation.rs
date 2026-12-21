@@ -181,8 +181,8 @@ pub(crate) fn check_augmented_cell(cell: Cell, n: usize, kind: AugKind) -> Resul
 fn envelope_emitted_lt(cell: Cell) -> Result<u64> {
     let mut slice = SliceData::load_cell(cell)?;
     let tag = slice.get_next_int(4)?;
-    if !intermediate_address(&mut slice)
-        || !intermediate_address(&mut slice)
+    if !intermediate_address(&mut slice, TlbProfile::Generated)
+        || !intermediate_address(&mut slice, TlbProfile::Generated)
         || !var(&mut slice, 16, TlbProfile::Generated, false)
     {
         crate::fail!("invalid envelope header");

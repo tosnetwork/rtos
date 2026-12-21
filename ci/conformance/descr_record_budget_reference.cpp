@@ -11,8 +11,11 @@
 // handwritten ShardAccountBlocks pass on the block's account blocks,
 // block::tlb::t_ShardAccountBlocks.validate_ref(10000000,
 // extra.account_blocks) as unpack_block_data runs it, within the budget and
-// without one; `account_blocks` is null when the header does not unpack.
-// For `accounts` the probe runs that pass on the cell itself.
+// without one, and the handwritten InMsgDescr and OutMsgDescr passes,
+// t_InMsgDescr.validate_upto(10000000, ...) and the OutMsgDescr counterpart,
+// the same way. These fields are null when the header does not unpack.
+// For `accounts` the probe runs the ShardAccountBlocks pass on the cell
+// itself.
 //
 // For a descriptor the probe runs the
 // reference's handwritten descriptor pass with the validator's budget of
@@ -69,6 +72,18 @@ std::string account_blocks(const td::Ref<vm::Cell> &root) {
          ",\"visits\":" + std::to_string(unlimited.visits) + "}";
 }
 
+// A handwritten descriptor pass on the descriptor cell `root`, as one JSON
+// object: unpack_block_data validates the loaded slice with validate_upto.
+template <class T>
+std::string descr_pass(const T &type, const td::Ref<vm::Cell> &root) {
+  Pass budgeted = run(type, root, kBudget, false);
+  Pass unlimited = run(type, root, kUnlimited, false);
+  return std::string("{\"accepted\":") + (budgeted.ok ? "true" : "false") +
+         ",\"budgeted_visits\":" + std::to_string(budgeted.visits) +
+         ",\"unlimited_accepted\":" + (unlimited.ok ? "true" : "false") +
+         ",\"visits\":" + std::to_string(unlimited.visits) + "}";
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -101,15 +116,17 @@ int main(int argc, char **argv) {
       Pass unlimited = run_ref(block::gen::t_Block, cell, kUnlimited);
       block::gen::Block::Record blk;
       block::gen::BlockExtra::Record extra;
-      std::string accounts = "null";
+      std::string accounts = "null", inbound = "null", outbound = "null";
       if (tlb::unpack_cell(cell, blk) && tlb::unpack_cell(blk.extra, extra)) {
         accounts = account_blocks(extra.account_blocks);
+        inbound = descr_pass(in_descr, extra.in_msg_descr);
+        outbound = descr_pass(out_descr, extra.out_msg_descr);
       }
       std::cout << "{\"fixture\":\"" << name << "\",\"kind\":\"block\",\"accepted\":"
                 << (budgeted.ok ? "true" : "false") << ",\"budgeted_visits\":" << budgeted.visits
                 << ",\"unlimited_accepted\":" << (unlimited.ok ? "true" : "false")
                 << ",\"visits\":" << unlimited.visits << ",\"account_blocks\":" << accounts
-                << "}\n";
+                << ",\"in_msg_descr\":" << inbound << ",\"out_msg_descr\":" << outbound << "}\n";
       continue;
     }
     if (kind == "accounts") {

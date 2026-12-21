@@ -335,42 +335,61 @@ enum RecordRef {
     Message,
     Envelope,
     Transaction,
-    TransactionAux,
-    TransactionDescr,
-    StateInit,
     HashUpdate,
-    ComputeDetails,
-    ActionPhase,
     InMsg,
-    /// A node of a transaction's outbound message dictionary with this many
-    /// key bits left.
-    OutMsgs(usize),
 }
 
-/// The record walker of a descriptor: charges every cell the reference's
-/// handwritten validation of one record follows.
+/// The record walker of a descriptor: walks one record as the reference's
+/// handwritten validation does, charging every cell it follows.
 pub(super) type Records = fn(&mut SliceData, &mut Walk) -> Result<()>;
 
-/// Charges the cells the record at the front of `slice` references, in the
-/// order the reference validates them: every `^X` reference costs one visit
+/// A descriptor record the reference's handwritten validation refuses.
+#[derive(Debug)]
+struct RecordInvalid;
+
+impl std::fmt::Display for RecordInvalid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("descriptor record failed the handwritten validity tests")
+    }
+}
+
+impl std::error::Error for RecordInvalid {}
+
+fn record_invalid(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<RecordInvalid>().is_some()
+}
+
+/// Validates the record at the front of `slice` with the reference's
+/// handwritten rules, in its order: every `^X` reference costs one visit
 /// plus the visits of `X`, and an extra-currency dictionary costs a visit
 /// per cell. A plain `^Cell` costs nothing. A cell already walked under the
 /// same type is charged its stored count without a second walk.
 ///
-/// The walk stops at the first field it cannot follow, as the reference's
-/// pass does; such a record already fails that pass, so only an exhausted
-/// budget is reported.
+/// An exhausted budget is reported as such; any other failure refuses the
+/// record, as the reference's pass stops at it.
 fn charge_record(records: Records, slice: &SliceData, walk: &mut Walk) -> Result<()> {
     match records(&mut slice.clone(), walk) {
         Err(error) if exhausted(&error) => Err(error),
-        _ => Ok(()),
+        Err(_) => Err(anyhow::Error::new(RecordInvalid)),
+        Ok(()) => Ok(()),
     }
 }
 
 /// Follows a reference to `kind`: one visit for the cell, then its fields,
-/// which must fill it exactly.
+/// which must fill it exactly. A message, an envelope or a transaction is
+/// validated by the handwritten profile of the schema walker, whose visit
+/// count is the reference's.
 fn follow(slice: &mut SliceData, kind: RecordRef, walk: &mut Walk) -> Result<()> {
     let cell = slice.checked_drain_reference()?;
+    let typed = match kind {
+        RecordRef::Message => Some(TlbType::Message),
+        RecordRef::Envelope => Some(TlbType::MsgEnvelope),
+        RecordRef::Transaction => Some(TlbType::Transaction),
+        RecordRef::HashUpdate | RecordRef::InMsg => None,
+    };
+    if let Some(typed) = typed {
+        return validate_typed(&cell, kind, typed, walk);
+    }
     let key = (cell.repr_hash().clone(), kind);
     if let Some(visits) = walk.records.get(&key).copied() {
         return walk.charge(visits);
@@ -381,363 +400,54 @@ fn follow(slice: &mut SliceData, kind: RecordRef, walk: &mut Walk) -> Result<()>
         return Err(malformed());
     }
     let mut body = SliceData::load_cell_ref(&cell)?;
-    match kind {
-        RecordRef::Message => message(&mut body, walk)?,
-        RecordRef::Envelope => envelope(&mut body, walk)?,
-        RecordRef::Transaction => transaction(&mut body, walk)?,
-        RecordRef::TransactionAux => {
-            if body.get_next_bit()? {
-                follow(&mut body, RecordRef::Message, walk)?;
-            }
-            if body.get_next_bit()? {
-                follow(&mut body, RecordRef::OutMsgs(OUT_MSGS_KEY_BITS), walk)?;
-            }
+    if kind == RecordRef::HashUpdate {
+        if body.get_next_int(8)? != HASH_UPDATE_TAG {
+            return Err(malformed());
         }
-        RecordRef::TransactionDescr => transaction_descr(&mut body, walk)?,
-        RecordRef::StateInit => state_init(&mut body)?,
-        RecordRef::HashUpdate => {
-            if body.get_next_int(8)? != HASH_UPDATE_TAG {
-                return Err(malformed());
-            }
-            body.move_by(512)?;
-        }
-        RecordRef::ComputeDetails => {
-            skip_var_uint(&mut body, 3)?; // gas_used:(VarUInteger 7)
-            skip_var_uint(&mut body, 3)?; // gas_limit:(VarUInteger 7)
-            if body.get_next_bit()? {
-                skip_var_uint(&mut body, 2)?; // gas_credit:(VarUInteger 3)
-            }
-            body.move_by(8 + 32)?; // mode, exit_code
-            skip_maybe(&mut body, 32)?; // exit_arg
-            body.move_by(32 + 256 + 256)?; // vm_steps and state hashes
-        }
-        RecordRef::ActionPhase => {
-            body.move_by(3)?; // success, valid, no_funds
-            skip_status_change(&mut body)?;
-            skip_maybe_amount(&mut body)?; // total_fwd_fees
-            skip_maybe_amount(&mut body)?; // total_action_fees
-            body.move_by(32)?; // result_code
-            skip_maybe(&mut body, 32)?; // result_arg
-            body.move_by(16 * 4 + 256)?; // action counters and list hash
-            skip_storage_used(&mut body)?;
-        }
-        RecordRef::InMsg => in_msg_record(&mut body, walk)?,
-        RecordRef::OutMsgs(bits) => {
-            let label = LabelReader::read_label(&mut body, bits)?.remaining_bits();
-            match bits.checked_sub(label).ok_or_else(malformed)? {
-                0 => follow(&mut body, RecordRef::Message, walk)?,
-                rest => {
-                    follow(&mut body, RecordRef::OutMsgs(rest - 1), walk)?;
-                    follow(&mut body, RecordRef::OutMsgs(rest - 1), walk)?;
-                }
-            }
-        }
+        body.move_by(512)?;
+    } else {
+        in_msg_record(&mut body, walk)?;
     }
     ensure_read(&body)?;
     walk.records.insert(key, walk.visits.saturating_sub(before));
     Ok(())
 }
 
-/// Key length of a transaction's outbound message dictionary.
-const OUT_MSGS_KEY_BITS: usize = 15;
+/// Runs the handwritten validator of `typed` over `cell` within the
+/// remaining budget and charges its visits. A result is reused for a cell
+/// already validated as `kind`.
+fn validate_typed(cell: &Cell, kind: RecordRef, typed: TlbType, walk: &mut Walk) -> Result<()> {
+    let key = (cell.repr_hash().clone(), kind);
+    if let Some(visits) = walk.records.get(&key).copied() {
+        return walk.charge(visits);
+    }
+    let remaining = walk.budget.saturating_sub(walk.visits);
+    let pass = tlb_type_pass(
+        typed,
+        TlbProfile::Handwritten,
+        cell.clone(),
+        u32::try_from(remaining).unwrap_or(u32::MAX),
+    );
+    let visits = usize::try_from(pass.visits).map_err(|_| malformed())?;
+    walk.charge(visits)?;
+    if !pass.accepted {
+        return Err(malformed());
+    }
+    walk.records.insert(key, visits);
+    Ok(())
+}
 
 /// Tag of a `HASH_UPDATE` cell.
 const HASH_UPDATE_TAG: u64 = 0x72;
 
-/// Skips a `VarUInteger n` whose byte count takes `len_bits` bits.
-fn skip_var_uint(slice: &mut SliceData, len_bits: usize) -> Result<()> {
-    let len = slice.get_next_int(len_bits)? as usize;
-    slice.move_by(len.checked_mul(8).ok_or_else(malformed)?)
-}
-
+/// Skips a `Tomis` amount of a record, a `VarUInteger 16`. The handwritten
+/// validator refuses an amount whose first byte is zero.
 fn skip_amount_field(slice: &mut SliceData) -> Result<()> {
-    skip_var_uint(slice, 4)
-}
-
-fn skip_maybe_amount(slice: &mut SliceData) -> Result<()> {
-    if slice.get_next_bit()? {
-        skip_amount_field(slice)?;
-    }
-    Ok(())
-}
-
-/// Skips a `Maybe` of a fixed-width field.
-fn skip_maybe(slice: &mut SliceData, bits: usize) -> Result<()> {
-    if slice.get_next_bit()? {
-        slice.move_by(bits)?;
-    }
-    Ok(())
-}
-
-fn skip_storage_used(slice: &mut SliceData) -> Result<()> {
-    skip_var_uint(slice, 3)?; // cells:(VarUInteger 7)
-    skip_var_uint(slice, 3) // bits:(VarUInteger 7)
-}
-
-/// Skips an `AccStatusChange`: `0` unchanged, `10` frozen, `11` deleted.
-fn skip_status_change(slice: &mut SliceData) -> Result<()> {
-    if slice.get_next_bit()? {
-        slice.move_by(1)?;
-    }
-    Ok(())
-}
-
-/// Skips an internal address, `addr_std` or `addr_var`, with its optional
-/// anycast.
-fn skip_address_int(slice: &mut SliceData) -> Result<()> {
-    if !slice.get_next_bit()? {
+    let len = slice.get_next_int(4)? as usize;
+    if len > 0 && slice.get_next_int(8)? == 0 {
         return Err(malformed());
     }
-    let var = slice.get_next_bit()?;
-    if slice.get_next_bit()? {
-        let depth = slice.get_next_int(5)? as usize;
-        slice.move_by(depth)?;
-    }
-    if var {
-        let len = slice.get_next_int(9)? as usize;
-        slice.move_by(32usize.checked_add(len).ok_or_else(malformed)?)
-    } else {
-        slice.move_by(8 + 256)
-    }
-}
-
-/// Skips an external address: `addr_none` or `addr_extern`.
-fn skip_address_ext(slice: &mut SliceData) -> Result<()> {
-    if slice.get_next_bit()? {
-        return Err(malformed());
-    }
-    if slice.get_next_bit()? {
-        let len = slice.get_next_int(9)? as usize;
-        slice.move_by(len)?;
-    }
-    Ok(())
-}
-
-/// Skips an `IntermediateAddress`.
-fn skip_intermediate_address(slice: &mut SliceData) -> Result<()> {
-    if !slice.get_next_bit()? {
-        return slice.move_by(7);
-    }
-    if slice.get_next_bit()? {
-        slice.move_by(32 + 64)
-    } else {
-        slice.move_by(8 + 64)
-    }
-}
-
-/// A `CurrencyCollection`: its extra-currency dictionary costs a visit per
-/// cell. Amount strictness is the handwritten checks' concern, not the
-/// budget's.
-fn currencies(slice: &mut SliceData, walk: &mut Walk) -> Result<()> {
-    skip_amount_field(slice)?;
-    if slice.get_next_bit()? {
-        let root = slice.checked_drain_reference()?;
-        check_extra_node(&root, CURRENCY_KEY_BITS, walk)?;
-    }
-    Ok(())
-}
-
-/// Skips the fields of a `StateInit`; its code, data and library are plain
-/// cells and cost nothing.
-fn state_init(slice: &mut SliceData) -> Result<()> {
-    skip_maybe(slice, 5)?; // fixed_prefix_length
-    skip_maybe(slice, 2)?; // special:TickTock
-    for _ in 0..3 {
-        if slice.get_next_bit()? {
-            slice.checked_drain_reference()?;
-        }
-    }
-    Ok(())
-}
-
-fn message(slice: &mut SliceData, walk: &mut Walk) -> Result<()> {
-    if !slice.get_next_bit()? {
-        // int_msg_info$0 ihr_disabled bounce bounced
-        slice.move_by(3)?;
-        skip_address_int(slice)?;
-        skip_address_int(slice)?;
-        currencies(slice, walk)?;
-        skip_amount_field(slice)?; // extra_flags
-        skip_amount_field(slice)?; // fwd_fee
-        slice.move_by(64 + 32)?;
-    } else if !slice.get_next_bit()? {
-        // ext_in_msg_info$10
-        skip_address_ext(slice)?;
-        skip_address_int(slice)?;
-        skip_amount_field(slice)?;
-    } else {
-        // ext_out_msg_info$11
-        skip_address_int(slice)?;
-        skip_address_ext(slice)?;
-        slice.move_by(64 + 32)?;
-    }
-    if slice.get_next_bit()? {
-        if slice.get_next_bit()? {
-            follow(slice, RecordRef::StateInit, walk)?;
-        } else {
-            state_init(slice)?;
-        }
-    }
-    if slice.get_next_bit()? {
-        slice.checked_drain_reference()?;
-    } else {
-        // An inline body is anything that is left.
-        while slice.remaining_references() > 0 {
-            slice.checked_drain_reference()?;
-        }
-        slice.move_by(slice.remaining_bits())?;
-    }
-    Ok(())
-}
-
-fn envelope(slice: &mut SliceData, walk: &mut Walk) -> Result<()> {
-    let v2 = match slice.get_next_int(4)? {
-        4 => false,
-        5 => true,
-        _ => return Err(malformed()),
-    };
-    skip_intermediate_address(slice)?; // cur_addr
-    skip_intermediate_address(slice)?; // next_addr
-    skip_amount_field(slice)?; // fwd_fee_remaining
-    follow(slice, RecordRef::Message, walk)?;
-    if v2 {
-        skip_maybe(slice, 64)?; // emitted_lt
-        if slice.get_next_bit()? {
-            // msg_metadata#0 depth:uint32 initiator_addr initiator_lt:uint64
-            slice.move_by(4 + 32)?;
-            skip_address_int(slice)?;
-            slice.move_by(64)?;
-        }
-    }
-    Ok(())
-}
-
-fn transaction(slice: &mut SliceData, walk: &mut Walk) -> Result<()> {
-    if slice.get_next_int(4)? != 7 {
-        return Err(malformed());
-    }
-    // account, lt, previous hash and lt, now, outmsg_cnt, two statuses
-    slice.move_by(256 + 64 + 256 + 64 + 32 + 15 + 2 + 2)?;
-    follow(slice, RecordRef::TransactionAux, walk)?;
-    currencies(slice, walk)?; // total_fees
-    follow(slice, RecordRef::HashUpdate, walk)?;
-    follow(slice, RecordRef::TransactionDescr, walk)
-}
-
-fn storage_phase(slice: &mut SliceData) -> Result<()> {
-    skip_amount_field(slice)?; // storage_fees_collected
-    skip_maybe_amount(slice)?; // storage_fees_due
-    skip_status_change(slice)
-}
-
-fn maybe_storage_phase(slice: &mut SliceData) -> Result<()> {
-    if slice.get_next_bit()? {
-        storage_phase(slice)?;
-    }
-    Ok(())
-}
-
-fn maybe_credit_phase(slice: &mut SliceData, walk: &mut Walk) -> Result<()> {
-    if slice.get_next_bit()? {
-        skip_maybe_amount(slice)?; // due_fees_collected
-        currencies(slice, walk)?; // credit
-    }
-    Ok(())
-}
-
-fn compute_phase(slice: &mut SliceData, walk: &mut Walk) -> Result<()> {
-    if slice.get_next_bit()? {
-        // tr_phase_compute_vm$1 success msg_state_used account_activated
-        slice.move_by(3)?;
-        skip_amount_field(slice)?; // gas_fees
-        return follow(slice, RecordRef::ComputeDetails, walk);
-    }
-    // cskip_no_state$00, cskip_bad_state$01, cskip_no_gas$10,
-    // cskip_suspended$110
-    if slice.get_next_int(2)? == 3 && slice.get_next_bit()? {
-        return Err(malformed());
-    }
-    Ok(())
-}
-
-fn maybe_action_phase(slice: &mut SliceData, walk: &mut Walk) -> Result<()> {
-    if slice.get_next_bit()? {
-        follow(slice, RecordRef::ActionPhase, walk)?;
-    }
-    Ok(())
-}
-
-fn maybe_bounce_phase(slice: &mut SliceData) -> Result<()> {
-    if !slice.get_next_bit()? {
-        return Ok(());
-    }
-    if slice.get_next_bit()? {
-        // tr_phase_bounce_ok$1 msg_size msg_fees fwd_fees
-        skip_storage_used(slice)?;
-        skip_amount_field(slice)?;
-        return skip_amount_field(slice);
-    }
-    if slice.get_next_bit()? {
-        // tr_phase_bounce_nofunds$01 msg_size req_fwd_fees
-        skip_storage_used(slice)?;
-        skip_amount_field(slice)?;
-    }
-    // tr_phase_bounce_negfunds$00
-    Ok(())
-}
-
-/// Bits of a `SplitMergeInfo`.
-const SPLIT_MERGE_INFO_BITS: usize = 6 + 6 + 256 + 256;
-
-fn transaction_descr(slice: &mut SliceData, walk: &mut Walk) -> Result<()> {
-    match slice.get_next_int(4)? {
-        0 => {
-            slice.move_by(1)?; // credit_first
-            maybe_storage_phase(slice)?;
-            maybe_credit_phase(slice, walk)?;
-            compute_phase(slice, walk)?;
-            maybe_action_phase(slice, walk)?;
-            slice.move_by(1)?; // aborted
-            maybe_bounce_phase(slice)?;
-            slice.move_by(1) // destroyed
-        }
-        1 => storage_phase(slice),
-        2 | 3 => {
-            storage_phase(slice)?;
-            compute_phase(slice, walk)?;
-            maybe_action_phase(slice, walk)?;
-            slice.move_by(2) // aborted, destroyed
-        }
-        4 => {
-            slice.move_by(SPLIT_MERGE_INFO_BITS)?;
-            maybe_storage_phase(slice)?;
-            compute_phase(slice, walk)?;
-            maybe_action_phase(slice, walk)?;
-            slice.move_by(2)
-        }
-        5 => {
-            slice.move_by(SPLIT_MERGE_INFO_BITS)?;
-            follow(slice, RecordRef::Transaction, walk)?;
-            slice.move_by(1) // installed
-        }
-        6 => {
-            slice.move_by(SPLIT_MERGE_INFO_BITS)?;
-            storage_phase(slice)?;
-            slice.move_by(1) // aborted
-        }
-        7 => {
-            slice.move_by(SPLIT_MERGE_INFO_BITS)?;
-            follow(slice, RecordRef::Transaction, walk)?;
-            maybe_storage_phase(slice)?;
-            maybe_credit_phase(slice, walk)?;
-            if slice.get_next_bit()? {
-                compute_phase(slice, walk)?;
-            }
-            maybe_action_phase(slice, walk)?;
-            slice.move_by(2)
-        }
-        _ => Err(malformed()),
-    }
+    slice.move_by(len.saturating_sub(1).saturating_mul(8))
 }
 
 /// Walks an `InMsg` record, inline in an InMsgDescr leaf or referenced as a
@@ -1165,6 +875,7 @@ fn check_descr<Y: NativeExtra>(
     match checked {
         Ok(true) => DescrCheck::Valid,
         Ok(false) => DescrCheck::Inconsistent,
+        Err(error) if record_invalid(&error) => DescrCheck::Inconsistent,
         Err(_) => DescrCheck::Malformed,
     }
 }
@@ -1203,36 +914,11 @@ const TRANSACTION_TAG: u64 = 7;
 /// previous hash and lt, now, outmsg_cnt and two statuses.
 const TRANSACTION_HEAD_BITS: usize = 256 + 64 + 256 + 64 + 32 + 15 + 2 + 2;
 
-/// Validates the transaction `cell` with the reference's handwritten
-/// `Transaction` validator within the walk's remaining budget: one visit for
-/// the cell and one for every cell it follows. A transaction already
-/// validated in this walk is charged its count again without a second walk.
-fn validate_transaction(cell: &Cell, walk: &mut Walk) -> Result<()> {
-    let key = (cell.repr_hash().clone(), RecordRef::Transaction);
-    if let Some(visits) = walk.records.get(&key).copied() {
-        return walk.charge(visits);
-    }
-    let remaining = walk.budget.saturating_sub(walk.visits);
-    let pass = tlb_type_pass(
-        TlbType::Transaction,
-        TlbProfile::Handwritten,
-        cell.clone(),
-        u32::try_from(remaining).unwrap_or(u32::MAX),
-    );
-    let visits = usize::try_from(pass.visits).map_err(|_| malformed())?;
-    walk.charge(visits)?;
-    if !pass.accepted {
-        return Err(malformed());
-    }
-    walk.records.insert(key, visits);
-    Ok(())
-}
-
 /// The leaf of an AccountBlock's transactions dictionary, `^Transaction`:
 /// the transaction is validated, then evaluates to its `total_fees`.
 fn transaction_fees(slice: &mut SliceData, walk: &mut Walk) -> Result<Option<CurrencyCollection>> {
     let cell = slice.checked_drain_reference()?;
-    validate_transaction(&cell, walk)?;
+    validate_typed(&cell, RecordRef::Transaction, TlbType::Transaction, walk)?;
     let mut transaction = SliceData::load_cell(cell)?;
     if transaction.get_next_int(4)? != TRANSACTION_TAG {
         return Err(malformed());
@@ -1292,6 +978,24 @@ pub(super) fn check_account_blocks(blocks: &Cell) -> DescrCheck {
 pub(super) fn account_blocks_pass(blocks: &Cell, budget: usize) -> (DescrCheck, usize) {
     let mut walk = Walk::with_budget(budget);
     let check = check_account_blocks_with(blocks, &mut walk);
+    (check, walk.visits)
+}
+
+/// The verdict and visits of the InMsgDescr pass (`inbound`) or the
+/// OutMsgDescr pass over `descr` within `budget`.
+#[cfg(test)]
+pub(super) fn descr_pass(
+    descr: &Cell,
+    inbound: bool,
+    global_version: u32,
+    budget: usize,
+) -> (DescrCheck, usize) {
+    let mut walk = Walk::with_budget(budget);
+    let check = if inbound {
+        check_in_msg_descr_with(descr, global_version, &mut walk)
+    } else {
+        check_out_msg_descr_with(descr, global_version, &mut walk)
+    };
     (check, walk.visits)
 }
 
