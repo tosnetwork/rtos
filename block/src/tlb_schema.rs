@@ -159,6 +159,22 @@ pub fn tlb_type_pass(kind: TlbType, profile: TlbProfile, cell: Cell, budget: u32
     SchemaPass { accepted, visits }
 }
 
+/// Runs the validator of `kind` over a slice that is not a cell of its own,
+/// such as a dictionary value: the slice is not charged, the cells it
+/// references are. `exact` requires the slice to hold nothing else, as
+/// `validate_csr` does; otherwise only a prefix is read, as `validate_upto`
+/// does.
+pub fn tlb_slice_pass(
+    kind: TlbType,
+    profile: TlbProfile,
+    slice: SliceData,
+    budget: u32,
+    exact: bool,
+) -> SchemaPass {
+    let (accepted, visits) = visit_slice_counted(slice, kind, profile, budget, exact);
+    SchemaPass { accepted, visits }
+}
+
 /// The validator's schema pass over a block candidate: the generated `Block`
 /// validator from the root cell with the validator's visit budget. It covers
 /// the header, value flow, both states of the Merkle update (weakly, so

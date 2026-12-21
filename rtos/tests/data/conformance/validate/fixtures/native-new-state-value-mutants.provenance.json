@@ -9,6 +9,6 @@
   "source_fixture": "mc-62",
   "scope": "The accepted native masterchain candidate mc-62 with one value of the new state in its Merkle update changed and the update's new hash recomputed; the clean reference validator fills each effect. The reference reads the header's total_balance and total_validator_fees and the McStateExtra global_balance with CurrencyCollection::validate_unpack (positive extra-currency amounts in minimal encoding, 1024 visits), and the new previous-blocks entry exactly. Rows: extra currency 7 added with a zero amount to total_balance and total_validator_fees, and with a non-minimal zero to total_validator_fees; added with a zero and a non-minimal amount to global_balance; a trailing bit after the new previous-blocks leaf, which the whole-block schema pass already refuses (block::gen::t_Block.validate_ref, native probe accepted=false).",
   "native_probe": "ci/conformance/descr_record_budget_reference.py block mode on the same blocks: /datax/rtos-conformance/2026-12-21-lane-bq/probe-newstate-blocks-r1",
-  "before": "See the red control in /datax/rtos-conformance/2026-12-21-lane-bq/red-control-values.",
+  "before": "With the new checks disabled (/datax/rtos-conformance/2026-12-21-lane-bq/red-control/checks-disabled.diff) the Rust verdict tests fail; see red-libtest.log and red-summary.txt there.",
   "limits": "One captured masterchain candidate without extra currencies. ShardFees records, special and imported message values are covered by the single-value cases in rtos/src/validator/tests/test_validate_ref_gaps.rs."
 }
