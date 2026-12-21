@@ -1777,6 +1777,10 @@ impl EngineOperations for Engine {
         self.stopper().check_stop()
     }
 
+    fn stop_token(&self) -> tokio_util::sync::CancellationToken {
+        self.stopper()._token()
+    }
+
     fn release_stop(&self, mask: u32) {
         self.stopper().release_stop(mask);
     }

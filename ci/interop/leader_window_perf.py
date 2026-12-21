@@ -64,6 +64,10 @@ EXEC_P95 = 1.50
 RSS_RATIO = 1.5
 RESTART_RATIO = 2.0
 RESTART_CEILING = 120.0
+# Seconds from the stop signal to the end of a Rust process. The reference
+# engine ends within a tenth of a second; the Rust node finishes its durable
+# writes first and must still end well inside one runtime shutdown bound (5 s).
+STOP_CEILING = 2.5
 
 
 def performance_plan(profile, cpp_count):
@@ -340,10 +344,18 @@ def restart_verdict(receipt):
     failed = [r for r in rows if r.get("recovery_s") is None]
     out = {lang: summary(v) for lang, v in by.items()}
     out["unrecovered"] = len(failed)
+    stops = {lang: [r["stop_seconds"] for r in rows
+                    if r["language"] == lang and r.get("stop_seconds") is not None]
+             for lang in ("cpp", "rust")}
+    out["stop_seconds"] = {lang: summary(v) for lang, v in stops.items()}
+    out["slow_rust_stops"] = sum(v > STOP_CEILING for v in stops["rust"])
     if by["cpp"] and by["rust"]:
         ratio = statistics.median(by["rust"]) / statistics.median(by["cpp"])
         out["median_ratio"] = round(ratio, 4)
-        out["exceeds"] = bool(failed) or ratio > RESTART_RATIO or max(by["rust"]) > RESTART_CEILING
+        out["exceeds"] = (
+            bool(failed) or ratio > RESTART_RATIO or max(by["rust"]) > RESTART_CEILING
+            or out["slow_rust_stops"] > 0
+        )
     return out
 
 
@@ -530,6 +542,10 @@ async def exercise_performance_window(args, root, cpp_nodes, cpp_options, rust_n
             await asyncio.sleep(plan["settle_seconds"])
     receipt["verdict"] = restart_verdict(receipt)
     write(directory / "restart-recovery.json", receipt)
+    if receipt["verdict"]["slow_rust_stops"]:
+        slow = [r["stop_seconds"] for r in receipt["restarts"]
+                if r["language"] == "rust" and r["stop_seconds"] > STOP_CEILING]
+        raise RuntimeError(f"Rust stops over {STOP_CEILING} s after the stop signal: {slow}")
     return receipt["verdict"]
 
 

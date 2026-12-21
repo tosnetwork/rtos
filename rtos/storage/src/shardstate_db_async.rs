@@ -349,6 +349,9 @@ pub struct ShardStateDb {
     pss_after_publish: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     in_queue: AtomicU32,
     stop: Arc<AtomicU8>,
+    /// Cancelled by `stop`, after `MASK_STOPPED` is set, so the collector
+    /// wakes from its waits at once instead of at its next poll.
+    stop_requested: tokio_util::sync::CancellationToken,
     task_owners: std::sync::Mutex<StateTaskOwners>,
     config: CellsDbConfig,
     gc_resolver: tokio::sync::OnceCell<Arc<dyn AllowStateGcResolver>>,
@@ -502,6 +505,7 @@ impl ShardStateDb {
             ordinary_index_attempts: std::sync::atomic::AtomicUsize::new(0),
             in_queue: AtomicU32::new(0),
             stop: Arc::new(AtomicU8::new(0)),
+            stop_requested: tokio_util::sync::CancellationToken::new(),
             task_owners: Default::default(),
             config,
             gc_resolver: tokio::sync::OnceCell::new(),
@@ -567,12 +571,19 @@ impl ShardStateDb {
                 }
             }
 
-            async fn sleep_nicely(stop: &AtomicU8, mut sleep_for_ms: u64) -> bool {
+            async fn sleep_nicely(
+                stop: &AtomicU8,
+                stop_requested: &tokio_util::sync::CancellationToken,
+                mut sleep_for_ms: u64,
+            ) -> bool {
                 const TIMEOUT_STEP: u64 = 1000;
                 loop {
                     let interval =
                         if sleep_for_ms > TIMEOUT_STEP { TIMEOUT_STEP } else { sleep_for_ms };
-                    tokio::time::sleep(Duration::from_millis(interval)).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(interval)) => {}
+                        _ = stop_requested.cancelled() => {}
+                    }
                     if check_and_stop(stop) {
                         return false;
                     }
@@ -583,7 +594,12 @@ impl ShardStateDb {
                 }
             }
 
-            async fn wait_queue(in_queue: &AtomicU32, stop: &AtomicU8, max_queue_len: u32) -> bool {
+            async fn wait_queue(
+                in_queue: &AtomicU32,
+                stop: &AtomicU8,
+                stop_requested: &tokio_util::sync::CancellationToken,
+                max_queue_len: u32,
+            ) -> bool {
                 loop {
                     let in_queue = in_queue.load(Ordering::Relaxed);
                     metrics::gauge!("rtos_node_db_shardstate_queue_size").set(in_queue as f64);
@@ -593,7 +609,13 @@ impl ShardStateDb {
                             "ShardStateDb GC: queue is half full (length: {}), waiting...",
                             in_queue
                         );
-                        if !sleep_nicely(stop, ShardStateDb::GC_QUEUE_POLL_INTERVAL_MS).await {
+                        if !sleep_nicely(
+                            stop,
+                            stop_requested,
+                            ShardStateDb::GC_QUEUE_POLL_INTERVAL_MS,
+                        )
+                        .await
+                        {
                             return false;
                         }
                     } else {
@@ -609,7 +631,8 @@ impl ShardStateDb {
                 let run_gc_interval = run_interval_adjustable_sec.load(Ordering::Relaxed) as u64;
                 if to_delete.is_empty() {
                     log::debug!(target: TARGET, "ShardStateDb GC: waiting for {run_gc_interval}sec...");
-                    if !sleep_nicely(&self.stop, run_gc_interval * 1000).await {
+                    if !sleep_nicely(&self.stop, &self.stop_requested, run_gc_interval * 1000).await
+                    {
                         return;
                     }
                 } else {
@@ -624,8 +647,13 @@ impl ShardStateDb {
                         epoch
                     };
                     while let Some(id) = to_delete.pop() {
-                        if !wait_queue(&self.in_queue, &self.stop, self.config.states_db_queue_len)
-                            .await
+                        if !wait_queue(
+                            &self.in_queue,
+                            &self.stop,
+                            &self.stop_requested,
+                            self.config.states_db_queue_len,
+                        )
+                        .await
                         {
                             return;
                         }
@@ -656,11 +684,19 @@ impl ShardStateDb {
                             log::trace!(target: TARGET, "ShardStateDb GC: in_queue {}", in_queue);
 
                             loop {
-                                let result = tokio::time::timeout(
-                                    Duration::from_millis(1000),
-                                    callback.wait(),
-                                )
-                                .await;
+                                // The deletion itself stays queued to the
+                                // worker, which `stop` joins; only this wait
+                                // for its completion ends on a stop.
+                                let result = tokio::select! {
+                                    result = tokio::time::timeout(
+                                        Duration::from_millis(1000),
+                                        callback.wait(),
+                                    ) => result,
+                                    _ = self.stop_requested.cancelled() => {
+                                        check_and_stop(&self.stop);
+                                        return;
+                                    }
+                                };
                                 match result {
                                     Ok(Ok(())) => break,
                                     Ok(Err(error)) => {
@@ -781,6 +817,7 @@ impl ShardStateDb {
             let mut tasks = self.task_owners.lock().unwrap();
             tasks.closed = true;
             self.stop.fetch_or(Self::MASK_STOPPED, Ordering::Relaxed);
+            self.stop_requested.cancel();
             (tasks.worker.clone(), tasks.gc.clone())
         };
         // Shared joins survive cancellation of any individual stop waiter and
@@ -1171,13 +1208,20 @@ impl ShardStateDb {
 
         let stopping = || self.stop.load(Ordering::Relaxed) & Self::MASK_STOPPED != 0;
 
+        let mut closed = false;
         'commands: loop {
             if stopping() {
                 // Close admission at the receiver, then finish every command
                 // that was accepted before the close.
                 receiver.close();
+                closed = true;
             }
-            let next = tokio::time::timeout(Duration::from_millis(500), receiver.recv()).await;
+            // A stop request wakes the idle wait at once to close admission;
+            // the timeout stays as a bound.
+            let next = tokio::select! {
+                next = tokio::time::timeout(Duration::from_millis(500), receiver.recv()) => next,
+                _ = self.stop_requested.cancelled(), if !closed => continue 'commands,
+            };
             if matches!(&next, Ok(None)) {
                 break;
             }

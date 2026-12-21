@@ -49,3 +49,25 @@ async fn stopper_clean_shutdown_requires_all_owners_to_release() {
     stopper.release_stop(Engine::MASK_SERVICE_BOOT);
     tokio::time::timeout(Duration::from_secs(5), wait).await.unwrap().unwrap();
 }
+
+/// The stop waiter wakes on the release itself, not at its next poll.
+#[tokio::test(flavor = "current_thread")]
+async fn stopper_wait_returns_on_the_release_not_on_the_next_poll() {
+    let stopper = Arc::new(Stopper::new());
+    stopper.acquire_stop(Engine::MASK_SERVICE_BOOT | Engine::MASK_SERVICE_ARCHIVES_GC);
+    stopper.set_stop();
+    let waiter = tokio::spawn(stopper.clone().wait_stop());
+    // The waiter has checked the mask and parked.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    stopper.release_stop(Engine::MASK_SERVICE_BOOT);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!waiter.is_finished(), "a service still holds its bit");
+    let released = std::time::Instant::now();
+    stopper.release_stop(Engine::MASK_SERVICE_ARCHIVES_GC);
+    tokio::time::timeout(Duration::from_secs(5), waiter).await.unwrap().unwrap().unwrap();
+    let elapsed = released.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(Engine::TIMEOUT_STOP_MS / 4),
+        "wait_stop returned {elapsed:?} after the last release"
+    );
+}

@@ -1570,6 +1570,12 @@ pub trait EngineOperations: Sync + Send {
         unimplemented!();
     }
 
+    /// Cancelled when the node is asked to stop, so a wait can end on the
+    /// stop instead of at its own timeout. The default is never cancelled.
+    fn stop_token(&self) -> tokio_util::sync::CancellationToken {
+        tokio_util::sync::CancellationToken::new()
+    }
+
     fn release_stop(&self, mask: u32) {
         unimplemented!();
     }
