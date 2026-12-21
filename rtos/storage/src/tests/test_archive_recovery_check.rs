@@ -209,7 +209,11 @@ fn child(root: &Path, mode: &str) -> std::process::Child {
     if mode.starts_with("wal-") {
         command.stderr(Stdio::inherit());
     }
-    if mode == "check-refused" && unsafe { libc::geteuid() } == 0 {
+    // The refusal needs a child that cannot read the 0o000 provider. Drop to an
+    // unprivileged uid only when this process bypasses permission checks: a
+    // root euid without DAC capabilities, as in a user namespace, is already
+    // refused and cannot switch to an unmapped uid.
+    if mode == "check-refused" && fs::read_dir(root.join("db")).is_ok() {
         use std::os::unix::process::CommandExt;
         command.uid(65534);
     }

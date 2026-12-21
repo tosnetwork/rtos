@@ -166,7 +166,6 @@ const INBOUNDS: [Inbound; 9] = [
     },
 ];
 
-const SEND: &str = "PUSHROOT CTOS LDREF DROP";
 const PROGRAMS: [Program; 12] = [
     Program { name: "ok", source: "ACCEPT", out_value: 0 },
     Program { name: "throw", source: "ACCEPT THROW 100", out_value: 0 },
