@@ -1,0 +1,16 @@
+{
+  "reference_commit": "36126bf18bffe93ff892749833298bb172984bf2",
+  "reference_build": "/tos/build/mixed-36126bf18-operator (clean 36126bf18, operator flags)",
+  "filler": {
+    "command": "QUEUE_ACCOUNT_CONTEXTS=CONTEXTS.jsonl cargo test --release -p rtos --lib -- --ignored --exact validator::offline::queue_account_tests::write_queue_account_fixtures, then the shared runner create --harness validate --family native-queue-account-mutants --source authored",
+    "source": "rtos/src/validator/tests/test_offline_queue_accounts.rs"
+  },
+  "source_fixtures": [
+    "native-v17-nonempty-candidates/base-88",
+    "native-cross-workchain-transit/local-source-wc0-28"
+  ],
+  "scope": "Accepted native workchain candidates with one value of the new state in the Merkle update re-encoded and the update's new hash recomputed; the clean reference validator fills each effect. The reference checks each changed account with tlb ShardAccount.validate_csr(10000) and each EnqueuedMsg the block adds with the generated and handwritten validate_csr before it reads them. Rows: the changed account of base-88 with extra currency 7 added to its balance with a zero amount and with a leading zero byte; the envelope of local-source-wc0-28's new outbound message, in its queue entry, with the forwarding fee written with a leading zero byte. The generated whole-block schema pass admits all three.",
+  "native_probe": "ci/conformance/validate_ref_gaps_reference.py account, accblock, enqueued and envelope cells: /datax/rtos-conformance/2026-12-21-lane-bq/probe-queue-accounts-r1",
+  "before": "With the new checks disabled (/datax/rtos-conformance/2026-12-21-lane-bq/red-control-pr2) the Rust verdict tests fail; see that directory.",
+  "limits": "Two captured candidates. The AccountBlock budget and the dispatch-queue MsgEnvelope budget are covered by the single-value cases in rtos/src/validator/tests/test_validate_queue_accounts.rs; no captured candidate carries a dispatch queue."
+}

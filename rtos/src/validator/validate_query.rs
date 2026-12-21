@@ -43,7 +43,7 @@ use adnl::common::add_unbound_object_to_map_with_update;
 #[cfg(test)]
 use rtos_block::{base64_encode, write_boc, UsageTree};
 use rtos_block::{
-    config_param_schema::{tlb_type_is_valid, TlbProfile, TlbType},
+    config_param_schema::{tlb_slice_pass, tlb_type_is_valid, TlbProfile, TlbType},
     fail, read_boc, Account, AccountBlock, AccountDispatchQueue, AccountId, AccountIdPrefixFull,
     AccountStatus, AddSub, Augmentation, Block, BlockCreateStats, BlockExtra, BlockIdExt,
     BlockInfo, BlockLimits, Cell, CellType, Coins, ConfigParamEnum, ConfigParams,
@@ -90,6 +90,10 @@ mod tests;
 #[path = "tests/test_validate_ref_gaps.rs"]
 mod validate_ref_gaps_tests;
 
+#[cfg(test)]
+#[path = "tests/test_validate_queue_accounts.rs"]
+mod queue_accounts_tests;
+
 /// Minimum interval used by workchain descriptors without explicit timings.
 pub const MIN_SPLIT_MERGE_INTERVAL: u32 = WcSplitMergeTimings::DEFAULT.min_split_merge_interval;
 /// Latest permitted interval end for workchains without explicit timings.
@@ -109,6 +113,25 @@ const TOP_BLOCK_DESCR_SET_VISIT_BUDGET: u32 = 10000;
 /// The reference checks configuration parameter 7 with the default budget of
 /// a `validate_ref` call.
 const MINT_CONFIG_VISIT_BUDGET: u32 = 1024;
+
+/// The reference's default visit budget of a TL-B check, used where the
+/// validator names none: an EnqueuedMsg of the outbound queue and the
+/// MsgEnvelope of a dispatch queue entry.
+const DEFAULT_VISIT_BUDGET: u32 = 1024;
+
+/// Visits the reference allows the handwritten check of a new account state.
+const SHARD_ACCOUNT_VISIT_BUDGET: u32 = 10_000;
+
+/// Visits the reference allows the generated check of one AccountBlock.
+const ACCOUNT_BLOCK_VISIT_BUDGET: u32 = 1_000_000;
+
+/// The reference's `validate_csr` of an EnqueuedMsg dictionary value, with
+/// the generated (`false`) or the handwritten (`true`) validator.
+fn enqueued_msg_is_valid(enq: &EnqueuedMsg, handwritten: bool) -> Result<bool> {
+    let profile = if handwritten { TlbProfile::Handwritten } else { TlbProfile::Generated };
+    let slice = SliceData::load_cell(enq.serialize()?)?;
+    Ok(tlb_slice_pass(TlbType::EnqueuedMsg, profile, slice, DEFAULT_VISIT_BUDGET, true).accepted)
+}
 
 /// The cell visits `CurrencyCollection::validate_unpack` allows its
 /// extra-currency dictionary in the reference.
@@ -2950,6 +2973,22 @@ impl ValidateQuery {
                 state, but the block contains no AccountBlock for this account",
             )
         };
+        if let Some((new_state, _)) = &new_val_extra {
+            let slice = SliceData::load_cell(new_state.serialize()?)?;
+            let pass = tlb_slice_pass(
+                TlbType::ShardAccount,
+                TlbProfile::Handwritten,
+                slice,
+                SHARD_ACCOUNT_VISIT_BUDGET,
+                true,
+            );
+            if !pass.accepted {
+                reject_query!(
+                    "new state of account {acc_id:x} failed to pass hand-written validity checks \
+                    for ShardAccount"
+                )
+            }
+        }
         let hash_upd = acc_blk.read_state_update().map_err(|err| {
             error!(
                 "cannot extract (HASH_UPDATE Account) from the AccountBlock of {:x} : {}",
@@ -3165,7 +3204,17 @@ impl ValidateQuery {
                 acc_id
             )
         }
-        // acc_blk.transactions.count(1000000)?;
+        let slice = SliceData::load_cell(acc_blk.serialize()?)?;
+        let pass = tlb_slice_pass(
+            TlbType::AccountBlock,
+            TlbProfile::Generated,
+            slice,
+            ACCOUNT_BLOCK_VISIT_BUDGET,
+            false,
+        );
+        if !pass.accepted {
+            reject_query!("AccountBlock of {acc_id:x} failed to pass automated validity checks")
+        }
         let min_trans = acc_blk.transactions().get_minmax_key(true, false)?;
         let max_trans = acc_blk.transactions().get_minmax_key(false, false)?;
         let (Some(min_trans), Some(max_trans)) = (min_trans, max_trans) else {
@@ -3316,6 +3365,14 @@ impl ValidateQuery {
                 )
             }
             (None, Some((new_enq, lt))) => {
+                for (handwritten, kind) in [(false, "automated"), (true, "hand-written")] {
+                    if !enqueued_msg_is_valid(&new_enq, handwritten)? {
+                        reject_query!(
+                            "new EnqueuedMsg with key {out_msg_id:x} failed to pass {kind} \
+                            validity checks"
+                        )
+                    }
+                }
                 let enqueued_lt = new_enq.enqueued_lt();
                 if enqueued_lt < base.info.start_lt() || enqueued_lt >= base.info.end_lt() {
                     reject_query!(
@@ -3333,6 +3390,14 @@ impl ValidateQuery {
                 (MsgEnqueueStuff::from_enqueue(new_enq, lt)?, false, "en")
             }
             (Some((old_enq, lt)), None) => {
+                for (handwritten, kind) in [(false, "automated"), (true, "hand-written")] {
+                    if !enqueued_msg_is_valid(&old_enq, handwritten)? {
+                        reject_query!(
+                            "old EnqueuedMsg with key {out_msg_id:x} failed to pass {kind} \
+                            validity checks"
+                        )
+                    }
+                }
                 let enqueued_lt = old_enq.enqueued_lt();
                 if enqueued_lt >= base.info.start_lt() {
                     reject_query!(
@@ -3626,6 +3691,14 @@ impl ValidateQuery {
                     lt mismatch ({lt} != {})",
                     enq.enqueued_lt(),
                 )
+            }
+            if !tlb_type_is_valid(
+                TlbType::MsgEnvelope,
+                TlbProfile::Generated,
+                enq.envelope_cell(),
+                DEFAULT_VISIT_BUDGET,
+            ) {
+                reject_query!("invalid EnqueuedMsg in AccountDispatchQueue for {addr:x}")
             }
             let env = enq.read_envelope_msg()?;
             if env.emitted_lt_opt().is_some() {
