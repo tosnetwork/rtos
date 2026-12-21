@@ -228,16 +228,19 @@ impl AccountStorageStat {
     }
 
     /// Build the `hint` for the next `replace_roots` from the VM-loaded cells. See the `hint` field.
-    pub fn add_hint(&mut self, loaded: &std::collections::HashSet<UInt256>) {
+    pub fn add_hint<S: std::hash::BuildHasher>(
+        &mut self,
+        loaded: &std::collections::HashSet<UInt256, S>,
+    ) {
         // clear unconditionally so a stale hint can't leak; no dict → nothing to hint
         self.hint.clear();
         if loaded.is_empty() || self.dict.is_empty() {
             return;
         }
-        fn dfs(
+        fn dfs<S: std::hash::BuildHasher>(
             stat: &mut AccountStorageStat,
             cell: &Cell,
-            loaded: &std::collections::HashSet<UInt256>,
+            loaded: &std::collections::HashSet<UInt256, S>,
             hint: &mut ahash::AHashSet<UInt256>,
             is_root: bool,
         ) {

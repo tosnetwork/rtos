@@ -885,8 +885,8 @@ pub trait TransactionExecutor {
                     log::debug!(
                         target: "executor",
                         "\nAction #{i}\nType: SendMsg flag: {mode}, value: {}\nInitial balance: {}",
-                        balance_to_string(out_msg.value()),
-                        balance_to_string(Some(&acc_remaining_balance))
+                        balance_display(out_msg.value()),
+                        balance_display(Some(&acc_remaining_balance))
                     );
                     let result = outmsg_action_handler(
                         &mut phase,
@@ -928,8 +928,8 @@ pub trait TransactionExecutor {
                         target: "executor",
                         "\nAction #{i}\nType: ReserveCurrency flag: \
                         {mode} value: {}\nInitial balance: {}",
-                        balance_to_string(Some(&value)),
-                        balance_to_string(Some(&acc_remaining_balance))
+                        balance_display(Some(&value)),
+                        balance_display(Some(&acc_remaining_balance))
                     );
                     match reserve_action_handler(
                         mode,
@@ -957,7 +957,7 @@ pub trait TransactionExecutor {
                         target: "executor",
                         "\nAction #{i}\nType: SetCode {:x}\nInitial balance: {}",
                         new_code.repr_hash(),
-                        balance_to_string(Some(&acc_remaining_balance))
+                        balance_display(Some(&acc_remaining_balance))
                     );
                     let mut code_candidate = acc_copy.clone();
                     match setcode_action_handler(&mut code_candidate, new_code) {
@@ -973,7 +973,7 @@ pub trait TransactionExecutor {
                     log::debug!(
                         target: "executor",
                         "\nAction #{i}\nType: ChangeLibrary flag: {mode}\nInitial balance: {}",
-                        balance_to_string(Some(&acc_remaining_balance))
+                        balance_display(Some(&acc_remaining_balance))
                     );
                     let mode = mode >> 1;
                     let code = change_library_action_handler(
@@ -1014,8 +1014,8 @@ pub trait TransactionExecutor {
             };
             init_balance.sub(&acc_remaining_balance)?;
             log::debug!(target: "executor", "Final balance:   {}\nDelta:           {}",
-                balance_to_string(Some(&acc_remaining_balance)),
-                balance_to_string(Some(&init_balance))
+                balance_display(Some(&acc_remaining_balance)),
+                balance_display(Some(&init_balance))
             );
             if err_code == RESULT_CODE_UNSUPPORTED {
                 err_code = RESULT_CODE_UNKNOWN_OR_INVALID_ACTION;
@@ -1071,7 +1071,7 @@ pub trait TransactionExecutor {
             log::debug!(
                 target: "executor",
                 "\nReturn reserved balance:\nInitial:  {}\nReserved: {}",
-                balance_to_string(Some(&acc_remaining_balance)),
+                balance_display(Some(&acc_remaining_balance)),
                 total_reserved_value
             );
             if let Err(err) = acc_remaining_balance.coins.add(&total_reserved_value) {
@@ -1085,7 +1085,7 @@ pub trait TransactionExecutor {
 
         log::debug!(
             target: "executor",
-            "Final:    {}", balance_to_string(Some(&acc_remaining_balance))
+            "Final:    {}", balance_display(Some(&acc_remaining_balance))
         );
 
         msg_remaining_balance.coins.sub_checked(&phase.action_fine);
@@ -2112,15 +2112,19 @@ fn outmsg_action_handler(
             msg_balance.coins.clear();
         }
 
-        log::debug!(
-            target: "executor",
-            "Message details:\n\tFlag: {mode}\n\tValue: {}\n\tSource: {}\n\tDestination: {}\n\tBody: {}\n\tStateInit: {}",
-            balance_to_string(Some(&result_value)),
-            msg.src().map_or("None".to_string(), |addr| addr.to_string()),
-            msg.dst().map_or("None".to_string(), |addr| addr.to_string()),
-            msg.body().map_or("None".to_string(), |data| data.to_string()),
-            msg.state_init().map_or("None".to_string(), |_| "Present".to_string())
-        );
+        // The message fields are rendered to strings, so build them only for
+        // a record the logger keeps.
+        if log::log_enabled!(target: "executor", log::Level::Debug) {
+            log::debug!(
+                target: "executor",
+                "Message details:\n\tFlag: {mode}\n\tValue: {}\n\tSource: {}\n\tDestination: {}\n\tBody: {}\n\tStateInit: {}",
+                balance_display(Some(&result_value)),
+                msg.src().map_or("None".to_string(), |addr| addr.to_string()),
+                msg.dst().map_or("None".to_string(), |addr| addr.to_string()),
+                msg.body().map_or("None".to_string(), |data| data.to_string()),
+                msg.state_init().map_or("None".to_string(), |_| "Present".to_string())
+            );
+        }
         return Ok(result_value);
     }
     if !is_special {
@@ -2149,7 +2153,7 @@ fn reserve_action_handler(
     if mode & !RESERVE_VALID_MODES != 0 {
         return Err(RESULT_CODE_UNKNOWN_OR_INVALID_ACTION);
     }
-    log::debug!(target: "executor", "Reserve with mode = {} value = {}", mode, balance_to_string(Some(val)));
+    log::debug!(target: "executor", "Reserve with mode = {} value = {}", mode, balance_display(Some(val)));
 
     // The reserve currency is validated with minimal positive extra
     // currencies first; any extra currency is refused after that.
@@ -2450,19 +2454,30 @@ pub(super) fn account_from_message(
         None
     }
 }
-fn balance_to_string(balance: Option<&CurrencyCollection>) -> String {
-    let value = balance.map_or(0, |cc| cc.coins.as_u128());
-    if value == 0 {
-        return "0".to_string();
+/// The coins of a balance in debug logs. Formatting is deferred to the
+/// logger, so a filtered-out record costs nothing.
+struct BalanceDisplay<'a>(Option<&'a CurrencyCollection>);
+
+impl std::fmt::Display for BalanceDisplay<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let value = self.0.map_or(0, |cc| cc.coins.as_u128());
+        if value == 0 {
+            return f.write_str("0");
+        }
+        write!(
+            f,
+            "{}.{:03} {:03} {:03}      ({})",
+            value / 1e9 as u128,
+            (value % 1e9 as u128) / 1e6 as u128,
+            (value % 1e6 as u128) / 1e3 as u128,
+            value % 1e3 as u128,
+            value,
+        )
     }
-    format!(
-        "{}.{:03} {:03} {:03}      ({})",
-        value / 1e9 as u128,
-        (value % 1e9 as u128) / 1e6 as u128,
-        (value % 1e6 as u128) / 1e3 as u128,
-        value % 1e3 as u128,
-        value,
-    )
+}
+
+fn balance_display(balance: Option<&CurrencyCollection>) -> BalanceDisplay<'_> {
+    BalanceDisplay(balance)
 }
 
 fn finish_action_phase_with_fine(

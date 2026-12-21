@@ -871,6 +871,8 @@ impl Drop for BocCellDraft {
 /// `data()`, `raw_data()`, `bit_length()`, `cell_type()`, `references_count()`,
 /// `hash(i)`, `depth(i)` answer without I/O. Only `reference(i)` invokes the
 /// `loader` closure (with the child's repr hash) to materialise that child.
+/// A heap cell keeps each child it loaded in a per-reference slot, so later
+/// `reference(i)` calls follow that pointer instead of calling the loader.
 /// The sub-buffer starting at `d1` has the same standard layout as DataCell.
 ///
 /// ```text
@@ -878,6 +880,7 @@ impl Drop for BocCellDraft {
 /// [hashes: 32*hash_count] [depths: 2*hash_count] [cell_data: data_len]
 /// [ref_hashes: 32*refs_count] [ref_depths: 2*refs_count]
 /// [align 8] [loader: 16  (Arc<dyn Fn> fat pointer)]
+/// [children: 8*refs_count (AtomicUsize, 0 = not loaded; heap cells only)]
 /// ```
 ///
 /// # UsageCell (variant tag = 2)
@@ -939,6 +942,12 @@ unsafe impl Send for Cell {}
 unsafe impl Sync for Cell {}
 
 pub type CellLoader = Arc<dyn Fn(&UInt256) -> Result<Cell> + Send + Sync>;
+/// Cells a usage tree has seen, by representation hash. Keyed by uniformly
+/// distributed hashes, so the fast non-cryptographic hasher is sufficient;
+/// every reader treats it as an unordered set.
+pub type VisitedCells = lockfree::map::Map<UInt256, Cell, ahash::RandomState>;
+/// A set of cell representation hashes with the same fast keyed hasher.
+pub type CellHashSet = std::collections::HashSet<UInt256, ahash::RandomState>;
 type WeakCellLoader = Weak<dyn Fn(&UInt256) -> Result<Cell> + Send + Sync>;
 
 // Cell pointer tag constants
@@ -1051,11 +1060,43 @@ impl LoadedCell {
         (Self::refs_depths_offset(data_len, hash_count, refs_count) + DEPTH_SIZE * refs_count + 7)
             & !7
     }
-    fn content_size(data_len: usize, hash_count: usize, refs_count: usize) -> usize {
+    /// Offset of the per-reference child slots (heap cells only), 8-aligned
+    /// because the loader offset is 8-aligned and the loader is 16 bytes.
+    fn children_offset(data_len: usize, hash_count: usize, refs_count: usize) -> usize {
+        Self::loader_offset(data_len, hash_count, refs_count) + std::mem::size_of::<CellLoader>()
+    }
+    fn content_size(data_len: usize, hash_count: usize, refs_count: usize, heap: bool) -> usize {
         // Arc<dyn Fn> and Weak<dyn Fn> are both fat pointers (16 bytes)
         const _: () =
             assert!(std::mem::size_of::<CellLoader>() == std::mem::size_of::<WeakCellLoader>());
-        Self::loader_offset(data_len, hash_count, refs_count) + std::mem::size_of::<CellLoader>()
+        const _: () = assert!(std::mem::size_of::<AtomicUsize>() == CELL_PTR_SIZE);
+        let base = Self::children_offset(data_len, hash_count, refs_count);
+        if heap {
+            base + CELL_PTR_SIZE * refs_count
+        } else {
+            base
+        }
+    }
+
+    /// Child slot `index` of a heap cell: 0 until the child is first loaded,
+    /// then the tagged pointer of a `Cell` the slot owns one reference to.
+    fn child_slot<'a>(p: *const u8, index: usize) -> &'a AtomicUsize {
+        let buf = Self::buf(p);
+        let (data_len, hash_count, refs_count) =
+            (cell_data_len(buf), hashes_count(buf), refs_count(buf));
+        let off = Self::children_offset(data_len, hash_count, refs_count) + CELL_PTR_SIZE * index;
+        unsafe { &*(p.add(off) as *const AtomicUsize) }
+    }
+
+    /// Mark every child slot of a newly allocated heap cell as not loaded.
+    unsafe fn clear_child_slots(p: *mut u8, data_len: usize, hash_count: usize, refs_count: usize) {
+        let slots = p.add(Self::children_offset(data_len, hash_count, refs_count));
+        for index in 0..refs_count {
+            std::ptr::write(
+                slots.add(CELL_PTR_SIZE * index) as *mut AtomicUsize,
+                AtomicUsize::new(0),
+            );
+        }
     }
 
     fn loader_ptr(p: *const u8) -> *const u8 {
@@ -1083,8 +1124,33 @@ impl LoadedCell {
         let hash = unsafe { &*(p.add(rh_off) as *const UInt256) };
         let loader_ptr = Self::loader_ptr(p);
         if is_heap {
+            // A loaded child is kept in the parent's slot, so walking the same
+            // edge again follows a pointer instead of looking the child up by
+            // hash. Loaders are content-addressed: every successful load of a
+            // hash yields the same cell, so the first one can be reused.
+            let slot = Self::child_slot(p, index);
+            let cached = slot.load(Ordering::Acquire);
+            if cached != 0 {
+                // SAFETY: the slot owns a reference to the child for as long
+                // as this cell lives, and the caller holds this cell.
+                let child = std::mem::ManuallyDrop::new(Cell { tagged_pointer: cached });
+                return Ok(Cell::clone(&child));
+            }
             let loader = unsafe { &*(loader_ptr as *const CellLoader) };
-            loader(hash)
+            let child = loader(hash)?;
+            // Only refcounted cells can be owned by the slot; an arena cell's
+            // lifetime is its arena's, so it is loaded again every time.
+            if child.is_heap() {
+                let owned = std::mem::ManuallyDrop::new(child.clone());
+                if slot
+                    .compare_exchange(0, owned.tagged_pointer, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    // Another thread filled the slot first; release our copy.
+                    drop(std::mem::ManuallyDrop::into_inner(owned));
+                }
+            }
+            Ok(child)
         } else {
             let weak = unsafe { &*(loader_ptr as *const WeakCellLoader) };
             if let Some(loader) = weak.upgrade() {
@@ -1120,7 +1186,13 @@ impl LoadedCell {
     }
 
     unsafe fn drop_contents(p: *mut u8) {
-        // Only called for heap cells, so always Arc
+        // Only called for heap cells, so always Arc and always child slots
+        for index in 0..refs_count(Self::buf(p)) {
+            let child = Self::child_slot(p, index).load(Ordering::Acquire);
+            if child != 0 {
+                drop(Cell { tagged_pointer: child });
+            }
+        }
         std::ptr::drop_in_place(Self::loader_ptr(p) as *mut CellLoader);
     }
 }
@@ -1134,14 +1206,14 @@ impl UsageCell {
     fn cell_ptr(p: *mut u8) -> *mut Cell {
         unsafe { p.add(8) as *mut Cell }
     }
-    fn visited_ptr(p: *mut u8) -> *mut Weak<lockfree::map::Map<UInt256, Cell>> {
-        unsafe { p.add(16) as *mut Weak<lockfree::map::Map<UInt256, Cell>> }
+    fn visited_ptr(p: *mut u8) -> *mut Weak<VisitedCells> {
+        unsafe { p.add(16) as *mut Weak<VisitedCells> }
     }
     fn inner<'a>(p: *const u8) -> &'a Cell {
         unsafe { &*(p.add(8) as *const Cell) }
     }
-    fn visited<'a>(p: *const u8) -> &'a Weak<lockfree::map::Map<UInt256, Cell>> {
-        unsafe { &*(p.add(16) as *const Weak<lockfree::map::Map<UInt256, Cell>>) }
+    fn visited<'a>(p: *const u8) -> &'a Weak<VisitedCells> {
+        unsafe { &*(p.add(16) as *const Weak<VisitedCells>) }
     }
 
     fn reference(p: *mut u8, index: usize) -> Result<Cell> {
@@ -1557,7 +1629,12 @@ impl Cell {
             match self.variant_tag() {
                 CELL_VARIANT_LOADED => {
                     let buf = LoadedCell::buf(self.content_ptr());
-                    LoadedCell::content_size(cell_data_len(buf), hashes_count(buf), refs_count(buf))
+                    LoadedCell::content_size(
+                        cell_data_len(buf),
+                        hashes_count(buf),
+                        refs_count(buf),
+                        self.is_heap(),
+                    )
                 }
                 CELL_VARIANT_USAGE => UsageCell::CONTENT_SIZE,
                 CELL_VARIANT_VIRTUAL => VirtualCell::CONTENT_SIZE,
@@ -2403,7 +2480,8 @@ impl Cell {
         let hd_size = hash_count * (SHA256_SIZE + DEPTH_SIZE);
 
         let prefix_size = Self::prefix_size_for(&arena);
-        let content_size = LoadedCell::content_size(data_len, hash_count, refs_count);
+        let content_size =
+            LoadedCell::content_size(data_len, hash_count, refs_count, arena.is_none());
         let total_size = prefix_size + content_size;
         let ptr = Self::alloc_cell(total_size, &arena);
         Self::write_ownership_prefix(ptr, &arena);
@@ -2470,6 +2548,7 @@ impl Cell {
                 std::ptr::write(loader_dst as *mut WeakCellLoader, weak);
             } else {
                 std::ptr::write(loader_dst as *mut CellLoader, loader.clone());
+                LoadedCell::clear_child_slots(content, data_len, hash_count, refs_count);
             }
         }
 
@@ -2500,7 +2579,8 @@ impl Cell {
         let hd_size = hash_count * (SHA256_SIZE + DEPTH_SIZE);
 
         let prefix_size = Self::prefix_size_for(&arena);
-        let content_size = LoadedCell::content_size(data_len, hash_count, refs_count);
+        let content_size =
+            LoadedCell::content_size(data_len, hash_count, refs_count, arena.is_none());
         let ptr = Self::alloc_cell(prefix_size + content_size, &arena);
         Self::write_ownership_prefix(ptr, &arena);
         let content = unsafe { ptr.add(prefix_size) };
@@ -2568,6 +2648,7 @@ impl Cell {
                 std::ptr::write(loader_dst as *mut WeakCellLoader, weak);
             } else {
                 std::ptr::write(loader_dst as *mut CellLoader, loader.clone());
+                LoadedCell::clear_child_slots(content, data_len, hash_count, refs_count);
             }
         }
 
@@ -2667,11 +2748,7 @@ impl Cell {
         Ok(Self { tagged_pointer: ptr as usize | CELL_HEAP | CELL_TYPE_BIT })
     }
 
-    pub fn usage(
-        cell: Cell,
-        visit_on_load: bool,
-        visited: Weak<lockfree::map::Map<UInt256, Cell>>,
-    ) -> Self {
+    pub fn usage(cell: Cell, visit_on_load: bool, visited: Weak<VisitedCells>) -> Self {
         let prefix_size = 8;
         let ptr = Self::alloc_cell(prefix_size + UsageCell::CONTENT_SIZE, &None);
         Self::write_ownership_prefix(ptr, &None);
@@ -2680,10 +2757,7 @@ impl Cell {
             *content = CELL_VARIANT_USAGE;
             *content.add(1) = visit_on_load as u8;
             std::ptr::write(content.add(8) as *mut Cell, cell);
-            std::ptr::write(
-                content.add(16) as *mut Weak<lockfree::map::Map<UInt256, Cell>>,
-                visited,
-            );
+            std::ptr::write(content.add(16) as *mut Weak<VisitedCells>, visited);
         }
         let ucell = Self { tagged_pointer: ptr as usize | CELL_HEAP | CELL_TYPE_BIT };
         if visit_on_load {
@@ -3221,7 +3295,7 @@ impl Cell {
 pub struct UsageTree {
     root: Cell,
     original_root: Cell,
-    visited: Arc<lockfree::map::Map<UInt256, Cell>>,
+    visited: Arc<VisitedCells>,
 }
 
 impl UsageTree {
@@ -3230,7 +3304,7 @@ impl UsageTree {
     }
 
     pub fn with_params(original_root: Cell, visit_on_load: bool) -> Self {
-        let visited = Arc::new(lockfree::map::Map::new());
+        let visited = Arc::new(VisitedCells::with_hasher(ahash::RandomState::new()));
         let root = Cell::usage(original_root.clone(), visit_on_load, Arc::downgrade(&visited));
         Self { root, original_root, visited }
     }

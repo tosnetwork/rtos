@@ -16,9 +16,12 @@ use rtos_block::{
     fail, types::UInt256, BocReader, ConfigParams, Deserializable, HashmapAugType, InMsg, Message,
     Result, ShardIdent, UnixTime, MAX_SAFE_DEPTH,
 };
-use std::sync::{
-    atomic::{AtomicU32, AtomicU64, Ordering},
-    Arc,
+use std::{
+    collections::BTreeSet,
+    sync::{
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        Arc,
+    },
 };
 use tokio::sync::mpsc;
 
@@ -221,6 +224,10 @@ pub struct MessagesPool {
     messages: Map<UInt256, MessageKeeper>,
     // map by timestamp, inside map by seqno for hash of message, workchain_id and prefix of dst address
     order: Map<u32, Arc<OrderMap>>,
+    // timestamps that may have an `order` bucket: always a superset of the
+    // bucket timestamps, so an iterator can skip seconds without messages
+    // instead of probing `order` for every one of them
+    populated: parking_lot::Mutex<BTreeSet<u32>>,
     // map by normalized hash to set of raw hashes (for variant-aware cleanup)
     norm_messages: Map<UInt256, Arc<Map<UInt256, ()>>>,
     // minimal timestamp
@@ -250,6 +257,7 @@ impl MessagesPool {
             per_address: Map::new(),
             messages: Map::with_hasher(Default::default()),
             order: Map::with_hasher(Default::default()),
+            populated: parking_lot::Mutex::new(BTreeSet::new()),
             norm_messages: Map::with_hasher(Default::default()),
             min_timestamp: AtomicU32::new(now),
             maximum_queue_length,
@@ -454,6 +462,8 @@ impl MessagesPool {
         self.total_in_order.fetch_add(1, Ordering::Relaxed);
         metrics::gauge!("rtos_node_ext_messages_queue_size").increment(1f64);
 
+        // Indexed before the bucket can exist, so the index never misses one.
+        self.populated.lock().insert(now);
         add_unbound_object_to_map_with_update(&self.order, now, |map| {
             if let Some(map) = map {
                 map.insert(id.clone(), workchain_id, prefix, &keeper.home_seqno);
@@ -608,7 +618,10 @@ impl MessagesPool {
     fn clear_expired_messages(&self, timestamp: u32, finish_time_ms: u64) -> bool {
         let order = match self.order.get(&timestamp) {
             Some(guard) => guard.val().clone(),
-            None => return true,
+            None => {
+                self.populated.lock().remove(&timestamp);
+                return true;
+            }
         };
         log::debug!(
             target: EXT_MESSAGES_TRACE_TARGET,
@@ -640,7 +653,13 @@ impl MessagesPool {
             }
         }
         self.order.remove(&timestamp);
+        self.populated.lock().remove(&timestamp);
         true
+    }
+
+    /// The newest timestamp at or below `timestamp` that may hold a bucket.
+    fn populated_at_or_below(&self, timestamp: u32) -> Option<u32> {
+        self.populated.lock().range(..=timestamp).next_back().copied()
     }
 }
 
@@ -780,9 +799,24 @@ impl Iterator for MessagePoolIter {
             if self.timestamp == 0 {
                 return None;
             }
-            self.timestamp -= 1;
+            self.timestamp = self.previous_live_timestamp(self.timestamp - 1);
             self.seqno = 0;
         }
+    }
+}
+
+impl MessagePoolIter {
+    /// Where to continue after the live timestamp above `next`: the newest
+    /// timestamp at or below `next` that has a bucket, without visiting the
+    /// seconds between that have none. Expired timestamps are still walked
+    /// one by one, so their cleanup is unchanged.
+    fn previous_live_timestamp(&self, next: u32) -> u32 {
+        // Newest expired timestamp (`t + MESSAGE_LIFETIME < now`), or 0.
+        let expired = self.now.saturating_sub(MESSAGE_LIFETIME + 1);
+        if next <= expired {
+            return next;
+        }
+        self.pool.populated_at_or_below(next).map_or(expired, |t| t.max(expired))
     }
 }
 

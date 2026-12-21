@@ -1017,7 +1017,10 @@ impl Account {
     }
 
     /// Seed the storage-stat hint from VM-loaded cells.
-    pub fn add_storage_stat_hint(&mut self, loaded: &std::collections::HashSet<UInt256>) {
+    pub fn add_storage_stat_hint<S: std::hash::BuildHasher>(
+        &mut self,
+        loaded: &std::collections::HashSet<UInt256, S>,
+    ) {
         if let Some(stuff) = self.stuff_mut() {
             stuff.storage_stat.add_hint(loaded);
         }

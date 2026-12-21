@@ -1842,6 +1842,201 @@ fn test_loaded_cell_arena_no_loader_leak() {
     assert!(weak_check.upgrade().is_none(), "loader Arc should have been dropped");
 }
 
+// LoadedCell child slots: a heap cell keeps each loaded child
+
+fn refcount(cell: &Cell) -> usize {
+    assert!(cell.is_heap());
+    unsafe { (*cell.refcount_ptr()).load(Ordering::SeqCst) }
+}
+
+/// A loader that serves `child` and counts its calls.
+fn counting_loader(
+    child: &Cell,
+) -> (Arc<dyn Fn(&UInt256) -> crate::Result<Cell> + Send + Sync>, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let child_hash = child.repr_hash().clone();
+    let child = child.clone();
+    let counter = calls.clone();
+    let loader: Arc<dyn Fn(&UInt256) -> crate::Result<Cell> + Send + Sync> =
+        Arc::new(move |hash: &UInt256| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            if *hash == child_hash {
+                Ok(child.clone())
+            } else {
+                crate::fail!("unknown hash")
+            }
+        });
+    (loader, calls)
+}
+
+#[test]
+fn test_loaded_cell_heap_loads_each_child_once() {
+    let child = create_cell(&[], &[0x01, 0x80]).unwrap();
+    let (loader, calls) = counting_loader(&child);
+    let loaded = make_loaded_cell_with_loader(
+        &[0xFF, 0x80],
+        &[child.repr_hash().clone()],
+        &[child.repr_depth()],
+        loader,
+        None,
+    );
+
+    for _ in 0..3 {
+        let ref0 = loaded.reference(0).unwrap();
+        assert_eq!(ref0.raw_ptr(), child.raw_ptr());
+        let ref0 = loaded.reference_without_usage(0).unwrap();
+        assert_eq!(*ref0.repr_hash(), *child.repr_hash());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the loaded child is reused");
+    assert!(loaded.reference(1).is_err(), "out-of-range reference still fails");
+}
+
+#[test]
+fn test_loaded_cell_heap_does_not_keep_failed_loads() {
+    let child = create_cell(&[], &[0x01, 0x80]).unwrap();
+    let child_hash = child.repr_hash().clone();
+    let served = child.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    // Fails on the first call, serves the child afterwards.
+    let loader: Arc<dyn Fn(&UInt256) -> crate::Result<Cell> + Send + Sync> =
+        Arc::new(move |hash: &UInt256| {
+            if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                crate::fail!("transient failure")
+            } else if *hash == child_hash {
+                Ok(served.clone())
+            } else {
+                crate::fail!("unknown hash")
+            }
+        });
+    let loaded = make_loaded_cell_with_loader(
+        &[0xFF, 0x80],
+        &[child.repr_hash().clone()],
+        &[child.repr_depth()],
+        loader,
+        None,
+    );
+
+    assert!(loaded.reference(0).is_err());
+    assert_eq!(*loaded.reference(0).unwrap().repr_hash(), *child.repr_hash());
+    assert_eq!(*loaded.reference(0).unwrap().repr_hash(), *child.repr_hash());
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "only the successful load is kept");
+}
+
+#[test]
+fn test_loaded_cell_heap_releases_kept_child_on_drop() {
+    let child = create_cell(&[], &[0x01, 0x80]).unwrap();
+    let (loader, _calls) = counting_loader(&child);
+    let loaded = make_loaded_cell_with_loader(
+        &[0xFF, 0x80],
+        &[child.repr_hash().clone()],
+        &[child.repr_depth()],
+        loader,
+        None,
+    );
+    // `child` itself and the loader's copy
+    assert_eq!(refcount(&child), 2);
+    drop(loaded.reference(0).unwrap());
+    // plus the parent's slot
+    assert_eq!(refcount(&child), 3);
+    drop(loaded.reference(0).unwrap());
+    assert_eq!(refcount(&child), 3);
+    // Dropping the parent releases the slot and the loader.
+    drop(loaded);
+    assert_eq!(refcount(&child), 1);
+}
+
+#[test]
+fn test_loaded_cell_heap_reloads_arena_children() {
+    let arena = Arc::new(CellsArena::new(4096, 65536));
+    let child = create_cell_in(&[], &[0x01, 0x80], Some(arena.clone())).unwrap();
+    assert!(!child.is_heap());
+    let (loader, calls) = counting_loader(&child);
+    let loaded = make_loaded_cell_with_loader(
+        &[0xFF, 0x80],
+        &[child.repr_hash().clone()],
+        &[child.repr_depth()],
+        loader,
+        None,
+    );
+    assert!(loaded.is_heap());
+    for _ in 0..3 {
+        assert_eq!(*loaded.reference(0).unwrap().repr_hash(), *child.repr_hash());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3, "an arena child is never kept by a heap cell");
+}
+
+#[test]
+fn test_loaded_cell_arena_parent_keeps_no_children() {
+    let child = create_cell(&[], &[0x01, 0x80]).unwrap();
+    let (loader, calls) = counting_loader(&child);
+    let arena = Arc::new(CellsArena::new(4096, 65536));
+    let loaded = make_loaded_cell_with_loader(
+        &[0xFF, 0x80],
+        &[child.repr_hash().clone()],
+        &[child.repr_depth()],
+        loader.clone(),
+        Some(arena.clone()),
+    );
+    for _ in 0..3 {
+        assert_eq!(*loaded.reference(0).unwrap().repr_hash(), *child.repr_hash());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(refcount(&child), 2, "an arena parent holds no child reference");
+}
+
+#[test]
+fn test_loaded_cell_heap_concurrent_first_loads_keep_one_child() {
+    let child = create_cell(&[], &[0x01, 0x80]).unwrap();
+    let (loader, calls) = counting_loader(&child);
+    let loaded = make_loaded_cell_with_loader(
+        &[0xFF, 0x80],
+        &[child.repr_hash().clone()],
+        &[child.repr_depth()],
+        loader,
+        None,
+    );
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            let barrier = barrier.clone();
+            let loaded = &loaded;
+            let child = &child;
+            scope.spawn(move || {
+                barrier.wait();
+                for _ in 0..100 {
+                    assert_eq!(loaded.reference(0).unwrap().raw_ptr(), child.raw_ptr());
+                }
+            });
+        }
+    });
+    assert!(calls.load(Ordering::SeqCst) >= 1);
+    // `child`, the loader's copy and exactly one slot reference, whichever
+    // thread won the race.
+    assert_eq!(refcount(&child), 3);
+    drop(loaded);
+    assert_eq!(refcount(&child), 1);
+}
+
+#[test]
+fn test_loaded_cell_child_slots_only_on_heap() {
+    let child = create_cell(&[], &[0x01, 0x80]).unwrap();
+    let (loader, _calls) = counting_loader(&child);
+    let arena = Arc::new(CellsArena::new(4096, 65536));
+    let refs = [child.repr_hash().clone()];
+    let depths = [child.repr_depth()];
+    let heap = make_loaded_cell_with_loader(&[0xFF, 0x80], &refs, &depths, loader.clone(), None);
+    let in_arena = make_loaded_cell_with_loader(
+        &[0xFF, 0x80],
+        &refs,
+        &depths,
+        loader.clone(),
+        Some(arena.clone()),
+    );
+    // Heap: 8-byte refcount prefix plus one 8-byte child slot.
+    assert_eq!(heap.alloc_size(), in_arena.alloc_size() + 8 + 8);
+}
+
 // Concurrent arena tests
 
 #[test]
