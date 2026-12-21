@@ -2223,7 +2223,10 @@ impl ValidatorGroup {
             }
         });
         // Never abort a state apply. Idle queue waits wake on stop_requested;
-        // accepted actions and all their descendants finish before DB cleanup.
+        // in-flight validation and collation abandon their read-only work
+        // (dependency-state waits included) on it and report a failure, so
+        // nothing is accepted or signed for them. Accepted actions and all
+        // their descendants finish before DB cleanup.
         let session_result = session_exit.await;
         #[cfg(test)]
         self.session_exit_observed.cancel();
@@ -2842,6 +2845,7 @@ impl ValidatorGroup {
             }
         };
         let request_clone = request.clone();
+        let collation_stop = self.stop_requested.clone();
         let cc_seqno = self.general_session_info.catchain_seqno;
         let is_masterchain = self.shard.is_masterchain();
         // Whether the collator must compute a real (full) `MerkleUpdate`
@@ -2891,21 +2895,28 @@ impl ValidatorGroup {
                 if is_roundless || round == expected_collation_round {
                     let (result, new_state_n_block, result_message) = match mm_block_id {
                         Some(mc) => {
-                            match run_collate_query(
-                                shard.clone(),
-                                min_ts,
-                                mc.seq_no,
-                                &prev_block_ids,
-                                state_resolver_cache.clone(),
-                                collator_identity,
-                                collator_transport,
-                                validator_set.clone(),
-                                engine.clone(),
-                                is_simplex,
-                                requires_real_state_update,
-                                collation_budget_anchor,
-                                soft_deadline,
-                                hard_deadline,
+                            // A group stop cancels collation, as the reference
+                            // block producer does on StopRequested. Collation
+                            // only reads state; its result is dropped unused.
+                            match until_group_stop(
+                                &collation_stop,
+                                "collation",
+                                run_collate_query(
+                                    shard.clone(),
+                                    min_ts,
+                                    mc.seq_no,
+                                    &prev_block_ids,
+                                    state_resolver_cache.clone(),
+                                    collator_identity,
+                                    collator_transport,
+                                    validator_set.clone(),
+                                    engine.clone(),
+                                    is_simplex,
+                                    requires_real_state_update,
+                                    collation_budget_anchor,
+                                    soft_deadline,
+                                    hard_deadline,
+                                ),
                             )
                             .await
                             {
@@ -3211,8 +3222,12 @@ impl ValidatorGroup {
                     // MC stale-branch protection above still uses the session's
                     // accepted head; ValidateQuery still checks the full state.
                     trace_phase("reference_top");
-                    let last_applied_block_opt = candidate_validation_reference_top(
-                        engine.as_ref(), &info, &candidate_block_id,
+                    let last_applied_block_opt = until_group_stop(
+                        &validation_stop,
+                        "validation reference state load",
+                        candidate_validation_reference_top(
+                            engine.as_ref(), &info, &candidate_block_id,
+                        ),
                     ).await?;
                     if let Some(last_applied_block) = &last_applied_block_opt {
                         if last_applied_block.seq_no >= candidate_block_id.seq_no {
@@ -3245,6 +3260,7 @@ impl ValidatorGroup {
                         state_resolver_cache.clone(),
                         is_simplex,
                         deadline,
+                        &validation_stop,
                     )
                     .await?;
 
@@ -3297,7 +3313,12 @@ impl ValidatorGroup {
                     let mc_block_id = mc_block_id_opt
                         .ok_or_else(|| error!("Min masterchain block id missing"))?;
 
-                    let mc = engine.load_last_applied_mc_state().await?;
+                    let mc = until_group_stop(
+                        &validation_stop,
+                        "validation masterchain state load",
+                        engine.load_last_applied_mc_state(),
+                    )
+                    .await?;
 
                     let last_applied_block_opt = if general_session_info.shard.is_masterchain() {
                         Some(mc.block_id().clone())
@@ -3329,6 +3350,7 @@ impl ValidatorGroup {
                         engine.clone(),
                         is_simplex,
                         deadline,
+                        &validation_stop,
                     )
                     .await?;
 
