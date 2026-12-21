@@ -1199,6 +1199,17 @@ from 1946 bytes up, whichever node kind sent it, and such a message reaches a
 block only through a Rust collator. Results are written to
 `ext-sizes/result.json`.
 
+`--plumtree-diagnostics` makes every Rust node log at debug level, under
+the `plumtree` target:
+
+- each full Plumtree payload it pushes, with the destination;
+- each part it accepts, with the path (`push` or `repair`), the sender, and
+  the age of the signed payload.
+
+With the native full node of `--ext-sizes` and `--cpp-verbosity 4`, these
+lines measure the pushes a native neighbour resets as oversized, and the
+delivery latency of the eager path against the lazy (IHAVE and repair) path.
+
 ### Funded workchain deployment matrix
 
 `matrix4-deployment-mixed` depends on `matrix4-deployment-control`. Both require
