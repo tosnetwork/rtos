@@ -3998,7 +3998,10 @@ impl Subscriber for OverlayNode {
                 if other_workchain {
                     return Ok(QueryResult::Consumed(QueryAnswer::Ready(None)));
                 }
-                let answer = overlay.plumtree_engine()?.repair_query(
+                // The requester must receive Plumtree broadcasts now, as the
+                // reference checks before it answers with a payload.
+                let neighbours = overlay.plumtree_peers();
+                let answer = overlay.plumtree_engine_for(&neighbours)?.repair_query(
                     *peers.other().data(),
                     query,
                     overlay.clock.unix_seconds(),

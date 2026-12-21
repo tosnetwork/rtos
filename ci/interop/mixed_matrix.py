@@ -504,6 +504,12 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
     elif getattr(args, "protocol_entry", None) is not None:
         # Each candidate a block-sync observer caches names its block.
         loggers.append("  block_sync_observer:\n    level: trace\n")
+    if getattr(args, "plumtree_diagnostics", False) and not any(
+        logger.startswith("  plumtree:") for logger in loggers
+    ):
+        # Each Plumtree push names its destination; each accepted part names
+        # its path (push or repair), sender and age.
+        loggers.append("  plumtree:\n    level: debug\n")
     (directory / "node-log.yml").write_text(
         "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\n"
         + verdicts
@@ -1941,6 +1947,11 @@ def main():
             "After the roundtrip traffic, submit external messages of these bag-of-cells "
             "sizes (comma separated) through a native and a Rust full node and validator"
         ),
+    )
+    parser.add_argument(
+        "--plumtree-diagnostics",
+        action="store_true",
+        help="Every Rust node logs its Plumtree pushes and accepted parts",
     )
     parser.add_argument(
         "--cpp-verbosity",
