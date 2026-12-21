@@ -530,3 +530,36 @@ async fn state_gc_without_progress_barrier_deletes_before_pointer_is_durable() -
     assert!(!present_while_held, "control fixture did not exercise the race");
     Ok(())
 }
+
+/// A stop wakes the idle state writer and a sleeping collector at once: the
+/// stop returns well before either one's poll interval (500 ms and 1 s).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn state_owner_stop_wakes_idle_writer_and_sleeping_gc_at_once() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = RocksDb::new(dir.path(), "db", None, AccessType::ReadWrite)?;
+    let states = ShardStateDb::new(
+        db.clone(),
+        "states",
+        "cells",
+        "counters",
+        CellsDbConfig::default(),
+        #[cfg(feature = "telemetry")]
+        Arc::new(StorageTelemetry::default()),
+        Arc::new(StorageAlloc::default()),
+    )?;
+    // An hour between collections: the collector sleeps through the stop.
+    states.clone().start_gc(Arc::new(MockedResolver), Arc::new(AtomicU32::new(3600)));
+    assert!(states.is_gc_run());
+    // Both owners are parked in their waits before the stop.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let started = std::time::Instant::now();
+    states.stop().await?;
+    let elapsed = started.elapsed();
+    assert!(!states.is_gc_run(), "the collector has ended");
+    assert!(elapsed < Duration::from_millis(250), "stop took {elapsed:?}");
+    drop(states);
+    drop(db);
+    let reopened = RocksDb::new(dir.path(), "db", None, AccessType::ReadWrite)?;
+    drop(reopened);
+    Ok(())
+}

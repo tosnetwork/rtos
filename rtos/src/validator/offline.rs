@@ -188,3 +188,7 @@ mod collated_data_tests;
 #[cfg(test)]
 #[path = "tests/test_offline_new_state_values.rs"]
 mod new_state_value_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_descr_records.rs"]
+mod descr_records_tests;

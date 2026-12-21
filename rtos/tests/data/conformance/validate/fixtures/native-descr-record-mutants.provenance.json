@@ -1,0 +1,14 @@
+{
+  "reference_commit": "36126bf18bffe93ff892749833298bb172984bf2",
+  "reference_build": "/tos/build/mixed-36126bf18-operator (clean 36126bf18, operator flags)",
+  "filler": {
+    "command": "DESCR_RECORDS_FIXTURES=DIR DESCR_RECORDS_CONTEXTS=CONTEXTS.jsonl cargo test --release -p rtos --lib -- --ignored --exact validator::offline::descr_records_tests::write_descr_records_fixtures, then the shared runner create --harness validate --family native-descr-record-mutants --source authored",
+    "source": "rtos/src/validator/tests/test_offline_descr_records.rs",
+    "contexts_sha256": "c57d39f74137e48d2215fea55a69a3a972c8d7ee5e3977fff7a8b045ede6afd0"
+  },
+  "source_fixtures": ["native-critical-cp5-three-wins/mc-16", "native-roundtrip/base-28"],
+  "scope": "Accepted native candidates, one masterchain and one workchain, with one InMsgDescr record changed: the inbound external message of the first msg_import_ext record has its addr_std destination rewritten as the same workchain and address in addr_var form. The previous states, collated data and every other context field are the captured native inputs, the block id is recomputed, and the clean reference validator fills each effect. The ImportFees augmentations and the dictionary are otherwise unchanged and every block passes the whole-block schema pass; the reference then runs t_InMsgDescr.validate_upto(10000000, ...), whose handwritten MsgAddressInt validator refuses an addr_var that fits addr_std, and refuses each row as InMsgDescr of the new block failed to pass handwritten validity tests (reason message_invalid).",
+  "native_probe": "ci/conformance/descr_record_budget_reference.py block mode (in_msg_descr field) on the same blocks and 1,587 others: /datax/rtos-conformance/2026-12-21-lane-bo/native-probe-304-corpus and native-probe-304b",
+  "before": "With descriptor record failures ignored (red control in /datax/rtos-conformance/2026-12-21-lane-bo/issue-304/red-control) the Rust InMsgDescr pass accepts both blocks.",
+  "limits": "InMsgDescr rows only; the OutMsgDescr record rules share the same walker and are pinned on bare descriptors in the record_budget tests."
+}

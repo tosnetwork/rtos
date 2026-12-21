@@ -317,12 +317,22 @@ fn proof_chain(walker: &mut Walker, slice: &mut SliceData, len: u8) -> bool {
             || walker
                 .push_ref(slice, Node::Typed(TlbType::ProofChain(rest), TlbProfile::Generated)))
 }
-fn intermediate_address(slice: &mut SliceData) -> bool {
+
+/// `IntermediateAddress`. The handwritten validator also requires an
+/// `interm_addr_ext` workchain to lie outside the 8-bit range that
+/// `interm_addr_simple` covers.
+fn intermediate_address(slice: &mut SliceData, profile: TlbProfile) -> bool {
     match bool_bit(slice) {
         Some(false) => matches!(uint(slice, 7), Some(bits) if bits <= 96),
         Some(true) => match bool_bit(slice) {
             Some(false) => skip(slice, 72),
-            Some(true) => skip(slice, 96),
+            Some(true) => match slice.get_next_i32() {
+                Ok(workchain) => {
+                    (profile == TlbProfile::Generated || !(-128..128).contains(&workchain))
+                        && skip(slice, 64)
+                }
+                Err(_) => false,
+            },
             None => false,
         },
         None => false,
@@ -438,16 +448,18 @@ impl Walker {
             MsgEnvelope => {
                 let constructor = uint(slice, 4);
                 matches!(constructor, Some(4 | 5))
-                    && intermediate_address(slice)
-                    && intermediate_address(slice)
+                    && intermediate_address(slice, profile)
+                    && intermediate_address(slice, profile)
                     && var(slice, 16, profile, false)
                     && self.push_ref(slice, Node::Typed(Message, profile))
                     && (constructor == Some(4)
                         || (maybe(slice, |s| skip(s, 64))
+                            // The handwritten validator checks MsgMetadata
+                            // with the generated one.
                             && maybe(slice, |s| {
                                 tag(s, 4, 0)
                                     && skip(s, 32)
-                                    && address_int(s, profile)
+                                    && address_int(s, TlbProfile::Generated)
                                     && skip(s, 64)
                             })))
             }

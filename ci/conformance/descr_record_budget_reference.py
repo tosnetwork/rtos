@@ -7,9 +7,10 @@ build, runs it on every `in_*.boc`, `out_*.boc`, `accounts_*.boc` and
 fixture. Descriptor fixtures come from the ignored Rust test
 `write_record_budget_fixtures`; ShardAccountBlocks fixtures from
 `write_account_blocks_fixtures`; block fixtures from
-`write_block_schema_fixtures`, `write_account_blocks_fixtures` or any
-captured block, which the probe runs through the validator's whole-block
-schema pass and its handwritten ShardAccountBlocks pass.
+`write_block_schema_fixtures`, `write_account_blocks_fixtures`,
+`write_descr_records_fixtures` or any captured block, which the probe runs
+through the validator's whole-block schema pass and its handwritten
+ShardAccountBlocks, InMsgDescr and OutMsgDescr passes.
 """
 
 import argparse

@@ -556,6 +556,9 @@ pub struct Stopper {
     token: tokio_util::sync::CancellationToken,
     // A failed owner keeps its service bit. Failure is not a successful release.
     failures: std::sync::Mutex<std::collections::BTreeMap<u32, Vec<String>>>,
+    // Wakes stop waiters on every release or failure, so a stop completes
+    // when its last service releases instead of at the next poll.
+    changed: tokio::sync::Notify,
 }
 
 impl Stopper {
@@ -564,6 +567,7 @@ impl Stopper {
             stop: Arc::new(AtomicU32::new(0)),
             token: tokio_util::sync::CancellationToken::new(),
             failures: Default::default(),
+            changed: tokio::sync::Notify::new(),
             #[cfg(test)]
             construction_gate: Default::default(),
             #[cfg(test)]
@@ -596,6 +600,7 @@ impl Stopper {
         let stop = self.stop.fetch_or(Engine::MASK_STOP, Ordering::Relaxed);
         Self::log_stop_status(stop);
         self.token.cancel();
+        self.changed.notify_waiters();
     }
 
     /// Report a terminal owner failure only after its owned work has drained.
@@ -616,6 +621,11 @@ impl Stopper {
 
     async fn wait_stop_except(self: Arc<Self>, except: u32) -> Result<()> {
         loop {
+            // Registered before the state is read, so a release between the
+            // read and the wait still wakes this waiter.
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
             {
                 let failures = self.failures.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let stop = self.stop.load(Ordering::Acquire) & !Engine::MASK_STOP;
@@ -637,7 +647,11 @@ impl Stopper {
                     );
                 }
             }
-            tokio::time::sleep(Duration::from_millis(Engine::TIMEOUT_STOP_MS)).await;
+            // The poll stays as a bound should a release ever go unsignalled.
+            tokio::select! {
+                _ = changed => {}
+                _ = tokio::time::sleep(Duration::from_millis(Engine::TIMEOUT_STOP_MS)) => {}
+            }
         }
     }
 
@@ -697,6 +711,8 @@ impl Stopper {
         let failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
         let failed = failures.keys().fold(0, |all, mask| all | mask);
         self.stop.fetch_and(!(mask & !failed), Ordering::Relaxed);
+        drop(failures);
+        self.changed.notify_waiters();
     }
 
     pub fn _token(&self) -> tokio_util::sync::CancellationToken {

@@ -163,6 +163,18 @@ off by one, an extra currency at the account level). For blocks, and for
 that pass's verdict and visits under `account_blocks`; the ignored test
 `print_account_blocks_passes` prints the Rust ones in the same shape.
 
+The `native-descr-record-mutants` family pins the record checks of the
+handwritten InMsgDescr pass. Each descriptor record is validated with the
+handwritten `InMsg`, `OutMsg`, `MsgEnvelope`, `Message` and `Transaction`
+validators. These refuse an `addr_var` that fits `addr_std`, an amount with a
+leading zero byte, and an `interm_addr_ext` workchain in the 8-bit range,
+none of which the generated schema refuses. Each row rewrites the
+destination of a real candidate's imported external message as the same
+address in `addr_var` form, so the augmentations and the whole-block schema
+pass are unchanged. For blocks, the probe also prints both descriptor passes
+under `in_msg_descr` and `out_msg_descr`, and the ignored test
+`print_descr_passes` prints the Rust ones in the same shape.
+
 `validate_ref_gaps_reference.py` builds `validate_ref_gaps_reference.cpp`
 the same way and runs the single-value checks of the native validator on
 `<kind>_*.boc` cells: collated-data roots as `extract_collated_data_from`
