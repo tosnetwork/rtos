@@ -176,3 +176,7 @@ mod first_merge_tests;
 #[cfg(test)]
 #[path = "tests/test_offline_block_schema.rs"]
 mod block_schema_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_account_blocks.rs"]
+mod account_blocks_tests;
