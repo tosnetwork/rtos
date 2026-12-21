@@ -131,7 +131,9 @@ fn update_state(block: &mut Block, f: impl FnOnce(&mut ShardStateUnsplit)) {
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn candidate_nonempty_full_reference_variants() {
-    let bundle = Arc::new(CollatorTestBundle::load(BUNDLE).unwrap());
+    let mut bundle = CollatorTestBundle::load(BUNDLE).unwrap();
+    assert!(bundle.use_collated_state_proofs().unwrap() > 0);
+    let bundle = Arc::new(bundle);
     let original = bundle.candidate().unwrap().clone();
     assert_eq!(
         original.block_id.root_hash.to_hex_string(),
@@ -253,6 +255,7 @@ async fn candidate_nonempty_full_reference_variants() {
     }
     for delta in [0, 15, 16, 29, 30, 31, 32, 60] {
         let mut engine = CollatorTestBundle::load(BUNDLE).unwrap();
+        assert!(engine.use_collated_state_proofs().unwrap() > 0);
         engine.set_test_clock(info.gen_utime() - delta);
         let result = validate_real(Arc::new(engine), valid.clone()).await;
         println!(

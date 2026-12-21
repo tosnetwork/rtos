@@ -43,11 +43,12 @@ use adnl::common::add_unbound_object_to_map_with_update;
 #[cfg(test)]
 use rtos_block::{base64_encode, write_boc, UsageTree};
 use rtos_block::{
+    config_param_schema::{tlb_type_is_valid, TlbProfile, TlbType},
     fail, read_boc, Account, AccountBlock, AccountDispatchQueue, AccountId, AccountIdPrefixFull,
-    AccountStatus, AccountStorageDictProof, AddSub, Augmentation, Block, BlockCreateStats,
-    BlockError, BlockExtra, BlockIdExt, BlockInfo, BlockLimits, Cell, CellType, Coins,
-    ConfigParamEnum, ConfigParams, ConsensusExtraData, Counters, CreatorStats, CurrencyCollection,
-    DepthBalanceInfo, Deserializable, EnqueuedMsg, ExceptionCode, FundamentalSmcAddresses,
+    AccountStatus, AddSub, Augmentation, Block, BlockCreateStats, BlockExtra, BlockIdExt,
+    BlockInfo, BlockLimits, Cell, CellType, Coins, ConfigParamEnum, ConfigParams,
+    ConsensusExtraData, Counters, CreatorStats, CurrencyCollection, DepthBalanceInfo,
+    Deserializable, EnqueuedMsg, ExceptionCode, ExtraCurrencyEncoding, FundamentalSmcAddresses,
     GlobalCapabilities, HashmapAugType, HashmapType, InMsg, InMsgDescr, InternalMessageHeader,
     KeyExtBlkRef, KeyMaxLt, LibDescr, Libraries, McBlockExtra, McShardRecord, McStateExtra,
     MerkleProof, MerkleUpdate, Message, MsgAddressInt, MsgEnvelope, MsgMetadata, OutMsg,
@@ -67,7 +68,7 @@ use rtos_vm::smart_contract_info::PrevBlocksInfo;
 #[cfg(test)]
 use std::fs;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     mem,
     ops::Deref,
     sync::{
@@ -85,6 +86,9 @@ mod extra_flags_tests;
 #[cfg(test)]
 #[path = "tests/test_validate_query.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "tests/test_validate_ref_gaps.rs"]
+mod validate_ref_gaps_tests;
 
 /// Minimum interval used by workchain descriptors without explicit timings.
 pub const MIN_SPLIT_MERGE_INTERVAL: u32 = WcSplitMergeTimings::DEFAULT.min_split_merge_interval;
@@ -95,6 +99,28 @@ pub const MAX_SPLIT_MERGE_DELAY: u32 = WcSplitMergeTimings::DEFAULT.max_split_me
 /// set of the governing masterchain block the description names signs for it.
 pub(crate) const CHECK_TSBD_MODE: TopBlockDescrMode =
     TopBlockDescrMode::FAIL_NEW.union(TopBlockDescrMode::FAIL_TOO_NEW);
+
+/// Collated-data tags, checked in the reference's order.
+const TOP_BLOCK_DESCR_SET_TAG: u64 = 0x4ac789f3;
+const ACCOUNT_STORAGE_DICT_PROOF_TAG: u64 = 0x37c1e3fc;
+const CONSENSUS_EXTRA_DATA_TAG: u64 = ConsensusExtraData::TAG as u64;
+/// The visits `t_TopBlockDescrSet.validate_ref` allows a collated root.
+const TOP_BLOCK_DESCR_SET_VISIT_BUDGET: u32 = 10000;
+/// The reference checks configuration parameter 7 with the default budget of
+/// a `validate_ref` call.
+const MINT_CONFIG_VISIT_BUDGET: u32 = 1024;
+
+/// The cell visits `CurrencyCollection::validate_unpack` allows its
+/// extra-currency dictionary in the reference.
+const CURRENCY_VISIT_BUDGET: usize = 1024;
+
+/// A typed CurrencyCollection as the reference's `validate_unpack` accepts
+/// it: the coins decoder already refuses a non-minimal amount, so only the
+/// extra currencies remain, each a positive amount in minimal encoding, with
+/// the whole dictionary within the visit budget.
+fn currency_is_valid(value: &CurrencyCollection) -> bool {
+    value.other.values_are_valid(ExtraCurrencyEncoding::Strict, CURRENCY_VISIT_BUDGET)
+}
 
 macro_rules! error {
     ($($arg:tt)*) => {
@@ -225,6 +251,9 @@ struct ValidateBase {
     governing_states: HashMap<BlockIdExt, Arc<ShardStateStuff>>,
     virt_states: HashMap<UInt256, ShardStateUnsplit>, // prev state and neighbour out msg queues proofs by block root hash
     storage_dict_proofs: HashMap<UInt256, Cell>,
+    // Never set: the reference validator keeps its full-collated-data mode
+    // off whatever the collated data holds, and reads every state it needs
+    // from its own storage.
     full_collated_data: bool,
     now_ms: Option<u64>, // gen_utime_ms from mandatory ConsensusExtraData
 
@@ -814,78 +843,94 @@ impl ValidateQuery {
     ) -> Result<()> {
         let mut blocks = HashMap::new();
         let mut states = HashMap::new();
+        let mut virt_roots = HashSet::new();
+        let mut top_shard_descr_seen = false;
         for (idx, croot) in collated_roots.iter().enumerate() {
             match croot.cell_type() {
-                CellType::Ordinary => match TopBlockDescrSet::construct_from_cell(croot.clone()) {
-                    Ok(descr) => {
-                        if base.top_shard_descr_dict.is_empty() {
+                CellType::Ordinary => {
+                    let datum = SliceData::load_cell_ref(croot)?;
+                    // The reference classifies a datum by its first 32 bits
+                    // and ignores one that is too short to hold a tag.
+                    let tag =
+                        if datum.remaining_bits() >= 32 { datum.get_int(32).ok() } else { None };
+                    match tag {
+                        Some(TOP_BLOCK_DESCR_SET_TAG) => {
                             log::debug!(
                                 target: "validate_query",
                                 "({}): collated datum #{idx} is a TopBlockDescrSet",
                                 base.next_block_descr
                             );
-                            base.top_shard_descr_dict = descr;
-                            base.top_shard_descr_dict
-                                .count(10000)
-                                .map_err(|err| error!("invalid TopBlockDescrSet : {}", err))?;
-                        } else {
-                            reject_query!("duplicate TopBlockDescrSet in collated data")
-                        }
-                    }
-                    Err(err) => {
-                        if let Some(BlockError::InvalidConstructorTag { t: _, s: _ }) =
-                            err.downcast_ref()
-                        {
-                            // Try AccountStorageDictProof first
-                            match AccountStorageDictProof::construct_from_cell(croot.clone()) {
-                                Ok(dict_proof) => {
-                                    log::debug!(
-                                        target: "validate_query",
-                                        "({}): collated datum # {idx} is an AccountStorageDictProof",
-                                        base.next_block_descr
-                                    );
-                                    let dict_proof =
-                                        MerkleProof::construct_from_cell(dict_proof.proof)?;
-                                    base.storage_dict_proofs
-                                        .insert(dict_proof.hash, dict_proof.proof.virtualize(1));
-                                    base.full_collated_data = true;
-                                }
-                                Err(_) => {
-                                    // Try ConsensusExtraData
-                                    match ConsensusExtraData::construct_from_cell(croot.clone()) {
-                                        Ok(extra) => {
-                                            log::debug!(
-                                                target: "validate_query",
-                                                "({}): collated datum # {idx} is a ConsensusExtraData, gen_utime_ms={}",
-                                                base.next_block_descr,
-                                                extra.gen_utime_ms
-                                            );
-                                            if base.now_ms.is_some() {
-                                                reject_query!(
-                                                    "duplicate ConsensusExtraData in collated data"
-                                                )
-                                            }
-                                            base.now_ms = Some(extra.gen_utime_ms);
-                                        }
-                                        Err(_) => {
-                                            let tag = SliceData::load_cell_ref(croot)?
-                                                .get_next_u32()
-                                                .unwrap_or(0);
-                                            log::warn!(
-                                                target: "validate_query",
-                                                "({}): collated datum # {idx} has unknown type (tag {:#010x}), ignoring",
-                                                base.next_block_descr,
-                                                tag
-                                            );
-                                        }
-                                    }
-                                }
+                            // The generated validator walks every descriptor,
+                            // used or not, within the reference's budget.
+                            if !tlb_type_is_valid(
+                                TlbType::TopBlockDescrSet,
+                                TlbProfile::Generated,
+                                croot.clone(),
+                                TOP_BLOCK_DESCR_SET_VISIT_BUDGET,
+                            ) {
+                                reject_query!("invalid TopBlockDescrSet")
                             }
-                        } else {
-                            return Err(err);
+                            let descr = TopBlockDescrSet::construct_from_cell(croot.clone())
+                                .map_err(|err| error!("invalid TopBlockDescrSet : {err}"))?;
+                            if top_shard_descr_seen {
+                                reject_query!("duplicate TopBlockDescrSet in collated data")
+                            }
+                            top_shard_descr_seen = true;
+                            base.top_shard_descr_dict = descr;
+                        }
+                        Some(ACCOUNT_STORAGE_DICT_PROOF_TAG) => {
+                            // account_storage_dict_proof#37c1e3fc proof:^Cell: the
+                            // generated check takes the tag and one reference,
+                            // which it does not load, and nothing else.
+                            if datum.remaining_bits() != 32 || datum.remaining_references() != 1 {
+                                reject_query!("invalid AccountStorageDictProof")
+                            }
+                            let dict_proof = MerkleProof::construct_from_cell(croot.reference(0)?)
+                                .map_err(|err| {
+                                    error!(
+                                        "invalid Merkle proof in AccountStorageDictProof : {err}"
+                                    )
+                                })?;
+                            log::debug!(
+                                target: "validate_query",
+                                "({}): collated datum # {idx} is an AccountStorageDictProof",
+                                base.next_block_descr
+                            );
+                            if base.storage_dict_proofs.contains_key(&dict_proof.hash) {
+                                reject_query!("duplicate AccountStorageDictProof")
+                            }
+                            base.storage_dict_proofs
+                                .insert(dict_proof.hash, dict_proof.proof.virtualize(1));
+                        }
+                        Some(CONSENSUS_EXTRA_DATA_TAG) => {
+                            // consensus_extra_data#638eb292 flags:# gen_utime_ms:uint64
+                            if datum.remaining_bits() != 32 + 32 + 64
+                                || datum.remaining_references() != 0
+                            {
+                                reject_query!("invalid ConsensusExtraData")
+                            }
+                            let extra = ConsensusExtraData::construct_from_cell(croot.clone())?;
+                            log::debug!(
+                                target: "validate_query",
+                                "({}): collated datum # {idx} is a ConsensusExtraData, gen_utime_ms={}",
+                                base.next_block_descr,
+                                extra.gen_utime_ms
+                            );
+                            if base.now_ms.is_some() {
+                                reject_query!("duplicate ConsensusExtraData in collated data")
+                            }
+                            base.now_ms = Some(extra.gen_utime_ms);
+                        }
+                        _ => {
+                            log::warn!(
+                                target: "validate_query",
+                                "({}): collated datum # {idx} has unknown type (tag {:#010x}), ignoring",
+                                base.next_block_descr,
+                                tag.unwrap_or(0)
+                            );
                         }
                     }
-                },
+                }
                 CellType::MerkleProof => {
                     let merkle_proof = match MerkleProof::construct_from_cell(croot.clone()) {
                         Err(err) => reject_query!("invalid Merkle proof: {:?}", err),
@@ -899,6 +944,12 @@ impl ValidateQuery {
                         base.next_block_descr,
                         virt_root_hash
                     );
+                    if !virt_roots.insert(virt_root_hash.clone()) {
+                        reject_query!(
+                            "Merkle proof with duplicate virtual root hash {:x}",
+                            virt_root_hash
+                        )
+                    }
                     if let Ok(block) = Block::construct_from_cell(virt_root.clone()) {
                         blocks.insert(virt_root_hash, block);
                     } else if let Ok(state) =
@@ -912,21 +963,20 @@ impl ValidateQuery {
                         );
                         continue;
                     }
-                    base.full_collated_data = true;
                 }
                 _ => reject_query!("it is a special cell, but not a Merkle proof root"),
             }
         }
         for (block_hash, block) in blocks {
-            let state_hash = block.read_state_update()?.new_hash;
-            let state = states.remove(&state_hash).ok_or_else(|| {
-                error!(
-                    "collated data block {} has no corresponding state {} in collated data",
-                    block_hash.as_hex_string(),
-                    state_hash.as_hex_string(),
-                )
-            })?;
-            base.virt_states.insert(block_hash, state);
+            // As the reference's get_virt_state_root: a block proof without
+            // the proof of its new state names no state, which is not an
+            // error until the state is needed.
+            let Ok(update) = block.read_state_update() else {
+                continue;
+            };
+            if let Some(state) = states.remove(&update.new_hash) {
+                base.virt_states.insert(block_hash, state);
+            }
         }
         // block ID for zerostate contains root hash of the state instead of block
         base.virt_states.extend(states);
@@ -1758,6 +1808,13 @@ impl ValidateQuery {
                 if let Some(import) =
                     base.mc_extra.fees().get_serialized(shard.full_key_with_tag()?)?
                 {
+                    if !(currency_is_valid(&import.fees) && currency_is_valid(&import.create)) {
+                        reject_query!(
+                            "ShardFees record with key {:x} does not contain a valid \
+                            CurrencyCollection",
+                            shard.full_key_with_tag()?
+                        )
+                    }
                     if import.fees != descr.descr.fees_collected {
                         reject_query!(
                             "ShardFees record for new shard top block {:?} \
@@ -2795,25 +2852,63 @@ impl ValidateQuery {
 
     // similar to Collator::compute_minted_amount()
     fn compute_minted_amount(base: &ValidateBase) -> Result<CurrencyCollection> {
-        let mut to_mint = CurrencyCollection::default();
         if !base.shard().is_masterchain() {
+            return Ok(CurrencyCollection::default());
+        }
+        Self::minted_amount(
+            &base.config_params,
+            &base.prev_state_extra.global_balance,
+            &base.next_block_descr,
+        )
+    }
+
+    /// The extra currencies a masterchain block mints: what configuration
+    /// parameter 7 requires beyond the old global balance.
+    fn minted_amount(
+        config_params: &ConfigParams,
+        global_balance: &CurrencyCollection,
+        next_block_descr: &str,
+    ) -> Result<CurrencyCollection> {
+        let mut to_mint = CurrencyCollection::default();
+        // The reference looks up parameter 2 with parameter 0 as its fallback.
+        if config_params.raw_config_cell(2)?.is_none()
+            && config_params.raw_config_cell(0)?.is_none()
+        {
             return Ok(to_mint);
         }
-        let to_mint_config = match base.config_params.config(7)? {
+        let Some(param7) = config_params.raw_config_cell(7)? else {
+            return Ok(to_mint);
+        };
+        // An invalid parameter 7 only disables minting; the reference checks
+        // it with the handwritten validator and its default budget.
+        if !tlb_type_is_valid(
+            TlbType::ExtraCurrencyCollection,
+            TlbProfile::Handwritten,
+            param7,
+            MINT_CONFIG_VISIT_BUDGET,
+        ) {
+            log::warn!(
+                target: "validate_query",
+                "({}): configuration parameter #7 does not contain a valid \
+                ExtraCurrencyCollection, minting disabled",
+                next_block_descr
+            );
+            return Ok(to_mint);
+        }
+        let to_mint_config = match config_params.config(7)? {
             Some(ConfigParamEnum::ConfigParam7(param)) => param.to_mint,
             _ => return Ok(to_mint),
         };
         to_mint_config
             .iterate_with_keys(|curr_id: u32, amount| {
-                let amount2 =
-                    base.prev_state_extra.global_balance.get_other(curr_id)?.unwrap_or_default();
+                let amount2 = global_balance.get_other(curr_id)?.unwrap_or_default();
                 if amount > amount2 {
                     let mut delta = amount.clone();
                     delta.sub(&amount2)?;
                     log::debug!(
                         target: "validate_query",
                         "({}): currency #{}: existing {}, required {}, to be minted {}",
-                        base.next_block_descr,
+                        next_block_descr,
                         curr_id,
                         amount2,
                         amount,
@@ -2830,7 +2925,7 @@ impl ValidateQuery {
             log::debug!(
                 target: "validate_query",
                 "({}): new currencies to be minted: {}",
-                base.next_block_descr,
+                next_block_descr,
                 to_mint
             );
         }
@@ -5565,6 +5660,12 @@ impl ValidateQuery {
                     if header.created_lt != base.info.start_lt() || !is_special {
                         base.result.msg_proc_lt.push((account_addr.clone(), lt, emitted_lt));
                     }
+                    if !currency_is_valid(&header.value) {
+                        reject_query!(
+                            "inbound message with hash {in_msg_hash:x} of transaction {lt} \
+                            of account {account_addr:x} carries an invalid value"
+                        )
+                    }
                     money_imported = header.value.clone();
                 }
                 _ => reject_query!(
@@ -6493,6 +6594,9 @@ impl ValidateQuery {
         if !header.extra_flags.is_zero() {
             reject_query!("special message with hash {msg_hash:x} has non-zero extra_flags",)
         }
+        if !currency_is_valid(&header.value) {
+            reject_query!("special message with hash {msg_hash:x} has an invalid value")
+        }
         if &header.value != amount {
             reject_query!(
                 "special message with hash {msg_hash:x} carries an incorrect amount {} \
@@ -6681,6 +6785,13 @@ impl ValidateQuery {
                 want_split,
                 want_merge,
             );
+        }
+        if !(currency_is_valid(next_state.total_balance())
+            && currency_is_valid(next_state.total_validator_fees()))
+        {
+            reject_query!(
+                "cannot unpack total_balance and total_validator_fees in the header of the new state"
+            )
         }
         if next_state.total_balance() != &base.value_flow.to_next_blk {
             reject_query!(
@@ -7125,6 +7236,12 @@ impl ValidateQuery {
                 reject_query!("invalid BlockCreateStats update in the new masterchain state")
             }
         }
+        if !currency_is_valid(&base.next_state_extra.global_balance) {
+            reject_query!("cannot unpack global_balance in the new masterchain state")
+        }
+        if !currency_is_valid(&base.prev_state_extra.global_balance) {
+            reject_query!("cannot unpack global_balance in the old masterchain state")
+        }
         let mut expected_global_balance = base.prev_state_extra.global_balance.clone();
         expected_global_balance.add(&base.value_flow.minted)?;
         expected_global_balance.add(&base.value_flow.created)?;
@@ -7364,7 +7481,9 @@ impl ValidateQuery {
         base.mc_extra.fees().iterate_slices_with_keys_and_aug(|key, mut created, aug| {
             let created = ShardFeeCreated::construct_from(&mut created)?;
             let shard = ShardIdent::with_tagged_prefix(key.workchain_id, key.prefix)?;
+            // The reference unpacks the created funds of an entry leniently.
             if created != aug
+                || !currency_is_valid(&created.fees)
                 || !Self::check_one_shard_fee(base, &shard, &created.fees, &created.create)?
             {
                 reject_query!(
@@ -7375,7 +7494,11 @@ impl ValidateQuery {
             }
             Ok(true)
         })?;
-        let fees_imported = base.mc_extra.fees().root_extra().fees.clone();
+        let root_extra = base.mc_extra.fees().root_extra();
+        if !(currency_is_valid(&root_extra.fees) && currency_is_valid(&root_extra.create)) {
+            reject_query!("cannot deserialize total fees_imported from the root of ShardFees")
+        }
+        let fees_imported = root_extra.fees.clone();
         if fees_imported != base.value_flow.fees_imported {
             reject_query!(
                 "invalid fees_imported in value flow: declared {}, correct value is {}",

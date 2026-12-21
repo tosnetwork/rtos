@@ -118,6 +118,18 @@ pub enum TlbType {
     SignaturePair,
     #[doc(hidden)]
     ShardAccountBlocks,
+    /// The collated-data descriptor set of shard top blocks.
+    TopBlockDescrSet,
+    #[doc(hidden)]
+    TopBlockDescrRef,
+    #[doc(hidden)]
+    TopBlockDescr,
+    #[doc(hidden)]
+    ProofChain(u8),
+    #[doc(hidden)]
+    BlockSignatures,
+    #[doc(hidden)]
+    PqBlockSignaturePair,
 }
 
 /// Checks the whole cell, following typed references with the supplied budget.
@@ -294,6 +306,17 @@ fn split_merge_info(slice: &mut SliceData, profile: TlbProfile) -> bool {
             *this == sibling ^ flip
         })
 }
+/// `chain_link$_ {n:#} root:^Cell prev:n?^(ProofChain n) = ProofChain (n + 1)`:
+/// the root is not visited, the previous link is.
+fn proof_chain(walker: &mut Walker, slice: &mut SliceData, len: u8) -> bool {
+    let Some(rest) = len.checked_sub(1) else {
+        return false;
+    };
+    slice.checked_drain_reference().is_ok()
+        && (rest == 0
+            || walker
+                .push_ref(slice, Node::Typed(TlbType::ProofChain(rest), TlbProfile::Generated)))
+}
 
 /// `IntermediateAddress`. The handwritten validator also requires an
 /// `interm_addr_ext` workchain to lie outside the 8-bit range that
@@ -440,6 +463,44 @@ impl Walker {
                                     && skip(s, 64)
                             })))
             }
+            TopBlockDescrSet => {
+                tag(slice, 32, 0x4ac789f3)
+                    && self.hashmap_e(slice, 96, Leaf::Typed(TopBlockDescrRef, profile))
+            }
+            TopBlockDescrRef => self.push_ref(slice, Node::Typed(TopBlockDescr, profile)),
+            TopBlockDescr => {
+                // top_block_descr#d5 proof_for:BlockIdExt
+                //   signatures:(Maybe ^BlockSignatures) len:(## 8) { 1 <= len <= 8 }
+                //   chain:(ProofChain len)
+                if !(tag(slice, 8, 0xd5)
+                    && shard_ident(slice, TlbProfile::Generated)
+                    && skip(slice, 32 + 256 + 256)
+                    && self.maybe_ref(slice, Node::Typed(BlockSignatures, profile)))
+                {
+                    return false;
+                }
+                match uint(slice, 8) {
+                    Some(len @ 1..=8) => proof_chain(self, slice, len as u8),
+                    _ => false,
+                }
+            }
+            ProofChain(len) => proof_chain(self, slice, len),
+            BlockSignatures => {
+                let constructor = uint(slice, 8);
+                let pair = if constructor == Some(0x13) {
+                    Leaf::Typed(PqBlockSignaturePair, profile)
+                } else {
+                    Leaf::Typed(SignaturePair, profile)
+                };
+                matches!(constructor, Some(0x11..=0x13))
+                    && skip(slice, 160)
+                    && self.hashmap_e(slice, 16, pair)
+                    && (constructor == Some(0x11)
+                        || (skip(slice, 288) && slice.checked_drain_reference().is_ok()))
+            }
+            // pq_block_signature_pair$_ validator_id:bits256 algorithm_id:uint16
+            //   signature:^Cell
+            PqBlockSignaturePair => skip(slice, 272) && slice.checked_drain_reference().is_ok(),
             Anything => {
                 skip(slice, slice.remaining_bits())
                     && (0..slice.remaining_references())

@@ -1269,6 +1269,7 @@ fn collated_fixture_v2_reference(block: &Block) -> Result<Block> {
 
 async fn try_validate_historical_bundle(mut bundle: CollatorTestBundle) {
     bundle.use_native_size_limits_fixture().unwrap();
+    assert!(bundle.use_collated_state_proofs().unwrap() > 0);
     let bundle = Arc::new(bundle);
     let error =
         try_validate_by_bundle(bundle.clone()).await.err().expect("legacy hash is rejected");

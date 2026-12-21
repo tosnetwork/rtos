@@ -235,6 +235,7 @@ pub struct CollatorTestBundle {
     external_messages: Vec<(Arc<Message>, UInt256)>,
     states: HashMap<BlockIdExt, Arc<ShardStateStuff>>, // used for loading purposes
     state_proofs: HashMap<BlockIdExt, MerkleProof>, // merkle proofs for states to lower their size
+    collated_state_proofs: HashMap<UInt256, MerkleProof>, // state proofs by block root hash
     ethalon_block: Option<BlockStuff>,
     prev_blocks: HashMap<BlockIdExt, BlockStuff>,
     neighbor_blocks: HashMap<BlockIdExt, BlockStuff>,
@@ -326,6 +327,7 @@ impl CollatorTestBundle {
             external_messages: Default::default(),
             states,
             state_proofs: Default::default(),
+            collated_state_proofs: Default::default(),
             ethalon_block: None,
             prev_blocks: Default::default(),
             neighbor_blocks: Default::default(),
@@ -498,6 +500,7 @@ impl CollatorTestBundle {
             external_messages,
             states,
             state_proofs: Default::default(),
+            collated_state_proofs: Default::default(),
             ethalon_block,
             prev_blocks,
             neighbor_blocks,
@@ -552,6 +555,50 @@ impl CollatorTestBundle {
     }
     pub fn set_capabilities(&mut self, capabilities: u64) {
         self.capabilities = Some(capabilities);
+    }
+
+    /// Supplies the states and account storage dictionaries proven in an
+    /// archived candidate's collated data, as the node would. The validator
+    /// always loads previous and neighbour states and storage dictionaries
+    /// from the node; archived bundles carry them only as collated proofs.
+    /// Returns the number of block states.
+    #[cfg(test)]
+    pub(crate) fn use_collated_state_proofs(&mut self) -> Result<usize> {
+        let Some(candidate) = self.candidate.as_ref() else {
+            fail!("bundle has no candidate");
+        };
+        let mut blocks = vec![];
+        let mut states = HashMap::new();
+        for root in read_boc(&candidate.collated_data)?.roots {
+            if root.cell_type() != CellType::MerkleProof {
+                // account_storage_dict_proof#37c1e3fc proof:^Cell
+                if root.bit_length() == 32
+                    && root.references_count() == 1
+                    && root.data()[..4] == [0x37, 0xc1, 0xe3, 0xfc]
+                {
+                    let proof = MerkleProof::construct_from_cell(root.reference(0)?)?;
+                    self.storage_dicts.insert(proof.hash.clone(), proof.proof.virtualize(1));
+                }
+                continue;
+            }
+            let proof = MerkleProof::construct_from_cell(root)?;
+            let virt_root = proof.proof.clone().virtualize(1);
+            if let Ok(block) = rtos_block::Block::construct_from_cell(virt_root.clone()) {
+                blocks.push((proof.hash.clone(), block.read_state_update()?.new_hash));
+            } else if ShardStateUnsplit::construct_from_cell(virt_root).is_ok() {
+                states.insert(proof.hash.clone(), proof);
+            }
+        }
+        let added = blocks.len();
+        for (block_hash, state_hash) in blocks {
+            let Some(state) = states.remove(&state_hash) else {
+                fail!("collated data has no state for block {block_hash:x}");
+            };
+            self.collated_state_proofs.insert(block_hash, state);
+        }
+        // A zerostate's block id carries the root hash of the state itself.
+        self.collated_state_proofs.extend(states);
+        Ok(added)
     }
 
     /// Converts only known TON fixture cells to native-generated TOS records.
@@ -627,7 +674,11 @@ impl CollatorTestBundle {
     fn load_state_internal(&self, block_id: &BlockIdExt) -> Result<Arc<ShardStateStuff>> {
         let mut result = if let Some(state) = self.states.get(block_id) {
             Ok(state.clone())
-        } else if let Some(proof) = self.state_proofs.get(block_id) {
+        } else if let Some(proof) = self
+            .state_proofs
+            .get(block_id)
+            .or_else(|| self.collated_state_proofs.get(block_id.root_hash()))
+        {
             ShardStateStuff::from_root_cell(
                 block_id.clone(),
                 proof.proof.clone().virtualize(1),
@@ -1029,6 +1080,7 @@ impl CollatorTestBundle {
             external_messages,
             states: Default::default(),
             state_proofs,
+            collated_state_proofs: Default::default(),
             ethalon_block: None,
             prev_blocks,
             neighbor_blocks,
@@ -1273,6 +1325,7 @@ impl CollatorTestBundle {
             external_messages,
             states: Default::default(),
             state_proofs,
+            collated_state_proofs: Default::default(),
             ethalon_block: None,
             prev_blocks,
             neighbor_blocks,
@@ -1508,6 +1561,7 @@ impl CollatorTestBundle {
             external_messages,
             states: Default::default(),
             state_proofs,
+            collated_state_proofs: Default::default(),
             ethalon_block: Some(block),
             prev_blocks,
             neighbor_blocks,

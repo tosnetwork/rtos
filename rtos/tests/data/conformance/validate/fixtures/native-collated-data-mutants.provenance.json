@@ -1,0 +1,14 @@
+{
+  "reference_commit": "36126bf18bffe93ff892749833298bb172984bf2",
+  "reference_build": "/tos/build/mixed-36126bf18-operator (clean 36126bf18, operator flags)",
+  "filler": {
+    "command": "COLLATED_DATA_FIXTURES=DIR COLLATED_DATA_CONTEXTS=CONTEXTS.jsonl cargo test --release -p rtos --lib -- --ignored --exact validator::offline::collated_data_tests::write_collated_data_fixtures, then the shared runner create --harness validate --family native-collated-data-mutants --source authored",
+    "source": "rtos/src/validator/tests/test_offline_collated_data.rs"
+  },
+  "source_family": "native-v17-nonempty-candidates",
+  "source_fixture": "base-88",
+  "scope": "The accepted native candidate base-88 with only its collated data changed; the clean reference validator fills each effect. The reference classifies an ordinary collated root by its first 32 bits (TopBlockDescrSet, AccountStorageDictProof, ConsensusExtraData, in that order), checks a recognised root with the generated validator and validate_ref(10000), which includes exactness, and ignores any other root, including one shorter than a tag. It refuses a duplicate ConsensusExtraData, TopBlockDescrSet, AccountStorageDictProof virtual root or Merkle proof virtual root, never enters its full-collated-data mode, and accepts a block Merkle proof without the proof of its state. Rows: ConsensusExtraData with a trailing bit, a reference or one bit short, and twice; a 16-bit root and an unknown tag (ignored); AccountStorageDictProof valid, with a trailing bit, two references, no reference, an ordinary reference, and two proofs of one virtual root; a Merkle proof of an unrelated cell, two proofs of one virtual root, and a Merkle proof of the candidate block alone; an empty TopBlockDescrSet, one with a schema-valid descriptor (refused when the descriptor is unpacked to request its governing state), two TopBlockDescrSets, one with a trailing reference or bit, one with a descriptor of zero proof links or with a trailing bit, and descriptor sets of exactly 10,000 visits (passes the generated walk, then refused when the descriptors are unpacked) and 10,001 visits (refused by the walk).",
+  "native_probe": "ci/conformance/validate_ref_gaps_reference.py collated mode on every root and on 14 descriptor sets (collated_set_*): /datax/rtos-conformance/2026-12-21-lane-bq/probe-collated-r2",
+  "before": "See the red control in /datax/rtos-conformance/2026-12-21-lane-bq/red-control-collated.",
+  "limits": "Collated data of one captured workchain candidate."
+}

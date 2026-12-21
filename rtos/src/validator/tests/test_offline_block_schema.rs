@@ -33,7 +33,7 @@ const MUTANTS: &str = "native-block-schema-mutants";
 /// The native probe's unlimited budget.
 const UNLIMITED: u32 = 1 << 30;
 
-fn source_context() -> Value {
+pub(super) fn source_context() -> Value {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURES);
     let blobs = match fs::read_to_string(dir.join(format!("{SOURCE_FAMILY}.blobs.json"))) {
         Ok(text) => match serde_json::from_str(&text).unwrap() {
@@ -65,14 +65,14 @@ fn resolve(value: &Value, blobs: &Map<String, Value>) -> Value {
     }
 }
 
-fn source_block() -> Cell {
+pub(super) fn source_block() -> Cell {
     let context = source_context();
     read_single_root_boc(base64_decode(context["block"].as_str().unwrap()).unwrap()).unwrap()
 }
 
 /// `root` with the first cell of hash `target` (depth first, ordinary cells
 /// only) replaced by `with`; every cell on the path is rebuilt.
-fn replace(root: &Cell, target: &UInt256, with: &Cell) -> Cell {
+pub(super) fn replace(root: &Cell, target: &UInt256, with: &Cell) -> Cell {
     fn walk(cell: &Cell, target: &UInt256, with: &Cell) -> Option<Cell> {
         if cell.repr_hash() == target {
             return Some(with.clone());
@@ -93,7 +93,7 @@ fn replace(root: &Cell, target: &UInt256, with: &Cell) -> Cell {
 }
 
 /// `cell` with its data bits rewritten by `edit`, references kept.
-fn rewrite(cell: &Cell, edit: impl FnOnce(&mut Vec<bool>)) -> Cell {
+pub(super) fn rewrite(cell: &Cell, edit: impl FnOnce(&mut Vec<bool>)) -> Cell {
     let mut slice = SliceData::load_cell_ref(cell).unwrap();
     let mut bits = (0..slice.remaining_bits()).map(|_| slice.get_next_bit().unwrap()).collect();
     edit(&mut bits);
