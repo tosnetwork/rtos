@@ -143,6 +143,15 @@ matching native validation order; the omission rejects as `value_flow_invalid`.
 This MC archive context reconstructs collated data and skips archived shard
 signatures, so it does not qualify complete live validation or queue coverage.
 
+The `native-block-schema-mutants` family pins the whole-block schema pass the
+native validator runs before its handwritten checks: one generated `Block`
+walk with a budget of 10,000,000 cell visits. Its rows cover a block at exactly
+10,000,000 visits (accepted by the pass), the same block at 10,000,001
+(refused), descriptors at their own record budget inside whole blocks, and ten
+generated-constraint violations. `descr_record_budget_reference.py` takes
+`block_*.boc` files and prints the native verdict and visit count of that pass;
+`block/examples/block_schema_pass.rs` prints the Rust ones in the same shape.
+
 The suite contains 269116 fixture rows in 287 files across all 11 harnesses,
 including local regressions (179323 VM rows). The shared and local sets each
 contain an identical 7417-row `vm-dict-depth` family; these repeated rows are not

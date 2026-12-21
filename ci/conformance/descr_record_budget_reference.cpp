@@ -1,7 +1,14 @@
 // Native oracle for the message descriptor visit budget.
 //
-// Each argument is `in:<path>` or `out:<path>`: a bag of cells whose root is
-// an encoded InMsgDescr or OutMsgDescr. For each one the probe runs the
+// Each argument is `in:<path>`, `out:<path>` or `block:<path>`: a bag of
+// cells whose root is an encoded InMsgDescr, OutMsgDescr or Block.
+//
+// For a block the probe runs the validator's automated validity checks,
+// block::gen::t_Block.validate_ref(10000000, block_root_) as
+// validator/impl/validate-query.cpp runs them, and again with an unlimited
+// budget to report the exact visits that pass charges.
+//
+// For a descriptor the probe runs the
 // reference's handwritten descriptor pass with the validator's budget of
 // 10000000 visits (validator/impl/validate-query.cpp unpack_block_data), then
 // again with an unlimited budget to report the exact visits that pass
@@ -38,6 +45,14 @@ Pass run(const T &type, const td::Ref<vm::Cell> &root, int budget, bool whole) {
   return {ok, budget - ops};
 }
 
+// The validator's own entry point: the root load is charged too.
+template <class T>
+Pass run_ref(const T &type, const td::Ref<vm::Cell> &root, int budget) {
+  int ops = budget;
+  bool ok = type.validate_ref(&ops, root);
+  return {ok, budget - ops};
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -63,6 +78,17 @@ int main(int argc, char **argv) {
       return 2;
     }
     auto cell = root.move_as_ok();
+    auto slash = path.find_last_of('/');
+    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
+    if (kind == "block") {
+      Pass budgeted = run_ref(block::gen::t_Block, cell, kBudget);
+      Pass unlimited = run_ref(block::gen::t_Block, cell, kUnlimited);
+      std::cout << "{\"fixture\":\"" << name << "\",\"kind\":\"block\",\"accepted\":"
+                << (budgeted.ok ? "true" : "false") << ",\"budgeted_visits\":" << budgeted.visits
+                << ",\"unlimited_accepted\":" << (unlimited.ok ? "true" : "false")
+                << ",\"visits\":" << unlimited.visits << "}\n";
+      continue;
+    }
     Pass budgeted{}, unlimited{}, schema{};
     if (kind == "in") {
       budgeted = run(in_descr, cell, kBudget, false);
@@ -76,8 +102,6 @@ int main(int argc, char **argv) {
       std::cerr << "bad kind " << kind << "\n";
       return 2;
     }
-    auto slash = path.find_last_of('/');
-    std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
     std::cout << "{\"fixture\":\"" << name << "\",\"kind\":\"" << kind
               << "\",\"accepted\":" << (budgeted.ok ? "true" : "false")
               << ",\"budgeted_visits\":" << budgeted.visits
