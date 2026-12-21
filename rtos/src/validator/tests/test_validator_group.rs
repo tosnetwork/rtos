@@ -1911,5 +1911,295 @@ fn test_session_protocol_entry_line_names_each_protocol_entry() {
     );
 }
 
+/// Engine whose dependency states never arrive: the first `served_loads`
+/// state loads return the reference masterchain state, every later load and
+/// every `wait_state` stalls forever. It records each write a validation or
+/// collation could commit.
+struct StalledDependencyEngine {
+    reference: Arc<crate::shard_state::ShardStateStuff>,
+    served_loads: usize,
+    loads: std::sync::atomic::AtomicUsize,
+    stalled: tokio::sync::Notify,
+    active_stalls: Arc<std::sync::atomic::AtomicUsize>,
+    writes: std::sync::atomic::AtomicUsize,
+}
+
+struct ActiveStall(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for ActiveStall {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl StalledDependencyEngine {
+    fn new(served_loads: usize) -> Arc<Self> {
+        let reference = BlockIdExt::with_params(
+            ShardIdent::masterchain(),
+            2,
+            UInt256::from([0x21; 32]),
+            UInt256::from([0x22; 32]),
+        );
+        let mut state = rtos_block::ShardStateUnsplit::with_ident(ShardIdent::masterchain());
+        state.set_seq_no(2);
+        state.write_custom(Some(&rtos_block::McStateExtra::default())).unwrap();
+        let reference = crate::shard_state::ShardStateStuff::from_state(
+            reference,
+            state,
+            #[cfg(feature = "telemetry")]
+            &crate::collator_test_bundle::create_engine_telemetry(),
+            &crate::collator_test_bundle::create_engine_allocated(),
+        )
+        .unwrap();
+        Arc::new(Self {
+            reference,
+            served_loads,
+            loads: Default::default(),
+            stalled: tokio::sync::Notify::new(),
+            active_stalls: Default::default(),
+            writes: Default::default(),
+        })
+    }
+
+    fn reference_id(&self) -> BlockIdExt {
+        self.reference.block_id().clone()
+    }
+
+    async fn stall(&self) -> Result<Arc<crate::shard_state::ShardStateStuff>> {
+        self.active_stalls.fetch_add(1, Ordering::SeqCst);
+        let _active = ActiveStall(self.active_stalls.clone());
+        self.stalled.notify_one();
+        std::future::pending().await
+    }
+}
+
+#[async_trait::async_trait]
+impl EngineOperations for StalledDependencyEngine {
+    fn destroy_block_candidates(&self, _: &SessionId) -> Result<bool> {
+        Ok(true)
+    }
+    async fn load_state(&self, _: &BlockIdExt) -> Result<Arc<crate::shard_state::ShardStateStuff>> {
+        if self.loads.fetch_add(1, Ordering::SeqCst) < self.served_loads {
+            return Ok(self.reference.clone());
+        }
+        self.stall().await
+    }
+    async fn wait_state(
+        self: Arc<Self>,
+        _: &BlockIdExt,
+        _: Option<u64>,
+        _: bool,
+    ) -> Result<Arc<crate::shard_state::ShardStateStuff>> {
+        self.stall().await
+    }
+    fn load_last_applied_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
+        Ok(Some(Arc::new(self.reference_id())))
+    }
+    async fn store_block(
+        &self,
+        _: &crate::block::BlockStuff,
+    ) -> Result<crate::internal_db::BlockResult> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        fail!("a stopped validation must not store its block")
+    }
+    fn save_block_candidate(
+        &self,
+        _: &SessionId,
+        _: Arc<ValidatorBlockCandidate>,
+    ) -> Result<()> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// A masterchain candidate on top of the engine's reference state.
+fn stalled_dependency_candidate(reference: &BlockIdExt) -> (BlockHash, Vec<u8>) {
+    let mut info = rtos_block::BlockInfo::default();
+    info.set_shard(ShardIdent::masterchain());
+    info.set_seq_no(reference.seq_no + 1).unwrap();
+    info.set_prev_stuff(
+        false,
+        &rtos_block::BlkPrevInfo::Block {
+            prev: rtos_block::ExtBlkRef {
+                end_lt: 0,
+                seq_no: reference.seq_no,
+                root_hash: reference.root_hash().clone(),
+                file_hash: reference.file_hash().clone(),
+            },
+        },
+    )
+    .unwrap();
+    let mut block = Block::default();
+    block.write_info(&info).unwrap();
+    let root_hash = block.serialize().unwrap().repr_hash().clone();
+    (root_hash, block.write_to_bytes().unwrap())
+}
+
+fn roundless_source_info() -> validator_session::BlockSourceInfo {
+    let source = Ed25519KeyOption::<ZeroizingBytes>::generate().expect("generate key");
+    validator_session::BlockSourceInfo {
+        source: source.into(),
+        priority: consensus_common::BlockCandidatePriority {
+            round: SIMPLEX_ROUNDLESS,
+            priority: 0,
+            first_block_round: SIMPLEX_ROUNDLESS,
+        },
+    }
+}
+
+/// Well under the 60 s simplex validation deadline and the 20 s the
+/// operator harness grants a stopping node.
+const PROMPT_STOP: Duration = Duration::from_secs(5);
+
+/// Starts a simplex masterchain validation whose dependency state never
+/// arrives, stops the group, and returns the stop time and the verdict.
+async fn stop_during_stalled_validation(
+    served_loads: usize,
+) -> (Arc<StalledDependencyEngine>, Duration, Result<SystemTime>) {
+    let engine = StalledDependencyEngine::new(served_loads);
+    let group = make_simplex_group_for_engine(engine.clone());
+    let reference = engine.reference_id();
+    // The accepted head already is the candidate's parent: the parent wait,
+    // which observed the stop before, passes and the dependency wait is next.
+    group.accepted_mc_block_tx.send_replace(Some(reference.clone()));
+    let (root_hash, data) = stalled_dependency_candidate(&reference);
+    let (verdict_tx, verdict_rx) = tokio::sync::oneshot::channel();
+    let callback: ValidatorBlockCandidateDecisionCallback = Box::new(move |verdict| {
+        let _ = verdict_tx.send(verdict);
+    });
+    let stalled = engine.stalled.notified();
+    group
+        .on_candidate(
+            roundless_source_info(),
+            root_hash,
+            ConsensusCommonFactory::create_block_payload(data),
+            ConsensusCommonFactory::create_block_payload(Vec::new()),
+            callback,
+        )
+        .await;
+    tokio::time::timeout(PROMPT_STOP, stalled)
+        .await
+        .expect("validation must reach the stalled dependency state");
+    assert_eq!(engine.active_stalls.load(Ordering::SeqCst), 1);
+    let started = Instant::now();
+    tokio::time::timeout(PROMPT_STOP, group.clone().stop(tokio::runtime::Handle::current(), false))
+        .await
+        .expect("group stop must not wait for a validation blocked on a dependency state")
+        .expect("group stop");
+    let elapsed = started.elapsed();
+    assert!(group.tasks.is_empty());
+    let verdict = verdict_rx.await.expect("an abandoned validation still answers consensus");
+    (engine, elapsed, verdict)
+}
+
+fn assert_abandoned_without_commit(
+    engine: &StalledDependencyEngine,
+    elapsed: Duration,
+    verdict: Result<SystemTime>,
+    work: &str,
+) {
+    assert!(elapsed < PROMPT_STOP, "stop took {elapsed:?}");
+    let error = verdict.expect_err("a stopped validation must not approve its candidate");
+    assert_eq!(error.to_string(), format!("{work} {GROUP_STOP_ABANDONED}"));
+    assert_eq!(engine.active_stalls.load(Ordering::SeqCst), 0, "the dependency wait is dropped");
+    assert_eq!(engine.writes.load(Ordering::SeqCst), 0, "nothing is stored or cached");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_stop_abandons_validation_waiting_for_its_reference_state() {
+    let (engine, elapsed, verdict) = stop_during_stalled_validation(0).await;
+    assert_eq!(engine.loads.load(Ordering::SeqCst), 1);
+    assert_abandoned_without_commit(
+        &engine,
+        elapsed,
+        verdict,
+        "validation reference state load",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_stop_abandons_validation_query_waiting_for_a_dependency_state() {
+    // The reference state resolves; the query's own state load never does.
+    let (engine, elapsed, verdict) = stop_during_stalled_validation(1).await;
+    assert_eq!(engine.loads.load(Ordering::SeqCst), 2);
+    assert_abandoned_without_commit(
+        &engine,
+        elapsed,
+        verdict,
+        "validation master state load",
+    );
+}
+
+/// A real query dependency wait (the outbound queue manager's state request,
+/// bounded only by the validation deadline) ends at the group stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_stop_abandons_a_query_dependency_state_wait() {
+    let engine = StalledDependencyEngine::new(0);
+    let stop = CancellationToken::new();
+    let deadline = tokio::time::Instant::now() + SIMPLEX_VALIDATION_TIMEOUT;
+    let id = engine.reference_id();
+    let waiter = {
+        let (engine, stop) = (engine.clone(), stop.clone());
+        tokio::spawn(async move {
+            let mut states =
+                super::super::out_msg_queue::StatesManager::with_validator_data(engine)
+                    .with_dependency_deadline(
+                        super::super::dependency_deadline::DependencyDeadline::at(deadline),
+                    );
+            until_group_stop(&stop, "validation query", states.get_state(&id, Some(1_000)))
+                .await
+                .map(|_| ())
+        })
+    };
+    tokio::time::timeout(PROMPT_STOP, engine.stalled.notified())
+        .await
+        .expect("query must wait for its dependency state");
+    let started = Instant::now();
+    stop.cancel();
+    let result = tokio::time::timeout(PROMPT_STOP, waiter).await.expect("prompt").unwrap();
+    assert!(started.elapsed() < PROMPT_STOP);
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        format!("validation query {GROUP_STOP_ABANDONED}")
+    );
+    assert_eq!(engine.active_stalls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn group_stop_cancels_collation_waiting_for_its_parent_state() {
+    let engine = StalledDependencyEngine::new(0);
+    let group = make_simplex_group_for_engine(engine.clone());
+    let reference = engine.reference_id();
+    let min_mc = reference.clone();
+    group.group_impl.execute_sync(move |inner| inner.min_masterchain_block_id = Some(min_mc)).await;
+    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    let callback: ValidatorBlockCandidateCallback = Box::new(move |result| {
+        let _ = result_tx.send(result.map(|_| ()));
+    });
+    let stalled = engine.stalled.notified();
+    group
+        .on_generate_slot(
+            roundless_source_info(),
+            Arc::new(CasDummyRequest),
+            CollationParentHint::Explicit(vec![reference]),
+            callback,
+        )
+        .await;
+    tokio::time::timeout(PROMPT_STOP, stalled)
+        .await
+        .expect("collation must reach the stalled parent state");
+    let started = Instant::now();
+    tokio::time::timeout(PROMPT_STOP, group.clone().stop(tokio::runtime::Handle::current(), false))
+        .await
+        .expect("group stop must not wait for a collation blocked on a state")
+        .expect("group stop");
+    assert!(started.elapsed() < PROMPT_STOP);
+    let result = result_rx.await.expect("a cancelled collation still answers consensus");
+    assert_eq!(result.unwrap_err().to_string(), format!("collation {GROUP_STOP_ABANDONED}"));
+    assert!(!group.is_collating(), "the collation guard is released");
+    assert_eq!(engine.active_stalls.load(Ordering::SeqCst), 0);
+    assert_eq!(engine.writes.load(Ordering::SeqCst), 0);
+}
+
 #[path = "test_candidate_relay_admission.rs"]
 mod candidate_relay_admission;

@@ -36,7 +36,31 @@ use rtos_block::{
     error, Block, BlockIdExt, BlockSignaturesVariant, Cell, Deserializable, Message, Result,
     ShardIdent, UInt256, UsageTree, ValidatorSet,
 };
-use std::{sync::Arc, time::SystemTime};
+use std::{future::Future, sync::Arc, time::SystemTime};
+use tokio_util::sync::CancellationToken;
+
+/// Prefix of the error a group stop gives to work it abandoned.
+pub(super) const GROUP_STOP_ABANDONED: &str = "abandoned by validator group stop";
+
+/// Runs read-only validation or collation work until it finishes or the
+/// group stop is requested, whichever comes first.
+///
+/// The reference node tears its validator and block producer down on
+/// `StopRequested`: their pending promises are cancelled and a result that
+/// arrives later is never delivered to consensus. Only the side-effect-free
+/// part of a query may run under this guard (state loads and waits, the
+/// query itself); writes that follow a successful query are never cut off.
+pub(super) async fn until_group_stop<T>(
+    stop: &CancellationToken,
+    work: &str,
+    future: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => Err(error!("{work} {GROUP_STOP_ABANDONED}")),
+        result = future => result,
+    }
+}
 
 pub async fn run_validate_query_any_candidate(
     block_candidate: BlockCandidate,
@@ -44,6 +68,7 @@ pub async fn run_validate_query_any_candidate(
     state_resolver_cache: Arc<tokio::sync::Mutex<StateResolverCache>>,
     is_simplex: bool,
     dependency_deadline: tokio::time::Instant,
+    stop: &CancellationToken,
 ) -> Result<SystemTime> {
     let block_id = block_candidate.block_id.clone();
     let block_data = block_candidate.data.clone();
@@ -56,7 +81,9 @@ pub async fn run_validate_query_any_candidate(
             tokio::task::try_id(), block_id, phase);
     };
     trace_phase("load_master_state");
-    let mc_state = engine.load_state(&master_ref).await?;
+    let mc_state =
+        until_group_stop(stop, "validation master state load", engine.load_state(&master_ref))
+            .await?;
     trace_phase("master_state_loaded");
     let mc_state_extra = mc_state.shard_state_extra()?;
     let mut cc_seqno_with_delta = 0;
@@ -100,7 +127,14 @@ pub async fn run_validate_query_any_candidate(
         is_simplex,
     );
     trace_phase("try_validate");
-    let validator_result = query.with_dependency_deadline(dependency_deadline).try_validate().await;
+    // The query waits for dependency states (for example while it builds the
+    // output queue manager); a group stop abandons those waits with it.
+    let validator_result = until_group_stop(
+        stop,
+        "validation query",
+        query.with_dependency_deadline(dependency_deadline).try_validate(),
+    )
+    .await;
     trace_phase("validated");
 
     metrics::gauge!("rtos_node_validator_active", &labels).decrement(1.0);
@@ -196,6 +230,7 @@ pub async fn run_validate_query(
     engine: Arc<dyn EngineOperations>,
     is_simplex: bool,
     dependency_deadline: tokio::time::Instant,
+    stop: &CancellationToken,
 ) -> Result<SystemTime> {
     let next_block_descr = fmt_next_block_descr(&block.block_id);
 
@@ -213,7 +248,7 @@ pub async fn run_validate_query(
     let test_bundles_config = &engine.test_bundles_config().validator;
     let bundle_block = test_bundles_config.is_enable().then(|| block.clone());
 
-    let validator_result = ValidateQuery::new(
+    let query = ValidateQuery::new(
         shard.clone(),
         min_masterchain_block_id.seq_no(),
         prev.get_prevs().to_vec(),
@@ -224,9 +259,12 @@ pub async fn run_validate_query(
         false,
         true,
         is_simplex,
+    );
+    let validator_result = until_group_stop(
+        stop,
+        "validation query",
+        query.with_dependency_deadline(dependency_deadline).try_validate(),
     )
-    .with_dependency_deadline(dependency_deadline)
-    .try_validate()
     .await;
 
     if let (Err(err), Some(block)) = (&validator_result, bundle_block) {
