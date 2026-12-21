@@ -189,7 +189,7 @@ fn shared_extra_currency_subtrees_are_counted_per_visit() {
 // dictionary is sized so that the descriptor costs exactly the budget, or
 // one visit more.
 
-mod record_budget {
+pub(crate) mod record_budget {
     use super::super::{
         check_in_msg_descr, check_in_msg_descr_with, check_out_msg_descr, check_out_msg_descr_with,
         DescrCheck, Walk, VISIT_BUDGET,
@@ -643,7 +643,7 @@ mod record_budget {
     const IN_ZERO_BITS: usize = 4 + 4 + 1;
     const OUT_ZERO_BITS: usize = 4 + 1;
 
-    fn in_descr(extra_visits: usize, init_ref: bool) -> Cell {
+    pub(crate) fn in_descr(extra_visits: usize, init_ref: bool) -> Cell {
         let p = parts();
         descriptor(in_records(&p), IN_ZERO_BITS, extra_visits, init_ref, &p.tx_ord)
     }
@@ -681,7 +681,7 @@ mod record_budget {
     }
 
     /// The fixtures by name.
-    fn fixtures() -> Vec<(&'static str, Cell)> {
+    pub(crate) fn fixtures() -> Vec<(&'static str, Cell)> {
         vec![
             ("in_small", in_descr(1, false)),
             ("in_under", at(in_descr, in_visits, VISIT_BUDGET)),

@@ -1,0 +1,23 @@
+{
+  "reference_commit": "36126bf18bffe93ff892749833298bb172984bf2",
+  "reference_build": "/tos/build/mixed-36126bf18-operator (clean 36126bf18, operator flags)",
+  "filler": {
+    "command": "BLOCK_SCHEMA_FIXTURES=DIR BLOCK_SCHEMA_CONTEXTS=CONTEXTS.jsonl cargo test --release -p rtos --lib -- --ignored --exact validator::offline::block_schema_tests::write_block_schema_fixtures, then the shared runner create --harness validate --family native-block-schema-mutants --source authored",
+    "source": "rtos/src/validator/tests/test_offline_block_schema.rs",
+    "contexts_sha256": "8c874d56e6ae888756786c6640f2587d715d668d6e66842fb7e8320b9c390d85"
+  },
+  "source_family": "native-v17-nonempty-candidates",
+  "source_fixture": "base-88",
+  "scope": "The accepted native candidate base-88 with one part of the block changed; the previous states, collated data and every other context field are the captured native inputs, and the clean reference validator fills each effect. The reference runs its generated schema pass over the whole block, block::gen::t_Block.validate_ref(10000000, block_root_), before any handwritten check, and refuses a candidate that spends the budget or breaks a generated constraint as failing the automated validity checks (reason unclassified). Budget rows: the InMsgDescr or OutMsgDescr replaced by a descriptor the handwritten descriptor pass accepts at exactly its own budget of 10,000,000 visits (refused by the schema pass at 10,000,074 and 10,000,075 whole-block visits); a block of exactly 10,000,000 schema visits, which passes and is then refused by the record checks (message_invalid), and the same block at 10,000,001, refused by the schema pass; a small replacement descriptor control (message_invalid). Constraint rows: BlockInfo flags 2, shard prefix length 61 and vert_seqno_incr over vert_seq_no; a ValueFlow tag; a trailing bit in BlockExtra; a transaction description with a trailing bit or missing; a transaction HASH_UPDATE tag; a zero-depth anycast in an inbound message source; an envelope use_dest_bits of 97.",
+  "native_schema_visits": {
+    "source": 88,
+    "in_descr_small": 187,
+    "in_descr_record_budget": 10000074,
+    "out_descr_record_budget": 10000075,
+    "schema_budget_at_limit": 10000000,
+    "schema_budget_one_over": 10000001
+  },
+  "native_probe": "ci/conformance/descr_record_budget_reference.py block mode on the same blocks: /datax/rtos-conformance/2026-12-20-lane-bm/native-crafted-r1",
+  "before": "Without the whole-block schema pass the validator refused the budget rows only through its descriptor checks or later record checks, so the two record-budget descriptors and the 10,000,001-visit block got message_invalid instead of the reference's schema refusal, and the constraint rows deeper than the eagerly parsed header got transaction, account update or message reasons.",
+  "limits": "Changes of one captured workchain candidate; masterchain extras and the Merkle update states are covered by the real-block agreement runs, not by these rows."
+}

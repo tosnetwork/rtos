@@ -12,7 +12,10 @@ use tlb::AugKind;
 
 #[path = "tlb_schema.rs"]
 mod tlb;
-pub use tlb::{tlb_type_is_valid, TlbProfile, TlbType};
+pub use tlb::{
+    block_schema_pass, tlb_type_is_valid, tlb_type_pass, SchemaPass, TlbProfile, TlbType,
+    BLOCK_SCHEMA_VISIT_BUDGET,
+};
 
 /// Reference visits allowed when checking one configuration parameter.
 pub(crate) const PARAM_VISIT_BUDGET: u32 = 1024;
@@ -99,35 +102,46 @@ pub fn config_dictionary_shape_is_valid_with_budget(root: Cell, budget: u32) -> 
 }
 
 fn visit_all(root: Cell, node: Node, budget: u32) -> bool {
+    visit_counted(root, node, budget).0
+}
+
+/// Runs the walk and also returns the reference visits it charged. When the
+/// walk is accepted, or stops because the budget is spent, the count is the
+/// generated validator's count; after another failure it depends on the
+/// visit order and only the verdict is meaningful.
+fn visit_counted(root: Cell, node: Node, budget: u32) -> (bool, u32) {
     let mut walker = Walker { pending: vec![(root, node, false)], weak: false };
     let mut remaining = budget;
-    while let Some((cell, node, weak)) = walker.pending.pop() {
+    let verdict = loop {
+        let Some((cell, node, weak)) = walker.pending.pop() else {
+            break true;
+        };
         walker.weak = weak;
         if let Node::CheckAugmentation(n, kind) = node {
             if !tlb::check_augmented_cell(cell, n, kind).unwrap_or(false) {
-                return false;
+                break false;
             }
             continue;
         }
         remaining = match remaining.checked_sub(1) {
             Some(value) => value,
-            None => return false,
+            None => break false,
         };
         if weak && cell.cell_type() == CellType::PrunedBranch {
             continue;
         }
         let special = matches!(node, Node::Typed(TlbType::MerkleStateUpdate, _));
         if (cell.cell_type() != CellType::Ordinary) != special {
-            return false;
+            break false;
         }
         let Ok(mut slice) = SliceData::load_cell(cell) else {
-            return false;
+            break false;
         };
         if !walker.node(node, &mut slice) || !slice.is_empty_cell() {
-            return false;
+            break false;
         }
-    }
-    true
+    };
+    (verdict, budget.saturating_sub(remaining))
 }
 
 fn skip(slice: &mut SliceData, bits: usize) -> bool {

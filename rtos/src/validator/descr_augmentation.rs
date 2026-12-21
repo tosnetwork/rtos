@@ -1164,4 +1164,4 @@ pub(super) fn check_out_msg_descr(descr: &Cell, global_version: u32) -> DescrChe
 
 #[cfg(test)]
 #[path = "tests/test_descr_augmentation.rs"]
-mod tests;
+pub(crate) mod tests;

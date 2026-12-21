@@ -125,6 +125,38 @@ pub fn tlb_type_is_valid(kind: TlbType, profile: TlbProfile, cell: Cell, budget:
     visit_all(cell, Node::Typed(kind, profile), budget)
 }
 
+/// Reference visits the validator allows its generated schema pass over a
+/// whole block candidate, as `t_Block.validate_ref(10000000, root)` does.
+pub const BLOCK_SCHEMA_VISIT_BUDGET: u32 = 10_000_000;
+
+/// The verdict of a budgeted schema pass and the reference visits it charged.
+///
+/// Every cell load counts once per path that reaches it, shared cells
+/// included, and the root counts too. `visits` equals the generated
+/// validator's count when the pass is accepted or stops on the budget; after
+/// another failure only `accepted` is meaningful.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SchemaPass {
+    pub accepted: bool,
+    pub visits: u32,
+}
+
+/// Runs the generated validator of `kind` over the cell with a budget.
+pub fn tlb_type_pass(kind: TlbType, profile: TlbProfile, cell: Cell, budget: u32) -> SchemaPass {
+    let (accepted, visits) = visit_counted(cell, Node::Typed(kind, profile), budget);
+    SchemaPass { accepted, visits }
+}
+
+/// The validator's schema pass over a block candidate: the generated `Block`
+/// validator from the root cell with the validator's visit budget. It covers
+/// the header, value flow, both states of the Merkle update (weakly, so
+/// pruned cells pass after their visit), both message descriptors with every
+/// record, the account blocks with their transactions and the masterchain
+/// extra.
+pub fn block_schema_pass(root: Cell) -> SchemaPass {
+    tlb_type_pass(TlbType::Block, TlbProfile::Generated, root, BLOCK_SCHEMA_VISIT_BUDGET)
+}
+
 fn var(slice: &mut SliceData, n: usize, profile: TlbProfile, positive: bool) -> bool {
     let encoding = match (profile, positive) {
         (TlbProfile::Generated, _) => VarUIntegerEncoding::Structural,
