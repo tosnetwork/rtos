@@ -56,10 +56,14 @@ class ReferenceEquivalenceTests(unittest.TestCase):
 
     def test_every_node_change_is_explained(self):
         self.assertTrue(self.record["changed_paths"], "the pins must differ")
-        self.assertEqual(sorted(self.record["changed_paths"]), self.record["changed_paths"])
+        self.assertEqual(
+            sorted(self.record["changed_paths"]), self.record["changed_paths"]
+        )
         self.assertEqual(unexplained(self.record), [])
         # A reason names only a path that changed and is a node path.
-        self.assertEqual(sorted(self.record.get("node_changes", {})), node_paths(self.record))
+        self.assertEqual(
+            sorted(self.record.get("node_changes", {})), node_paths(self.record)
+        )
 
     def test_prefixes_exclude_node_source_trees(self):
         for prefix in self.record["non_node_prefixes"]:
@@ -83,10 +87,16 @@ class ReferenceEquivalenceTests(unittest.TestCase):
 
     def test_an_unexplained_node_change_is_refused(self):
         changed = dict(self.record)
-        changed["changed_paths"] = [*self.record["changed_paths"], "validator/manager.cpp"]
+        changed["changed_paths"] = [
+            *self.record["changed_paths"],
+            "validator/manager.cpp",
+        ]
         self.assertEqual(unexplained(changed), ["validator/manager.cpp"])
         blank = dict(changed)
-        blank["node_changes"] = {**self.record.get("node_changes", {}), "validator/manager.cpp": " "}
+        blank["node_changes"] = {
+            **self.record.get("node_changes", {}),
+            "validator/manager.cpp": " ",
+        }
         self.assertEqual(unexplained(blank), ["validator/manager.cpp"])
 
     @unittest.skipUnless(os.environ.get("TOS_REFERENCE"), "TOS_REFERENCE not set")
