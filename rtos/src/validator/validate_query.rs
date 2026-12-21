@@ -2534,12 +2534,15 @@ impl ValidateQuery {
         Ok(())
     }
 
-    /// Recomputes every augmentation of InMsgDescr and OutMsgDescr from the
-    /// records, as the reference's handwritten dictionary checks do. A
-    /// descriptor cell without the dictionary's shape, or with data left over,
-    /// fails the reference's schema pass over the block, which runs first.
+    /// Recomputes every augmentation of InMsgDescr, OutMsgDescr and
+    /// ShardAccountBlocks from the records, as the reference's handwritten
+    /// dictionary checks do, in its order. A descriptor cell without the
+    /// dictionary's shape, or with data left over, fails the reference's
+    /// schema pass over the block, which runs first.
     fn check_descr_augmentations(base: &ValidateBase) -> Result<()> {
-        use super::descr_augmentation::{check_in_msg_descr, check_out_msg_descr, DescrCheck};
+        use super::descr_augmentation::{
+            check_account_blocks, check_in_msg_descr, check_out_msg_descr, DescrCheck,
+        };
         let version = u32::try_from(base.config_params.global_version()).unwrap_or(0);
         let inbound = check_in_msg_descr(&base.extra.in_msg_descr_cell(), version);
         let outbound = check_out_msg_descr(&base.extra.out_msg_descr_cell(), version);
@@ -2551,6 +2554,13 @@ impl ValidateQuery {
         }
         if outbound == DescrCheck::Inconsistent {
             reject_query!("OutMsgDescr of the new block failed to pass handwritten validity tests")
+        }
+        // The schema pass has accepted the block, so any failure of this pass
+        // is refused as the reference refuses its handwritten pass.
+        if check_account_blocks(&base.extra.account_blocks_cell()) != DescrCheck::Valid {
+            reject_query!(
+                "ShardAccountBlocks of the new block failed to pass handwritten validity tests"
+            )
         }
         Ok(())
     }

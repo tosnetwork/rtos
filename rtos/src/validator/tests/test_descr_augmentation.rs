@@ -192,8 +192,8 @@ fn shared_extra_currency_subtrees_are_counted_per_visit() {
 pub(crate) mod record_budget {
     use super::{
         super::{
-            check_in_msg_descr, check_in_msg_descr_with, check_out_msg_descr,
-            check_out_msg_descr_with, DescrCheck, Walk, VISIT_BUDGET,
+            check_account_blocks_with, check_in_msg_descr, check_in_msg_descr_with,
+            check_out_msg_descr, check_out_msg_descr_with, DescrCheck, Walk, VISIT_BUDGET,
         },
         label,
     };
@@ -682,6 +682,137 @@ pub(crate) mod record_budget {
         descr
     }
 
+    /// An inline AccountBlock holding `transactions`, every fee zero.
+    fn account_block(transactions: Vec<Cell>) -> BuilderData {
+        let mut zero = BuilderData::new();
+        put(&mut zero, 0, OUT_ZERO_BITS);
+        let entries = transactions
+            .into_iter()
+            .enumerate()
+            .map(|(index, tx)| {
+                let mut leaf = zero.clone();
+                reference(&mut leaf, tx);
+                (key(index, 64), leaf)
+            })
+            .collect::<Vec<_>>();
+        let mut b = BuilderData::new();
+        put(&mut b, 5, 4); // acc_trans#5
+        zeros(&mut b, 256);
+        // The transactions root is inline.
+        b.append_builder(&BuilderData::from_cell(&node(&entries, &zero)).unwrap()).unwrap();
+        reference(&mut b, hash_update());
+        b
+    }
+
+    /// A ShardAccountBlocks of two accounts, every fee zero: the first holds
+    /// one transaction importing a message whose extra-currency dictionary
+    /// costs `extra_visits` visits and, when `init_ref`, a referenced
+    /// StateInit; the second holds two transactions.
+    pub(crate) fn accounts(extra_visits: usize, init_ref: bool) -> Cell {
+        let p = parts();
+        let mut zero = BuilderData::new();
+        put(&mut zero, 0, OUT_ZERO_BITS);
+        let heavy = message(Some(extra_with_visits(extra_visits, 32)), init_ref, false);
+        let heavy = transaction(Some(heavy), vec![], descr_storage());
+        let entries = [account_block(vec![heavy]), account_block(vec![p.tx_ord, p.tx_split])]
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let mut leaf = zero.clone();
+                leaf.append_builder(&value).unwrap();
+                (key(index, 256), leaf)
+            })
+            .collect::<Vec<_>>();
+        let mut b = BuilderData::new();
+        put(&mut b, 1, 1);
+        reference(&mut b, node(&entries, &zero));
+        b.append_builder(&zero).unwrap();
+        finish(b)
+    }
+
+    fn accounts_visits(blocks: &Cell) -> (DescrCheck, usize) {
+        let mut walk = Walk::with_budget(usize::MAX);
+        let check = check_account_blocks_with(blocks, &mut walk);
+        (check, walk.visits)
+    }
+
+    /// A ShardAccountBlocks of one account whose only transaction is `tx`,
+    /// every fee zero.
+    fn one_transaction(tx: Cell) -> Cell {
+        let mut leaf = BuilderData::new();
+        put(&mut leaf, 0, OUT_ZERO_BITS);
+        leaf.append_builder(&account_block(vec![tx])).unwrap();
+        let mut b = BuilderData::new();
+        put(&mut b, 1, 1);
+        reference(&mut b, node(&[(key(0, 256), leaf)], &BuilderData::new()));
+        put(&mut b, 0, OUT_ZERO_BITS);
+        finish(b)
+    }
+
+    /// A split install whose split information has prefix length
+    /// `prefix_len`, split depth `depth`, and addresses that differ in the
+    /// bits of `diff`.
+    fn split_install(prefix_len: usize, depth: usize, diff: &[usize]) -> Cell {
+        let tx_storage = transaction(None, vec![], descr_storage());
+        let mut b = BuilderData::new();
+        put(&mut b, 0b0101, 4);
+        put(&mut b, prefix_len, 6);
+        put(&mut b, depth, 6);
+        zeros(&mut b, 256); // this_addr
+        let mut sibling = [0u8; 32];
+        for bit in diff {
+            sibling[bit / 8] |= 0x80 >> (bit % 8);
+        }
+        b.append_raw(&sibling, 256).unwrap();
+        reference(&mut b, tx_storage);
+        put(&mut b, 1, 1); // installed
+        transaction(None, vec![], finish(b))
+    }
+
+    /// A storage transaction whose collected storage fee is a zero amount
+    /// stored in one byte, not in none.
+    fn non_minimal_fee() -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, 0b0001, 4);
+        put(&mut b, 1, 4); // storage_fees_collected: one byte
+        put(&mut b, 0, 8);
+        put(&mut b, 0, 1 + 1); // no storage_fees_due, acst_unchanged
+        transaction(None, vec![], finish(b))
+    }
+
+    /// A transaction importing an internal message whose source is an
+    /// `addr_var` in workchain 0 with a 256-bit address, a form the
+    /// handwritten validator reserves for `addr_std`.
+    fn addr_var_source() -> Cell {
+        let mut msg = BuilderData::new();
+        put(&mut msg, 0b0100, 4); // int_msg_info$0 ihr_disabled bounce bounced
+        put(&mut msg, 0b110, 3); // addr_var$11 anycast:nothing
+        put(&mut msg, 256, 9);
+        put(&mut msg, 0, 32); // workchain_id 0
+        zeros(&mut msg, 256);
+        address(&mut msg);
+        put(&mut msg, 0, 4 + 1 + 4 + 4); // value, no extras, extra_flags, fwd_fee
+        zeros(&mut msg, 64 + 32);
+        put(&mut msg, 0, 1 + 1); // no init, inline empty body
+        transaction(Some(finish(msg)), vec![], descr_storage())
+    }
+
+    /// The ShardAccountBlocks fixtures by name: a small one, one at the
+    /// budget and one visit past it, and transactions the handwritten
+    /// transaction validator refuses (or, for the control, accepts).
+    pub(crate) fn account_fixtures() -> Vec<(&'static str, Cell)> {
+        vec![
+            ("accounts_split_info_valid", one_transaction(split_install(3, 5, &[3]))),
+            ("accounts_split_prefix_at_depth", one_transaction(split_install(5, 5, &[5]))),
+            ("accounts_split_other_bit", one_transaction(split_install(3, 5, &[3, 200]))),
+            ("accounts_non_minimal_fee", one_transaction(non_minimal_fee())),
+            ("accounts_addr_var_workchain_zero", one_transaction(addr_var_source())),
+            ("accounts_small", accounts(1, false)),
+            ("accounts_under", at(accounts, accounts_visits, VISIT_BUDGET)),
+            ("accounts_over", at(accounts, accounts_visits, VISIT_BUDGET + 1)),
+        ]
+    }
+
     /// The fixtures by name.
     pub(crate) fn fixtures() -> Vec<(&'static str, Cell)> {
         vec![
@@ -766,7 +897,7 @@ pub(crate) mod record_budget {
             super::super::check_descr::<rtos_block::ImportFees>(
                 &over,
                 256,
-                &|slice: &mut rtos_block::SliceData| {
+                &|slice: &mut rtos_block::SliceData, _: &mut Walk| {
                     <rtos_block::InMsg as rtos_block::Deserializable>::construct_from(slice)?;
                     Ok(Some(Default::default()))
                 },
