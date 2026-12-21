@@ -2010,11 +2010,7 @@ impl EngineOperations for StalledDependencyEngine {
         self.writes.fetch_add(1, Ordering::SeqCst);
         fail!("a stopped validation must not store its block")
     }
-    fn save_block_candidate(
-        &self,
-        _: &SessionId,
-        _: Arc<ValidatorBlockCandidate>,
-    ) -> Result<()> {
+    fn save_block_candidate(&self, _: &SessionId, _: Arc<ValidatorBlockCandidate>) -> Result<()> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -2117,12 +2113,7 @@ fn assert_abandoned_without_commit(
 async fn group_stop_abandons_validation_waiting_for_its_reference_state() {
     let (engine, elapsed, verdict) = stop_during_stalled_validation(0).await;
     assert_eq!(engine.loads.load(Ordering::SeqCst), 1);
-    assert_abandoned_without_commit(
-        &engine,
-        elapsed,
-        verdict,
-        "validation reference state load",
-    );
+    assert_abandoned_without_commit(&engine, elapsed, verdict, "validation reference state load");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2130,12 +2121,7 @@ async fn group_stop_abandons_validation_query_waiting_for_a_dependency_state() {
     // The reference state resolves; the query's own state load never does.
     let (engine, elapsed, verdict) = stop_during_stalled_validation(1).await;
     assert_eq!(engine.loads.load(Ordering::SeqCst), 2);
-    assert_abandoned_without_commit(
-        &engine,
-        elapsed,
-        verdict,
-        "validation master state load",
-    );
+    assert_abandoned_without_commit(&engine, elapsed, verdict, "validation master state load");
 }
 
 /// A real query dependency wait (the outbound queue manager's state request,
@@ -2166,10 +2152,7 @@ async fn group_stop_abandons_a_query_dependency_state_wait() {
     stop.cancel();
     let result = tokio::time::timeout(PROMPT_STOP, waiter).await.expect("prompt").unwrap();
     assert!(started.elapsed() < PROMPT_STOP);
-    assert_eq!(
-        result.unwrap_err().to_string(),
-        format!("validation query {GROUP_STOP_ABANDONED}")
-    );
+    assert_eq!(result.unwrap_err().to_string(), format!("validation query {GROUP_STOP_ABANDONED}"));
     assert_eq!(engine.active_stalls.load(Ordering::SeqCst), 0);
 }
 
