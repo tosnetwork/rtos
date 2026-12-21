@@ -13,8 +13,8 @@ use tlb::AugKind;
 #[path = "tlb_schema.rs"]
 mod tlb;
 pub use tlb::{
-    block_schema_pass, tlb_type_is_valid, tlb_type_pass, SchemaPass, TlbProfile, TlbType,
-    BLOCK_SCHEMA_VISIT_BUDGET,
+    block_schema_pass, tlb_slice_pass, tlb_type_is_valid, tlb_type_pass, SchemaPass, TlbProfile,
+    TlbType, BLOCK_SCHEMA_VISIT_BUDGET,
 };
 
 /// Reference visits allowed when checking one configuration parameter.
@@ -112,7 +112,32 @@ fn visit_all(root: Cell, node: Node, budget: u32) -> bool {
 fn visit_counted(root: Cell, node: Node, budget: u32) -> (bool, u32) {
     let mut walker = Walker { pending: vec![(root, node, false)], weak: false };
     let mut remaining = budget;
-    let verdict = loop {
+    let verdict = drain(&mut walker, &mut remaining);
+    (verdict, budget.saturating_sub(remaining))
+}
+
+/// Walks a slice of type `kind` that is not a cell of its own, so it is not
+/// charged; the cells it references are. With `exact` the slice must hold
+/// nothing else, as `validate_csr` requires; otherwise only its prefix is
+/// read, as `validate_upto` does.
+fn visit_slice_counted(
+    mut slice: SliceData,
+    kind: TlbType,
+    profile: TlbProfile,
+    budget: u32,
+    exact: bool,
+) -> (bool, u32) {
+    let mut walker = Walker { pending: vec![], weak: false };
+    let mut remaining = budget;
+    let verdict = walker.typed(kind, profile, &mut slice)
+        && (!exact || slice.is_empty_cell())
+        && drain(&mut walker, &mut remaining);
+    (verdict, budget.saturating_sub(remaining))
+}
+
+/// Visits every pending cell within `remaining` visits.
+fn drain(walker: &mut Walker, remaining: &mut u32) -> bool {
+    loop {
         let Some((cell, node, weak)) = walker.pending.pop() else {
             break true;
         };
@@ -123,7 +148,7 @@ fn visit_counted(root: Cell, node: Node, budget: u32) -> (bool, u32) {
             }
             continue;
         }
-        remaining = match remaining.checked_sub(1) {
+        *remaining = match remaining.checked_sub(1) {
             Some(value) => value,
             None => break false,
         };
@@ -140,8 +165,7 @@ fn visit_counted(root: Cell, node: Node, budget: u32) -> (bool, u32) {
         if !walker.node(node, &mut slice) || !slice.is_empty_cell() {
             break false;
         }
-    };
-    (verdict, budget.saturating_sub(remaining))
+    }
 }
 
 fn skip(slice: &mut SliceData, bits: usize) -> bool {
