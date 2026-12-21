@@ -284,3 +284,50 @@ fn generated_schema_admits_the_changed_values() {
         assert!(block_schema_pass(root).accepted, "{name}");
     }
 }
+
+/// Prints, for each source candidate, the visits and time of the
+/// per-AccountBlock generated pass over all its account blocks: the cost the
+/// AccountBlock check adds to a real block.
+#[test]
+#[ignore]
+fn print_real_account_block_cost() {
+    use rtos_block::{
+        config_param_schema::{tlb_slice_pass, TlbProfile, TlbType},
+        AccountBlock,
+    };
+    for source in [ACCOUNT_SOURCE, QUEUE_SOURCE] {
+        let block = Block::construct_from_cell(source_block(source)).unwrap();
+        let blocks = block.read_extra().unwrap().read_account_blocks().unwrap();
+        let mut cells = vec![];
+        blocks
+            .iterate_objects(|account_block: AccountBlock| {
+                cells.push(account_block.serialize()?);
+                Ok(true)
+            })
+            .unwrap();
+        let rounds = 1000u32;
+        let start = std::time::Instant::now();
+        let mut visits = 0;
+        for _ in 0..rounds {
+            visits = 0;
+            for cell in &cells {
+                let slice = SliceData::load_cell(cell.clone()).unwrap();
+                let pass = tlb_slice_pass(
+                    TlbType::AccountBlock,
+                    TlbProfile::Generated,
+                    slice,
+                    1_000_000,
+                    false,
+                );
+                assert!(pass.accepted);
+                visits += pass.visits;
+            }
+        }
+        let us = start.elapsed().as_secs_f64() * 1e6 / f64::from(rounds);
+        println!(
+            "COST real_account_blocks {} blocks={} visits={visits} us={us:.1}",
+            source.1,
+            cells.len()
+        );
+    }
+}

@@ -186,6 +186,13 @@ real workchain candidate (exactness, duplicates, short and unknown roots,
 lone block proofs, descriptor sets at 10,000 and 10,001 visits), and
 `native-new-state-value-mutants` changes currency values and the new
 previous-blocks leaf in the new state of a real masterchain candidate.
+The same probe checks single values with their own budgets: `account_*`
+cells with `tlb ShardAccount.validate_csr(10000)`, `accblock_*` with the
+generated and handwritten `AccountBlock.validate_upto(1000000)`,
+`enqueued_*` with both `EnqueuedMsg.validate_csr` and `envelope_*` with
+`gen MsgEnvelope.validate_ref`. `native-queue-account-mutants` re-encodes a
+changed account and a newly enqueued message in the new state of real
+workchain candidates in forms only the handwritten validators refuse.
 
 The suite contains 269116 fixture rows in 287 files across all 11 harnesses,
 including local regressions (179323 VM rows). The shared and local sets each
