@@ -1922,6 +1922,7 @@ struct StalledDependencyEngine {
     stalled: tokio::sync::Notify,
     active_stalls: Arc<std::sync::atomic::AtomicUsize>,
     writes: std::sync::atomic::AtomicUsize,
+    collator_config: crate::config::CollatorConfig,
 }
 
 struct ActiveStall(Arc<std::sync::atomic::AtomicUsize>);
@@ -1958,6 +1959,7 @@ impl StalledDependencyEngine {
             stalled: tokio::sync::Notify::new(),
             active_stalls: Default::default(),
             writes: Default::default(),
+            collator_config: Default::default(),
         })
     }
 
@@ -1994,6 +1996,12 @@ impl EngineOperations for StalledDependencyEngine {
     }
     fn load_last_applied_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
         Ok(Some(Arc::new(self.reference_id())))
+    }
+    fn collator_config(&self) -> &crate::config::CollatorConfig {
+        &self.collator_config
+    }
+    fn collator_config_mc(&self) -> &crate::config::CollatorConfig {
+        &self.collator_config
     }
     async fn store_block(
         &self,
