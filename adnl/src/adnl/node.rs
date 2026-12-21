@@ -9,9 +9,11 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use super::ingress::{Admitted, PartSource, RecvAdmission};
 pub use super::ingress::{IngressLimits, IngressStats};
-use super::tasks::AdnlTasks;
+use super::{
+    ingress::{Admitted, PartSource, RecvAdmission},
+    tasks::AdnlTasks,
+};
 #[cfg(feature = "telemetry")]
 use crate::telemetry::{TelemetryItem, TelemetryPrinter};
 use crate::{

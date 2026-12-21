@@ -88,10 +88,10 @@ fn inline(cell: &Cell) -> Result<Value> {
 }
 
 fn main() -> Result<()> {
-    rtos_vm::run_with_execution_stack("local-network-txn-replay", replay)?
+    rtos_vm::run_with_execution_stack("local-network-txn-replay", serve)?
 }
 
-fn replay() -> Result<()> {
+fn serve() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [input, output] = args.as_slice() else {
         bail!("usage: local_network_txn_replay <capture-dir> <new-output-dir>");

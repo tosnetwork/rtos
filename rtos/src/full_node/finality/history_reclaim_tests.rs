@@ -4,8 +4,10 @@
 //! debt written and acknowledged through the production source store, and
 //! the GC floor service as the only trigger.
 use super::*;
-use consensus_common::session_runtime::{AuthenticatedSessionRuntime, SessionNetworkPin};
-use consensus_common::validator_cleanup::{encode_checkpoint, GC_FLOOR_KEY};
+use consensus_common::{
+    session_runtime::{AuthenticatedSessionRuntime, SessionNetworkPin},
+    validator_cleanup::{encode_checkpoint, GC_FLOOR_KEY},
+};
 use std::collections::BTreeSet;
 
 fn capsule_root(engine: &Engine) -> std::path::PathBuf {
