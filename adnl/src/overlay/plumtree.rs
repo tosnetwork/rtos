@@ -9,6 +9,7 @@ use super::privacy::{
     BroadcastCheckResult, BroadcastVerifier, OverlayCertificate, OverlayPrivacyRules,
 };
 use crate::rldp::{RaptorqDecoder, RaptorqEncoder};
+use rand::{rngs::SmallRng, Rng, SeedableRng};
 #[cfg(test)]
 use rtos_api::ton::overlay::certificateid::CertificateId;
 use rtos_api::{
@@ -29,7 +30,6 @@ use rtos_api::{
     },
     IntoBoxed,
 };
-use rand::{rngs::SmallRng, Rng, SeedableRng};
 use rtos_block::{error, fail, sha256_digest, KeyId, KeyOption, Result, UInt256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -347,7 +347,8 @@ struct Slot {
 }
 impl Slot {
     fn expire_pending(&mut self, mono: Instant) {
-        self.pending.retain(|_, since| mono.saturating_duration_since(*since) < PENDING_FEEDBACK_TTL);
+        self.pending
+            .retain(|_, since| mono.saturating_duration_since(*since) < PENDING_FEEDBACK_TTL);
     }
     fn load(&self) -> usize {
         self.eager.len().saturating_add(self.pending.len())
@@ -560,7 +561,7 @@ impl Engine {
             log::debug!(
                 target: "plumtree",
                 "Plumtree tree {tree} drops inactive eager peer {}",
-                hex::encode(peer)
+                KeyId::from_data(peer)
             );
             self.remove_eager(tree, &peer);
         }
@@ -1063,7 +1064,8 @@ impl Engine {
         }
         // A push from a peer that is not eager on this tree is refused with a
         // prune; the peer holds no eager position here to remove.
-        if expected.is_none() && !self.slots.get(tree).is_some_and(|slot| slot.eager.contains(&peer))
+        if expected.is_none()
+            && !self.slots.get(tree).is_some_and(|slot| slot.eager.contains(&peer))
         {
             return Ok(vec![Self::control(key, peer, now, false)]);
         }
@@ -1162,7 +1164,7 @@ impl Engine {
             carrier,
             key.tree,
             if expected.is_some() { "repair" } else { "push" },
-            hex::encode(peer),
+            KeyId::from_data(peer),
             (now - signed_at) * 1000.0
         );
         self.promote(key.tree, peer, mono, true);

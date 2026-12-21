@@ -100,7 +100,13 @@ fn prune(key: PartKey) -> Broadcast {
 
 /// A peer that repaired a part and answered useful becomes eager, as a
 /// reference receiver of a repair response does to its sender.
-fn make_eager(engine: &mut Engine, signer: &Arc<dyn KeyOption>, id: u8, who: [u8; 32], mono: Instant) {
+fn make_eager(
+    engine: &mut Engine,
+    signer: &Arc<dyn KeyOption>,
+    id: u8,
+    who: [u8; 32],
+    mono: Instant,
+) {
     let (_, ihave) = publish(engine, signer, id, &[who], mono);
     assert!(ihave.contains(&who), "the peer is advertised the part");
     let answer = engine.repair_query(who, simple_key(id).query(NOW), NOW, mono).unwrap();
@@ -245,8 +251,7 @@ fn inactive_eager_peers_leave_only_before_a_forward() {
     engine.eager_activity.get_mut(&peer(1)).unwrap().sent_since_active = 51;
     engine.eager_activity.get_mut(&peer(2)).unwrap().sent_since_active = 50;
     // Peer 3 stops receiving with no sends; peer 4 stays active.
-    engine.eager_activity.get_mut(&peer(4)).unwrap().last_active =
-        later - Duration::from_secs(1);
+    engine.eager_activity.get_mut(&peer(4)).unwrap().last_active = later - Duration::from_secs(1);
     engine.set_receivers(Some(BTreeSet::from([peer(1), peer(2), peer(4)])));
 
     // The periodic gc never drops an eager peer.
@@ -302,7 +307,10 @@ fn full_sends_count_per_peer_across_trees() {
     let pushed = actions
         .iter()
         .filter(|action| {
-            matches!(action, Action::Send { message: Broadcast::Overlay_BroadcastPlumtreeFec(_), .. })
+            matches!(
+                action,
+                Action::Send { message: Broadcast::Overlay_BroadcastPlumtreeFec(_), .. }
+            )
         })
         .count();
     assert_eq!(pushed, 1, "only tree 3 holds the peer as eager");
@@ -392,7 +400,16 @@ fn original_sender_keeps_one_eager_peer_per_tree() {
     let other = key(9);
     let mut relay = Engine::new(policy(&signer, false), OVERLAY).unwrap();
     relay
-        .publish(&signer, Certificate::Overlay_EmptyCertificate, 0, Some([72; 32]), b"x", &[], NOW, mono)
+        .publish(
+            &signer,
+            Certificate::Overlay_EmptyCertificate,
+            0,
+            Some([72; 32]),
+            b"x",
+            &[],
+            NOW,
+            mono,
+        )
         .unwrap();
     let wire = relay.states[&[72; 32]].parts[&0].wire.clone();
     let actions = engine.receive(peer(1), wire, None, &all, NOW, mono).unwrap();
@@ -413,10 +430,28 @@ fn payload_receipt_prunes_promotes_and_marks_activity() {
     let mono = Instant::now();
     let mut source = engine(&signer, false);
     source
-        .publish(&signer, Certificate::Overlay_EmptyCertificate, 0, Some([80; 32]), b"a", &[], NOW, mono)
+        .publish(
+            &signer,
+            Certificate::Overlay_EmptyCertificate,
+            0,
+            Some([80; 32]),
+            b"a",
+            &[],
+            NOW,
+            mono,
+        )
         .unwrap();
     source
-        .publish(&signer, Certificate::Overlay_EmptyCertificate, 0, Some([81; 32]), b"b", &[], NOW, mono)
+        .publish(
+            &signer,
+            Certificate::Overlay_EmptyCertificate,
+            0,
+            Some([81; 32]),
+            b"b",
+            &[],
+            NOW,
+            mono,
+        )
         .unwrap();
     let wire = |id: u8| source.states[&[id; 32]].parts[&0].wire.clone();
 
