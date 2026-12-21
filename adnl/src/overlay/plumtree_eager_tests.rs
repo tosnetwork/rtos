@@ -184,7 +184,7 @@ fn forced_promotion_evicts_a_uniformly_chosen_eager_peer() {
         let victim = (1..=4).map(peer).find(|p| !slot.eager.contains(p)).unwrap();
         *counts.entry(victim).or_default() += 1;
         assert_eq!(refs(&engine, victim), 0, "the victim loses its reference");
-        assert!(engine.eager_activity.get(&victim).is_none());
+        assert!(!engine.eager_activity.contains_key(&victim));
         engine.remove_peer(peer(5));
         engine.remove_peer(victim);
     }
