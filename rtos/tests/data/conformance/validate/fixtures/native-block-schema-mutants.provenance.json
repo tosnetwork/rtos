@@ -18,6 +18,6 @@
     "schema_budget_one_over": 10000001
   },
   "native_probe": "ci/conformance/descr_record_budget_reference.py block mode on the same blocks: /datax/rtos-conformance/2026-12-20-lane-bm/native-crafted-r1",
-  "before": "Without the whole-block schema pass the validator refused the budget rows only through its descriptor checks or later record checks, so the two record-budget descriptors and the 10,000,001-visit block got message_invalid instead of the reference's schema refusal, and the constraint rows deeper than the eagerly parsed header got transaction, account update or message reasons.",
+  "before": "With the schema pass disabled (red control in /datax/rtos-conformance/2026-12-20-lane-bm/red-control) 10 of the 15 rows differ from the reference: the two record-budget descriptors, the 10,000,001-visit block and five constraint rows are refused as message_invalid, the ValueFlow tag as value_flow_invalid, and the BlockExtra with a trailing bit is accepted.",
   "limits": "Changes of one captured workchain candidate; masterchain extras and the Merkle update states are covered by the real-block agreement runs, not by these rows."
 }
