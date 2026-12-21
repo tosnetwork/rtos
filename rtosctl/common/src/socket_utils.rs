@@ -86,7 +86,11 @@ mod tests {
         assert!(resolve_ip("").await.is_err());
     }
 
+    // A public name needs a reachable upstream DNS server, which hermetic test
+    // hosts do not have. `resolves_localhost` covers the same lookup path
+    // offline; run this one with `--ignored` on a host with internet access.
     #[tokio::test]
+    #[ignore = "needs external DNS and internet access; run with --ignored where available"]
     async fn resolves_real_domain_google_com() {
         let addr = resolve_ip("google.com:443").await.unwrap();
 
