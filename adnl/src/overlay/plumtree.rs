@@ -29,11 +29,12 @@ use rtos_api::{
     },
     IntoBoxed,
 };
+use rand::{rngs::SmallRng, Rng, SeedableRng};
 use rtos_block::{error, fail, sha256_digest, KeyId, KeyOption, Result, UInt256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Repair replies carry exactly one supported broadcast, without the legacy
@@ -80,6 +81,17 @@ const MAX_MISSING: usize = 1024;
 const MAX_QUERIES: usize = 512;
 const MAX_TARGETS: usize = 5;
 const MAX_CERT: usize = 256;
+/// A peer sent a full payload without being eager awaits its useful/prune
+/// feedback this long; until then it occupies an eager position.
+const PENDING_FEEDBACK_TTL: Duration = Duration::from_secs(5);
+/// An eager peer is inactive once nothing was heard from it for this long and
+/// it no longer receives Plumtree broadcasts or was sent more than
+/// `EAGER_PEER_MAX_SENT_WITHOUT_ACTIVITY` full payloads meanwhile.
+const EAGER_PEER_INACTIVITY_TTL: Duration = Duration::from_secs(30);
+const EAGER_PEER_MAX_SENT_WITHOUT_ACTIVITY: u32 = 50;
+/// The reference default for a node that originates broadcasts (a validator
+/// of the overlay); it keeps one eager peer per tree.
+const ORIGINAL_SENDER_EAGER_LIMIT: usize = 1;
 
 /// Explicit transport authority. These keys are classical transport key IDs,
 /// never stable consensus identities or PQ signing keys. Installing this policy
@@ -326,10 +338,25 @@ struct BroadcastState {
     bytes: usize,
     parts: BTreeMap<i32, Part>,
 }
+/// One tree's eager peers and the peers sent a full payload that have not
+/// answered yet. Both count against the local eager limit.
 #[derive(Default)]
 struct Slot {
-    eager: BTreeMap<[u8; 32], (Instant, usize)>,
+    eager: BTreeSet<[u8; 32]>,
     pending: BTreeMap<[u8; 32], Instant>,
+}
+impl Slot {
+    fn expire_pending(&mut self, mono: Instant) {
+        self.pending.retain(|_, since| mono.saturating_duration_since(*since) < PENDING_FEEDBACK_TTL);
+    }
+    fn load(&self) -> usize {
+        self.eager.len().saturating_add(self.pending.len())
+    }
+}
+/// Activity of a peer that is eager in at least one tree, shared by all trees.
+struct EagerActivity {
+    last_active: Instant,
+    sent_since_active: u32,
 }
 struct Missing {
     created: Instant,
@@ -374,6 +401,12 @@ pub(crate) struct Engine {
     /// from the whole verified peer list and this is honoured only when a
     /// payload or IHAVE would be sent, before any send budget is reserved.
     receivers: Option<BTreeSet<[u8; 32]>>,
+    /// In how many trees each peer is eager: the union is the set a reference
+    /// receiver raises its QUIC stream allowance for.
+    eager_refs: BTreeMap<[u8; 32], u32>,
+    eager_activity: BTreeMap<[u8; 32], EagerActivity>,
+    /// Picks the eager peer a full tree gives up, uniformly as the reference does.
+    rng: SmallRng,
 }
 impl Engine {
     /// Replace the receiving neighbour set used by the next sends.
@@ -405,7 +438,24 @@ impl Engine {
             retained: 0,
             outstanding: BTreeMap::new(),
             receivers: None,
+            eager_refs: BTreeMap::new(),
+            eager_activity: BTreeMap::new(),
+            rng: SmallRng::from_entropy(),
         })
+    }
+    /// The eager limit of this node: an original sender keeps the reference
+    /// original-sender limit, every other node the configured one.
+    fn local_eager_limit(&self) -> usize {
+        if self.policy.original_sender {
+            self.policy.eager_limit.min(ORIGINAL_SENDER_EAGER_LIMIT)
+        } else {
+            self.policy.eager_limit
+        }
+    }
+    /// The peers that are eager in at least one tree.
+    #[cfg(test)]
+    pub fn eager_peers(&self) -> BTreeSet<[u8; 32]> {
+        self.eager_refs.keys().copied().collect()
     }
     pub fn accepts(message: &Broadcast) -> bool {
         matches!(
@@ -449,28 +499,154 @@ impl Engine {
         self.missing.retain(|_, m| {
             !m.active.is_empty() || mono.duration_since(m.created).as_secs_f64() <= LIFETIME
         });
+        // Eager peers are not collected here: as in the reference, an eager
+        // peer leaves only by prune, eviction, trim, peer removal or the
+        // inactivity check made before each forward on its tree.
         for slot in &mut self.slots {
-            slot.pending.retain(|_, since| mono.duration_since(*since).as_secs() < 5);
-            slot.eager.retain(|_, (since, sent)| {
-                mono.duration_since(*since).as_secs() <= 30 || *sent <= 50
-            });
+            slot.expire_pending(mono);
         }
     }
-    fn promote(&mut self, tree: i32, peer: [u8; 32], mono: Instant, force: bool) {
-        let slot = &mut self.slots[tree as usize];
-        slot.pending.remove(&peer);
-        if self.policy.eager_limit == 0 {
+    /// Count one more tree in which `peer` is eager; the first one starts its
+    /// activity record.
+    fn add_eager_ref(&mut self, peer: [u8; 32], mono: Instant) {
+        let count = self.eager_refs.entry(peer).or_insert(0);
+        *count = count.saturating_add(1);
+        if *count == 1 {
+            self.eager_activity
+                .insert(peer, EagerActivity { last_active: mono, sent_since_active: 0 });
+        }
+    }
+    /// Count one tree fewer in which `peer` is eager; the last one drops its
+    /// activity record.
+    fn remove_eager_ref(&mut self, peer: &[u8; 32]) {
+        let Some(count) = self.eager_refs.get_mut(peer) else {
+            log::warn!(target: "plumtree", "Plumtree eager reference count is missing a peer");
+            self.eager_activity.remove(peer);
+            return;
+        };
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.eager_refs.remove(peer);
+            self.eager_activity.remove(peer);
+        }
+    }
+    /// Anything authenticated heard from an eager peer resets its activity.
+    fn note_eager_peer_active(&mut self, peer: &[u8; 32], mono: Instant) {
+        if let Some(activity) = self.eager_activity.get_mut(peer) {
+            activity.last_active = mono;
+            activity.sent_since_active = 0;
+        }
+    }
+    fn is_inactive_eager_peer(&self, peer: &[u8; 32], mono: Instant, receives: bool) -> bool {
+        let Some(activity) = self.eager_activity.get(peer) else {
+            return false;
+        };
+        if mono.saturating_duration_since(activity.last_active) < EAGER_PEER_INACTIVITY_TTL {
+            return false;
+        }
+        !receives || activity.sent_since_active > EAGER_PEER_MAX_SENT_WITHOUT_ACTIVITY
+    }
+    fn remove_inactive_eager_peers(&mut self, tree: usize, mono: Instant) {
+        let Some(slot) = self.slots.get(tree) else {
+            return;
+        };
+        let inactive: Vec<_> = slot
+            .eager
+            .iter()
+            .copied()
+            .filter(|peer| self.is_inactive_eager_peer(peer, mono, self.receives(peer)))
+            .collect();
+        for peer in inactive {
+            log::debug!(
+                target: "plumtree",
+                "Plumtree tree {tree} drops inactive eager peer {}",
+                hex::encode(peer)
+            );
+            self.remove_eager(tree, &peer);
+        }
+    }
+    /// Remove `peer` from the eager and pending sets of one tree.
+    fn remove_eager(&mut self, tree: usize, peer: &[u8; 32]) {
+        let Some(slot) = self.slots.get_mut(tree) else {
+            return;
+        };
+        slot.pending.remove(peer);
+        if slot.eager.remove(peer) {
+            self.remove_eager_ref(peer);
+        }
+    }
+    /// Remove a uniformly chosen eager peer of one tree.
+    fn evict_random_eager(&mut self, tree: usize) {
+        let Some(slot) = self.slots.get(tree) else {
+            return;
+        };
+        if slot.eager.is_empty() {
             return;
         }
-        if !slot.eager.contains_key(&peer) && slot.eager.len() >= self.policy.eager_limit {
+        let index = self.rng.gen_range(0..slot.eager.len());
+        let Some(victim) = slot.eager.iter().nth(index).copied() else {
+            return;
+        };
+        self.remove_eager(tree, &victim);
+    }
+    fn trim_eager_to_capacity(&mut self, tree: usize, mono: Instant) {
+        let limit = self.local_eager_limit();
+        let Some(slot) = self.slots.get_mut(tree) else {
+            return;
+        };
+        slot.expire_pending(mono);
+        let excess = slot.eager.len().saturating_sub(limit);
+        for _ in 0..excess {
+            self.evict_random_eager(tree);
+        }
+    }
+    /// Whether a full payload of this tree may go to `peer`: it is eager or
+    /// awaits feedback already, or the tree still has a free eager position.
+    fn can_reserve_eager_feedback(&mut self, tree: usize, peer: &[u8; 32], mono: Instant) -> bool {
+        let limit = self.local_eager_limit();
+        let Some(slot) = self.slots.get_mut(tree) else {
+            return false;
+        };
+        slot.expire_pending(mono);
+        if *peer == [0; 32] {
+            return false;
+        }
+        if slot.eager.contains(peer) || slot.pending.contains_key(peer) {
+            return true;
+        }
+        slot.load() < limit
+    }
+    /// Make `peer` eager in one tree. A peer that is eager already stays as
+    /// it is. A full tree admits it only when forced (it delivered a new
+    /// part), giving up a uniformly chosen eager peer.
+    fn promote(&mut self, tree: i32, peer: [u8; 32], mono: Instant, force: bool) {
+        let limit = self.local_eager_limit();
+        let Ok(tree) = usize::try_from(tree) else {
+            return;
+        };
+        let Some(slot) = self.slots.get_mut(tree) else {
+            return;
+        };
+        slot.expire_pending(mono);
+        if peer == [0; 32] {
+            return;
+        }
+        slot.pending.remove(&peer);
+        if slot.eager.contains(&peer) || limit == 0 {
+            return;
+        }
+        if slot.eager.len() >= limit {
             if !force {
                 return;
             }
-            if let Some(old) = slot.eager.keys().next().copied() {
-                slot.eager.remove(&old);
-            }
+            self.evict_random_eager(tree);
         }
-        slot.eager.insert(peer, (mono, 0));
+        let Some(slot) = self.slots.get_mut(tree) else {
+            return;
+        };
+        if slot.eager.insert(peer) {
+            self.add_eager_ref(peer, mono);
+        }
     }
     fn part(&self, key: PartKey) -> Option<&Part> {
         self.states.get(&key.id).and_then(|s| s.parts.get(&key.part)).filter(|p| {
@@ -479,25 +655,37 @@ impl Engine {
                     == (key.tree == 0))
         })
     }
+    /// Reserve one full send of a part to `peer` and return its carrier. As
+    /// in the reference, the peer must receive Plumtree broadcasts, hold or
+    /// get an eager position, and the part must not have been sent to it or
+    /// to the eager limit of peers. An eager peer's send counts toward its
+    /// inactivity; any other peer awaits feedback.
     fn reserve_send(&mut self, key: PartKey, peer: [u8; 32], mono: Instant) -> Option<Broadcast> {
-        let slot = &mut self.slots[key.tree as usize];
+        let tree = usize::try_from(key.tree).ok()?;
+        let limit = self.local_eager_limit();
+        if peer == [0; 32] || !self.receives(&peer) {
+            return None;
+        }
+        if !self.can_reserve_eager_feedback(tree, &peer, mono) {
+            return None;
+        }
         let part = self.states.get_mut(&key.id)?.parts.get_mut(&key.part)?;
-        if part.sent.contains(&peer)
-            || part.full_sends >= self.policy.eager_limit
-            || (!slot.eager.contains_key(&peer)
-                && !slot.pending.contains_key(&peer)
-                && slot.eager.len() + slot.pending.len() >= self.policy.eager_limit)
-        {
+        if part.full_sends >= limit || part.sent.contains(&peer) {
             return None;
         }
         part.sent.insert(peer);
-        part.full_sends += 1;
-        if let Some((_, sent)) = slot.eager.get_mut(&peer) {
-            *sent += 1;
+        part.full_sends = part.full_sends.saturating_add(1);
+        let wire = part.wire.clone();
+        let slot = self.slots.get_mut(tree)?;
+        if slot.eager.contains(&peer) {
+            slot.pending.remove(&peer);
+            if let Some(activity) = self.eager_activity.get_mut(&peer) {
+                activity.sent_since_active = activity.sent_since_active.saturating_add(1);
+            }
         } else {
             slot.pending.insert(peer, mono);
         }
-        Some(part.wire.clone())
+        Some(wire)
     }
     fn forward(
         &mut self,
@@ -508,14 +696,28 @@ impl Engine {
         mono: Instant,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
-        let eager: Vec<_> = self.slots[key.tree as usize]
-            .eager
-            .keys()
-            .copied()
-            .filter(|p| Some(*p) != from && neighbours.contains(p) && self.receives(p))
-            .collect();
+        let Ok(tree) = usize::try_from(key.tree) else {
+            return actions;
+        };
+        // The reference first drops inactive eager peers and trims the tree to
+        // the eager limit, then pushes to every remaining eager peer.
+        self.remove_inactive_eager_peers(tree, mono);
+        self.trim_eager_to_capacity(tree, mono);
+        let eager: Vec<_> = self
+            .slots
+            .get(tree)
+            .map(|slot| {
+                slot.eager
+                    .iter()
+                    .copied()
+                    .filter(|p| Some(*p) != from && neighbours.contains(p))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut full_sent = BTreeSet::new();
         for peer in eager {
             if let Some(message) = self.reserve_send(key, peer, mono) {
+                full_sent.insert(peer);
                 actions.push(Action::Send { peer, message });
             }
         }
@@ -525,27 +727,44 @@ impl Engine {
             .iter()
             .take(5)
             .copied()
-            .filter(|p| Some(*p) != from && self.receives(p))
+            .filter(|p| Some(*p) != from && !full_sent.contains(p))
             .collect();
-        let slot = &self.slots[key.tree as usize];
-        let Some(part) = self.states.get_mut(&key.id).and_then(|s| s.parts.get_mut(&key.part))
-        else {
-            return actions;
-        };
         for peer in active {
-            if slot.eager.contains_key(&peer)
-                || part.sent.contains(&peer)
-                || part.advertised.contains(&peer)
-                || part.full_sends >= self.policy.eager_limit
-                || (!slot.pending.contains_key(&peer)
-                    && slot.eager.len() + slot.pending.len() >= self.policy.eager_limit)
-            {
-                continue;
+            if let Some(message) = self.reserve_ihave(key, peer, now, mono) {
+                actions.push(Action::Send { peer, message });
             }
-            part.advertised.insert(peer);
-            actions.push(Action::Send { peer, message: part.auth.ihave(key, now) });
         }
         actions
+    }
+    /// Advertise a part to a non-eager neighbour, under the reference rules:
+    /// never to a peer it was sent or advertised to, only to a receiving peer
+    /// that holds or can get an eager position, and only while the part has
+    /// not reached the eager limit of full sends.
+    fn reserve_ihave(
+        &mut self,
+        key: PartKey,
+        peer: [u8; 32],
+        now: f64,
+        mono: Instant,
+    ) -> Option<Broadcast> {
+        let tree = usize::try_from(key.tree).ok()?;
+        let limit = self.local_eager_limit();
+        if peer == [0; 32] || self.slots.get(tree)?.eager.contains(&peer) {
+            return None;
+        }
+        let part = self.states.get(&key.id)?.parts.get(&key.part)?;
+        if part.sent.contains(&peer) || part.advertised.contains(&peer) {
+            return None;
+        }
+        if !self.receives(&peer) || !self.can_reserve_eager_feedback(tree, &peer, mono) {
+            return None;
+        }
+        let part = self.states.get_mut(&key.id)?.parts.get_mut(&key.part)?;
+        if part.full_sends >= limit || part.auth.size == 0 {
+            return None;
+        }
+        part.advertised.insert(peer);
+        Some(part.auth.ihave(key, now))
     }
     pub fn tick(&mut self, now: f64, mono: Instant) -> Vec<Action> {
         self.gc(mono);
@@ -614,7 +833,20 @@ impl Engine {
         if peer == [0; 32] || !part.advertised.contains(&peer) || part.sent.contains(&peer) {
             fail!("Unsolicited or repeated Plumtree repair query: part={} tree={} advertised={} sent={}", key.part, key.tree, part.advertised.contains(&peer), part.sent.contains(&peer));
         }
-        Ok(self.reserve_send(key, peer, mono).unwrap_or(Broadcast::Overlay_BroadcastNotFound))
+        // As in the reference: no eager position or no send left answers
+        // "not found"; a requester that receives no Plumtree is refused.
+        let full_sends = part.full_sends;
+        let tree = usize::try_from(key.tree).map_err(|_| error!("Invalid Plumtree tree"))?;
+        if !self.can_reserve_eager_feedback(tree, &peer, mono)
+            || full_sends >= self.local_eager_limit()
+        {
+            return Ok(Broadcast::Overlay_BroadcastNotFound);
+        }
+        if !self.receives(&peer) {
+            fail!("Plumtree repair requester does not receive Plumtree broadcasts");
+        }
+        self.reserve_send(key, peer, mono)
+            .ok_or_else(|| error!("Plumtree repair payload cannot be reserved"))
     }
     pub fn receive(
         &mut self,
@@ -684,10 +916,13 @@ impl Engine {
                     now,
                     Some(&peer),
                 )?;
-                let eager_empty = self.slots[key.tree as usize].eager.is_empty();
+                // Without an eager peer on this tree (or any eager position at
+                // all) nothing will push the part, so repair starts at once.
+                let repair_now = self.local_eager_limit() == 0
+                    || self.slots.get(key.tree as usize).is_none_or(|slot| slot.eager.is_empty());
                 let missing = self.missing.entry(key).or_insert_with(|| Missing {
                     created: mono,
-                    due: mono + std::time::Duration::from_millis(if eager_empty { 0 } else { 200 }),
+                    due: mono + Duration::from_millis(if repair_now { 0 } else { 200 }),
                     targets: BTreeMap::new(),
                     tried: BTreeSet::new(),
                     active: BTreeSet::new(),
@@ -699,8 +934,8 @@ impl Engine {
                 check_time(*m.timestamp, now)?;
                 let key = PartKey::checked(&m.broadcast_id, m.part_index, m.tree_index)?;
                 if self.part(key).is_some_and(|p| p.sent.contains(&peer)) {
-                    self.slots[key.tree as usize].eager.remove(&peer);
-                    self.slots[key.tree as usize].pending.remove(&peer);
+                    self.note_eager_peer_active(&peer, mono);
+                    self.remove_eager(key.tree as usize, &peer);
                 }
                 Ok(Vec::new())
             }
@@ -708,8 +943,14 @@ impl Engine {
                 check_time(*m.timestamp, now)?;
                 let key = PartKey::checked(&m.broadcast_id, m.part_index, m.tree_index)?;
                 if self.part(key).is_some_and(|p| p.sent.contains(&peer)) {
-                    let pending = self.slots[key.tree as usize].pending.contains_key(&peer);
-                    if pending || self.slots[key.tree as usize].eager.contains_key(&peer) {
+                    // Useful from an eager peer only proves it alive; a peer
+                    // awaiting feedback takes a free eager position, if any.
+                    self.note_eager_peer_active(&peer, mono);
+                    let was_pending = self
+                        .slots
+                        .get_mut(key.tree as usize)
+                        .is_some_and(|slot| slot.pending.remove(&peer).is_some());
+                    if was_pending {
                         self.promote(key.tree, peer, mono, false);
                     }
                 }
@@ -723,9 +964,8 @@ impl Engine {
         }
     }
     pub fn remove_peer(&mut self, peer: [u8; 32]) {
-        for slot in &mut self.slots {
-            slot.eager.remove(&peer);
-            slot.pending.remove(&peer);
+        for tree in 0..self.slots.len() {
+            self.remove_eager(tree, &peer);
         }
         for missing in self.missing.values_mut() {
             missing.targets.remove(&peer);
@@ -814,14 +1054,22 @@ impl Engine {
         if expected.is_some_and(|expected| expected != key) {
             fail!("Plumtree repair identity mismatch");
         }
-        if self.policy.original_sender
-            || (expected.is_none() && !self.slots[key.tree as usize].eager.contains_key(&peer))
-        {
-            self.slots[key.tree as usize].eager.remove(&peer);
+        let tree = usize::try_from(key.tree).map_err(|_| error!("Invalid Plumtree tree"))?;
+        // An original sender takes no part from anyone: the peer has another
+        // source, so it is pruned from this tree.
+        if self.policy.original_sender {
+            self.remove_eager(tree, &peer);
             return Ok(vec![Self::control(key, peer, now, false)]);
         }
+        // A push from a peer that is not eager on this tree is refused with a
+        // prune; the peer holds no eager position here to remove.
+        if expected.is_none() && !self.slots.get(tree).is_some_and(|slot| slot.eager.contains(&peer))
+        {
+            return Ok(vec![Self::control(key, peer, now, false)]);
+        }
+        // A duplicate part means another path delivers this tree.
         if self.part(key).is_some() {
-            self.slots[key.tree as usize].eager.remove(&peer);
+            self.remove_eager(tree, &peer);
             return Ok(vec![Self::control(key, peer, now, false)]);
         }
         let source = auth.verify(
@@ -834,6 +1082,9 @@ impl Engine {
             now,
             Some(&peer),
         )?;
+        self.note_eager_peer_active(&peer, mono);
+        let carrier = carrier_name(&message);
+        let signed_at = auth.timestamp;
         let wire_size = serialize_boxed(&message)?.len();
         // Account decoder input/output reservation as well as every retained TL carrier.
         let reserve = wire_size + if self.states.contains_key(&key.id) { 0 } else { full_size * 3 };
@@ -905,6 +1156,15 @@ impl Engine {
             None
         };
         self.missing.remove(&key);
+        log::debug!(
+            target: "plumtree",
+            "Plumtree accepted {} tree={} via {} from {} after {:.1} ms",
+            carrier,
+            key.tree,
+            if expected.is_some() { "repair" } else { "push" },
+            hex::encode(peer),
+            (now - signed_at) * 1000.0
+        );
         self.promote(key.tree, peer, mono, true);
         let mut actions = vec![Self::control(key, peer, now, true)];
         actions.extend(self.forward(key, Some(peer), neighbours, now, mono));
@@ -3466,3 +3726,7 @@ mod recovery_tests {
 #[cfg(test)]
 #[path = "plumtree_source_tests.rs"]
 mod source_tests;
+
+#[cfg(test)]
+#[path = "plumtree_eager_tests.rs"]
+mod eager_tests;
