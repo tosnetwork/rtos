@@ -844,13 +844,12 @@ fn raw_journal(root: &Path) -> rtos_block::Result<(serde_json::Value, Vec<Vec<u8
         let value: serde_json::Value = serde_json::from_slice(&value)?;
         if key == b"RSJ1H" {
             header = value;
-        } else if let Some(bytes) = value.get("signed").and_then(|v| v.as_array()) {
+        } else if let Some(text) = value.get("signed").and_then(|v| v.as_str()) {
+            use base64::Engine;
             signed.push(
-                bytes
-                    .iter()
-                    .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
-                    .collect::<Option<Vec<u8>>>()
-                    .ok_or_else(|| error!("signed bytes are not bytes"))?,
+                base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .map_err(|e| error!("signed bytes are not base64: {e}"))?,
             );
         }
     }

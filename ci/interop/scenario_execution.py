@@ -81,6 +81,7 @@ from scenario_restart import (
     check_restart_partition,
     restart_arguments,
 )
+from scenario_retired import RETIRED, check_retired_result, retired_arguments
 from scenario_retention import (
     RETENTIONS,
     check_retention_evidence,
@@ -105,6 +106,7 @@ ROTATIONS = (
     | set(RESTARTS)
     | set(EXPIRIES)
     | set(FIRST_INTENTS)
+    | set(RETIRED)
 )
 
 
@@ -236,6 +238,10 @@ def check_result(name, result):
         check_first_intent_result(name, result)
     elif result.get("first_intent_cut") is not None:
         raise ValueError("Unexpected first-intent cut receipt")
+    if name in RETIRED:
+        check_retired_result(result.get("retired_member"))
+    elif result.get("retired_member") is not None:
+        raise ValueError("Unexpected retired-member receipt")
     if name == "propagation-receiver":
         check_receiver_result(result.get("propagation_receiver"))
     elif result.get("propagation_receiver") is not None:
@@ -547,6 +553,8 @@ def execute(args, names, catalog):
                 )
             if name == "propagation-receiver":
                 run += ["--verify-propagation-receiver"]
+            if name in RETIRED:
+                run += retired_arguments(name)
             if name in FIRST_INTENTS:
                 run += first_intent_arguments(name, args.first_intent_cut_library)
             for label, command in (("prepare", prepare), ("run", run)):

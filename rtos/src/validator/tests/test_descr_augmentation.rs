@@ -182,3 +182,611 @@ fn shared_extra_currency_subtrees_are_counted_per_visit() {
     let over = coins(3, Some(shared_extra(24)));
     assert_eq!(check_dictionary(&single(&over), 0, &eval), DescrCheck::Malformed);
 }
+
+// Record references charged against the visit budget. The fixtures hold every
+// record shape of both descriptors, every reference type the reference's
+// handwritten pass follows, and one heavy message whose extra-currency
+// dictionary is sized so that the descriptor costs exactly the budget, or
+// one visit more.
+
+mod record_budget {
+    use super::super::{
+        check_in_msg_descr, check_in_msg_descr_with, check_out_msg_descr, check_out_msg_descr_with,
+        DescrCheck, Walk, VISIT_BUDGET,
+    };
+    use super::label;
+    use rtos_block::{BuilderData, Cell, IBitstring, UInt256};
+
+    const GLOBAL_VERSION: u32 = 12;
+
+    fn zeros(b: &mut BuilderData, bits: usize) {
+        b.append_raw(&vec![0u8; bits.div_ceil(8)], bits).unwrap();
+    }
+
+    fn put(b: &mut BuilderData, value: usize, bits: usize) {
+        b.append_bits(value, bits).unwrap();
+    }
+
+    fn reference(b: &mut BuilderData, cell: Cell) {
+        b.checked_append_reference(cell).unwrap();
+    }
+
+    fn finish(b: BuilderData) -> Cell {
+        b.into_cell().unwrap()
+    }
+
+    fn plain(tag: usize) -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, tag, 8);
+        finish(b)
+    }
+
+    /// addr_std$10 anycast:nothing workchain_id:0 address:0
+    fn address(b: &mut BuilderData) {
+        put(b, 0b100, 3);
+        zeros(b, 8 + 256);
+    }
+
+    fn state_init() -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, 0b00, 2); // no fixed prefix length, not special
+        put(&mut b, 1, 1);
+        reference(&mut b, plain(1)); // code
+        put(&mut b, 1, 1);
+        reference(&mut b, plain(2)); // data
+        put(&mut b, 0, 1); // no library
+        finish(b)
+    }
+
+    /// An internal message of zero value with an optional extra-currency
+    /// dictionary, an optional referenced StateInit and an optional
+    /// referenced body.
+    fn message(extra: Option<Cell>, init_ref: bool, body_ref: bool) -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, 0b0100, 4); // int_msg_info$0 ihr_disabled bounce bounced
+        address(&mut b);
+        address(&mut b);
+        put(&mut b, 0, 4); // value
+        match extra {
+            Some(extra) => {
+                put(&mut b, 1, 1);
+                reference(&mut b, extra);
+            }
+            None => put(&mut b, 0, 1),
+        }
+        put(&mut b, 0, 4 + 4); // extra_flags, fwd_fee
+        zeros(&mut b, 64 + 32);
+        if init_ref {
+            put(&mut b, 0b11, 2);
+            reference(&mut b, state_init());
+        } else {
+            put(&mut b, 0, 1);
+        }
+        if body_ref {
+            put(&mut b, 1, 1);
+            reference(&mut b, plain(3));
+        } else {
+            put(&mut b, 0, 1);
+            put(&mut b, 0xab, 8);
+        }
+        finish(b)
+    }
+
+    fn envelope(msg: Cell, v2: bool) -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, if v2 { 5 } else { 4 }, 4);
+        put(&mut b, 0, 8); // cur_addr: interm_addr_regular$0 use_dest_bits:0
+        put(&mut b, 0, 8); // next_addr
+        put(&mut b, 0, 4); // fwd_fee_remaining
+        reference(&mut b, msg);
+        if v2 {
+            put(&mut b, 1, 1);
+            zeros(&mut b, 64); // emitted_lt
+            put(&mut b, 1, 1);
+            put(&mut b, 0, 4 + 32); // msg_metadata#0 depth
+            address(&mut b);
+            zeros(&mut b, 64);
+        }
+        finish(b)
+    }
+
+    fn storage_phase(b: &mut BuilderData) {
+        put(b, 0, 4); // storage_fees_collected
+        put(b, 0, 1); // no storage_fees_due
+        put(b, 0, 1); // acst_unchanged
+    }
+
+    fn descr_storage() -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, 0b0001, 4);
+        storage_phase(&mut b);
+        finish(b)
+    }
+
+    fn compute_details() -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, 0, 3 + 3 + 1); // gas_used, gas_limit, no gas_credit
+        zeros(&mut b, 8 + 32);
+        put(&mut b, 0, 1); // no exit_arg
+        zeros(&mut b, 32 + 256 + 256);
+        finish(b)
+    }
+
+    fn action_phase() -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, 0, 3 + 1 + 1 + 1); // flags, unchanged, no fees
+        zeros(&mut b, 32);
+        put(&mut b, 0, 1); // no result_arg
+        zeros(&mut b, 16 * 4 + 256);
+        put(&mut b, 0, 3 + 3); // tot_msg_size
+        finish(b)
+    }
+
+    /// An ordinary transaction description with every optional phase,
+    /// whose credit carries `credit_extra`.
+    fn descr_ord(credit_extra: Cell) -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, 0, 4 + 1); // trans_ord$0000 credit_first
+        put(&mut b, 1, 1);
+        storage_phase(&mut b);
+        put(&mut b, 1, 1); // credit phase
+        put(&mut b, 0, 1 + 4); // no due_fees_collected, zero credit
+        put(&mut b, 1, 1);
+        reference(&mut b, credit_extra);
+        put(&mut b, 0b1000, 4); // tr_phase_compute_vm$1 flags
+        put(&mut b, 0, 4); // gas_fees
+        reference(&mut b, compute_details());
+        put(&mut b, 1, 1);
+        reference(&mut b, action_phase());
+        put(&mut b, 0, 1); // aborted
+        put(&mut b, 1, 1); // bounce phase
+        put(&mut b, 1, 1); // tr_phase_bounce_ok$1
+        put(&mut b, 0, 3 + 3 + 4 + 4);
+        put(&mut b, 0, 1); // destroyed
+        finish(b)
+    }
+
+    /// A split install whose preparing transaction is `prepare`.
+    fn descr_split_install(prepare: Cell) -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, 0b0101, 4);
+        put(&mut b, 0, 6); // cur_shard_pfx_len
+        put(&mut b, 1, 6); // acc_split_depth
+        zeros(&mut b, 256); // this_addr
+        put(&mut b, 1, 1); // sibling_addr differs in bit 0
+        zeros(&mut b, 255);
+        reference(&mut b, prepare);
+        put(&mut b, 1, 1); // installed
+        finish(b)
+    }
+
+    fn hash_update() -> Cell {
+        let mut b = BuilderData::new();
+        put(&mut b, 0x72, 8);
+        zeros(&mut b, 512);
+        finish(b)
+    }
+
+    fn transaction(in_msg: Option<Cell>, out_msgs: Vec<Cell>, descr: Cell) -> Cell {
+        let mut aux = BuilderData::new();
+        match in_msg {
+            Some(msg) => {
+                put(&mut aux, 1, 1);
+                reference(&mut aux, msg);
+            }
+            None => put(&mut aux, 0, 1),
+        }
+        if out_msgs.is_empty() {
+            put(&mut aux, 0, 1);
+        } else {
+            let entries = out_msgs
+                .into_iter()
+                .enumerate()
+                .map(|(index, msg)| {
+                    let mut value = BuilderData::new();
+                    reference(&mut value, msg);
+                    (key(index, 15), value)
+                })
+                .collect::<Vec<_>>();
+            put(&mut aux, 1, 1);
+            reference(&mut aux, node(&entries, &BuilderData::new()));
+        }
+        let mut b = BuilderData::new();
+        put(&mut b, 0b0111, 4);
+        zeros(&mut b, 256 + 64 + 256 + 64 + 32 + 15 + 2 + 2);
+        reference(&mut b, finish(aux));
+        put(&mut b, 0, 4 + 1); // total_fees
+        reference(&mut b, hash_update());
+        reference(&mut b, descr);
+        finish(b)
+    }
+
+    /// A `bits`-bit key whose leading byte is `index`.
+    fn key(index: usize, bits: usize) -> Vec<bool> {
+        (0..bits).map(|i| i < 8 && (index >> (7 - i)) & 1 == 1).collect()
+    }
+
+    /// A dictionary node over `entries`, keys of equal length; every fork
+    /// stores `fork_extra` after its references.
+    fn node(entries: &[(Vec<bool>, BuilderData)], fork_extra: &BuilderData) -> Cell {
+        let bits = entries[0].0.len();
+        if let [(key, value)] = entries {
+            let mut b = label(key, bits);
+            b.append_builder(value).unwrap();
+            return finish(b);
+        }
+        let common = (0..bits)
+            .take_while(|&i| entries.iter().all(|(key, _)| key[i] == entries[0].0[i]))
+            .count();
+        let side = |bit: bool| {
+            entries
+                .iter()
+                .filter(|(key, _)| key[common] == bit)
+                .map(|(key, value)| (key[common + 1..].to_vec(), value.clone()))
+                .collect::<Vec<_>>()
+        };
+        let mut b = label(&entries[0].0[..common], bits);
+        reference(&mut b, node(&side(false), fork_extra));
+        reference(&mut b, node(&side(true), fork_extra));
+        b.append_builder(fork_extra).unwrap();
+        finish(b)
+    }
+
+    /// An extra-currency subtree of `2^depth` entries over `bits` key bits;
+    /// both references of every fork are the same subtree.
+    fn full_extra(depth: usize, bits: usize) -> Cell {
+        let mut b = label(&vec![false; bits - depth], bits);
+        if depth == 0 {
+            put(&mut b, 1, 5);
+            put(&mut b, 1, 8);
+        } else {
+            let child = full_extra(depth - 1, depth - 1);
+            reference(&mut b, child.clone());
+            reference(&mut b, child);
+        }
+        finish(b)
+    }
+
+    /// An extra-currency subtree over `bits` key bits that costs exactly
+    /// `visits` visits, an odd number.
+    fn extra_with_visits(visits: usize, bits: usize) -> Cell {
+        assert_eq!(visits % 2, 1);
+        if visits == 1 {
+            return full_extra(0, bits);
+        }
+        let depth = (0..bits - 1).rev().find(|depth| (2usize << depth) - 1 <= visits - 2).unwrap();
+        let left = full_extra(depth, bits - 1);
+        let right = extra_with_visits(visits - 1 - ((2usize << depth) - 1), bits - 1);
+        let mut b = label(&[], bits);
+        reference(&mut b, left);
+        reference(&mut b, right);
+        finish(b)
+    }
+
+    struct Parts {
+        msg_a: Cell,
+        msg_b: Cell,
+        tx_ord: Cell,
+        tx_storage: Cell,
+        tx_split: Cell,
+    }
+
+    fn parts() -> Parts {
+        let msg_a = message(None, false, false);
+        let msg_b = message(None, true, true);
+        let out_msgs = vec![msg_a.clone(), msg_b.clone(), message(None, false, true)];
+        let tx_storage = transaction(None, vec![], descr_storage());
+        Parts {
+            tx_ord: transaction(Some(msg_a.clone()), out_msgs, descr_ord(full_extra(3, 32))),
+            tx_split: transaction(None, vec![], descr_split_install(tx_storage.clone())),
+            msg_a,
+            msg_b,
+            tx_storage,
+        }
+    }
+
+    fn record(tag: usize, tag_bits: usize, build: impl FnOnce(&mut BuilderData)) -> BuilderData {
+        let mut b = BuilderData::new();
+        put(&mut b, tag, tag_bits);
+        build(&mut b);
+        b
+    }
+
+    /// The InMsgDescr records other than the heavy one.
+    fn in_records(p: &Parts) -> Vec<BuilderData> {
+        let env = |msg: &Cell, v2| envelope(msg.clone(), v2);
+        vec![
+            // msg_import_imm$011
+            record(0b011, 3, |b| {
+                reference(b, env(&p.msg_a, false));
+                reference(b, p.tx_storage.clone());
+                put(b, 0, 4);
+            }),
+            // msg_import_fin$100
+            record(0b100, 3, |b| {
+                reference(b, env(&p.msg_b, true));
+                reference(b, p.tx_split.clone());
+                put(b, 0, 4);
+            }),
+            // msg_import_tr$101
+            record(0b101, 3, |b| {
+                reference(b, env(&p.msg_a, false));
+                reference(b, env(&p.msg_b, false));
+                put(b, 0, 4);
+            }),
+            // msg_discard_fin$110
+            record(0b110, 3, |b| {
+                reference(b, env(&p.msg_b, false));
+                zeros(b, 64);
+                put(b, 0, 4);
+            }),
+            // msg_discard_tr$111
+            record(0b111, 3, |b| {
+                reference(b, env(&p.msg_a, false));
+                zeros(b, 64);
+                put(b, 0, 4);
+                reference(b, plain(4));
+            }),
+            // msg_import_deferred_fin$00100
+            record(0b00100, 5, |b| {
+                reference(b, env(&p.msg_a, true));
+                reference(b, p.tx_ord.clone());
+                put(b, 0, 4);
+            }),
+            // msg_import_deferred_tr$00101
+            record(0b00101, 5, |b| {
+                reference(b, env(&p.msg_b, true));
+                reference(b, env(&p.msg_a, false));
+            }),
+        ]
+    }
+
+    /// The OutMsgDescr records other than the heavy one.
+    fn out_records(p: &Parts) -> Vec<BuilderData> {
+        let env = |msg: &Cell| envelope(msg.clone(), false);
+        let reimport = finish(record(0b011, 3, |b| {
+            reference(b, env(&p.msg_a));
+            reference(b, p.tx_storage.clone());
+            put(b, 0, 4);
+        }));
+        let imported = finish(record(0b101, 3, |b| {
+            reference(b, env(&p.msg_b));
+            reference(b, env(&p.msg_a));
+            put(b, 0, 4);
+        }));
+        let deferred = finish(record(0b00101, 5, |b| {
+            reference(b, envelope(p.msg_a.clone(), true));
+            reference(b, env(&p.msg_b));
+        }));
+        vec![
+            // msg_export_new$001
+            record(0b001, 3, |b| {
+                reference(b, env(&p.msg_a));
+                reference(b, p.tx_ord.clone());
+            }),
+            // msg_export_imm$010
+            record(0b010, 3, |b| {
+                reference(b, env(&p.msg_b));
+                reference(b, p.tx_split.clone());
+                reference(b, reimport.clone());
+            }),
+            // msg_export_tr$011
+            record(0b011, 3, |b| {
+                reference(b, env(&p.msg_a));
+                reference(b, imported.clone());
+            }),
+            // msg_export_deq_imm$100
+            record(0b100, 3, |b| {
+                reference(b, env(&p.msg_a));
+                reference(b, reimport.clone());
+            }),
+            // msg_export_deq$1100
+            record(0b1100, 4, |b| {
+                reference(b, env(&p.msg_b));
+                zeros(b, 63);
+            }),
+            // msg_export_deq_short$1101
+            record(0b1101, 4, |b| zeros(b, 256 + 32 + 64 + 64)),
+            // msg_export_tr_req$111
+            record(0b111, 3, |b| {
+                reference(b, env(&p.msg_b));
+                reference(b, imported.clone());
+            }),
+            // msg_export_new_defer$10100
+            record(0b10100, 5, |b| {
+                reference(b, env(&p.msg_a));
+                reference(b, p.tx_storage.clone());
+            }),
+            // msg_export_deferred_tr$10101
+            record(0b10101, 5, |b| {
+                reference(b, env(&p.msg_b));
+                reference(b, deferred.clone());
+            }),
+        ]
+    }
+
+    /// A descriptor of `records`, all evaluating to a zero augmentation of
+    /// `zero_bits` bits, behind an `ext` record (tag `000` in both
+    /// descriptors) whose message carries an extra-currency dictionary of
+    /// `extra_visits` visits and, when `init_ref`, a referenced StateInit.
+    fn descriptor(
+        records: Vec<BuilderData>,
+        zero_bits: usize,
+        extra_visits: usize,
+        init_ref: bool,
+        tx: &Cell,
+    ) -> Cell {
+        let mut zero = BuilderData::new();
+        put(&mut zero, 0, zero_bits);
+        let heavy = message(Some(extra_with_visits(extra_visits, 32)), init_ref, false);
+        let heavy = record(0b000, 3, |b| {
+            reference(b, heavy);
+            reference(b, tx.clone());
+        });
+        let entries = std::iter::once(heavy)
+            .chain(records)
+            .enumerate()
+            .map(|(index, value)| {
+                let mut leaf = zero.clone();
+                leaf.append_builder(&value).unwrap();
+                (key(index, 256), leaf)
+            })
+            .collect::<Vec<_>>();
+        let mut b = BuilderData::new();
+        put(&mut b, 1, 1);
+        reference(&mut b, node(&entries, &zero));
+        b.append_builder(&zero).unwrap();
+        finish(b)
+    }
+
+    /// Zero `ImportFees` and zero `CurrencyCollection`, in bits.
+    const IN_ZERO_BITS: usize = 4 + 4 + 1;
+    const OUT_ZERO_BITS: usize = 4 + 1;
+
+    fn in_descr(extra_visits: usize, init_ref: bool) -> Cell {
+        let p = parts();
+        descriptor(in_records(&p), IN_ZERO_BITS, extra_visits, init_ref, &p.tx_ord)
+    }
+
+    fn out_descr(extra_visits: usize, init_ref: bool) -> Cell {
+        let p = parts();
+        descriptor(out_records(&p), OUT_ZERO_BITS, extra_visits, init_ref, &p.tx_storage)
+    }
+
+    fn in_visits(descr: &Cell) -> (DescrCheck, usize) {
+        let mut walk = Walk::with_budget(usize::MAX);
+        let check = check_in_msg_descr_with(descr, GLOBAL_VERSION, &mut walk);
+        (check, walk.visits)
+    }
+
+    fn out_visits(descr: &Cell) -> (DescrCheck, usize) {
+        let mut walk = Walk::with_budget(usize::MAX);
+        let check = check_out_msg_descr_with(descr, GLOBAL_VERSION, &mut walk);
+        (check, walk.visits)
+    }
+
+    /// The descriptor that costs exactly `target` visits: the heavy
+    /// dictionary takes the rest, and a referenced StateInit fixes parity.
+    fn at(
+        build: fn(usize, bool) -> Cell,
+        count: fn(&Cell) -> (DescrCheck, usize),
+        target: usize,
+    ) -> Cell {
+        let (check, base) = count(&build(1, false));
+        assert_eq!(check, DescrCheck::Valid);
+        let rest = target - (base - 1);
+        let descr = if rest % 2 == 1 { build(rest, false) } else { build(rest - 1, true) };
+        assert_eq!(count(&descr), (DescrCheck::Valid, target));
+        descr
+    }
+
+    /// The fixtures by name.
+    fn fixtures() -> Vec<(&'static str, Cell)> {
+        vec![
+            ("in_small", in_descr(1, false)),
+            ("in_under", at(in_descr, in_visits, VISIT_BUDGET)),
+            ("in_over", at(in_descr, in_visits, VISIT_BUDGET + 1)),
+            ("out_small", out_descr(1, false)),
+            ("out_under", at(out_descr, out_visits, VISIT_BUDGET)),
+            ("out_over", at(out_descr, out_visits, VISIT_BUDGET + 1)),
+        ]
+    }
+
+    /// The reference's verdicts on the fixtures, from
+    /// `ci/conformance/descr_record_budget_reference.py` at TOS 36126bf18:
+    /// SHA-256 of the bag of cells, whether its handwritten descriptor pass
+    /// accepts within the validator's budget, and the visits that pass
+    /// charges without a budget.
+    const NATIVE: [(&str, &str, bool, usize); 6] = [
+        ("in_small", "3d70ef977272d2a53a1d8c915a2bcb3c6a734ca7db68a75d99866c9c1db86c02", true, 113),
+        (
+            "in_under",
+            "b3fc0fb0ef19cb164fcde36867c946738efbe928748fad23bbe7d51393aeb63a",
+            true,
+            10_000_000,
+        ),
+        (
+            "in_over",
+            "9fce780ae9ab20dfc31a9fd4e3c6ec6c2c3776bbf7bd8db2828a556c258fb789",
+            false,
+            10_000_001,
+        ),
+        (
+            "out_small",
+            "af7b78c255b31dd40f45335352501ab6673b8baa90c1321bb8a5208b3da5dc25",
+            true,
+            120,
+        ),
+        (
+            "out_under",
+            "cf4077bf77577457be12347de86021325ccaaa1f08083a60ba5b8e96f7d628e8",
+            true,
+            10_000_000,
+        ),
+        (
+            "out_over",
+            "2298bb84e84ec5f2d7fc77990211063b53fe77ee6a45ff4319bb32a172887aa4",
+            false,
+            10_000_001,
+        ),
+    ];
+
+    #[test]
+    fn record_references_are_charged_as_the_reference_charges_them() {
+        for ((name, cell), (native_name, sha256, accepted, visits)) in
+            fixtures().into_iter().zip(NATIVE)
+        {
+            assert_eq!(name, native_name);
+            let boc = rtos_block::write_boc(&cell).unwrap();
+            assert_eq!(UInt256::calc_file_hash(&boc).as_hex_string(), sha256, "{name}");
+            let (count, check) = if name.starts_with("in") {
+                (in_visits(&cell), check_in_msg_descr(&cell, GLOBAL_VERSION))
+            } else {
+                (out_visits(&cell), check_out_msg_descr(&cell, GLOBAL_VERSION))
+            };
+            assert_eq!(count, (DescrCheck::Valid, visits), "{name}");
+            let expected = if accepted { DescrCheck::Valid } else { DescrCheck::Malformed };
+            assert_eq!(check, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn message_references_past_the_budget_refuse_the_descriptor() {
+        // The heavy message alone takes the descriptor from the budget to one
+        // visit past it.
+        let under = at(in_descr, in_visits, VISIT_BUDGET);
+        let over = at(in_descr, in_visits, VISIT_BUDGET + 1);
+        assert_eq!(check_in_msg_descr(&under, GLOBAL_VERSION), DescrCheck::Valid);
+        assert_eq!(check_in_msg_descr(&over, GLOBAL_VERSION), DescrCheck::Malformed);
+        // Without its records the same descriptor is far inside the budget.
+        let mut walk = Walk::default();
+        assert_eq!(
+            super::super::check_descr::<rtos_block::ImportFees>(
+                &over,
+                256,
+                &|slice: &mut rtos_block::SliceData| {
+                    <rtos_block::InMsg as rtos_block::Deserializable>::construct_from(slice)?;
+                    Ok(Some(Default::default()))
+                },
+                &mut walk,
+            ),
+            DescrCheck::Valid
+        );
+        assert!(walk.visits < 100, "{}", walk.visits);
+    }
+
+    /// Writes the fixtures for the native probe into `RECORD_BUDGET_FIXTURES`.
+    #[test]
+    #[ignore]
+    fn write_record_budget_fixtures() {
+        let dir = std::path::PathBuf::from(std::env::var("RECORD_BUDGET_FIXTURES").unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixtures = fixtures();
+        for (name, cell) in fixtures {
+            let boc = rtos_block::write_boc(&cell).unwrap();
+            std::fs::write(dir.join(format!("{name}.boc")), boc).unwrap();
+            let visits = if name.starts_with("in") { in_visits(&cell) } else { out_visits(&cell) };
+            println!("{name} {visits:?}");
+        }
+    }
+}

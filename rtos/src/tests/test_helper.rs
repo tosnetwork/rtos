@@ -92,6 +92,45 @@ macro_rules! assert_eq {
     });
 }
 
+/// Binds `port` as the real ADNL transport does: wildcard UDP and wildcard
+/// TCP on the same port. Port 0 asks the OS for a free UDP port and then
+/// claims TCP on it.
+pub fn reserve_adnl_bindings_at(
+    port: u16,
+) -> std::io::Result<(std::net::UdpSocket, std::net::TcpListener)> {
+    let udp = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, port))?;
+    let tcp = std::net::TcpListener::bind(udp.local_addr()?)?;
+    Ok((udp, tcp))
+}
+
+/// Candidates tried before giving up on a free ADNL port.
+const ADNL_PORT_CANDIDATES: usize = 32;
+
+/// Reserves an ADNL port for a test node: both wildcard transports, so that
+/// a port free for loopback UDP but held for TCP (or for UDP on another
+/// address) is never handed out. Keep both guards until the configuration
+/// holds the port, and take the QUIC port separately.
+pub fn reserve_adnl_bindings() -> std::io::Result<(std::net::UdpSocket, std::net::TcpListener)> {
+    reserve_adnl_bindings_among(std::iter::repeat_n(0, ADNL_PORT_CANDIDATES))
+}
+
+/// Reserves the first of `candidates` (0 meaning any free port) that both
+/// wildcard transports can bind. Only `AddrInUse` moves on to the next
+/// candidate; any other error is returned.
+pub fn reserve_adnl_bindings_among(
+    candidates: impl IntoIterator<Item = u16>,
+) -> std::io::Result<(std::net::UdpSocket, std::net::TcpListener)> {
+    let mut last = None;
+    for port in candidates {
+        match reserve_adnl_bindings_at(port) {
+            Ok(bindings) => return Ok(bindings),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => last = Some(error),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::AddrInUse)))
+}
+
 pub fn are_shard_states_equal(ss1: &ShardStateStuff, ss2: &ShardStateStuff) -> bool {
     (ss1.block_id() == ss2.block_id())
         && (ss1.state().unwrap() == ss2.state().unwrap())
