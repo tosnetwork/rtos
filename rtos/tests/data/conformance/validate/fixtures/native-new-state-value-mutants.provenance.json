@@ -1,0 +1,14 @@
+{
+  "reference_commit": "36126bf18bffe93ff892749833298bb172984bf2",
+  "reference_build": "/tos/build/mixed-36126bf18-operator (clean 36126bf18, operator flags)",
+  "filler": {
+    "command": "NEW_STATE_VALUE_FIXTURES=DIR NEW_STATE_VALUE_CONTEXTS=CONTEXTS.jsonl cargo test --release -p rtos --lib -- --ignored --exact validator::offline::new_state_value_tests::write_new_state_value_fixtures, then the shared runner create --harness validate --family native-new-state-value-mutants --source authored",
+    "source": "rtos/src/validator/tests/test_offline_new_state_values.rs"
+  },
+  "source_family": "native-v17-nonempty-candidates",
+  "source_fixture": "mc-62",
+  "scope": "The accepted native masterchain candidate mc-62 with one value of the new state in its Merkle update changed and the update's new hash recomputed; the clean reference validator fills each effect. The reference reads the header's total_balance and total_validator_fees and the McStateExtra global_balance with CurrencyCollection::validate_unpack (positive extra-currency amounts in minimal encoding, 1024 visits), and the new previous-blocks entry exactly. Rows: extra currency 7 added with a zero amount to total_balance and total_validator_fees, and with a non-minimal zero to total_validator_fees; added with a zero and a non-minimal amount to global_balance; a trailing bit after the new previous-blocks leaf, which the whole-block schema pass already refuses (block::gen::t_Block.validate_ref, native probe accepted=false).",
+  "native_probe": "ci/conformance/descr_record_budget_reference.py block mode on the same blocks: /datax/rtos-conformance/2026-12-21-lane-bq/probe-newstate-blocks-r1",
+  "before": "See the red control in /datax/rtos-conformance/2026-12-21-lane-bq/red-control-values.",
+  "limits": "One captured masterchain candidate without extra currencies. ShardFees records, special and imported message values are covered by the single-value cases in rtos/src/validator/tests/test_validate_ref_gaps.rs."
+}

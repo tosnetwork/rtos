@@ -97,7 +97,7 @@ fn currency_cases() -> Vec<(&'static str, Cell)> {
 }
 
 /// The probe's verdicts: `tlb::t_ExtraCurrencyCollection.validate_ref` of
-/// the parameter cell.
+/// the parameter cell (/datax/rtos-conformance/2026-12-21-lane-bq/probe-values-r1).
 const NATIVE_PARAM7: &[(&str, bool)] = &[
     ("empty", true),
     ("one", true),
@@ -111,7 +111,8 @@ const NATIVE_PARAM7: &[(&str, bool)] = &[
     ("budget_over", false),
 ];
 
-/// The probe's verdicts: `CurrencyCollection::validate_unpack` of the slice.
+/// The probe's verdicts: `CurrencyCollection::validate_unpack` of the slice
+/// (/datax/rtos-conformance/2026-12-21-lane-bq/probe-values-r1).
 const NATIVE_CURRENCY: &[(&str, bool)] = &[
     ("zero", true),
     ("coins", true),
@@ -120,7 +121,9 @@ const NATIVE_CURRENCY: &[(&str, bool)] = &[
     ("extra_zero_amount", false),
     ("extra_leading_zero_byte", false),
     ("extra_31_bytes", true),
-    ("trailing_data", true),
+    // validate_unpack also consumes the whole slice; at every validator
+    // site the slice is exactly the field.
+    ("trailing_data", false),
     ("budget_under", true),
     ("budget_over", false),
 ];
@@ -196,7 +199,9 @@ fn currency_values_match_the_reference() {
         assert_eq!(name, *native_name);
         let mut slice = SliceData::load_cell(cell).unwrap();
         let rust = CurrencyCollection::construct_from(&mut slice)
-            .is_ok_and(|value| currency_is_valid(&value));
+            .is_ok_and(|value| currency_is_valid(&value))
+            && slice.remaining_bits() == 0
+            && slice.remaining_references() == 0;
         assert_eq!(rust, *valid, "{name}");
     }
 }

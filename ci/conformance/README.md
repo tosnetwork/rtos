@@ -163,6 +163,18 @@ off by one, an extra currency at the account level). For blocks, and for
 that pass's verdict and visits under `account_blocks`; the ignored test
 `print_account_blocks_passes` prints the Rust ones in the same shape.
 
+`validate_ref_gaps_reference.py` builds `validate_ref_gaps_reference.cpp`
+the same way and runs the single-value checks of the native validator on
+`<kind>_*.boc` cells: collated-data roots as `extract_collated_data_from`
+classifies and checks them (TopBlockDescrSet, AccountStorageDictProof and
+ConsensusExtraData with `validate_ref(10000)`), configuration parameter 7 as
+minting reads it, and `CurrencyCollection::validate_unpack`. The
+`native-collated-data-mutants` family changes only the collated data of a
+real workchain candidate (exactness, duplicates, short and unknown roots,
+lone block proofs, descriptor sets at 10,000 and 10,001 visits), and
+`native-new-state-value-mutants` changes currency values and the new
+previous-blocks leaf in the new state of a real masterchain candidate.
+
 The suite contains 269116 fixture rows in 287 files across all 11 harnesses,
 including local regressions (179323 VM rows). The shared and local sets each
 contain an identical 7417-row `vm-dict-depth` family; these repeated rows are not

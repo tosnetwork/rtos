@@ -104,6 +104,8 @@ pub(crate) const CHECK_TSBD_MODE: TopBlockDescrMode =
 const TOP_BLOCK_DESCR_SET_TAG: u64 = 0x4ac789f3;
 const ACCOUNT_STORAGE_DICT_PROOF_TAG: u64 = 0x37c1e3fc;
 const CONSENSUS_EXTRA_DATA_TAG: u64 = ConsensusExtraData::TAG as u64;
+/// The visits `t_TopBlockDescrSet.validate_ref` allows a collated root.
+const TOP_BLOCK_DESCR_SET_VISIT_BUDGET: u32 = 10000;
 /// The reference checks configuration parameter 7 with the default budget of
 /// a `validate_ref` call.
 const MINT_CONFIG_VISIT_BUDGET: u32 = 1024;
@@ -857,23 +859,18 @@ impl ValidateQuery {
                                 "({}): collated datum #{idx} is a TopBlockDescrSet",
                                 base.next_block_descr
                             );
-                            // top_block_descr_set#4ac789f3 collection:(HashmapE 96 ^TopBlockDescr)
-                            let refs = match datum.get_bit_opt(32) {
-                                Some(true) => 1,
-                                Some(false) => 0,
-                                None => reject_query!("invalid TopBlockDescrSet"),
-                            };
-                            if datum.remaining_bits() != 33 || datum.remaining_references() != refs
-                            {
+                            // The generated validator walks every descriptor,
+                            // used or not, within the reference's budget.
+                            if !tlb_type_is_valid(
+                                TlbType::TopBlockDescrSet,
+                                TlbProfile::Generated,
+                                croot.clone(),
+                                TOP_BLOCK_DESCR_SET_VISIT_BUDGET,
+                            ) {
                                 reject_query!("invalid TopBlockDescrSet")
                             }
-                            let descr = match TopBlockDescrSet::construct_from_cell(croot.clone()) {
-                                Ok(descr) => descr,
-                                Err(err) => reject_query!("invalid TopBlockDescrSet : {err}"),
-                            };
-                            descr
-                                .count(10000)
-                                .map_err(|err| error!("invalid TopBlockDescrSet : {}", err))?;
+                            let descr = TopBlockDescrSet::construct_from_cell(croot.clone())
+                                .map_err(|err| error!("invalid TopBlockDescrSet : {err}"))?;
                             if top_shard_descr_seen {
                                 reject_query!("duplicate TopBlockDescrSet in collated data")
                             }

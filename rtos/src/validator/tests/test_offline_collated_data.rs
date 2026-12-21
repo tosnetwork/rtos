@@ -8,12 +8,13 @@
 //! `native-collated-data-mutants` family, and every root as a `collated_*`
 //! cell for `ci/conformance/validate_ref_gaps_reference.py`.
 use super::{
-    block_schema_tests::{source_block, source_context},
+    block_schema_tests::{rewrite, source_block, source_context},
     run,
     tests::family_contexts,
     Outcome,
 };
 use rtos_block::{
+    config_param_schema::{tlb_type_pass, TlbProfile, TlbType},
     base64_decode, base64_encode, read_boc, write_boc, write_boc_multi, BuilderData, Cell,
     ConsensusExtraData, Deserializable, HashmapE, HashmapType, IBitstring, MerkleProof,
     Serializable, SliceData,
@@ -65,6 +66,11 @@ fn proofs(root: &Cell) -> (Cell, Cell) {
 /// A TopBlockDescr for a workchain-0 shard top block with `len` proof links
 /// (the schema allows 1 to 8), no signatures and arbitrary proof roots.
 fn top_block_descr(len: u64) -> Cell {
+    top_block_descr_with(len, None)
+}
+
+/// As `top_block_descr`, with `signatures` as its Maybe ^BlockSignatures.
+fn top_block_descr_with(len: u64, signatures: Option<Cell>) -> Cell {
     let mut b = BuilderData::new();
     b.append_bits(0xd5, 8).unwrap();
     // shard_ident$00 shard_pfx_bits:(#<= 60) workchain_id:int32 shard_prefix:uint64
@@ -76,7 +82,15 @@ fn top_block_descr(len: u64) -> Cell {
     b.append_u32(7).unwrap();
     b.append_raw(&[0x11; 32], 256).unwrap();
     b.append_raw(&[0x22; 32], 256).unwrap();
-    b.append_bit_zero().unwrap();
+    match signatures {
+        Some(signatures) => {
+            b.append_bit_one().unwrap();
+            b.checked_append_reference(signatures).unwrap();
+        }
+        None => {
+            b.append_bit_zero().unwrap();
+        }
+    }
     b.append_bits(len as usize, 8).unwrap();
     // chain_link root:^Cell prev:n?^(ProofChain n), innermost link last
     let mut chain = None;
@@ -110,6 +124,167 @@ fn top_block_descr_set(descrs: &[Cell]) -> Cell {
     b.append_u32(TOP_BLOCK_DESCR_SET).unwrap();
     collection.write_hashmap_data(&mut b).unwrap();
     b.into_cell().unwrap()
+}
+
+/// `block_signatures_ordinary#11` (or simplex `#12`, PQ simplex `#13`) with
+/// no signatures.
+fn block_signatures(constructor: u64) -> Cell {
+    let mut bits = vec![(constructor, 8), (0, 32), (0, 32), (0, 32), (0, 64), (0, 1)];
+    let mut refs = vec![];
+    if constructor != 0x11 {
+        bits.extend([(0, 256), (0, 32)]);
+        refs.push(cell(None, &[(9, 8)], &[]));
+    }
+    cell(None, &bits, &refs)
+}
+
+/// A Hashmap node with `m` key bits left: `forks` levels of forks whose two
+/// children are one shared cell, then a leaf holding `value` by reference.
+fn shared_subtree(m: usize, forks: usize, value: &Cell) -> Cell {
+    if forks == 0 {
+        // hml_same$11 v:Bit n:(#<= m)
+        let width = (usize::BITS - m.leading_zeros()) as usize;
+        return cell(None, &[(0b11, 2), (0, 1), (m as u64, width)], &[value.clone()]);
+    }
+    let child = shared_subtree(m - 1, forks - 1, value);
+    // hml_short$0 with an empty label, then the fork.
+    cell(None, &[(0, 2)], &[child.clone(), child])
+}
+
+type Shape = (usize, u64, bool);
+
+/// A TopBlockDescrSet whose four quarters are shared subtrees of `forks`
+/// levels over descriptors of `len` links, with signatures if `signed`.
+fn shared_set(quarters: [Shape; 4]) -> Cell {
+    let quarter = |(forks, len, signed): Shape| {
+        let descr = top_block_descr_with(len, signed.then(|| block_signatures(0x11)));
+        shared_subtree(94, forks, &descr)
+    };
+    let fork = |left: Shape, right: Shape| cell(None, &[(0, 2)], &[quarter(left), quarter(right)]);
+    let root = cell(
+        None,
+        &[(0, 2)],
+        &[fork(quarters[0], quarters[1]), fork(quarters[2], quarters[3])],
+    );
+    cell(Some(TOP_BLOCK_DESCR_SET), &[(1, 1)], &[root])
+}
+
+/// The reference visits of a quarter: every path to a node and to a
+/// descriptor, its signatures and the proof links after the first.
+fn quarter_visits((forks, len, signed): Shape) -> u64 {
+    (1u64 << (forks + 1)) - 1 + (1u64 << forks) * (len + u64::from(signed))
+}
+
+/// Quarters whose set costs exactly `target` visits: the set, the
+/// dictionary root and its two forks, then the quarters.
+fn shared_set_at(target: u64) -> [Shape; 4] {
+    let mut shapes = vec![];
+    for forks in 0..=11 {
+        for len in 1..=8 {
+            for signed in [false, true] {
+                shapes.push((forks, len, signed));
+            }
+        }
+    }
+    let mut pairs = std::collections::BTreeMap::new();
+    for a in &shapes {
+        for b in &shapes {
+            pairs.entry(quarter_visits(*a) + quarter_visits(*b)).or_insert((*a, *b));
+        }
+    }
+    for (sum, (a, b)) in &pairs {
+        let Some(other) = (target - 4).checked_sub(*sum) else {
+            continue;
+        };
+        if let Some((c, d)) = pairs.get(&other) {
+            let quarters = [*a, *b, *c, *d];
+            assert_eq!(4 + quarters.iter().map(|q| quarter_visits(*q)).sum::<u64>(), target);
+            return quarters;
+        }
+    }
+    panic!("no shape for {target}");
+}
+
+/// TopBlockDescrSet roots for the generated walk, against the probe.
+pub(super) fn descriptor_sets() -> Vec<(&'static str, Cell)> {
+    let set = |descrs: &[Cell]| top_block_descr_set(descrs);
+    let chained = {
+        // chained_signature#f signed_cert:^SignedCertificate
+        //   temp_key_signature:CryptoSignatureSimple
+        let simple = [(5, 4), (0, 256), (0, 256)];
+        let mut certificate = vec![(4, 4), (0x8e81278a, 32), (0, 256), (1, 32), (2, 32)];
+        certificate.extend(simple);
+        let mut pair = vec![(0, 256), (0xf, 4)];
+        pair.extend(simple);
+        let pair = cell(None, &pair, &[cell(None, &certificate, &[])]);
+        let mut dict = HashmapE::with_bit_len(16);
+        dict.set_builder(
+            SliceData::load_builder(0u16.write_to_new_cell().unwrap()).unwrap(),
+            &BuilderData::from_cell(&pair).unwrap(),
+        )
+        .unwrap();
+        let mut b = BuilderData::new();
+        b.append_bits(0x11, 8).unwrap();
+        b.append_raw(&[0; 20], 160).unwrap();
+        dict.write_hashmap_data(&mut b).unwrap();
+        b.into_cell().unwrap()
+    };
+    vec![
+        ("empty", cell(Some(TOP_BLOCK_DESCR_SET), &[(0, 1)], &[])),
+        ("one", set(&[top_block_descr(1)])),
+        ("eight_links", set(&[top_block_descr(8)])),
+        ("ordinary_signatures", set(&[top_block_descr_with(2, Some(block_signatures(0x11)))])),
+        ("simplex_signatures", set(&[top_block_descr_with(1, Some(block_signatures(0x12)))])),
+        ("pq_signatures", set(&[top_block_descr_with(1, Some(block_signatures(0x13)))])),
+        ("chained_signature", set(&[top_block_descr_with(1, Some(chained))])),
+        ("several", set(&[top_block_descr(1), top_block_descr(3), top_block_descr(8)])),
+        ("zero_links", set(&[top_block_descr(1), top_block_descr(0)])),
+        ("nine_links", set(&[top_block_descr(9)])),
+        ("descr_trailing_bit", set(&[rewrite(&top_block_descr(1), |bits| bits.push(true))])),
+        ("signatures_tag", set(&[top_block_descr_with(1, Some(block_signatures(0x14)))])),
+        ("budget_at_limit", shared_set(shared_set_at(10_000))),
+        ("budget_over", shared_set(shared_set_at(10_001))),
+    ]
+}
+
+/// The probe's verdicts and visits with an unlimited budget for every
+/// descriptor set (/datax/rtos-conformance/2026-12-21-lane-bq/probe-collated-r2).
+const NATIVE_DESCRIPTOR_SETS: &[(&str, bool, u32)] = &[
+    ("empty", true, 1),
+    ("one", true, 3),
+    ("eight_links", true, 10),
+    ("ordinary_signatures", true, 5),
+    ("simplex_signatures", true, 4),
+    ("pq_signatures", true, 4),
+    ("chained_signature", true, 6),
+    ("several", true, 18),
+    ("zero_links", false, 6),
+    ("nine_links", false, 3),
+    ("descr_trailing_bit", false, 3),
+    ("signatures_tag", false, 4),
+    ("budget_at_limit", true, 10000),
+    ("budget_over", false, 10001),
+];
+
+#[test]
+fn descriptor_set_walk_matches_the_reference() {
+    let sets = descriptor_sets();
+    assert_eq!(sets.len(), NATIVE_DESCRIPTOR_SETS.len());
+    for ((name, root), (native_name, accepted, visits)) in sets.into_iter().zip(NATIVE_DESCRIPTOR_SETS)
+    {
+        assert_eq!(name, *native_name);
+        let budgeted =
+            tlb_type_pass(TlbType::TopBlockDescrSet, TlbProfile::Generated, root.clone(), 10_000);
+        let free = tlb_type_pass(TlbType::TopBlockDescrSet, TlbProfile::Generated, root, 1 << 30);
+        assert_eq!(budgeted.accepted, *accepted, "{name}");
+        if free.accepted {
+            assert_eq!(free.visits, *visits, "{name}");
+        }
+    }
+}
+
+fn descriptor_set(name: &str) -> Cell {
+    descriptor_sets().into_iter().find(|(n, _)| *n == name).unwrap().1
 }
 
 /// Every changed collated data by name.
@@ -170,6 +345,10 @@ pub(super) fn cases() -> Vec<(&'static str, Vec<Cell>)> {
             with(vec![cell(Some(TOP_BLOCK_DESCR_SET), &[(0, 1)], &[leaf.clone()])]),
         ),
         ("tbds_trailing_bit", with(vec![cell(Some(TOP_BLOCK_DESCR_SET), &[(0, 2)], &[])])),
+        ("tbds_zero_links", with(vec![descriptor_set("zero_links")])),
+        ("tbds_descr_trailing_bit", with(vec![descriptor_set("descr_trailing_bit")])),
+        ("tbds_budget_at_limit", with(vec![descriptor_set("budget_at_limit")])),
+        ("tbds_budget_over", with(vec![descriptor_set("budget_over")])),
     ]
 }
 
@@ -183,6 +362,12 @@ fn write_collated_data_fixtures() {
     let context = source_context();
     let mut contexts = String::new();
     for (name, roots) in cases() {
+        if name == "ced_trailing_bit" {
+            for (set, root) in descriptor_sets() {
+                fs::write(dir.join(format!("collated_set_{set}.boc")), write_boc(&root).unwrap())
+                    .unwrap();
+            }
+        }
         for (index, root) in roots.iter().enumerate() {
             fs::write(dir.join(format!("collated_{name}_{index}.boc")), write_boc(root).unwrap())
                 .unwrap();
@@ -220,7 +405,12 @@ fn expected_refusal(name: &str) -> Option<&'static str> {
         "asdp_duplicate" => "duplicate AccountStorageDictProof",
         "merkle_proof_duplicate" => "Merkle proof with duplicate virtual root hash",
         "tbds_twice" => "duplicate TopBlockDescrSet",
-        "tbds_trailing_reference" | "tbds_trailing_bit" => "invalid TopBlockDescrSet",
+        "tbds_trailing_reference"
+        | "tbds_trailing_bit"
+        | "tbds_zero_links"
+        | "tbds_descr_trailing_bit"
+        | "tbds_budget_over" => "invalid TopBlockDescrSet",
+        "tbds_budget_at_limit" => "cannot unpack ShardTopBlockDescr",
         other => panic!("unexpected case {other}"),
     })
 }
