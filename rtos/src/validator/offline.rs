@@ -192,3 +192,7 @@ mod new_state_value_tests;
 #[cfg(test)]
 #[path = "tests/test_offline_descr_records.rs"]
 mod descr_records_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_queue_accounts.rs"]
+mod queue_account_tests;
