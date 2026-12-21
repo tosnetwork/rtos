@@ -22,7 +22,10 @@ use rtos_api::{
             pong::Pong as AdnlPong,
             Address, Pong as AdnlPongBoxed,
         },
-        quic::{request::Query as QuicQuery, Response as QuicResponse},
+        quic::{
+            request::{Message as QuicMessage, Query as QuicQuery},
+            Response as QuicResponse,
+        },
         rpc::adnl::Ping as AdnlPing,
     },
     IntoBoxed, TLObject,
@@ -2855,6 +2858,130 @@ fn test_quic_inbound_budgets_per_source() {
         for endpoint in &endpoints {
             endpoint.close(0u32.into(), b"done");
         }
+        server.shutdown();
+        token.cancel();
+    });
+}
+
+// ===========================================================================
+// Inbound message size against the reference node's default QUIC allowance
+// ===========================================================================
+
+/// The reference node accepts, from a peer that raised no allowance for it, a
+/// message stream of up to 5120 serialized bytes: the largest simple overlay
+/// broadcast (4096 bytes) plus the 1024-byte overlay envelope. Every overlay
+/// neighbour receives simple broadcasts, so every stream it accepts must be
+/// accepted here too.
+const REFERENCE_DEFAULT_QUIC_PEER_MTU: usize = 5120;
+
+fn quic_message_wire(payload: &[u8]) -> Vec<u8> {
+    serialize_boxed(&QuicMessage { data: payload.to_vec().into() }.into_boxed()).unwrap()
+}
+
+/// Send one message stream the way the reference sender does (a bidirectional
+/// stream, finished after the message) and report whether the receiver stopped
+/// it instead of reading it to the end.
+async fn raw_message_stopped(conn: &quinn::Connection, wire: &[u8]) -> bool {
+    let (mut send, _recv) = conn.open_bi().await.unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(20), async {
+        if send.write_all(wire).await.is_err() {
+            return true;
+        }
+        if send.finish().is_err() {
+            return true;
+        }
+        matches!(send.stopped().await, Ok(Some(_)) | Err(_))
+    })
+    .await;
+    outcome.unwrap_or(true)
+}
+
+async fn no_delivery(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) -> bool {
+    tokio::time::timeout(Duration::from_millis(500), rx.recv()).await.is_err()
+}
+
+/// A peer that raised no allowance delivers a message stream of exactly the
+/// reference node's default allowance, and the largest simple broadcast with
+/// its framing, over one connection. The next representable stream is still
+/// delivered: this node accepts every stream the reference node accepts and
+/// bounds inbound streams by its envelope limit and byte budgets instead. A
+/// stream past the envelope limit is refused without delivery and the
+/// connection keeps delivering.
+#[test]
+fn test_quic_default_allowance_carries_largest_simple_broadcast() {
+    init_test_log();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        const SERVER_PORT: u16 = 7480;
+        let key = ed25519_generate_private_key().unwrap().to_bytes();
+        let (_, cfg) = AdnlNodeConfig::from_ip_address_and_private_keys(
+            &format!("127.0.0.1:{SERVER_PORT}"),
+            vec![(key, KEY_TAG)],
+        )
+        .unwrap();
+        let server_key_id = cfg.key_by_tag(KEY_TAG).unwrap().id().clone();
+        let server_bind: SocketAddr =
+            format!("127.0.0.1:{}", SERVER_PORT + QuicNode::OFFSET_PORT).parse().unwrap();
+        let token = CancellationToken::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sub = Arc::new(TestSubscriber { key_id: server_key_id.clone(), msg_tx: tx })
+            as Arc<dyn Subscriber>;
+        let server = QuicNode::new(
+            vec![sub],
+            token.clone(),
+            tokio::runtime::Handle::current(),
+            Some(QuicRateLimitConfig::disabled()),
+        );
+        server.add_key(&key, &server_key_id, server_bind).unwrap();
+        let hex = hex::encode(server_key_id.data());
+        let sni = format!("{}.{}.adnl", &hex[..32], &hex[32..]);
+        let client = raw_client(&server, SERVER_PORT + 1);
+        let conn = client.connect(server_bind, &sni).unwrap().await.unwrap();
+
+        // The largest payload whose stream fits the reference allowance, and
+        // the smallest one whose stream does not.
+        let mut fit = 0usize;
+        while quic_message_wire(&vec![0u8; fit + 1]).len() <= REFERENCE_DEFAULT_QUIC_PEER_MTU {
+            fit += 1;
+        }
+        assert_eq!(quic_message_wire(&vec![0u8; fit]).len(), REFERENCE_DEFAULT_QUIC_PEER_MTU);
+        let next = quic_message_wire(&vec![0u8; fit + 1]).len();
+        assert!(next > REFERENCE_DEFAULT_QUIC_PEER_MTU);
+
+        let cases: [(&str, Vec<u8>); 3] = [
+            ("exactly the reference default allowance", vec![b'f'; fit]),
+            ("the largest simple broadcast with its framing", vec![b'b'; 4608]),
+            ("the next representable stream", vec![b'o'; fit + 1]),
+        ];
+        for (name, payload) in cases {
+            let wire = quic_message_wire(&payload);
+            let stopped = raw_message_stopped(&conn, &wire).await;
+            let delivered = recv_with_timeout(&mut rx).await;
+            println!("EVIDENCE quic message wire={} stopped={stopped} delivered=true", wire.len());
+            assert!(!stopped, "{name}: stopped");
+            assert_eq!(delivered, payload, "{name}");
+        }
+
+        // Past the envelope limit: refused without delivery. The stop may race
+        // the sender's last acknowledged bytes, so only delivery is asserted.
+        let oversized = quic_message_wire(&vec![b'x'; rtos_api::MAX_QUIC_ENVELOPE_BYTES]);
+        let stopped = raw_message_stopped(&conn, &oversized).await;
+        let undelivered = no_delivery(&mut rx).await;
+        println!(
+            "EVIDENCE quic message wire={} stopped={stopped} delivered={}",
+            oversized.len(),
+            !undelivered
+        );
+        assert!(undelivered, "a stream past the envelope limit is not delivered");
+
+        // The connection still delivers.
+        let small = vec![b'k'; 16];
+        assert!(!raw_message_stopped(&conn, &quic_message_wire(&small)).await);
+        assert_eq!(recv_with_timeout(&mut rx).await, small);
+        assert!(conn.close_reason().is_none(), "the connection survives the refusal");
+
+        conn.close(0u32.into(), b"done");
+        client.close(0u32.into(), b"done");
         server.shutdown();
         token.cancel();
     });

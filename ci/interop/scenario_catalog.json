@@ -28,6 +28,7 @@
     "weighted_group_fixture.py",
     "isolated_admission_fixture.py",
     "contract_corpus_fixture.py",
+    "ext_size_fixture.py",
     "retired_member_fixture.py",
     "wire_fault_fixture.py"
   ],

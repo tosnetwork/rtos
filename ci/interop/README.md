@@ -1169,6 +1169,36 @@ hour of review).
   --deploy-roundtrip --roundtrip-traffic 6 --contract-corpus --output "$RUN" --timeout 420
 ```
 
+### External message sizes across QUIC neighbours
+
+`--ext-sizes 1024,1946,2765,4000,4088` (with `--deploy-roundtrip`) runs
+`ext_size_fixture.py` after the roundtrip. It starts a native full node and
+a Rust full node outside every validator set. Then it submits, one at a time,
+a signed external message to the workchain roundtrip wallet whose bag of cells
+has each listed size. Each message goes through the native full node, the Rust
+full node, native member 0 and the first Rust member, with JSON-RPC
+`sendBocReturnHash`. The message is padded inside the forwarded internal body.
+4088 bytes is the largest bag whose `externalMessageBroadcast` (4096 bytes)
+still travels as one simple overlay broadcast.
+
+For each message the fixture records:
+
+- whether the wallet executed it;
+- whether each Rust validator pooled it, from the `ext_messages` debug line
+  that names its hash;
+- for each native validator, from its log during that message's window:
+  - the external message broadcasts it pooled;
+  - the QUIC streams it reset as oversized, with the limit in force.
+
+The native validators need `--cpp-verbosity 4` for the pool line. A neighbour
+accepts a simple broadcast only within the default QUIC allowance it grants a
+peer that raised none. That allowance was 2048 bytes in older references
+and is 5120 bytes once the reference sizes it for the largest simple
+broadcast. On an older reference, native validators reset every broadcast
+from 1946 bytes up, whichever node kind sent it, and such a message reaches a
+block only through a Rust collator. Results are written to
+`ext-sizes/result.json`.
+
 ### Funded workchain deployment matrix
 
 `matrix4-deployment-mixed` depends on `matrix4-deployment-control`. Both require
