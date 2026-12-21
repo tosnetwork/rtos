@@ -264,7 +264,7 @@ fn storage_stat_hint_preserves_nonzero_merkle_depth() {
     stat.replace_roots([old.clone()].as_slice().into()).unwrap();
     stat.calc_dict().unwrap();
     stat.cache.clear();
-    stat.add_hint(&[old.repr_hash().clone()].into_iter().collect());
+    stat.add_hint(&[old.repr_hash().clone()].into_iter().collect::<HashSet<_>>());
     assert!(stat.hint.contains(old.repr_hash()));
     assert!(!stat.hint.contains(proof.repr_hash()));
     stat.replace_roots([next.clone()].as_slice().into()).unwrap();
