@@ -166,9 +166,48 @@ class RuntimePackages(unittest.TestCase):
 
     def test_records_the_owner_of_every_library(self):
         with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run(["sh", str(self.script), tmp, "/bin/sh"], check=True, capture_output=True)
+            result = subprocess.run(["sh", str(self.script), tmp, "/bin/sh"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
             lines = (Path(tmp) / "RUNTIME_PACKAGES.txt").read_text().splitlines()
             self.assertTrue(any(line.endswith(" libc6") for line in lines), lines)
+
+    def test_skips_diversion_lines(self):
+        # On a merged-/usr system dpkg answers a diverted path with diversion
+        # lines only; the owner comes from the next candidate path.
+        loader = next(
+            (
+                lib
+                for lib in subprocess.run(["ldd", "/bin/sh"], capture_output=True, text=True).stdout.split()
+                if lib.startswith("/lib64/") and Path(lib).exists()
+            ),
+            None,
+        )
+        if loader is None:
+            self.skipTest("/bin/sh loads no /lib64 loader")
+        real = shutil.which("dpkg")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "bin"
+            fake.mkdir()
+            (fake / "dpkg").write_text(
+                "#!/bin/sh\n"
+                f'if [ "$2" = "{loader}" ]; then\n'
+                f'    echo "diversion by libc6 from: {loader}"\n'
+                f'    echo "diversion by libc6 to: {loader}.usr-is-merged"\n'
+                "    exit 0\n"
+                "fi\n"
+                f'exec {real} "$@"\n'
+            )
+            (fake / "dpkg").chmod(0o755)
+            doc = Path(tmp) / "doc"
+            doc.mkdir()
+            env = {"PATH": f"{fake}:/usr/bin:/bin"}
+            result = subprocess.run(
+                ["sh", str(self.script), str(doc), "/bin/sh"], capture_output=True, text=True, env=env
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = (doc / "RUNTIME_PACKAGES.txt").read_text().splitlines()
+            self.assertIn(f"{loader} libc6", lines)
+            self.assertFalse(any("diversion" in line for line in lines), lines)
 
     def test_refuses_a_non_executable(self):
         with tempfile.TemporaryDirectory() as tmp:

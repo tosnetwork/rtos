@@ -633,8 +633,9 @@ pub type SimplexDbPtr = Arc<SimplexDb>;
 /// and certificate row of the session. The reference node keys them by
 /// candidate id; this index gives the same point lookup without a second copy
 /// of each certificate. Saves add entries as they are issued; rows written by
-/// an earlier process are indexed by one full scan on the first miss, after
-/// which a miss is answered without reading the database.
+/// an earlier process are indexed by the session bootstrap, which reads them
+/// anyway. Without a bootstrap (tools, tests) the first miss indexes them with
+/// one full scan. After that a miss is answered without reading the database.
 #[derive(Default)]
 struct NotarCertIndex {
     keys: HashMap<RawCandidateId, UInt256>,
@@ -1088,18 +1089,31 @@ impl SimplexDb {
                 }
             }
         }
+        #[cfg(test)]
+        self.notar_index_scans.fetch_add(1, Ordering::SeqCst);
+        self.complete_notar_cert_index(found)?;
+        let index = self
+            .notar_cert_index
+            .lock()
+            .map_err(|_| error!("SimplexDb {}: notar cert index poisoned", self.storage_id))?;
+        Ok(index.keys.get(candidate_id).cloned())
+    }
+
+    /// Record every stored notarization certificate and mark the index
+    /// complete. The session bootstrap reads all certificate rows anyway, so
+    /// it fills the index there; a running session then never scans the
+    /// growing table on a lookup miss.
+    fn complete_notar_cert_index(&self, entries: Vec<(RawCandidateId, UInt256)>) -> Result<()> {
         let mut index = self
             .notar_cert_index
             .lock()
             .map_err(|_| error!("SimplexDb {}: notar cert index poisoned", self.storage_id))?;
-        for (id, hash) in found {
+        for (id, hash) in entries {
             // A save issued during the scan already holds the newest entry.
             index.keys.entry(id).or_insert(hash);
         }
         index.complete = true;
-        #[cfg(test)]
-        self.notar_index_scans.fetch_add(1, Ordering::SeqCst);
-        Ok(index.keys.get(candidate_id).cloned())
+        Ok(())
     }
 
     /// Look up a single final cert record by candidate ID (blocking).
@@ -1654,6 +1668,7 @@ impl SimplexDb {
         let records =
             self.storage.get_by_prefix(Vec::new(), None).wait_cancellable(cancel, step)?;
         let mut bootstrap = Bootstrap::default();
+        let mut notar_cert_keys = Vec::new();
         for (key, value) in records {
             let tag = key.get(..4).ok_or_else(|| error!("PQ bootstrap: truncated database key"))?;
             let tag = u32::from_le_bytes(tag.try_into().unwrap());
@@ -1687,7 +1702,10 @@ impl SimplexDb {
                         }
                         bootstrap.votes.push(vote);
                     }
-                    VoteStorageEntry::NotarCert(cert) => bootstrap.notar_certs.push(cert),
+                    VoteStorageEntry::NotarCert(cert) => {
+                        notar_cert_keys.push((cert.candidate_id.clone(), vote_key.vote_hash));
+                        bootstrap.notar_certs.push(cert);
+                    }
                     VoteStorageEntry::FinalCert(cert) => bootstrap.final_certs.push(cert),
                     VoteStorageEntry::SkipCert(cert) => bootstrap.skip_certs.push(cert),
                 }
@@ -1725,6 +1743,7 @@ impl SimplexDb {
                 .ok_or_else(|| error!("PQ bootstrap: vote sequence overflow"))?;
             self.next_vote_seqno.store(next, Ordering::Relaxed);
         }
+        self.complete_notar_cert_index(notar_cert_keys)?;
         Ok(bootstrap)
     }
 
@@ -1799,13 +1818,19 @@ impl SimplexDb {
         }
 
         let mut notar_certs = Vec::with_capacity(notar_certs_raw.len());
+        let mut notar_cert_keys = Vec::with_capacity(notar_certs_raw.len());
         for (k, v) in notar_certs_raw {
             match deserialize_notar_cert(&k, &v) {
-                Ok(Some(r)) => notar_certs.push(r),
+                Ok(Some(r)) => {
+                    let vote_key: VoteKey = deserialize_typed::<VoteKeyBoxed>(&k)?.only();
+                    notar_cert_keys.push((r.candidate_id.clone(), vote_key.vote_hash));
+                    notar_certs.push(r);
+                }
                 Ok(None) => {}
                 Err(e) => log::error!(target: TARGET, "SimplexDb: skip bad notar cert: {e}"),
             }
         }
+        self.complete_notar_cert_index(notar_cert_keys)?;
         notar_certs.sort_by_key(|r| r.candidate_id.slot);
 
         let mut final_certs = Vec::with_capacity(final_certs_raw.len());

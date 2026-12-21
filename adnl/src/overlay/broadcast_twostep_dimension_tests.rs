@@ -2,8 +2,7 @@
 //! Two-step FEC parts refused from their declared dimensions as the reference
 //! node refuses them, and a RaptorQ decoder that drops the symbols the
 //! reference decoder refuses instead of failing.
-use super::wire_faults::twostep_symbol;
-use super::*;
+use super::{wire_faults::twostep_symbol, *};
 
 const MEMBERS: Option<usize> = Some(4);
 const LIMIT: Option<u32> = Some(5 << 20);

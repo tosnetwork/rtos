@@ -209,8 +209,10 @@ async fn liteserver_port_answers_native_frame_error_vectors() -> Result<()> {
 fn liteserver_frame_reader_tracks_the_network_schema() {
     // The reference table and the network wire profile name the same query
     // functions, and the envelope objects keep the reference constructors.
-    use rtos_api::ton::rpc::lite_server::{Query, QueryPrefix, WaitMasterchainSeqno};
-    use rtos_api::Constructor;
+    use rtos_api::{
+        ton::rpc::lite_server::{Query, QueryPrefix, WaitMasterchainSeqno},
+        Constructor,
+    };
     assert_eq!(Query::constructor_const(), LITE_SERVER_QUERY);
     assert_eq!(QueryPrefix::constructor_const(), 0x72d3_e686);
     assert_eq!(WaitMasterchainSeqno::constructor_const(), 0xbaea_b892);

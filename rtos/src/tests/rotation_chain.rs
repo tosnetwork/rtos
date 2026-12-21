@@ -12,6 +12,7 @@
 //! Every key block commits to a real state (its Merkle update names the state
 //! root), and the head state at seqno 40 indexes all four governing blocks.
 //! Ordinary blocks O5, O15, O25 and O35 sit in the four epochs.
+use super::tests::pq_fixture;
 use crate::{block_proof::BlockProofStuff, engine_traits::EngineOperations};
 use rtos_api::pq_finality::{final_vote_preimage, PqVerificationContext};
 use rtos_block::{
@@ -24,8 +25,6 @@ use rtos_block::{
 };
 use rtos_pq_consensus::ConsensusKeyStore;
 use std::{collections::HashMap, sync::Arc};
-
-use super::tests::pq_fixture;
 
 pub(crate) const GLOBAL_ID: i32 = -239;
 /// Governing seqnos: the zero state and the three key blocks.
