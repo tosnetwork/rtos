@@ -9,6 +9,7 @@ from pathlib import Path
 
 from leader_window_perf import (
     PERFORMANCE_PLAN,
+    STOP_CEILING,
     LogTail,
     collation_groups,
     compare_groups,
@@ -256,6 +257,26 @@ class RestartTests(unittest.TestCase):
         self.assertTrue(restart_verdict(receipt)["exceeds"])
         receipt["restarts"][-1]["recovery_s"] = None
         self.assertTrue(restart_verdict(receipt)["exceeds"])
+
+    def test_verdict_counts_rust_stops_over_the_ceiling(self):
+        receipt = {"restarts": [
+            {"language": "cpp", "recovery_s": 10.0, "stop_seconds": 0.05},
+            {"language": "rust", "recovery_s": 12.0, "stop_seconds": 0.4},
+            {"language": "rust", "recovery_s": 12.0, "stop_seconds": STOP_CEILING},
+        ]}
+        verdict = restart_verdict(receipt)
+        self.assertEqual(verdict["slow_rust_stops"], 0)
+        self.assertEqual(verdict["stop_seconds"]["rust"]["max"], STOP_CEILING)
+        self.assertEqual(verdict["stop_seconds"]["cpp"]["count"], 1)
+        self.assertFalse(verdict["exceeds"])
+        # One stop that ran into a runtime shutdown bound.
+        receipt["restarts"].append({"language": "rust", "recovery_s": 12.0, "stop_seconds": 6.2})
+        verdict = restart_verdict(receipt)
+        self.assertEqual(verdict["slow_rust_stops"], 1)
+        self.assertTrue(verdict["exceeds"])
+        # A slow reference stop is reported, never counted against the node.
+        receipt["restarts"][-1]["language"] = "cpp"
+        self.assertEqual(restart_verdict(receipt)["slow_rust_stops"], 0)
 
     def test_log_tail_reads_only_complete_new_lines(self):
         with tempfile.TemporaryDirectory() as tmp:

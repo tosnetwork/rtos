@@ -1701,6 +1701,7 @@ impl ValidatorManagerImpl {
         recovery_generation: u64,
     ) -> Result<Option<Arc<storage::block_handle_db::BlockHandle>>> {
         let mut retry_at = tokio::time::Instant::now() + Duration::from_secs(1);
+        let stop = self.engine.stop_token();
         loop {
             if self.engine.check_stop() {
                 return Ok(None);
@@ -1710,6 +1711,8 @@ impl ValidatorManagerImpl {
             let cleanup_enabled = self.config.consensus_cleanup_enabled;
             let workers_running = !self.cleanup_workers.is_empty();
             tokio::select! {
+                // A stop ends the wait at once instead of at the next tick.
+                _ = stop.cancelled() => return Ok(None),
                 Some(joined) = self.cleanup_workers.join_next_with_id(), if workers_running => {
                     self.on_cleanup_worker_joined(joined);
                 }

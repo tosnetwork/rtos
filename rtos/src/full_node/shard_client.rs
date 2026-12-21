@@ -21,7 +21,7 @@ use crate::{
     validator::validator_utils::{calc_subset_for_masterchain, calc_subset_for_workchain_standard},
 };
 use rtos_block::{error, fail, BlockIdExt, BlockSignaturesVariant, Result, BASE_WORKCHAIN_ID};
-use std::{mem::drop, sync::Arc, time::Duration};
+use std::{future::Future, mem::drop, sync::Arc, time::Duration};
 
 pub fn start_masterchain_client(
     engine: Arc<dyn EngineOperations>,
@@ -40,7 +40,8 @@ pub fn start_masterchain_client(
                         break;
                     }
                     log::error!("Unexpected error in master blocks loading cycle: {:?}", e);
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    unless_stopped(engine.as_ref(), tokio::time::sleep(Duration::from_secs(1)))
+                        .await;
                 }
             })
         }),
@@ -64,11 +65,26 @@ pub fn start_shards_client(
                         break;
                     }
                     log::error!("Unexpected error in shards client: {:?}", e);
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    unless_stopped(engine.as_ref(), tokio::time::sleep(Duration::from_secs(1)))
+                        .await;
                 }
             })
         }),
     )
+}
+
+/// Runs `wait` unless the node is asked to stop first; `None` on a stop. Only
+/// waits and retry delays go through here: dropping one abandons no write.
+async fn unless_stopped<T>(
+    engine: &dyn EngineOperations,
+    wait: impl Future<Output = T>,
+) -> Option<T> {
+    let stop = engine.stop_token();
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => None,
+        result = wait => Some(result),
+    }
 }
 
 // Remember about ShardStatesKeeper::MAX_CATCH_UP_DEPTH and ShardStateDb::MAX_QUEUE_LEN
@@ -116,7 +132,7 @@ async fn load_master_blocks_cycle(
             log::info!(
                 "load_next_master_block (block {last_got_block_id}): waiting for shard client"
             );
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            unless_stopped(engine.as_ref(), tokio::time::sleep(Duration::from_secs(1))).await;
             continue;
         }
         last_got_block_id = match load_next_master_block(&engine, &last_got_block_id).await {
@@ -127,7 +143,8 @@ async fn load_master_blocks_cycle(
             Err(e) => {
                 attempt = attempt.saturating_add(1);
                 log_next_master_block_failure(&last_got_block_id, attempt, &e);
-                tokio::time::sleep(NEXT_MASTER_BLOCK_RETRY_DELAY).await;
+                unless_stopped(engine.as_ref(), tokio::time::sleep(NEXT_MASTER_BLOCK_RETRY_DELAY))
+                    .await;
                 continue;
             }
         };
@@ -282,13 +299,17 @@ async fn load_shard_blocks_cycle(
             break Ok(());
         }
         log::debug!("load_shard_blocks_cycle: mc block: {}", mc_handle.id());
-        let r = match engine.wait_next_applied_mc_block(&mc_handle, Some(5_000)).await {
-            Err(e) => {
+        // The wait for the next masterchain block ends on a stop: without
+        // that, every stop waited out the 5 s wait and the 1 s retry delay.
+        let next = engine.wait_next_applied_mc_block(&mc_handle, Some(5_000));
+        let r = match unless_stopped(engine.as_ref(), next).await {
+            None => break Ok(()),
+            Some(Err(e)) => {
                 log::debug!("load_shard_blocks_cycle: no next mc block: {}", e);
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                unless_stopped(engine.as_ref(), tokio::time::sleep(Duration::from_secs(1))).await;
                 continue;
             }
-            Ok(r) => r,
+            Some(Ok(r)) => r,
         };
         mc_handle = r.0;
         let mc_block = r.1;
@@ -731,3 +752,7 @@ async fn process_block_broadcast_v2_inner(
 #[cfg(test)]
 #[path = "../network/tests/test_next_master_block_retry.rs"]
 mod next_master_block_retry_tests;
+
+#[cfg(test)]
+#[path = "../network/tests/test_shard_client_stop.rs"]
+mod shard_client_stop_tests;
