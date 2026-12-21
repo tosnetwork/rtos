@@ -194,6 +194,48 @@ async fn owned_broadcast_transport_is_bound_before_generation_and_drains() {
     assert!(late);
 }
 
+/// The largest simple broadcast, framed as the QUIC message a neighbour reads,
+/// fits the reference node's default inbound QUIC allowance (5120 bytes: the
+/// 4096-byte broadcast limit plus a 1024-byte envelope), which every neighbour
+/// grants without raising it. It does not fit the former 2048-byte default.
+#[tokio::test]
+async fn largest_simple_broadcast_fits_the_reference_default_quic_allowance() {
+    const REFERENCE_DEFAULT_QUIC_PEER_MTU: usize = 5120;
+    const FORMER_REFERENCE_DEFAULT_QUIC_PEER_MTU: usize = 2048;
+    let (adnl, node, source) = node(207).await;
+    let edge = Arc::new(Edge::default());
+    node.install_broadcast_transport(edge.clone()).unwrap();
+    let id = OverlayShortId::from_data([208; 32]);
+    node.add_fixed_member_overlay(
+        OverlayParams::with_id_only(&id),
+        &source,
+        &[key(209).id().clone()],
+        OverlayPrivacyRules::new(MAX_SIMPLE_BROADCAST_SIZE, 3, BTreeMap::new()),
+    )
+    .unwrap();
+    let generation = node.overlay_generation(&id).unwrap();
+    let payload = vec![0x5a; MAX_SIMPLE_BROADCAST_SIZE as usize];
+    let data = TaggedByteSlice {
+        object: &payload,
+        #[cfg(feature = "telemetry")]
+        tag: 0,
+    };
+    let sent = node.broadcast(&id, &data, None, 0, AdnlSendMethod::Fast).await.unwrap();
+    let messages = edge.messages.lock().unwrap().clone();
+    node.delete_private_overlay_checked(&generation).await.unwrap();
+    adnl.stop_checked().await.unwrap();
+
+    assert_eq!(sent.send_to, 1);
+    assert_eq!(messages.len(), 1, "one simple broadcast message, not FEC parts");
+    let wire = serialize_boxed(
+        &rtos_api::ton::quic::request::Message { data: messages[0].clone().into() }.into_boxed(),
+    )
+    .unwrap();
+    println!("EVIDENCE largest simple broadcast QUIC wire={}", wire.len());
+    assert!(wire.len() <= REFERENCE_DEFAULT_QUIC_PEER_MTU, "{}", wire.len());
+    assert!(wire.len() > FORMER_REFERENCE_DEFAULT_QUIC_PEER_MTU, "{}", wire.len());
+}
+
 #[tokio::test]
 async fn fixed_member_rules_ignore_source_certificate_and_explicit_fec_stays_fec() {
     let (adnl, node, source) = node(205).await;
