@@ -22,12 +22,12 @@ const VALIDATOR: [u8; 32] = [2; 32];
 const BOUNDARIES: [&str; 6] =
     ["before_intent", "after_intent", "before_sign", "after_sign", "before_signed", "after_signed"];
 
-struct Held {
-    store: Arc<ConsensusKeyStore>,
+pub(super) struct Held {
+    pub(super) store: Arc<ConsensusKeyStore>,
     custody: PqConsensusCustody,
     runtime: Arc<AuthenticatedSessionRuntime>,
 }
-fn held(seed: u8, expire_at: u32, anchors: &Path) -> Held {
+pub(super) fn held(seed: u8, expire_at: u32, anchors: &Path) -> Held {
     let store = Arc::new(ConsensusKeyStore::from_seed(&[seed; 32], expire_at).unwrap());
     let mut custody = PqConsensusCustody::default();
     custody.install(UInt256::from(VALIDATOR), store.clone(), 0, expire_at).unwrap();
@@ -41,7 +41,7 @@ fn held(seed: u8, expire_at: u32, anchors: &Path) -> Held {
         runtime_with_members_at_key(members, keys[1].clone(), ShardIdent::masterchain(), 0, true).0;
     Held { store, custody, runtime }
 }
-fn open(held: &Held, db: &SimplexDbPtr) -> Result<Arc<SigningCoordinator>> {
+pub(super) fn open(held: &Held, db: &SimplexDbPtr) -> Result<Arc<SigningCoordinator>> {
     SessionSigner::from_custody_match(
         &held.custody,
         &UInt256::from(VALIDATOR),
@@ -50,14 +50,14 @@ fn open(held: &Held, db: &SimplexDbPtr) -> Result<Arc<SigningCoordinator>> {
     )?
     .open(&held.runtime, db.clone())
 }
-fn finalize() -> Vote {
+pub(super) fn finalize() -> Vote {
     Vote::Finalize(FinalizeVote { slot: SlotIndex::new(3), block_hash: UInt256::from([0x3c; 32]) })
 }
-fn skip() -> Vote {
+pub(super) fn skip() -> Vote {
     Vote::Skip(SkipVote { slot: SlotIndex::new(3) })
 }
 /// The released vote is a valid signature of exactly `vote` by the local key.
-fn assert_signs(held: &Held, vote: &Vote, signed: &simplex::vote::Vote) {
+pub(super) fn assert_signs(held: &Held, vote: &Vote, signed: &simplex::vote::Vote) {
     let unsigned = utils::serialize_unsigned_vote(&utils::vote_to_tl_unsigned(vote).unwrap());
     assert_eq!(utils::serialize_unsigned_vote(&signed.vote), unsigned, "the vote signed");
     let preimage = utils::create_data_to_sign(held.runtime.session_id(), &unsigned);

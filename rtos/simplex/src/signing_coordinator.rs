@@ -3,8 +3,19 @@
 //! `SessionSigner`, the custody store the committee descriptor records for this
 //! validator; it journals into a schema-4 namespace it owns. Synchronous waits
 //! run on the session thread, never on the independent storage worker or a
-//! storage callback. Any uncertain write poisons this coordinator; a signature
-//! the custody store refuses drops only that decision.
+//! storage callback. A write the storage reports as failed poisons this
+//! coordinator, because its outcome on disk is unknown; a signature the custody
+//! store refuses drops only that decision.
+//!
+//! A write that is merely slow is not a failure. The reference awaits its
+//! journal writes without any deadline. Here the session thread waits a
+//! bounded time, and a process pause (SIGSTOP, a paused VM) does not count
+//! toward that bound. If the bound still runs out, the write stays pending: the
+//! decision is not signed, nothing is poisoned, and every later decision first
+//! settles that write. It is committed to memory once storage confirms it, and
+//! it poisons the coordinator only if storage reports it failed. No decision is
+//! admitted while a write's outcome is unknown, so a write that lands late can
+//! never conflict with a later decision.
 //!
 //! Remaining differences from the reference node: own candidates are journalled
 //! here (kind 3) although the reference journals only votes, and a journal write
@@ -37,6 +48,32 @@ pub(crate) const PRODUCTION_SCHEMA: u32 = 4;
 pub(crate) const OWNER_FILE: &str = "signer.owner";
 const MAX_RECORD: usize = 64 << 20;
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// One wait for a journal write. The budget of a wait is consumed in steps,
+/// and no step counts for more than [`WAIT_STEP_CAP`], so a process that was
+/// stopped while it waited does not find its whole budget spent.
+const WAIT_STEP: Duration = Duration::from_millis(200);
+const WAIT_STEP_CAP: Duration = Duration::from_millis(400);
+
+/// Wait up to `budget` of counted time for a storage result. Each step counts
+/// at least [`WAIT_STEP`], so a result that answers at once still runs the
+/// budget out, and at most [`WAIT_STEP_CAP`], so a pause of the whole process
+/// counts as one step. `None` means the result is still pending.
+fn wait_counted<T>(
+    result: &consensus_common::StorageAsyncResultPtr<T>,
+    budget: Duration,
+) -> Option<Result<T>> {
+    let mut counted = Duration::ZERO;
+    loop {
+        let step_started = Instant::now();
+        if let Some(outcome) = result.wait_timeout(WAIT_STEP) {
+            return Some(outcome);
+        }
+        counted = counted.saturating_add(step_started.elapsed().clamp(WAIT_STEP, WAIT_STEP_CAP));
+        if counted >= budget {
+            return None;
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -697,6 +734,23 @@ struct State {
     /// Signed entries of slots below this one are archived.
     archived_below: u32,
     poisoned: bool,
+    /// A journal write whose wait ran out before storage reported its outcome.
+    /// While it is set, no decision is admitted.
+    pending: Option<PendingWrite>,
+}
+
+/// A journal record handed to storage whose outcome is not known yet.
+struct PendingWrite {
+    slot_key: (u32, Vec<u8>),
+    record: Record,
+    result: consensus_common::StorageAsyncResultPtr<()>,
+}
+
+/// What became of a wait for a journal write.
+enum Written {
+    Durable,
+    /// The wait ran out and the write is still in storage's hands.
+    Pending(consensus_common::StorageAsyncResultPtr<()>),
 }
 
 impl State {
@@ -706,7 +760,7 @@ impl State {
             .into_iter()
             .map(|(k, record)| ((record.decision.slot, k), Entry::Full(record)))
             .collect();
-        Self { header, records, max_sequence, archived_below: 0, poisoned: false }
+        Self { header, records, max_sequence, archived_below: 0, poisoned: false, pending: None }
     }
     fn slot_entries(&self, slot: u32) -> impl Iterator<Item = (&Vec<u8>, &Entry)> {
         self.records
@@ -758,7 +812,19 @@ pub(crate) struct SigningCoordinator {
     pub test_time: std::sync::Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
     pub fail_at: Mutex<Option<&'static str>>,
+    /// Test-only shorter budget of one wait for a journal write.
+    #[cfg(test)]
+    pub write_budget: Mutex<Option<Duration>>,
+    /// Test-only replacement of the storage write, to delay or fail it.
+    #[cfg(test)]
+    pub write_hook: Mutex<Option<WriteHook>>,
 }
+#[cfg(test)]
+pub(crate) type WriteHook = std::sync::Arc<
+    dyn Fn(&SimplexDbPtr, Vec<u8>, Vec<u8>) -> consensus_common::StorageAsyncResultPtr<()>
+        + Send
+        + Sync,
+>;
 #[allow(dead_code)]
 impl SigningCoordinator {
     /// Schemas 2 and 3 (isolated and test journals). `initialize` is explicit
@@ -985,6 +1051,10 @@ impl SigningCoordinator {
             test_time: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(test)]
             fail_at: Mutex::new(None),
+            #[cfg(test)]
+            write_budget: Mutex::new(None),
+            #[cfg(test)]
+            write_hook: Mutex::new(None),
         };
         {
             let state = result.state.lock().map_err(|_| error!("journal lock poisoned"))?;
@@ -1116,31 +1186,101 @@ impl SigningCoordinator {
     }
     /// The released bytes of an archived decision, read back from the journal
     /// and authenticated against the archived digest.
-    fn archived_bytes(&self, key: &[u8], archived: &Archived) -> Result<Vec<u8>> {
-        let value = self
-            .db
-            .storage
-            .get(key.to_vec(), None)
-            .wait_timeout(TIMEOUT)
-            .ok_or_else(|| error!("signing journal read timeout"))??
-            .ok_or_else(|| error!("archived signing journal record missing"))?;
+    /// `None` when the read did not answer in time; a read changes nothing, so
+    /// that only fails this attempt.
+    fn archived_bytes(&self, key: &[u8], archived: &Archived) -> Result<Option<Vec<u8>>> {
+        let read = self.db.storage.get(key.to_vec(), None);
+        let Some(value) = wait_counted(&read, self.write_budget()) else {
+            return Ok(None);
+        };
+        let value = value?.ok_or_else(|| error!("archived signing journal record missing"))?;
         if *UInt256::calc_file_hash(&value).as_array() != archived.digest {
             fail!("archived signing journal record changed");
         }
         decode::<Record>(&value)?
             .signed
+            .map(Some)
             .ok_or_else(|| error!("archived signing journal record is unsigned"))
     }
-    fn put(&self, key: Vec<u8>, value: Vec<u8>) -> Result<()> {
+    /// Counted time one wait for a journal write or read may take.
+    fn write_budget(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(budget) = self.write_budget.lock().ok().and_then(|budget| *budget) {
+            return budget;
+        }
+        TIMEOUT
+    }
+    /// Hand one record to storage and wait for its outcome. A storage error is
+    /// returned as an error; a wait that runs out returns the still pending
+    /// result, which the caller must keep until it is settled.
+    fn write(&self, key: Vec<u8>, value: Vec<u8>) -> Result<Written> {
         if value.len() > MAX_RECORD {
             fail!("signing journal record too large");
         }
-        self.db
-            .storage
-            .set(key, value, None)
-            .wait_timeout(TIMEOUT)
-            .ok_or_else(|| error!("signing journal write timeout"))??;
+        #[cfg(test)]
+        let hook = self.write_hook.lock().map_err(|_| error!("write hook lock poisoned"))?.clone();
+        #[cfg(test)]
+        let result = match hook {
+            Some(hook) => hook(&self.db, key, value),
+            None => self.db.storage.set(key, value, None),
+        };
+        #[cfg(not(test))]
+        let result = self.db.storage.set(key, value, None);
+        match wait_counted(&result, self.write_budget()) {
+            Some(outcome) => outcome.map(|()| Written::Durable),
+            None => Ok(Written::Pending(result)),
+        }
+    }
+    /// A write whose outcome must be known before the caller goes on; a wait
+    /// that runs out is an error.
+    fn put(&self, key: Vec<u8>, value: Vec<u8>) -> Result<()> {
+        match self.write(key, value)? {
+            Written::Durable => Ok(()),
+            Written::Pending(_) => fail!("signing journal write timeout"),
+        }
+    }
+    /// Record in memory a journal record storage confirmed durable: an intent
+    /// takes its sequence and is anchored, a signed record may archive older
+    /// slots.
+    fn commit(&self, state: &mut State, slot_key: (u32, Vec<u8>), record: Record) -> Result<()> {
+        let sequence = record.sequence;
+        let slot = record.decision.slot;
+        let signed = record.signed.is_some();
+        state.records.insert(slot_key, Entry::Full(record));
+        if signed {
+            state.archive_before(slot)?;
+        } else {
+            state.max_sequence = state.max_sequence.max(sequence);
+            // The anchor covers the intent before any signature exists, and
+            // refuses if a later opener fenced this coordinator.
+            if let Some(anchor) = &self.anchor {
+                anchor.record(sequence)?;
+            }
+        }
         Ok(())
+    }
+    /// Settle a write whose earlier wait ran out. `Ok(false)` means it is
+    /// still pending, and no decision may be admitted yet; a write storage
+    /// reports as failed is an error, which poisons the coordinator.
+    fn settle_pending(&self, state: &mut State) -> Result<bool> {
+        let Some(pending) = state.pending.as_ref() else {
+            return Ok(true);
+        };
+        let outcome = match wait_counted(&pending.result, self.write_budget()) {
+            None => return Ok(false),
+            Some(outcome) => outcome,
+        };
+        let pending = state.pending.take().ok_or_else(|| error!("pending write vanished"))?;
+        outcome.map_err(|e| error!("a pending signing journal write failed: {e}"))?;
+        log::warn!(
+            "SIGNING_FLOW: session={} a journal write of kind={} slot={} whose wait ran out \
+             is durable",
+            UInt256::from(state.header.binding.session).to_hex_string(),
+            pending.record.decision.kind,
+            pending.record.decision.slot,
+        );
+        self.commit(state, pending.slot_key, pending.record)?;
+        Ok(true)
     }
     fn preimage(b: &SigningBinding, decision: &Decision) -> Result<Vec<u8>> {
         let unsigned = if decision.kind == 3 {
@@ -1222,8 +1362,16 @@ impl SigningCoordinator {
         let mut signed_elapsed = Duration::ZERO;
         let production = state.header.binding.production_schema();
         let mut refused = None;
+        // Set when this attempt fails only because a journal operation has
+        // not answered yet: the decision is not signed, and nothing is
+        // poisoned.
+        let mut deferred = false;
         let result = (|| {
             self.live(&mut state)?;
+            if !self.settle_pending(&mut state)? {
+                deferred = true;
+                fail!("an earlier signing journal write is still pending; not signing");
+            }
             let k = key(&decision)?;
             let slot_key = (decision.slot, k.clone());
             if state
@@ -1236,7 +1384,13 @@ impl SigningCoordinator {
                 // Committed bytes are released as stored and never signed
                 // again: a second randomized signature is another object.
                 Some(Entry::Full(Record { signed: Some(bytes), .. })) => return Ok(bytes.clone()),
-                Some(Entry::Archived(archived)) => return self.archived_bytes(&k, archived),
+                Some(Entry::Archived(archived)) => match self.archived_bytes(&k, archived)? {
+                    Some(bytes) => return Ok(bytes),
+                    None => {
+                        deferred = true;
+                        fail!("signing journal read timeout");
+                    }
+                },
                 Some(Entry::Full(_)) | None => {}
             }
             let sequence = match state.records.get(&slot_key) {
@@ -1261,16 +1415,18 @@ impl SigningCoordinator {
             self.checkpoint("before_intent")?;
             let encoded_intent = encode(&record)?;
             let phase_started = Instant::now();
-            let persisted = self.put(k.clone(), encoded_intent);
+            let persisted = self.write(k.clone(), encoded_intent);
             intent_elapsed = phase_started.elapsed();
-            persisted?;
-            state.records.insert(slot_key.clone(), Entry::Full(record.clone()));
-            state.max_sequence = state.max_sequence.max(sequence);
-            // The anchor covers the intent before any signature exists, and
-            // refuses if a later opener fenced this coordinator.
-            if let Some(anchor) = &self.anchor {
-                anchor.record(sequence)?;
+            if let Written::Pending(result) = persisted? {
+                state.pending = Some(PendingWrite {
+                    slot_key: slot_key.clone(),
+                    record: record.clone(),
+                    result,
+                });
+                deferred = true;
+                fail!("signing journal intent write still pending; not signing");
             }
+            self.commit(&mut state, slot_key.clone(), record.clone())?;
             self.checkpoint("after_intent")?;
             self.live(&mut state)?;
             self.checkpoint("before_sign")?;
@@ -1305,12 +1461,15 @@ impl SigningCoordinator {
             self.checkpoint("before_signed")?;
             let encoded_signed = encode(&record)?;
             let phase_started = Instant::now();
-            let persisted = self.put(k.clone(), encoded_signed);
+            let persisted = self.write(k.clone(), encoded_signed);
             signed_elapsed = phase_started.elapsed();
-            persisted?;
-            let newest_slot = record.decision.slot;
-            state.records.insert(slot_key, Entry::Full(record));
-            state.archive_before(newest_slot)?;
+            if let Written::Pending(result) = persisted? {
+                // The signature stays private until its record is durable.
+                state.pending = Some(PendingWrite { slot_key, record, result });
+                deferred = true;
+                fail!("signing journal signed-record write still pending; not releasing it");
+            }
+            self.commit(&mut state, slot_key, record)?;
             self.checkpoint("after_signed")?;
             Ok(bytes)
         })();
@@ -1349,6 +1508,7 @@ impl SigningCoordinator {
         match (result, refused) {
             (Ok(bytes), _) => Ok(Authorized::Bytes(bytes)),
             (Err(_), Some(error)) => Ok(Authorized::Refused(error)),
+            (Err(error), None) if deferred => Err(error),
             (Err(error), None) => {
                 state.poisoned = true;
                 Err(error)
@@ -1675,6 +1835,10 @@ mod rollback_tests;
 #[cfg(test)]
 #[path = "tests/test_signer_faults.rs"]
 mod signer_fault_tests;
+
+#[cfg(test)]
+#[path = "tests/test_journal_write_wait.rs"]
+mod journal_write_wait_tests;
 
 #[cfg(test)]
 #[path = "tests/test_cross_purpose_matrix.rs"]
