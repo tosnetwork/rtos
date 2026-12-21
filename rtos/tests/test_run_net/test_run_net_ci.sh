@@ -43,6 +43,9 @@ function find_block {
                     echo "dumping last 100 log lines about masterblocks for node #$N"
                     grep "(-1:8000000" "$TEST_ROOT/tmp/output_$N.log" 2>/dev/null | tail -100 || true
                 fi
+                # Every node's recent errors (a refused configuration, for
+                # one) before the logs are removed with the network.
+                dump_all_nodes_status
                 "$TEST_ROOT/stop_network.sh"
                 exit 1
             fi

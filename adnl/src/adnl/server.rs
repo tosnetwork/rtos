@@ -9,10 +9,10 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use crate::budget::SourceBudget;
 #[cfg(feature = "telemetry")]
 use crate::telemetry::{Metric, MetricBuilder, TelemetryItem, TelemetryPrinter};
 use crate::{
+    budget::SourceBudget,
     common::{
         AdnlHandshake, AdnlPeers, AdnlPingSubscriber, AdnlStream, AdnlStreamCrypto, Query, QueryId,
         Subscriber, TaggedAdnlMessage, TimedAnswer, Timeouts, TARGET, TARGET_QUERY,

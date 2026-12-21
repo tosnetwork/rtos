@@ -19,10 +19,16 @@ doc_dir=$1
 shift
 
 owner() {
-    # dpkg records a library under /usr or under the merged / path.
-    for candidate in "$1" "/usr$1" "${1#/usr}" "$(readlink -f "$1")"; do
+    # dpkg records a library under /usr or under the merged / path. A path
+    # that dpkg diverts (on a merged-/usr system libc6 diverts the /lib64
+    # loader path) is reported as "diversion by PACKAGE from/to: PATH" lines,
+    # which name no owner; skip them and try the next candidate path. The
+    # resolved target is tried in both forms as well.
+    resolved=$(readlink -f "$1") || resolved=""
+    for candidate in "$1" "/usr$1" "${1#/usr}" "$resolved" "${resolved#/usr}"; do
         [ -n "$candidate" ] || continue
-        found=$(dpkg -S "$candidate" 2>/dev/null | head -n 1 | cut -d: -f1) || true
+        found=$(dpkg -S "$candidate" 2>/dev/null | grep -v -e '^diversion by ' -e '^local diversion ' \
+            | head -n 1 | cut -d: -f1) || true
         if [ -n "$found" ]; then
             echo "$found"
             return 0
