@@ -208,6 +208,9 @@ struct ValidateBase {
     block: BlockStuff,
     info: BlockInfo,
     value_flow: ValueFlow,
+    /// Whether `value_flow` was read from the block; checked where the
+    /// reference unpacks it.
+    value_flow_unpacked: bool,
     state_update: MerkleUpdate,
     extra: BlockExtra,
     mc_extra: McBlockExtra,
@@ -673,10 +676,23 @@ impl ValidateQuery {
     // init_parse
     fn init_parse(base: &mut ValidateBase) -> Result<()> {
         base.global_id = base.block.block()?.global_id();
-        base.info = base.block.block()?.read_info()?;
-        let block_id = BlockIdExt::from_ext_blk(base.info.read_master_id()?);
+        // The reference unpacks the header with the generated decoders and
+        // refuses a header they cannot read.
+        if let Err(e) = rtos_block::check_block_header(base.block.root_cell(), base.block_id()) {
+            reject_query!("cannot unpack block header : {e}")
+        }
+        let header = base.block.block()?.read_info().and_then(|info| {
+            let master = info.read_master_id()?;
+            let prev = info.read_prev_ids()?;
+            Ok((info, master, prev))
+        });
+        let (info, master_id, prev_blocks_ids) = match header {
+            Ok(header) => header,
+            Err(e) => reject_query!("cannot unpack block header : {e}"),
+        };
+        base.info = info;
+        let block_id = BlockIdExt::from_ext_blk(master_id);
         CHECK!(block_id.shard_id.is_masterchain());
-        let prev_blocks_ids = base.info.read_prev_ids()?;
 
         if prev_blocks_ids.len() != base.prev_blocks_ids.len() {
             soft_reject_query!(
@@ -703,7 +719,22 @@ impl ValidateQuery {
             reject_query!("shard mismatch in the block header")
         }
         base.state_update = base.block.block()?.read_state_update()?;
-        base.value_flow = base.block.block()?.read_value_flow()?;
+        // The reference reads ValueFlow only after its schema pass and the
+        // descriptor checks; an unreadable one is refused there.
+        base.value_flow_unpacked = match base.block.block()?.read_value_flow() {
+            Ok(value_flow) => {
+                base.value_flow = value_flow;
+                true
+            }
+            Err(e) => {
+                log::debug!(
+                    target: "validate_query",
+                    "({}): cannot unpack ValueFlow: {e}",
+                    base.next_block_descr
+                );
+                false
+            }
+        };
 
         if base.info.key_block() {
             log::info!(
@@ -743,7 +774,10 @@ impl ValidateQuery {
         if base.info.after_merge() != base.after_merge {
             reject_query!("after_merge value mismatch in block header")
         }
-        base.extra = base.block.block()?.read_extra()?;
+        base.extra = match base.block.block()?.read_extra() {
+            Ok(extra) => extra,
+            Err(e) => reject_query!("cannot unpack block header : {e}"),
+        };
 
         if &base.created_by != base.extra.created_by() {
             reject_query!(
@@ -2476,6 +2510,30 @@ impl ValidateQuery {
         Ok(())
     }
 
+    /// The reference's automated validity checks: the generated `Block`
+    /// validator over the candidate's root with one budget of 10,000,000
+    /// reference visits for the header, value flow, Merkle update states,
+    /// descriptors with their records, account blocks with their
+    /// transactions and the masterchain extra. Exhausting the budget or
+    /// failing any generated constraint refuses the candidate.
+    fn check_block_schema(base: &ValidateBase) -> Result<()> {
+        let started = std::time::Instant::now();
+        let pass =
+            rtos_block::config_param_schema::block_schema_pass(base.block.root_cell().clone());
+        log::debug!(
+            target: "validate_query",
+            "({}): block schema pass: accepted {}, {} visits, {} us",
+            base.next_block_descr,
+            pass.accepted,
+            pass.visits,
+            started.elapsed().as_micros()
+        );
+        if !pass.accepted {
+            reject_query!("block {} failed to pass automated validity checks", base.block_id())
+        }
+        Ok(())
+    }
+
     /// Recomputes every augmentation of InMsgDescr and OutMsgDescr from the
     /// records, as the reference's handwritten dictionary checks do. A
     /// descriptor cell without the dictionary's shape, or with data left over,
@@ -2498,6 +2556,9 @@ impl ValidateQuery {
     }
 
     fn precheck_value_flow(base: &ValidateBase) -> Result<()> {
+        if !base.value_flow_unpacked {
+            reject_query!("cannot unpack ValueFlow of the new block {}", base.block_id())
+        }
         log::debug!(
             target: "validate_query",
             "({}): value flow: {}",
@@ -7416,11 +7477,9 @@ impl ValidateQuery {
         )?;
         self.check_utime_lt(&base, &mc_data)?;
         let manager = self.init_output_queue_manager(&mc_data, &mut base).await?;
-        // stage 1
-        // log::debug!(target: "validate_query", "running letmated validity checks for block candidate {}", base.block_id());
-        // if (!block::gen::t_Block.validate_ref(1000000, block_root_)) {
-        //     reject_query!("block ",  id_ + " failed to pass letmated validity checks");
-        // }
+        // Stage 1 opens with the generated schema pass over the whole block,
+        // before every handwritten check.
+        Self::check_block_schema(&base)?;
 
         let base = Arc::new(base);
         let manager = Arc::new(manager);

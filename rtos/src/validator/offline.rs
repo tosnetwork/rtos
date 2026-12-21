@@ -172,3 +172,7 @@ mod mixed_cross_validation_tests;
 #[cfg(test)]
 #[path = "tests/test_offline_first_merge.rs"]
 mod first_merge_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_block_schema.rs"]
+mod block_schema_tests;

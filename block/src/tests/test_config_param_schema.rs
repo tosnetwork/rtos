@@ -1335,3 +1335,36 @@ fn pack_config_param_schema_corpus() {
     let tsv = std::fs::read(format!("{out}/expected.tsv")).unwrap();
     std::fs::write(CORPUS_TSV, lz4::block::compress(&tsv, None, true).unwrap()).unwrap();
 }
+
+/// A schema pass charges each cell once for every path that reaches it, the
+/// root included, and refuses as soon as a visit would pass its budget.
+#[test]
+fn schema_pass_charges_shared_cells_per_path_up_to_the_budget() {
+    use crate::config_param_schema::{tlb_type_pass, SchemaPass, TlbProfile, TlbType};
+    // Leaf of 31 key bits: hml_same$11 v:0 n:31, then VarUInteger 32 of one byte.
+    let mut leaf = BuilderData::new();
+    leaf.append_bits(0b110, 3).unwrap();
+    leaf.append_bits(31, 5).unwrap();
+    leaf.append_bits(1, 5).unwrap();
+    leaf.append_bits(7, 8).unwrap();
+    let leaf = leaf.into_cell().unwrap();
+    // Fork of 32 key bits with an empty hml_short label; both children are
+    // the same cell.
+    let mut fork = BuilderData::new();
+    fork.append_bits(0b00, 2).unwrap();
+    fork.checked_append_reference(leaf.clone()).unwrap();
+    fork.checked_append_reference(leaf).unwrap();
+    // CurrencyCollection: zero Tomis and a non-empty extra-currency root.
+    let mut value = BuilderData::new();
+    value.append_bits(0, 4).unwrap();
+    value.append_bit_one().unwrap();
+    value.checked_append_reference(fork.into_cell().unwrap()).unwrap();
+    let value = value.into_cell().unwrap();
+    let pass = |budget| {
+        tlb_type_pass(TlbType::CurrencyCollection, TlbProfile::Generated, value.clone(), budget)
+    };
+    assert_eq!(pass(1 << 30), SchemaPass { accepted: true, visits: 4 });
+    assert_eq!(pass(4), SchemaPass { accepted: true, visits: 4 });
+    assert_eq!(pass(3), SchemaPass { accepted: false, visits: 3 });
+    assert_eq!(pass(0), SchemaPass { accepted: false, visits: 0 });
+}
