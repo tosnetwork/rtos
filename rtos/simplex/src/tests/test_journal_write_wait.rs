@@ -336,3 +336,101 @@ fn a_waiter_with_a_result_that_answers_at_once_still_runs_its_budget_out() {
     let result: StorageAsyncResultPtr<()> = Arc::new(Instant0);
     assert!(wait_counted(&result, Duration::from_millis(600)).is_none());
 }
+
+const PAUSE_CHILD_ROOT: &str = "RTOS_JOURNAL_PAUSE_CHILD_ROOT";
+const PAUSE_CHILD: &str =
+    "signing_coordinator::journal_write_wait_tests::journal_write_pause_child";
+/// Budget of the child's waits, and how long the parent stops it: the stop is
+/// longer than the whole budget, as the role-matrix stall is longer than the
+/// production budget.
+const CHILD_BUDGET: Duration = Duration::from_secs(2);
+const CHILD_STOP: Duration = Duration::from_secs(5);
+
+/// Child side; does nothing unless spawned by the test below. Its first
+/// journal write marks `submitted` and reaches storage only once `release`
+/// exists; the parent stops the whole process while that write is pending.
+#[test]
+fn journal_write_pause_child() {
+    let Ok(root) = std::env::var(PAUSE_CHILD_ROOT) else { return };
+    let root = std::path::PathBuf::from(root);
+    let anchors = root.join("anchors");
+    std::fs::create_dir(&anchors).unwrap();
+    let held = held(0xd8, 0, &anchors);
+    let db = crate::database::SimplexDb::open(root.join("ns"), "production").unwrap();
+    let coordinator = open(&held, &db).unwrap();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let hook_root = root.clone();
+    let hook: WriteHook = Arc::new(move |db, key, value| -> StorageAsyncResultPtr<()> {
+        if writes.fetch_add(1, Ordering::SeqCst) != 0 {
+            return db.storage.set(key, value, None);
+        }
+        let result = Arc::new(Manual::default());
+        let (db, out, root) = (db.clone(), result.clone(), hook_root.clone());
+        std::thread::spawn(move || {
+            while !root.join("release").exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            out.complete(db.storage.set(key, value, None).wait());
+        });
+        std::fs::File::create(hook_root.join("submitted")).unwrap().sync_all().unwrap();
+        result
+    });
+    *coordinator.write_hook.lock().unwrap() = Some(hook);
+    *coordinator.write_budget.lock().unwrap() = Some(CHILD_BUDGET);
+    let mut report = Vec::new();
+    for (name, vote) in [("finalize", finalize()), ("notarize", notarize(4))] {
+        match coordinator.vote(&vote) {
+            Ok(signed) => {
+                assert_signs(&held, &vote, &signed);
+                report.push(format!("{name} ok"));
+            }
+            Err(error) => report.push(format!("{name} err {error}")),
+        }
+    }
+    report.push(format!("poisoned {}", coordinator.state.lock().unwrap().poisoned));
+    report.push(format!("signatures {}", held.store.consensus_signatures_produced()));
+    std::fs::write(root.join("report"), report.join("\n")).unwrap();
+    drop(coordinator);
+    db.close(None).unwrap();
+}
+
+#[test]
+fn a_process_stopped_while_its_intent_write_is_pending_signs_after_it_resumes() {
+    let directory = TestDirectory::new();
+    let root = directory.path().to_path_buf();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", PAUSE_CHILD, "--test-threads=1", "--nocapture"])
+        .env(PAUSE_CHILD_ROOT, &root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::fs::File::create(root.join("child.stdout")).unwrap())
+        .stderr(std::fs::File::create(root.join("child.stderr")).unwrap())
+        .spawn()
+        .unwrap();
+    let signal = |name: &str| {
+        let status = std::process::Command::new("kill")
+            .args([format!("-{name}"), child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success(), "kill -{name}");
+    };
+    let started = Instant::now();
+    while !root.join("submitted").exists() {
+        assert!(started.elapsed() < Duration::from_secs(120), "the child never wrote");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The whole process stops while its intent write is pending, longer than
+    // the wait budget; the write completes only after it resumes.
+    signal("STOP");
+    std::thread::sleep(CHILD_STOP);
+    std::fs::File::create(root.join("release")).unwrap().sync_all().unwrap();
+    signal("CONT");
+    let status = child.wait().unwrap();
+    let stderr = std::fs::read_to_string(root.join("child.stderr")).unwrap_or_default();
+    assert!(status.success(), "child failed: {stderr}");
+    let report = std::fs::read_to_string(root.join("report")).unwrap();
+    assert_eq!(
+        report.lines().collect::<Vec<_>>(),
+        ["finalize ok", "notarize ok", "poisoned false", "signatures 2"],
+        "{stderr}"
+    );
+}
