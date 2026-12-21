@@ -176,6 +176,26 @@ fn test_trim_shard() {
     test(0x4600_0000_0000_0000, 8, 0x4600_0000_0000_0000);
 }
 
+/// External messages are routed by the shard of their destination account,
+/// whatever its leading bits; the all-zero masterchain account included.
+#[test]
+fn test_account_shard_routes_every_destination() {
+    let route = |workchain_id: i32, prefix: u64, min_split: u8| {
+        let to = AccountIdPrefixFull { workchain_id, prefix };
+        trim_shard(&account_shard(&to).unwrap(), min_split).unwrap()
+    };
+    assert_eq!(route(-1, 0, 0), ShardIdent::MASTERCHAIN);
+    assert_eq!(route(-1, 0x85a7_5a34_cbf7_b05e, 0), ShardIdent::MASTERCHAIN);
+    assert_eq!(route(BASE_WORKCHAIN_ID, 0, 0), ShardIdent::full(BASE_WORKCHAIN_ID));
+    assert_eq!(route(BASE_WORKCHAIN_ID, u64::MAX, 0), ShardIdent::full(BASE_WORKCHAIN_ID));
+    let shard = |tagged| ShardIdent::with_tagged_prefix(BASE_WORKCHAIN_ID, tagged).unwrap();
+    assert_eq!(route(BASE_WORKCHAIN_ID, 0, 2), shard(0x2000_0000_0000_0000));
+    assert_eq!(route(BASE_WORKCHAIN_ID, 0x9d7f_340d_ca3a_8580, 2), shard(0xa000_0000_0000_0000));
+    let leaf = account_shard(&AccountIdPrefixFull { workchain_id: 0, prefix: 0 }).unwrap();
+    assert_eq!(leaf.prefix_len(), MAX_SPLIT_DEPTH);
+    assert!(leaf.contains_full_prefix(&AccountIdPrefixFull { workchain_id: 0, prefix: 0 }));
+}
+
 #[test]
 fn test_trim_shard_special() {
     assert_eq!(trim_shard(&ShardIdent::MASTERCHAIN, 0).unwrap(), ShardIdent::MASTERCHAIN);

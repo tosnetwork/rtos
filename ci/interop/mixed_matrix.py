@@ -459,6 +459,9 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
     # Every Rust node records two-step first hops: the relays it chose as an
     # origin and the first hops it received from origins.
     loggers = ["  overlay_twostep:\n    level: debug\n"]
+    if getattr(args, "ext_sizes", None) is not None:
+        # Each external message names its hash when it enters the pool.
+        loggers.append("  ext_messages:\n    level: debug\n")
     diagnostic_members = getattr(args, "diagnostic_rust_member", None) or []
     if (
         getattr(args, "finality_diagnostics", False) and i == args.interrupt_rust_member
@@ -501,6 +504,12 @@ async def prepare_rust(args, directory, i, network, global_config, tcp_used, udp
     elif getattr(args, "protocol_entry", None) is not None:
         # Each candidate a block-sync observer caches names its block.
         loggers.append("  block_sync_observer:\n    level: trace\n")
+    if getattr(args, "plumtree_diagnostics", False) and not any(
+        logger.startswith("  plumtree:") for logger in loggers
+    ):
+        # Each Plumtree push names its destination; each accepted part names
+        # its path (push or repair), sender and age.
+        loggers.append("  plumtree:\n    level: debug\n")
     (directory / "node-log.yml").write_text(
         "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\n"
         + verdicts
@@ -720,13 +729,28 @@ async def run(args, root, snapshot, artifacts):
             if suites is not None:
                 # The isolated rehearsal starts at the frozen v17 zerostate.
                 node_args.append("--skip-key-sync")
-            options = StartOptions(threads=2, verbosity=3, args=node_args)
+            options = StartOptions(threads=2, verbosity=args.cpp_verbosity, args=node_args)
             await node.run(options)
             cpp_options.append(options)
             cpp_nodes.append(node)
             endpoint_names.append(f"cpp-{i}")
             endpoints.append("http://" + address + "/jsonRPC")
             lite_configs.append(node.liteserver_config)
+        ext_full_node = None
+        if getattr(args, "ext_sizes", None) is not None:
+            # A native full node outside every validator set: the external
+            # messages it relays reach the validators only by broadcast.
+            ext_full_node = network.create_full_node()
+            ext_full_node.announce_to(dht)
+            address = f"127.0.0.1:{reserve_port(socket.SOCK_STREAM, tcp_used)}"
+            await ext_full_node.run(
+                StartOptions(
+                    threads=2,
+                    verbosity=args.cpp_verbosity,
+                    args=["--json-rpc-address", address, *state_ttl_args(args)],
+                )
+            )
+            ext_full_node.ext_endpoint = "http://" + address + "/jsonRPC"
         global_config = root / "config.global.json"
         _write_model(
             global_config,
@@ -809,7 +833,7 @@ async def run(args, root, snapshot, artifacts):
                     },
                 )
             write(root / "rpc-endpoints.json", dict(zip(endpoint_names, endpoints)))
-            if observer_plan is not None:
+            if observer_plan is not None or getattr(args, "ext_sizes", None) is not None:
                 follower = await start_plumtree_follower(
                     args, root, network, global_config, tcp_used, udp_used
                 )
@@ -1409,6 +1433,28 @@ async def run(args, root, snapshot, artifacts):
                             contract_corpus = await exercise_contract_corpus(
                                 args, root, workload, cpp_nodes, time.monotonic() + 900
                             )
+                        ext_sizes = None
+                        if getattr(args, "ext_sizes", None) is not None:
+                            from ext_size_fixture import exercise_ext_sizes
+
+                            submitters = {"cpp-full-node": ext_full_node.ext_endpoint}
+                            submitters["rust-full-node"] = follower["endpoint"]
+                            submitters["cpp-0"] = endpoints[0]
+                            submitters[f"rust-{args.cpp_count}"] = endpoints[
+                                endpoint_names.index(f"rust-{args.cpp_count}")
+                            ]
+                            ext_sizes = await exercise_ext_sizes(
+                                args,
+                                root,
+                                workload,
+                                submitters,
+                                {node.name: node.log_path for node in cpp_nodes},
+                                {
+                                    f"rust-{node['index']}": node["directory"] / "node.log"
+                                    for node in rust_nodes
+                                },
+                                time.monotonic() + 1800,
+                            )
                         weighted_group = None
                         if getattr(args, "weighted_group", None) is not None:
                             from weighted_group_fixture import exercise_weighted_group
@@ -1435,6 +1481,11 @@ async def run(args, root, snapshot, artifacts):
                             **(
                                 {"contract_corpus": contract_corpus}
                                 if contract_corpus is not None
+                                else {}
+                            ),
+                            **(
+                                {"ext_sizes": ext_sizes}
+                                if ext_sizes is not None
                                 else {}
                             ),
                             **(
@@ -1577,6 +1628,11 @@ async def start_plumtree_follower(args, root, network, global_config, tcp_used, 
         "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\n"
         "root:\n  level: info\n  appenders: [console]\n"
         "loggers:\n  plumtree:\n    level: debug\n"
+        + (
+            "  ext_messages:\n    level: debug\n"
+            if getattr(args, "ext_sizes", None) is not None
+            else ""
+        )
     )
     command = [
         str(args.rust_node),
@@ -1886,6 +1942,24 @@ def main():
         help="After the roundtrip traffic, deploy and drive the target contracts and capture their blocks",
     )
     parser.add_argument(
+        "--ext-sizes",
+        help=(
+            "After the roundtrip traffic, submit external messages of these bag-of-cells "
+            "sizes (comma separated) through a native and a Rust full node and validator"
+        ),
+    )
+    parser.add_argument(
+        "--plumtree-diagnostics",
+        action="store_true",
+        help="Every Rust node logs its Plumtree pushes and accepted parts",
+    )
+    parser.add_argument(
+        "--cpp-verbosity",
+        type=int,
+        default=3,
+        help="Native validator log verbosity (4 logs external messages entering the pool)",
+    )
+    parser.add_argument(
         "--masterchain-creator-history",
         action="store_true",
         help="Recover missed MC creators from native finality witnesses and all endpoint states",
@@ -1966,6 +2040,19 @@ def main():
         )
     if args.contract_corpus and (not args.deploy_roundtrip or args.cpp_count < 1):
         parser.error("--contract-corpus requires --deploy-roundtrip and a native member")
+    if args.ext_sizes is not None:
+        from ext_size_fixture import parse_sizes
+
+        try:
+            parse_sizes(args.ext_sizes)
+        except ValueError as error:
+            parser.error(f"--ext-sizes: {error}")
+        if not args.deploy_roundtrip or args.cpp_count < 1 or args.cpp_count >= member_count:
+            parser.error(
+                "--ext-sizes requires --deploy-roundtrip, a native member and a Rust member"
+            )
+    if args.cpp_verbosity < 0 or args.cpp_verbosity > 9:
+        parser.error("--cpp-verbosity takes 0..9")
     require_history_scope(args, member_count)
     args.private_observer = private_observer_plan(profile)
     if args.private_observer is not None and not args.prepare_genesis_only and (
@@ -2101,6 +2188,9 @@ def main():
         artifacts[str(helper)] = digest(helper)
     if args.config_change:
         helper = Path(__file__).with_name("governance_fixture.py")
+        artifacts[str(helper)] = digest(helper)
+    if args.ext_sizes is not None:
+        helper = Path(__file__).with_name("ext_size_fixture.py")
         artifacts[str(helper)] = digest(helper)
     if args.contract_corpus:
         for helper in (
