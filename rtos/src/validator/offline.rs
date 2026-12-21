@@ -176,3 +176,11 @@ mod first_merge_tests;
 #[cfg(test)]
 #[path = "tests/test_offline_block_schema.rs"]
 mod block_schema_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_collated_data.rs"]
+mod collated_data_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_new_state_values.rs"]
+mod new_state_value_tests;
