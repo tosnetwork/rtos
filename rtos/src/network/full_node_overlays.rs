@@ -61,7 +61,7 @@ use rtos_api::{BoxedSerialize, Constructor};
 use rtos_block::{
     base64_encode, error, AccountIdPrefixFull, BlockIdExt, Cell, ConfigParams,
     ImportedMsgQueueLimits, KeyId, KeyOption, Result, ShardIdent, ValidatorDescr, ValidatorSet,
-    BASE_WORKCHAIN_ID,
+    BASE_WORKCHAIN_ID, MAX_SPLIT_DEPTH,
 };
 use std::{
     collections::HashSet,
@@ -1889,7 +1889,7 @@ impl FullNodeOverlaysRouter {
             senders[index].send_broadcast(&broadcast, 0).await?;
         }
         if public {
-            let client = self.overlay_client(&to.shard_ident()?).await?;
+            let client = self.overlay_client(&account_shard(to)?).await?;
             // A disabled switch or an already processed message sends nothing.
             let admitted = match client.ext_messages() {
                 Some(messages) => messages.admit_send(data)?,
@@ -2268,6 +2268,13 @@ fn ext_message_routes(disabled: bool, replaces_public: &[bool]) -> (Vec<usize>, 
     let custom = if disabled { Vec::new() } else { (0..replaces_public.len()).collect() };
     let public = !replaces_public.iter().any(|replaces| *replaces);
     (custom, public)
+}
+
+/// The deepest shard holding the account `to` names; the overlay client trims
+/// it to the overlay's split. An account prefix is not a tagged shard prefix:
+/// read as one, an account whose leading bits are zero names no shard.
+fn account_shard(to: &AccountIdPrefixFull) -> Result<ShardIdent> {
+    to.shard_ident_with_len(MAX_SPLIT_DEPTH)
 }
 
 fn trim_shard(shard: &ShardIdent, min_split: u8) -> Result<ShardIdent> {
