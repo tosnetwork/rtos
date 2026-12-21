@@ -281,6 +281,25 @@ fn descriptor_set_walk_matches_the_reference() {
     }
 }
 
+/// Prints the cost of the TopBlockDescrSet walk at its 10,000-visit budget,
+/// the most one masterchain candidate can make the validator spend.
+#[test]
+#[ignore]
+fn print_descriptor_set_walk_cost() {
+    let root = descriptor_set("budget_at_limit");
+    let rounds = 100u32;
+    let start = std::time::Instant::now();
+    for _ in 0..rounds {
+        let pass =
+            tlb_type_pass(TlbType::TopBlockDescrSet, TlbProfile::Generated, root.clone(), 10_000);
+        assert!(pass.accepted);
+    }
+    println!(
+        "COST top_block_descr_set_10000_visits_us {:.1}",
+        start.elapsed().as_secs_f64() * 1e6 / f64::from(rounds)
+    );
+}
+
 fn descriptor_set(name: &str) -> Cell {
     descriptor_sets().into_iter().find(|(n, _)| *n == name).unwrap().1
 }

@@ -209,6 +209,41 @@ fn currency_values_match_the_reference() {
     }
 }
 
+/// Prints the cost of the new checks at their budgets: parameter 7 at 1024
+/// visits (once per masterchain block) and a CurrencyCollection at 1024
+/// visits (once per checked value).
+#[test]
+#[ignore]
+fn print_value_check_costs() {
+    let rounds = 1000u32;
+    let param7 = param7_cases().into_iter().find(|(n, _)| *n == "budget_at_limit").unwrap().1;
+    let start = std::time::Instant::now();
+    for _ in 0..rounds {
+        assert!(tlb_type_is_valid(
+            TlbType::ExtraCurrencyCollection,
+            TlbProfile::Handwritten,
+            param7.clone(),
+            MINT_CONFIG_VISIT_BUDGET
+        ));
+    }
+    println!(
+        "COST param7_1024_visits_us {:.1}",
+        start.elapsed().as_secs_f64() * 1e6 / f64::from(rounds)
+    );
+    for name in ["one_extra", "budget_under"] {
+        let cell = currency_cases().into_iter().find(|(n, _)| *n == name).unwrap().1;
+        let value = CurrencyCollection::construct_from_cell(cell).unwrap();
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            assert!(currency_is_valid(&value));
+        }
+        println!(
+            "COST currency_{name}_us {:.2}",
+            start.elapsed().as_secs_f64() * 1e6 / f64::from(rounds)
+        );
+    }
+}
+
 /// Writes every case for the native probe into `VALIDATE_REF_GAP_FIXTURES`.
 #[test]
 #[ignore]
