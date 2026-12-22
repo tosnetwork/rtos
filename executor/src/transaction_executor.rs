@@ -1575,10 +1575,11 @@ fn check_rewrite_dest_addr(
     }
 }
 
-// Action-message size accounting is bounded by cells, but must retain the
-// first over-limit cell and count exotic payload bytes without resolving them.
+// Size accounting of outbound and inbound external messages is bounded by cells,
+// but must retain the first over-limit cell and count exotic payload bytes
+// without resolving them.
 // This is distinct from account-state statistics and VM SENDMSG load charging.
-struct ActionMessageStorage {
+pub(crate) struct ActionMessageStorage {
     cells: u64,
     bits: u64,
     limit: u64,
@@ -1586,19 +1587,19 @@ struct ActionMessageStorage {
     seen: std::collections::HashMap<rtos_block::UInt256, u32>,
 }
 impl ActionMessageStorage {
-    fn new(limit: u64) -> Self {
+    pub(crate) fn new(limit: u64) -> Self {
         Self { cells: 0, bits: 0, limit, max_merkle_depth: 0, seen: Default::default() }
     }
-    fn cells(&self) -> u64 {
+    pub(crate) fn cells(&self) -> u64 {
         self.cells
     }
-    fn bits(&self) -> u64 {
+    pub(crate) fn bits(&self) -> u64 {
         self.bits
     }
-    fn max_merkle_depth(&self) -> u32 {
+    pub(crate) fn max_merkle_depth(&self) -> u32 {
         self.max_merkle_depth
     }
-    fn append_cell(&mut self, cell: &Cell, count_root: bool) -> Result<()> {
+    pub(crate) fn append_cell(&mut self, cell: &Cell, count_root: bool) -> Result<()> {
         if let Some(depth) = self.visit(cell, count_root)? {
             self.max_merkle_depth = self.max_merkle_depth.max(depth);
         }
@@ -2249,8 +2250,10 @@ fn change_library_action_handler(
         return Ok(RESULT_CODE_LIB_BAD_CELL);
     }
     let mut sstat = StorageUsageCalc::with_limits(0, 0);
-    let max_merkle_depth = sstat.append_cell(&code, true, &mut 0)? as u8;
-    if sstat.cells() > limits.max_library_cells as u64 || max_merkle_depth > MAX_MERKLE_DEPTH {
+    let max_merkle_depth = sstat.append_cell(&code, true, &mut 0)?;
+    if sstat.cells() > limits.max_library_cells as u64
+        || max_merkle_depth > u32::from(MAX_MERKLE_DEPTH)
+    {
         return Ok(RESULT_CODE_LIB_EXCEEDED_LIMITS);
     }
     let key = hash.write_to_bitstring()?;
@@ -2572,19 +2575,13 @@ pub(super) fn check_account_size_limits(
     let _tc = time_checker!(|| format!("account {:x} precalc_storage_stat", acc_id), 100);
     // State-size limits exclude currency dictionaries even before version10.
     acc.configure_storage_stat_version(10);
-    let Some(stat) = acc.precalc_storage_stat()? else {
-        return Ok(true);
-    };
-    if stat.total_cells() > max_acc_state_cells {
-        log::debug!(target: "executor", "account has too many cells {} (max cells = {})", stat.total_cells(), max_acc_state_cells);
+    let Some(cells) = acc.storage_cells_within(MAX_MERKLE_DEPTH)? else {
+        log::debug!(target: "executor", "account has too big merkle depth");
         return Ok(false);
-    }
-    if stat.is_changed() {
-        let max_merkle_depth = stat.max_merkle_depth()?;
-        if max_merkle_depth > MAX_MERKLE_DEPTH {
-            log::debug!(target: "executor", "account has too big merkle depth {max_merkle_depth}");
-            return Ok(false);
-        }
+    };
+    if cells > max_acc_state_cells {
+        log::debug!(target: "executor", "account has too many cells {cells} (max cells = {max_acc_state_cells})");
+        return Ok(false);
     }
     Ok(true)
 }

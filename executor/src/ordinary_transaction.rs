@@ -13,13 +13,13 @@
  */
 use crate::{
     account_from_message, blockchain_config::BlockchainConfig, check_account_size_limits,
-    error::ExecutorError, ActionPhaseResult, ExecuteParams, TransactionExecutor,
+    error::ExecutorError, transaction_executor::ActionMessageStorage, ActionPhaseResult,
+    ExecuteParams, TransactionExecutor,
 };
 use rtos_block::{
     error, fail, AccStatusChange, Account, AddSub, Cell, Coins, CommonMsgInfo, ComputeSkipReason,
-    Deserializable, Message, MsgAddressInt, Result, Serializable, StorageUsageCalc, TrBouncePhase,
-    TrComputePhase, Transaction, TransactionDescr, TransactionDescrOrdinary, MASTERCHAIN_ID,
-    MAX_MSG_MERKLE_DEPTH,
+    Deserializable, Message, MsgAddressInt, Result, Serializable, TrBouncePhase, TrComputePhase,
+    Transaction, TransactionDescr, TransactionDescrOrdinary, MASTERCHAIN_ID, MAX_MSG_MERKLE_DEPTH,
 };
 use rtos_vm::{
     boolean, int,
@@ -30,6 +30,10 @@ use rtos_vm::{
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "timings")]
 use std::time::Instant;
+
+#[cfg(test)]
+#[path = "tests/test_external_message_limits.rs"]
+mod external_message_limits;
 
 #[cfg(test)]
 #[path = "tests/test_ordinary_transaction.rs"]
@@ -140,6 +144,13 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
             }
             CommonMsgInfo::ExtInMsgInfo(hdr) => {
                 log::debug!(target: "executor", "external message");
+                // From version 10 only a plain standard address is a destination.
+                if self.config.block_version() >= 10
+                    && !matches!(&hdr.dst, MsgAddressInt::AddrStd(dst) if dst.anycast.is_none())
+                {
+                    log::debug!(target: "executor", "destination address of the external message is not a plain addr_std");
+                    fail!(ExecutorError::InvalidExtMessage)
+                }
                 (false, true, &hdr.dst)
             }
         };
@@ -218,14 +229,16 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
 
         let mut incoming_storage_stats = None;
         // first check if contract can pay for importing external message
-        if is_ext_msg && !is_special {
-            // extranal message comes serialized
+        if is_ext_msg {
+            // The limits hold for every account; a special one only pays no fee.
             let limits = self.config.size_limits_config();
-            let mut calc = StorageUsageCalc::with_limits(
-                limits.max_msg_cells as u64,
-                limits.max_msg_bits as u64,
-            );
-            let max_merkle_depth = calc.append_cell(&in_msg_cell, false, &mut 0)?;
+            if in_msg_cell.repr_depth() > limits.max_ext_msg_depth {
+                log::debug!(target: "executor", "too big depth of the external message");
+                fail!(ExecutorError::InvalidExtMessage)
+            }
+            // Counts the first cell above the limit, so that it can be seen.
+            let mut calc = ActionMessageStorage::new(limits.max_msg_cells as u64);
+            calc.append_cell(&in_msg_cell, false)?;
             log::debug!(target: "executor", "inbound external message storage bits: {}, cells: {}", calc.bits(), calc.cells());
             if calc.bits() > limits.max_msg_bits as u64
                 || calc.cells() > limits.max_msg_cells as u64
@@ -233,24 +246,26 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                 log::debug!(target: "executor", "inbound external message too large, invalid");
                 fail!(ExecutorError::InvalidExtMessage)
             }
-            if max_merkle_depth > MAX_MSG_MERKLE_DEPTH {
+            if calc.max_merkle_depth() > MAX_MSG_MERKLE_DEPTH {
                 log::debug!(target: "executor", "inbound external message has too big merkle depth, invalid");
                 fail!(ExecutorError::InvalidExtMessage)
             }
-            incoming_storage_stats = Some(rtos_vm::smart_contract_info::IncomingStorageStats {
-                hash: in_msg_cell.repr_hash().clone(),
-                cells: calc.cells() + 1,
-                bits: calc.bits() + in_msg_cell.bit_length() as u64,
-            });
-            let fwd_prices = self.config.get_fwd_prices(in_msg.is_masterchain());
-            let in_fwd_fee = fwd_prices.calc_fwd_fee(calc.bits(), calc.cells());
-            log::debug!(target: "executor", "import message fee: {}, acc_balance: {}", in_fwd_fee, acc_balance.coins);
+            if !is_special {
+                incoming_storage_stats = Some(rtos_vm::smart_contract_info::IncomingStorageStats {
+                    hash: in_msg_cell.repr_hash().clone(),
+                    cells: calc.cells() + 1,
+                    bits: calc.bits() + in_msg_cell.bit_length() as u64,
+                });
+                let fwd_prices = self.config.get_fwd_prices(in_msg.is_masterchain());
+                let in_fwd_fee = fwd_prices.calc_fwd_fee(calc.bits(), calc.cells());
+                log::debug!(target: "executor", "import message fee: {}, acc_balance: {}", in_fwd_fee, acc_balance.coins);
 
-            let in_fwd_fee = Coins::try_from(in_fwd_fee)?;
-            if !acc_balance.coins.sub(&in_fwd_fee)? {
-                fail!(ExecutorError::NoFundsToImportMsg)
+                let in_fwd_fee = Coins::try_from(in_fwd_fee)?;
+                if !acc_balance.coins.sub(&in_fwd_fee)? {
+                    fail!(ExecutorError::NoFundsToImportMsg)
+                }
+                tr.add_fee_coins(&in_fwd_fee)?;
             }
-            tr.add_fee_coins(&in_fwd_fee)?;
         }
 
         if let Some(burning_cfg) = self.config.burning_config() {
@@ -336,6 +351,8 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                 if !is_special { params.block_unixtime } else { 0 },
                 true,
             ) {
+                // It was counted when it was made, but not judged.
+                new_acc.forget_storage_stat();
                 if check_account_size_limits(
                     self.config().size_limits_config(),
                     &mut new_acc,

@@ -48,7 +48,8 @@ parents, so a node must not insist on the highest one.
 The settlement is proved piece by piece against the definitions the reference repository proves
 equal to its transfer rules (`settle_is_send`). Lean prints those definitions into
 `rules/settlement.rs`, and each piece is compared with the printed rule; the printer itself is not
-proved. The
+proved. The composition check records the prices and fee passed to each step and admits
+every first part from zero through the whole fee. The
 one division, `affordable`, is replaced in the proof by any quotient of the right two numbers, so its
 body is held to the rule by the table only.
 
