@@ -477,6 +477,44 @@ enum MsgProcessedStatus {
     ProcessedInPreviousBlock,
 }
 
+/// Where a tick or a tock stands in a masterchain block, and what its account was then.
+struct TickTockPlace {
+    is_special: bool,
+    flags: rtos_block::TickTock,
+    is_first: bool,
+    is_last: bool,
+    /// the logical time is the first one of the block
+    starts_block: bool,
+}
+
+impl TickTockPlace {
+    /// Why a tick (or a tock) must not be there, asked in the order of the reference.
+    fn refusal(&self, tock: bool) -> Option<&'static str> {
+        if !self.is_special {
+            return Some("this account is not listed as special");
+        }
+        if tock {
+            if !self.is_last {
+                return Some("this is not the last transaction of this account");
+            }
+            if !self.flags.tock {
+                return Some("this account has not enabled tock transactions");
+            }
+        } else {
+            if !self.is_first {
+                return Some("this is not the first transaction of this account");
+            }
+            if !self.starts_block {
+                return Some("it does not start right after the start of the block");
+            }
+            if !self.flags.tick {
+                return Some("this account has not enabled tick transactions");
+            }
+        }
+        None
+    }
+}
+
 impl ValidateQuery {
     pub(super) fn with_dependency_deadline(mut self, deadline: tokio::time::Instant) -> Self {
         self.dependency_deadline = DependencyDeadline::at(deadline);
@@ -5962,57 +6000,21 @@ impl ValidateQuery {
                     account_addr
                 )
             }
-            if let Some(acc_tick_tock) = account.get_tick_tock() {
-                if !info.tt.is_tock() {
-                    if !is_first {
-                        reject_query!(
-                            "transaction {} of account {:x} is a tick transaction, \
-                            but this is not the first transaction of this account",
-                            lt,
-                            account_addr
-                        )
-                    }
-                    if lt != base.info.start_lt() + 1 {
-                        reject_query!(
-                            "transaction {} of account {:x} is a tick transaction, but its logical \
-                            start time differs from block's start time {} by more than one",
-                            lt,
-                            account_addr,
-                            base.info.start_lt()
-                        )
-                    }
-                    if !acc_tick_tock.tick {
-                        reject_query!(
-                            "transaction {} of account {:x} is a tick transaction, \
-                            but this account has not enabled tick transactions",
-                            lt,
-                            account_addr
-                        )
-                    }
-                } else {
-                    if !is_last {
-                        reject_query!(
-                            "transaction {} of account {:x} is a tock transaction, \
-                            but this is not the last transaction of this account",
-                            lt,
-                            account_addr
-                        )
-                    }
-                    if !acc_tick_tock.tock {
-                        reject_query!(
-                            "transaction {} of account {:x} is a tock transaction, \
-                            but this account has not enabled tock transactions",
-                            lt,
-                            account_addr
-                        )
-                    }
-                }
-            } else {
+            let refusal = TickTockPlace {
+                is_special: base.is_special_smartcontract(account_addr)?,
+                flags: account.get_tick_tock().cloned().unwrap_or_default(),
+                is_first,
+                is_last,
+                starts_block: lt == base.info.start_lt() + 1,
+            }
+            .refusal(info.tt.is_tock());
+            if let Some(reason) = refusal {
                 reject_query!(
-                    "transaction {} of account {:x} is a tick-tock transaction, \
-                    but this account is not listed as special",
+                    "transaction {} of account {:x} is a {} transaction, but {}",
                     lt,
-                    account_addr
+                    account_addr,
+                    if info.tt.is_tock() { "tock" } else { "tick" },
+                    reason
                 )
             }
         }

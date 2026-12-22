@@ -923,6 +923,13 @@ pub(crate) fn config_data_valid(config: &ConfigParams) -> Result<bool> {
     Ok(valid)
 }
 
+/// Whether the account, as it is now, gets a tick (or a tock): it is a contract that
+/// asks for one.
+fn owes_ticktock(account: &Account, tock: bool) -> bool {
+    account.is_active()
+        && account.get_tick_tock().is_some_and(|flags| if tock { flags.tock } else { flags.tick })
+}
+
 impl ExecutionManager {
     pub fn new(
         engine: Arc<dyn EngineOperations>,
@@ -1160,6 +1167,14 @@ impl ExecutionManager {
                     collated_block_descr,
                     shard_acc.account_id()
                 );
+
+                if let AsyncMessage::TickTock(tt) = &*new_msg {
+                    // The account may have ended, or begun, in this block.
+                    if !owes_ticktock(shard_acc.account(), tt.is_tock()) {
+                        wait_tr.respond(None);
+                        continue;
+                    }
+                }
 
                 let config = config.clone(); // TODO: use Arc
 
@@ -3676,8 +3691,11 @@ impl Collator {
     ) -> Result<()> {
         log::trace!("{}: create_ticktock_transactions", self.collated_block_descr);
         let fundamental_dict = collator_data.config.raw_config().fundamental_smc_addr()?;
+        let config_id = collator_data.config.raw_config().config_addr.clone();
+        let mut config_listed = false;
         for res in &fundamental_dict {
             let account_id = SliceData::load_bitstring(res?.0)?;
+            config_listed |= account_id == config_id;
             self.create_ticktock_transaction(
                 account_id,
                 tock,
@@ -3688,9 +3706,17 @@ impl Collator {
             .await?;
             self.check_stop_flag()?;
         }
-        let account_id = collator_data.config.raw_config().config_addr.clone();
-        self.create_ticktock_transaction(account_id, tock, prev_data, collator_data, exec_manager)
+        // The configuration contract is special, listed or not, and has its turn once.
+        if !config_listed {
+            self.create_ticktock_transaction(
+                config_id,
+                tock,
+                prev_data,
+                collator_data,
+                exec_manager,
+            )
             .await?;
+        }
         exec_manager.wait_transactions(collator_data).await?;
         Ok(())
     }
@@ -3710,13 +3736,15 @@ impl Collator {
         );
         CHECK!(self.shard.is_masterchain());
 
-        let account = prev_data
-            .account(&account_id)?
-            .ok_or_else(|| error!("Can't find account {:x}", account_id))?
-            .read_account()?;
-        let tick_tock = account.get_tick_tock().cloned().unwrap_or_default();
-
-        if (tick_tock.tock && tock) || (tick_tock.tick && !tock) {
+        // An account that this block has touched is judged by what it is when its turn
+        // comes, in its own job; any other one by the state before the block. An address
+        // of the list may have no account.
+        let has_turn = exec_manager.changed_accounts.contains_key(&account_id)
+            || match prev_data.account(&account_id)? {
+                Some(account) => owes_ticktock(&account.read_account()?, tock),
+                None => false,
+            };
+        if has_turn {
             let tt = TransactionTickTock::new(tock);
             // different accounts can produce messages with same LT which cause order violation
             let initiator_addr = MsgAddressInt::with_params(-1, account_id.clone())?;

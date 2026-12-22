@@ -736,3 +736,23 @@ fn d8_workchain_cannot_split_so_a_split_with_a_rotation_fails_closed() {
     ValidateQuery::check_shard_forecast(now, &announced, None, Some(&idle), Some(&splittable))
         .unwrap();
 }
+
+/// A tick or a tock is taken only of a special account that asks for it, the tick as the
+/// first transaction of the account and of the block, the tock as its last one.
+#[test]
+fn a_tick_or_a_tock_has_one_place() {
+    for case in 0..64u32 {
+        let bit = |n: u32| case >> n & 1 == 1;
+        let place = TickTockPlace {
+            is_special: bit(0),
+            flags: rtos_block::TickTock::with_values(bit(1), bit(2)),
+            is_first: bit(3),
+            is_last: bit(4),
+            starts_block: bit(5),
+        };
+        let tick = bit(0) && bit(1) && bit(3) && bit(5);
+        let tock = bit(0) && bit(2) && bit(4);
+        assert_eq!(place.refusal(false).is_none(), tick, "case {case}");
+        assert_eq!(place.refusal(true).is_none(), tock, "case {case}");
+    }
+}
