@@ -489,14 +489,21 @@ impl AccountStorageStat {
         // Match occurrences one at a time: set membership loses multiplicity and
         // leaves incorrect refcounts in the committed storage dictionary.
         let mut to_remove = self.roots.clone();
+        let mut to_add = StorageRoots::new();
         for root in &roots {
             if let Some(index) = to_remove.iter().position(|old| old == root) {
                 to_remove.remove(index);
             } else {
-                let depth = self.add_cell(root, &hint)?;
-                if most.is_some_and(|most| depth > most) {
-                    return Ok(false);
-                }
+                to_add.push(root.clone());
+            }
+        }
+        // By hash, as the reference does: a refusal ends the count, and what was read
+        // of the dictionary by then is all that the proof of a block has to hold.
+        to_add.sort_by(|a, b| a.repr_hash().cmp(b.repr_hash()));
+        for root in &to_add {
+            let depth = self.add_cell(root, &hint)?;
+            if most.is_some_and(|most| depth > most) {
+                return Ok(false);
             }
         }
         // Add first so shared descendants remain available throughout the update.

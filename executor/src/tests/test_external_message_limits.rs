@@ -8,10 +8,11 @@ use crate::{
     blockchain_config::BlockchainConfig, error::ExecutorError, ExecuteParams, TransactionExecutor,
 };
 use rtos_block::{
-    Account, AccountStatus, AnycastInfo, BuilderData, Cell, ConfigParam31, ConfigParam8,
-    ConfigParamEnum, CurrencyCollection, Deserializable, ExternalInboundMessageHeader,
-    GetRepresentationHash, IBitstring, MerkleProof, Message, MsgAddressInt, Serializable,
-    SizeLimitsConfig, SliceData, StateInit, TransactionDescr, MAX_MSG_MERKLE_DEPTH,
+    Account, AccountStatus, AnycastInfo, BuilderData, Cell, ComputeSkipReason, ConfigParam31,
+    ConfigParam8, ConfigParamEnum, CurrencyCollection, Deserializable,
+    ExternalInboundMessageHeader, GetRepresentationHash, IBitstring, InternalMessageHeader,
+    MerkleProof, Message, MsgAddressInt, Serializable, SizeLimitsConfig, SliceData, StateInit,
+    StorageStatDict, TrComputePhase, TransactionDescr, UInt256, UsageTree, MAX_MSG_MERKLE_DEPTH,
 };
 mod common;
 use common::create_config;
@@ -304,4 +305,131 @@ fn an_old_part_of_a_state_is_not_judged_again() {
     let code = "ACCEPT NEWC ENDC SETCODE RET";
     let kept = (Some((true, 0)), AccountStatus::AccStateActive, true);
     assert_eq!(replaces(code, &chain(40), &nested(3, &chain(30)), None), kept);
+}
+
+/// The state that comes with a message is held to the limit whether or not the
+/// account is there already.
+#[test]
+fn a_state_from_a_message_nests_proofs_to_a_limit() {
+    let source = MsgAddressInt::with_standart(None, 0, UInt256::from([7; 32]).into()).unwrap();
+    for (count, there) in [(2, false), (2, true), (3, false), (3, true)] {
+        let mut state = StateInit::default();
+        state.set_code(rtos_assembler::compile_code_to_cell("ACCEPT").unwrap());
+        state.set_data(nested(count, &cell(16, 1, &[])));
+        let hash = state.hash().unwrap();
+        let address = MsgAddressInt::with_standart(None, 0, hash.into()).unwrap();
+        let value = CurrencyCollection::with_coins(10_000_000_000u64);
+        let mut account = if there {
+            Account::uninit(address.clone(), value.clone(), 0, 100)
+        } else {
+            Account::default()
+        };
+        let mut header = InternalMessageHeader::with_addresses(source.clone(), address, value);
+        header.bounce = false;
+        let mut message = Message::with_int_header(header);
+        message.set_state_init(state);
+        let transaction = OrdinaryTransactionExecutor::new(config(None, Some(16)))
+            .execute_with_params(Some(message.serialize().unwrap()), &mut account, at_block())
+            .unwrap();
+        let TransactionDescr::Ordinary(description) = transaction.read_description().unwrap()
+        else {
+            panic!("an ordinary transaction");
+        };
+        let (status, skipped) = match count {
+            2 => (AccountStatus::AccStateActive, false),
+            _ => (AccountStatus::AccStateUninit, true),
+        };
+        assert_eq!(transaction.end_status, status, "{count} {there}");
+        let bad = matches!(&description.compute_ph, TrComputePhase::Skipped(phase)
+            if phase.reason == ComputeSkipReason::BadState);
+        assert_eq!(bad, skipped, "{count} {there}");
+    }
+}
+
+/// Code and data both change and one of them is nested too deep. The reference
+/// counts them by their hashes and ends at the one that is too deep, so a proof
+/// of the dictionary holds what was read up to there and no more. This node must
+/// manage with such a proof, and read as much for one of its own.
+#[test]
+fn new_parts_of_a_state_are_counted_by_their_hashes() {
+    let kept = tree(31, 32, 0);
+    let nest = "NEWC ENDC PUSHINT 3 PUSHCONT { DUP CDEPTH OVER HASHCU PUSHINT 3 NEWC STU 8 \
+                STU 256 STU 16 STREF TRUE ENDXC } REPEAT";
+    let deep = nested(3, &Cell::default());
+    let mut orders = [[0; 2]; 2];
+    for deep_code in [false, true] {
+        for salt in 0..12 {
+            let mut other = BuilderData::new();
+            other.append_u32(salt).unwrap();
+            other.checked_append_reference(kept.clone()).unwrap();
+            let other = other.into_cell().unwrap();
+            let (deep_to, other_to) =
+                if deep_code { ("SETCODE", "POP c4") } else { ("POP c4", "SETCODE") };
+            let code = format!(
+                "ACCEPT PUSHCTR c4 PUSHINT {salt} NEWC STU 32 STREF ENDC {other_to} \
+                 {nest} {deep_to} RET"
+            );
+            let mut state = StateInit::default();
+            state.set_code(rtos_assembler::compile_code_to_cell(&code).unwrap());
+            state.set_data(kept.clone());
+            let hash = state.hash().unwrap();
+            let address = MsgAddressInt::with_standart(None, 0, hash.into()).unwrap();
+            let balance = CurrencyCollection::with_coins(1_000_000_000_000u64);
+            let mut account = Account::active(address.clone(), balance, 0, 100, state, 26).unwrap();
+            account.prepare_storage_stat_for_transaction().unwrap();
+            let whole = account.finalize_storage_stat(16, 26).unwrap().unwrap();
+            let root = account.serialize().unwrap();
+            let run = |dictionary: Cell| {
+                let mut account = Account::construct_from_cell(root.clone()).unwrap();
+                account.import_storage_stat_dict(dictionary).unwrap();
+                let header =
+                    ExternalInboundMessageHeader { dst: address.clone(), ..Default::default() };
+                let message = Message::with_ext_in_header(header).serialize().unwrap();
+                let transaction = OrdinaryTransactionExecutor::new(config(None, Some(16)))
+                    .execute_with_params(Some(message), &mut account, at_block())
+                    .unwrap();
+                account.finalize_storage_stat(16, 26).unwrap();
+                let TransactionDescr::Ordinary(description) =
+                    transaction.read_description().unwrap()
+                else {
+                    panic!("an ordinary transaction");
+                };
+                description.action.map(|action| (action.success, action.result_code))
+            };
+            let proof_of = |usage: &UsageTree| {
+                let proof = MerkleProof::create_by_usage_tree(&whole, usage).unwrap();
+                proof.proof.virtualize(1)
+            };
+            let other_first = other.repr_hash() < deep.repr_hash();
+            orders[usize::from(deep_code)][usize::from(other_first)] += 1;
+
+            // What the reference reads: the old parts, then the new ones in order.
+            let usage = UsageTree::with_params(whole.clone(), true);
+            let read = StorageStatDict::with_hashmap(Some(usage.root_cell()));
+            for old in account.storage_roots() {
+                read.get(old.repr_hash()).unwrap();
+            }
+            if other_first {
+                read.get(other.repr_hash()).unwrap();
+                read.get(kept.repr_hash()).unwrap();
+            }
+            let mut below = deep.clone();
+            read.get(below.repr_hash()).unwrap();
+            while below.references_count() != 0 {
+                below = below.reference(0).unwrap();
+                read.get(below.repr_hash()).unwrap();
+            }
+            assert_eq!(run(proof_of(&usage)), Some((false, 50)), "{deep_code} {salt}");
+
+            // What this node reads must be enough for the reference.
+            let usage = UsageTree::with_params(whole.clone(), true);
+            assert_eq!(run(usage.root_cell()), Some((false, 50)));
+            let read = StorageStatDict::with_hashmap(Some(proof_of(&usage)));
+            assert!(read.get(deep.repr_hash()).is_ok(), "{deep_code} {salt}");
+            if other_first {
+                assert!(read.get(other.repr_hash()).is_ok(), "{deep_code} {salt}");
+            }
+        }
+    }
+    assert!(orders.iter().flatten().all(|&count| count > 0), "{orders:?}");
 }

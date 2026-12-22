@@ -1037,6 +1037,13 @@ impl Account {
         }
     }
 
+    /// Forgets what was counted of this state, so that all of it is new again.
+    pub fn forget_storage_stat(&mut self) {
+        if let Some(stuff) = self.stuff_mut() {
+            stuff.storage_stat.recount();
+        }
+    }
+
     /// The cells of this state, or `None` when a part of it that is new nests its
     /// proofs deeper than `most`. The account is then not to be used any more.
     /// There is nothing to count without an account.
