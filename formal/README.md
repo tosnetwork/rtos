@@ -22,7 +22,7 @@ directory ties this node to it.
   on its own earlier output, and must arrive at the same transactions and accounts. The field by
   field comparison of the rules and both nodes is `formal/transfer/replay.py` there.
 
-`SOURCE` names the commit of the reference repository that `vectors/` and `transfer/` are copied from;
+`SOURCE` names the commit of the reference repository that `vectors/`, `rules/` and `transfer/` are copied from;
 CI compares them.
 
 ## Run
@@ -46,8 +46,8 @@ a finalized slot is not skipped. `two_parents_can_be_ready` shows that a slot ca
 parents, so a node must not insist on the highest one.
 
 The settlement is proved piece by piece against the definitions the reference repository proves
-equal to its transfer rules (`settle_is_send`). The rule each piece is compared with is written by
-hand in `settlement_proofs.rs`; the table, which those definitions print, is the check on that. The
+equal to its transfer rules (`settle_is_send`). Lean prints those definitions into
+`rules/settlement.rs`, and each piece is compared with the printed rule. The
 one division, `affordable`, is replaced in the proof by any quotient of the right two numbers, so its
 body is held to the rule by the table only.
 

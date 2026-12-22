@@ -1,8 +1,11 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
-//! The settlement of a plain send, for every amount and price in its range.
+//! The settlement of a plain send, for every amount and price in its range:
+//! each function has a result and it is the rule that Lean printed into
+//! `../../rules/settlement.rs`. That those rules are the settlement of the
+//! transfer rules is the theorem `settle_is_printed` of the reference repository.
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use crate::settlement::*;
+use crate::{rules, settlement::*};
 
 fn prices() -> Prices {
     Prices { lump: kani::any(), bit: kani::any(), cell: kani::any(), first_frac: kani::any() }
@@ -32,21 +35,23 @@ fn any_quotient(funds: u128, each: u128) -> Option<u64> {
     Some(quotient)
 }
 
-/// The limit when the funds reach for it or cells are free; otherwise the
-/// quotient of the funds by the price of a cell, unchanged.
+/// The rule for every share, with the share asked for the right funds and price
+/// wherever the rule depends on it.
 #[kani::proof]
 #[kani::stub(crate::settlement::affordable, any_quotient)]
 #[kani::unwind(4)]
 fn allowance_is_the_rule() {
     let (p, r) = in_range_inputs();
-    let funds = if r.pay_fees { r.balance } else { r.balance.min(r.value) };
-    let (each, limit) = (u128::from(p.cell / 65536 / 4), u128::from(r.limit));
-    let got = allowance(&p, &r);
-    let [divided, by, quotient] = [0, 1, 2].map(|i| DIVIDED[i].load(Relaxed));
-    if each == 0 || limit * each <= funds {
-        assert!(got == r.limit && by == 0);
-    } else {
-        assert!(u128::from(divided) == funds && u128::from(by) == each && got == quotient);
+    let look = rules::look(p.cell.into());
+    let funds = rules::funds(r.pay_fees.into(), r.balance, r.value);
+    let got = u128::from(allowance(&p, &r));
+    let [divided, by, share] = [0, 1, 2].map(|i| u128::from(DIVIDED[i].load(Relaxed)));
+    let limit = r.limit.into();
+    assert!(u128::from(look_price(&p)) == look);
+    assert!(got == rules::allowed(look, limit, funds, share));
+    let other = kani::any();
+    if rules::allowed(look, limit, funds, other) != rules::allowed(look, limit, funds, share) {
+        assert!(divided == funds && by == look);
     }
 }
 
@@ -55,8 +60,8 @@ fn forward_fee_is_the_rule() {
     let (p, r) = in_range_inputs();
     let (cells, bits): (u64, u64) = (kani::any(), kani::any());
     kani::assume(cells <= r.limit && bits <= MAX_BITS);
-    let price = u128::from(p.bit) * u128::from(bits) + u128::from(p.cell) * u128::from(cells);
-    let rule = u128::from(p.lump) + (price + 65535) / 65536;
+    let rule =
+        rules::forward(p.lump.into(), p.bit.into(), p.cell.into(), cells.into(), bits.into());
     assert!(forward_fee(&p, cells, bits).map(u128::from) == Some(rule));
 }
 
@@ -64,21 +69,27 @@ fn forward_fee_is_the_rule() {
 fn first_part_is_the_rule() {
     let (p, _) = in_range_inputs();
     let fee: u64 = kani::any();
-    let mine = u128::from(fee) * u128::from(p.first_frac) / 65536;
-    assert!(first_part(&p, fee) == Some(mine) && mine <= u128::from(fee));
+    assert!(first_part(&p, fee) == Some(rules::first(p.first_frac.into(), fee.into())));
 }
 
-/// For every fee and first part the proofs above allow, and any fine.
+/// For any fine, fee and first part within the fee, as the theorem
+/// `first_within_fee` says it is.
 #[kani::proof]
 fn ending_is_the_rule() {
     let (_, r) = in_range_inputs();
     let (fee, mine, fine) = (u128::from(kani::any::<u64>()), kani::any(), kani::any());
-    kani::assume(mine <= fee);
-    let debit = if r.pay_fees { r.value + fee } else { r.value };
-    let rule = if (!r.pay_fees && r.value < fee) || r.balance < debit {
-        Trial::Refused { why: Refusal::Unpaid, fine }
-    } else {
-        Trial::Sent { debit, net: debit - fee, mine, rest: fee - mine, reserve: fine }
+    let (allowed, cells): (u64, u64) = (kani::any(), kani::any());
+    kani::assume(mine <= fee && cells <= allowed);
+    let debit = rules::debit(r.pay_fees.into(), r.value, fee);
+    let rule = match rules::verdict(allowed.into(), cells.into(), r.balance, debit, fee) {
+        0 => {
+            let (net, rest) = (rules::left(debit, fee), rules::left(fee, mine));
+            Trial::Sent { debit, net, mine, rest, reserve: fine }
+        }
+        verdict => {
+            assert!(verdict == 2);
+            Trial::Refused { why: Refusal::Unpaid, fine }
+        }
     };
     assert!(settle_fee(&r, fee, mine, fine) == Some(rule));
 }
@@ -112,10 +123,11 @@ fn settle_joins_the_pieces() {
     let (allowed, cells, bits): (u64, u64, u64) = (kani::any(), kani::any(), kani::any());
     kani::assume(allowed <= r.limit && bits <= MAX_BITS);
     let got = settle(&p, &r, allowed, cells, bits);
-    let read = if cells < allowed { cells } else { allowed };
-    let fine = u128::from(p.cell / 65536 / 4 * read);
+    let fine = rules::fine(look_price(&p).into(), allowed.into(), cells.into());
+    let stopped = allowed < cells;
+    assert!(stopped == (rules::verdict(allowed.into(), cells.into(), r.balance, 0, 0) == 1));
     let [asked_cells, asked_bits, fee] = [0, 1, 2].map(|i| FEE[i].load(Relaxed));
-    if allowed < cells {
+    if stopped {
         assert!(got == Some(Trial::Refused { why: Refusal::Unread, fine }));
     } else {
         assert!(asked_cells == cells && asked_bits == bits);
