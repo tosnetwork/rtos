@@ -1,8 +1,9 @@
 # Formal verification
 
 The protocol is proved in the reference node's repository (`formal/lean` there): with less than one
-third of the weight Byzantine, two finalized candidates are always on one chain, for any committee
-and any schedule. This directory ties this node to that proof.
+third of the weight Byzantine, two finalized candidates of one session are always on one chain, for
+any committee and any schedule. Handing over to the next committee is not in that proof. This
+directory ties this node to it.
 
 - `kani/` checks the production source files of three rules, included by path and not copied:
   `block/src/quorum.rs`, `rtos/simplex/src/decision_rule.rs` and `rtos/simplex/src/parent_rule.rs`.

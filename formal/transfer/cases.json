@@ -42,6 +42,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -55,6 +56,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -97,6 +99,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -110,6 +113,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -152,6 +156,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -165,6 +170,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -207,6 +213,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -220,6 +227,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -260,6 +268,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -273,6 +282,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -313,6 +323,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -326,6 +337,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -365,6 +377,7 @@
      "phases": "done 0, action 0 ignored",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -404,6 +417,7 @@
      "phases": "done 0, action 0 ignored",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -443,6 +457,7 @@
      "phases": "done 0, action 37 no_funds, aborted",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 0
     }
    ]
@@ -482,6 +497,7 @@
      "phases": "done 0, action 37 no_funds, aborted",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 0
     }
    ]
@@ -524,6 +540,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -540,6 +557,7 @@
       0,
       0
      ],
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -553,6 +571,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -595,6 +614,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -611,6 +631,7 @@
       0,
       0
      ],
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -624,6 +645,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -666,6 +688,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -682,6 +705,7 @@
       0,
       0
      ],
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -695,6 +719,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -737,6 +762,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -753,6 +779,7 @@
       0,
       0
      ],
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -766,6 +793,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -808,6 +836,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -824,6 +853,7 @@
       0,
       0
      ],
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -837,6 +867,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -879,6 +910,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -895,6 +927,7 @@
       0,
       0
      ],
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -908,6 +941,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -950,6 +984,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -963,6 +998,7 @@
      "phases": "failed 9, aborted",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1005,6 +1041,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1018,6 +1055,7 @@
      "phases": "failed 9, aborted",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1060,6 +1098,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1073,6 +1112,7 @@
      "phases": "skipped no_state, aborted",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1115,6 +1155,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1128,6 +1169,7 @@
      "phases": "skipped no_state, aborted",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1170,6 +1212,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1186,6 +1229,7 @@
       0,
       0
      ],
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1228,6 +1272,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1244,6 +1289,7 @@
       0,
       0
      ],
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1286,6 +1332,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1302,6 +1349,7 @@
       0,
       0
      ],
+     "owed": 1048,
      "seqno": 1
     },
     {
@@ -1315,6 +1363,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1357,6 +1406,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1373,6 +1423,7 @@
       0,
       0
      ],
+     "owed": 4279375,
      "seqno": 1
     },
     {
@@ -1386,6 +1437,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1428,6 +1480,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1441,6 +1494,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1483,6 +1537,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1496,6 +1551,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1538,6 +1594,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1551,6 +1608,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1593,6 +1651,7 @@
       96
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1606,6 +1665,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1645,6 +1705,7 @@
      "phases": "done 0, action 0 ignored",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1684,6 +1745,7 @@
      "phases": "done 0, action 0 ignored",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1723,6 +1785,7 @@
      "phases": "done 0, action 40 no_funds, aborted",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 0
     }
    ]
@@ -1762,6 +1825,7 @@
      "phases": "done 0, action 40 no_funds, aborted",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 0
     }
    ]
@@ -1804,6 +1868,7 @@
       224
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1817,6 +1882,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1859,6 +1925,7 @@
       224
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1872,6 +1939,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1914,6 +1982,7 @@
       224
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1927,6 +1996,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -1969,6 +2039,7 @@
       224
      ],
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     },
     {
@@ -1982,6 +2053,7 @@
      "phases": "done 0, action 0 none",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 1
     }
    ]
@@ -2021,6 +2093,7 @@
      "phases": "done 0, action 40 no_funds, aborted",
      "sent_size": null,
      "bounce_size": null,
+     "owed": 0,
      "seqno": 0
     }
    ]
@@ -2060,6 +2133,7 @@
      "phases": "refused 33",
      "sent_size": null,
      "bounce_size": null,
+     "owed": null,
      "seqno": 0
     }
    ]
@@ -2099,6 +2173,7 @@
      "phases": "refused 33",
      "sent_size": null,
      "bounce_size": null,
+     "owed": null,
      "seqno": 0
     }
    ]
@@ -2138,6 +2213,7 @@
      "phases": "refused 0",
      "sent_size": null,
      "bounce_size": null,
+     "owed": null,
      "seqno": null
     }
    ]
@@ -2177,6 +2253,7 @@
      "phases": "refused 0",
      "sent_size": null,
      "bounce_size": null,
+     "owed": null,
      "seqno": null
     }
    ]
@@ -2216,6 +2293,7 @@
      "phases": "refused import",
      "sent_size": null,
      "bounce_size": null,
+     "owed": null,
      "seqno": 0
     }
    ]
@@ -2255,6 +2333,7 @@
      "phases": "refused import",
      "sent_size": null,
      "bounce_size": null,
+     "owed": null,
      "seqno": 0
     }
    ]
