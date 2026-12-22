@@ -78,6 +78,11 @@ fn an_overflow_gives_no_result() {
     let high = Prices { lump: u64::MAX, bit: u64::MAX, cell: u64::MAX, first_frac: 1 << 16 };
     let request = Request { balance: u128::MAX, value: u128::MAX, pay_fees: true, limit: u64::MAX };
     assert_eq!(forward_fee(&high, u64::MAX, u64::MAX), None);
+    // The price is 2^128 and then one less: the sum wraps to nothing, or its
+    // rounding does.
+    let wraps = Prices { lump: 5, cell: 145295143558111, ..high };
+    assert_eq!(forward_fee(&wraps, 253921, u64::MAX), None);
+    assert_eq!(forward_fee(&Prices { lump: 5, ..high }, 2, u64::MAX), None);
     let flat = Prices { bit: 0, cell: 0, ..high };
     assert_eq!(forward_fee(&flat, 0, 0), Some(u64::MAX));
     assert_eq!(forward_fee(&Prices { bit: 1, ..flat }, 0, 1), None);
