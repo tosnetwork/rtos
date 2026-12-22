@@ -220,7 +220,7 @@ pub(crate) const ROUND_DEBUG_PERIOD: Duration = Duration::from_secs(15);
 
 /// Maximum history slots to keep in candidate/certificate caches
 /// Old entries are cleaned up when slot is finalized
-const MAX_HISTORY_SLOTS: u32 = 1024;
+pub(crate) const MAX_HISTORY_SLOTS: u32 = 1024;
 
 /// Polling cadence for the SXMAIN pending-async-DB-results registry.
 ///
