@@ -137,7 +137,7 @@ covers the initial layout and all four retries, with unwinding assertions on.
 
 The proof starts at `plain_send::apply` after validation. It models native
 accessors, numeric fee totals (absent and zero coincide), 120-bit Coins,
-56-bit size fields, and a successful round trip of message fields with
+48-bit size fields (VarUInteger 7), and a successful round trip of message fields with
 the chosen layout on retry. Traversal supplies arbitrary u64 counts and
 u32 depth. Root length ranges from 0 to 1023 bits. The allowance and
 end_reading stubs separate this proof from the arithmetic in formal/kani.

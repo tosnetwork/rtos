@@ -67,7 +67,7 @@ impl Size {
     fn add_bits_and_cells(&mut self, bits: u64, cells: u64) {
         self.bits += bits;
         self.cells += cells;
-        assert!(self.bits < 1 << 56 && self.cells < 1 << 56);
+        assert!(self.bits < 1 << 48 && self.cells < 1 << 48);
     }
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
