@@ -1575,8 +1575,9 @@ fn check_rewrite_dest_addr(
     }
 }
 
-// Size accounting of outbound and inbound external messages is bounded by cells, but must retain the
-// first over-limit cell and count exotic payload bytes without resolving them.
+// Size accounting of outbound and inbound external messages is bounded by cells,
+// but must retain the first over-limit cell and count exotic payload bytes
+// without resolving them.
 // This is distinct from account-state statistics and VM SENDMSG load charging.
 pub(crate) struct ActionMessageStorage {
     cells: u64,
@@ -2249,8 +2250,10 @@ fn change_library_action_handler(
         return Ok(RESULT_CODE_LIB_BAD_CELL);
     }
     let mut sstat = StorageUsageCalc::with_limits(0, 0);
-    let max_merkle_depth = sstat.append_cell(&code, true, &mut 0)? as u8;
-    if sstat.cells() > limits.max_library_cells as u64 || max_merkle_depth > MAX_MERKLE_DEPTH {
+    let max_merkle_depth = sstat.append_cell(&code, true, &mut 0)?;
+    if sstat.cells() > limits.max_library_cells as u64
+        || max_merkle_depth > u32::from(MAX_MERKLE_DEPTH)
+    {
         return Ok(RESULT_CODE_LIB_EXCEEDED_LIMITS);
     }
     let key = hash.write_to_bitstring()?;
