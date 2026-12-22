@@ -970,6 +970,13 @@ impl EngineOperations for BootstrapTestEngine {
     ) -> rtos_block::Result<()> {
         Ok(())
     }
+    // These tests follow sessions, not blocks: a collated block goes nowhere.
+    async fn store_block(
+        &self,
+        _block: &crate::block::BlockStuff,
+    ) -> rtos_block::Result<crate::internal_db::BlockResult> {
+        Err(crate::error::UnsupportedEngineOperation("store_block").into())
+    }
     fn test_bundles_config(&self) -> &crate::config::CollatorTestBundlesGeneralConfig {
         static CONFIG: std::sync::OnceLock<crate::config::CollatorTestBundlesGeneralConfig> =
             std::sync::OnceLock::new();
