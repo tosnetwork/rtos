@@ -56,6 +56,9 @@ The composition proof records the price schedule and fee passed to the split and
 first part through the full fee. The reading proof uses independent high and low words for each
 trial amount. From a clean commit run `formal/check-settlement-controls.sh` to check that the
 proofs reject a split capped at half and a zero debit changed to one.
+The formal workflow also runs these controls. The temporary archive includes all
+top-level Rust modules in executor/src so the proof crate can load its sibling
+modules. Both expected assertions must fail. A compilation error fails the job.
 
 ## What is not checked
 

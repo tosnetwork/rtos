@@ -37,6 +37,9 @@ jobs:
           echo "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3  $RUNNER_TEMP/kani.tar.gz" | sha256sum --check --strict
           cargo kani setup --use-local-bundle "$RUNNER_TEMP/kani.tar.gz"
 
+      - name: Require both settlement controls to reach the expected assertions
+        run: bash formal/check-settlement-controls.sh
+
       - name: Check the consensus rules and the settlement of a send
         working-directory: formal/kani
         run: |

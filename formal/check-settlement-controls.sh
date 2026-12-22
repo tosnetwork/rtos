@@ -5,9 +5,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-git diff --quiet HEAD -- formal/kani formal/rules executor/src/settlement.rs
-git archive HEAD formal/kani formal/rules executor/src/settlement.rs \
-  block/src/quorum.rs rtos/simplex/src/{decision_rule,parent_rule}.rs | tar -xf - -C "$tmp"
+# Include the sibling modules used by the adapter and field proofs when present.
+inputs=(formal/kani formal/rules ':(glob)executor/src/*.rs'
+        block/src/quorum.rs rtos/simplex/src/{decision_rule,parent_rule}.rs)
+git diff --quiet HEAD -- "${inputs[@]}"
+git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
 cd "$tmp"
 python3 - <<'PY'
 from pathlib import Path
