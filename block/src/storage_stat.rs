@@ -126,6 +126,9 @@ pub struct AccountStorageStat {
     // is 0 → filtered from the multiset, never serialized (`write_to` rejects `None`). Applies only
     // with a non-empty (proof) dict; otherwise the stat is rebuilt from scratch and the hint is off.
     loaded: Option<Arc<CellHashSet>>,
+    // A new account in the place of a deleted one is in its first transaction: its
+    // state is a change, also when it is the state that was deleted.
+    renewed: bool,
 }
 
 impl std::fmt::Debug for AccountStorageStat {
@@ -163,6 +166,7 @@ impl AccountStorageStat {
             dict_updated: false,
             seeded_usage: None,
             loaded: None,
+            renewed: false,
         }
     }
 
@@ -205,6 +209,7 @@ impl AccountStorageStat {
             dict_updated: true,
             seeded_usage: None,
             loaded: None,
+            renewed: false,
         }
     }
 
@@ -231,6 +236,7 @@ impl AccountStorageStat {
             dict_updated: false,
             seeded_usage: None,
             loaded: None,
+            renewed: false,
         })
     }
 
@@ -385,6 +391,7 @@ impl AccountStorageStat {
         storage: &AccountStorage,
         used: &StorageUsed,
     ) -> Result<()> {
+        self.renewed = false;
         self.seeded_usage = Some(SeededStorageUsage {
             roots: Self::get_roots(storage.state_init()),
             extra_currency_root: storage.balance().other.root().cloned(),
@@ -429,7 +436,7 @@ impl AccountStorageStat {
             // These totals were read with the account and never counted.
             self.recount();
         }
-        self.read_root_counts();
+        self.renewed = true;
         self
     }
 
@@ -484,7 +491,7 @@ impl AccountStorageStat {
         // hint applies only with a (proof) dict; empty dict → rebuilt from scratch, count everything.
         // The reference reads the counts of the old roots also when nothing was loaded, and for a
         // state that is given up.
-        let hint = if roots != self.roots && !self.dict.is_empty() {
+        let hint = if (roots != self.roots || self.renewed) && !self.dict.is_empty() {
             self.hint(&loaded.unwrap_or_default())
         } else {
             Default::default()
