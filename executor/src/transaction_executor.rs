@@ -326,12 +326,14 @@ pub trait TransactionExecutor {
             }
             let need_freeze = acc.is_active()
                 && fee > self.config().get_gas_config(is_masterchain).freeze_due_limit;
-            let need_delete = (acc.is_uninit() || acc.is_frozen())
+            // An account that is not there counts as one without a state.
+            let need_delete = !acc.is_active()
                 && acc_balance.other.is_empty()
                 && fee > self.config().get_gas_config(is_masterchain).delete_due_limit;
             if need_delete {
                 log::debug!(target: "executor", "due payment {} have to delete", fee);
                 tr.total_fees_mut().add(acc_balance)?;
+                acc.set_due_payment(Some(fee));
                 acc.delete();
                 acc_balance.other = Default::default();
                 Ok(TrStoragePhase::with_params(
@@ -420,15 +422,6 @@ pub trait TransactionExecutor {
         let is_external = if let Some(msg) = msg {
             if let Some(int_header) = msg.int_header() {
                 log::debug!(target: "executor", "msg internal, bounce: {}", int_header.bounce);
-                if acc.is_none() && was_deleted_or_frozen {
-                    log::debug!(target: "executor", "account was deleted, skip computing phase");
-                    let reason = if msg.state_init().is_none() {
-                        ComputeSkipReason::NoState
-                    } else {
-                        ComputeSkipReason::BadState
-                    };
-                    return Ok((TrComputePhase::skipped(reason), None, None));
-                }
                 false
             } else {
                 log::debug!(target: "executor", "msg external");
@@ -470,6 +463,17 @@ pub trait TransactionExecutor {
         if gas.get_gas_limit() == 0 && gas.get_gas_credit() == 0 {
             log::debug!(target: "executor", "skip computing phase no gas");
             return Ok((TrComputePhase::skipped(ComputeSkipReason::NoGas), None, None));
+        }
+        if acc.is_none() && was_deleted_or_frozen {
+            if let Some(msg) = msg.filter(|_| !is_external) {
+                log::debug!(target: "executor", "account was deleted, skip computing phase");
+                let reason = if msg.state_init().is_none() {
+                    ComputeSkipReason::NoState
+                } else {
+                    ComputeSkipReason::BadState
+                };
+                return Ok((TrComputePhase::skipped(reason), None, None));
+            }
         }
 
         let use_msg_state = !acc.is_active();
