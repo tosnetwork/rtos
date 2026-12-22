@@ -2435,16 +2435,16 @@ impl<'a> BocReader<'a> {
         let first_byte = src.read_byte()?;
         let index_included;
         let mut has_crc = false;
-        let ref_size;
+        // The native reader takes the low three bits for every magic.
+        // Only the generic header assigns flags to the upper bits.
+        let ref_size = (first_byte & 7) as usize;
         let mut has_cache_bits = false;
 
         match magic {
             BOC_INDEXED_TAG => {
-                ref_size = first_byte as usize;
                 index_included = true;
             }
             BOC_INDEXED_CRC32_TAG => {
-                ref_size = first_byte as usize;
                 index_included = true;
                 has_crc = true;
             }
@@ -2452,9 +2452,6 @@ impl<'a> BocReader<'a> {
                 index_included = first_byte & 0b1000_0000 != 0;
                 has_crc = first_byte & 0b0100_0000 != 0;
                 has_cache_bits = first_byte & 0b0010_0000 != 0;
-                // The two flag bits after the cache-bits flag are reserved;
-                // the native reader ignores them, and so does this one.
-                ref_size = (first_byte & 0b0000_0111) as usize;
             }
             _ => fail!("unknown BOC_TAG: {}", magic),
         };
