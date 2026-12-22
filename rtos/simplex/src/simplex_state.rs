@@ -60,6 +60,7 @@ use crate::{
     misbehavior::{
         ConflictReason, ConflictingVoteType, MisbehaviorProof, VoteDescriptor, VoteResult,
     },
+    parent_rule::{self, CertifiedSlots, ParentStatus},
     session_description::SessionDescription,
     RawVoteData, ValidatorWeight,
 };
@@ -982,6 +983,12 @@ pub(crate) struct SimplexState {
     /// First non-finalized slot
     first_non_finalized_slot: SlotIndex,
 
+    /// Candidate of the slot before `first_non_finalized_slot` (C++ `last_finalized_block_`)
+    last_finalized: Option<(SlotIndex, UInt256)>,
+
+    /// Latest finalization certificate (C++ `last_final_cert_`)
+    last_final_certificate: Option<FinalCertPtr>,
+
     /// Slots with pending blocks (min-heap by slot number)
     pending_slots: BinaryHeap<PendingSlot>,
 
@@ -1151,6 +1158,8 @@ impl SimplexState {
             leader_window_offset: WindowIndex(0),
             current_leader_window_idx: WindowIndex(0),
             first_non_finalized_slot: SlotIndex(0),
+            last_finalized: None,
+            last_final_certificate: None,
             pending_slots: BinaryHeap::new(),
             slot_votes: HashMap::new(),
             num_validators,
@@ -1243,24 +1252,24 @@ impl SimplexState {
     ///
     /// On restart, this is used to rebuild the Receiver `last_final_cert` cache.
     pub fn get_last_finalize_certificate(&self) -> Option<(SlotIndex, FinalCertPtr)> {
-        let mut best: Option<(SlotIndex, FinalCertPtr)> = None;
+        self.last_final_certificate.as_ref().map(|cert| (cert.vote.slot, cert.clone()))
+    }
 
-        for (&slot, sv) in &self.slot_votes {
-            let Some(cert) = sv.finalize_certificate.clone() else {
-                continue;
-            };
-
-            match &best {
-                None => best = Some((slot, cert)),
-                Some((best_slot, _)) => {
-                    if slot > *best_slot {
-                        best = Some((slot, cert));
-                    }
-                }
-            }
+    /// Record the candidate of a new finalized boundary.
+    ///
+    /// Kept apart from the per-slot votes: those are dropped with their slot,
+    /// while children of this candidate stay valid until the next one is final.
+    fn note_finalized(&mut self, slot: SlotIndex, block_hash: &UInt256) {
+        if self.last_finalized.as_ref().map_or(true, |(last, _)| *last < slot) {
+            self.last_finalized = Some((slot, block_hash.clone()));
         }
+    }
 
-        best
+    fn note_final_certificate(&mut self, certificate: &FinalCertPtr) {
+        let slot = certificate.vote.slot;
+        if self.last_final_certificate.as_ref().map_or(true, |last| last.vote.slot < slot) {
+            self.last_final_certificate = Some(certificate.clone());
+        }
     }
 
     /// Find the latest notarized candidate at or before `up_to_slot`.
@@ -1362,6 +1371,39 @@ impl SimplexState {
 
         self.get_slot_ref(desc, slot)
             .and_then(|s| s.observed_notar_certificate.as_ref().map(|c| c.hash.clone()))
+    }
+
+    /// Whether the certificates held make `parent` a ready parent for a
+    /// candidate `hash` in `slot`.
+    pub(crate) fn parent_status(
+        &self,
+        desc: &SessionDescription,
+        slot: SlotIndex,
+        hash: &UInt256,
+        parent: Option<(SlotIndex, &UInt256)>,
+    ) -> ParentStatus<UInt256> {
+        struct Held<'a>(&'a SimplexState, &'a SessionDescription);
+        impl CertifiedSlots for Held<'_> {
+            type Hash = UInt256;
+            fn first_non_finalized(&self) -> u32 {
+                self.0.first_non_finalized_slot.value()
+            }
+            fn last_finalized(&self) -> Option<(u32, UInt256)> {
+                self.0.last_finalized.as_ref().map(|(slot, hash)| (slot.value(), hash.clone()))
+            }
+            fn notarized(&self, slot: u32) -> Option<UInt256> {
+                self.0.get_notarized_block_hash(self.1, SlotIndex::new(slot))
+            }
+            fn skipped(&self, slot: u32) -> bool {
+                self.0.has_skip_certificate_for_slot(self.1, SlotIndex::new(slot))
+            }
+        }
+        parent_rule::parent_status(
+            &Held(self, desc),
+            slot.value(),
+            hash,
+            parent.map(|(slot, hash)| (slot.value(), hash)),
+        )
     }
 
     /// Check if a slot has a notarized block (observed notarization certificate)
@@ -1583,6 +1625,10 @@ impl SimplexState {
     ) -> std::result::Result<bool, CertificateStoreError> {
         let first_non_finalized_slot = self.first_non_finalized_slot;
         if slot < first_non_finalized_slot {
+            // Startup restores the boundary before the certificate that made it.
+            if self.last_finalized.as_ref().is_some_and(|(s, h)| *s == slot && h == block_hash) {
+                self.note_final_certificate(&certificate);
+            }
             log::trace!(
                 "SimplexState::set_finalize_certificate: \
                 slot={slot} < first_non_finalized={first_non_finalized_slot} - ignoring like C++"
@@ -1724,8 +1770,10 @@ impl SimplexState {
         );
 
         // Update finalized boundary (C++ notify_finalized/handle_certificate parity).
+        self.note_final_certificate(&certificate);
         let next_slot = SlotIndex::new(slot.value() + 1);
         if next_slot > self.first_non_finalized_slot {
+            self.note_finalized(slot, block_hash);
             self.first_non_finalized_slot = next_slot;
             self.prune_skip_intervals_before(self.first_non_finalized_slot);
         }
@@ -3324,6 +3372,8 @@ impl SimplexState {
                     // If not found, block_id will be None (can happen in tests or edge cases)
                     let block_id = self.candidate_ids.get(block).map(|c| c.block.clone());
 
+                    self.note_final_certificate(&certificate);
+
                     // Emit BlockFinalized first (for commit logic)
                     self.push_event_back(SimplexEvent::BlockFinalized(BlockFinalizedEvent {
                         slot: slot_id,
@@ -3354,6 +3404,7 @@ impl SimplexState {
                             slot_id,
                             slot_id + 1
                         );
+                        self.note_finalized(slot_id, block);
                         self.first_non_finalized_slot = slot_id + 1;
                         self.prune_skip_intervals_before(self.first_non_finalized_slot);
                     }
@@ -3939,22 +3990,15 @@ impl SimplexState {
             }
         }
 
-        // Check can_vote_notar
-        let expected_base = self.get_slot_available_base(desc, slot);
-        let (base_known, expected_parent): (bool, CandidateParent) = match expected_base {
-            Some(parent) => (true, parent),
-            None => (false, None),
-        };
-
-        let candidate_parent: CandidateParent = parent.cloned();
-        let can_vote_notar = base_known && expected_parent == candidate_parent;
+        // Any ready parent will do, not only the highest base: a slot that is both
+        // notarized and skipped leaves a lower parent ready too.
+        let parent_status =
+            self.parent_status(desc, slot, block_hash, parent.map(|p| (p.slot, &p.hash)));
+        let can_vote_notar = parent_status == ParentStatus::Ready;
 
         log::trace!(
-            "SimplexState::try_notar: ({window_idx}/{slot}) canonical parent check: \
-            base_known={base_known} expected_base={} candidate_parent={} matches={}",
-            Self::format_parent(expected_parent.as_ref()),
+            "SimplexState::try_notar: ({window_idx}/{slot}) parent={} status={parent_status:?}",
             Self::format_parent(parent),
-            can_vote_notar
         );
 
         // The second C++ `may_vote` check, after validation and storage: the
@@ -5519,6 +5563,12 @@ impl SimplexState {
             );
             self.first_non_progressed_slot = self.first_non_finalized_slot;
         }
+    }
+
+    /// Restore the finalized boundary from the last finalized candidate on disk.
+    pub(crate) fn restore_finalized_boundary(&mut self, slot: SlotIndex, block_hash: &UInt256) {
+        self.note_finalized(slot, block_hash);
+        self.set_first_non_finalized_slot(slot + 1);
     }
 
     /// Set first non-finalized slot from bootstrap data and prune old windows

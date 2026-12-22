@@ -1113,22 +1113,19 @@ impl SessionStartupRecoveryProcessor {
         backend: &mut dyn StartupRecoveryBackend,
         finalized_blocks: &[FinalizedBlockRecord],
     ) -> Result<()> {
-        if finalized_blocks.is_empty() {
+        let Some(last) = finalized_blocks.iter().map(|b| &b.candidate_id).max_by_key(|c| c.slot)
+        else {
             return Ok(());
-        }
+        };
 
-        let max_slot =
-            finalized_blocks.iter().map(|b| b.candidate_id.slot).max().unwrap_or(SlotIndex(0));
-
-        let first_non_finalized = max_slot + 1;
-        self.recovery_set_first_non_finalized_slot(backend, first_non_finalized);
+        self.recovery_restore_finalized_boundary(backend, last);
 
         log::info!(
             target: LOG_TARGET,
             "Session {}: set first_non_finalized_slot={} (max finalized={})",
             self.session_id.to_hex_string(),
-            first_non_finalized.value(),
-            max_slot.value()
+            (last.slot + 1).value(),
+            last.slot.value()
         );
 
         Ok(())
@@ -1627,17 +1624,17 @@ impl SessionStartupRecoveryProcessor {
         backend.simplex_state_mut().begin_startup_replay();
     }
 
-    fn recovery_set_first_non_finalized_slot(
+    fn recovery_restore_finalized_boundary(
         &self,
         backend: &mut dyn StartupRecoveryBackend,
-        slot: SlotIndex,
+        last: &RawCandidateId,
     ) {
         log::trace!(
-            "Session {}: recovery_set_first_non_finalized_slot({})",
+            "Session {}: recovery_restore_finalized_boundary({})",
             self.session_id.to_hex_string(),
-            slot.value()
+            last.slot.value()
         );
-        backend.simplex_state_mut().set_first_non_finalized_slot(slot);
+        backend.simplex_state_mut().restore_finalized_boundary(last.slot, &last.hash);
         backend.simplex_state_mut().jump_progress_cursor_to_finalized_boundary();
         let (begin, _) = backend.simplex_state().get_tracked_slots_interval();
         let progress = backend.simplex_state().get_first_non_progressed_slot().value().max(begin);

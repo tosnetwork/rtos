@@ -1,0 +1,13 @@
+[package]
+name = 'consensus-proofs'
+version = '0.1.0'
+edition = '2021'
+license = 'GPL-3.0'
+description = 'Bounded proofs over the production sources of the consensus rules'
+publish = false
+
+# Its own workspace: it is built by the verifier, with the verifier's toolchain.
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = 'warn', check-cfg = ['cfg(kani)'] }

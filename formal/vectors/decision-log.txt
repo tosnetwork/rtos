@@ -1,0 +1,2800 @@
+NA : new
+NB : new
+NC : new
+FA : new
+FB : new
+FC : new
+S : new
+NA NA : new same
+NA NB : new conflict
+NA NC : new conflict
+NA FA : new new
+NA FB : new conflict
+NA FC : new conflict
+NA S : new new
+NB NA : new conflict
+NB NB : new same
+NB NC : new conflict
+NB FA : new conflict
+NB FB : new new
+NB FC : new conflict
+NB S : new new
+NC NA : new conflict
+NC NB : new conflict
+NC NC : new same
+NC FA : new conflict
+NC FB : new conflict
+NC FC : new new
+NC S : new new
+FA NA : new new
+FA NB : new conflict
+FA NC : new conflict
+FA FA : new same
+FA FB : new conflict
+FA FC : new conflict
+FA S : new conflict
+FB NA : new conflict
+FB NB : new new
+FB NC : new conflict
+FB FA : new conflict
+FB FB : new same
+FB FC : new conflict
+FB S : new conflict
+FC NA : new conflict
+FC NB : new conflict
+FC NC : new new
+FC FA : new conflict
+FC FB : new conflict
+FC FC : new same
+FC S : new conflict
+S NA : new new
+S NB : new new
+S NC : new new
+S FA : new conflict
+S FB : new conflict
+S FC : new conflict
+S S : new same
+NA NA NA : new same same
+NA NA NB : new same conflict
+NA NA NC : new same conflict
+NA NA FA : new same new
+NA NA FB : new same conflict
+NA NA FC : new same conflict
+NA NA S : new same new
+NA NB NA : new conflict same
+NA NB NB : new conflict conflict
+NA NB NC : new conflict conflict
+NA NB FA : new conflict new
+NA NB FB : new conflict conflict
+NA NB FC : new conflict conflict
+NA NB S : new conflict new
+NA NC NA : new conflict same
+NA NC NB : new conflict conflict
+NA NC NC : new conflict conflict
+NA NC FA : new conflict new
+NA NC FB : new conflict conflict
+NA NC FC : new conflict conflict
+NA NC S : new conflict new
+NA FA NA : new new same
+NA FA NB : new new conflict
+NA FA NC : new new conflict
+NA FA FA : new new same
+NA FA FB : new new conflict
+NA FA FC : new new conflict
+NA FA S : new new conflict
+NA FB NA : new conflict same
+NA FB NB : new conflict conflict
+NA FB NC : new conflict conflict
+NA FB FA : new conflict new
+NA FB FB : new conflict conflict
+NA FB FC : new conflict conflict
+NA FB S : new conflict new
+NA FC NA : new conflict same
+NA FC NB : new conflict conflict
+NA FC NC : new conflict conflict
+NA FC FA : new conflict new
+NA FC FB : new conflict conflict
+NA FC FC : new conflict conflict
+NA FC S : new conflict new
+NA S NA : new new same
+NA S NB : new new conflict
+NA S NC : new new conflict
+NA S FA : new new conflict
+NA S FB : new new conflict
+NA S FC : new new conflict
+NA S S : new new same
+NB NA NA : new conflict conflict
+NB NA NB : new conflict same
+NB NA NC : new conflict conflict
+NB NA FA : new conflict conflict
+NB NA FB : new conflict new
+NB NA FC : new conflict conflict
+NB NA S : new conflict new
+NB NB NA : new same conflict
+NB NB NB : new same same
+NB NB NC : new same conflict
+NB NB FA : new same conflict
+NB NB FB : new same new
+NB NB FC : new same conflict
+NB NB S : new same new
+NB NC NA : new conflict conflict
+NB NC NB : new conflict same
+NB NC NC : new conflict conflict
+NB NC FA : new conflict conflict
+NB NC FB : new conflict new
+NB NC FC : new conflict conflict
+NB NC S : new conflict new
+NB FA NA : new conflict conflict
+NB FA NB : new conflict same
+NB FA NC : new conflict conflict
+NB FA FA : new conflict conflict
+NB FA FB : new conflict new
+NB FA FC : new conflict conflict
+NB FA S : new conflict new
+NB FB NA : new new conflict
+NB FB NB : new new same
+NB FB NC : new new conflict
+NB FB FA : new new conflict
+NB FB FB : new new same
+NB FB FC : new new conflict
+NB FB S : new new conflict
+NB FC NA : new conflict conflict
+NB FC NB : new conflict same
+NB FC NC : new conflict conflict
+NB FC FA : new conflict conflict
+NB FC FB : new conflict new
+NB FC FC : new conflict conflict
+NB FC S : new conflict new
+NB S NA : new new conflict
+NB S NB : new new same
+NB S NC : new new conflict
+NB S FA : new new conflict
+NB S FB : new new conflict
+NB S FC : new new conflict
+NB S S : new new same
+NC NA NA : new conflict conflict
+NC NA NB : new conflict conflict
+NC NA NC : new conflict same
+NC NA FA : new conflict conflict
+NC NA FB : new conflict conflict
+NC NA FC : new conflict new
+NC NA S : new conflict new
+NC NB NA : new conflict conflict
+NC NB NB : new conflict conflict
+NC NB NC : new conflict same
+NC NB FA : new conflict conflict
+NC NB FB : new conflict conflict
+NC NB FC : new conflict new
+NC NB S : new conflict new
+NC NC NA : new same conflict
+NC NC NB : new same conflict
+NC NC NC : new same same
+NC NC FA : new same conflict
+NC NC FB : new same conflict
+NC NC FC : new same new
+NC NC S : new same new
+NC FA NA : new conflict conflict
+NC FA NB : new conflict conflict
+NC FA NC : new conflict same
+NC FA FA : new conflict conflict
+NC FA FB : new conflict conflict
+NC FA FC : new conflict new
+NC FA S : new conflict new
+NC FB NA : new conflict conflict
+NC FB NB : new conflict conflict
+NC FB NC : new conflict same
+NC FB FA : new conflict conflict
+NC FB FB : new conflict conflict
+NC FB FC : new conflict new
+NC FB S : new conflict new
+NC FC NA : new new conflict
+NC FC NB : new new conflict
+NC FC NC : new new same
+NC FC FA : new new conflict
+NC FC FB : new new conflict
+NC FC FC : new new same
+NC FC S : new new conflict
+NC S NA : new new conflict
+NC S NB : new new conflict
+NC S NC : new new same
+NC S FA : new new conflict
+NC S FB : new new conflict
+NC S FC : new new conflict
+NC S S : new new same
+FA NA NA : new new same
+FA NA NB : new new conflict
+FA NA NC : new new conflict
+FA NA FA : new new same
+FA NA FB : new new conflict
+FA NA FC : new new conflict
+FA NA S : new new conflict
+FA NB NA : new conflict new
+FA NB NB : new conflict conflict
+FA NB NC : new conflict conflict
+FA NB FA : new conflict same
+FA NB FB : new conflict conflict
+FA NB FC : new conflict conflict
+FA NB S : new conflict conflict
+FA NC NA : new conflict new
+FA NC NB : new conflict conflict
+FA NC NC : new conflict conflict
+FA NC FA : new conflict same
+FA NC FB : new conflict conflict
+FA NC FC : new conflict conflict
+FA NC S : new conflict conflict
+FA FA NA : new same new
+FA FA NB : new same conflict
+FA FA NC : new same conflict
+FA FA FA : new same same
+FA FA FB : new same conflict
+FA FA FC : new same conflict
+FA FA S : new same conflict
+FA FB NA : new conflict new
+FA FB NB : new conflict conflict
+FA FB NC : new conflict conflict
+FA FB FA : new conflict same
+FA FB FB : new conflict conflict
+FA FB FC : new conflict conflict
+FA FB S : new conflict conflict
+FA FC NA : new conflict new
+FA FC NB : new conflict conflict
+FA FC NC : new conflict conflict
+FA FC FA : new conflict same
+FA FC FB : new conflict conflict
+FA FC FC : new conflict conflict
+FA FC S : new conflict conflict
+FA S NA : new conflict new
+FA S NB : new conflict conflict
+FA S NC : new conflict conflict
+FA S FA : new conflict same
+FA S FB : new conflict conflict
+FA S FC : new conflict conflict
+FA S S : new conflict conflict
+FB NA NA : new conflict conflict
+FB NA NB : new conflict new
+FB NA NC : new conflict conflict
+FB NA FA : new conflict conflict
+FB NA FB : new conflict same
+FB NA FC : new conflict conflict
+FB NA S : new conflict conflict
+FB NB NA : new new conflict
+FB NB NB : new new same
+FB NB NC : new new conflict
+FB NB FA : new new conflict
+FB NB FB : new new same
+FB NB FC : new new conflict
+FB NB S : new new conflict
+FB NC NA : new conflict conflict
+FB NC NB : new conflict new
+FB NC NC : new conflict conflict
+FB NC FA : new conflict conflict
+FB NC FB : new conflict same
+FB NC FC : new conflict conflict
+FB NC S : new conflict conflict
+FB FA NA : new conflict conflict
+FB FA NB : new conflict new
+FB FA NC : new conflict conflict
+FB FA FA : new conflict conflict
+FB FA FB : new conflict same
+FB FA FC : new conflict conflict
+FB FA S : new conflict conflict
+FB FB NA : new same conflict
+FB FB NB : new same new
+FB FB NC : new same conflict
+FB FB FA : new same conflict
+FB FB FB : new same same
+FB FB FC : new same conflict
+FB FB S : new same conflict
+FB FC NA : new conflict conflict
+FB FC NB : new conflict new
+FB FC NC : new conflict conflict
+FB FC FA : new conflict conflict
+FB FC FB : new conflict same
+FB FC FC : new conflict conflict
+FB FC S : new conflict conflict
+FB S NA : new conflict conflict
+FB S NB : new conflict new
+FB S NC : new conflict conflict
+FB S FA : new conflict conflict
+FB S FB : new conflict same
+FB S FC : new conflict conflict
+FB S S : new conflict conflict
+FC NA NA : new conflict conflict
+FC NA NB : new conflict conflict
+FC NA NC : new conflict new
+FC NA FA : new conflict conflict
+FC NA FB : new conflict conflict
+FC NA FC : new conflict same
+FC NA S : new conflict conflict
+FC NB NA : new conflict conflict
+FC NB NB : new conflict conflict
+FC NB NC : new conflict new
+FC NB FA : new conflict conflict
+FC NB FB : new conflict conflict
+FC NB FC : new conflict same
+FC NB S : new conflict conflict
+FC NC NA : new new conflict
+FC NC NB : new new conflict
+FC NC NC : new new same
+FC NC FA : new new conflict
+FC NC FB : new new conflict
+FC NC FC : new new same
+FC NC S : new new conflict
+FC FA NA : new conflict conflict
+FC FA NB : new conflict conflict
+FC FA NC : new conflict new
+FC FA FA : new conflict conflict
+FC FA FB : new conflict conflict
+FC FA FC : new conflict same
+FC FA S : new conflict conflict
+FC FB NA : new conflict conflict
+FC FB NB : new conflict conflict
+FC FB NC : new conflict new
+FC FB FA : new conflict conflict
+FC FB FB : new conflict conflict
+FC FB FC : new conflict same
+FC FB S : new conflict conflict
+FC FC NA : new same conflict
+FC FC NB : new same conflict
+FC FC NC : new same new
+FC FC FA : new same conflict
+FC FC FB : new same conflict
+FC FC FC : new same same
+FC FC S : new same conflict
+FC S NA : new conflict conflict
+FC S NB : new conflict conflict
+FC S NC : new conflict new
+FC S FA : new conflict conflict
+FC S FB : new conflict conflict
+FC S FC : new conflict same
+FC S S : new conflict conflict
+S NA NA : new new same
+S NA NB : new new conflict
+S NA NC : new new conflict
+S NA FA : new new conflict
+S NA FB : new new conflict
+S NA FC : new new conflict
+S NA S : new new same
+S NB NA : new new conflict
+S NB NB : new new same
+S NB NC : new new conflict
+S NB FA : new new conflict
+S NB FB : new new conflict
+S NB FC : new new conflict
+S NB S : new new same
+S NC NA : new new conflict
+S NC NB : new new conflict
+S NC NC : new new same
+S NC FA : new new conflict
+S NC FB : new new conflict
+S NC FC : new new conflict
+S NC S : new new same
+S FA NA : new conflict new
+S FA NB : new conflict new
+S FA NC : new conflict new
+S FA FA : new conflict conflict
+S FA FB : new conflict conflict
+S FA FC : new conflict conflict
+S FA S : new conflict same
+S FB NA : new conflict new
+S FB NB : new conflict new
+S FB NC : new conflict new
+S FB FA : new conflict conflict
+S FB FB : new conflict conflict
+S FB FC : new conflict conflict
+S FB S : new conflict same
+S FC NA : new conflict new
+S FC NB : new conflict new
+S FC NC : new conflict new
+S FC FA : new conflict conflict
+S FC FB : new conflict conflict
+S FC FC : new conflict conflict
+S FC S : new conflict same
+S S NA : new same new
+S S NB : new same new
+S S NC : new same new
+S S FA : new same conflict
+S S FB : new same conflict
+S S FC : new same conflict
+S S S : new same same
+NA NA NA NA : new same same same
+NA NA NA NB : new same same conflict
+NA NA NA NC : new same same conflict
+NA NA NA FA : new same same new
+NA NA NA FB : new same same conflict
+NA NA NA FC : new same same conflict
+NA NA NA S : new same same new
+NA NA NB NA : new same conflict same
+NA NA NB NB : new same conflict conflict
+NA NA NB NC : new same conflict conflict
+NA NA NB FA : new same conflict new
+NA NA NB FB : new same conflict conflict
+NA NA NB FC : new same conflict conflict
+NA NA NB S : new same conflict new
+NA NA NC NA : new same conflict same
+NA NA NC NB : new same conflict conflict
+NA NA NC NC : new same conflict conflict
+NA NA NC FA : new same conflict new
+NA NA NC FB : new same conflict conflict
+NA NA NC FC : new same conflict conflict
+NA NA NC S : new same conflict new
+NA NA FA NA : new same new same
+NA NA FA NB : new same new conflict
+NA NA FA NC : new same new conflict
+NA NA FA FA : new same new same
+NA NA FA FB : new same new conflict
+NA NA FA FC : new same new conflict
+NA NA FA S : new same new conflict
+NA NA FB NA : new same conflict same
+NA NA FB NB : new same conflict conflict
+NA NA FB NC : new same conflict conflict
+NA NA FB FA : new same conflict new
+NA NA FB FB : new same conflict conflict
+NA NA FB FC : new same conflict conflict
+NA NA FB S : new same conflict new
+NA NA FC NA : new same conflict same
+NA NA FC NB : new same conflict conflict
+NA NA FC NC : new same conflict conflict
+NA NA FC FA : new same conflict new
+NA NA FC FB : new same conflict conflict
+NA NA FC FC : new same conflict conflict
+NA NA FC S : new same conflict new
+NA NA S NA : new same new same
+NA NA S NB : new same new conflict
+NA NA S NC : new same new conflict
+NA NA S FA : new same new conflict
+NA NA S FB : new same new conflict
+NA NA S FC : new same new conflict
+NA NA S S : new same new same
+NA NB NA NA : new conflict same same
+NA NB NA NB : new conflict same conflict
+NA NB NA NC : new conflict same conflict
+NA NB NA FA : new conflict same new
+NA NB NA FB : new conflict same conflict
+NA NB NA FC : new conflict same conflict
+NA NB NA S : new conflict same new
+NA NB NB NA : new conflict conflict same
+NA NB NB NB : new conflict conflict conflict
+NA NB NB NC : new conflict conflict conflict
+NA NB NB FA : new conflict conflict new
+NA NB NB FB : new conflict conflict conflict
+NA NB NB FC : new conflict conflict conflict
+NA NB NB S : new conflict conflict new
+NA NB NC NA : new conflict conflict same
+NA NB NC NB : new conflict conflict conflict
+NA NB NC NC : new conflict conflict conflict
+NA NB NC FA : new conflict conflict new
+NA NB NC FB : new conflict conflict conflict
+NA NB NC FC : new conflict conflict conflict
+NA NB NC S : new conflict conflict new
+NA NB FA NA : new conflict new same
+NA NB FA NB : new conflict new conflict
+NA NB FA NC : new conflict new conflict
+NA NB FA FA : new conflict new same
+NA NB FA FB : new conflict new conflict
+NA NB FA FC : new conflict new conflict
+NA NB FA S : new conflict new conflict
+NA NB FB NA : new conflict conflict same
+NA NB FB NB : new conflict conflict conflict
+NA NB FB NC : new conflict conflict conflict
+NA NB FB FA : new conflict conflict new
+NA NB FB FB : new conflict conflict conflict
+NA NB FB FC : new conflict conflict conflict
+NA NB FB S : new conflict conflict new
+NA NB FC NA : new conflict conflict same
+NA NB FC NB : new conflict conflict conflict
+NA NB FC NC : new conflict conflict conflict
+NA NB FC FA : new conflict conflict new
+NA NB FC FB : new conflict conflict conflict
+NA NB FC FC : new conflict conflict conflict
+NA NB FC S : new conflict conflict new
+NA NB S NA : new conflict new same
+NA NB S NB : new conflict new conflict
+NA NB S NC : new conflict new conflict
+NA NB S FA : new conflict new conflict
+NA NB S FB : new conflict new conflict
+NA NB S FC : new conflict new conflict
+NA NB S S : new conflict new same
+NA NC NA NA : new conflict same same
+NA NC NA NB : new conflict same conflict
+NA NC NA NC : new conflict same conflict
+NA NC NA FA : new conflict same new
+NA NC NA FB : new conflict same conflict
+NA NC NA FC : new conflict same conflict
+NA NC NA S : new conflict same new
+NA NC NB NA : new conflict conflict same
+NA NC NB NB : new conflict conflict conflict
+NA NC NB NC : new conflict conflict conflict
+NA NC NB FA : new conflict conflict new
+NA NC NB FB : new conflict conflict conflict
+NA NC NB FC : new conflict conflict conflict
+NA NC NB S : new conflict conflict new
+NA NC NC NA : new conflict conflict same
+NA NC NC NB : new conflict conflict conflict
+NA NC NC NC : new conflict conflict conflict
+NA NC NC FA : new conflict conflict new
+NA NC NC FB : new conflict conflict conflict
+NA NC NC FC : new conflict conflict conflict
+NA NC NC S : new conflict conflict new
+NA NC FA NA : new conflict new same
+NA NC FA NB : new conflict new conflict
+NA NC FA NC : new conflict new conflict
+NA NC FA FA : new conflict new same
+NA NC FA FB : new conflict new conflict
+NA NC FA FC : new conflict new conflict
+NA NC FA S : new conflict new conflict
+NA NC FB NA : new conflict conflict same
+NA NC FB NB : new conflict conflict conflict
+NA NC FB NC : new conflict conflict conflict
+NA NC FB FA : new conflict conflict new
+NA NC FB FB : new conflict conflict conflict
+NA NC FB FC : new conflict conflict conflict
+NA NC FB S : new conflict conflict new
+NA NC FC NA : new conflict conflict same
+NA NC FC NB : new conflict conflict conflict
+NA NC FC NC : new conflict conflict conflict
+NA NC FC FA : new conflict conflict new
+NA NC FC FB : new conflict conflict conflict
+NA NC FC FC : new conflict conflict conflict
+NA NC FC S : new conflict conflict new
+NA NC S NA : new conflict new same
+NA NC S NB : new conflict new conflict
+NA NC S NC : new conflict new conflict
+NA NC S FA : new conflict new conflict
+NA NC S FB : new conflict new conflict
+NA NC S FC : new conflict new conflict
+NA NC S S : new conflict new same
+NA FA NA NA : new new same same
+NA FA NA NB : new new same conflict
+NA FA NA NC : new new same conflict
+NA FA NA FA : new new same same
+NA FA NA FB : new new same conflict
+NA FA NA FC : new new same conflict
+NA FA NA S : new new same conflict
+NA FA NB NA : new new conflict same
+NA FA NB NB : new new conflict conflict
+NA FA NB NC : new new conflict conflict
+NA FA NB FA : new new conflict same
+NA FA NB FB : new new conflict conflict
+NA FA NB FC : new new conflict conflict
+NA FA NB S : new new conflict conflict
+NA FA NC NA : new new conflict same
+NA FA NC NB : new new conflict conflict
+NA FA NC NC : new new conflict conflict
+NA FA NC FA : new new conflict same
+NA FA NC FB : new new conflict conflict
+NA FA NC FC : new new conflict conflict
+NA FA NC S : new new conflict conflict
+NA FA FA NA : new new same same
+NA FA FA NB : new new same conflict
+NA FA FA NC : new new same conflict
+NA FA FA FA : new new same same
+NA FA FA FB : new new same conflict
+NA FA FA FC : new new same conflict
+NA FA FA S : new new same conflict
+NA FA FB NA : new new conflict same
+NA FA FB NB : new new conflict conflict
+NA FA FB NC : new new conflict conflict
+NA FA FB FA : new new conflict same
+NA FA FB FB : new new conflict conflict
+NA FA FB FC : new new conflict conflict
+NA FA FB S : new new conflict conflict
+NA FA FC NA : new new conflict same
+NA FA FC NB : new new conflict conflict
+NA FA FC NC : new new conflict conflict
+NA FA FC FA : new new conflict same
+NA FA FC FB : new new conflict conflict
+NA FA FC FC : new new conflict conflict
+NA FA FC S : new new conflict conflict
+NA FA S NA : new new conflict same
+NA FA S NB : new new conflict conflict
+NA FA S NC : new new conflict conflict
+NA FA S FA : new new conflict same
+NA FA S FB : new new conflict conflict
+NA FA S FC : new new conflict conflict
+NA FA S S : new new conflict conflict
+NA FB NA NA : new conflict same same
+NA FB NA NB : new conflict same conflict
+NA FB NA NC : new conflict same conflict
+NA FB NA FA : new conflict same new
+NA FB NA FB : new conflict same conflict
+NA FB NA FC : new conflict same conflict
+NA FB NA S : new conflict same new
+NA FB NB NA : new conflict conflict same
+NA FB NB NB : new conflict conflict conflict
+NA FB NB NC : new conflict conflict conflict
+NA FB NB FA : new conflict conflict new
+NA FB NB FB : new conflict conflict conflict
+NA FB NB FC : new conflict conflict conflict
+NA FB NB S : new conflict conflict new
+NA FB NC NA : new conflict conflict same
+NA FB NC NB : new conflict conflict conflict
+NA FB NC NC : new conflict conflict conflict
+NA FB NC FA : new conflict conflict new
+NA FB NC FB : new conflict conflict conflict
+NA FB NC FC : new conflict conflict conflict
+NA FB NC S : new conflict conflict new
+NA FB FA NA : new conflict new same
+NA FB FA NB : new conflict new conflict
+NA FB FA NC : new conflict new conflict
+NA FB FA FA : new conflict new same
+NA FB FA FB : new conflict new conflict
+NA FB FA FC : new conflict new conflict
+NA FB FA S : new conflict new conflict
+NA FB FB NA : new conflict conflict same
+NA FB FB NB : new conflict conflict conflict
+NA FB FB NC : new conflict conflict conflict
+NA FB FB FA : new conflict conflict new
+NA FB FB FB : new conflict conflict conflict
+NA FB FB FC : new conflict conflict conflict
+NA FB FB S : new conflict conflict new
+NA FB FC NA : new conflict conflict same
+NA FB FC NB : new conflict conflict conflict
+NA FB FC NC : new conflict conflict conflict
+NA FB FC FA : new conflict conflict new
+NA FB FC FB : new conflict conflict conflict
+NA FB FC FC : new conflict conflict conflict
+NA FB FC S : new conflict conflict new
+NA FB S NA : new conflict new same
+NA FB S NB : new conflict new conflict
+NA FB S NC : new conflict new conflict
+NA FB S FA : new conflict new conflict
+NA FB S FB : new conflict new conflict
+NA FB S FC : new conflict new conflict
+NA FB S S : new conflict new same
+NA FC NA NA : new conflict same same
+NA FC NA NB : new conflict same conflict
+NA FC NA NC : new conflict same conflict
+NA FC NA FA : new conflict same new
+NA FC NA FB : new conflict same conflict
+NA FC NA FC : new conflict same conflict
+NA FC NA S : new conflict same new
+NA FC NB NA : new conflict conflict same
+NA FC NB NB : new conflict conflict conflict
+NA FC NB NC : new conflict conflict conflict
+NA FC NB FA : new conflict conflict new
+NA FC NB FB : new conflict conflict conflict
+NA FC NB FC : new conflict conflict conflict
+NA FC NB S : new conflict conflict new
+NA FC NC NA : new conflict conflict same
+NA FC NC NB : new conflict conflict conflict
+NA FC NC NC : new conflict conflict conflict
+NA FC NC FA : new conflict conflict new
+NA FC NC FB : new conflict conflict conflict
+NA FC NC FC : new conflict conflict conflict
+NA FC NC S : new conflict conflict new
+NA FC FA NA : new conflict new same
+NA FC FA NB : new conflict new conflict
+NA FC FA NC : new conflict new conflict
+NA FC FA FA : new conflict new same
+NA FC FA FB : new conflict new conflict
+NA FC FA FC : new conflict new conflict
+NA FC FA S : new conflict new conflict
+NA FC FB NA : new conflict conflict same
+NA FC FB NB : new conflict conflict conflict
+NA FC FB NC : new conflict conflict conflict
+NA FC FB FA : new conflict conflict new
+NA FC FB FB : new conflict conflict conflict
+NA FC FB FC : new conflict conflict conflict
+NA FC FB S : new conflict conflict new
+NA FC FC NA : new conflict conflict same
+NA FC FC NB : new conflict conflict conflict
+NA FC FC NC : new conflict conflict conflict
+NA FC FC FA : new conflict conflict new
+NA FC FC FB : new conflict conflict conflict
+NA FC FC FC : new conflict conflict conflict
+NA FC FC S : new conflict conflict new
+NA FC S NA : new conflict new same
+NA FC S NB : new conflict new conflict
+NA FC S NC : new conflict new conflict
+NA FC S FA : new conflict new conflict
+NA FC S FB : new conflict new conflict
+NA FC S FC : new conflict new conflict
+NA FC S S : new conflict new same
+NA S NA NA : new new same same
+NA S NA NB : new new same conflict
+NA S NA NC : new new same conflict
+NA S NA FA : new new same conflict
+NA S NA FB : new new same conflict
+NA S NA FC : new new same conflict
+NA S NA S : new new same same
+NA S NB NA : new new conflict same
+NA S NB NB : new new conflict conflict
+NA S NB NC : new new conflict conflict
+NA S NB FA : new new conflict conflict
+NA S NB FB : new new conflict conflict
+NA S NB FC : new new conflict conflict
+NA S NB S : new new conflict same
+NA S NC NA : new new conflict same
+NA S NC NB : new new conflict conflict
+NA S NC NC : new new conflict conflict
+NA S NC FA : new new conflict conflict
+NA S NC FB : new new conflict conflict
+NA S NC FC : new new conflict conflict
+NA S NC S : new new conflict same
+NA S FA NA : new new conflict same
+NA S FA NB : new new conflict conflict
+NA S FA NC : new new conflict conflict
+NA S FA FA : new new conflict conflict
+NA S FA FB : new new conflict conflict
+NA S FA FC : new new conflict conflict
+NA S FA S : new new conflict same
+NA S FB NA : new new conflict same
+NA S FB NB : new new conflict conflict
+NA S FB NC : new new conflict conflict
+NA S FB FA : new new conflict conflict
+NA S FB FB : new new conflict conflict
+NA S FB FC : new new conflict conflict
+NA S FB S : new new conflict same
+NA S FC NA : new new conflict same
+NA S FC NB : new new conflict conflict
+NA S FC NC : new new conflict conflict
+NA S FC FA : new new conflict conflict
+NA S FC FB : new new conflict conflict
+NA S FC FC : new new conflict conflict
+NA S FC S : new new conflict same
+NA S S NA : new new same same
+NA S S NB : new new same conflict
+NA S S NC : new new same conflict
+NA S S FA : new new same conflict
+NA S S FB : new new same conflict
+NA S S FC : new new same conflict
+NA S S S : new new same same
+NB NA NA NA : new conflict conflict conflict
+NB NA NA NB : new conflict conflict same
+NB NA NA NC : new conflict conflict conflict
+NB NA NA FA : new conflict conflict conflict
+NB NA NA FB : new conflict conflict new
+NB NA NA FC : new conflict conflict conflict
+NB NA NA S : new conflict conflict new
+NB NA NB NA : new conflict same conflict
+NB NA NB NB : new conflict same same
+NB NA NB NC : new conflict same conflict
+NB NA NB FA : new conflict same conflict
+NB NA NB FB : new conflict same new
+NB NA NB FC : new conflict same conflict
+NB NA NB S : new conflict same new
+NB NA NC NA : new conflict conflict conflict
+NB NA NC NB : new conflict conflict same
+NB NA NC NC : new conflict conflict conflict
+NB NA NC FA : new conflict conflict conflict
+NB NA NC FB : new conflict conflict new
+NB NA NC FC : new conflict conflict conflict
+NB NA NC S : new conflict conflict new
+NB NA FA NA : new conflict conflict conflict
+NB NA FA NB : new conflict conflict same
+NB NA FA NC : new conflict conflict conflict
+NB NA FA FA : new conflict conflict conflict
+NB NA FA FB : new conflict conflict new
+NB NA FA FC : new conflict conflict conflict
+NB NA FA S : new conflict conflict new
+NB NA FB NA : new conflict new conflict
+NB NA FB NB : new conflict new same
+NB NA FB NC : new conflict new conflict
+NB NA FB FA : new conflict new conflict
+NB NA FB FB : new conflict new same
+NB NA FB FC : new conflict new conflict
+NB NA FB S : new conflict new conflict
+NB NA FC NA : new conflict conflict conflict
+NB NA FC NB : new conflict conflict same
+NB NA FC NC : new conflict conflict conflict
+NB NA FC FA : new conflict conflict conflict
+NB NA FC FB : new conflict conflict new
+NB NA FC FC : new conflict conflict conflict
+NB NA FC S : new conflict conflict new
+NB NA S NA : new conflict new conflict
+NB NA S NB : new conflict new same
+NB NA S NC : new conflict new conflict
+NB NA S FA : new conflict new conflict
+NB NA S FB : new conflict new conflict
+NB NA S FC : new conflict new conflict
+NB NA S S : new conflict new same
+NB NB NA NA : new same conflict conflict
+NB NB NA NB : new same conflict same
+NB NB NA NC : new same conflict conflict
+NB NB NA FA : new same conflict conflict
+NB NB NA FB : new same conflict new
+NB NB NA FC : new same conflict conflict
+NB NB NA S : new same conflict new
+NB NB NB NA : new same same conflict
+NB NB NB NB : new same same same
+NB NB NB NC : new same same conflict
+NB NB NB FA : new same same conflict
+NB NB NB FB : new same same new
+NB NB NB FC : new same same conflict
+NB NB NB S : new same same new
+NB NB NC NA : new same conflict conflict
+NB NB NC NB : new same conflict same
+NB NB NC NC : new same conflict conflict
+NB NB NC FA : new same conflict conflict
+NB NB NC FB : new same conflict new
+NB NB NC FC : new same conflict conflict
+NB NB NC S : new same conflict new
+NB NB FA NA : new same conflict conflict
+NB NB FA NB : new same conflict same
+NB NB FA NC : new same conflict conflict
+NB NB FA FA : new same conflict conflict
+NB NB FA FB : new same conflict new
+NB NB FA FC : new same conflict conflict
+NB NB FA S : new same conflict new
+NB NB FB NA : new same new conflict
+NB NB FB NB : new same new same
+NB NB FB NC : new same new conflict
+NB NB FB FA : new same new conflict
+NB NB FB FB : new same new same
+NB NB FB FC : new same new conflict
+NB NB FB S : new same new conflict
+NB NB FC NA : new same conflict conflict
+NB NB FC NB : new same conflict same
+NB NB FC NC : new same conflict conflict
+NB NB FC FA : new same conflict conflict
+NB NB FC FB : new same conflict new
+NB NB FC FC : new same conflict conflict
+NB NB FC S : new same conflict new
+NB NB S NA : new same new conflict
+NB NB S NB : new same new same
+NB NB S NC : new same new conflict
+NB NB S FA : new same new conflict
+NB NB S FB : new same new conflict
+NB NB S FC : new same new conflict
+NB NB S S : new same new same
+NB NC NA NA : new conflict conflict conflict
+NB NC NA NB : new conflict conflict same
+NB NC NA NC : new conflict conflict conflict
+NB NC NA FA : new conflict conflict conflict
+NB NC NA FB : new conflict conflict new
+NB NC NA FC : new conflict conflict conflict
+NB NC NA S : new conflict conflict new
+NB NC NB NA : new conflict same conflict
+NB NC NB NB : new conflict same same
+NB NC NB NC : new conflict same conflict
+NB NC NB FA : new conflict same conflict
+NB NC NB FB : new conflict same new
+NB NC NB FC : new conflict same conflict
+NB NC NB S : new conflict same new
+NB NC NC NA : new conflict conflict conflict
+NB NC NC NB : new conflict conflict same
+NB NC NC NC : new conflict conflict conflict
+NB NC NC FA : new conflict conflict conflict
+NB NC NC FB : new conflict conflict new
+NB NC NC FC : new conflict conflict conflict
+NB NC NC S : new conflict conflict new
+NB NC FA NA : new conflict conflict conflict
+NB NC FA NB : new conflict conflict same
+NB NC FA NC : new conflict conflict conflict
+NB NC FA FA : new conflict conflict conflict
+NB NC FA FB : new conflict conflict new
+NB NC FA FC : new conflict conflict conflict
+NB NC FA S : new conflict conflict new
+NB NC FB NA : new conflict new conflict
+NB NC FB NB : new conflict new same
+NB NC FB NC : new conflict new conflict
+NB NC FB FA : new conflict new conflict
+NB NC FB FB : new conflict new same
+NB NC FB FC : new conflict new conflict
+NB NC FB S : new conflict new conflict
+NB NC FC NA : new conflict conflict conflict
+NB NC FC NB : new conflict conflict same
+NB NC FC NC : new conflict conflict conflict
+NB NC FC FA : new conflict conflict conflict
+NB NC FC FB : new conflict conflict new
+NB NC FC FC : new conflict conflict conflict
+NB NC FC S : new conflict conflict new
+NB NC S NA : new conflict new conflict
+NB NC S NB : new conflict new same
+NB NC S NC : new conflict new conflict
+NB NC S FA : new conflict new conflict
+NB NC S FB : new conflict new conflict
+NB NC S FC : new conflict new conflict
+NB NC S S : new conflict new same
+NB FA NA NA : new conflict conflict conflict
+NB FA NA NB : new conflict conflict same
+NB FA NA NC : new conflict conflict conflict
+NB FA NA FA : new conflict conflict conflict
+NB FA NA FB : new conflict conflict new
+NB FA NA FC : new conflict conflict conflict
+NB FA NA S : new conflict conflict new
+NB FA NB NA : new conflict same conflict
+NB FA NB NB : new conflict same same
+NB FA NB NC : new conflict same conflict
+NB FA NB FA : new conflict same conflict
+NB FA NB FB : new conflict same new
+NB FA NB FC : new conflict same conflict
+NB FA NB S : new conflict same new
+NB FA NC NA : new conflict conflict conflict
+NB FA NC NB : new conflict conflict same
+NB FA NC NC : new conflict conflict conflict
+NB FA NC FA : new conflict conflict conflict
+NB FA NC FB : new conflict conflict new
+NB FA NC FC : new conflict conflict conflict
+NB FA NC S : new conflict conflict new
+NB FA FA NA : new conflict conflict conflict
+NB FA FA NB : new conflict conflict same
+NB FA FA NC : new conflict conflict conflict
+NB FA FA FA : new conflict conflict conflict
+NB FA FA FB : new conflict conflict new
+NB FA FA FC : new conflict conflict conflict
+NB FA FA S : new conflict conflict new
+NB FA FB NA : new conflict new conflict
+NB FA FB NB : new conflict new same
+NB FA FB NC : new conflict new conflict
+NB FA FB FA : new conflict new conflict
+NB FA FB FB : new conflict new same
+NB FA FB FC : new conflict new conflict
+NB FA FB S : new conflict new conflict
+NB FA FC NA : new conflict conflict conflict
+NB FA FC NB : new conflict conflict same
+NB FA FC NC : new conflict conflict conflict
+NB FA FC FA : new conflict conflict conflict
+NB FA FC FB : new conflict conflict new
+NB FA FC FC : new conflict conflict conflict
+NB FA FC S : new conflict conflict new
+NB FA S NA : new conflict new conflict
+NB FA S NB : new conflict new same
+NB FA S NC : new conflict new conflict
+NB FA S FA : new conflict new conflict
+NB FA S FB : new conflict new conflict
+NB FA S FC : new conflict new conflict
+NB FA S S : new conflict new same
+NB FB NA NA : new new conflict conflict
+NB FB NA NB : new new conflict same
+NB FB NA NC : new new conflict conflict
+NB FB NA FA : new new conflict conflict
+NB FB NA FB : new new conflict same
+NB FB NA FC : new new conflict conflict
+NB FB NA S : new new conflict conflict
+NB FB NB NA : new new same conflict
+NB FB NB NB : new new same same
+NB FB NB NC : new new same conflict
+NB FB NB FA : new new same conflict
+NB FB NB FB : new new same same
+NB FB NB FC : new new same conflict
+NB FB NB S : new new same conflict
+NB FB NC NA : new new conflict conflict
+NB FB NC NB : new new conflict same
+NB FB NC NC : new new conflict conflict
+NB FB NC FA : new new conflict conflict
+NB FB NC FB : new new conflict same
+NB FB NC FC : new new conflict conflict
+NB FB NC S : new new conflict conflict
+NB FB FA NA : new new conflict conflict
+NB FB FA NB : new new conflict same
+NB FB FA NC : new new conflict conflict
+NB FB FA FA : new new conflict conflict
+NB FB FA FB : new new conflict same
+NB FB FA FC : new new conflict conflict
+NB FB FA S : new new conflict conflict
+NB FB FB NA : new new same conflict
+NB FB FB NB : new new same same
+NB FB FB NC : new new same conflict
+NB FB FB FA : new new same conflict
+NB FB FB FB : new new same same
+NB FB FB FC : new new same conflict
+NB FB FB S : new new same conflict
+NB FB FC NA : new new conflict conflict
+NB FB FC NB : new new conflict same
+NB FB FC NC : new new conflict conflict
+NB FB FC FA : new new conflict conflict
+NB FB FC FB : new new conflict same
+NB FB FC FC : new new conflict conflict
+NB FB FC S : new new conflict conflict
+NB FB S NA : new new conflict conflict
+NB FB S NB : new new conflict same
+NB FB S NC : new new conflict conflict
+NB FB S FA : new new conflict conflict
+NB FB S FB : new new conflict same
+NB FB S FC : new new conflict conflict
+NB FB S S : new new conflict conflict
+NB FC NA NA : new conflict conflict conflict
+NB FC NA NB : new conflict conflict same
+NB FC NA NC : new conflict conflict conflict
+NB FC NA FA : new conflict conflict conflict
+NB FC NA FB : new conflict conflict new
+NB FC NA FC : new conflict conflict conflict
+NB FC NA S : new conflict conflict new
+NB FC NB NA : new conflict same conflict
+NB FC NB NB : new conflict same same
+NB FC NB NC : new conflict same conflict
+NB FC NB FA : new conflict same conflict
+NB FC NB FB : new conflict same new
+NB FC NB FC : new conflict same conflict
+NB FC NB S : new conflict same new
+NB FC NC NA : new conflict conflict conflict
+NB FC NC NB : new conflict conflict same
+NB FC NC NC : new conflict conflict conflict
+NB FC NC FA : new conflict conflict conflict
+NB FC NC FB : new conflict conflict new
+NB FC NC FC : new conflict conflict conflict
+NB FC NC S : new conflict conflict new
+NB FC FA NA : new conflict conflict conflict
+NB FC FA NB : new conflict conflict same
+NB FC FA NC : new conflict conflict conflict
+NB FC FA FA : new conflict conflict conflict
+NB FC FA FB : new conflict conflict new
+NB FC FA FC : new conflict conflict conflict
+NB FC FA S : new conflict conflict new
+NB FC FB NA : new conflict new conflict
+NB FC FB NB : new conflict new same
+NB FC FB NC : new conflict new conflict
+NB FC FB FA : new conflict new conflict
+NB FC FB FB : new conflict new same
+NB FC FB FC : new conflict new conflict
+NB FC FB S : new conflict new conflict
+NB FC FC NA : new conflict conflict conflict
+NB FC FC NB : new conflict conflict same
+NB FC FC NC : new conflict conflict conflict
+NB FC FC FA : new conflict conflict conflict
+NB FC FC FB : new conflict conflict new
+NB FC FC FC : new conflict conflict conflict
+NB FC FC S : new conflict conflict new
+NB FC S NA : new conflict new conflict
+NB FC S NB : new conflict new same
+NB FC S NC : new conflict new conflict
+NB FC S FA : new conflict new conflict
+NB FC S FB : new conflict new conflict
+NB FC S FC : new conflict new conflict
+NB FC S S : new conflict new same
+NB S NA NA : new new conflict conflict
+NB S NA NB : new new conflict same
+NB S NA NC : new new conflict conflict
+NB S NA FA : new new conflict conflict
+NB S NA FB : new new conflict conflict
+NB S NA FC : new new conflict conflict
+NB S NA S : new new conflict same
+NB S NB NA : new new same conflict
+NB S NB NB : new new same same
+NB S NB NC : new new same conflict
+NB S NB FA : new new same conflict
+NB S NB FB : new new same conflict
+NB S NB FC : new new same conflict
+NB S NB S : new new same same
+NB S NC NA : new new conflict conflict
+NB S NC NB : new new conflict same
+NB S NC NC : new new conflict conflict
+NB S NC FA : new new conflict conflict
+NB S NC FB : new new conflict conflict
+NB S NC FC : new new conflict conflict
+NB S NC S : new new conflict same
+NB S FA NA : new new conflict conflict
+NB S FA NB : new new conflict same
+NB S FA NC : new new conflict conflict
+NB S FA FA : new new conflict conflict
+NB S FA FB : new new conflict conflict
+NB S FA FC : new new conflict conflict
+NB S FA S : new new conflict same
+NB S FB NA : new new conflict conflict
+NB S FB NB : new new conflict same
+NB S FB NC : new new conflict conflict
+NB S FB FA : new new conflict conflict
+NB S FB FB : new new conflict conflict
+NB S FB FC : new new conflict conflict
+NB S FB S : new new conflict same
+NB S FC NA : new new conflict conflict
+NB S FC NB : new new conflict same
+NB S FC NC : new new conflict conflict
+NB S FC FA : new new conflict conflict
+NB S FC FB : new new conflict conflict
+NB S FC FC : new new conflict conflict
+NB S FC S : new new conflict same
+NB S S NA : new new same conflict
+NB S S NB : new new same same
+NB S S NC : new new same conflict
+NB S S FA : new new same conflict
+NB S S FB : new new same conflict
+NB S S FC : new new same conflict
+NB S S S : new new same same
+NC NA NA NA : new conflict conflict conflict
+NC NA NA NB : new conflict conflict conflict
+NC NA NA NC : new conflict conflict same
+NC NA NA FA : new conflict conflict conflict
+NC NA NA FB : new conflict conflict conflict
+NC NA NA FC : new conflict conflict new
+NC NA NA S : new conflict conflict new
+NC NA NB NA : new conflict conflict conflict
+NC NA NB NB : new conflict conflict conflict
+NC NA NB NC : new conflict conflict same
+NC NA NB FA : new conflict conflict conflict
+NC NA NB FB : new conflict conflict conflict
+NC NA NB FC : new conflict conflict new
+NC NA NB S : new conflict conflict new
+NC NA NC NA : new conflict same conflict
+NC NA NC NB : new conflict same conflict
+NC NA NC NC : new conflict same same
+NC NA NC FA : new conflict same conflict
+NC NA NC FB : new conflict same conflict
+NC NA NC FC : new conflict same new
+NC NA NC S : new conflict same new
+NC NA FA NA : new conflict conflict conflict
+NC NA FA NB : new conflict conflict conflict
+NC NA FA NC : new conflict conflict same
+NC NA FA FA : new conflict conflict conflict
+NC NA FA FB : new conflict conflict conflict
+NC NA FA FC : new conflict conflict new
+NC NA FA S : new conflict conflict new
+NC NA FB NA : new conflict conflict conflict
+NC NA FB NB : new conflict conflict conflict
+NC NA FB NC : new conflict conflict same
+NC NA FB FA : new conflict conflict conflict
+NC NA FB FB : new conflict conflict conflict
+NC NA FB FC : new conflict conflict new
+NC NA FB S : new conflict conflict new
+NC NA FC NA : new conflict new conflict
+NC NA FC NB : new conflict new conflict
+NC NA FC NC : new conflict new same
+NC NA FC FA : new conflict new conflict
+NC NA FC FB : new conflict new conflict
+NC NA FC FC : new conflict new same
+NC NA FC S : new conflict new conflict
+NC NA S NA : new conflict new conflict
+NC NA S NB : new conflict new conflict
+NC NA S NC : new conflict new same
+NC NA S FA : new conflict new conflict
+NC NA S FB : new conflict new conflict
+NC NA S FC : new conflict new conflict
+NC NA S S : new conflict new same
+NC NB NA NA : new conflict conflict conflict
+NC NB NA NB : new conflict conflict conflict
+NC NB NA NC : new conflict conflict same
+NC NB NA FA : new conflict conflict conflict
+NC NB NA FB : new conflict conflict conflict
+NC NB NA FC : new conflict conflict new
+NC NB NA S : new conflict conflict new
+NC NB NB NA : new conflict conflict conflict
+NC NB NB NB : new conflict conflict conflict
+NC NB NB NC : new conflict conflict same
+NC NB NB FA : new conflict conflict conflict
+NC NB NB FB : new conflict conflict conflict
+NC NB NB FC : new conflict conflict new
+NC NB NB S : new conflict conflict new
+NC NB NC NA : new conflict same conflict
+NC NB NC NB : new conflict same conflict
+NC NB NC NC : new conflict same same
+NC NB NC FA : new conflict same conflict
+NC NB NC FB : new conflict same conflict
+NC NB NC FC : new conflict same new
+NC NB NC S : new conflict same new
+NC NB FA NA : new conflict conflict conflict
+NC NB FA NB : new conflict conflict conflict
+NC NB FA NC : new conflict conflict same
+NC NB FA FA : new conflict conflict conflict
+NC NB FA FB : new conflict conflict conflict
+NC NB FA FC : new conflict conflict new
+NC NB FA S : new conflict conflict new
+NC NB FB NA : new conflict conflict conflict
+NC NB FB NB : new conflict conflict conflict
+NC NB FB NC : new conflict conflict same
+NC NB FB FA : new conflict conflict conflict
+NC NB FB FB : new conflict conflict conflict
+NC NB FB FC : new conflict conflict new
+NC NB FB S : new conflict conflict new
+NC NB FC NA : new conflict new conflict
+NC NB FC NB : new conflict new conflict
+NC NB FC NC : new conflict new same
+NC NB FC FA : new conflict new conflict
+NC NB FC FB : new conflict new conflict
+NC NB FC FC : new conflict new same
+NC NB FC S : new conflict new conflict
+NC NB S NA : new conflict new conflict
+NC NB S NB : new conflict new conflict
+NC NB S NC : new conflict new same
+NC NB S FA : new conflict new conflict
+NC NB S FB : new conflict new conflict
+NC NB S FC : new conflict new conflict
+NC NB S S : new conflict new same
+NC NC NA NA : new same conflict conflict
+NC NC NA NB : new same conflict conflict
+NC NC NA NC : new same conflict same
+NC NC NA FA : new same conflict conflict
+NC NC NA FB : new same conflict conflict
+NC NC NA FC : new same conflict new
+NC NC NA S : new same conflict new
+NC NC NB NA : new same conflict conflict
+NC NC NB NB : new same conflict conflict
+NC NC NB NC : new same conflict same
+NC NC NB FA : new same conflict conflict
+NC NC NB FB : new same conflict conflict
+NC NC NB FC : new same conflict new
+NC NC NB S : new same conflict new
+NC NC NC NA : new same same conflict
+NC NC NC NB : new same same conflict
+NC NC NC NC : new same same same
+NC NC NC FA : new same same conflict
+NC NC NC FB : new same same conflict
+NC NC NC FC : new same same new
+NC NC NC S : new same same new
+NC NC FA NA : new same conflict conflict
+NC NC FA NB : new same conflict conflict
+NC NC FA NC : new same conflict same
+NC NC FA FA : new same conflict conflict
+NC NC FA FB : new same conflict conflict
+NC NC FA FC : new same conflict new
+NC NC FA S : new same conflict new
+NC NC FB NA : new same conflict conflict
+NC NC FB NB : new same conflict conflict
+NC NC FB NC : new same conflict same
+NC NC FB FA : new same conflict conflict
+NC NC FB FB : new same conflict conflict
+NC NC FB FC : new same conflict new
+NC NC FB S : new same conflict new
+NC NC FC NA : new same new conflict
+NC NC FC NB : new same new conflict
+NC NC FC NC : new same new same
+NC NC FC FA : new same new conflict
+NC NC FC FB : new same new conflict
+NC NC FC FC : new same new same
+NC NC FC S : new same new conflict
+NC NC S NA : new same new conflict
+NC NC S NB : new same new conflict
+NC NC S NC : new same new same
+NC NC S FA : new same new conflict
+NC NC S FB : new same new conflict
+NC NC S FC : new same new conflict
+NC NC S S : new same new same
+NC FA NA NA : new conflict conflict conflict
+NC FA NA NB : new conflict conflict conflict
+NC FA NA NC : new conflict conflict same
+NC FA NA FA : new conflict conflict conflict
+NC FA NA FB : new conflict conflict conflict
+NC FA NA FC : new conflict conflict new
+NC FA NA S : new conflict conflict new
+NC FA NB NA : new conflict conflict conflict
+NC FA NB NB : new conflict conflict conflict
+NC FA NB NC : new conflict conflict same
+NC FA NB FA : new conflict conflict conflict
+NC FA NB FB : new conflict conflict conflict
+NC FA NB FC : new conflict conflict new
+NC FA NB S : new conflict conflict new
+NC FA NC NA : new conflict same conflict
+NC FA NC NB : new conflict same conflict
+NC FA NC NC : new conflict same same
+NC FA NC FA : new conflict same conflict
+NC FA NC FB : new conflict same conflict
+NC FA NC FC : new conflict same new
+NC FA NC S : new conflict same new
+NC FA FA NA : new conflict conflict conflict
+NC FA FA NB : new conflict conflict conflict
+NC FA FA NC : new conflict conflict same
+NC FA FA FA : new conflict conflict conflict
+NC FA FA FB : new conflict conflict conflict
+NC FA FA FC : new conflict conflict new
+NC FA FA S : new conflict conflict new
+NC FA FB NA : new conflict conflict conflict
+NC FA FB NB : new conflict conflict conflict
+NC FA FB NC : new conflict conflict same
+NC FA FB FA : new conflict conflict conflict
+NC FA FB FB : new conflict conflict conflict
+NC FA FB FC : new conflict conflict new
+NC FA FB S : new conflict conflict new
+NC FA FC NA : new conflict new conflict
+NC FA FC NB : new conflict new conflict
+NC FA FC NC : new conflict new same
+NC FA FC FA : new conflict new conflict
+NC FA FC FB : new conflict new conflict
+NC FA FC FC : new conflict new same
+NC FA FC S : new conflict new conflict
+NC FA S NA : new conflict new conflict
+NC FA S NB : new conflict new conflict
+NC FA S NC : new conflict new same
+NC FA S FA : new conflict new conflict
+NC FA S FB : new conflict new conflict
+NC FA S FC : new conflict new conflict
+NC FA S S : new conflict new same
+NC FB NA NA : new conflict conflict conflict
+NC FB NA NB : new conflict conflict conflict
+NC FB NA NC : new conflict conflict same
+NC FB NA FA : new conflict conflict conflict
+NC FB NA FB : new conflict conflict conflict
+NC FB NA FC : new conflict conflict new
+NC FB NA S : new conflict conflict new
+NC FB NB NA : new conflict conflict conflict
+NC FB NB NB : new conflict conflict conflict
+NC FB NB NC : new conflict conflict same
+NC FB NB FA : new conflict conflict conflict
+NC FB NB FB : new conflict conflict conflict
+NC FB NB FC : new conflict conflict new
+NC FB NB S : new conflict conflict new
+NC FB NC NA : new conflict same conflict
+NC FB NC NB : new conflict same conflict
+NC FB NC NC : new conflict same same
+NC FB NC FA : new conflict same conflict
+NC FB NC FB : new conflict same conflict
+NC FB NC FC : new conflict same new
+NC FB NC S : new conflict same new
+NC FB FA NA : new conflict conflict conflict
+NC FB FA NB : new conflict conflict conflict
+NC FB FA NC : new conflict conflict same
+NC FB FA FA : new conflict conflict conflict
+NC FB FA FB : new conflict conflict conflict
+NC FB FA FC : new conflict conflict new
+NC FB FA S : new conflict conflict new
+NC FB FB NA : new conflict conflict conflict
+NC FB FB NB : new conflict conflict conflict
+NC FB FB NC : new conflict conflict same
+NC FB FB FA : new conflict conflict conflict
+NC FB FB FB : new conflict conflict conflict
+NC FB FB FC : new conflict conflict new
+NC FB FB S : new conflict conflict new
+NC FB FC NA : new conflict new conflict
+NC FB FC NB : new conflict new conflict
+NC FB FC NC : new conflict new same
+NC FB FC FA : new conflict new conflict
+NC FB FC FB : new conflict new conflict
+NC FB FC FC : new conflict new same
+NC FB FC S : new conflict new conflict
+NC FB S NA : new conflict new conflict
+NC FB S NB : new conflict new conflict
+NC FB S NC : new conflict new same
+NC FB S FA : new conflict new conflict
+NC FB S FB : new conflict new conflict
+NC FB S FC : new conflict new conflict
+NC FB S S : new conflict new same
+NC FC NA NA : new new conflict conflict
+NC FC NA NB : new new conflict conflict
+NC FC NA NC : new new conflict same
+NC FC NA FA : new new conflict conflict
+NC FC NA FB : new new conflict conflict
+NC FC NA FC : new new conflict same
+NC FC NA S : new new conflict conflict
+NC FC NB NA : new new conflict conflict
+NC FC NB NB : new new conflict conflict
+NC FC NB NC : new new conflict same
+NC FC NB FA : new new conflict conflict
+NC FC NB FB : new new conflict conflict
+NC FC NB FC : new new conflict same
+NC FC NB S : new new conflict conflict
+NC FC NC NA : new new same conflict
+NC FC NC NB : new new same conflict
+NC FC NC NC : new new same same
+NC FC NC FA : new new same conflict
+NC FC NC FB : new new same conflict
+NC FC NC FC : new new same same
+NC FC NC S : new new same conflict
+NC FC FA NA : new new conflict conflict
+NC FC FA NB : new new conflict conflict
+NC FC FA NC : new new conflict same
+NC FC FA FA : new new conflict conflict
+NC FC FA FB : new new conflict conflict
+NC FC FA FC : new new conflict same
+NC FC FA S : new new conflict conflict
+NC FC FB NA : new new conflict conflict
+NC FC FB NB : new new conflict conflict
+NC FC FB NC : new new conflict same
+NC FC FB FA : new new conflict conflict
+NC FC FB FB : new new conflict conflict
+NC FC FB FC : new new conflict same
+NC FC FB S : new new conflict conflict
+NC FC FC NA : new new same conflict
+NC FC FC NB : new new same conflict
+NC FC FC NC : new new same same
+NC FC FC FA : new new same conflict
+NC FC FC FB : new new same conflict
+NC FC FC FC : new new same same
+NC FC FC S : new new same conflict
+NC FC S NA : new new conflict conflict
+NC FC S NB : new new conflict conflict
+NC FC S NC : new new conflict same
+NC FC S FA : new new conflict conflict
+NC FC S FB : new new conflict conflict
+NC FC S FC : new new conflict same
+NC FC S S : new new conflict conflict
+NC S NA NA : new new conflict conflict
+NC S NA NB : new new conflict conflict
+NC S NA NC : new new conflict same
+NC S NA FA : new new conflict conflict
+NC S NA FB : new new conflict conflict
+NC S NA FC : new new conflict conflict
+NC S NA S : new new conflict same
+NC S NB NA : new new conflict conflict
+NC S NB NB : new new conflict conflict
+NC S NB NC : new new conflict same
+NC S NB FA : new new conflict conflict
+NC S NB FB : new new conflict conflict
+NC S NB FC : new new conflict conflict
+NC S NB S : new new conflict same
+NC S NC NA : new new same conflict
+NC S NC NB : new new same conflict
+NC S NC NC : new new same same
+NC S NC FA : new new same conflict
+NC S NC FB : new new same conflict
+NC S NC FC : new new same conflict
+NC S NC S : new new same same
+NC S FA NA : new new conflict conflict
+NC S FA NB : new new conflict conflict
+NC S FA NC : new new conflict same
+NC S FA FA : new new conflict conflict
+NC S FA FB : new new conflict conflict
+NC S FA FC : new new conflict conflict
+NC S FA S : new new conflict same
+NC S FB NA : new new conflict conflict
+NC S FB NB : new new conflict conflict
+NC S FB NC : new new conflict same
+NC S FB FA : new new conflict conflict
+NC S FB FB : new new conflict conflict
+NC S FB FC : new new conflict conflict
+NC S FB S : new new conflict same
+NC S FC NA : new new conflict conflict
+NC S FC NB : new new conflict conflict
+NC S FC NC : new new conflict same
+NC S FC FA : new new conflict conflict
+NC S FC FB : new new conflict conflict
+NC S FC FC : new new conflict conflict
+NC S FC S : new new conflict same
+NC S S NA : new new same conflict
+NC S S NB : new new same conflict
+NC S S NC : new new same same
+NC S S FA : new new same conflict
+NC S S FB : new new same conflict
+NC S S FC : new new same conflict
+NC S S S : new new same same
+FA NA NA NA : new new same same
+FA NA NA NB : new new same conflict
+FA NA NA NC : new new same conflict
+FA NA NA FA : new new same same
+FA NA NA FB : new new same conflict
+FA NA NA FC : new new same conflict
+FA NA NA S : new new same conflict
+FA NA NB NA : new new conflict same
+FA NA NB NB : new new conflict conflict
+FA NA NB NC : new new conflict conflict
+FA NA NB FA : new new conflict same
+FA NA NB FB : new new conflict conflict
+FA NA NB FC : new new conflict conflict
+FA NA NB S : new new conflict conflict
+FA NA NC NA : new new conflict same
+FA NA NC NB : new new conflict conflict
+FA NA NC NC : new new conflict conflict
+FA NA NC FA : new new conflict same
+FA NA NC FB : new new conflict conflict
+FA NA NC FC : new new conflict conflict
+FA NA NC S : new new conflict conflict
+FA NA FA NA : new new same same
+FA NA FA NB : new new same conflict
+FA NA FA NC : new new same conflict
+FA NA FA FA : new new same same
+FA NA FA FB : new new same conflict
+FA NA FA FC : new new same conflict
+FA NA FA S : new new same conflict
+FA NA FB NA : new new conflict same
+FA NA FB NB : new new conflict conflict
+FA NA FB NC : new new conflict conflict
+FA NA FB FA : new new conflict same
+FA NA FB FB : new new conflict conflict
+FA NA FB FC : new new conflict conflict
+FA NA FB S : new new conflict conflict
+FA NA FC NA : new new conflict same
+FA NA FC NB : new new conflict conflict
+FA NA FC NC : new new conflict conflict
+FA NA FC FA : new new conflict same
+FA NA FC FB : new new conflict conflict
+FA NA FC FC : new new conflict conflict
+FA NA FC S : new new conflict conflict
+FA NA S NA : new new conflict same
+FA NA S NB : new new conflict conflict
+FA NA S NC : new new conflict conflict
+FA NA S FA : new new conflict same
+FA NA S FB : new new conflict conflict
+FA NA S FC : new new conflict conflict
+FA NA S S : new new conflict conflict
+FA NB NA NA : new conflict new same
+FA NB NA NB : new conflict new conflict
+FA NB NA NC : new conflict new conflict
+FA NB NA FA : new conflict new same
+FA NB NA FB : new conflict new conflict
+FA NB NA FC : new conflict new conflict
+FA NB NA S : new conflict new conflict
+FA NB NB NA : new conflict conflict new
+FA NB NB NB : new conflict conflict conflict
+FA NB NB NC : new conflict conflict conflict
+FA NB NB FA : new conflict conflict same
+FA NB NB FB : new conflict conflict conflict
+FA NB NB FC : new conflict conflict conflict
+FA NB NB S : new conflict conflict conflict
+FA NB NC NA : new conflict conflict new
+FA NB NC NB : new conflict conflict conflict
+FA NB NC NC : new conflict conflict conflict
+FA NB NC FA : new conflict conflict same
+FA NB NC FB : new conflict conflict conflict
+FA NB NC FC : new conflict conflict conflict
+FA NB NC S : new conflict conflict conflict
+FA NB FA NA : new conflict same new
+FA NB FA NB : new conflict same conflict
+FA NB FA NC : new conflict same conflict
+FA NB FA FA : new conflict same same
+FA NB FA FB : new conflict same conflict
+FA NB FA FC : new conflict same conflict
+FA NB FA S : new conflict same conflict
+FA NB FB NA : new conflict conflict new
+FA NB FB NB : new conflict conflict conflict
+FA NB FB NC : new conflict conflict conflict
+FA NB FB FA : new conflict conflict same
+FA NB FB FB : new conflict conflict conflict
+FA NB FB FC : new conflict conflict conflict
+FA NB FB S : new conflict conflict conflict
+FA NB FC NA : new conflict conflict new
+FA NB FC NB : new conflict conflict conflict
+FA NB FC NC : new conflict conflict conflict
+FA NB FC FA : new conflict conflict same
+FA NB FC FB : new conflict conflict conflict
+FA NB FC FC : new conflict conflict conflict
+FA NB FC S : new conflict conflict conflict
+FA NB S NA : new conflict conflict new
+FA NB S NB : new conflict conflict conflict
+FA NB S NC : new conflict conflict conflict
+FA NB S FA : new conflict conflict same
+FA NB S FB : new conflict conflict conflict
+FA NB S FC : new conflict conflict conflict
+FA NB S S : new conflict conflict conflict
+FA NC NA NA : new conflict new same
+FA NC NA NB : new conflict new conflict
+FA NC NA NC : new conflict new conflict
+FA NC NA FA : new conflict new same
+FA NC NA FB : new conflict new conflict
+FA NC NA FC : new conflict new conflict
+FA NC NA S : new conflict new conflict
+FA NC NB NA : new conflict conflict new
+FA NC NB NB : new conflict conflict conflict
+FA NC NB NC : new conflict conflict conflict
+FA NC NB FA : new conflict conflict same
+FA NC NB FB : new conflict conflict conflict
+FA NC NB FC : new conflict conflict conflict
+FA NC NB S : new conflict conflict conflict
+FA NC NC NA : new conflict conflict new
+FA NC NC NB : new conflict conflict conflict
+FA NC NC NC : new conflict conflict conflict
+FA NC NC FA : new conflict conflict same
+FA NC NC FB : new conflict conflict conflict
+FA NC NC FC : new conflict conflict conflict
+FA NC NC S : new conflict conflict conflict
+FA NC FA NA : new conflict same new
+FA NC FA NB : new conflict same conflict
+FA NC FA NC : new conflict same conflict
+FA NC FA FA : new conflict same same
+FA NC FA FB : new conflict same conflict
+FA NC FA FC : new conflict same conflict
+FA NC FA S : new conflict same conflict
+FA NC FB NA : new conflict conflict new
+FA NC FB NB : new conflict conflict conflict
+FA NC FB NC : new conflict conflict conflict
+FA NC FB FA : new conflict conflict same
+FA NC FB FB : new conflict conflict conflict
+FA NC FB FC : new conflict conflict conflict
+FA NC FB S : new conflict conflict conflict
+FA NC FC NA : new conflict conflict new
+FA NC FC NB : new conflict conflict conflict
+FA NC FC NC : new conflict conflict conflict
+FA NC FC FA : new conflict conflict same
+FA NC FC FB : new conflict conflict conflict
+FA NC FC FC : new conflict conflict conflict
+FA NC FC S : new conflict conflict conflict
+FA NC S NA : new conflict conflict new
+FA NC S NB : new conflict conflict conflict
+FA NC S NC : new conflict conflict conflict
+FA NC S FA : new conflict conflict same
+FA NC S FB : new conflict conflict conflict
+FA NC S FC : new conflict conflict conflict
+FA NC S S : new conflict conflict conflict
+FA FA NA NA : new same new same
+FA FA NA NB : new same new conflict
+FA FA NA NC : new same new conflict
+FA FA NA FA : new same new same
+FA FA NA FB : new same new conflict
+FA FA NA FC : new same new conflict
+FA FA NA S : new same new conflict
+FA FA NB NA : new same conflict new
+FA FA NB NB : new same conflict conflict
+FA FA NB NC : new same conflict conflict
+FA FA NB FA : new same conflict same
+FA FA NB FB : new same conflict conflict
+FA FA NB FC : new same conflict conflict
+FA FA NB S : new same conflict conflict
+FA FA NC NA : new same conflict new
+FA FA NC NB : new same conflict conflict
+FA FA NC NC : new same conflict conflict
+FA FA NC FA : new same conflict same
+FA FA NC FB : new same conflict conflict
+FA FA NC FC : new same conflict conflict
+FA FA NC S : new same conflict conflict
+FA FA FA NA : new same same new
+FA FA FA NB : new same same conflict
+FA FA FA NC : new same same conflict
+FA FA FA FA : new same same same
+FA FA FA FB : new same same conflict
+FA FA FA FC : new same same conflict
+FA FA FA S : new same same conflict
+FA FA FB NA : new same conflict new
+FA FA FB NB : new same conflict conflict
+FA FA FB NC : new same conflict conflict
+FA FA FB FA : new same conflict same
+FA FA FB FB : new same conflict conflict
+FA FA FB FC : new same conflict conflict
+FA FA FB S : new same conflict conflict
+FA FA FC NA : new same conflict new
+FA FA FC NB : new same conflict conflict
+FA FA FC NC : new same conflict conflict
+FA FA FC FA : new same conflict same
+FA FA FC FB : new same conflict conflict
+FA FA FC FC : new same conflict conflict
+FA FA FC S : new same conflict conflict
+FA FA S NA : new same conflict new
+FA FA S NB : new same conflict conflict
+FA FA S NC : new same conflict conflict
+FA FA S FA : new same conflict same
+FA FA S FB : new same conflict conflict
+FA FA S FC : new same conflict conflict
+FA FA S S : new same conflict conflict
+FA FB NA NA : new conflict new same
+FA FB NA NB : new conflict new conflict
+FA FB NA NC : new conflict new conflict
+FA FB NA FA : new conflict new same
+FA FB NA FB : new conflict new conflict
+FA FB NA FC : new conflict new conflict
+FA FB NA S : new conflict new conflict
+FA FB NB NA : new conflict conflict new
+FA FB NB NB : new conflict conflict conflict
+FA FB NB NC : new conflict conflict conflict
+FA FB NB FA : new conflict conflict same
+FA FB NB FB : new conflict conflict conflict
+FA FB NB FC : new conflict conflict conflict
+FA FB NB S : new conflict conflict conflict
+FA FB NC NA : new conflict conflict new
+FA FB NC NB : new conflict conflict conflict
+FA FB NC NC : new conflict conflict conflict
+FA FB NC FA : new conflict conflict same
+FA FB NC FB : new conflict conflict conflict
+FA FB NC FC : new conflict conflict conflict
+FA FB NC S : new conflict conflict conflict
+FA FB FA NA : new conflict same new
+FA FB FA NB : new conflict same conflict
+FA FB FA NC : new conflict same conflict
+FA FB FA FA : new conflict same same
+FA FB FA FB : new conflict same conflict
+FA FB FA FC : new conflict same conflict
+FA FB FA S : new conflict same conflict
+FA FB FB NA : new conflict conflict new
+FA FB FB NB : new conflict conflict conflict
+FA FB FB NC : new conflict conflict conflict
+FA FB FB FA : new conflict conflict same
+FA FB FB FB : new conflict conflict conflict
+FA FB FB FC : new conflict conflict conflict
+FA FB FB S : new conflict conflict conflict
+FA FB FC NA : new conflict conflict new
+FA FB FC NB : new conflict conflict conflict
+FA FB FC NC : new conflict conflict conflict
+FA FB FC FA : new conflict conflict same
+FA FB FC FB : new conflict conflict conflict
+FA FB FC FC : new conflict conflict conflict
+FA FB FC S : new conflict conflict conflict
+FA FB S NA : new conflict conflict new
+FA FB S NB : new conflict conflict conflict
+FA FB S NC : new conflict conflict conflict
+FA FB S FA : new conflict conflict same
+FA FB S FB : new conflict conflict conflict
+FA FB S FC : new conflict conflict conflict
+FA FB S S : new conflict conflict conflict
+FA FC NA NA : new conflict new same
+FA FC NA NB : new conflict new conflict
+FA FC NA NC : new conflict new conflict
+FA FC NA FA : new conflict new same
+FA FC NA FB : new conflict new conflict
+FA FC NA FC : new conflict new conflict
+FA FC NA S : new conflict new conflict
+FA FC NB NA : new conflict conflict new
+FA FC NB NB : new conflict conflict conflict
+FA FC NB NC : new conflict conflict conflict
+FA FC NB FA : new conflict conflict same
+FA FC NB FB : new conflict conflict conflict
+FA FC NB FC : new conflict conflict conflict
+FA FC NB S : new conflict conflict conflict
+FA FC NC NA : new conflict conflict new
+FA FC NC NB : new conflict conflict conflict
+FA FC NC NC : new conflict conflict conflict
+FA FC NC FA : new conflict conflict same
+FA FC NC FB : new conflict conflict conflict
+FA FC NC FC : new conflict conflict conflict
+FA FC NC S : new conflict conflict conflict
+FA FC FA NA : new conflict same new
+FA FC FA NB : new conflict same conflict
+FA FC FA NC : new conflict same conflict
+FA FC FA FA : new conflict same same
+FA FC FA FB : new conflict same conflict
+FA FC FA FC : new conflict same conflict
+FA FC FA S : new conflict same conflict
+FA FC FB NA : new conflict conflict new
+FA FC FB NB : new conflict conflict conflict
+FA FC FB NC : new conflict conflict conflict
+FA FC FB FA : new conflict conflict same
+FA FC FB FB : new conflict conflict conflict
+FA FC FB FC : new conflict conflict conflict
+FA FC FB S : new conflict conflict conflict
+FA FC FC NA : new conflict conflict new
+FA FC FC NB : new conflict conflict conflict
+FA FC FC NC : new conflict conflict conflict
+FA FC FC FA : new conflict conflict same
+FA FC FC FB : new conflict conflict conflict
+FA FC FC FC : new conflict conflict conflict
+FA FC FC S : new conflict conflict conflict
+FA FC S NA : new conflict conflict new
+FA FC S NB : new conflict conflict conflict
+FA FC S NC : new conflict conflict conflict
+FA FC S FA : new conflict conflict same
+FA FC S FB : new conflict conflict conflict
+FA FC S FC : new conflict conflict conflict
+FA FC S S : new conflict conflict conflict
+FA S NA NA : new conflict new same
+FA S NA NB : new conflict new conflict
+FA S NA NC : new conflict new conflict
+FA S NA FA : new conflict new same
+FA S NA FB : new conflict new conflict
+FA S NA FC : new conflict new conflict
+FA S NA S : new conflict new conflict
+FA S NB NA : new conflict conflict new
+FA S NB NB : new conflict conflict conflict
+FA S NB NC : new conflict conflict conflict
+FA S NB FA : new conflict conflict same
+FA S NB FB : new conflict conflict conflict
+FA S NB FC : new conflict conflict conflict
+FA S NB S : new conflict conflict conflict
+FA S NC NA : new conflict conflict new
+FA S NC NB : new conflict conflict conflict
+FA S NC NC : new conflict conflict conflict
+FA S NC FA : new conflict conflict same
+FA S NC FB : new conflict conflict conflict
+FA S NC FC : new conflict conflict conflict
+FA S NC S : new conflict conflict conflict
+FA S FA NA : new conflict same new
+FA S FA NB : new conflict same conflict
+FA S FA NC : new conflict same conflict
+FA S FA FA : new conflict same same
+FA S FA FB : new conflict same conflict
+FA S FA FC : new conflict same conflict
+FA S FA S : new conflict same conflict
+FA S FB NA : new conflict conflict new
+FA S FB NB : new conflict conflict conflict
+FA S FB NC : new conflict conflict conflict
+FA S FB FA : new conflict conflict same
+FA S FB FB : new conflict conflict conflict
+FA S FB FC : new conflict conflict conflict
+FA S FB S : new conflict conflict conflict
+FA S FC NA : new conflict conflict new
+FA S FC NB : new conflict conflict conflict
+FA S FC NC : new conflict conflict conflict
+FA S FC FA : new conflict conflict same
+FA S FC FB : new conflict conflict conflict
+FA S FC FC : new conflict conflict conflict
+FA S FC S : new conflict conflict conflict
+FA S S NA : new conflict conflict new
+FA S S NB : new conflict conflict conflict
+FA S S NC : new conflict conflict conflict
+FA S S FA : new conflict conflict same
+FA S S FB : new conflict conflict conflict
+FA S S FC : new conflict conflict conflict
+FA S S S : new conflict conflict conflict
+FB NA NA NA : new conflict conflict conflict
+FB NA NA NB : new conflict conflict new
+FB NA NA NC : new conflict conflict conflict
+FB NA NA FA : new conflict conflict conflict
+FB NA NA FB : new conflict conflict same
+FB NA NA FC : new conflict conflict conflict
+FB NA NA S : new conflict conflict conflict
+FB NA NB NA : new conflict new conflict
+FB NA NB NB : new conflict new same
+FB NA NB NC : new conflict new conflict
+FB NA NB FA : new conflict new conflict
+FB NA NB FB : new conflict new same
+FB NA NB FC : new conflict new conflict
+FB NA NB S : new conflict new conflict
+FB NA NC NA : new conflict conflict conflict
+FB NA NC NB : new conflict conflict new
+FB NA NC NC : new conflict conflict conflict
+FB NA NC FA : new conflict conflict conflict
+FB NA NC FB : new conflict conflict same
+FB NA NC FC : new conflict conflict conflict
+FB NA NC S : new conflict conflict conflict
+FB NA FA NA : new conflict conflict conflict
+FB NA FA NB : new conflict conflict new
+FB NA FA NC : new conflict conflict conflict
+FB NA FA FA : new conflict conflict conflict
+FB NA FA FB : new conflict conflict same
+FB NA FA FC : new conflict conflict conflict
+FB NA FA S : new conflict conflict conflict
+FB NA FB NA : new conflict same conflict
+FB NA FB NB : new conflict same new
+FB NA FB NC : new conflict same conflict
+FB NA FB FA : new conflict same conflict
+FB NA FB FB : new conflict same same
+FB NA FB FC : new conflict same conflict
+FB NA FB S : new conflict same conflict
+FB NA FC NA : new conflict conflict conflict
+FB NA FC NB : new conflict conflict new
+FB NA FC NC : new conflict conflict conflict
+FB NA FC FA : new conflict conflict conflict
+FB NA FC FB : new conflict conflict same
+FB NA FC FC : new conflict conflict conflict
+FB NA FC S : new conflict conflict conflict
+FB NA S NA : new conflict conflict conflict
+FB NA S NB : new conflict conflict new
+FB NA S NC : new conflict conflict conflict
+FB NA S FA : new conflict conflict conflict
+FB NA S FB : new conflict conflict same
+FB NA S FC : new conflict conflict conflict
+FB NA S S : new conflict conflict conflict
+FB NB NA NA : new new conflict conflict
+FB NB NA NB : new new conflict same
+FB NB NA NC : new new conflict conflict
+FB NB NA FA : new new conflict conflict
+FB NB NA FB : new new conflict same
+FB NB NA FC : new new conflict conflict
+FB NB NA S : new new conflict conflict
+FB NB NB NA : new new same conflict
+FB NB NB NB : new new same same
+FB NB NB NC : new new same conflict
+FB NB NB FA : new new same conflict
+FB NB NB FB : new new same same
+FB NB NB FC : new new same conflict
+FB NB NB S : new new same conflict
+FB NB NC NA : new new conflict conflict
+FB NB NC NB : new new conflict same
+FB NB NC NC : new new conflict conflict
+FB NB NC FA : new new conflict conflict
+FB NB NC FB : new new conflict same
+FB NB NC FC : new new conflict conflict
+FB NB NC S : new new conflict conflict
+FB NB FA NA : new new conflict conflict
+FB NB FA NB : new new conflict same
+FB NB FA NC : new new conflict conflict
+FB NB FA FA : new new conflict conflict
+FB NB FA FB : new new conflict same
+FB NB FA FC : new new conflict conflict
+FB NB FA S : new new conflict conflict
+FB NB FB NA : new new same conflict
+FB NB FB NB : new new same same
+FB NB FB NC : new new same conflict
+FB NB FB FA : new new same conflict
+FB NB FB FB : new new same same
+FB NB FB FC : new new same conflict
+FB NB FB S : new new same conflict
+FB NB FC NA : new new conflict conflict
+FB NB FC NB : new new conflict same
+FB NB FC NC : new new conflict conflict
+FB NB FC FA : new new conflict conflict
+FB NB FC FB : new new conflict same
+FB NB FC FC : new new conflict conflict
+FB NB FC S : new new conflict conflict
+FB NB S NA : new new conflict conflict
+FB NB S NB : new new conflict same
+FB NB S NC : new new conflict conflict
+FB NB S FA : new new conflict conflict
+FB NB S FB : new new conflict same
+FB NB S FC : new new conflict conflict
+FB NB S S : new new conflict conflict
+FB NC NA NA : new conflict conflict conflict
+FB NC NA NB : new conflict conflict new
+FB NC NA NC : new conflict conflict conflict
+FB NC NA FA : new conflict conflict conflict
+FB NC NA FB : new conflict conflict same
+FB NC NA FC : new conflict conflict conflict
+FB NC NA S : new conflict conflict conflict
+FB NC NB NA : new conflict new conflict
+FB NC NB NB : new conflict new same
+FB NC NB NC : new conflict new conflict
+FB NC NB FA : new conflict new conflict
+FB NC NB FB : new conflict new same
+FB NC NB FC : new conflict new conflict
+FB NC NB S : new conflict new conflict
+FB NC NC NA : new conflict conflict conflict
+FB NC NC NB : new conflict conflict new
+FB NC NC NC : new conflict conflict conflict
+FB NC NC FA : new conflict conflict conflict
+FB NC NC FB : new conflict conflict same
+FB NC NC FC : new conflict conflict conflict
+FB NC NC S : new conflict conflict conflict
+FB NC FA NA : new conflict conflict conflict
+FB NC FA NB : new conflict conflict new
+FB NC FA NC : new conflict conflict conflict
+FB NC FA FA : new conflict conflict conflict
+FB NC FA FB : new conflict conflict same
+FB NC FA FC : new conflict conflict conflict
+FB NC FA S : new conflict conflict conflict
+FB NC FB NA : new conflict same conflict
+FB NC FB NB : new conflict same new
+FB NC FB NC : new conflict same conflict
+FB NC FB FA : new conflict same conflict
+FB NC FB FB : new conflict same same
+FB NC FB FC : new conflict same conflict
+FB NC FB S : new conflict same conflict
+FB NC FC NA : new conflict conflict conflict
+FB NC FC NB : new conflict conflict new
+FB NC FC NC : new conflict conflict conflict
+FB NC FC FA : new conflict conflict conflict
+FB NC FC FB : new conflict conflict same
+FB NC FC FC : new conflict conflict conflict
+FB NC FC S : new conflict conflict conflict
+FB NC S NA : new conflict conflict conflict
+FB NC S NB : new conflict conflict new
+FB NC S NC : new conflict conflict conflict
+FB NC S FA : new conflict conflict conflict
+FB NC S FB : new conflict conflict same
+FB NC S FC : new conflict conflict conflict
+FB NC S S : new conflict conflict conflict
+FB FA NA NA : new conflict conflict conflict
+FB FA NA NB : new conflict conflict new
+FB FA NA NC : new conflict conflict conflict
+FB FA NA FA : new conflict conflict conflict
+FB FA NA FB : new conflict conflict same
+FB FA NA FC : new conflict conflict conflict
+FB FA NA S : new conflict conflict conflict
+FB FA NB NA : new conflict new conflict
+FB FA NB NB : new conflict new same
+FB FA NB NC : new conflict new conflict
+FB FA NB FA : new conflict new conflict
+FB FA NB FB : new conflict new same
+FB FA NB FC : new conflict new conflict
+FB FA NB S : new conflict new conflict
+FB FA NC NA : new conflict conflict conflict
+FB FA NC NB : new conflict conflict new
+FB FA NC NC : new conflict conflict conflict
+FB FA NC FA : new conflict conflict conflict
+FB FA NC FB : new conflict conflict same
+FB FA NC FC : new conflict conflict conflict
+FB FA NC S : new conflict conflict conflict
+FB FA FA NA : new conflict conflict conflict
+FB FA FA NB : new conflict conflict new
+FB FA FA NC : new conflict conflict conflict
+FB FA FA FA : new conflict conflict conflict
+FB FA FA FB : new conflict conflict same
+FB FA FA FC : new conflict conflict conflict
+FB FA FA S : new conflict conflict conflict
+FB FA FB NA : new conflict same conflict
+FB FA FB NB : new conflict same new
+FB FA FB NC : new conflict same conflict
+FB FA FB FA : new conflict same conflict
+FB FA FB FB : new conflict same same
+FB FA FB FC : new conflict same conflict
+FB FA FB S : new conflict same conflict
+FB FA FC NA : new conflict conflict conflict
+FB FA FC NB : new conflict conflict new
+FB FA FC NC : new conflict conflict conflict
+FB FA FC FA : new conflict conflict conflict
+FB FA FC FB : new conflict conflict same
+FB FA FC FC : new conflict conflict conflict
+FB FA FC S : new conflict conflict conflict
+FB FA S NA : new conflict conflict conflict
+FB FA S NB : new conflict conflict new
+FB FA S NC : new conflict conflict conflict
+FB FA S FA : new conflict conflict conflict
+FB FA S FB : new conflict conflict same
+FB FA S FC : new conflict conflict conflict
+FB FA S S : new conflict conflict conflict
+FB FB NA NA : new same conflict conflict
+FB FB NA NB : new same conflict new
+FB FB NA NC : new same conflict conflict
+FB FB NA FA : new same conflict conflict
+FB FB NA FB : new same conflict same
+FB FB NA FC : new same conflict conflict
+FB FB NA S : new same conflict conflict
+FB FB NB NA : new same new conflict
+FB FB NB NB : new same new same
+FB FB NB NC : new same new conflict
+FB FB NB FA : new same new conflict
+FB FB NB FB : new same new same
+FB FB NB FC : new same new conflict
+FB FB NB S : new same new conflict
+FB FB NC NA : new same conflict conflict
+FB FB NC NB : new same conflict new
+FB FB NC NC : new same conflict conflict
+FB FB NC FA : new same conflict conflict
+FB FB NC FB : new same conflict same
+FB FB NC FC : new same conflict conflict
+FB FB NC S : new same conflict conflict
+FB FB FA NA : new same conflict conflict
+FB FB FA NB : new same conflict new
+FB FB FA NC : new same conflict conflict
+FB FB FA FA : new same conflict conflict
+FB FB FA FB : new same conflict same
+FB FB FA FC : new same conflict conflict
+FB FB FA S : new same conflict conflict
+FB FB FB NA : new same same conflict
+FB FB FB NB : new same same new
+FB FB FB NC : new same same conflict
+FB FB FB FA : new same same conflict
+FB FB FB FB : new same same same
+FB FB FB FC : new same same conflict
+FB FB FB S : new same same conflict
+FB FB FC NA : new same conflict conflict
+FB FB FC NB : new same conflict new
+FB FB FC NC : new same conflict conflict
+FB FB FC FA : new same conflict conflict
+FB FB FC FB : new same conflict same
+FB FB FC FC : new same conflict conflict
+FB FB FC S : new same conflict conflict
+FB FB S NA : new same conflict conflict
+FB FB S NB : new same conflict new
+FB FB S NC : new same conflict conflict
+FB FB S FA : new same conflict conflict
+FB FB S FB : new same conflict same
+FB FB S FC : new same conflict conflict
+FB FB S S : new same conflict conflict
+FB FC NA NA : new conflict conflict conflict
+FB FC NA NB : new conflict conflict new
+FB FC NA NC : new conflict conflict conflict
+FB FC NA FA : new conflict conflict conflict
+FB FC NA FB : new conflict conflict same
+FB FC NA FC : new conflict conflict conflict
+FB FC NA S : new conflict conflict conflict
+FB FC NB NA : new conflict new conflict
+FB FC NB NB : new conflict new same
+FB FC NB NC : new conflict new conflict
+FB FC NB FA : new conflict new conflict
+FB FC NB FB : new conflict new same
+FB FC NB FC : new conflict new conflict
+FB FC NB S : new conflict new conflict
+FB FC NC NA : new conflict conflict conflict
+FB FC NC NB : new conflict conflict new
+FB FC NC NC : new conflict conflict conflict
+FB FC NC FA : new conflict conflict conflict
+FB FC NC FB : new conflict conflict same
+FB FC NC FC : new conflict conflict conflict
+FB FC NC S : new conflict conflict conflict
+FB FC FA NA : new conflict conflict conflict
+FB FC FA NB : new conflict conflict new
+FB FC FA NC : new conflict conflict conflict
+FB FC FA FA : new conflict conflict conflict
+FB FC FA FB : new conflict conflict same
+FB FC FA FC : new conflict conflict conflict
+FB FC FA S : new conflict conflict conflict
+FB FC FB NA : new conflict same conflict
+FB FC FB NB : new conflict same new
+FB FC FB NC : new conflict same conflict
+FB FC FB FA : new conflict same conflict
+FB FC FB FB : new conflict same same
+FB FC FB FC : new conflict same conflict
+FB FC FB S : new conflict same conflict
+FB FC FC NA : new conflict conflict conflict
+FB FC FC NB : new conflict conflict new
+FB FC FC NC : new conflict conflict conflict
+FB FC FC FA : new conflict conflict conflict
+FB FC FC FB : new conflict conflict same
+FB FC FC FC : new conflict conflict conflict
+FB FC FC S : new conflict conflict conflict
+FB FC S NA : new conflict conflict conflict
+FB FC S NB : new conflict conflict new
+FB FC S NC : new conflict conflict conflict
+FB FC S FA : new conflict conflict conflict
+FB FC S FB : new conflict conflict same
+FB FC S FC : new conflict conflict conflict
+FB FC S S : new conflict conflict conflict
+FB S NA NA : new conflict conflict conflict
+FB S NA NB : new conflict conflict new
+FB S NA NC : new conflict conflict conflict
+FB S NA FA : new conflict conflict conflict
+FB S NA FB : new conflict conflict same
+FB S NA FC : new conflict conflict conflict
+FB S NA S : new conflict conflict conflict
+FB S NB NA : new conflict new conflict
+FB S NB NB : new conflict new same
+FB S NB NC : new conflict new conflict
+FB S NB FA : new conflict new conflict
+FB S NB FB : new conflict new same
+FB S NB FC : new conflict new conflict
+FB S NB S : new conflict new conflict
+FB S NC NA : new conflict conflict conflict
+FB S NC NB : new conflict conflict new
+FB S NC NC : new conflict conflict conflict
+FB S NC FA : new conflict conflict conflict
+FB S NC FB : new conflict conflict same
+FB S NC FC : new conflict conflict conflict
+FB S NC S : new conflict conflict conflict
+FB S FA NA : new conflict conflict conflict
+FB S FA NB : new conflict conflict new
+FB S FA NC : new conflict conflict conflict
+FB S FA FA : new conflict conflict conflict
+FB S FA FB : new conflict conflict same
+FB S FA FC : new conflict conflict conflict
+FB S FA S : new conflict conflict conflict
+FB S FB NA : new conflict same conflict
+FB S FB NB : new conflict same new
+FB S FB NC : new conflict same conflict
+FB S FB FA : new conflict same conflict
+FB S FB FB : new conflict same same
+FB S FB FC : new conflict same conflict
+FB S FB S : new conflict same conflict
+FB S FC NA : new conflict conflict conflict
+FB S FC NB : new conflict conflict new
+FB S FC NC : new conflict conflict conflict
+FB S FC FA : new conflict conflict conflict
+FB S FC FB : new conflict conflict same
+FB S FC FC : new conflict conflict conflict
+FB S FC S : new conflict conflict conflict
+FB S S NA : new conflict conflict conflict
+FB S S NB : new conflict conflict new
+FB S S NC : new conflict conflict conflict
+FB S S FA : new conflict conflict conflict
+FB S S FB : new conflict conflict same
+FB S S FC : new conflict conflict conflict
+FB S S S : new conflict conflict conflict
+FC NA NA NA : new conflict conflict conflict
+FC NA NA NB : new conflict conflict conflict
+FC NA NA NC : new conflict conflict new
+FC NA NA FA : new conflict conflict conflict
+FC NA NA FB : new conflict conflict conflict
+FC NA NA FC : new conflict conflict same
+FC NA NA S : new conflict conflict conflict
+FC NA NB NA : new conflict conflict conflict
+FC NA NB NB : new conflict conflict conflict
+FC NA NB NC : new conflict conflict new
+FC NA NB FA : new conflict conflict conflict
+FC NA NB FB : new conflict conflict conflict
+FC NA NB FC : new conflict conflict same
+FC NA NB S : new conflict conflict conflict
+FC NA NC NA : new conflict new conflict
+FC NA NC NB : new conflict new conflict
+FC NA NC NC : new conflict new same
+FC NA NC FA : new conflict new conflict
+FC NA NC FB : new conflict new conflict
+FC NA NC FC : new conflict new same
+FC NA NC S : new conflict new conflict
+FC NA FA NA : new conflict conflict conflict
+FC NA FA NB : new conflict conflict conflict
+FC NA FA NC : new conflict conflict new
+FC NA FA FA : new conflict conflict conflict
+FC NA FA FB : new conflict conflict conflict
+FC NA FA FC : new conflict conflict same
+FC NA FA S : new conflict conflict conflict
+FC NA FB NA : new conflict conflict conflict
+FC NA FB NB : new conflict conflict conflict
+FC NA FB NC : new conflict conflict new
+FC NA FB FA : new conflict conflict conflict
+FC NA FB FB : new conflict conflict conflict
+FC NA FB FC : new conflict conflict same
+FC NA FB S : new conflict conflict conflict
+FC NA FC NA : new conflict same conflict
+FC NA FC NB : new conflict same conflict
+FC NA FC NC : new conflict same new
+FC NA FC FA : new conflict same conflict
+FC NA FC FB : new conflict same conflict
+FC NA FC FC : new conflict same same
+FC NA FC S : new conflict same conflict
+FC NA S NA : new conflict conflict conflict
+FC NA S NB : new conflict conflict conflict
+FC NA S NC : new conflict conflict new
+FC NA S FA : new conflict conflict conflict
+FC NA S FB : new conflict conflict conflict
+FC NA S FC : new conflict conflict same
+FC NA S S : new conflict conflict conflict
+FC NB NA NA : new conflict conflict conflict
+FC NB NA NB : new conflict conflict conflict
+FC NB NA NC : new conflict conflict new
+FC NB NA FA : new conflict conflict conflict
+FC NB NA FB : new conflict conflict conflict
+FC NB NA FC : new conflict conflict same
+FC NB NA S : new conflict conflict conflict
+FC NB NB NA : new conflict conflict conflict
+FC NB NB NB : new conflict conflict conflict
+FC NB NB NC : new conflict conflict new
+FC NB NB FA : new conflict conflict conflict
+FC NB NB FB : new conflict conflict conflict
+FC NB NB FC : new conflict conflict same
+FC NB NB S : new conflict conflict conflict
+FC NB NC NA : new conflict new conflict
+FC NB NC NB : new conflict new conflict
+FC NB NC NC : new conflict new same
+FC NB NC FA : new conflict new conflict
+FC NB NC FB : new conflict new conflict
+FC NB NC FC : new conflict new same
+FC NB NC S : new conflict new conflict
+FC NB FA NA : new conflict conflict conflict
+FC NB FA NB : new conflict conflict conflict
+FC NB FA NC : new conflict conflict new
+FC NB FA FA : new conflict conflict conflict
+FC NB FA FB : new conflict conflict conflict
+FC NB FA FC : new conflict conflict same
+FC NB FA S : new conflict conflict conflict
+FC NB FB NA : new conflict conflict conflict
+FC NB FB NB : new conflict conflict conflict
+FC NB FB NC : new conflict conflict new
+FC NB FB FA : new conflict conflict conflict
+FC NB FB FB : new conflict conflict conflict
+FC NB FB FC : new conflict conflict same
+FC NB FB S : new conflict conflict conflict
+FC NB FC NA : new conflict same conflict
+FC NB FC NB : new conflict same conflict
+FC NB FC NC : new conflict same new
+FC NB FC FA : new conflict same conflict
+FC NB FC FB : new conflict same conflict
+FC NB FC FC : new conflict same same
+FC NB FC S : new conflict same conflict
+FC NB S NA : new conflict conflict conflict
+FC NB S NB : new conflict conflict conflict
+FC NB S NC : new conflict conflict new
+FC NB S FA : new conflict conflict conflict
+FC NB S FB : new conflict conflict conflict
+FC NB S FC : new conflict conflict same
+FC NB S S : new conflict conflict conflict
+FC NC NA NA : new new conflict conflict
+FC NC NA NB : new new conflict conflict
+FC NC NA NC : new new conflict same
+FC NC NA FA : new new conflict conflict
+FC NC NA FB : new new conflict conflict
+FC NC NA FC : new new conflict same
+FC NC NA S : new new conflict conflict
+FC NC NB NA : new new conflict conflict
+FC NC NB NB : new new conflict conflict
+FC NC NB NC : new new conflict same
+FC NC NB FA : new new conflict conflict
+FC NC NB FB : new new conflict conflict
+FC NC NB FC : new new conflict same
+FC NC NB S : new new conflict conflict
+FC NC NC NA : new new same conflict
+FC NC NC NB : new new same conflict
+FC NC NC NC : new new same same
+FC NC NC FA : new new same conflict
+FC NC NC FB : new new same conflict
+FC NC NC FC : new new same same
+FC NC NC S : new new same conflict
+FC NC FA NA : new new conflict conflict
+FC NC FA NB : new new conflict conflict
+FC NC FA NC : new new conflict same
+FC NC FA FA : new new conflict conflict
+FC NC FA FB : new new conflict conflict
+FC NC FA FC : new new conflict same
+FC NC FA S : new new conflict conflict
+FC NC FB NA : new new conflict conflict
+FC NC FB NB : new new conflict conflict
+FC NC FB NC : new new conflict same
+FC NC FB FA : new new conflict conflict
+FC NC FB FB : new new conflict conflict
+FC NC FB FC : new new conflict same
+FC NC FB S : new new conflict conflict
+FC NC FC NA : new new same conflict
+FC NC FC NB : new new same conflict
+FC NC FC NC : new new same same
+FC NC FC FA : new new same conflict
+FC NC FC FB : new new same conflict
+FC NC FC FC : new new same same
+FC NC FC S : new new same conflict
+FC NC S NA : new new conflict conflict
+FC NC S NB : new new conflict conflict
+FC NC S NC : new new conflict same
+FC NC S FA : new new conflict conflict
+FC NC S FB : new new conflict conflict
+FC NC S FC : new new conflict same
+FC NC S S : new new conflict conflict
+FC FA NA NA : new conflict conflict conflict
+FC FA NA NB : new conflict conflict conflict
+FC FA NA NC : new conflict conflict new
+FC FA NA FA : new conflict conflict conflict
+FC FA NA FB : new conflict conflict conflict
+FC FA NA FC : new conflict conflict same
+FC FA NA S : new conflict conflict conflict
+FC FA NB NA : new conflict conflict conflict
+FC FA NB NB : new conflict conflict conflict
+FC FA NB NC : new conflict conflict new
+FC FA NB FA : new conflict conflict conflict
+FC FA NB FB : new conflict conflict conflict
+FC FA NB FC : new conflict conflict same
+FC FA NB S : new conflict conflict conflict
+FC FA NC NA : new conflict new conflict
+FC FA NC NB : new conflict new conflict
+FC FA NC NC : new conflict new same
+FC FA NC FA : new conflict new conflict
+FC FA NC FB : new conflict new conflict
+FC FA NC FC : new conflict new same
+FC FA NC S : new conflict new conflict
+FC FA FA NA : new conflict conflict conflict
+FC FA FA NB : new conflict conflict conflict
+FC FA FA NC : new conflict conflict new
+FC FA FA FA : new conflict conflict conflict
+FC FA FA FB : new conflict conflict conflict
+FC FA FA FC : new conflict conflict same
+FC FA FA S : new conflict conflict conflict
+FC FA FB NA : new conflict conflict conflict
+FC FA FB NB : new conflict conflict conflict
+FC FA FB NC : new conflict conflict new
+FC FA FB FA : new conflict conflict conflict
+FC FA FB FB : new conflict conflict conflict
+FC FA FB FC : new conflict conflict same
+FC FA FB S : new conflict conflict conflict
+FC FA FC NA : new conflict same conflict
+FC FA FC NB : new conflict same conflict
+FC FA FC NC : new conflict same new
+FC FA FC FA : new conflict same conflict
+FC FA FC FB : new conflict same conflict
+FC FA FC FC : new conflict same same
+FC FA FC S : new conflict same conflict
+FC FA S NA : new conflict conflict conflict
+FC FA S NB : new conflict conflict conflict
+FC FA S NC : new conflict conflict new
+FC FA S FA : new conflict conflict conflict
+FC FA S FB : new conflict conflict conflict
+FC FA S FC : new conflict conflict same
+FC FA S S : new conflict conflict conflict
+FC FB NA NA : new conflict conflict conflict
+FC FB NA NB : new conflict conflict conflict
+FC FB NA NC : new conflict conflict new
+FC FB NA FA : new conflict conflict conflict
+FC FB NA FB : new conflict conflict conflict
+FC FB NA FC : new conflict conflict same
+FC FB NA S : new conflict conflict conflict
+FC FB NB NA : new conflict conflict conflict
+FC FB NB NB : new conflict conflict conflict
+FC FB NB NC : new conflict conflict new
+FC FB NB FA : new conflict conflict conflict
+FC FB NB FB : new conflict conflict conflict
+FC FB NB FC : new conflict conflict same
+FC FB NB S : new conflict conflict conflict
+FC FB NC NA : new conflict new conflict
+FC FB NC NB : new conflict new conflict
+FC FB NC NC : new conflict new same
+FC FB NC FA : new conflict new conflict
+FC FB NC FB : new conflict new conflict
+FC FB NC FC : new conflict new same
+FC FB NC S : new conflict new conflict
+FC FB FA NA : new conflict conflict conflict
+FC FB FA NB : new conflict conflict conflict
+FC FB FA NC : new conflict conflict new
+FC FB FA FA : new conflict conflict conflict
+FC FB FA FB : new conflict conflict conflict
+FC FB FA FC : new conflict conflict same
+FC FB FA S : new conflict conflict conflict
+FC FB FB NA : new conflict conflict conflict
+FC FB FB NB : new conflict conflict conflict
+FC FB FB NC : new conflict conflict new
+FC FB FB FA : new conflict conflict conflict
+FC FB FB FB : new conflict conflict conflict
+FC FB FB FC : new conflict conflict same
+FC FB FB S : new conflict conflict conflict
+FC FB FC NA : new conflict same conflict
+FC FB FC NB : new conflict same conflict
+FC FB FC NC : new conflict same new
+FC FB FC FA : new conflict same conflict
+FC FB FC FB : new conflict same conflict
+FC FB FC FC : new conflict same same
+FC FB FC S : new conflict same conflict
+FC FB S NA : new conflict conflict conflict
+FC FB S NB : new conflict conflict conflict
+FC FB S NC : new conflict conflict new
+FC FB S FA : new conflict conflict conflict
+FC FB S FB : new conflict conflict conflict
+FC FB S FC : new conflict conflict same
+FC FB S S : new conflict conflict conflict
+FC FC NA NA : new same conflict conflict
+FC FC NA NB : new same conflict conflict
+FC FC NA NC : new same conflict new
+FC FC NA FA : new same conflict conflict
+FC FC NA FB : new same conflict conflict
+FC FC NA FC : new same conflict same
+FC FC NA S : new same conflict conflict
+FC FC NB NA : new same conflict conflict
+FC FC NB NB : new same conflict conflict
+FC FC NB NC : new same conflict new
+FC FC NB FA : new same conflict conflict
+FC FC NB FB : new same conflict conflict
+FC FC NB FC : new same conflict same
+FC FC NB S : new same conflict conflict
+FC FC NC NA : new same new conflict
+FC FC NC NB : new same new conflict
+FC FC NC NC : new same new same
+FC FC NC FA : new same new conflict
+FC FC NC FB : new same new conflict
+FC FC NC FC : new same new same
+FC FC NC S : new same new conflict
+FC FC FA NA : new same conflict conflict
+FC FC FA NB : new same conflict conflict
+FC FC FA NC : new same conflict new
+FC FC FA FA : new same conflict conflict
+FC FC FA FB : new same conflict conflict
+FC FC FA FC : new same conflict same
+FC FC FA S : new same conflict conflict
+FC FC FB NA : new same conflict conflict
+FC FC FB NB : new same conflict conflict
+FC FC FB NC : new same conflict new
+FC FC FB FA : new same conflict conflict
+FC FC FB FB : new same conflict conflict
+FC FC FB FC : new same conflict same
+FC FC FB S : new same conflict conflict
+FC FC FC NA : new same same conflict
+FC FC FC NB : new same same conflict
+FC FC FC NC : new same same new
+FC FC FC FA : new same same conflict
+FC FC FC FB : new same same conflict
+FC FC FC FC : new same same same
+FC FC FC S : new same same conflict
+FC FC S NA : new same conflict conflict
+FC FC S NB : new same conflict conflict
+FC FC S NC : new same conflict new
+FC FC S FA : new same conflict conflict
+FC FC S FB : new same conflict conflict
+FC FC S FC : new same conflict same
+FC FC S S : new same conflict conflict
+FC S NA NA : new conflict conflict conflict
+FC S NA NB : new conflict conflict conflict
+FC S NA NC : new conflict conflict new
+FC S NA FA : new conflict conflict conflict
+FC S NA FB : new conflict conflict conflict
+FC S NA FC : new conflict conflict same
+FC S NA S : new conflict conflict conflict
+FC S NB NA : new conflict conflict conflict
+FC S NB NB : new conflict conflict conflict
+FC S NB NC : new conflict conflict new
+FC S NB FA : new conflict conflict conflict
+FC S NB FB : new conflict conflict conflict
+FC S NB FC : new conflict conflict same
+FC S NB S : new conflict conflict conflict
+FC S NC NA : new conflict new conflict
+FC S NC NB : new conflict new conflict
+FC S NC NC : new conflict new same
+FC S NC FA : new conflict new conflict
+FC S NC FB : new conflict new conflict
+FC S NC FC : new conflict new same
+FC S NC S : new conflict new conflict
+FC S FA NA : new conflict conflict conflict
+FC S FA NB : new conflict conflict conflict
+FC S FA NC : new conflict conflict new
+FC S FA FA : new conflict conflict conflict
+FC S FA FB : new conflict conflict conflict
+FC S FA FC : new conflict conflict same
+FC S FA S : new conflict conflict conflict
+FC S FB NA : new conflict conflict conflict
+FC S FB NB : new conflict conflict conflict
+FC S FB NC : new conflict conflict new
+FC S FB FA : new conflict conflict conflict
+FC S FB FB : new conflict conflict conflict
+FC S FB FC : new conflict conflict same
+FC S FB S : new conflict conflict conflict
+FC S FC NA : new conflict same conflict
+FC S FC NB : new conflict same conflict
+FC S FC NC : new conflict same new
+FC S FC FA : new conflict same conflict
+FC S FC FB : new conflict same conflict
+FC S FC FC : new conflict same same
+FC S FC S : new conflict same conflict
+FC S S NA : new conflict conflict conflict
+FC S S NB : new conflict conflict conflict
+FC S S NC : new conflict conflict new
+FC S S FA : new conflict conflict conflict
+FC S S FB : new conflict conflict conflict
+FC S S FC : new conflict conflict same
+FC S S S : new conflict conflict conflict
+S NA NA NA : new new same same
+S NA NA NB : new new same conflict
+S NA NA NC : new new same conflict
+S NA NA FA : new new same conflict
+S NA NA FB : new new same conflict
+S NA NA FC : new new same conflict
+S NA NA S : new new same same
+S NA NB NA : new new conflict same
+S NA NB NB : new new conflict conflict
+S NA NB NC : new new conflict conflict
+S NA NB FA : new new conflict conflict
+S NA NB FB : new new conflict conflict
+S NA NB FC : new new conflict conflict
+S NA NB S : new new conflict same
+S NA NC NA : new new conflict same
+S NA NC NB : new new conflict conflict
+S NA NC NC : new new conflict conflict
+S NA NC FA : new new conflict conflict
+S NA NC FB : new new conflict conflict
+S NA NC FC : new new conflict conflict
+S NA NC S : new new conflict same
+S NA FA NA : new new conflict same
+S NA FA NB : new new conflict conflict
+S NA FA NC : new new conflict conflict
+S NA FA FA : new new conflict conflict
+S NA FA FB : new new conflict conflict
+S NA FA FC : new new conflict conflict
+S NA FA S : new new conflict same
+S NA FB NA : new new conflict same
+S NA FB NB : new new conflict conflict
+S NA FB NC : new new conflict conflict
+S NA FB FA : new new conflict conflict
+S NA FB FB : new new conflict conflict
+S NA FB FC : new new conflict conflict
+S NA FB S : new new conflict same
+S NA FC NA : new new conflict same
+S NA FC NB : new new conflict conflict
+S NA FC NC : new new conflict conflict
+S NA FC FA : new new conflict conflict
+S NA FC FB : new new conflict conflict
+S NA FC FC : new new conflict conflict
+S NA FC S : new new conflict same
+S NA S NA : new new same same
+S NA S NB : new new same conflict
+S NA S NC : new new same conflict
+S NA S FA : new new same conflict
+S NA S FB : new new same conflict
+S NA S FC : new new same conflict
+S NA S S : new new same same
+S NB NA NA : new new conflict conflict
+S NB NA NB : new new conflict same
+S NB NA NC : new new conflict conflict
+S NB NA FA : new new conflict conflict
+S NB NA FB : new new conflict conflict
+S NB NA FC : new new conflict conflict
+S NB NA S : new new conflict same
+S NB NB NA : new new same conflict
+S NB NB NB : new new same same
+S NB NB NC : new new same conflict
+S NB NB FA : new new same conflict
+S NB NB FB : new new same conflict
+S NB NB FC : new new same conflict
+S NB NB S : new new same same
+S NB NC NA : new new conflict conflict
+S NB NC NB : new new conflict same
+S NB NC NC : new new conflict conflict
+S NB NC FA : new new conflict conflict
+S NB NC FB : new new conflict conflict
+S NB NC FC : new new conflict conflict
+S NB NC S : new new conflict same
+S NB FA NA : new new conflict conflict
+S NB FA NB : new new conflict same
+S NB FA NC : new new conflict conflict
+S NB FA FA : new new conflict conflict
+S NB FA FB : new new conflict conflict
+S NB FA FC : new new conflict conflict
+S NB FA S : new new conflict same
+S NB FB NA : new new conflict conflict
+S NB FB NB : new new conflict same
+S NB FB NC : new new conflict conflict
+S NB FB FA : new new conflict conflict
+S NB FB FB : new new conflict conflict
+S NB FB FC : new new conflict conflict
+S NB FB S : new new conflict same
+S NB FC NA : new new conflict conflict
+S NB FC NB : new new conflict same
+S NB FC NC : new new conflict conflict
+S NB FC FA : new new conflict conflict
+S NB FC FB : new new conflict conflict
+S NB FC FC : new new conflict conflict
+S NB FC S : new new conflict same
+S NB S NA : new new same conflict
+S NB S NB : new new same same
+S NB S NC : new new same conflict
+S NB S FA : new new same conflict
+S NB S FB : new new same conflict
+S NB S FC : new new same conflict
+S NB S S : new new same same
+S NC NA NA : new new conflict conflict
+S NC NA NB : new new conflict conflict
+S NC NA NC : new new conflict same
+S NC NA FA : new new conflict conflict
+S NC NA FB : new new conflict conflict
+S NC NA FC : new new conflict conflict
+S NC NA S : new new conflict same
+S NC NB NA : new new conflict conflict
+S NC NB NB : new new conflict conflict
+S NC NB NC : new new conflict same
+S NC NB FA : new new conflict conflict
+S NC NB FB : new new conflict conflict
+S NC NB FC : new new conflict conflict
+S NC NB S : new new conflict same
+S NC NC NA : new new same conflict
+S NC NC NB : new new same conflict
+S NC NC NC : new new same same
+S NC NC FA : new new same conflict
+S NC NC FB : new new same conflict
+S NC NC FC : new new same conflict
+S NC NC S : new new same same
+S NC FA NA : new new conflict conflict
+S NC FA NB : new new conflict conflict
+S NC FA NC : new new conflict same
+S NC FA FA : new new conflict conflict
+S NC FA FB : new new conflict conflict
+S NC FA FC : new new conflict conflict
+S NC FA S : new new conflict same
+S NC FB NA : new new conflict conflict
+S NC FB NB : new new conflict conflict
+S NC FB NC : new new conflict same
+S NC FB FA : new new conflict conflict
+S NC FB FB : new new conflict conflict
+S NC FB FC : new new conflict conflict
+S NC FB S : new new conflict same
+S NC FC NA : new new conflict conflict
+S NC FC NB : new new conflict conflict
+S NC FC NC : new new conflict same
+S NC FC FA : new new conflict conflict
+S NC FC FB : new new conflict conflict
+S NC FC FC : new new conflict conflict
+S NC FC S : new new conflict same
+S NC S NA : new new same conflict
+S NC S NB : new new same conflict
+S NC S NC : new new same same
+S NC S FA : new new same conflict
+S NC S FB : new new same conflict
+S NC S FC : new new same conflict
+S NC S S : new new same same
+S FA NA NA : new conflict new same
+S FA NA NB : new conflict new conflict
+S FA NA NC : new conflict new conflict
+S FA NA FA : new conflict new conflict
+S FA NA FB : new conflict new conflict
+S FA NA FC : new conflict new conflict
+S FA NA S : new conflict new same
+S FA NB NA : new conflict new conflict
+S FA NB NB : new conflict new same
+S FA NB NC : new conflict new conflict
+S FA NB FA : new conflict new conflict
+S FA NB FB : new conflict new conflict
+S FA NB FC : new conflict new conflict
+S FA NB S : new conflict new same
+S FA NC NA : new conflict new conflict
+S FA NC NB : new conflict new conflict
+S FA NC NC : new conflict new same
+S FA NC FA : new conflict new conflict
+S FA NC FB : new conflict new conflict
+S FA NC FC : new conflict new conflict
+S FA NC S : new conflict new same
+S FA FA NA : new conflict conflict new
+S FA FA NB : new conflict conflict new
+S FA FA NC : new conflict conflict new
+S FA FA FA : new conflict conflict conflict
+S FA FA FB : new conflict conflict conflict
+S FA FA FC : new conflict conflict conflict
+S FA FA S : new conflict conflict same
+S FA FB NA : new conflict conflict new
+S FA FB NB : new conflict conflict new
+S FA FB NC : new conflict conflict new
+S FA FB FA : new conflict conflict conflict
+S FA FB FB : new conflict conflict conflict
+S FA FB FC : new conflict conflict conflict
+S FA FB S : new conflict conflict same
+S FA FC NA : new conflict conflict new
+S FA FC NB : new conflict conflict new
+S FA FC NC : new conflict conflict new
+S FA FC FA : new conflict conflict conflict
+S FA FC FB : new conflict conflict conflict
+S FA FC FC : new conflict conflict conflict
+S FA FC S : new conflict conflict same
+S FA S NA : new conflict same new
+S FA S NB : new conflict same new
+S FA S NC : new conflict same new
+S FA S FA : new conflict same conflict
+S FA S FB : new conflict same conflict
+S FA S FC : new conflict same conflict
+S FA S S : new conflict same same
+S FB NA NA : new conflict new same
+S FB NA NB : new conflict new conflict
+S FB NA NC : new conflict new conflict
+S FB NA FA : new conflict new conflict
+S FB NA FB : new conflict new conflict
+S FB NA FC : new conflict new conflict
+S FB NA S : new conflict new same
+S FB NB NA : new conflict new conflict
+S FB NB NB : new conflict new same
+S FB NB NC : new conflict new conflict
+S FB NB FA : new conflict new conflict
+S FB NB FB : new conflict new conflict
+S FB NB FC : new conflict new conflict
+S FB NB S : new conflict new same
+S FB NC NA : new conflict new conflict
+S FB NC NB : new conflict new conflict
+S FB NC NC : new conflict new same
+S FB NC FA : new conflict new conflict
+S FB NC FB : new conflict new conflict
+S FB NC FC : new conflict new conflict
+S FB NC S : new conflict new same
+S FB FA NA : new conflict conflict new
+S FB FA NB : new conflict conflict new
+S FB FA NC : new conflict conflict new
+S FB FA FA : new conflict conflict conflict
+S FB FA FB : new conflict conflict conflict
+S FB FA FC : new conflict conflict conflict
+S FB FA S : new conflict conflict same
+S FB FB NA : new conflict conflict new
+S FB FB NB : new conflict conflict new
+S FB FB NC : new conflict conflict new
+S FB FB FA : new conflict conflict conflict
+S FB FB FB : new conflict conflict conflict
+S FB FB FC : new conflict conflict conflict
+S FB FB S : new conflict conflict same
+S FB FC NA : new conflict conflict new
+S FB FC NB : new conflict conflict new
+S FB FC NC : new conflict conflict new
+S FB FC FA : new conflict conflict conflict
+S FB FC FB : new conflict conflict conflict
+S FB FC FC : new conflict conflict conflict
+S FB FC S : new conflict conflict same
+S FB S NA : new conflict same new
+S FB S NB : new conflict same new
+S FB S NC : new conflict same new
+S FB S FA : new conflict same conflict
+S FB S FB : new conflict same conflict
+S FB S FC : new conflict same conflict
+S FB S S : new conflict same same
+S FC NA NA : new conflict new same
+S FC NA NB : new conflict new conflict
+S FC NA NC : new conflict new conflict
+S FC NA FA : new conflict new conflict
+S FC NA FB : new conflict new conflict
+S FC NA FC : new conflict new conflict
+S FC NA S : new conflict new same
+S FC NB NA : new conflict new conflict
+S FC NB NB : new conflict new same
+S FC NB NC : new conflict new conflict
+S FC NB FA : new conflict new conflict
+S FC NB FB : new conflict new conflict
+S FC NB FC : new conflict new conflict
+S FC NB S : new conflict new same
+S FC NC NA : new conflict new conflict
+S FC NC NB : new conflict new conflict
+S FC NC NC : new conflict new same
+S FC NC FA : new conflict new conflict
+S FC NC FB : new conflict new conflict
+S FC NC FC : new conflict new conflict
+S FC NC S : new conflict new same
+S FC FA NA : new conflict conflict new
+S FC FA NB : new conflict conflict new
+S FC FA NC : new conflict conflict new
+S FC FA FA : new conflict conflict conflict
+S FC FA FB : new conflict conflict conflict
+S FC FA FC : new conflict conflict conflict
+S FC FA S : new conflict conflict same
+S FC FB NA : new conflict conflict new
+S FC FB NB : new conflict conflict new
+S FC FB NC : new conflict conflict new
+S FC FB FA : new conflict conflict conflict
+S FC FB FB : new conflict conflict conflict
+S FC FB FC : new conflict conflict conflict
+S FC FB S : new conflict conflict same
+S FC FC NA : new conflict conflict new
+S FC FC NB : new conflict conflict new
+S FC FC NC : new conflict conflict new
+S FC FC FA : new conflict conflict conflict
+S FC FC FB : new conflict conflict conflict
+S FC FC FC : new conflict conflict conflict
+S FC FC S : new conflict conflict same
+S FC S NA : new conflict same new
+S FC S NB : new conflict same new
+S FC S NC : new conflict same new
+S FC S FA : new conflict same conflict
+S FC S FB : new conflict same conflict
+S FC S FC : new conflict same conflict
+S FC S S : new conflict same same
+S S NA NA : new same new same
+S S NA NB : new same new conflict
+S S NA NC : new same new conflict
+S S NA FA : new same new conflict
+S S NA FB : new same new conflict
+S S NA FC : new same new conflict
+S S NA S : new same new same
+S S NB NA : new same new conflict
+S S NB NB : new same new same
+S S NB NC : new same new conflict
+S S NB FA : new same new conflict
+S S NB FB : new same new conflict
+S S NB FC : new same new conflict
+S S NB S : new same new same
+S S NC NA : new same new conflict
+S S NC NB : new same new conflict
+S S NC NC : new same new same
+S S NC FA : new same new conflict
+S S NC FB : new same new conflict
+S S NC FC : new same new conflict
+S S NC S : new same new same
+S S FA NA : new same conflict new
+S S FA NB : new same conflict new
+S S FA NC : new same conflict new
+S S FA FA : new same conflict conflict
+S S FA FB : new same conflict conflict
+S S FA FC : new same conflict conflict
+S S FA S : new same conflict same
+S S FB NA : new same conflict new
+S S FB NB : new same conflict new
+S S FB NC : new same conflict new
+S S FB FA : new same conflict conflict
+S S FB FB : new same conflict conflict
+S S FB FC : new same conflict conflict
+S S FB S : new same conflict same
+S S FC NA : new same conflict new
+S S FC NB : new same conflict new
+S S FC NC : new same conflict new
+S S FC FA : new same conflict conflict
+S S FC FB : new same conflict conflict
+S S FC FC : new same conflict conflict
+S S FC S : new same conflict same
+S S S NA : new same same new
+S S S NB : new same same new
+S S S NC : new same same new
+S S S FA : new same same conflict
+S S S FB : new same same conflict
+S S S FC : new same same conflict
+S S S S : new same same same
