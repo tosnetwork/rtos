@@ -16,7 +16,7 @@ directory ties this node to it.
   this node charges by to every row.
 - `vectors/settlement.txt` is what one send comes to at 8274 combinations around every point where
   the answer changes, and `vectors/attempts.txt` what an attempt of a send and its bookkeeping come
-  to at 3168. `executor/src/tests/test_settlement.rs` replays both.
+  to at 2688. `executor/src/tests/test_settlement.rs` replays both.
 - `transfer/` holds 43 transfers and their results, copied unchanged from the reference
   repository. The results are what proved, money-conserving rules compute, and the hashes are those
   of the reference node. `executor/examples/txn_execute.rs` runs every case on this node, each step

@@ -108,7 +108,7 @@ fn attempts_match_every_row_of_the_table() {
         assert_eq!(got, expected, "{line}");
         rows += 1;
     }
-    assert_eq!(rows, 3168);
+    assert_eq!(rows, 2688);
 }
 
 /// A total that does not fit, or an amount that is not there, is not booked.

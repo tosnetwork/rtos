@@ -23,6 +23,32 @@ fn in_range_inputs() -> (Prices, Request) {
     (p, r)
 }
 
+fn price_words(p: &Prices) -> [u64; 4] {
+    [p.lump, p.bit, p.cell, p.first_frac.into()]
+}
+
+fn request_words(r: &Request) -> [u64; 6] {
+    let halves = |x: u128| [(x >> 64) as u64, x as u64];
+    let ([a, b], [c, d]) = (halves(r.balance), halves(r.value));
+    [a, b, c, d, r.pay_fees.into(), r.limit]
+}
+
+/// Notes what a stand-in was asked with, to be compared with what was meant.
+fn note<const N: usize>(slots: &[AtomicU64; N], words: [u64; N]) {
+    for (slot, word) in slots.iter().zip(words) {
+        slot.store(word, Relaxed);
+    }
+}
+
+fn noted<const N: usize>(slots: &[AtomicU64; N], words: [u64; N]) -> bool {
+    slots.iter().zip(words).all(|(slot, word)| slot.load(Relaxed) == word)
+}
+
+static FEE_PRICES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static PART_PRICES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static TRIAL_PRICES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static TRIAL_REQUEST: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
 static DIVIDED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
 /// Stands for the one division: any quotient, with what it was asked for.
@@ -111,8 +137,9 @@ fn ending_is_the_rule() {
 
 static FEE: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
-/// Stands for `forward_fee`: any fee, with the message it was asked for.
-fn any_fee(_: &Prices, cells: u64, bits: u64) -> Option<u64> {
+/// Stands for `forward_fee`: any fee, with the message and prices it was asked for.
+fn any_fee(p: &Prices, cells: u64, bits: u64) -> Option<u64> {
+    note(&FEE_PRICES, price_words(p));
     let fee = kani::any();
     for (slot, x) in FEE.iter().zip([cells, bits, fee]) {
         slot.store(x, Relaxed);
@@ -121,7 +148,8 @@ fn any_fee(_: &Prices, cells: u64, bits: u64) -> Option<u64> {
 }
 
 /// Stands for `first_part`: some part of the fee that depends on it alone.
-fn some_part(_: &Prices, fee: u64) -> Option<u128> {
+fn some_part(p: &Prices, fee: u64) -> Option<u128> {
+    note(&PART_PRICES, price_words(p));
     Some(u128::from(fee >> 1))
 }
 
@@ -132,7 +160,7 @@ fn some_part(_: &Prices, fee: u64) -> Option<u128> {
 #[kani::stub(crate::settlement::forward_fee, any_fee)]
 #[kani::stub(crate::settlement::first_part, some_part)]
 #[kani::solver(kissat)]
-#[kani::unwind(4)]
+#[kani::unwind(7)]
 fn settle_joins_the_pieces() {
     let (p, r) = in_range_inputs();
     let (allowed, cells, bits): (u64, u64, u64) = (kani::any(), kani::any(), kani::any());
@@ -149,6 +177,7 @@ fn settle_joins_the_pieces() {
         assert!(got == Some(Trial::Refused { why: Refusal::Unread, fine }));
     } else {
         assert!(asked_cells == cells && asked_bits == bits);
+        assert!(noted(&FEE_PRICES, price_words(&p)) && noted(&PART_PRICES, price_words(&p)));
         assert!(got == settle_fee(&r, u128::from(fee), u128::from(fee >> 1), fine));
     }
 }
@@ -180,8 +209,10 @@ fn trial_made() -> Trial {
 
 /// Stands for `settle`: any trial of a message that was read whole, for bits in
 /// range. `settle_joins_the_pieces` is about the real one.
-fn any_trial(_: &Prices, _: &Request, allowed: u64, cells: u64, bits: u64) -> Option<Trial> {
+fn any_trial(p: &Prices, r: &Request, allowed: u64, cells: u64, bits: u64) -> Option<Trial> {
     assert!(cells <= allowed && bits <= MAX_BITS);
+    note(&TRIAL_PRICES, price_words(p));
+    note(&TRIAL_REQUEST, request_words(r));
     for (i, slot) in TRIAL.iter().enumerate() {
         slot.store([allowed, cells, bits].get(i).copied().unwrap_or_else(kani::any), Relaxed);
     }
@@ -209,6 +240,7 @@ fn reading_ends_by_the_rule() {
     } else {
         let [upto, asked_cells, asked_bits] = [0, 1, 2].map(|i| TRIAL[i].load(Relaxed));
         assert!(upto == allowed && asked_cells == seen.cells && asked_bits == seen.bits);
+        assert!(noted(&TRIAL_PRICES, price_words(&p)) && noted(&TRIAL_REQUEST, request_words(&r)));
         match trial_made() {
             Trial::Sent { debit, net, mine, rest, reserve } => {
                 Reading::ToPack(Amounts { debit, net, mine, rest, reserve, cells, bits })
