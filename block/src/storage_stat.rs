@@ -425,6 +425,10 @@ impl AccountStorageStat {
     pub(crate) fn inherited(mut self) -> Self {
         self.seeded_usage = None;
         self.loaded = None;
+        if self.dict.is_empty() && self.cache.is_empty() {
+            // These totals were read with the account and never counted.
+            self.recount();
+        }
         self.read_root_counts();
         self
     }

@@ -523,3 +523,53 @@ fn a_block_reads_what_the_reference_reads() {
         }
     }
 }
+
+/// Totals that came with an account and were never counted do not pass to the
+/// account that takes its place, also when it has the same state.
+#[test]
+fn totals_that_were_never_counted_end_with_the_account() {
+    let code = "ACCEPT DROP DUP SEMPTY PUSHCONT { DROP RET } IFJMP DROP \
+        PUSHINT 24 NEWC STU 6 MYADDR STSLICER PUSHINT 0 STGRAMS PUSHINT 0 SWAP STU 107 \
+        ENDC PUSHINT 160 SENDRAWMSG";
+    let mut state = StateInit::default();
+    state.set_code(rtos_assembler::compile_code_to_cell(code).unwrap());
+    state.set_data(cell(16, 77, &[]));
+    let address = MsgAddressInt::with_standart(None, 0, state.hash().unwrap().into()).unwrap();
+    let make = |balance| Account::active(address.clone(), balance, 0, 100, state.clone(), 26);
+
+    // Counted with a currency, which is gone since.
+    let mut balance = CurrencyCollection::with_coins(1_000_000_000_000);
+    balance.set_other(7, 5).unwrap();
+    let mut account = make(balance).unwrap();
+    account.configure_storage_stat_version(9);
+    account.finalize_storage_stat(9, 26).unwrap();
+    account.set_balance(CurrencyCollection::with_coins(1_000_000_000_000));
+    let mut account = Account::construct_from_cell(account.serialize().unwrap()).unwrap();
+
+    let mut body = BuilderData::new();
+    body.append_u8(1).unwrap();
+    let header = ExternalInboundMessageHeader { dst: address.clone(), ..Default::default() };
+    let mut destroy = Message::with_ext_in_header(header);
+    destroy.set_body(SliceData::load_builder(body).unwrap());
+    let mut header = InternalMessageHeader::with_addresses(
+        MsgAddressInt::with_standart(None, 0, UInt256::from([7; 32]).into()).unwrap(),
+        address.clone(),
+        CurrencyCollection::with_coins(5_000_000_000_000),
+    );
+    header.bounce = false;
+    let mut deploy = Message::with_int_header(header);
+    deploy.set_state_init(state.clone());
+    let ends = [AccountStatus::AccStateNonexist, AccountStatus::AccStateActive];
+    for ((sent, message), end) in (0..).zip([destroy, deploy]).zip(ends) {
+        let mut params = at_block();
+        params.last_tr_lt += 1000 * sent;
+        OrdinaryTransactionExecutor::new(config(None, Some(16)))
+            .execute_with_params(Some(message.serialize().unwrap()), &mut account, params)
+            .unwrap();
+        account.finalize_storage_stat(16, 26).unwrap();
+        assert_eq!(account.status(), end);
+    }
+    let mut plain = make(account.balance().unwrap().clone()).unwrap();
+    plain.finalize_storage_stat(16, 26).unwrap();
+    assert_eq!(account.storage_info().unwrap().used(), plain.storage_info().unwrap().used());
+}
