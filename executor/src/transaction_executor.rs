@@ -1575,10 +1575,10 @@ fn check_rewrite_dest_addr(
     }
 }
 
-// Action-message size accounting is bounded by cells, but must retain the
+// Size accounting of outbound and inbound external messages is bounded by cells, but must retain the
 // first over-limit cell and count exotic payload bytes without resolving them.
 // This is distinct from account-state statistics and VM SENDMSG load charging.
-struct ActionMessageStorage {
+pub(crate) struct ActionMessageStorage {
     cells: u64,
     bits: u64,
     limit: u64,
@@ -1586,19 +1586,19 @@ struct ActionMessageStorage {
     seen: std::collections::HashMap<rtos_block::UInt256, u32>,
 }
 impl ActionMessageStorage {
-    fn new(limit: u64) -> Self {
+    pub(crate) fn new(limit: u64) -> Self {
         Self { cells: 0, bits: 0, limit, max_merkle_depth: 0, seen: Default::default() }
     }
-    fn cells(&self) -> u64 {
+    pub(crate) fn cells(&self) -> u64 {
         self.cells
     }
-    fn bits(&self) -> u64 {
+    pub(crate) fn bits(&self) -> u64 {
         self.bits
     }
-    fn max_merkle_depth(&self) -> u32 {
+    pub(crate) fn max_merkle_depth(&self) -> u32 {
         self.max_merkle_depth
     }
-    fn append_cell(&mut self, cell: &Cell, count_root: bool) -> Result<()> {
+    pub(crate) fn append_cell(&mut self, cell: &Cell, count_root: bool) -> Result<()> {
         if let Some(depth) = self.visit(cell, count_root)? {
             self.max_merkle_depth = self.max_merkle_depth.max(depth);
         }

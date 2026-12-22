@@ -22,7 +22,7 @@ use crate::{
     GetRepresentationHash, HashmapType, IBitstring, Serializable, SliceData, StorageRoots, UInt256,
     UsageTree, DICT_HASH_MIN_CELLS,
 };
-use std::{collections::HashSet, fmt};
+use std::{collections::HashMap, fmt};
 
 #[cfg(test)]
 #[path = "tests/test_accounts.rs"]
@@ -127,7 +127,8 @@ pub struct StorageUsageCalc {
     max_merkle_depth: u32,
     limit_bits: u64,
     limit_cells: u64,
-    hashes: HashSet<UInt256>,
+    /// The cells counted so far, with the Merkle depth found below each.
+    hashes: HashMap<UInt256, u32>,
 }
 
 impl StorageUsageCalc {
@@ -148,7 +149,7 @@ impl StorageUsageCalc {
             max_merkle_depth: 0,
             limit_bits,
             limit_cells,
-            hashes: HashSet::new(),
+            hashes: HashMap::new(),
         }
     }
 
@@ -175,11 +176,15 @@ impl StorageUsageCalc {
         add_root: bool,
         gas_consumer: &mut impl GasConsumer,
     ) -> Result<u32> {
-        if add_root
-            && (!self.hashes.insert(cell.repr_hash().clone())
-                || !self.add_checked(1, cell.bit_length() as u64))
-        {
-            return Ok(0);
+        if add_root {
+            // A cell met again is not counted again, but nests as deep.
+            if let Some(depth) = self.hashes.get(cell.repr_hash()) {
+                return Ok(*depth);
+            }
+            self.hashes.insert(cell.repr_hash().clone(), 0);
+            if !self.add_checked(1, cell.bit_length() as u64) {
+                return Ok(0);
+            }
         }
         if cell.is_pruned() {
             return Ok(0);
@@ -196,6 +201,9 @@ impl StorageUsageCalc {
         }
         if cell.is_merkle() {
             max_merkle_depth += 1;
+        }
+        if add_root {
+            self.hashes.insert(cell.repr_hash().clone(), max_merkle_depth);
         }
         self.max_merkle_depth = self.max_merkle_depth.max(max_merkle_depth);
         Ok(max_merkle_depth)
@@ -214,13 +222,19 @@ impl StorageUsageCalc {
         add_root: bool,
         gas_consumer: &mut impl GasConsumer,
     ) -> Result<u32> {
-        if add_root
-            && (!self.hashes.insert(cell.repr_hash().clone())
-                || !self.add_checked(1, cell.bit_length() as u64))
-        {
+        if !add_root {
+            return self.append_cell(cell, false, gas_consumer);
+        }
+        if let Some(depth) = self.hashes.get(cell.repr_hash()) {
+            return Ok(*depth);
+        }
+        self.hashes.insert(cell.repr_hash().clone(), 0);
+        if !self.add_checked(1, cell.bit_length() as u64) {
             return Ok(0);
         }
-        self.append_cell(cell, false, gas_consumer)
+        let depth = self.append_cell(cell, false, gas_consumer)?;
+        self.hashes.insert(cell.repr_hash().clone(), depth);
+        Ok(depth)
     }
 
     pub fn storage_used(&self) -> Result<StorageUsed> {
