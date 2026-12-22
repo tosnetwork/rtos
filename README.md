@@ -81,8 +81,8 @@ files using the [operator guide](docs/operations.md). Before moving signing
 authority, follow the guide's fencing procedure to prevent two instances
 from signing for the same validator.
 
-Run the check first and confirm that the output names the intended validator
-and its consensus keys. A configuration without `pq_consensus` also passes
+Run the check first and confirm that the output shows the intended validator
+and the expected number of consensus keys. A configuration without `pq_consensus` also passes
 the check and runs as a non-signing node.
 
 ```sh
