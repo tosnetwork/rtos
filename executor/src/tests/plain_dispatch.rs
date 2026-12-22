@@ -1,6 +1,6 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! Isolated trials of validated, canonical, internal sends. Both calls take
-//! a complete copy of the same action state. Only the old path runs in release.
+//! a complete copy of the same action state. Test controls are absent in release.
 use super::*;
 use crate::{
     send_adapter::{dispatch, Context},
@@ -156,6 +156,7 @@ fn candidate(s: &mut State, mode: u8, cfg: &BlockchainConfig) -> Option<(usize, 
 
 #[test]
 fn check_isolated_sends() {
+    println!("starting ordered send receipts");
     let mut cfg = common::custom_config(Some(17), None);
     let mut rows = 0;
     for from in [-1, 0] {
@@ -215,6 +216,18 @@ fn check_isolated_sends() {
                             let before = state.clone();
                             assert!(candidate(state, mode, &cfg).is_none());
                             assert_eq!(*state, before);
+                            assert!(plain_send::apply(
+                                &mut state.phase,
+                                mode,
+                                &mut state.msg,
+                                &mut state.balance,
+                                &cfg,
+                                false,
+                                &mut state.reserve,
+                                false
+                            )
+                            .is_none());
+                            assert_eq!(*state, before);
                         }
                         let mut new = old.clone();
                         let (attempt, got) = candidate(&mut new, mode, &cfg).unwrap();
@@ -223,7 +236,31 @@ fn check_isolated_sends() {
                             (attempt, got.as_ref().err().copied().unwrap_or(0)),
                             (layout, want)
                         );
+                        let mut routed = old.clone();
+                        plain_send::LAYOUT.set(None);
+                        let result = original(&mut routed, mode, &cfg, &src);
+                        assert_eq!(plain_send::LAYOUT.get(), Some(layout));
+                        let input = old.clone();
+                        plain_send::STOP.set(Some(6));
                         let actual = original(&mut old, mode, &cfg, &src);
+                        plain_send::STOP.set(None);
+                        assert_eq!(result, actual);
+                        if result.is_err() {
+                            routed.msg = old.msg.clone();
+                        }
+                        assert_eq!(routed, old);
+                        for stop in [0, 1, 5] {
+                            if stop == 1 && layout == 0 {
+                                continue;
+                            }
+                            let mut retry = input.clone();
+                            plain_send::LAYOUT.set(None);
+                            plain_send::STOP.set(Some(stop));
+                            assert_eq!(original(&mut retry, mode, &cfg, &src), actual);
+                            plain_send::STOP.set(None);
+                            assert_eq!(plain_send::LAYOUT.get(), None);
+                            assert_eq!(retry, old);
+                        }
                         assert_eq!(actual, got, "{from} {to} {mode} {body} {cells} {total}");
                         assert_eq!(old.phase, new.phase);
                         assert_eq!(old.balance, new.balance);
@@ -259,4 +296,89 @@ fn check_isolated_sends() {
         }
     }
     assert_eq!(rows, 192);
+}
+
+#[test]
+fn check_outer_loop_and_rollback() {
+    use crate::OrdinaryTransactionExecutor;
+    use rtos_block::OutActions;
+    for (mode, value, rollback, code, skips) in [
+        (0, 100_000_000, false, 0, 0),
+        (0, 1, false, 40, 0),
+        (0, 25000, false, 37, 0),
+        (2, 1, false, 0, 1),
+        (0, 100_000_000, true, RESULT_CODE_EXCEEDED_LIMITS, 0),
+    ] {
+        let mut cfg = common::custom_config(Some(17), None);
+        cfg.send_fixture(8192, 1 << 21, 8192, 6553600000);
+        if rollback {
+            cfg.force_state_rollback();
+        }
+        let executor = OrdinaryTransactionExecutor::new(cfg);
+        let run = |stop| {
+            let mut acc = common::create_test_account(
+                300_000_000u64,
+                common::SENDER_ACCOUNT.clone(),
+                Cell::default(),
+                Cell::default(),
+            );
+            let src = acc.get_addr().unwrap().clone();
+            let mut tr =
+                Transaction::with_account_and_message(&acc, &common::create_test_external_msg(), 1)
+                    .unwrap();
+            let mut actions = OutActions::default();
+            let mut msg = common::create_int_msg(
+                common::SENDER_ACCOUNT.clone(),
+                common::RECEIVER_ACCOUNT.clone(),
+                value as u64,
+                true,
+                5,
+            );
+            msg.set_body(SliceData::from_raw(vec![0; 73], 580));
+            let (root, _, _) = msg.serialize_with_params(Some(true), Some(false)).unwrap();
+            msg = Message::construct_from_cell(root.into_cell().unwrap()).unwrap();
+            actions.push_back(OutAction::new_send(mode, msg));
+            let mut funds = CurrencyCollection::with_coins(300_000_000);
+            let mut incoming = CurrencyCollection::with_coins(1_000_000);
+            let data = SliceData::from_raw(vec![7], 8).into_cell().unwrap();
+            plain_send::LAYOUT.set(None);
+            plain_send::STOP.set(stop);
+            let r = executor
+                .action_phase(
+                    &mut tr,
+                    &mut acc,
+                    &funds.clone(),
+                    &mut funds,
+                    &mut incoming,
+                    &Coins::zero(),
+                    actions.serialize().unwrap(),
+                    Some(data),
+                    &src,
+                    false,
+                )
+                .unwrap();
+            plain_send::STOP.set(None);
+            assert_eq!(plain_send::LAYOUT.get(), if stop.is_some() { None } else { Some(0) });
+            assert_eq!(r.phase.result_code, code);
+            assert_eq!(r.phase.skipped_actions, skips);
+            assert_eq!(r.phase.no_funds, code == 37);
+            assert_eq!(r.messages.len(), usize::from(code == 0 && skips == 0));
+            if rollback {
+                assert_eq!(r.phase.action_fine.as_u128(), 25000);
+                assert_eq!(funds.coins.as_u128(), 300_000_000 - 25000);
+                assert_eq!(incoming.coins.as_u128(), 1_000_000 - 25000);
+                assert_eq!(acc.data(), Some(&Cell::default()));
+            }
+            (
+                r.phase,
+                r.messages,
+                r.bounce,
+                acc.serialize().unwrap(),
+                tr.serialize().unwrap(),
+                funds,
+                incoming,
+            )
+        };
+        assert_eq!(run(None), run(Some(6)));
+    }
 }

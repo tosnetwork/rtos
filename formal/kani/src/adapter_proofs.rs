@@ -91,3 +91,43 @@ fn dispatch_exactly_on_plain_sends() {
         kani::cover!(c.from_mc != c.to_mc && c.mode == 3 && value != book.balance);
     }
 }
+
+// Model only the accessor results. Traversal and coin storage are separate assumptions.
+struct Coins(u128);
+impl Coins {
+    fn as_u128(&self) -> u128 {
+        self.0
+    }
+}
+struct CurrencyCollection {
+    coins: Coins,
+}
+struct ActionMessageStorage(u64, u64, u32);
+impl ActionMessageStorage {
+    fn cells(&self) -> u64 {
+        self.0
+    }
+    fn bits(&self) -> u64 {
+        self.1
+    }
+    fn max_merkle_depth(&self) -> u32 {
+        self.2
+    }
+}
+#[path = "../../../executor/src/plain_fields.rs"]
+mod plain_fields;
+
+#[kani::proof]
+fn native_field_identity() {
+    let (balance, value, cells, bits, depth) = (any(), any(), any(), any(), any());
+    let (funds, attached) = plain_fields::amounts(
+        &CurrencyCollection { coins: Coins(balance) },
+        &CurrencyCollection { coins: Coins(value) },
+    );
+    let seen = plain_fields::counts(&ActionMessageStorage(cells, bits, depth));
+    assert!(funds == balance);
+    assert!(attached == value);
+    assert!(seen.cells == cells);
+    assert!(seen.bits == bits);
+    assert!(seen.depth == u64::from(depth));
+}
