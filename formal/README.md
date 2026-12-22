@@ -145,3 +145,40 @@ This assumes correct external types, validation, traversal, getters and
 codec behavior. It does not establish bitwise BOC identity, handling of
 errors inside those dependencies, or the outer transaction's counters,
 no-funds state and rollback. The native tests above exercise that boundary.
+
+### Isolated send through action-phase completion
+
+In formal/action, `cargo kani --harness action_tail` checks the v17 single
+internal send after validation and settlement, with modes 0–3 and no extra
+currencies. The build script extracts the SendMsg result match, the loop
+tail starting at the balance delta, the rest of action completion and
+`finish_action_phase_with_fine` from transaction_executor.rs. Missing
+or ambiguous delimiters fail the build. The extraction and the handoff
+from `publish` remain trusted. The generated code uses a single block
+in place of the action loop and omits decoding and unrelated action arms.
+
+The harness runs the actual `finish` and `answer` with a symbolic send
+or refusal (37, 40 or 47). It projects the provisional balance, fees,
+fine and reserve into an otherwise empty phase. Net, remaining forwarding
+fee and size are immaterial to these fields and fixed to zero here.
+The debit and any refusal fine must fit the balance. A reserved fine
+can exceed it and must be capped on rollback. Amounts are below 2^120.
+The incoming remainder and the state-limit decision vary independently.
+
+Checks cover the skip and created counters, no-funds flag, result argument,
+code, bounce, final balance, charged fees, incoming remainder and whether
+the trial account and message are committed. The created counter tracks
+attempted publication even when a state-limit rollback discards the
+message. With insufficient inbound funds, subtracting a fine on success
+leaves the remainder unchanged. On failure the finalizer clears it.
+CI requires witnesses for a paid send, a rolled-back send with a short
+inbound remainder, a skipped refusal with a short remainder, a 37 followed
+by a state-limit failure, and a 47 without a state-limit failure.
+
+The proof models coin operations, fee accessors, one message token and
+one trial account token. It assumes successful transaction fee addition,
+no library mutation, code change, deletion or reserved currency, and a
+successful state-limit query returning a symbolic boolean. It does not
+cover storage roots, logs, allocation failure, action decoding, entry
+validation, message serialization or transaction execution after the
+action phase. These obligations remain separate from the three harnesses.

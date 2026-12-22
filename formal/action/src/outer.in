@@ -1,0 +1,28 @@
+// The input is the postcondition of one send, just before its result is matched.
+impl Context {
+    fn complete(
+        &self,
+        tr: &mut Transaction,
+        acc_balance: &mut CurrencyCollection,
+        msg_remaining_balance: &mut CurrencyCollection,
+        mut phase: TrActionPhase,
+        mut acc_remaining_balance: CurrencyCollection,
+        fail_action_fine: u128,
+        mode: u8,
+        result: Result<(), i32>,
+        acc: &mut Account,
+    ) -> Result<ActionPhaseResult> {
+        let mut acc_copy = Account(1);
+        let msg_balance_before_actions = *msg_remaining_balance;
+        let mut bounce = false;
+        let mut out_msgs = Vec::new();
+        let out_msg = 42u8;
+        let is_special = false;
+        let limits = self.limits_ok;
+        let total_reserved_value = 0u128;
+        let pending_code: Option<()> = None;
+        let new_data: Option<()> = None;
+        let account_deleted = false;
+        let mut init_balance = *acc_balance;
+        {
+            let mut err_code =
