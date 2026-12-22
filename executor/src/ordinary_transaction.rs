@@ -361,8 +361,6 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                     // Compute decides whether inbound StateInit activation commits.
                     if new_acc.is_active() {
                         new_acc.uninit_account();
-                        // The activation is judged on its own.
-                        new_acc.forget_storage_stat();
                     }
                     *account = new_acc;
                 } else {
