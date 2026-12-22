@@ -60,7 +60,7 @@ jobs:
         run: |
           commit="$(cat formal/SOURCE)"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          for file in vectors/{decision-log,quorum,fees,settlement}.txt transfer/{cases,results}.json; do
+          for file in vectors/{decision-log,quorum,fees,settlement}.txt rules/settlement.rs transfer/{cases,results}.json; do
             curl -fsSL --retry 5 "https://raw.githubusercontent.com/tosnetwork/tos/$commit/formal/$file" | cmp - "formal/$file"
           done
 
