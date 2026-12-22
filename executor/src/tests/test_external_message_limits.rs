@@ -434,51 +434,92 @@ fn new_parts_of_a_state_are_counted_by_their_hashes() {
     assert!(orders.iter().flatten().all(|&count| count > 0), "{orders:?}");
 }
 
-/// A message that only looks at a part of the state, and then one that brings the
-/// same part along and changes the state around it. What the second one reads of
-/// the dictionary must not depend on the first.
+/// What the transactions of one block read of the storage dictionary of an account
+/// must hold what the reference reads. After each plan: the parts whose counts it
+/// reads, and the status the account ends in.
 #[test]
-fn a_look_at_the_state_hides_no_later_read() {
+fn a_block_reads_what_the_reference_reads() {
     let part = tree(31, 32, 0);
-    let code = "ACCEPT DROP DUP SREFS PUSHCONT { PLDREF NEWC STREF ENDC POP c4 RET } IFJMP \
-                PUSHCTR c4 CTOS DROP RET";
+    let around = |tag| cell(16, tag, &[part.clone()]);
+    let code = "ACCEPT DROP DUP SEMPTY PUSHCONT { DROP RET } IFJMP LDU 8 SWAP \
+        DUP PUSHINT 0 EQUAL PUSHCONT { 2DROP PUSHCTR c4 CTOS DROP RET } IFJMP \
+        DUP PUSHINT 1 EQUAL PUSHCONT { DROP PLDREF NEWC STREF ENDC POP c4 RET } IFJMP \
+        DUP PUSHINT 2 EQUAL PUSHCONT { DROP PLDREF POP c4 RET } IFJMP \
+        2DROP PUSHINT 24 NEWC STU 6 MYADDR STSLICER PUSHINT 0 STGRAMS PUSHINT 0 SWAP STU 107 \
+        ENDC PUSHINT 160 SENDRAWMSG RET";
     let mut state = StateInit::default();
     state.set_code(rtos_assembler::compile_code_to_cell(code).unwrap());
-    state.set_data(cell(16, 77, &[part.clone()]));
+    state.set_data(around(77));
     let hash = state.hash().unwrap();
     let address = MsgAddressInt::with_standart(None, 0, hash.into()).unwrap();
-    let balance = CurrencyCollection::with_coins(1_000_000_000_000u64);
-    let mut account = Account::active(address.clone(), balance, 0, 100, state, 26).unwrap();
-    account.prepare_storage_stat_for_transaction().unwrap();
-    let whole = account.finalize_storage_stat(16, 26).unwrap().unwrap();
-    let root = account.serialize().unwrap();
-    for looks in 0..3 {
-        let mut account = Account::construct_from_cell(root.clone()).unwrap();
+    let (code, data) = (state.code().unwrap().clone(), state.data().unwrap().clone());
+    let all = [&code, &data, &part];
+    let (active, uninit) = (AccountStatus::AccStateActive, AccountStatus::AccStateUninit);
+    for (plan, frozen, read, status) in [
+        // Changed by a part of the state that came with the message, with and
+        // without having looked at the state before.
+        ("1", false, &all[..], active.clone()),
+        ("01", false, &all[..], active.clone()),
+        ("001", false, &all[..], active.clone()),
+        // Changed without having loaded a cell of the state.
+        ("2", false, &all[..], active.clone()),
+        // Frozen without being run, and brought back.
+        ("t", true, &all[..2], AccountStatus::AccStateUninit),
+        ("tD", true, &all[..2], active.clone()),
+        // Destroyed, and then a transfer or the same state again.
+        ("3T", false, &all[..2], uninit),
+        ("3D", false, &all[..2], active.clone()),
+        ("03D", false, &all[..2], active),
+    ] {
+        let coins = if frozen { 1000u64 } else { 1_000_000_000_000 };
+        let balance = CurrencyCollection::with_coins(coins);
+        let mut account =
+            Account::active(address.clone(), balance, 0, 100, state.clone(), 26).unwrap();
+        if frozen {
+            account.set_due_payment(Some(900_000_000_000u64.into()));
+        }
+        account.prepare_storage_stat_for_transaction().unwrap();
+        let whole = account.finalize_storage_stat(16, 26).unwrap().unwrap();
+        let mut account = Account::construct_from_cell(account.serialize().unwrap()).unwrap();
         let usage = UsageTree::with_params(whole.clone(), true);
         account.import_storage_stat_dict(usage.root_cell()).unwrap();
-        for sent in 0..=looks {
-            let body = if sent == looks { cell(16, 1, &[part.clone()]) } else { cell(16, 1, &[]) };
-            let header =
-                ExternalInboundMessageHeader { dst: address.clone(), ..Default::default() };
-            let mut message = Message::with_ext_in_header(header);
-            message.set_body(SliceData::load_cell(body).unwrap());
+        for (sent, step) in (0..).zip(plan.chars()) {
+            let message = if let Some(what) = step.to_digit(10) {
+                let mut body = BuilderData::new();
+                body.append_u8(what as u8).unwrap();
+                body.checked_append_reference(if what == 2 { around(78) } else { part.clone() })
+                    .unwrap();
+                let header =
+                    ExternalInboundMessageHeader { dst: address.clone(), ..Default::default() };
+                let mut message = Message::with_ext_in_header(header);
+                message.set_body(SliceData::load_cell(body.into_cell().unwrap()).unwrap());
+                message
+            } else {
+                let coins = if step == 't' { 1000u64 } else { 5_000_000_000_000 };
+                let mut header = InternalMessageHeader::with_addresses(
+                    MsgAddressInt::with_standart(None, 0, UInt256::from([7; 32]).into()).unwrap(),
+                    address.clone(),
+                    CurrencyCollection::with_coins(coins),
+                );
+                header.bounce = false;
+                let mut message = Message::with_int_header(header);
+                if step == 'D' {
+                    message.set_state_init(state.clone());
+                }
+                message
+            };
             let mut params = at_block();
-            params.last_tr_lt += 100 * sent;
-            let transaction = OrdinaryTransactionExecutor::new(config(None, Some(16)))
+            params.last_tr_lt += 1000 * sent;
+            OrdinaryTransactionExecutor::new(config(None, Some(16)))
                 .execute_with_params(Some(message.serialize().unwrap()), &mut account, params)
                 .unwrap();
             account.finalize_storage_stat(16, 26).unwrap();
-            let TransactionDescr::Ordinary(description) = transaction.read_description().unwrap()
-            else {
-                panic!("an ordinary transaction");
-            };
-            assert!(description.action.is_some_and(|action| action.success));
         }
-        let mut around = BuilderData::new();
-        around.checked_append_reference(part.clone()).unwrap();
-        assert_eq!(account.data(), Some(&around.into_cell().unwrap()));
+        assert_eq!(account.status(), status, "{plan}");
         let proof = MerkleProof::create_by_usage_tree(&whole, &usage).unwrap();
-        let read = StorageStatDict::with_hashmap(Some(proof.proof.virtualize(1)));
-        assert!(read.get(part.repr_hash()).is_ok(), "{looks}");
+        let proof = StorageStatDict::with_hashmap(Some(proof.proof.virtualize(1)));
+        for (i, part) in read.iter().enumerate() {
+            assert!(proof.get(part.repr_hash()).is_ok(), "{plan} {i}");
+        }
     }
 }

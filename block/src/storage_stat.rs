@@ -239,6 +239,19 @@ impl AccountStorageStat {
         self.loaded = Some(Arc::new(loaded));
     }
 
+    /// The reference reads the count of a root, also of one that was met below
+    /// another root before, and needs it in the proof of a block.
+    fn read_root_counts(&mut self) {
+        for root in &self.roots {
+            let hash = root.repr_hash();
+            if self.cache.get(hash).is_none_or(|data| data.ref_count.is_none()) {
+                if let Ok(Some(data)) = self.dict.get(hash) {
+                    self.cache.insert(hash.clone(), data);
+                }
+            }
+        }
+    }
+
     /// The cells known to be in the previous state: its roots and all that is below
     /// its loaded cells.
     fn hint(&mut self, loaded: &CellHashSet) -> ahash::AHashSet<UInt256> {
@@ -272,18 +285,8 @@ impl AccountStorageStat {
             }
         }
         let mut hint = ahash::AHashSet::new();
-        let roots = self.roots.clone();
-        // The reference reads the count of a root, also of one that was met below
-        // another root before, and needs it in the proof of a block.
-        for root in &roots {
-            let hash = root.repr_hash();
-            if self.cache.get(hash).is_none_or(|data| data.ref_count.is_none()) {
-                if let Ok(Some(data)) = self.dict.get(hash) {
-                    self.cache.insert(hash.clone(), data);
-                }
-            }
-        }
-        for root in &roots {
+        self.read_root_counts();
+        for root in &self.roots.clone() {
             dfs(self, root, loaded, &mut hint, true);
         }
         hint
@@ -416,6 +419,16 @@ impl AccountStorageStat {
         self.include_extra_currencies = legacy;
     }
 
+    /// This count for a new account in the place of a deleted one: what belongs to
+    /// a transaction is dropped. Any state of the new account is a change, also the
+    /// one that was deleted.
+    pub(crate) fn inherited(mut self) -> Self {
+        self.seeded_usage = None;
+        self.loaded = None;
+        self.read_root_counts();
+        self
+    }
+
     pub(crate) fn dict_root(&self) -> Option<&Cell> {
         self.dict.root()
     }
@@ -465,12 +478,12 @@ impl AccountStorageStat {
         // valid for this one diff only (see the `loaded` field)
         let loaded = self.loaded.take();
         // hint applies only with a (proof) dict; empty dict → rebuilt from scratch, count everything.
-        // The reference reads the counts of the old roots also for a state that is given up.
-        let hint = match loaded {
-            Some(loaded) if roots != self.roots && !loaded.is_empty() && !self.dict.is_empty() => {
-                self.hint(&loaded)
-            }
-            _ => Default::default(),
+        // The reference reads the counts of the old roots also when nothing was loaded, and for a
+        // state that is given up.
+        let hint = if roots != self.roots && !self.dict.is_empty() {
+            self.hint(&loaded.unwrap_or_default())
+        } else {
+            Default::default()
         };
         if roots.is_empty() {
             self.dict = StorageStatDict::new();

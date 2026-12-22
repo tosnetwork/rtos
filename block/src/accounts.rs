@@ -714,6 +714,10 @@ impl Serializable for AccountStuff {
 #[derive(Debug, Default, Clone)]
 pub struct Account {
     stuff: Option<AccountStuff>,
+    /// What was counted of the state of an account that is deleted. An account made
+    /// in its place in the same block is counted from there, as the reference does:
+    /// what is read of the old state decides what the proof of the block holds.
+    former: Option<Box<AccountStorageStat>>,
 }
 
 impl PartialEq for Account {
@@ -734,10 +738,10 @@ impl Eq for Account {}
 
 impl Account {
     pub const fn new() -> Self {
-        Account { stuff: None }
+        Account { stuff: None, former: None }
     }
     const fn with_stuff(stuff: AccountStuff) -> Self {
-        Self { stuff: Some(stuff) }
+        Self { stuff: Some(stuff), former: None }
     }
 
     pub fn active(
@@ -1035,6 +1039,21 @@ impl Account {
             Some(stuff) => stuff.precalc_storage_stat().map(Some),
             None => Ok(None),
         }
+    }
+
+    /// Deletes the account and keeps the count of its state for the rest of the block.
+    pub fn delete(&mut self) {
+        if let Some(stuff) = self.stuff.take() {
+            self.former = Some(Box::new(stuff.storage_stat));
+        }
+    }
+
+    /// Puts a new account in the place of one that does not exist, or no longer.
+    pub fn create(&mut self, mut made: Account) {
+        if let (Some(stuff), Some(former)) = (made.stuff_mut(), self.former.take()) {
+            stuff.storage_stat = former.inherited();
+        }
+        *self = made;
     }
 
     /// Forgets what was counted of this state, so that all of it is new again.
