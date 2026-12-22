@@ -4826,3 +4826,7 @@ pub(crate) fn dump_config(params: &HashmapE) {
 mod storage_fee_tests;
 
 include!("config_params_bounded.rs");
+
+#[cfg(test)]
+#[path = "tests/test_fee_table.rs"]
+mod fee_table_tests;

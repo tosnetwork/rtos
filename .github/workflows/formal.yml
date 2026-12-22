@@ -5,9 +5,11 @@ on:
     branches: ["main", "release/**"]
     paths: &paths
       - formal/**
-      - block/src/quorum.rs
       - rtos/simplex/src/decision_rule.rs
       - rtos/simplex/src/parent_rule.rs
+      - block/**
+      - vm/**
+      - executor/**
       - .github/workflows/formal.yml
   push:
     branches: ["main"]
@@ -42,3 +44,28 @@ jobs:
           cargo kani --output-format=terse 2>&1 | tee "$RUNNER_TEMP/kani.log"
           grep -q "Complete - 12 successfully verified harnesses, 0 failures, 12 total." "$RUNNER_TEMP/kani.log"
           grep -q "1 of 1 cover properties satisfied" "$RUNNER_TEMP/kani.log"
+
+  transfers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang cmake libssl-dev libzstd-dev build-essential
+
+      - name: Compare the tables and cases with the reference repository
+        run: |
+          commit="$(cat formal/SOURCE)"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          for file in vectors/{decision-log,quorum,fees}.txt transfer/{cases,results}.json; do
+            curl -fsSL --retry 5 "https://raw.githubusercontent.com/tosnetwork/tos/$commit/formal/$file" | cmp - "formal/$file"
+          done
+
+      - name: Run the proved transfers on this node
+        run: |
+          set -o pipefail
+          cargo test --locked --release -p rtos_executor --example txn_execute transfers 2>&1 | tee "$RUNNER_TEMP/transfers.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/transfers.log"
