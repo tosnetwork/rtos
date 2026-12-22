@@ -52,6 +52,10 @@ equal to its transfer rules (`settle_is_send`, `attempt_is_send`). Lean prints t
 `rules/settlement.rs`, and each piece is compared with the printed rule; the printer itself is not
 proved. The one division, `affordable`, is replaced there by any quotient of the right two numbers, and
 `affordable_is_the_whole_share` proves it on its own.
+The composition proof records the price schedule and fee passed to the split and admits every
+first part through the full fee. The reading proof uses independent high and low words for each
+trial amount. From a clean commit run `formal/check-settlement-controls.sh` to check that the
+proofs reject a split capped at half and a zero debit changed to one.
 
 ## What is not checked
 
