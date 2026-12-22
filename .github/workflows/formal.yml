@@ -42,7 +42,7 @@ jobs:
         run: |
           set -o pipefail
           cargo kani -Z stubbing -j 4 --output-format=terse 2>&1 | tee "$RUNNER_TEMP/kani.log"
-          grep -q "Complete - 21 successfully verified harnesses, 0 failures, 21 total." "$RUNNER_TEMP/kani.log"
+          grep -q "Complete - 22 successfully verified harnesses, 0 failures, 22 total." "$RUNNER_TEMP/kani.log"
           grep -q "1 of 1 cover properties satisfied" "$RUNNER_TEMP/kani.log"
 
   transfers:
