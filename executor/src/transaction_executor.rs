@@ -143,6 +143,50 @@ pub(crate) fn normalize_account_state_options(account: &mut Account) {
     }
 }
 
+/// Whether the storage phase deleted the account, as the description tells it.
+pub(crate) fn deleted_for_debt(version: i32, storage: &TrStoragePhase) -> bool {
+    version >= 13 && storage.status_change == AccStatusChange::Deleted
+}
+
+/// Carries out the deletion that a successful action phase asked for, and says
+/// whether there was one.
+pub(crate) fn delete_on_request(
+    account: &mut Account,
+    balance: &CurrencyCollection,
+    phase: &TrActionPhase,
+) -> Result<bool> {
+    if phase.status_change != AccStatusChange::Deleted {
+        return Ok(false);
+    }
+    if balance.is_zero()? || account.is_none() {
+        account.delete();
+    } else {
+        // Extra currencies are not sent by mode 128, so a deletion
+        // request leaves the account uninitialized. It keeps its
+        // storage debt and storage statistics, which are then
+        // finalized from the original account like any other state.
+        account.uninit_account();
+    }
+    Ok(true)
+}
+
+/// The status a transaction leaves. An account frozen to the hash that is its own
+/// address is stored without a state; before version 13 it is still told as frozen.
+pub(crate) fn settle_end_status(
+    version: i32,
+    account: &mut Account,
+    account_id: &SliceData,
+) -> AccountStatus {
+    let status = account.status();
+    if account.frozen_hash().is_some_and(|hash| account_id.contains_bytes(hash.as_slice())) {
+        account.uninit_account();
+        if version >= 13 {
+            return account.status();
+        }
+    }
+    status
+}
+
 pub(crate) const MAX_ACTIONS: usize = 255;
 
 /// Cell visits of a reference validation of one currency value or action.

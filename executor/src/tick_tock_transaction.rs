@@ -11,8 +11,10 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::{
-    blockchain_config::BlockchainConfig, error::ExecutorError, ActionPhaseResult, ExecuteParams,
-    TransactionExecutor,
+    blockchain_config::BlockchainConfig,
+    error::ExecutorError,
+    transaction_executor::{delete_on_request, deleted_for_debt, settle_end_status},
+    ActionPhaseResult, ExecuteParams, TransactionExecutor,
 };
 use rtos_block::{
     error, fail, Account, Cell, Coins, CurrencyCollection, Message, Result, Serializable,
@@ -86,6 +88,8 @@ impl TransactionExecutor for TickTockTransactionExecutor {
             storage,
             ..TransactionDescrTickTock::default()
         };
+
+        description.destroyed = deleted_for_debt(self.config.block_version(), &description.storage);
 
         let old_account = account.clone();
         let original_acc_balance = acc_balance.clone();
@@ -185,6 +189,9 @@ impl TransactionExecutor for TickTockTransactionExecutor {
             Some(phase) => {
                 log::debug!(target: "executor", 
                     "action_phase: present: success={}, err_code={}", phase.success, phase.result_code);
+                if delete_on_request(account, &acc_balance, phase)? {
+                    description.destroyed = true;
+                }
                 !phase.success
             }
             None => {
@@ -203,8 +210,8 @@ impl TransactionExecutor for TickTockTransactionExecutor {
         if account.is_uninit() && acc_balance.is_zero()? {
             account.delete();
         }
+        tr.set_end_status(settle_end_status(self.config.block_version(), account, &account_id));
         account.set_balance(acc_balance);
-        tr.set_end_status(account.status());
         crate::transaction_executor::normalize_account_state_options(account);
         let lt = self.add_messages(&mut tr, out_msgs, lt)?;
         account.set_last_tr_time(lt);
