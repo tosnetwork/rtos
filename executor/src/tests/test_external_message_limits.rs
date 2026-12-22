@@ -1,16 +1,17 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! The limits on an inbound external message, at the last size that is taken
 //! and the first that is not. They hold for special accounts as well. Then where
-//! it may go, and how deep the proofs of a state and of a library may nest.
+//! it may go, how deep the proofs of a state and of a library may nest, and that
+//! the proof of a block may leave out the cells of an old state that is replaced.
 use super::OrdinaryTransactionExecutor;
 use crate::{
     blockchain_config::BlockchainConfig, error::ExecutorError, ExecuteParams, TransactionExecutor,
 };
 use rtos_block::{
-    Account, AnycastInfo, BuilderData, Cell, ConfigParam31, ConfigParam8, ConfigParamEnum,
-    CurrencyCollection, ExternalInboundMessageHeader, GetRepresentationHash, IBitstring,
-    MerkleProof, Message, MsgAddressInt, Serializable, SizeLimitsConfig, SliceData, StateInit,
-    TransactionDescr, MAX_MSG_MERKLE_DEPTH,
+    Account, AccountStatus, AnycastInfo, BuilderData, Cell, ConfigParam31, ConfigParam8,
+    ConfigParamEnum, CurrencyCollection, Deserializable, ExternalInboundMessageHeader,
+    GetRepresentationHash, IBitstring, MerkleProof, Message, MsgAddressInt, Serializable,
+    SizeLimitsConfig, SliceData, StateInit, TransactionDescr, MAX_MSG_MERKLE_DEPTH,
 };
 mod common;
 use common::create_config;
@@ -224,4 +225,82 @@ fn an_external_message_goes_to_a_plain_address() {
             assert!(matches!(error, Some(ExecutorError::InvalidExtMessage)), "{error:?}");
         }
     }
+}
+
+/// Ends of a contract that takes a message: its action phase and its status.
+/// It has `unread` below its code, which it does not come to, and `pruned` is left
+/// out of the state that is executed.
+fn replaces(
+    code: &str,
+    unread: &Cell,
+    data: &Cell,
+    pruned: Option<&Cell>,
+) -> (Option<(bool, i32)>, AccountStatus, bool) {
+    let mut state = StateInit::default();
+    let mut code = rtos_assembler::compile_code_to_builder(code).unwrap();
+    code.checked_append_reference(unread.clone()).unwrap();
+    state.set_code(code.into_cell().unwrap());
+    state.set_data(data.clone());
+    let hash = state.hash().unwrap();
+    let address = MsgAddressInt::with_standart(None, 0, hash.into()).unwrap();
+    let mut balance = CurrencyCollection::with_coins(1_000_000_000_000u64);
+    balance.set_other(7, 5).unwrap();
+    let mut account = Account::active(address.clone(), balance, 0, 100, state, 26).unwrap();
+    account.prepare_storage_stat_for_transaction().unwrap();
+    let dictionary = account.finalize_storage_stat(16, 26).unwrap().unwrap();
+    let mut root = account.serialize().unwrap();
+    if let Some(pruned) = pruned {
+        root = MerkleProof::create(&root, |hash| hash != pruned.repr_hash()).unwrap().proof;
+        root = root.virtualize(1);
+    }
+    let mut account = Account::construct_from_cell(root).unwrap();
+    account.import_storage_stat_dict(dictionary).unwrap();
+    let header = ExternalInboundMessageHeader { dst: address, ..Default::default() };
+    let message = Message::with_ext_in_header(header).serialize().unwrap();
+    let transaction = OrdinaryTransactionExecutor::new(config(None, Some(16)))
+        .execute_with_params(Some(message), &mut account, at_block())
+        .unwrap();
+    let TransactionDescr::Ordinary(description) = transaction.read_description().unwrap() else {
+        panic!("an ordinary transaction");
+    };
+    let dictionary = account.finalize_storage_stat(16, 26).unwrap();
+    let action = description.action.map(|action| (action.success, action.result_code));
+    (action, transaction.end_status, dictionary.is_some())
+}
+
+fn nest(count: u32) -> String {
+    format!(
+        "ACCEPT NEWC ENDC PUSHINT {count} PUSHCONT {{ DUP CDEPTH OVER HASHCU PUSHINT 3 \
+         NEWC STU 8 STU 256 STU 16 STREF TRUE ENDXC }} REPEAT POP c4 RET"
+    )
+}
+
+#[test]
+fn a_state_nested_too_deep_is_refused_without_the_old_one() {
+    let refused = (Some((false, 50)), AccountStatus::AccStateActive, true);
+    let (unread, data) = (chain(40), chain(30));
+    for pruned in [None, Some(&unread), Some(&data)] {
+        assert_eq!(replaces(&nest(3), &unread, &data, pruned), refused, "{pruned:?}");
+    }
+}
+
+/// The account sends all it has but an extra currency, which keeps it alive
+/// without a state.
+#[test]
+fn a_state_is_given_up_without_the_old_one() {
+    let code = "ACCEPT NEWC ENDC POP c4 PUSHINT 24 NEWC STU 6 MYADDR STSLICER PUSHINT 0 STGRAMS \
+                PUSHINT 0 SWAP STU 107 ENDC PUSHINT 160 SENDRAWMSG RET";
+    let given_up = (Some((true, 0)), AccountStatus::AccStateUninit, false);
+    let unread = chain(40);
+    for pruned in [None, Some(&unread)] {
+        assert_eq!(replaces(code, &unread, &chain(30), pruned), given_up, "{pruned:?}");
+    }
+}
+
+/// Only what is new in a state is held to the limit.
+#[test]
+fn an_old_part_of_a_state_is_not_judged_again() {
+    let code = "ACCEPT NEWC ENDC SETCODE RET";
+    let kept = (Some((true, 0)), AccountStatus::AccStateActive, true);
+    assert_eq!(replaces(code, &chain(40), &nested(3, &chain(30)), None), kept);
 }

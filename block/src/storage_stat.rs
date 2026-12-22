@@ -333,6 +333,12 @@ impl AccountStorageStat {
         Ok(self.dict.root())
     }
 
+    /// Counts the new state and says whether it nests its proofs no deeper than
+    /// `most`. If not, the account it belongs to is not to be used any more.
+    pub(crate) fn nests_within(&mut self, storage: &AccountStorage, most: u8) -> Result<bool> {
+        self.replace_roots_within(self.roots_for_storage(storage), Some(most))
+    }
+
     pub fn calc_stat(&mut self, storage: &AccountStorage) -> Result<StorageUsed> {
         let roots = self.roots_for_storage(storage);
         self.replace_roots(roots.clone())?;
@@ -441,10 +447,29 @@ impl AccountStorageStat {
     }
 
     fn replace_roots(&mut self, roots: StorageRoots) -> Result<()> {
+        self.replace_roots_within(roots, None).map(|_| ())
+    }
+
+    /// Whether every root that is new nests its proofs no deeper than `most`. If
+    /// not, the count stopped there and is not to be used any more.
+    ///
+    /// Such a state is refused before the old one is looked at, and a state
+    /// without cells does not look at the old one at all: in the proof of a block
+    /// the old cells may be pruned.
+    fn replace_roots_within(&mut self, roots: StorageRoots, most: Option<u8>) -> Result<bool> {
         // consume the hint — valid for this one diff only (see the `hint` field)
         let hint = std::mem::take(&mut self.hint);
+        if roots.is_empty() {
+            self.dict = StorageStatDict::new();
+            self.roots.clear();
+            self.total_cells = 0;
+            self.total_bits = 0;
+            self.cache.clear();
+            self.dict_updated = true;
+            return Ok(true);
+        }
         if roots == self.roots {
-            return Ok(());
+            return Ok(true);
         }
 
         // Seeded/empty stat: no per-cell info to update incrementally, and a partial add can't
@@ -468,7 +493,10 @@ impl AccountStorageStat {
             if let Some(index) = to_remove.iter().position(|old| old == root) {
                 to_remove.remove(index);
             } else {
-                self.add_cell(root, &hint)?;
+                let depth = self.add_cell(root, &hint)?;
+                if most.is_some_and(|most| depth > most) {
+                    return Ok(false);
+                }
             }
         }
         // Add first so shared descendants remain available throughout the update.
@@ -481,7 +509,7 @@ impl AccountStorageStat {
             Self::resolve_hint_count(&self.dict, hash, data)?;
         }
         self.roots = roots;
-        Ok(())
+        Ok(true)
     }
 
     fn resolve_hint_count(
@@ -602,24 +630,6 @@ impl AccountStorageStat {
 
     pub fn total_bits(&self) -> u64 {
         self.total_bits
-    }
-
-    pub fn max_merkle_depth(&self) -> Result<u8> {
-        let mut result = 0;
-        for root in &self.roots {
-            let depth = if let Some(data) = self.cache.get(root.repr_hash()) {
-                data.max_merkle_depth
-            } else {
-                self.dict
-                    .get(root.repr_hash())?
-                    .ok_or_else(|| {
-                        error!("Root {} not found in storage stat dictionary", root.repr_hash())
-                    })?
-                    .max_merkle_depth
-            };
-            result = result.max(depth);
-        }
-        Ok(result)
     }
 
     pub fn is_changed(&self) -> bool {
