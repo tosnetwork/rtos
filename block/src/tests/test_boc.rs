@@ -1812,3 +1812,59 @@ fn readers_refuse_a_zero_level_mask_over_children_with_a_level() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn readers_match_merkle_commitments_to_level_zero() -> Result<()> {
+    let proof = merkle_proof_over_pruned(0);
+    let mut update = vec![10, 138, 4];
+    update.extend_from_slice(&PRUNED_HASH);
+    update.extend_from_slice(&PRUNED_HASH);
+    update.extend_from_slice(&[0, 7, 0, 7, 1, 1]);
+    for (record, count) in [(proof, 1), (update, 2)] {
+        one_root_hash(&bag_over_pruned_branch(&[&record]))?;
+        for i in 3..record.len() - count {
+            let mut changed = record.clone();
+            changed[i] ^= 1;
+            for (reader, verdict) in
+                every_reader(&bag_over_pruned_branch(&[&changed])).iter().enumerate()
+            {
+                assert!(verdict.is_err(), "reader {reader} accepted changed byte {i}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn storage_and_memory_readers_keep_merkle_child_order() -> Result<()> {
+    // This graph stays on the lazy storage path. Its loader cannot resolve
+    // children, so validation must use the available hashes and depths.
+    let leaf = Cell::default();
+    let parent = BuilderData::with_ref(leaf.clone()).into_cell()?;
+    for count in 1..=2usize {
+        let mut body = vec![(8 + count) as u8, (2 + 68 * count) as u8, (2 + count) as u8];
+        let children = [&parent, &leaf];
+        for child in &children[..count] {
+            body.extend_from_slice(child.hash(0).as_slice());
+        }
+        for child in &children[..count] {
+            body.extend_from_slice(&child.depth(0).to_be_bytes());
+        }
+        body.extend_from_slice(&[1, 2][..count]);
+        body.extend_from_slice(&[1, 0, 2, 0, 0]);
+        let mut bag = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+        bag.extend_from_slice(&[1, 1, 3, 1, 0, body.len() as u8, 0]);
+        let start = bag.len() + 3;
+        bag.extend_from_slice(&body);
+        one_root_hash(&bag)?;
+        for i in start..start + count * (SHA256_SIZE + DEPTH_SIZE) {
+            bag[i] ^= 1;
+            for (reader, verdict) in every_reader(&bag).iter().enumerate() {
+                let error = verdict.as_ref().unwrap_err().to_string();
+                assert!(error.contains("Merkle child"), "reader {reader}: {error}");
+            }
+            bag[i] ^= 1;
+        }
+    }
+    Ok(())
+}
