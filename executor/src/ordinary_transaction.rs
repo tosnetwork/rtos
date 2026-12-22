@@ -144,6 +144,13 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
             }
             CommonMsgInfo::ExtInMsgInfo(hdr) => {
                 log::debug!(target: "executor", "external message");
+                // From version 10 only a plain standard address is a destination.
+                if self.config.block_version() >= 10
+                    && !matches!(&hdr.dst, MsgAddressInt::AddrStd(dst) if dst.anycast.is_none())
+                {
+                    log::debug!(target: "executor", "destination address of the external message is not a plain addr_std");
+                    fail!(ExecutorError::InvalidExtMessage)
+                }
                 (false, true, &hdr.dst)
             }
         };

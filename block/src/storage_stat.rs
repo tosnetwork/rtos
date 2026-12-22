@@ -18,6 +18,10 @@ use smallvec::SmallVec;
 #[path = "tests/test_storage_stat.rs"]
 mod tests;
 
+/// One above the deepest nesting an account may have. The dictionary keeps the
+/// depth in two bits, so nothing deeper is told apart.
+const MERKLE_DEPTH_LIMIT: u8 = 3;
+
 const DICT_PROOF_TAG: u32 = 0x37c1e3fc;
 const CONSENSUS_EXTRA_DATA_TAG: u32 = 0x638eb292;
 
@@ -538,7 +542,7 @@ impl AccountStorageStat {
                 max_merkle_depth = max_merkle_depth.max(child_depth);
             }
             if cell.is_merkle() {
-                max_merkle_depth += 1;
+                max_merkle_depth = max_merkle_depth.saturating_add(1).min(MERKLE_DEPTH_LIMIT);
             }
             self.total_cells += 1;
             self.total_bits += cell.bit_length() as u64;

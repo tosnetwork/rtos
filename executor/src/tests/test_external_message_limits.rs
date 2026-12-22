@@ -1,14 +1,16 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! The limits on an inbound external message, at the last size that is taken
-//! and the first that is not. They hold for special accounts as well.
+//! and the first that is not. They hold for special accounts as well. Then where
+//! it may go, and how deep the proofs of a state and of a library may nest.
 use super::OrdinaryTransactionExecutor;
 use crate::{
     blockchain_config::BlockchainConfig, error::ExecutorError, ExecuteParams, TransactionExecutor,
 };
 use rtos_block::{
-    Account, BuilderData, Cell, ConfigParam31, ConfigParamEnum, CurrencyCollection,
-    ExternalInboundMessageHeader, GetRepresentationHash, IBitstring, MerkleProof, Message,
-    MsgAddressInt, Serializable, SizeLimitsConfig, SliceData, StateInit, MAX_MSG_MERKLE_DEPTH,
+    Account, AnycastInfo, BuilderData, Cell, ConfigParam31, ConfigParam8, ConfigParamEnum,
+    CurrencyCollection, ExternalInboundMessageHeader, GetRepresentationHash, IBitstring,
+    MerkleProof, Message, MsgAddressInt, Serializable, SizeLimitsConfig, SliceData, StateInit,
+    TransactionDescr, MAX_MSG_MERKLE_DEPTH,
 };
 mod common;
 use common::create_config;
@@ -49,6 +51,31 @@ fn nested(depth: u32, within: &Cell) -> Cell {
     })
 }
 
+fn config(special: Option<&MsgAddressInt>, version: Option<u32>) -> BlockchainConfig {
+    let mut raw = create_config("real_boc/config.boc").unwrap();
+    raw.set_config(ConfigParamEnum::ConfigParam43(SizeLimitsConfig::default())).unwrap();
+    if let Some(address) = special {
+        let mut p31 = ConfigParam31::default();
+        p31.add_address(address.address().clone());
+        raw.set_config(ConfigParamEnum::ConfigParam31(p31)).unwrap();
+    }
+    if let Some(version) = version {
+        let mut p8 = ConfigParam8 { global_version: raw.get_global_version().unwrap() };
+        p8.global_version.version = version;
+        raw.set_config(ConfigParamEnum::ConfigParam8(p8)).unwrap();
+    }
+    BlockchainConfig::with_config(raw).unwrap()
+}
+
+fn at_block() -> ExecuteParams {
+    ExecuteParams {
+        block_unixtime: 200,
+        block_lt: 2_000_000_000,
+        last_tr_lt: 2_000_000_001,
+        ..Default::default()
+    }
+}
+
 /// Whether a contract that takes every message is given this one, whose body
 /// is below the root.
 fn taken(body: Cell, special: bool) -> bool {
@@ -57,14 +84,7 @@ fn taken(body: Cell, special: bool) -> bool {
     state.set_data(Cell::default());
     let hash = state.hash().unwrap();
     let address = MsgAddressInt::with_standart(None, -1, hash.into()).unwrap();
-    let mut raw = create_config("real_boc/config.boc").unwrap();
-    raw.set_config(ConfigParamEnum::ConfigParam43(SizeLimitsConfig::default())).unwrap();
-    if special {
-        let mut p31 = ConfigParam31::default();
-        p31.add_address(address.address().clone());
-        raw.set_config(ConfigParamEnum::ConfigParam31(p31)).unwrap();
-    }
-    let config = BlockchainConfig::with_config(raw).unwrap();
+    let config = config(special.then_some(&address), None);
     let balance = CurrencyCollection::with_coins(1_000_000_000_000u64);
     let paid = if special { 0 } else { 100 };
     let mut account = Account::active(address.clone(), balance, 0, paid, state, 26).unwrap();
@@ -72,17 +92,11 @@ fn taken(body: Cell, special: bool) -> bool {
     let mut message = Message::with_ext_in_header(header);
     message.set_body(SliceData::load_cell(body).unwrap());
     let (message, _, _) = message.serialize_with_params(Some(true), Some(true)).unwrap();
-    let params = ExecuteParams {
-        block_unixtime: 200,
-        block_lt: 2_000_000_000,
-        last_tr_lt: 2_000_000_001,
-        ..Default::default()
-    };
     let before = account.clone();
     match OrdinaryTransactionExecutor::new(config).execute_with_params(
         Some(message.into_cell().unwrap()),
         &mut account,
-        params,
+        at_block(),
     ) {
         Ok(_) => true,
         Err(error) => {
@@ -131,4 +145,84 @@ fn proofs_are_nested_to_a_limit() {
         cell(16, 2, &[most.clone(), most.clone()]),
         cell(16, 2, &[most.clone(), nested(1, &most)]),
     );
+}
+
+/// The action phase result of a contract that nests an empty cell in `count`
+/// proofs and ends with `rest`, or `None` when no action phase came about.
+fn nests(count: u32, rest: &str, special: bool) -> Option<(bool, i32)> {
+    let code = format!(
+        "ACCEPT NEWC ENDC PUSHINT {count} PUSHCONT {{ DUP CDEPTH OVER HASHCU PUSHINT 3 \
+         NEWC STU 8 STU 256 STU 16 STREF TRUE ENDXC }} REPEAT {rest}"
+    );
+    let mut state = StateInit::default();
+    state.set_code(rtos_assembler::compile_code_to_cell(&code).unwrap());
+    state.set_data(Cell::default());
+    let hash = state.hash().unwrap();
+    let address = MsgAddressInt::with_standart(None, -1, hash.into()).unwrap();
+    let config = config(special.then_some(&address), Some(16));
+    let balance = CurrencyCollection::with_coins(1_000_000_000_000u64);
+    let paid = if special { 0 } else { 100 };
+    let mut account = Account::active(address.clone(), balance, 0, paid, state, 26).unwrap();
+    let header = ExternalInboundMessageHeader { dst: address, ..Default::default() };
+    let message = Message::with_ext_in_header(header).serialize().unwrap();
+    let transaction = OrdinaryTransactionExecutor::new(config)
+        .execute_with_params(Some(message), &mut account, at_block())
+        .unwrap();
+    let TransactionDescr::Ordinary(description) = transaction.read_description().unwrap() else {
+        panic!("an ordinary transaction");
+    };
+    description.action.map(|action| (action.success, action.result_code))
+}
+
+/// Also where a count of eight bits comes round to nothing.
+#[test]
+fn a_state_nests_proofs_to_a_limit() {
+    assert_eq!(nests(2, "POP c4", false), Some((true, 0)));
+    for count in [3, 4, 255, 256, 257, 258, 259, 400] {
+        assert_eq!(nests(count, "POP c4", false), Some((false, 50)), "{count}");
+    }
+}
+
+#[test]
+fn a_library_nests_proofs_to_a_limit() {
+    assert_eq!(nests(2, "PUSHINT 2 SETLIBCODE", true), Some((true, 0)));
+    for count in [3, 4, 255, 256, 257, 258, 259, 400] {
+        assert_eq!(nests(count, "PUSHINT 2 SETLIBCODE", true), Some((false, 43)), "{count}");
+    }
+}
+
+#[test]
+fn an_external_message_goes_to_a_plain_address() {
+    let mut state = StateInit::default();
+    state.set_code(rtos_assembler::compile_code_to_cell("ACCEPT").unwrap());
+    state.set_data(Cell::default());
+    let hash = state.hash().unwrap();
+    let whole = hash.write_to_bitstring().unwrap();
+    let anycast = AnycastInfo::with_rewrite_pfx(whole.get_slice(0, 5).unwrap()).unwrap();
+    let plain = MsgAddressInt::with_standart(None, 0, hash.clone().into()).unwrap();
+    let prefixed = MsgAddressInt::with_standart(Some(anycast), 0, hash.into()).unwrap();
+    let variable = MsgAddressInt::with_variant(None, 0, whole).unwrap();
+    for (version, dst, taken) in [
+        (9, &prefixed, true),
+        (9, &variable, true),
+        (10, &plain, true),
+        (10, &prefixed, false),
+        (10, &variable, false),
+        (16, &plain, true),
+        (16, &prefixed, false),
+        (16, &variable, false),
+    ] {
+        let balance = CurrencyCollection::with_coins(1_000_000_000_000u64);
+        let mut account =
+            Account::active(plain.clone(), balance, 0, 100, state.clone(), 26).unwrap();
+        let header = ExternalInboundMessageHeader { dst: dst.clone(), ..Default::default() };
+        let message = Message::with_ext_in_header(header).serialize().unwrap();
+        let result = OrdinaryTransactionExecutor::new(config(None, Some(version)))
+            .execute_with_params(Some(message), &mut account, at_block());
+        assert_eq!(result.is_ok(), taken, "{version} {dst}");
+        if let Err(error) = result {
+            let error = error.downcast_ref::<ExecutorError>();
+            assert!(matches!(error, Some(ExecutorError::InvalidExtMessage)), "{error:?}");
+        }
+    }
 }
