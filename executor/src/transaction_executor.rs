@@ -1575,8 +1575,9 @@ fn check_rewrite_dest_addr(
     }
 }
 
-// Size accounting of outbound and inbound external messages is bounded by cells, but must retain the
-// first over-limit cell and count exotic payload bytes without resolving them.
+// Size accounting of outbound and inbound external messages is bounded by cells,
+// but must retain the first over-limit cell and count exotic payload bytes
+// without resolving them.
 // This is distinct from account-state statistics and VM SENDMSG load charging.
 pub(crate) struct ActionMessageStorage {
     cells: u64,

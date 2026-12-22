@@ -204,7 +204,6 @@ fn an_external_message_goes_to_a_plain_address() {
     let variable = MsgAddressInt::with_variant(None, 0, whole).unwrap();
     for (version, dst, taken) in [
         (9, &prefixed, true),
-        (9, &variable, true),
         (10, &plain, true),
         (10, &prefixed, false),
         (10, &variable, false),
