@@ -37,12 +37,12 @@ jobs:
           echo "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3  $RUNNER_TEMP/kani.tar.gz" | sha256sum --check --strict
           cargo kani setup --use-local-bundle "$RUNNER_TEMP/kani.tar.gz"
 
-      - name: Check the consensus rules
+      - name: Check the consensus rules and the settlement of a send
         working-directory: formal/kani
         run: |
           set -o pipefail
-          cargo kani --output-format=terse 2>&1 | tee "$RUNNER_TEMP/kani.log"
-          grep -q "Complete - 12 successfully verified harnesses, 0 failures, 12 total." "$RUNNER_TEMP/kani.log"
+          cargo kani -Z stubbing --output-format=terse 2>&1 | tee "$RUNNER_TEMP/kani.log"
+          grep -q "Complete - 17 successfully verified harnesses, 0 failures, 17 total." "$RUNNER_TEMP/kani.log"
           grep -q "1 of 1 cover properties satisfied" "$RUNNER_TEMP/kani.log"
 
   transfers:
@@ -60,7 +60,7 @@ jobs:
         run: |
           commit="$(cat formal/SOURCE)"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          for file in vectors/{decision-log,quorum,fees}.txt transfer/{cases,results}.json; do
+          for file in vectors/{decision-log,quorum,fees,settlement}.txt transfer/{cases,results}.json; do
             curl -fsSL --retry 5 "https://raw.githubusercontent.com/tosnetwork/tos/$commit/formal/$file" | cmp - "formal/$file"
           done
 

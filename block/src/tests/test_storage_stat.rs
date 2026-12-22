@@ -59,10 +59,9 @@ fn test_storage_stat() {
     assert_eq!(storage_info2.used(), acc1.storage_info().unwrap().used());
 }
 
-// Full-removal edge case for `replace_roots`: removing all roots empties the dict but leaves
-// zero-refcount entries in the cache. The next root change then hits "empty dict + non-empty
-// cache" and must NOT clear (the cache is still complete). Verifies the full→empty→full cycle
-// gives exactly the same totals and dict as a fresh build over the final roots.
+// Full-removal edge case for `replace_roots`: removing all roots resets the stat. Verifies the
+// full→empty→full cycle gives exactly the same totals and dict as a fresh build over the final
+// roots.
 #[test]
 fn test_storage_stat_full_removal_then_readd() {
     let shared = leaf(0x5EED);
@@ -83,7 +82,7 @@ fn test_storage_stat_full_removal_then_readd() {
     stat.replace_roots([].as_slice().into()).unwrap();
     assert!(stat.calc_dict().unwrap().is_none(), "dict emptied after full removal");
     assert_eq!(stat.total_cells(), 0, "totals zeroed after full removal");
-    assert!(!stat.cache.is_empty(), "cache keeps zero-refcount entries — the edge state");
+    assert!(stat.cache.is_empty(), "nothing is kept of the old state");
 
     stat.replace_roots([root_b].as_slice().into()).unwrap();
     let edge_dict = stat.calc_dict().unwrap().map(|c| c.repr_hash().clone());
@@ -335,5 +334,19 @@ fn test_storage_root_multiplicity_reference() {
                 check(&mut stat, from, &format!("mode {mode}: {from} -> {to} -> {from}"));
             }
         }
+    }
+}
+
+// The dictionary keeps the depth in two bits, so a deeper one must not come round to a small one.
+#[test]
+fn test_storage_stat_depth_stops_above_the_limit() {
+    let mut proof = leaf(1);
+    for depth in 1..=300u16 {
+        proof = MerkleProof { hash: proof.repr_hash().clone(), depth: proof.repr_depth(), proof }
+            .serialize()
+            .unwrap();
+        let mut stat = AccountStorageStat::default();
+        stat.replace_roots([proof.clone()].as_slice().into()).unwrap();
+        assert_eq!(stat.cache[proof.repr_hash()].max_merkle_depth, depth.min(3) as u8, "{depth}");
     }
 }

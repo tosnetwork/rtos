@@ -22,6 +22,8 @@ mod decision_rule;
 mod parent_rule;
 #[path = "../../../block/src/quorum.rs"]
 mod quorum;
+#[path = "../../../executor/src/settlement.rs"]
+mod settlement;
 
 #[cfg(kani)]
 mod decision_proofs;
@@ -29,3 +31,5 @@ mod decision_proofs;
 mod parent_proofs;
 #[cfg(kani)]
 mod quorum_proofs;
+#[cfg(kani)]
+mod settlement_proofs;
