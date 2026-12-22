@@ -12,9 +12,7 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::{
-    account_from_message,
     blockchain_config::BlockchainConfig,
-    check_account_size_limits,
     error::ExecutorError,
     transaction_executor::{
         delete_on_request, deleted_for_debt, settle_end_status, ActionMessageStorage,
@@ -22,9 +20,9 @@ use crate::{
     ActionPhaseResult, ExecuteParams, TransactionExecutor,
 };
 use rtos_block::{
-    error, fail, AccStatusChange, Account, AddSub, Cell, Coins, CommonMsgInfo, ComputeSkipReason,
-    Deserializable, Message, MsgAddressInt, Result, Serializable, TrBouncePhase, TrComputePhase,
-    Transaction, TransactionDescr, TransactionDescrOrdinary, MASTERCHAIN_ID, MAX_MSG_MERKLE_DEPTH,
+    error, fail, AccStatusChange, Account, AddSub, Cell, Coins, CommonMsgInfo, Deserializable,
+    Message, MsgAddressInt, Result, Serializable, TrBouncePhase, TrComputePhase, Transaction,
+    TransactionDescr, TransactionDescrOrdinary, MASTERCHAIN_ID, MAX_MSG_MERKLE_DEPTH,
 };
 use rtos_vm::{
     boolean, int,
@@ -346,80 +344,59 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
 
         let config_params = self.config.raw_config().clone();
         log::debug!(target: "executor", "compute_phase");
-        let mut bad_state = false;
         if account.is_none() && !is_ext_msg && !was_deleted_or_frozen {
-            if let Some(mut new_acc) = account_from_message(
-                self.config(),
-                &in_msg,
-                &account_address,
-                &msg_balance,
-                if !is_special { params.block_unixtime } else { 0 },
-                true,
-            ) {
-                // It was counted when it was made, but not judged.
-                new_acc.forget_storage_stat();
-                if check_account_size_limits(
-                    self.config().size_limits_config(),
-                    &mut new_acc,
-                    self.config().block_version(),
-                )? {
-                    // Compute decides whether inbound StateInit activation commits.
-                    if new_acc.is_active() {
-                        new_acc.uninit_account();
-                    }
-                    account.create(new_acc);
-                } else {
-                    bad_state = true;
-                }
-            }
+            // An address that has been credited is an uninitialized account, whatever the
+            // message carries: only the compute phase judges the state in the message.
+            account.create(Account::uninit(
+                account_address.clone(),
+                msg_balance.clone(),
+                0,
+                last_paid,
+            ));
         }
 
-        let (compute_ph, actions, new_data) = if bad_state {
-            (TrComputePhase::skipped(ComputeSkipReason::BadState), None, None)
-        } else {
-            let mut smc_info = SmartContractInfo {
-                myself: account_address.write_to_bitstring()?,
-                block_lt: params.block_lt,
-                trans_lt: lt,
-                unix_time: params.block_unixtime,
-                balance: acc_balance.clone(),
-                in_msg: Some(in_msg.clone()),
-                incoming_value: msg_balance.clone(),
-                incoming_storage_stats,
-                storage_fees_collected,
-                due_payment: account.due_payment().map_or(0, Coins::as_u128),
-                config_params,
-                prev_blocks_info: params.prev_blocks_info.clone(),
-                unpacked_config: params.unpacked_config.clone(),
-                ..Default::default()
-            };
-            smc_info.calc_rand_seed(params.seed_block.clone(), &account_id.get_bytestring(0));
-            let mut stack = Stack::new();
-            stack
-                .push(int!(acc_balance.coins.as_u128()))
-                .push(int!(msg_balance.coins.as_u128()))
-                .push(StackItem::Cell(in_msg_cell))
-                .push(StackItem::Slice(in_msg.body().cloned().unwrap_or_default()))
-                .push(boolean!(is_ext_msg));
-            match self.compute_phase(
-                Some(&in_msg),
-                account,
-                &mut acc_balance,
-                &msg_balance,
-                smc_info,
-                stack,
-                is_masterchain,
-                is_special,
-                was_deleted_or_frozen,
-                &params,
-            ) {
-                Ok((compute_ph, actions, new_data)) => (compute_ph, actions, new_data),
-                Err(e) => {
-                    log::debug!(target: "executor", "compute_phase error: {}", e);
-                    match e.downcast_ref::<ExecutorError>() {
-                        Some(ExecutorError::NoAcceptError(_, _)) => return Err(e),
-                        _ => fail!(ExecutorError::TrExecutorError(e.to_string())),
-                    }
+        let mut smc_info = SmartContractInfo {
+            myself: account_address.write_to_bitstring()?,
+            block_lt: params.block_lt,
+            trans_lt: lt,
+            unix_time: params.block_unixtime,
+            balance: acc_balance.clone(),
+            in_msg: Some(in_msg.clone()),
+            incoming_value: msg_balance.clone(),
+            incoming_storage_stats,
+            storage_fees_collected,
+            due_payment: account.due_payment().map_or(0, Coins::as_u128),
+            config_params,
+            prev_blocks_info: params.prev_blocks_info.clone(),
+            unpacked_config: params.unpacked_config.clone(),
+            ..Default::default()
+        };
+        smc_info.calc_rand_seed(params.seed_block.clone(), &account_id.get_bytestring(0));
+        let mut stack = Stack::new();
+        stack
+            .push(int!(acc_balance.coins.as_u128()))
+            .push(int!(msg_balance.coins.as_u128()))
+            .push(StackItem::Cell(in_msg_cell))
+            .push(StackItem::Slice(in_msg.body().cloned().unwrap_or_default()))
+            .push(boolean!(is_ext_msg));
+        let (compute_ph, actions, new_data) = match self.compute_phase(
+            Some(&in_msg),
+            account,
+            &mut acc_balance,
+            &msg_balance,
+            smc_info,
+            stack,
+            is_masterchain,
+            is_special,
+            was_deleted_or_frozen,
+            &params,
+        ) {
+            Ok((compute_ph, actions, new_data)) => (compute_ph, actions, new_data),
+            Err(e) => {
+                log::debug!(target: "executor", "compute_phase error: {}", e);
+                match e.downcast_ref::<ExecutorError>() {
+                    Some(ExecutorError::NoAcceptError(_, _)) => return Err(e),
+                    _ => fail!(ExecutorError::TrExecutorError(e.to_string())),
                 }
             }
         };
