@@ -2575,19 +2575,13 @@ pub(super) fn check_account_size_limits(
     let _tc = time_checker!(|| format!("account {:x} precalc_storage_stat", acc_id), 100);
     // State-size limits exclude currency dictionaries even before version10.
     acc.configure_storage_stat_version(10);
-    let Some(stat) = acc.precalc_storage_stat()? else {
-        return Ok(true);
-    };
-    if stat.total_cells() > max_acc_state_cells {
-        log::debug!(target: "executor", "account has too many cells {} (max cells = {})", stat.total_cells(), max_acc_state_cells);
+    let Some(cells) = acc.storage_cells_within(MAX_MERKLE_DEPTH)? else {
+        log::debug!(target: "executor", "account has too big merkle depth");
         return Ok(false);
-    }
-    if stat.is_changed() {
-        let max_merkle_depth = stat.max_merkle_depth()?;
-        if max_merkle_depth > MAX_MERKLE_DEPTH {
-            log::debug!(target: "executor", "account has too big merkle depth {max_merkle_depth}");
-            return Ok(false);
-        }
+    };
+    if cells > max_acc_state_cells {
+        log::debug!(target: "executor", "account has too many cells {cells} (max cells = {max_acc_state_cells})");
+        return Ok(false);
     }
     Ok(true)
 }

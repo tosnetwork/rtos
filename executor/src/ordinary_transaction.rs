@@ -351,6 +351,8 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                 if !is_special { params.block_unixtime } else { 0 },
                 true,
             ) {
+                // It was counted when it was made, but not judged.
+                new_acc.forget_storage_stat();
                 if check_account_size_limits(
                     self.config().size_limits_config(),
                     &mut new_acc,

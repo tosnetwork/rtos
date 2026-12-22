@@ -689,6 +689,13 @@ impl AccountStuff {
         Ok(())
     }
 
+    fn precalc_storage_stat_within(&mut self, most: u8) -> Result<Option<&AccountStorageStat>> {
+        if !self.storage_stat.nests_within(&self.storage, most)? {
+            return Ok(None);
+        }
+        self.precalc_storage_stat().map(Some)
+    }
+
     fn precalc_storage_stat(&mut self) -> Result<&AccountStorageStat> {
         self.storage_info.used = self.storage_stat.calc_stat(&self.storage)?;
         Ok(&self.storage_stat)
@@ -1027,6 +1034,23 @@ impl Account {
         match self.stuff_mut() {
             Some(stuff) => stuff.precalc_storage_stat().map(Some),
             None => Ok(None),
+        }
+    }
+
+    /// Forgets what was counted of this state, so that all of it is new again.
+    pub fn forget_storage_stat(&mut self) {
+        if let Some(stuff) = self.stuff_mut() {
+            stuff.storage_stat.recount();
+        }
+    }
+
+    /// The cells of this state, or `None` when a part of it that is new nests its
+    /// proofs deeper than `most`. The account is then not to be used any more.
+    /// There is nothing to count without an account.
+    pub fn storage_cells_within(&mut self, most: u8) -> Result<Option<u64>> {
+        match self.stuff_mut() {
+            Some(stuff) => Ok(stuff.precalc_storage_stat_within(most)?.map(|s| s.total_cells())),
+            None => Ok(Some(0)),
         }
     }
 
