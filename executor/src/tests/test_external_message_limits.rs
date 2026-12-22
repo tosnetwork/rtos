@@ -8,8 +8,8 @@ use crate::{
     blockchain_config::BlockchainConfig, error::ExecutorError, ExecuteParams, TransactionExecutor,
 };
 use rtos_block::{
-    Account, AccountStatus, AnycastInfo, BuilderData, Cell, ComputeSkipReason, ConfigParam31,
-    ConfigParam8, ConfigParamEnum, CurrencyCollection, Deserializable,
+    AccStatusChange, Account, AccountStatus, AnycastInfo, BuilderData, Cell, ComputeSkipReason,
+    ConfigParam31, ConfigParam8, ConfigParamEnum, CurrencyCollection, Deserializable,
     ExternalInboundMessageHeader, GetRepresentationHash, IBitstring, InternalMessageHeader,
     MerkleProof, Message, MsgAddressInt, Serializable, SizeLimitsConfig, SliceData, StateInit,
     StorageStatDict, TrComputePhase, TransactionDescr, UInt256, UsageTree, MAX_MSG_MERKLE_DEPTH,
@@ -605,42 +605,53 @@ fn the_debt_of_a_deleted_account_is_collected_in_the_block() {
         .unwrap();
         account.set_due_payment(Some(debt.into()));
         account.finalize_storage_stat(16, 26).unwrap();
+        let mut last = None;
         for (sent, step) in (0..).zip(plan.chars()) {
             let mut header = InternalMessageHeader::with_addresses(
                 MsgAddressInt::with_standart(None, 0, UInt256::from([7; 32]).into()).unwrap(),
                 address.clone(),
-                CurrencyCollection::with_coins(if step == 't' { 1000 } else { 5000 * tos }),
+                CurrencyCollection::with_coins(if "tb".contains(step) { 1000 } else { 5000 * tos }),
             );
-            header.bounce = false;
+            header.bounce = step == 'b';
             let mut message = Message::with_int_header(header);
             if step == 'D' {
                 message.set_state_init(state.clone());
             }
             let mut params = at_block();
             params.last_tr_lt += 1000 * sent;
-            OrdinaryTransactionExecutor::new(config(None, Some(16)))
+            let done = OrdinaryTransactionExecutor::new(config(None, Some(16)))
                 .execute_with_params(Some(message.serialize().unwrap()), &mut account, params)
                 .unwrap();
+            last = Some(done.read_description().unwrap());
             account.finalize_storage_stat(16, 26).unwrap();
         }
-        account
+        let Some(TransactionDescr::Ordinary(last)) = last else { panic!("no transaction") };
+        (account, last)
     };
     // Frozen, deleted, and still owing what the two messages did not cover.
     let debt = 900 * tos;
-    let gone = steps("tt", debt);
+    let (gone, _) = steps("tt", debt);
     assert_eq!(gone.status(), AccountStatus::AccStateNonexist);
     assert_eq!(gone.due_payment().map(|due| due.as_u128()), Some(u128::from(debt) - 2000));
-    let more = steps("ttt", debt);
+    // The place counts as deleted again as long as too much is owed.
+    let (more, last) = steps("ttt", debt);
+    assert!(last.destroyed);
+    assert_eq!(last.storage_ph.unwrap().status_change, AccStatusChange::Deleted);
     assert_eq!(more.status(), AccountStatus::AccStateNonexist);
     assert_eq!(more.due_payment().map(|due| due.as_u128()), Some(u128::from(debt) - 3000));
 
-    let back = steps("ttT", debt);
+    let (back, _) = steps("ttT", debt);
     assert_eq!(back.status(), AccountStatus::AccStateUninit);
     assert_eq!(back.balance().unwrap().coins.as_u128(), u128::from(4100 * tos + 2000));
     assert_eq!(back.due_payment(), None);
 
-    let made = steps("ttD", debt);
+    let (made, _) = steps("ttD", debt);
     assert_eq!(made.status(), AccountStatus::AccStateActive);
     assert!(made.balance().unwrap().coins.as_u128() <= u128::from(4100 * tos + 2000));
     assert_eq!(made.due_payment(), None);
+
+    // What came in went to the debt, so there is no gas; that comes before the state.
+    let (_, last) = steps("tb", debt);
+    let TrComputePhase::Skipped(skipped) = last.compute_ph else { panic!("the VM ran") };
+    assert_eq!(skipped.reason, ComputeSkipReason::NoGas);
 }
