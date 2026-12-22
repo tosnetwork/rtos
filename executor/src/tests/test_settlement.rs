@@ -36,7 +36,7 @@ fn settlement_matches_every_row_of_the_table() {
         let request = Request { balance, value, pay_fees: pay_fees != 0, limit: small(limit) };
         assert!(in_range(&prices, &request) && small(bits) <= MAX_BITS, "{line}");
         let allowed = allowance(&prices, &request);
-        let trial = settle(&prices, &request, allowed, small(cells), small(bits));
+        let trial = settle(&prices, &request, allowed, small(cells), small(bits)).unwrap();
         assert_eq!(format!("{allowed} {}", show(trial)), expected, "{line}");
         rows += 1;
     }
@@ -70,4 +70,19 @@ fn the_range_ends_at_its_bounds() {
     ] {
         assert!(!in_range(&top, &request), "{request:?}");
     }
+}
+
+/// An amount that does not fit gives no result.
+#[test]
+fn an_overflow_gives_no_result() {
+    let high = Prices { lump: u64::MAX, bit: u64::MAX, cell: u64::MAX, first_frac: 1 << 16 };
+    let request = Request { balance: u128::MAX, value: u128::MAX, pay_fees: true, limit: u64::MAX };
+    assert_eq!(forward_fee(&high, u64::MAX, u64::MAX), None);
+    let flat = Prices { bit: 0, cell: 0, ..high };
+    assert_eq!(forward_fee(&flat, 0, 0), Some(u64::MAX));
+    assert_eq!(forward_fee(&Prices { bit: 1, ..flat }, 0, 1), None);
+    assert_eq!(settle(&high, &request, u64::MAX, u64::MAX, u64::MAX), None);
+    assert_eq!(settle_fee(&request, 1, 0, 0), None);
+    assert_eq!(settle_fee(&request, 1, 2, 0), None);
+    assert!(settle_fee(&request, 0, 0, 0).is_some());
 }

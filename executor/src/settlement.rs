@@ -50,8 +50,8 @@ pub enum Trial {
     },
 }
 
-/// Whether the amounts are in the range this module is proved for. A caller
-/// must not use the other functions outside it.
+/// Whether the amounts are in the range this module is proved for: every
+/// function below then has a result, and it is that of the transfer rules.
 pub fn in_range(p: &Prices, r: &Request) -> bool {
     p.lump < 1 << 62
         && p.bit < 1 << 48
@@ -73,59 +73,53 @@ pub fn look_price(p: &Prices) -> u64 {
 /// The cells of the message that the funds allow to be read.
 pub fn allowance(p: &Prices, r: &Request) -> u64 {
     let funds = if r.pay_fees { r.balance } else { r.balance.min(r.value) };
-    let each = look_price(p);
-    let whole = r.limit.saturating_mul(each);
-    match u64::try_from(funds) {
-        // Below the price of the whole message, so that price is not zero.
-        Ok(funds) if funds < whole => affordable(funds, each),
+    let each = u128::from(look_price(p));
+    match u128::from(r.limit).checked_mul(each) {
+        // Below the price of `limit` cells, so that price is not zero.
+        Some(whole) if funds < whole => affordable(funds, each).unwrap_or(r.limit),
         _ => r.limit,
     }
 }
 
 /// The cells that `funds` pay for at `each`, which is not zero. On its own
-/// because the checker takes the division as the language defines it.
-pub(crate) fn affordable(funds: u64, each: u64) -> u64 {
-    funds.checked_div(each).unwrap_or(0)
+/// because the checker does not follow a division of this width.
+pub(crate) fn affordable(funds: u128, each: u128) -> Option<u64> {
+    u64::try_from(funds.checked_div(each)?).ok()
 }
 
 /// The forwarding fee of a message.
-pub fn forward_fee(p: &Prices, cells: u64, bits: u64) -> u64 {
-    let variable = u128::from(p.bit)
-        .saturating_mul(u128::from(bits))
-        .saturating_add(u128::from(p.cell).saturating_mul(u128::from(cells)))
-        .saturating_add(0xffff)
-        >> 16;
-    u64::try_from(variable).unwrap_or(u64::MAX).saturating_add(p.lump)
+pub fn forward_fee(p: &Prices, cells: u64, bits: u64) -> Option<u64> {
+    let for_bits = u128::from(p.bit).checked_mul(u128::from(bits))?;
+    let for_cells = u128::from(p.cell).checked_mul(u128::from(cells))?;
+    let price = for_bits.checked_add(for_cells)?.checked_add(0xffff)?;
+    u64::try_from(price >> 16).ok()?.checked_add(p.lump)
 }
 
 /// The part of a forwarding fee that the sending transaction collects.
-pub fn first_part(p: &Prices, fee: u64) -> u128 {
-    u128::from(fee).saturating_mul(u128::from(p.first_frac)) >> 16
+pub fn first_part(p: &Prices, fee: u64) -> Option<u128> {
+    Some(u128::from(fee).checked_mul(u128::from(p.first_frac))? >> 16)
 }
 
 /// One trial, for a message in which `cells` and `bits` were counted. A reader
-/// that passed `allowed`, the allowance, has stopped there.
-pub fn settle(p: &Prices, r: &Request, allowed: u64, cells: u64, bits: u64) -> Trial {
-    let fine = u128::from(look_price(p).saturating_mul(allowed.min(cells)));
+/// that passed `allowed`, the allowance, has stopped there. There is no result
+/// when an amount does not fit.
+pub fn settle(p: &Prices, r: &Request, allowed: u64, cells: u64, bits: u64) -> Option<Trial> {
+    let fine = u128::from(look_price(p)).checked_mul(u128::from(allowed.min(cells)))?;
     if allowed < cells {
-        return Trial::Refused { why: Refusal::Unread, fine };
+        return Some(Trial::Refused { why: Refusal::Unread, fine });
     }
-    let fee = forward_fee(p, cells, bits);
-    let mine = first_part(p, fee);
-    settle_fee(r, u128::from(fee), mine, fine)
+    let fee = forward_fee(p, cells, bits)?;
+    settle_fee(r, u128::from(fee), first_part(p, fee)?, fine)
 }
 
 /// The end of a trial, for a message that was read.
-pub fn settle_fee(r: &Request, fee: u128, mine: u128, fine: u128) -> Trial {
-    let refused = Trial::Refused { why: Refusal::Unpaid, fine };
-    let debit = if r.pay_fees { r.value.saturating_add(fee) } else { r.value };
-    let Some(net) = debit.checked_sub(fee) else {
-        return refused;
-    };
-    if r.balance < debit {
-        return refused;
-    }
-    Trial::Sent { debit, net, mine, rest: fee.saturating_sub(mine), reserve: fine }
+pub fn settle_fee(r: &Request, fee: u128, mine: u128, fine: u128) -> Option<Trial> {
+    let debit = if r.pay_fees { r.value.checked_add(fee)? } else { r.value };
+    let rest = fee.checked_sub(mine)?;
+    Some(match debit.checked_sub(fee) {
+        Some(net) if debit <= r.balance => Trial::Sent { debit, net, mine, rest, reserve: fine },
+        _ => Trial::Refused { why: Refusal::Unpaid, fine },
+    })
 }
 
 #[cfg(test)]

@@ -23,13 +23,13 @@ fn in_range_inputs() -> (Prices, Request) {
 static DIVIDED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
 /// Stands for the one division: any quotient, with what it was asked for.
-fn any_quotient(funds: u64, each: u64) -> u64 {
-    assert!(each != 0);
+fn any_quotient(funds: u128, each: u128) -> Option<u64> {
+    assert!(each != 0 && funds >> 64 == 0 && each >> 64 == 0);
     let quotient = kani::any();
-    for (slot, x) in DIVIDED.iter().zip([funds, each, quotient]) {
+    for (slot, x) in DIVIDED.iter().zip([funds as u64, each as u64, quotient]) {
         slot.store(x, Relaxed);
     }
-    quotient
+    Some(quotient)
 }
 
 /// The limit when the funds reach for it or cells are free; otherwise the
@@ -57,15 +57,15 @@ fn forward_fee_is_the_rule() {
     kani::assume(cells <= r.limit && bits <= MAX_BITS);
     let price = u128::from(p.bit) * u128::from(bits) + u128::from(p.cell) * u128::from(cells);
     let rule = u128::from(p.lump) + (price + 65535) / 65536;
-    assert!(u128::from(forward_fee(&p, cells, bits)) == rule);
+    assert!(forward_fee(&p, cells, bits).map(u128::from) == Some(rule));
 }
 
 #[kani::proof]
 fn first_part_is_the_rule() {
     let (p, _) = in_range_inputs();
     let fee: u64 = kani::any();
-    let mine = first_part(&p, fee);
-    assert!(mine == u128::from(fee) * u128::from(p.first_frac) / 65536 && mine <= u128::from(fee));
+    let mine = u128::from(fee) * u128::from(p.first_frac) / 65536;
+    assert!(first_part(&p, fee) == Some(mine) && mine <= u128::from(fee));
 }
 
 /// For every fee and first part the proofs above allow, and any fine.
@@ -80,23 +80,23 @@ fn ending_is_the_rule() {
     } else {
         Trial::Sent { debit, net: debit - fee, mine, rest: fee - mine, reserve: fine }
     };
-    assert!(settle_fee(&r, fee, mine, fine) == rule);
+    assert!(settle_fee(&r, fee, mine, fine) == Some(rule));
 }
 
 static FEE: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 
 /// Stands for `forward_fee`: any fee, with the message it was asked for.
-fn any_fee(_: &Prices, cells: u64, bits: u64) -> u64 {
+fn any_fee(_: &Prices, cells: u64, bits: u64) -> Option<u64> {
     let fee = kani::any();
     for (slot, x) in FEE.iter().zip([cells, bits, fee]) {
         slot.store(x, Relaxed);
     }
-    fee
+    Some(fee)
 }
 
 /// Stands for `first_part`: some part of the fee that depends on it alone.
-fn some_part(_: &Prices, fee: u64) -> u128 {
-    u128::from(fee >> 1)
+fn some_part(_: &Prices, fee: u64) -> Option<u128> {
+    Some(u128::from(fee >> 1))
 }
 
 /// A trial is made of the pieces above: a stopped reader pays for its
@@ -116,7 +116,7 @@ fn settle_joins_the_pieces() {
     let fine = u128::from(p.cell / 65536 / 4 * read);
     let [asked_cells, asked_bits, fee] = [0, 1, 2].map(|i| FEE[i].load(Relaxed));
     if allowed < cells {
-        assert!(got == Trial::Refused { why: Refusal::Unread, fine });
+        assert!(got == Some(Trial::Refused { why: Refusal::Unread, fine }));
     } else {
         assert!(asked_cells == cells && asked_bits == bits);
         assert!(got == settle_fee(&r, u128::from(fee), u128::from(fee >> 1), fine));
