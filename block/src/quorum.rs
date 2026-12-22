@@ -96,6 +96,18 @@ mod tests {
         assert_eq!(count, 16);
     }
 
+    /// The thresholds of the proved protocol (`formal/vectors`).
+    #[test]
+    fn threshold_matches_the_proved_table() {
+        let mut count = 0;
+        for line in include_str!("../../formal/vectors/quorum.txt").lines() {
+            let (total, threshold) = line.split_once(' ').unwrap();
+            assert_eq!(quorum_threshold(total.parse().unwrap()), threshold.parse::<u64>().unwrap());
+            count += 1;
+        }
+        assert_eq!(count, 88);
+    }
+
     #[test]
     fn validator_weights_are_positive_and_bounded() {
         let cap = MAX_TOTAL_VALIDATOR_WEIGHT;

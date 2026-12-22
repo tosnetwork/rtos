@@ -8288,3 +8288,44 @@ fn test_alarm_requests_no_second_skip_for_an_already_skipped_slot() -> rtos_bloc
     assert_eq!(skips_cast, vec![1, 2, 3], "C++: requests=0 for slot 0, 1 for slots 1-3");
     Ok(())
 }
+
+/// A slot can be both notarized and skipped: its validators notarized the
+/// candidate and then timed out. The next leader may hold only the skip
+/// certificate and build on the slot below; that parent is certified and every
+/// slot in between is skipped, so the candidate is as valid as one built on the
+/// notarized block. Knowing the higher base must not refuse it.
+#[test]
+fn a_candidate_on_a_lower_ready_parent_is_notarized() {
+    let desc = create_test_desc(4, 4);
+    let mut state = SimplexState::new(&desc).expect("Failed to create SimplexState");
+    let h0 = UInt256::from([0xA0u8; 32]);
+    let h1 = UInt256::from([0xB1u8; 32]);
+    let mut sign = 0u8;
+    let mut certify = |state: &mut SimplexState, vote: Vote| {
+        for validator in 1..4 {
+            sign += 1;
+            state
+                .on_vote_test(&desc, ValidatorIndex::new(validator), vote.clone(), vec![sign])
+                .expect("vote applies");
+        }
+    };
+    let notarize = |slot, hash: &UInt256| {
+        Vote::Notarize(NotarizeVote { slot: SlotIndex::new(slot), block_hash: hash.clone() })
+    };
+    certify(&mut state, notarize(0, &h0));
+    certify(&mut state, notarize(1, &h1));
+    certify(&mut state, Vote::Skip(SkipVote { slot: SlotIndex::new(1) }));
+    while state.pull_event().is_some() {}
+
+    let h2 = UInt256::from([0xC2u8; 32]);
+    let candidate = create_test_candidate(2, h2.clone(), BlockIdExt::default(), Some((0, h0)), 0);
+    state.on_candidate(&desc, candidate).expect("on_candidate succeeds");
+    let events: Vec<_> = from_fn(|| state.pull_event()).collect();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            SimplexEvent::BroadcastVote(Vote::Notarize(v)) if v.block_hash == h2
+        )),
+        "a candidate on a ready parent must be notarized, got {events:?}"
+    );
+}

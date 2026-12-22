@@ -60,6 +60,7 @@ use crate::{
     misbehavior::{
         ConflictReason, ConflictingVoteType, MisbehaviorProof, VoteDescriptor, VoteResult,
     },
+    parent_rule::{self, CertifiedSlots, ParentStatus},
     session_description::SessionDescription,
     RawVoteData, ValidatorWeight,
 };
@@ -1362,6 +1363,40 @@ impl SimplexState {
 
         self.get_slot_ref(desc, slot)
             .and_then(|s| s.observed_notar_certificate.as_ref().map(|c| c.hash.clone()))
+    }
+
+    /// Whether the certificates held make `parent` a ready parent for a
+    /// candidate `hash` in `slot`.
+    pub(crate) fn parent_status(
+        &self,
+        desc: &SessionDescription,
+        slot: SlotIndex,
+        hash: &UInt256,
+        parent: Option<(SlotIndex, &UInt256)>,
+    ) -> ParentStatus<UInt256> {
+        struct Held<'a>(&'a SimplexState, &'a SessionDescription);
+        impl CertifiedSlots for Held<'_> {
+            type Hash = UInt256;
+            fn first_non_finalized(&self) -> u32 {
+                self.0.first_non_finalized_slot.value()
+            }
+            fn last_finalized(&self) -> Option<(u32, UInt256)> {
+                let (slot, cert) = self.0.get_last_finalize_certificate()?;
+                Some((slot.value(), cert.vote.block_hash.clone()))
+            }
+            fn notarized(&self, slot: u32) -> Option<UInt256> {
+                self.0.get_notarized_block_hash(self.1, SlotIndex::new(slot))
+            }
+            fn skipped(&self, slot: u32) -> bool {
+                self.0.has_skip_certificate_for_slot(self.1, SlotIndex::new(slot))
+            }
+        }
+        parent_rule::parent_status(
+            &Held(self, desc),
+            slot.value(),
+            hash,
+            parent.map(|(slot, hash)| (slot.value(), hash)),
+        )
     }
 
     /// Check if a slot has a notarized block (observed notarization certificate)
@@ -3939,22 +3974,15 @@ impl SimplexState {
             }
         }
 
-        // Check can_vote_notar
-        let expected_base = self.get_slot_available_base(desc, slot);
-        let (base_known, expected_parent): (bool, CandidateParent) = match expected_base {
-            Some(parent) => (true, parent),
-            None => (false, None),
-        };
-
-        let candidate_parent: CandidateParent = parent.cloned();
-        let can_vote_notar = base_known && expected_parent == candidate_parent;
+        // Any ready parent will do, not only the highest base: a slot that is both
+        // notarized and skipped leaves a lower parent ready too.
+        let parent_status =
+            self.parent_status(desc, slot, block_hash, parent.map(|p| (p.slot, &p.hash)));
+        let can_vote_notar = parent_status == ParentStatus::Ready;
 
         log::trace!(
-            "SimplexState::try_notar: ({window_idx}/{slot}) canonical parent check: \
-            base_known={base_known} expected_base={} candidate_parent={} matches={}",
-            Self::format_parent(expected_parent.as_ref()),
+            "SimplexState::try_notar: ({window_idx}/{slot}) parent={} status={parent_status:?}",
             Self::format_parent(parent),
-            can_vote_notar
         );
 
         // The second C++ `may_vote` check, after validation and storage: the

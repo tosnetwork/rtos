@@ -1466,3 +1466,54 @@ fn own_journal_records_are_compact_and_canonical() {
     assert_eq!(decode::<Record>(&encoded).unwrap(), skip);
     db.close(None).unwrap();
 }
+
+/// The proved protocol's table of every sequence of up to four votes in one
+/// slot (`formal/vectors`): the live rule gives the same verdicts, for entries
+/// held whole and for archived ones.
+#[test]
+fn decisions_match_the_proved_table() {
+    let decision = |token: &str| {
+        let hash = |c: Option<char>| Some([c.expect("a candidate") as u8; 32]);
+        let mut chars = token.chars();
+        let (kind, hash) = match chars.next() {
+            Some('N') => (0, hash(chars.next())),
+            Some('F') => (1, hash(chars.next())),
+            Some('S') => (2, None),
+            other => panic!("unknown vote {other:?}"),
+        };
+        Decision { kind, slot: 7, hash, unsigned: token.as_bytes().to_vec() }
+    };
+    let table = include_str!("../../../../formal/vectors/decision-log.txt");
+    let mut lines = 0;
+    for line in table.lines() {
+        let (votes, verdicts) = line.split_once(" : ").expect("votes : verdicts");
+        let mut log: Vec<Decision> = Vec::new();
+        assert_eq!(votes.split(' ').count(), verdicts.split(' ').count(), "{line}");
+        for (vote, expected) in votes.split(' ').zip(verdicts.split(' ')) {
+            let next = decision(vote);
+            let archived = |old: &Decision| {
+                Entry::Archived(Archived {
+                    sequence: 1,
+                    kind: old.kind,
+                    hash: old.hash,
+                    digest: [0; 32],
+                })
+                .compatible_with(&old.unsigned, &next.unsigned, &next)
+            };
+            assert!(log.iter().all(|old| compatible(old, &next) == archived(old)), "{line}");
+            let verdict = if !log.iter().all(|old| compatible(old, &next)) {
+                "conflict"
+            } else if log.contains(&next) {
+                "same"
+            } else {
+                "new"
+            };
+            assert_eq!(verdict, expected, "{line}");
+            if verdict == "new" {
+                log.push(next);
+            }
+        }
+        lines += 1;
+    }
+    assert_eq!(lines, 7 + 7 * 7 + 7 * 7 * 7 + 7 * 7 * 7 * 7);
+}

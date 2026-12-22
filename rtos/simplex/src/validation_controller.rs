@@ -128,6 +128,7 @@ use crate::{
     },
     candidate_book::ParentTipResolution,
     controller_queue::{Controlled, ControllerQueueExt, ControllerQueuePtr},
+    parent_rule::{ParentConflict, ParentStatus},
     session_callbacks::SessionCallbacks,
     session_description::SessionDescription,
     session_runtime::SessionRuntime,
@@ -807,127 +808,52 @@ impl ValidationController {
         pending: &PendingValidation,
         simplex_state: &SimplexState,
     ) -> WaitForParentDecision {
-        let description = self.description.as_ref();
         let slot = pending.slot;
-        let candidate_id = &pending.raw_candidate.id;
-        let first_non_finalized = simplex_state.get_first_non_finalized_slot();
-        let parent_id = pending.raw_candidate.parent_id.as_ref();
-
-        // C++ parity (pool.cpp maybe_resolve_request):
-        // next_slot_after_parent = parent.has_value() ? parent->slot + 1 : 0
-        let next_slot_after_parent = match parent_id {
-            Some(pid) => {
-                if pid.slot >= slot {
-                    return WaitForParentDecision::Reject(format!(
-                        "invalid parent slot {} for candidate slot {}",
-                        pid.slot, slot
-                    ));
-                }
-                pid.slot + 1
-            }
-            None => SlotIndex::new(0),
+        let hash = &pending.raw_candidate.id.hash;
+        let parent = pending.raw_candidate.parent_id.as_ref();
+        let conflict = match simplex_state.parent_status(
+            self.description.as_ref(),
+            slot,
+            hash,
+            parent.map(|p| (p.slot, &p.hash)),
+        ) {
+            ParentStatus::Ready => return WaitForParentDecision::Ready,
+            ParentStatus::Wait => return WaitForParentDecision::Wait,
+            ParentStatus::Reject(conflict) => conflict,
         };
-
-        if slot < first_non_finalized {
-            return WaitForParentDecision::Reject(format!(
-                "candidate slot {} is already finalized (first_non_finalized={})",
-                slot, first_non_finalized
-            ));
-        }
-        if next_slot_after_parent < first_non_finalized {
-            return WaitForParentDecision::Reject(format!(
-                "candidate parent frontier {} is below first_non_finalized={}",
-                next_slot_after_parent, first_non_finalized
-            ));
-        }
-
-        // C++ parity (pool.cpp maybe_resolve_request):
-        // reject candidates conflicting with already notarized/finalized candidate in this slot.
-        if let Some(notarized_hash) = simplex_state.get_notarized_block_hash(description, slot) {
-            if notarized_hash != candidate_id.hash {
-                return WaitForParentDecision::Reject(format!(
-                    "slot {} already notarized/finalized with different hash {} (candidate={})",
-                    slot,
-                    notarized_hash.to_hex_string(),
-                    candidate_id.hash.to_hex_string()
-                ));
+        let parent = match parent {
+            Some(p) => format!("{}:{}", p.slot, p.hash.to_hex_string()),
+            None => "genesis".to_string(),
+        };
+        let first_non_finalized = simplex_state.get_first_non_finalized_slot();
+        WaitForParentDecision::Reject(match conflict {
+            ParentConflict::ParentNotBelow => {
+                format!("invalid parent {parent} for candidate slot {slot}")
             }
-        }
-
-        // C++ parity (pool.cpp maybe_resolve_request):
-        // - if parent is at finalized boundary, it must match last finalized block;
-        // - otherwise parent slot must be notarized with the same candidate hash.
-        if next_slot_after_parent == first_non_finalized {
-            match parent_id {
-                None => {
-                    // C++ parity: only genesis frontier (`first_non_finalized == 0`) can have
-                    // `parent_id=None` at boundary check.
-                    if first_non_finalized.value() != 0 {
-                        return WaitForParentDecision::Reject(format!(
-                            "expected finalized-boundary parent at slot {}, got genesis parent",
-                            first_non_finalized.value().saturating_sub(1)
-                        ));
-                    }
-                }
-                Some(pid) => {
-                    let Some((last_finalized_slot, final_cert)) =
-                        simplex_state.get_last_finalize_certificate()
-                    else {
-                        return WaitForParentDecision::Reject(format!(
-                            "finalized-boundary parent mismatch: no finalized certificate for parent {}:{}",
-                            pid.slot,
-                            pid.hash.to_hex_string()
-                        ));
-                    };
-                    if last_finalized_slot != pid.slot || final_cert.vote.block_hash != pid.hash {
-                        return WaitForParentDecision::Reject(format!(
-                            "finalized-boundary parent mismatch: expected {}:{} got {}:{}",
-                            last_finalized_slot,
-                            final_cert.vote.block_hash.to_hex_string(),
-                            pid.slot,
-                            pid.hash.to_hex_string()
-                        ));
-                    }
-                }
-            }
-        } else {
-            // next_slot_after_parent > first_non_finalized, so parent must exist and be notarized.
-            // Genesis parent has next_slot_after_parent=0 which can't exceed first_non_finalized.
-            let Some(pid) = parent_id else {
-                return WaitForParentDecision::Reject(format!(
-                    "missing parent id for non-boundary candidate at slot {}",
-                    slot
-                ));
-            };
-            match simplex_state.get_notarized_block_hash(description, pid.slot) {
-                Some(notarized_hash) => {
-                    if notarized_hash != pid.hash {
-                        return WaitForParentDecision::Reject(format!(
-                            "parent notarized hash mismatch at slot {}: expected {} got {}",
-                            pid.slot,
-                            pid.hash.to_hex_string(),
-                            notarized_hash.to_hex_string()
-                        ));
-                    }
-                }
-                None => return WaitForParentDecision::Wait,
-            }
-        }
-
-        if next_slot_after_parent == slot {
-            return WaitForParentDecision::Ready;
-        }
-
-        // All intermediate slots must have Skip certificates.
-        let mut gap_slot = next_slot_after_parent;
-        while gap_slot < slot {
-            if !simplex_state.has_skip_certificate_for_slot(description, gap_slot) {
-                return WaitForParentDecision::Wait;
-            }
-            gap_slot += 1;
-        }
-
-        WaitForParentDecision::Ready
+            ParentConflict::SlotFinalized => format!(
+                "candidate slot {slot} is already finalized \
+                 (first_non_finalized={first_non_finalized})"
+            ),
+            ParentConflict::ParentBelowFinalized => format!(
+                "candidate parent {parent} is below first_non_finalized={first_non_finalized}"
+            ),
+            ParentConflict::SlotCertified(other) => format!(
+                "slot {slot} already notarized/finalized with different hash {} (candidate={})",
+                other.to_hex_string(),
+                hash.to_hex_string()
+            ),
+            ParentConflict::NotLastFinalized(Some((last_slot, last_hash))) => format!(
+                "finalized-boundary parent mismatch: expected {last_slot}:{} got {parent}",
+                last_hash.to_hex_string()
+            ),
+            ParentConflict::NotLastFinalized(None) => format!(
+                "finalized-boundary parent mismatch: no finalized certificate for parent {parent}"
+            ),
+            ParentConflict::ParentSlotCertified(other) => format!(
+                "parent notarized hash mismatch: expected {} got {parent}",
+                other.to_hex_string()
+            ),
+        })
     }
 
     /// Ensure the expected normal-chain tip for an empty candidate is resolvable

@@ -21,7 +21,10 @@
 //! here (kind 3) although the reference journals only votes, and a journal write
 //! failure stops every later decision of the session where the reference drops
 //! only the affected vote.
-use crate::{block::SlotIndex, database::SimplexDbPtr, simplex_state::Vote, utils};
+use crate::{
+    block::SlotIndex, database::SimplexDbPtr, decision_rule::may_sign_both, simplex_state::Vote,
+    utils,
+};
 use consensus_common::ValidatorIdentity;
 use rtos_api::{
     ton::consensus::{simplex, CandidateData},
@@ -379,16 +382,7 @@ pub(crate) fn validate_record(key_bytes: &[u8], value: &[u8]) -> Result<()> {
     Ok(())
 }
 fn compatible(a: &Decision, b: &Decision) -> bool {
-    if a.slot != b.slot {
-        return true;
-    }
-    if a.kind == 3 || b.kind == 3 {
-        return a.kind != b.kind || a == b;
-    }
-    if a.kind == 2 || b.kind == 2 {
-        return a.kind != 1 && b.kind != 1;
-    }
-    a.hash == b.hash
+    a.slot != b.slot || may_sign_both((a.kind, a.hash.as_ref()), (b.kind, b.hash.as_ref()), a == b)
 }
 
 pub(crate) enum Signer {
@@ -710,15 +704,11 @@ impl Entry {
     fn compatible_with(&self, own_key: &[u8], key: &[u8], decision: &Decision) -> bool {
         match self {
             Self::Full(record) => compatible(&record.decision, decision),
-            Self::Archived(archived) => {
-                if archived.kind == 3 || decision.kind == 3 {
-                    return archived.kind != decision.kind || own_key == key;
-                }
-                if archived.kind == 2 || decision.kind == 2 {
-                    return archived.kind != 1 && decision.kind != 1;
-                }
-                archived.hash == decision.hash
-            }
+            Self::Archived(archived) => may_sign_both(
+                (archived.kind, archived.hash.as_ref()),
+                (decision.kind, decision.hash.as_ref()),
+                own_key == key,
+            ),
         }
     }
 }
