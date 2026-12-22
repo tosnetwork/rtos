@@ -278,7 +278,8 @@ fn nest(count: u32) -> String {
 #[test]
 fn a_state_nested_too_deep_is_refused_without_the_old_one() {
     let refused = (Some((false, 50)), AccountStatus::AccStateActive, true);
-    let (unread, data) = (chain(40), chain(30));
+    // Without a cell in common: one that stays is not counted down to its end.
+    let (unread, data) = (chain(40), tree(31, 32, 0));
     for pruned in [None, Some(&unread), Some(&data)] {
         assert_eq!(replaces(&nest(3), &unread, &data, pruned), refused, "{pruned:?}");
     }
