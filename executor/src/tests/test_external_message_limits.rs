@@ -435,8 +435,9 @@ fn new_parts_of_a_state_are_counted_by_their_hashes() {
 }
 
 /// What the transactions of one block read of the storage dictionary of an account
-/// must hold what the reference reads. After each plan: the parts whose counts it
-/// reads, and the status the account ends in.
+/// must hold what the reference reads and no more, because the proof made by the
+/// reference holds no more. After each plan: the parts whose counts it reads, and
+/// the status the account ends in.
 #[test]
 fn a_block_reads_what_the_reference_reads() {
     let part = tree(31, 32, 0);
@@ -469,7 +470,10 @@ fn a_block_reads_what_the_reference_reads() {
         // Destroyed, and then a transfer or the same state again.
         ("3T", false, &all[..2], uninit),
         ("3D", false, &all[..2], active.clone()),
-        ("03D", false, &all[..2], active),
+        ("03D", false, &all[..2], active.clone()),
+        // The same state again, looked at in the run that comes with it, and then
+        // changed: the look says that the part below was there.
+        ("3A1", false, &all[..2], active),
     ] {
         let coins = if frozen { 1000u64 } else { 1_000_000_000_000 };
         let balance = CurrencyCollection::with_coins(coins);
@@ -503,7 +507,13 @@ fn a_block_reads_what_the_reference_reads() {
                 );
                 header.bounce = false;
                 let mut message = Message::with_int_header(header);
-                if step == 'D' {
+                if step == 'A' {
+                    let mut body = BuilderData::new();
+                    body.append_u8(0).unwrap();
+                    body.checked_append_reference(part.clone()).unwrap();
+                    message.set_body(SliceData::load_cell(body.into_cell().unwrap()).unwrap());
+                }
+                if matches!(step, 'A' | 'D') {
                     message.set_state_init(state.clone());
                 }
                 message
@@ -518,8 +528,8 @@ fn a_block_reads_what_the_reference_reads() {
         assert_eq!(account.status(), status, "{plan}");
         let proof = MerkleProof::create_by_usage_tree(&whole, &usage).unwrap();
         let proof = StorageStatDict::with_hashmap(Some(proof.proof.virtualize(1)));
-        for (i, part) in read.iter().enumerate() {
-            assert!(proof.get(part.repr_hash()).is_ok(), "{plan} {i}");
+        for (i, part) in all.iter().enumerate() {
+            assert_eq!(proof.get(part.repr_hash()).is_ok(), i < read.len(), "{plan} {i}");
         }
     }
 }
