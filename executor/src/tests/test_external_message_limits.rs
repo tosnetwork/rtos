@@ -433,3 +433,52 @@ fn new_parts_of_a_state_are_counted_by_their_hashes() {
     }
     assert!(orders.iter().flatten().all(|&count| count > 0), "{orders:?}");
 }
+
+/// A message that only looks at a part of the state, and then one that brings the
+/// same part along and changes the state around it. What the second one reads of
+/// the dictionary must not depend on the first.
+#[test]
+fn a_look_at_the_state_hides_no_later_read() {
+    let part = tree(31, 32, 0);
+    let code = "ACCEPT DROP DUP SREFS PUSHCONT { PLDREF NEWC STREF ENDC POP c4 RET } IFJMP \
+                PUSHCTR c4 CTOS DROP RET";
+    let mut state = StateInit::default();
+    state.set_code(rtos_assembler::compile_code_to_cell(code).unwrap());
+    state.set_data(cell(16, 77, &[part.clone()]));
+    let hash = state.hash().unwrap();
+    let address = MsgAddressInt::with_standart(None, 0, hash.into()).unwrap();
+    let balance = CurrencyCollection::with_coins(1_000_000_000_000u64);
+    let mut account = Account::active(address.clone(), balance, 0, 100, state, 26).unwrap();
+    account.prepare_storage_stat_for_transaction().unwrap();
+    let whole = account.finalize_storage_stat(16, 26).unwrap().unwrap();
+    let root = account.serialize().unwrap();
+    for looks in 0..3 {
+        let mut account = Account::construct_from_cell(root.clone()).unwrap();
+        let usage = UsageTree::with_params(whole.clone(), true);
+        account.import_storage_stat_dict(usage.root_cell()).unwrap();
+        for sent in 0..=looks {
+            let body = if sent == looks { cell(16, 1, &[part.clone()]) } else { cell(16, 1, &[]) };
+            let header =
+                ExternalInboundMessageHeader { dst: address.clone(), ..Default::default() };
+            let mut message = Message::with_ext_in_header(header);
+            message.set_body(SliceData::load_cell(body).unwrap());
+            let mut params = at_block();
+            params.last_tr_lt += 100 * sent;
+            let transaction = OrdinaryTransactionExecutor::new(config(None, Some(16)))
+                .execute_with_params(Some(message.serialize().unwrap()), &mut account, params)
+                .unwrap();
+            account.finalize_storage_stat(16, 26).unwrap();
+            let TransactionDescr::Ordinary(description) = transaction.read_description().unwrap()
+            else {
+                panic!("an ordinary transaction");
+            };
+            assert!(description.action.is_some_and(|action| action.success));
+        }
+        let mut around = BuilderData::new();
+        around.checked_append_reference(part.clone()).unwrap();
+        assert_eq!(account.data(), Some(&around.into_cell().unwrap()));
+        let proof = MerkleProof::create_by_usage_tree(&whole, &usage).unwrap();
+        let read = StorageStatDict::with_hashmap(Some(proof.proof.virtualize(1)));
+        assert!(read.get(part.repr_hash()).is_ok(), "{looks}");
+    }
+}

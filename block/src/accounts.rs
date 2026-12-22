@@ -18,9 +18,9 @@ use crate::{
     shard::{ShardIdent, ShardStateUnsplit},
     shard_accounts::DepthBalanceInfo,
     types::{AddSub, ChildCell, Coins, CurrencyCollection, Number5, VarUInteger7},
-    AccountId, AccountStorageStat, BuilderData, Cell, ConfigParams, Deserializable, GasConsumer,
-    GetRepresentationHash, HashmapType, IBitstring, Serializable, SliceData, StorageRoots, UInt256,
-    UsageTree, DICT_HASH_MIN_CELLS,
+    AccountId, AccountStorageStat, BuilderData, Cell, CellHashSet, ConfigParams, Deserializable,
+    GasConsumer, GetRepresentationHash, HashmapType, IBitstring, Serializable, SliceData,
+    StorageRoots, UInt256, UsageTree, DICT_HASH_MIN_CELLS,
 };
 use std::{collections::HashMap, fmt};
 
@@ -1055,10 +1055,7 @@ impl Account {
     }
 
     /// Seed the storage-stat hint from VM-loaded cells.
-    pub fn add_storage_stat_hint<S: std::hash::BuildHasher>(
-        &mut self,
-        loaded: &std::collections::HashSet<UInt256, S>,
-    ) {
+    pub fn add_storage_stat_hint(&mut self, loaded: CellHashSet) {
         if let Some(stuff) = self.stuff_mut() {
             stuff.storage_stat.add_hint(loaded);
         }

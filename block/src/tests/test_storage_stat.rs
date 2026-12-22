@@ -7,10 +7,10 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::{
-    Account, AccountStorageStat, BuilderData, Cell, Deserializable, ExceptionCode, IBitstring,
-    MerkleProof, Serializable, StorageStatDict, UInt256, UsageTree, DICT_HASH_MIN_CELLS,
+    Account, AccountStorageStat, BuilderData, Cell, CellHashSet, Deserializable, ExceptionCode,
+    IBitstring, MerkleProof, Serializable, StorageStatCellInfo, StorageStatDict, UsageTree,
+    DICT_HASH_MIN_CELLS,
 };
-use std::collections::HashSet;
 
 fn leaf(tag: u32) -> Cell {
     let mut b = BuilderData::new();
@@ -92,28 +92,70 @@ fn test_storage_stat_full_removal_then_readd() {
     assert_eq!(edge_dict, ref_dict, "dict matches fresh build after full→empty→full");
 }
 
-// `add_hint` must drop any previously seeded hint, even on its early-return paths (empty `loaded`
-// or empty dict). Otherwise a stale hint from a prior call could be applied to the next diff.
+/// The stat of `roots` over its own dictionary, as an account of a block starts.
+fn over(roots: &[Cell], dictionary: Cell, full: &AccountStorageStat) -> AccountStorageStat {
+    AccountStorageStat {
+        dict: StorageStatDict::with_hashmap(Some(dictionary)),
+        roots: roots.into(),
+        total_cells: full.total_cells,
+        total_bits: full.total_bits,
+        ..Default::default()
+    }
+}
+
+// Loaded cells are of one transaction: the next one replaces them, and one that
+// changes nothing leaves no mark, nor reads anything.
 #[test]
-fn test_add_hint_clears_stale_hint() {
-    let parent = node(0x0A, &[node(0x55, &[leaf(0xCC)])]);
-
-    // A non-empty dict is required, otherwise `add_hint` short-circuits before touching the hint.
+fn test_loaded_cells_do_not_outlive_a_transaction() {
+    let part = node(0x55, &[leaf(0xCC)]);
+    let old = [node(0x0A, &[part.clone()])];
+    let next = [node(0x0B, &[part.clone()])];
     let mut full = AccountStorageStat::default();
-    full.replace_roots([parent.clone()].as_slice().into()).unwrap();
-    let dict = full.calc_dict().unwrap().cloned().unwrap();
+    full.replace_roots(old.as_slice().into()).unwrap();
+    let dictionary = full.calc_dict().unwrap().cloned().unwrap();
+    let all: CellHashSet = [old[0].repr_hash().clone()].into_iter().collect();
+    for (first, second, read) in [
+        (None, &all, false),
+        (Some(&all), &all, false),
+        (Some(&all), &CellHashSet::default(), true),
+    ] {
+        let usage = UsageTree::with_params(dictionary.clone(), true);
+        let mut stat = over(&old, usage.root_cell(), &full);
+        if let Some(first) = first {
+            stat.add_hint(first.clone());
+            stat.replace_roots(old.as_slice().into()).unwrap();
+            assert!(stat.cache.is_empty() && stat.loaded.is_none());
+        }
+        stat.add_hint(second.clone());
+        stat.replace_roots(next.as_slice().into()).unwrap();
+        assert_eq!(stat.total_cells(), full.total_cells());
+        let proof = MerkleProof::create_by_usage_tree(&dictionary, &usage).unwrap();
+        let proof = StorageStatDict::with_hashmap(Some(proof.proof.virtualize(1)));
+        assert_eq!(proof.get(part.repr_hash()).is_ok(), read);
+    }
+}
 
-    let mut stat = AccountStorageStat::default();
-    stat.dict = StorageStatDict::with_hashmap(Some(dict));
-    stat.roots = [parent.clone()].as_slice().into();
-
-    let loaded: HashSet<UInt256> = [parent.repr_hash().clone()].into_iter().collect();
-    stat.add_hint(&loaded);
-    assert!(!stat.hint.is_empty(), "hint is seeded from loaded cells");
-
-    // Second call with nothing loaded must clear the previously seeded hint, not keep it.
-    stat.add_hint(&HashSet::new());
-    assert!(stat.hint.is_empty(), "empty `loaded` clears the stale hint");
+// The count of a root is read although the root was met below another one before.
+#[test]
+fn test_the_count_of_a_root_is_read() {
+    let data = node(0x55, &[leaf(0xCC)]);
+    let code = |tag| node(tag, &[data.clone()]);
+    let mut full = AccountStorageStat::default();
+    full.replace_roots([code(1), data.clone()].as_slice().into()).unwrap();
+    let dictionary = full.calc_dict().unwrap().cloned().unwrap();
+    let usage = UsageTree::with_params(dictionary.clone(), true);
+    let mut stat = over(&[code(1), data.clone()], usage.root_cell(), &full);
+    // As an earlier change of the block leaves it: met below the code, count unknown.
+    stat.cache.insert(
+        data.repr_hash().clone(),
+        StorageStatCellInfo { ref_count: None, max_merkle_depth: 0, ref_count_diff: 0 },
+    );
+    stat.add_hint([code(1).repr_hash().clone()].into_iter().collect());
+    stat.replace_roots([code(2), data.clone()].as_slice().into()).unwrap();
+    assert_eq!(stat.total_cells(), full.total_cells());
+    let proof = MerkleProof::create_by_usage_tree(&dictionary, &usage).unwrap();
+    let proof = StorageStatDict::with_hashmap(Some(proof.proof.virtualize(1)));
+    assert!(proof.get(data.repr_hash()).is_ok());
 }
 
 // A subtree that is full in the new state but pruned in the old (collated-data) proof — both in the
@@ -169,7 +211,7 @@ fn test_add_hint_treats_pruned_shared_cell_as_preexisting() {
         stat.total_bits = full_bits;
         stat.dict_updated = false;
     };
-    let loaded: HashSet<UInt256> = [old_parent_pruned.repr_hash().clone()].into_iter().collect();
+    let loaded: CellHashSet = [old_parent_pruned.repr_hash().clone()].into_iter().collect();
 
     // Without the hint, the missing old subtree cannot be removed safely.
     let mut without_hint = AccountStorageStat::default();
@@ -180,8 +222,9 @@ fn test_add_hint_treats_pruned_shared_cell_as_preexisting() {
     // With the hint: `shared` is recognised as pre-existing → totals unchanged.
     let mut with_hint = AccountStorageStat::default();
     seed(&mut with_hint);
-    with_hint.add_hint(&loaded);
-    assert!(with_hint.hint.contains(&shared_hash), "hint marks the shared subtree");
+    with_hint.add_hint(loaded.clone());
+    let marked = with_hint.clone().hint(&loaded);
+    assert!(marked.contains(&shared_hash), "hint marks the shared subtree");
     with_hint.replace_roots([new_parent.clone()].as_slice().into()).unwrap();
 
     assert_eq!(with_hint.total_cells(), full_cells, "with hint: shared subtree not re-counted");
@@ -201,7 +244,7 @@ fn test_add_hint_treats_pruned_shared_cell_as_preexisting() {
     // entry; the hint proves existence, not a reference count.
     let mut changed_count = AccountStorageStat::default();
     seed(&mut changed_count);
-    changed_count.add_hint(&loaded);
+    changed_count.add_hint(loaded.clone());
     let error = changed_count
         .replace_roots([new_parent.clone(), shared.clone()].as_slice().into())
         .unwrap_err();
@@ -212,13 +255,13 @@ fn test_add_hint_treats_pruned_shared_cell_as_preexisting() {
     assert_eq!(error.downcast_ref::<ExceptionCode>(), Some(&ExceptionCode::PrunedCellAccess));
     let mut missing_path = AccountStorageStat::default();
     seed(&mut missing_path);
-    missing_path.add_hint(&loaded);
+    missing_path.add_hint(loaded.clone());
     let error = missing_path.replace_roots([missing_new_parent].as_slice().into()).unwrap_err();
     assert_eq!(error.downcast_ref::<ExceptionCode>(), Some(&ExceptionCode::PrunedCellAccess));
 
     let mut missing_removal_count = AccountStorageStat::default();
     seed(&mut missing_removal_count);
-    missing_removal_count.add_hint(&loaded);
+    missing_removal_count.add_hint(loaded.clone());
     let error = missing_removal_count.remove_cell(&old_parent_pruned).unwrap_err();
     assert_eq!(error.downcast_ref::<ExceptionCode>(), Some(&ExceptionCode::PrunedCellAccess));
 
@@ -226,7 +269,7 @@ fn test_add_hint_treats_pruned_shared_cell_as_preexisting() {
     let mut complete = AccountStorageStat::default();
     seed(&mut complete);
     complete.dict = StorageStatDict::with_hashmap(Some(full_dict));
-    complete.add_hint(&loaded);
+    complete.add_hint(loaded.clone());
     complete.replace_roots([new_parent.clone(), shared.clone()].as_slice().into()).unwrap();
     let mut rebuilt = AccountStorageStat::default();
     rebuilt.replace_roots([new_parent, shared].as_slice().into()).unwrap();
@@ -263,9 +306,11 @@ fn storage_stat_hint_preserves_nonzero_merkle_depth() {
     stat.replace_roots([old.clone()].as_slice().into()).unwrap();
     stat.calc_dict().unwrap();
     stat.cache.clear();
-    stat.add_hint(&[old.repr_hash().clone()].into_iter().collect::<HashSet<_>>());
-    assert!(stat.hint.contains(old.repr_hash()));
-    assert!(!stat.hint.contains(proof.repr_hash()));
+    let loaded: CellHashSet = [old.repr_hash().clone()].into_iter().collect();
+    let marked = stat.clone().hint(&loaded);
+    assert!(marked.contains(old.repr_hash()));
+    assert!(!marked.contains(proof.repr_hash()));
+    stat.add_hint(loaded);
     stat.replace_roots([next.clone()].as_slice().into()).unwrap();
     let dict = stat.calc_dict().unwrap().cloned();
     assert_eq!(stat.dict.get(next.repr_hash()).unwrap().unwrap().max_merkle_depth, 1);
