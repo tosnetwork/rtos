@@ -4075,10 +4075,7 @@ fn test_get_last_finalize_certificate_returns_highest_slot() {
     let slot1 = SlotIndex::new(1);
     let h1 = UInt256::from([0x11; 32]);
     let final1 = create_test_final_cert(&desc, slot1, h1.clone(), &signers);
-    state
-        .slot_votes_at(slot1)
-        .store_finalize_certificate(&h1, final1)
-        .expect("should not conflict");
+    state.set_finalize_certificate(&desc, slot1, &h1, final1).expect("should not conflict");
 
     let (s, cert) = state.get_last_finalize_certificate().expect("must have last final cert");
     assert_eq!(s, slot1);
@@ -4088,10 +4085,7 @@ fn test_get_last_finalize_certificate_returns_highest_slot() {
     let slot7 = SlotIndex::new(7);
     let h7 = UInt256::from([0x77; 32]);
     let final7 = create_test_final_cert(&desc, slot7, h7.clone(), &signers);
-    state
-        .slot_votes_at(slot7)
-        .store_finalize_certificate(&h7, final7)
-        .expect("should not conflict");
+    state.set_finalize_certificate(&desc, slot7, &h7, final7).expect("should not conflict");
 
     let (s2, cert2) = state.get_last_finalize_certificate().expect("must have last final cert");
     assert_eq!(s2, slot7, "should pick highest slot");
@@ -8328,4 +8322,80 @@ fn a_candidate_on_a_lower_ready_parent_is_notarized() {
         )),
         "a candidate on a ready parent must be notarized, got {events:?}"
     );
+}
+
+fn notarizes(state: &mut SimplexState, hash: &UInt256) -> bool {
+    let events: Vec<_> = from_fn(|| state.pull_event()).collect();
+    events.iter().any(
+        |e| matches!(e, SimplexEvent::BroadcastVote(Vote::Notarize(v)) if &v.block_hash == hash),
+    )
+}
+
+/// The parent of the first candidate after a restart is the finalized
+/// candidate on disk, whose votes were never seen here.
+#[test]
+fn a_child_of_the_restored_finalized_candidate_is_notarized() {
+    let desc = create_test_desc(4, 4);
+    let mut state = SimplexState::new(&desc).unwrap();
+    let signers: Vec<_> = (1..4).map(ValidatorIndex::new).collect();
+    let (last, child) = (UInt256::from([0xA0u8; 32]), UInt256::from([0xB1u8; 32]));
+    let slot = SlotIndex::new(0);
+    state.begin_startup_replay();
+    state.restore_finalized_boundary(slot, &last);
+
+    // A certificate for another candidate of that slot is not taken over.
+    let other = UInt256::from([0xCCu8; 32]);
+    let certificate = create_test_final_cert(&desc, slot, other.clone(), &signers);
+    assert!(!state.set_finalize_certificate(&desc, slot, &other, certificate).unwrap());
+    assert!(state.get_last_finalize_certificate().is_none());
+
+    let certificate = create_test_final_cert(&desc, slot, last.clone(), &signers);
+    assert!(!state.set_finalize_certificate(&desc, slot, &last, certificate).unwrap());
+    let (_, kept) = state.get_last_finalize_certificate().expect("kept for standstill replay");
+    assert_eq!(kept.vote.block_hash, last);
+
+    state.jump_progress_cursor_to_finalized_boundary();
+    state.set_available_base_after_restart(&desc, CandidateParentInfo { slot, hash: last.clone() });
+    state.finish_startup_replay(&desc);
+    while state.pull_event().is_some() {}
+    let block = BlockIdExt::default();
+    state
+        .on_candidate(&desc, create_test_candidate(1, child.clone(), block, Some((0, last)), 0))
+        .unwrap();
+    assert!(notarizes(&mut state, &child));
+}
+
+/// Slot votes are dropped after `MAX_HISTORY_SLOTS`; the last finalized
+/// candidate is still what the next one is built on.
+#[test]
+fn a_child_of_the_finalized_candidate_is_notarized_after_a_long_skip_run() {
+    let desc = create_test_desc(4, 4);
+    let mut state = SimplexState::new(&desc).unwrap();
+    let signers: Vec<_> = (1..4).map(ValidatorIndex::new).collect();
+    let (last, child) = (UInt256::from([0xA0u8; 32]), UInt256::from([0xB1u8; 32]));
+    let certificate = create_test_final_cert(&desc, SlotIndex::new(0), last.clone(), &signers);
+    state.set_finalize_certificate(&desc, SlotIndex::new(0), &last, certificate).unwrap();
+    const HISTORY: u32 = crate::session_processor::MAX_HISTORY_SLOTS;
+    let slot = HISTORY + 2;
+    for skipped in 1..slot {
+        let vote = Vote::Skip(SkipVote { slot: SlotIndex::new(skipped) });
+        for v in 1..4u32 {
+            state.on_vote_test(&desc, ValidatorIndex::new(v), vote.clone(), vec![v as u8]).unwrap();
+        }
+        if skipped >= HISTORY {
+            state.cleanup_slots(SlotIndex::new(skipped - HISTORY + 1));
+        }
+    }
+    assert!(!state.slot_votes.contains_key(&SlotIndex::new(0)), "the votes are gone");
+    assert!(state.get_last_finalize_certificate().is_some());
+    while state.pull_event().is_some() {}
+    let block = BlockIdExt::default();
+    let leader = slot / 4 % 4;
+    state
+        .on_candidate(
+            &desc,
+            create_test_candidate(slot, child.clone(), block, Some((0, last)), leader),
+        )
+        .unwrap();
+    assert!(notarizes(&mut state, &child));
 }
