@@ -12,9 +12,14 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::{
-    account_from_message, blockchain_config::BlockchainConfig, check_account_size_limits,
-    error::ExecutorError, transaction_executor::ActionMessageStorage, ActionPhaseResult,
-    ExecuteParams, TransactionExecutor,
+    account_from_message,
+    blockchain_config::BlockchainConfig,
+    check_account_size_limits,
+    error::ExecutorError,
+    transaction_executor::{
+        delete_on_request, deleted_for_debt, settle_end_status, ActionMessageStorage,
+    },
+    ActionPhaseResult, ExecuteParams, TransactionExecutor,
 };
 use rtos_block::{
     error, fail, AccStatusChange, Account, AddSub, Cell, Coins, CommonMsgInfo, ComputeSkipReason,
@@ -473,30 +478,17 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
             now = Instant::now();
         }
 
-        if self.config.block_version() >= 13
-            && description
-                .storage_ph
-                .as_ref()
-                .is_some_and(|phase| phase.status_change == AccStatusChange::Deleted)
-        {
-            description.destroyed = true;
-        }
+        description.destroyed = description
+            .storage_ph
+            .as_ref()
+            .is_some_and(|phase| deleted_for_debt(self.config.block_version(), phase));
         description.aborted = match description.action.as_ref() {
             Some(phase) => {
                 log::debug!(
                     target: "executor",
                     "action_phase: present: success={}, err_code={}", phase.success, phase.result_code
                 );
-                if AccStatusChange::Deleted == phase.status_change {
-                    if acc_balance.is_zero()? || account.is_none() {
-                        account.delete();
-                    } else {
-                        // Extra currencies are not sent by mode 128, so a deletion
-                        // request leaves the account uninitialized. It keeps its
-                        // storage debt and storage statistics, which are then
-                        // finalized from the original account like any other state.
-                        account.uninit_account();
-                    }
+                if delete_on_request(account, &acc_balance, phase)? {
                     description.destroyed = true;
                 }
                 !phase.success
@@ -556,18 +548,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                 account.set_addr(account_address);
             }
         }
-        // Before version 13 a self-hash frozen state is physically uninit,
-        // while the transaction still reports its logical frozen end status.
-        let mut end_status = account.status();
-        if let Some(hash) = account.frozen_hash() {
-            if account_id.contains_bytes(hash.as_slice()) {
-                account.uninit_account();
-                if self.config.block_version() >= 13 {
-                    end_status = account.status();
-                }
-            }
-        }
-        tr.set_end_status(end_status);
+        tr.set_end_status(settle_end_status(self.config.block_version(), account, &account_id));
         log::debug!(target: "executor", "set balance {}", acc_balance.coins);
         account.set_balance(acc_balance);
         log::debug!(target: "executor", "add messages {}, start_lt {}", out_msgs.len(), lt);

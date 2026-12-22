@@ -655,3 +655,53 @@ fn the_debt_of_a_deleted_account_is_collected_in_the_block() {
     let TrComputePhase::Skipped(skipped) = last.compute_ph else { panic!("the VM ran") };
     assert_eq!(skipped.reason, ComputeSkipReason::NoGas);
 }
+
+/// How a tick leaves a masterchain account that owes `debt`: the status told by the
+/// transaction, whether it says that the account was destroyed, and the status.
+fn after_ticks(count: u64, code: &str, balance: u64, debt: u64) -> (AccountStatus, bool, Account) {
+    let mut state = StateInit::default();
+    state.special = Some(rtos_block::TickTock::with_values(true, true));
+    state.set_code(rtos_assembler::compile_code_to_cell(code).unwrap());
+    state.set_data(cell(16, 7, &[]));
+    let address = MsgAddressInt::with_standart(None, -1, state.hash().unwrap().into()).unwrap();
+    let balance = CurrencyCollection::with_coins(balance);
+    let mut account = Account::active(address, balance, 0, 200, state, 26).unwrap();
+    account.set_due_payment((debt > 0).then(|| debt.into()));
+    let mut end = None;
+    for i in 0..count {
+        let mut params = at_block();
+        params.last_tr_lt += 1_000_000 * i;
+        params.block_lt = params.last_tr_lt;
+        let done = crate::TickTockTransactionExecutor::new(
+            config(None, Some(16)),
+            rtos_block::TransactionTickTock::Tick,
+        )
+        .execute_with_params(None, &mut account, params)
+        .unwrap();
+        let TransactionDescr::TickTock(told) = done.read_description().unwrap() else {
+            panic!("not a tick")
+        };
+        end = Some((done.end_status, told.destroyed));
+    }
+    let (status, destroyed) = end.unwrap();
+    (status, destroyed, account)
+}
+
+/// A tick ends an account by the same rules as a message does.
+#[test]
+fn a_tick_deletes_and_freezes_as_a_message_does() {
+    let tos = 1_000_000_000;
+    let gone = "ACCEPT PUSHINT 24 NEWC STU 6 MYADDR STSLICER PUSHINT 0 STGRAMS \
+        PUSHINT 0 SWAP STU 107 ENDC PUSHINT 160 SENDRAWMSG";
+    let (status, destroyed, account) = after_ticks(1, gone, 1000 * tos, 0);
+    assert_eq!((status, destroyed), (AccountStatus::AccStateNonexist, true));
+    assert!(account.is_none());
+    // Frozen to the hash that is its own address, so stored without a state.
+    let (status, destroyed, account) = after_ticks(1, "ACCEPT", 1000, 900 * tos);
+    assert_eq!((status, destroyed), (AccountStatus::AccStateUninit, false));
+    assert_eq!(account.status(), AccountStatus::AccStateUninit);
+    // The next one finds that too much is owed for a place without a state.
+    let (status, destroyed, account) = after_ticks(2, "ACCEPT", 1000, 900 * tos);
+    assert_eq!((status, destroyed), (AccountStatus::AccStateNonexist, true));
+    assert!(account.is_none());
+}
