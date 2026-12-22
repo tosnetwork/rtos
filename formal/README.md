@@ -5,14 +5,17 @@ third of the weight Byzantine, two finalized candidates of one session are alway
 any committee and any schedule. Handing over to the next committee is not in that proof. This
 directory ties this node to it.
 
-- `kani/` checks the production source files of three rules, included by path and not copied:
+- `kani/` checks the source files of three consensus rules, included by path and not copied:
   `block/src/quorum.rs`, `rtos/simplex/src/decision_rule.rs` and `rtos/simplex/src/parent_rule.rs`.
+  It also checks `executor/src/settlement.rs`, which the executor does not call yet.
 - `vectors/` are the tables the proved definitions print, copied unchanged from the reference
   repository. The unit tests of the signing journal and of the quorum replay every line, and the
   reference node's tests replay the same files, so both nodes answer to one rule.
 - `vectors/fees.txt` is what the proved transfer rules charge for messages, gas and rent at 982
   combinations of prices, sizes and amounts. `block/src/tests/test_fee_table.rs` holds the functions
   this node charges by to every row.
+- `vectors/settlement.txt` is what one send comes to at 8274 combinations around every point where
+  the answer changes. `executor/src/tests/test_settlement.rs` replays it.
 - `transfer/` holds 43 transfers and their results, copied unchanged from the reference
   repository. The results are what proved, money-conserving rules compute, and the hashes are those
   of the reference node. `executor/examples/txn_execute.rs` runs every case on this node, each step
@@ -25,7 +28,7 @@ CI compares them.
 ## Run
 
     cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup
-    (cd formal/kani && cargo kani)
+    (cd formal/kani && cargo kani -Z stubbing)
     cargo test --release -p rtos_executor --example txn_execute transfers
 
 ## What is checked
@@ -36,13 +39,22 @@ CI compares them.
 | Validator weights sum exactly or are refused | every four weights |
 | Two votes of a slot are refused exactly when they conflict, in either order; a slot takes one proposal | every kind and every 32-byte hash |
 | A parent is taken for ready only when it is, and whenever it is; a rejection is final | every set of certificates over five slots |
+| The settlement of a plain send: the cells its funds let it read, the fee and its first part, and what is debited, sent and fined | every price and amount in `in_range` |
 
 The parent proof assumes what the protocol proof establishes: a slot certifies one candidate, and
 a finalized slot is not skipped. `two_parents_can_be_ready` shows that a slot can have two ready
 parents, so a node must not insist on the highest one.
 
+The settlement is proved piece by piece against the definitions the reference repository proves
+equal to its transfer rules (`settle_is_send`). The rule each piece is compared with is written by
+hand in `settlement_proofs.rs`; the table, which those definitions print, is the check on that. The
+one division, `affordable`, is replaced in the proof by any quotient of the right two numbers, so its
+body is held to the rule by the table only.
+
 ## What is not checked
 
+- That the executor settles a send this way: `executor/src/transaction_executor.rs` still has its
+  own arithmetic, and `settlement.rs` is not used there yet.
 - Gaps longer than five slots. The rule treats all slots of a gap alike, but that is an argument,
   not a proof.
 - That the state machine around these rules takes only the steps of the proved protocol, and that
