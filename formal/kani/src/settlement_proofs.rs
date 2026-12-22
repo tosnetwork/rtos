@@ -125,7 +125,10 @@ fn settle_joins_the_pieces() {
     let got = settle(&p, &r, allowed, cells, bits);
     let fine = rules::fine(look_price(&p).into(), allowed.into(), cells.into());
     let stopped = allowed < cells;
-    assert!(stopped == (rules::verdict(allowed.into(), cells.into(), r.balance, 0, 0) == 1));
+    // Having stopped comes before every question of money.
+    let (debit, due) = (kani::any(), kani::any());
+    let verdict = rules::verdict(allowed.into(), cells.into(), r.balance, debit, due);
+    assert!(stopped == (verdict == 1));
     let [asked_cells, asked_bits, fee] = [0, 1, 2].map(|i| FEE[i].load(Relaxed));
     if stopped {
         assert!(got == Some(Trial::Refused { why: Refusal::Unread, fine }));
