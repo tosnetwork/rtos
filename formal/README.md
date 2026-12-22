@@ -9,7 +9,7 @@ and any schedule. This directory ties this node to that proof.
 - `vectors/` are the tables the proved definitions print, copied unchanged from the reference
   repository. The unit tests of the signing journal and of the quorum replay every line, and the
   reference node's tests replay the same files, so both nodes answer to one rule.
-- `transfer/` holds twenty transfers and their results, copied unchanged from the reference
+- `transfer/` holds 38 transfers and their results, copied unchanged from the reference
   repository. The results are what proved, money-conserving rules compute, and the hashes are those
   of the reference node. `executor/examples/txn_execute.rs` runs every case on this node, each step
   on its own earlier output, and must arrive at the same transactions and accounts. The field by
@@ -42,5 +42,5 @@ parents, so a node must not insist on the highest one.
   the certificates it holds are genuine. Unit, conformance and network tests cover those.
 - The signing journal's writes and recovery. The protocol proof has a crash model of the order
   "durable intent, sign, durable signature, release"; this code was compared with it by reading.
-- Transactions other than the twenty transfers; signatures, the virtual machine, storage and
+- Transactions other than the 38 transfers; signatures, the virtual machine, storage and
   networking.

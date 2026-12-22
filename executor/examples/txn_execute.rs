@@ -77,7 +77,7 @@ mod tests {
         let results: HashMap<String, Vec<Value>> =
             serde_json::from_str(include_str!("../../formal/transfer/results.json")).unwrap();
         let cases = document["cases"].as_array().unwrap();
-        assert_eq!((cases.len(), results.len()), (20, 20));
+        assert_eq!((cases.len(), results.len()), (38, 38));
         let mut transactions = 0;
         for case in cases {
             let id = case["id"].as_str().unwrap();
@@ -96,7 +96,10 @@ mod tests {
                 let result = execute(&context.to_string()).unwrap();
                 transactions += 1;
                 if expected["outcome"] == "refused" {
-                    assert_eq!(result["outcome"], "rejected", "{id} step {step}");
+                    // A message refused before the contract ran is reported as an error.
+                    let early = id.starts_with("sender-too-poor/");
+                    let outcome = if early { "error" } else { "rejected" };
+                    assert_eq!(result["outcome"], outcome, "{id} step {step}");
                     continue;
                 }
                 assert_eq!(result["outcome"], "accepted", "{id} step {step}");
@@ -109,6 +112,6 @@ mod tests {
             }
             assert!(message.is_none(), "{id} does not settle");
         }
-        assert_eq!(transactions, 38);
+        assert_eq!(transactions, 70);
     }
 }

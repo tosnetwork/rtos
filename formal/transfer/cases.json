@@ -14,9 +14,141 @@
    },
    "accounts": {
     "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
-    "receiver": "te6cckEBBAEA3AABUA+Qpfxji5i35+TI9pTwIes92PbXu+Kkxo077bjeGkoiAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCUBKgXvZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERER1/AliQ=="
+    "receiver": "te6cckEBBAEA3AABUPwcHqGFgv9SLJ/TE84vvsa/PTMrbhxVGaxbMJo0517bAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERF1DdOw=="
    },
    "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKp6e5ECPYP7e3OwIwmGw1o6kZv7KoJoCF5eOboKHSshD8hjrWUm8ABwTuUR0lzOLnTrpaA1LX8+mEKC5i2/RyCQAAAAADAgFoYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "delivered/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEA3AABUM7HEPaKpinQz6Xijv4VXUz+SPkE0SYA/dLQUpC91wzdAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERLA/+Vw=="
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKorxwRG6op/e7KwnMb3/XiePPgyNqw8ZlLj+70QRw/OQVOmUS7Ush7z4gkGyaZMxS9Nt9/q6pzWXazyfhiOE9AgAAAAADAgFoYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "delivered/base-to-master",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
+    "receiver": "te6cckEBBAEA3AABUM7HEPaKpinQz6Xijv4VXUz+SPkE0SYA/dLQUpC91wzdAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERLA/+Vw=="
+   },
+   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKorxwRG6op/e7KwnMb3/XiePPgyNqw8ZlLj+70QRw/OQVOmUS7Ush7z4gkGyaZMxS9Nt9/q6pzWXazyfhiOE9AgAAAAADAgFoYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "delivered/master-to-base",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "0:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEA3AABUPwcHqGFgv9SLJ/TE84vvsa/PTMrbhxVGaxbMJo0517bAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERF1DdOw=="
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKp6e5ECPYP7e3OwIwmGw1o6kZv7KoJoCF5eOboKHSshD8hjrWUm8ABwTuUR0lzOLnTrpaA1LX8+mEKC5i2/RyCQAAAAADAgFoYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
    "send": {
     "to": "receiver",
     "value": 1000000000,
@@ -91,6 +223,48 @@
    ]
   },
   {
+   "id": "to-self/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ=="
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKT6Qb7CeUhRqKsc3ShQotO9IiMCigXz13jBJ2dxc+ur2ILLgc+1Kr+CE0JAgqPFNY3opDcjCV2N69YAgaIDmhAgAAAAADAgFoYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxyHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "sender",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
    "id": "unfunded-ignored/basechain",
    "now": 1797799395,
    "lt": 2273240000001,
@@ -100,9 +274,44 @@
    },
    "accounts": {
     "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
-    "receiver": "te6cckEBBAEA3AABUA+Qpfxji5i35+TI9pTwIes92PbXu+Kkxo077bjeGkoiAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCUBKgXvZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERER1/AliQ=="
+    "receiver": "te6cckEBBAEA3AABUPwcHqGFgv9SLJ/TE84vvsa/PTMrbhxVGaxbMJo0517bAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERF1DdOw=="
    },
    "external": "te6ccgEBBAEAtAABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKaizPyi3NOKmumSf8TsuEF0a3RqsVgR9bp8mS6juCufXdpz8W6HATpmJdWas7vxNq7YhM23/Utd8itDE/+3ZZDAAAAAADAgFqYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUq9GpSiAAAAAAAAAAAAAAAAAAAEDABgAAAAAdHJhbnNmZXI=",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    }
+   ]
+  },
+  {
+   "id": "unfunded-ignored/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEA3AABUM7HEPaKpinQz6Xijv4VXUz+SPkE0SYA/dLQUpC91wzdAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERLA/+Vw=="
+   },
+   "external": "te6ccgEBBAEAtAABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKaOoaBqaqILQLGQR5lVSyKKbahFv/pftkqtMuC7qOuGikZ+AEOUj8JnHKqXWZWTri57bbkTmqv4fYbTHmTzdtDQAAAAADAgFqYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUq9GpSiAAAAAAAAAAAAAAAAAAAEDABgAAAAAdHJhbnNmZXI=",
    "send": {
     "to": "receiver",
     "value": 1000000000000,
@@ -135,9 +344,44 @@
    },
    "accounts": {
     "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
-    "receiver": "te6cckEBBAEA3AABUA+Qpfxji5i35+TI9pTwIes92PbXu+Kkxo077bjeGkoiAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCUBKgXvZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERER1/AliQ=="
+    "receiver": "te6cckEBBAEA3AABUPwcHqGFgv9SLJ/TE84vvsa/PTMrbhxVGaxbMJo0517bAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERF1DdOw=="
    },
    "external": "te6ccgEBBAEAtAABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKpRw7l0DBYyRJP+j8xGtAHHYpao62aF9rbV8YuUPDyWGYnPLfQuGzr1lGEiufowj3yYAxS79hINVaPmyER5IqAAAAAAABAgFqYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUq9GpSiAAAAAAAAAAAAAAAAAAAEDABgAAAAAdHJhbnNmZXI=",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000000,
+    "bounce": true,
+    "mode": 1,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    }
+   ]
+  },
+  {
+   "id": "unfunded-aborted/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEA3AABUM7HEPaKpinQz6Xijv4VXUz+SPkE0SYA/dLQUpC91wzdAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERLA/+Vw=="
+   },
+   "external": "te6ccgEBBAEAtAABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK/LhTkSBqRRVSsizd4mo7qA+PxH4lYrkTRaKKPmYpQeoeazEeaPHCuG3E2g2LWZ4Ifo3ozTrRtuAUu0rD1AJLAQAAAAABAgFqYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUq9GpSiAAAAAAAAAAAAAAAAAAAEDABgAAAAAdHJhbnNmZXI=",
    "send": {
     "to": "receiver",
     "value": 1000000000000,
@@ -166,13 +410,13 @@
    "lt": 2273240000001,
    "addresses": {
     "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "0:aefe7657da34303b465baaad48af0a427acd3100ad383a64860bb6ea31567ae1"
+    "receiver": "0:c87fa08adaf306891dc52cb7a569ccd99030332cb23cd41c100f41d7043b929a"
    },
    "accounts": {
     "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
-    "receiver": "te6cckEBAgEAZAABUHeS2fVqhnobAsZxapksvcWOYOXaKNxmWE5dcGw8okPyAAACEUeaY8EBAG3ACu/nZX2jQwO0Zbqq1IrwpCes0xAK04OmSGC7bqMVZ64SAlvDWTdjGAAACEUeaY8JQEqBe9lESrJF6Q=="
+    "receiver": "te6cckEBBAEAcAABUKwj0hTqCaP5cW1ZDvHmE4EtuVO8xJTDZkoFPuwR8WRYAAACEUeaY8EBAm/ADIf6CK2vMGiR3FLLelaczZkDAzLLI81BwQD0HXBDuSmiBmbDWTdjGAAACEUeaY8JQukO3FlTQAIDAAowxwHyiQAAZ9Xuhw=="
    },
-   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKmpNTwC2H6rsLIBvoZbtzzRFkR1Q2Hg5hSH/YVekVUgVZaLNcxNYboc5GK1W3SRPRDokkF+NDVw9yVraQzYqmDgAAAAADAgFoYgBXfzsr7RoYHaMt1VakV4UhPWaYgFacHTJDBdt1GKs9cKHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK2oTqUETkfRjQdDXuc3kWfVldqEMvM+q+Epbmok+oT/51kNhhYsDXNX1VenGUjXhYNSwIp/aj2Vli7NOoYowtDAAAAAADAgFoYgBkP9BFbXmDRI7illvStOZsyBgZllkeag4IB6Drgh3JTSHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
    "send": {
     "to": "receiver",
     "value": 1000000000,
@@ -195,12 +439,171 @@
     },
     {
      "rent": [
-      1,
-      111,
+      3,
+      155,
       172800,
       0
      ],
-     "compute": "skipped"
+     "compute": "failed 120"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "failed-and-bounced/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:c87fa08adaf306891dc52cb7a569ccd99030332cb23cd41c100f41d7043b929a"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEAcAABUD7wngrI4KV9M5N8pQ3pjPSER/k50iFEd9yCjgBPrYRkAAACEUeaY8EBAm/P/If6CK2vMGiR3FLLelaczZkDAzLLI81BwQD0HXBDuSmiBmbDWTdjGAAACEUeaY8JQukOrCwTQAIDAAowxwHyiQAA865cnA=="
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK6Z+bHO6hqK6Mt0aKVjQBM+f+O4dgfo49nHZqyOusAv0/QNjPFI2dD4PvEfCgVhUZF9E3Q1WYuSnDhumsBBL/BQAAAAADAgFoYn/kP9BFbXmDRI7illvStOZsyBgZllkeag4IB6Drgh3JTSHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      155,
+      172800,
+      0
+     ],
+     "compute": "failed 120"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "failed-and-bounced/base-to-master",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:c87fa08adaf306891dc52cb7a569ccd99030332cb23cd41c100f41d7043b929a"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
+    "receiver": "te6cckEBBAEAcAABUD7wngrI4KV9M5N8pQ3pjPSER/k50iFEd9yCjgBPrYRkAAACEUeaY8EBAm/P/If6CK2vMGiR3FLLelaczZkDAzLLI81BwQD0HXBDuSmiBmbDWTdjGAAACEUeaY8JQukOrCwTQAIDAAowxwHyiQAA865cnA=="
+   },
+   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK6Z+bHO6hqK6Mt0aKVjQBM+f+O4dgfo49nHZqyOusAv0/QNjPFI2dD4PvEfCgVhUZF9E3Q1WYuSnDhumsBBL/BQAAAAADAgFoYn/kP9BFbXmDRI7illvStOZsyBgZllkeag4IB6Drgh3JTSHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      155,
+      172800,
+      0
+     ],
+     "compute": "failed 120"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "failed-and-bounced/master-to-base",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "0:c87fa08adaf306891dc52cb7a569ccd99030332cb23cd41c100f41d7043b929a"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEAcAABUKwj0hTqCaP5cW1ZDvHmE4EtuVO8xJTDZkoFPuwR8WRYAAACEUeaY8EBAm/ADIf6CK2vMGiR3FLLelaczZkDAzLLI81BwQD0HXBDuSmiBmbDWTdjGAAACEUeaY8JQukO3FlTQAIDAAowxwHyiQAAZ9Xuhw=="
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK2oTqUETkfRjQdDXuc3kWfVldqEMvM+q+Epbmok+oT/51kNhhYsDXNX1VenGUjXhYNSwIp/aj2Vli7NOoYowtDAAAAAADAgFoYgBkP9BFbXmDRI7illvStOZsyBgZllkeag4IB6Drgh3JTSHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      155,
+      172800,
+      0
+     ],
+     "compute": "failed 120"
     },
     {
      "rent": [
@@ -219,13 +622,66 @@
    "lt": 2273240000001,
    "addresses": {
     "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "0:c5043b2af1f7ff884dbee35f90bb19c2cdbd6f789b594d75e31d1581a874ceff"
+    "receiver": "0:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
    },
    "accounts": {
     "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
     "receiver": "te6ccgEBAgEALgABUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAFA"
    },
-   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKLCjJXpNotXY3LIXrp64nIGRqcxPUKHwvPpb3iSy6CwvexBGwgpwBub7PL+3TDcYQY3iqNMotjtj2vkyEgNwQDAAAAAADAgFoYgBigh2VePv/xCbfca/IXYzhZt63vE2sprrxjorA1Dpnf6Hc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKp6e5ECPYP7e3OwIwmGw1o6kZv7KoJoCF5eOboKHSshD8hjrWUm8ABwTuUR0lzOLnTrpaA1LX8+mEKC5i2/RyCQAAAAADAgFoYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "compute": "skipped"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "absent-and-bounced/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6ccgEBAgEALgABUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAFA"
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKorxwRG6op/e7KwnMb3/XiePPgyNqw8ZlLj+70QRw/OQVOmUS7Ush7z4gkGyaZMxS9Nt9/q6pzWXazyfhiOE9AgAAAAADAgFoYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
    "send": {
     "to": "receiver",
     "value": 1000000000,
@@ -272,13 +728,13 @@
    "lt": 2273240000001,
    "addresses": {
     "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "0:aefe7657da34303b465baaad48af0a427acd3100ad383a64860bb6ea31567ae1"
+    "receiver": "0:c87fa08adaf306891dc52cb7a569ccd99030332cb23cd41c100f41d7043b929a"
    },
    "accounts": {
     "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
-    "receiver": "te6cckEBAgEAZAABUHeS2fVqhnobAsZxapksvcWOYOXaKNxmWE5dcGw8okPyAAACEUeaY8EBAG3ACu/nZX2jQwO0Zbqq1IrwpCes0xAK04OmSGC7bqMVZ64SAlvDWTdjGAAACEUeaY8JQEqBe9lESrJF6Q=="
+    "receiver": "te6cckEBBAEAcAABUKwj0hTqCaP5cW1ZDvHmE4EtuVO8xJTDZkoFPuwR8WRYAAACEUeaY8EBAm/ADIf6CK2vMGiR3FLLelaczZkDAzLLI81BwQD0HXBDuSmiBmbDWTdjGAAACEUeaY8JQukO3FlTQAIDAAowxwHyiQAAZ9Xuhw=="
    },
-   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK4yfrM/Xli/xxZvNB8PQ6mDwXhW+gTKDdCwwmTLOz6WajAo7Rhf4ftPdaEsGvWFXXoXGpoLblejaLZPomY8k8AQAAAAADAgFoQgBXfzsr7RoYHaMt1VakV4UhPWaYgFacHTJDBdt1GKs9cKHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKuIzSNDQN/eJs754vOtRhMoS1Jy6cGaZWKRM+QyxyKyd43kIKudshlChQ/l8BHwDmCGJsJeGlSejEwvfJtZlJAwAAAAADAgFoQgBkP9BFbXmDRI7illvStOZsyBgZllkeag4IB6Drgh3JTSHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
    "send": {
     "to": "receiver",
     "value": 1000000000,
@@ -301,12 +757,56 @@
     },
     {
      "rent": [
-      1,
-      111,
+      3,
+      155,
       172800,
       0
      ],
-     "compute": "skipped"
+     "compute": "failed 120"
+    }
+   ]
+  },
+  {
+   "id": "failed-and-kept/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:c87fa08adaf306891dc52cb7a569ccd99030332cb23cd41c100f41d7043b929a"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEAcAABUD7wngrI4KV9M5N8pQ3pjPSER/k50iFEd9yCjgBPrYRkAAACEUeaY8EBAm/P/If6CK2vMGiR3FLLelaczZkDAzLLI81BwQD0HXBDuSmiBmbDWTdjGAAACEUeaY8JQukOrCwTQAIDAAowxwHyiQAA865cnA=="
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKRFnwnJVQ2+xPmJBDBdhUtdUAp8/qx4dE+cqaNu3reeK901ewBsGKn0av/BFxWgBUk/e3jvBS6dQaaDNrmWhFBgAAAAADAgFoQn/kP9BFbXmDRI7illvStOZsyBgZllkeag4IB6Drgh3JTSHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": false,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      155,
+      172800,
+      0
+     ],
+     "compute": "failed 120"
     }
    ]
   },
@@ -316,13 +816,57 @@
    "lt": 2273240000001,
    "addresses": {
     "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "0:c5043b2af1f7ff884dbee35f90bb19c2cdbd6f789b594d75e31d1581a874ceff"
+    "receiver": "0:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
    },
    "accounts": {
     "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
     "receiver": "te6ccgEBAgEALgABUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAFA"
    },
-   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKpKvZBX/e5ndvzncKa0f3fugLv5EHNb0KM/5z1Lj7UuHWnMQAwDUOfxdg5rpe4qMvazrR+0Mp9IiLeqL9MxCoDAAAAAADAgFoQgBigh2VePv/xCbfca/IXYzhZt63vE2sprrxjorA1Dpnf6Hc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKaL+IosJL5U6n+pP7Md0dFuwJQg3QvGx6vSdMablM9AC6nXIzq/cZc6hWfGMRYTVhb3xvCGLzRZ/HPJwGvCDUBQAAAAADAgFoQgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": false,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      0,
+      0,
+      0,
+      0
+     ],
+     "compute": "skipped"
+    }
+   ]
+  },
+  {
+   "id": "absent-and-kept/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6ccgEBAgEALgABUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAFA"
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKZ/1PZVxeQB2et7oU0dLDWlHWqTolLIuJKdGwGj8xkvlB5kkaGRg6uuYWHJq0J2oTXyM7paoEj9+7IIztvfr3DgAAAAADAgFoQn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
    "send": {
     "to": "receiver",
     "value": 1000000000,
@@ -360,16 +904,16 @@
    "lt": 2273240000001,
    "addresses": {
     "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "0:aefe7657da34303b465baaad48af0a427acd3100ad383a64860bb6ea31567ae1"
+    "receiver": "0:c87fa08adaf306891dc52cb7a569ccd99030332cb23cd41c100f41d7043b929a"
    },
    "accounts": {
     "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
-    "receiver": "te6cckEBAgEAZAABUHeS2fVqhnobAsZxapksvcWOYOXaKNxmWE5dcGw8okPyAAACEUeaY8EBAG3ACu/nZX2jQwO0Zbqq1IrwpCes0xAK04OmSGC7bqMVZ64SAlvDWTdjGAAACEUeaY8JQEqBe9lESrJF6Q=="
+    "receiver": "te6cckEBBAEAcAABUKwj0hTqCaP5cW1ZDvHmE4EtuVO8xJTDZkoFPuwR8WRYAAACEUeaY8EBAm/ADIf6CK2vMGiR3FLLelaczZkDAzLLI81BwQD0HXBDuSmiBmbDWTdjGAAACEUeaY8JQukO3FlTQAIDAAowxwHyiQAAZ9Xuhw=="
    },
-   "external": "te6ccgEBBAEAsAABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKI+9wOCj3WKk+VDfUC0hm017w+6jOQfl2DjjuXpI+UMOUg43lFphJkg1yLoYOcwWwMCraeyUqCFqH45tI0TGfDwAAAAADAgFiYgBXfzsr7RoYHaMt1VakV4UhPWaYgFacHTJDBdt1GKs9cIgIAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "external": "te6ccgEBBAEAsQABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKOoaX+QkFG86JmJ8pWxJurzSGmQrngL3XDtK6YSl9B1s8LejcsH7cxgeB0FoDcWBhXNPi44QEwuLyUm/M2gtNAAAAAAADAgFkYgBkP9BFbXmDRI7illvStOZsyBgZllkeag4IB6Drgh3JTRdTAAAAAAAAAAAAAAAAAAEDABgAAAAAdHJhbnNmZXI=",
    "send": {
     "to": "receiver",
-    "value": 1,
+    "value": 60000,
     "bounce": true,
     "mode": 3,
     "size": [
@@ -389,12 +933,478 @@
     },
     {
      "rent": [
-      1,
-      111,
+      3,
+      155,
       172800,
       0
      ],
-     "compute": "skipped"
+     "compute": "failed 120"
+    }
+   ]
+  },
+  {
+   "id": "too-small-to-bounce/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:c87fa08adaf306891dc52cb7a569ccd99030332cb23cd41c100f41d7043b929a"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEAcAABUD7wngrI4KV9M5N8pQ3pjPSER/k50iFEd9yCjgBPrYRkAAACEUeaY8EBAm/P/If6CK2vMGiR3FLLelaczZkDAzLLI81BwQD0HXBDuSmiBmbDWTdjGAAACEUeaY8JQukOrCwTQAIDAAowxwHyiQAA865cnA=="
+   },
+   "external": "te6ccgEBBAEAsQABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKCaP2cXBCBG12mMtGDX9T9xxpt6lt0Sjy2AwjjjO3CBOGAotj4TKro7hL1l31VYTrMBzetslo6rQWp+l52Kj6CQAAAAADAgFkYn/kP9BFbXmDRI7illvStOZsyBgZllkeag4IB6Drgh3JTRdTAAAAAAAAAAAAAAAAAAEDABgAAAAAdHJhbnNmZXI=",
+   "send": {
+    "to": "receiver",
+    "value": 60000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      155,
+      172800,
+      0
+     ],
+     "compute": "failed 120"
+    }
+   ]
+  },
+  {
+   "id": "indebted-and-bounced/basechain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "0:c87fa08adaf306891dc52cb7a569ccd99030332cb23cd41c100f41d7043b929a"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
+    "receiver": "te6cckEBBAEAbAABUMRyG9cJwAyBWHJJMa/KhKLl4xyAyJc3xu/uyVW+WpBeAAACEUeaY8EBAmfADIf6CK2vMGiR3FLLelaczZkDAzLLI81BwQD0HXBDuSmiBl7DWTdjGAAACEUeaY8IRRNAAgMACjDHAfKJAAB6fT6V"
+   },
+   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK2oTqUETkfRjQdDXuc3kWfVldqEMvM+q+Epbmok+oT/51kNhhYsDXNX1VenGUjXhYNSwIp/aj2Vli7NOoYowtDAAAAAADAgFoYgBkP9BFbXmDRI7illvStOZsyBgZllkeag4IB6Drgh3JTSHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      123,
+      172800,
+      0
+     ],
+     "compute": "failed 120"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "indebted-and-bounced/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:c87fa08adaf306891dc52cb7a569ccd99030332cb23cd41c100f41d7043b929a"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEAbAABUJTn6S2itQYbPQ0fdB1bM60se989Uyex7KmXXngv2uPkAAACEUeaY8EBAmfP/If6CK2vMGiR3FLLelaczZkDAzLLI81BwQD0HXBDuSmiBl7DWTdjGAAACEUeaY8IRRNAAgMACjDHAfKJAACF9taE"
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK6Z+bHO6hqK6Mt0aKVjQBM+f+O4dgfo49nHZqyOusAv0/QNjPFI2dD4PvEfCgVhUZF9E3Q1WYuSnDhumsBBL/BQAAAAADAgFoYn/kP9BFbXmDRI7illvStOZsyBgZllkeag4IB6Drgh3JTSHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      123,
+      172800,
+      0
+     ],
+     "compute": "failed 120"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "fees-from-value/basechain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "0:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
+    "receiver": "te6cckEBBAEA3AABUPwcHqGFgv9SLJ/TE84vvsa/PTMrbhxVGaxbMJo0517bAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERF1DdOw=="
+   },
+   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKMiYTgMwYPhYbCT0ULdTmn8N9CcCFB3v+ktCwu/WhobXWRKWqxdtyfu4zcBgtgob/OHaAaQlUQFqLWYPu9zUDDwAAAAAAAgFoYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 0,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "fees-from-value/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEA3AABUM7HEPaKpinQz6Xijv4VXUz+SPkE0SYA/dLQUpC91wzdAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERLA/+Vw=="
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK/OacD7mAQvfW+9tE3JR5uCFiAykewt5Fh/TW2dqUDO9McfqROkBwxdaBgq44uGhLvldRW3hS0nRrg6EYbtiZAwAAAAAAAgFoYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 0,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "fees-from-value-ignoring/basechain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "0:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
+    "receiver": "te6cckEBBAEA3AABUPwcHqGFgv9SLJ/TE84vvsa/PTMrbhxVGaxbMJo0517bAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERF1DdOw=="
+   },
+   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK0niRnWhhIv4duzSUcrfEAwFPlWBMa5KXKc7FYvZ9C/hisFQXT4bw9E9jfcWLB5UkQjhXVMS3VpJJzp1rvqPAAQAAAAACAgFoYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 2,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "fees-from-value-ignoring/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEA3AABUM7HEPaKpinQz6Xijv4VXUz+SPkE0SYA/dLQUpC91wzdAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERLA/+Vw=="
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK7hR0xPRb9J/UFPn+cP11xZ/lYbnjP/PyFXYP3WrdyN1fvJDDohpFErwMclBzigWhyq+KDgvo5rcm3a5UkkJfDQAAAAACAgFoYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 2,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    },
+    {
+     "rent": [
+      3,
+      1011,
+      172800,
+      0
+     ],
+     "compute": "done 62"
+    }
+   ]
+  },
+  {
+   "id": "value-below-fees/basechain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "0:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
+    "receiver": "te6cckEBBAEA3AABUPwcHqGFgv9SLJ/TE84vvsa/PTMrbhxVGaxbMJo0517bAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERF1DdOw=="
+   },
+   "external": "te6ccgEBBAEAsQABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKMcGvy9GKzcxneR71BSnpbtBGoAcH6p9PtsxwZYGsthsYmOnnvuWTq8N+jz2tlMnaglqBPYtUAgLNYZg/98IPBgAAAAACAgFkYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUpJxAAAAAAAAAAAAAAAAAAEDABgAAAAAdHJhbnNmZXI=",
+   "send": {
+    "to": "receiver",
+    "value": 20000,
+    "bounce": true,
+    "mode": 2,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    }
+   ]
+  },
+  {
+   "id": "value-below-fees/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEA3AABUM7HEPaKpinQz6Xijv4VXUz+SPkE0SYA/dLQUpC91wzdAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERLA/+Vw=="
+   },
+   "external": "te6ccgEBBAEAsQABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKd9FWe3PsmgWhX+9NioYjdzm2CZewSXjO/Xy8b439hBdNF806rWgaEmaznnezz25fiQu2qf+uOFekbQRWH05+BwAAAAACAgFkYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUpJxAAAAAAAAAAAAAAAAAAEDABgAAAAAdHJhbnNmZXI=",
+   "send": {
+    "to": "receiver",
+    "value": 20000,
+    "bounce": true,
+    "mode": 2,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    }
+   ]
+  },
+  {
+   "id": "value-below-fine/basechain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "0:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
+    "receiver": "te6cckEBBAEA3AABUPwcHqGFgv9SLJ/TE84vvsa/PTMrbhxVGaxbMJo0517bAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERF1DdOw=="
+   },
+   "external": "te6ccgEBBAEAsAABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKfg6Pva6c2R3N49SWCIh0RV8c7qBW5EN3ImJiTe//Q7ls03GvHot5F6saHFYSoR6y3+bHPbu/ek4EUUKYCAhcDAAAAAAAAgFiYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUosgAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 100,
+    "bounce": true,
+    "mode": 0,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
+    }
+   ]
+  },
+  {
+   "id": "value-below-fine/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
+    "receiver": "te6cckEBBAEA3AABUM7HEPaKpinQz6Xijv4VXUz+SPkE0SYA/dLQUpC91wzdAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERLA/+Vw=="
+   },
+   "external": "te6ccgEBBAEAsAABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKgfjJQC9hgtZsuM40qldyjU1xKXeoTPvxNsOKvZ/R7MNZBHcmSR4asi7884HqQzKeSrLq2nxGnukmTdRpFSwuAwAAAAAAAgFiYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUosgAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 100,
+    "bounce": true,
+    "mode": 0,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      1011,
+      86400,
+      0
+     ],
+     "compute": "done 2558"
     }
    ]
   },
@@ -408,7 +1418,7 @@
    },
    "accounts": {
     "sender": "te6cckEBBAEA3AABUONpXdgWlPI6plKA+Uh6BAKZR4QDDBM782da3MisHjpnAAACEUeaY8EBAnHAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwPK/2Ng==",
-    "receiver": "te6cckEBBAEA3AABUA+Qpfxji5i35+TI9pTwIes92PbXu+Kkxo077bjeGkoiAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCUBKgXvZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERER1/AliQ=="
+    "receiver": "te6cckEBBAEA3AABUPwcHqGFgv9SLJ/TE84vvsa/PTMrbhxVGaxbMJo0517bAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERF1DdOw=="
    },
    "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKDSG7s87sd/IT5XY6Mj+LP9IL+PVlTXXRn/bMFQmDq76VA7Ok1+ozzyu2FEKimS8sYgSOENgbvnrVDYqdi4QyDwAAAAcDAgFoYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
    "send": {
@@ -434,400 +1444,6 @@
    ]
   },
   {
-   "id": "delivered/masterchain",
-   "now": 1797799395,
-   "lt": 2273240000001,
-   "addresses": {
-    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
-   },
-   "accounts": {
-    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
-    "receiver": "te6cckEBBAEA3AABUBxsCY5ICzgz+PcLysI2l2Z6cqOFE0Tjpc9RxuigRBuhAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCUBKgUusE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERER/s5cMA=="
-   },
-   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKorxwRG6op/e7KwnMb3/XiePPgyNqw8ZlLj+70QRw/OQVOmUS7Ush7z4gkGyaZMxS9Nt9/q6pzWXazyfhiOE9AgAAAAADAgFoYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
-   "send": {
-    "to": "receiver",
-    "value": 1000000000,
-    "bounce": true,
-    "mode": 3,
-    "size": [
-     1,
-     96
-    ]
-   },
-   "observed": [
-    {
-     "rent": [
-      3,
-      1011,
-      86400,
-      0
-     ],
-     "compute": "done 2558"
-    },
-    {
-     "rent": [
-      3,
-      1011,
-      172800,
-      0
-     ],
-     "compute": "done 62"
-    }
-   ]
-  },
-  {
-   "id": "to-self/masterchain",
-   "now": 1797799395,
-   "lt": 2273240000001,
-   "addresses": {
-    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e"
-   },
-   "accounts": {
-    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ=="
-   },
-   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKT6Qb7CeUhRqKsc3ShQotO9IiMCigXz13jBJ2dxc+ur2ILLgc+1Kr+CE0JAgqPFNY3opDcjCV2N69YAgaIDmhAgAAAAADAgFoYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxyHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
-   "send": {
-    "to": "sender",
-    "value": 1000000000,
-    "bounce": true,
-    "mode": 3,
-    "size": [
-     1,
-     96
-    ]
-   },
-   "observed": [
-    {
-     "rent": [
-      3,
-      1011,
-      86400,
-      0
-     ],
-     "compute": "done 2558"
-    },
-    {
-     "rent": [
-      3,
-      1011,
-      86400,
-      0
-     ],
-     "compute": "done 62"
-    }
-   ]
-  },
-  {
-   "id": "unfunded-ignored/masterchain",
-   "now": 1797799395,
-   "lt": 2273240000001,
-   "addresses": {
-    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
-   },
-   "accounts": {
-    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
-    "receiver": "te6cckEBBAEA3AABUBxsCY5ICzgz+PcLysI2l2Z6cqOFE0Tjpc9RxuigRBuhAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCUBKgUusE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERER/s5cMA=="
-   },
-   "external": "te6ccgEBBAEAtAABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKaOoaBqaqILQLGQR5lVSyKKbahFv/pftkqtMuC7qOuGikZ+AEOUj8JnHKqXWZWTri57bbkTmqv4fYbTHmTzdtDQAAAAADAgFqYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUq9GpSiAAAAAAAAAAAAAAAAAAAEDABgAAAAAdHJhbnNmZXI=",
-   "send": {
-    "to": "receiver",
-    "value": 1000000000000,
-    "bounce": true,
-    "mode": 3,
-    "size": [
-     1,
-     96
-    ]
-   },
-   "observed": [
-    {
-     "rent": [
-      3,
-      1011,
-      86400,
-      0
-     ],
-     "compute": "done 2558"
-    }
-   ]
-  },
-  {
-   "id": "unfunded-aborted/masterchain",
-   "now": 1797799395,
-   "lt": 2273240000001,
-   "addresses": {
-    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
-   },
-   "accounts": {
-    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
-    "receiver": "te6cckEBBAEA3AABUBxsCY5ICzgz+PcLysI2l2Z6cqOFE0Tjpc9RxuigRBuhAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCUBKgUusE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERER/s5cMA=="
-   },
-   "external": "te6ccgEBBAEAtAABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK/LhTkSBqRRVSsizd4mo7qA+PxH4lYrkTRaKKPmYpQeoeazEeaPHCuG3E2g2LWZ4Ifo3ozTrRtuAUu0rD1AJLAQAAAAABAgFqYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUq9GpSiAAAAAAAAAAAAAAAAAAAEDABgAAAAAdHJhbnNmZXI=",
-   "send": {
-    "to": "receiver",
-    "value": 1000000000000,
-    "bounce": true,
-    "mode": 1,
-    "size": [
-     1,
-     96
-    ]
-   },
-   "observed": [
-    {
-     "rent": [
-      3,
-      1011,
-      86400,
-      0
-     ],
-     "compute": "done 2558"
-    }
-   ]
-  },
-  {
-   "id": "failed-and-bounced/masterchain",
-   "now": 1797799395,
-   "lt": 2273240000001,
-   "addresses": {
-    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "-1:aefe7657da34303b465baaad48af0a427acd3100ad383a64860bb6ea31567ae1"
-   },
-   "accounts": {
-    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
-    "receiver": "te6cckEBAgEAZAABUMC+zLbe8dFoowcXOrPrICgfNOUV7dB46UwdHFsEzGSFAAACEUeaY8EBAG3P+u/nZX2jQwO0Zbqq1IrwpCes0xAK04OmSGC7bqMVZ64SAlvDWTdjGAAACEUeaY8JQEqBS6wEspScFQ=="
-   },
-   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKEzQcJOV3nz4wFZsg2y98p4m85y2PThzxVuOUp2/wrc+7Bx3a+SZTIliN0Zys6dMeY7VmVCbjUsmOhwR0vGTiCQAAAAADAgFoYn/Xfzsr7RoYHaMt1VakV4UhPWaYgFacHTJDBdt1GKs9cKHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
-   "send": {
-    "to": "receiver",
-    "value": 1000000000,
-    "bounce": true,
-    "mode": 3,
-    "size": [
-     1,
-     96
-    ]
-   },
-   "observed": [
-    {
-     "rent": [
-      3,
-      1011,
-      86400,
-      0
-     ],
-     "compute": "done 2558"
-    },
-    {
-     "rent": [
-      1,
-      111,
-      172800,
-      0
-     ],
-     "compute": "skipped"
-    },
-    {
-     "rent": [
-      3,
-      1011,
-      172800,
-      0
-     ],
-     "compute": "done 62"
-    }
-   ]
-  },
-  {
-   "id": "absent-and-bounced/masterchain",
-   "now": 1797799395,
-   "lt": 2273240000001,
-   "addresses": {
-    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "-1:c5043b2af1f7ff884dbee35f90bb19c2cdbd6f789b594d75e31d1581a874ceff"
-   },
-   "accounts": {
-    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
-    "receiver": "te6ccgEBAgEALgABUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAFA"
-   },
-   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKJIvjaOo+d1Y058HzO5+jq87DiFs+uzvOVI6xhqfzw7RPFJmMn8vEfod/RWQ1QCkUPLpvSyIR7whq19j6WBkTDgAAAAADAgFoYn/igh2VePv/xCbfca/IXYzhZt63vE2sprrxjorA1Dpnf6Hc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
-   "send": {
-    "to": "receiver",
-    "value": 1000000000,
-    "bounce": true,
-    "mode": 3,
-    "size": [
-     1,
-     96
-    ]
-   },
-   "observed": [
-    {
-     "rent": [
-      3,
-      1011,
-      86400,
-      0
-     ],
-     "compute": "done 2558"
-    },
-    {
-     "rent": [
-      0,
-      0,
-      0,
-      0
-     ],
-     "compute": "skipped"
-    },
-    {
-     "rent": [
-      3,
-      1011,
-      172800,
-      0
-     ],
-     "compute": "done 62"
-    }
-   ]
-  },
-  {
-   "id": "failed-and-kept/masterchain",
-   "now": 1797799395,
-   "lt": 2273240000001,
-   "addresses": {
-    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "-1:aefe7657da34303b465baaad48af0a427acd3100ad383a64860bb6ea31567ae1"
-   },
-   "accounts": {
-    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
-    "receiver": "te6cckEBAgEAZAABUMC+zLbe8dFoowcXOrPrICgfNOUV7dB46UwdHFsEzGSFAAACEUeaY8EBAG3P+u/nZX2jQwO0Zbqq1IrwpCes0xAK04OmSGC7bqMVZ64SAlvDWTdjGAAACEUeaY8JQEqBS6wEspScFQ=="
-   },
-   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKJmmPFWBNIH/e8V0Mz+L222bbxr3l0dzfqNorv68QEKMA7+7ujOR/zOqcA/DMLssoeDFMTp3jTq1TjybqA9QwBQAAAAADAgFoQn/Xfzsr7RoYHaMt1VakV4UhPWaYgFacHTJDBdt1GKs9cKHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
-   "send": {
-    "to": "receiver",
-    "value": 1000000000,
-    "bounce": false,
-    "mode": 3,
-    "size": [
-     1,
-     96
-    ]
-   },
-   "observed": [
-    {
-     "rent": [
-      3,
-      1011,
-      86400,
-      0
-     ],
-     "compute": "done 2558"
-    },
-    {
-     "rent": [
-      1,
-      111,
-      172800,
-      0
-     ],
-     "compute": "skipped"
-    }
-   ]
-  },
-  {
-   "id": "absent-and-kept/masterchain",
-   "now": 1797799395,
-   "lt": 2273240000001,
-   "addresses": {
-    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "-1:c5043b2af1f7ff884dbee35f90bb19c2cdbd6f789b594d75e31d1581a874ceff"
-   },
-   "accounts": {
-    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
-    "receiver": "te6ccgEBAgEALgABUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAFA"
-   },
-   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKRkQmXzGlARFN632iQKrDlPzeVKLlFqDjWxZrBp+sOfvM0qiGh9UJsAC7ser37r1nnvNUtWNpoRg4prVs/3g4AAAAAAADAgFoQn/igh2VePv/xCbfca/IXYzhZt63vE2sprrxjorA1Dpnf6Hc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
-   "send": {
-    "to": "receiver",
-    "value": 1000000000,
-    "bounce": false,
-    "mode": 3,
-    "size": [
-     1,
-     96
-    ]
-   },
-   "observed": [
-    {
-     "rent": [
-      3,
-      1011,
-      86400,
-      0
-     ],
-     "compute": "done 2558"
-    },
-    {
-     "rent": [
-      0,
-      0,
-      0,
-      0
-     ],
-     "compute": "skipped"
-    }
-   ]
-  },
-  {
-   "id": "too-small-to-bounce/masterchain",
-   "now": 1797799395,
-   "lt": 2273240000001,
-   "addresses": {
-    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
-    "receiver": "-1:aefe7657da34303b465baaad48af0a427acd3100ad383a64860bb6ea31567ae1"
-   },
-   "accounts": {
-    "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
-    "receiver": "te6cckEBAgEAZAABUMC+zLbe8dFoowcXOrPrICgfNOUV7dB46UwdHFsEzGSFAAACEUeaY8EBAG3P+u/nZX2jQwO0Zbqq1IrwpCes0xAK04OmSGC7bqMVZ64SAlvDWTdjGAAACEUeaY8JQEqBS6wEspScFQ=="
-   },
-   "external": "te6ccgEBBAEAsAABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGK9lF7Qm5zpwlvSKMubEEjs5A9UNc6XX5IpLRMZpSRZ+di9P/oRIHAGpIHzIz2dUN+X2bjgMN0j8Ojmws4uLytBwAAAAADAgFiYn/Xfzsr7RoYHaMt1VakV4UhPWaYgFacHTJDBdt1GKs9cIgIAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
-   "send": {
-    "to": "receiver",
-    "value": 1,
-    "bounce": true,
-    "mode": 3,
-    "size": [
-     1,
-     96
-    ]
-   },
-   "observed": [
-    {
-     "rent": [
-      3,
-      1011,
-      86400,
-      0
-     ],
-     "compute": "done 2558"
-    },
-    {
-     "rent": [
-      1,
-      111,
-      172800,
-      0
-     ],
-     "compute": "skipped"
-    }
-   ]
-  },
-  {
    "id": "wrong-sequence-number/masterchain",
    "now": 1797799395,
    "lt": 2273240000001,
@@ -837,7 +1453,7 @@
    },
    "accounts": {
     "sender": "te6cckEBBAEA3AABUANnc28om19f+nSwPpdpwKULOXFDrxHRnEr9GryU8+02AAACEUeaY8EBAnHP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAAA11UHVOCACl0jfu9YJgNXZrmz5aFYaKlAqyiZWHiOOwCW1UmQ==",
-    "receiver": "te6cckEBBAEA3AABUBxsCY5ICzgz+PcLysI2l2Z6cqOFE0Tjpc9RxuigRBuhAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCUBKgUusE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERER/s5cMA=="
+    "receiver": "te6cckEBBAEA3AABUM7HEPaKpinQz6Xijv4VXUz+SPkE0SYA/dLQUpC91wzdAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERLA/+Vw=="
    },
    "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKbuU1hIvkrseMQ5r5J6Exn9BqTnzAQd6mqdpt5CetXF5KOe+dvmItoLGgp5C5LiqE58NEZU6jEH91XyDD7bF1AgAAAAcDAgFoYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
    "send": {
@@ -859,6 +1475,146 @@
       0
      ],
      "compute": "exit 33"
+    }
+   ]
+  },
+  {
+   "id": "sender-without-code/basechain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "0:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBAgEAZAABUMb2KdQSTGVZ8RV6MwSwP9EMUGniprn9Ws2wkwMXA/gBAAACEUeaY8EBAG3AASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiAlvDWTdjGAAACEUeaY8JQukO3QAEtfr7NA==",
+    "receiver": "te6cckEBBAEA3AABUPwcHqGFgv9SLJ/TE84vvsa/PTMrbhxVGaxbMJo0517bAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERF1DdOw=="
+   },
+   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKp6e5ECPYP7e3OwIwmGw1o6kZv7KoJoCF5eOboKHSshD8hjrWUm8ABwTuUR0lzOLnTrpaA1LX8+mEKC5i2/RyCQAAAAADAgFoYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      1,
+      111,
+      86400,
+      0
+     ],
+     "compute": "exit 0"
+    }
+   ]
+  },
+  {
+   "id": "sender-without-code/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBAgEAZAABUKbBgHB8M5mjMzgKGR2DPu0bhMWTD1klUDoKuG4cM+8zAAACEUeaY8EBAG3P8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiAlvDWTdjGAAACEUeaY8JQukO3QAEVBG74A==",
+    "receiver": "te6cckEBBAEA3AABUM7HEPaKpinQz6Xijv4VXUz+SPkE0SYA/dLQUpC91wzdAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERLA/+Vw=="
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKorxwRG6op/e7KwnMb3/XiePPgyNqw8ZlLj+70QRw/OQVOmUS7Ush7z4gkGyaZMxS9Nt9/q6pzWXazyfhiOE9AgAAAAADAgFoYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      1,
+      111,
+      86400,
+      0
+     ],
+     "compute": "exit 0"
+    }
+   ]
+  },
+  {
+   "id": "sender-too-poor/basechain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "0:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "0:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA2AABULVPSk7oQRIR3sQcFymzuVKhrthM44FG4qTZrGoHGr4JAAACEUeaY8EBAmnAASped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD0w1k3YxgAAAhFHmmPCEUTQAIDAJj/ACDdIIIBTJe6lzDtRNDXCx/gpPJggQIA1xgg1wsf7UTQ0x/T/9FRErryoSL5AVQQRPkQ8qL4AAHTHzHTB9TRAfsApMjLH8v/ye1UAEgAAAAADXVQdU4IAKXSN+71gmA1dmubPloVhoqUCrKJlYeI47A3mCVU",
+    "receiver": "te6cckEBBAEA3AABUPwcHqGFgv9SLJ/TE84vvsa/PTMrbhxVGaxbMJo0517bAAACEUeaY8EBAnHACZzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDtxZU0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERF1DdOw=="
+   },
+   "external": "te6ccgEBBAEAswABRYgAJUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKp6e5ECPYP7e3OwIwmGw1o6kZv7KoJoCF5eOboKHSshD8hjrWUm8ABwTuUR0lzOLnTrpaA1LX8+mEKC5i2/RyCQAAAAADAgFoYgBM5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      979,
+      86400,
+      0
+     ],
+     "compute": "exit early"
+    }
+   ]
+  },
+  {
+   "id": "sender-too-poor/masterchain",
+   "now": 1797799395,
+   "lt": 2273240000001,
+   "addresses": {
+    "sender": "-1:12a5e7743760e0c76883655c9cf22d1499eac52dd53a1e34fd876d830687038e",
+    "receiver": "-1:99cdfebf0a3f07c297a75ca57b23e35b046d3ac0360bfab467b48c7f4ca19aa5"
+   },
+   "accounts": {
+    "sender": "te6cckEBBAEA2AABUB21GfpdmS1Tjp/seYjuSr8C4CYN5pYqJV/HRlKVDbsNAAACEUeaY8EBAmnP8Sped0N2Dgx2iDZVyc8i0UmerFLdU6HjT9h22DBocDjiBoD0w1k3YxgAAAhFHmmPCEUTQAIDAJj/ACDdIIIBTJe6lzDtRNDXCx/gpPJggQIA1xgg1wsf7UTQ0x/T/9FRErryoSL5AVQQRPkQ8qL4AAHTHzHTB9TRAfsApMjLH8v/ye1UAEgAAAAADXVQdU4IAKXSN+71gmA1dmubPloVhoqUCrKJlYeI47CQgyel",
+    "receiver": "te6cckEBBAEA3AABUM7HEPaKpinQz6Xijv4VXUz+SPkE0SYA/dLQUpC91wzdAAACEUeaY8EBAnHP+Zzf6/Cj8HwpenXKV7I+NbBG06wDYL+rRntIx/TKGapSBoD8w1k3YxgAAAhFHmmPCULpDqwsE0ACAwCY/wAg3SCCAUyXupcw7UTQ1wsf4KTyYIECANcYINcLH+1E0NMf0//RURK68qEi+QFUEET5EPKi+AAB0x8x0wfU0QH7AKTIyx/L/8ntVABIAAAAABERERERERERERERERERERERERERERERERERERERERERLA/+Vw=="
+   },
+   "external": "te6ccgEBBAEAswABRYn+JUvO6G7BwY7RBsq5OeRaKTPViluqdDxp+w7bBg0OBxwMAQGKorxwRG6op/e7KwnMb3/XiePPgyNqw8ZlLj+70QRw/OQVOmUS7Ush7z4gkGyaZMxS9Nt9/q6pzWXazyfhiOE9AgAAAAADAgFoYn/M5v9fhR+D4UvTrlK9kfGtgjadYBsF/Voz2kY/plDNUqHc1lAAAAAAAAAAAAAAAAAAAQMAGAAAAAB0cmFuc2Zlcg==",
+   "send": {
+    "to": "receiver",
+    "value": 1000000000,
+    "bounce": true,
+    "mode": 3,
+    "size": [
+     1,
+     96
+    ]
+   },
+   "observed": [
+    {
+     "rent": [
+      3,
+      979,
+      86400,
+      0
+     ],
+     "compute": "exit early"
     }
    ]
   }
