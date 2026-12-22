@@ -14,7 +14,7 @@ directory ties this node to it.
 - `vectors/fees.txt` is what the proved transfer rules charge for messages, gas and rent at 982
   combinations of prices, sizes and amounts. `block/src/tests/test_fee_table.rs` holds the functions
   this node charges by to every row.
-- `vectors/settlement.txt` is what one send comes to at 3748 combinations around every point where
+- `vectors/settlement.txt` is what one send comes to at 8274 combinations around every point where
   the answer changes. `executor/src/tests/test_settlement.rs` replays it.
 - `transfer/` holds 43 transfers and their results, copied unchanged from the reference
   repository. The results are what proved, money-conserving rules compute, and the hashes are those
@@ -48,8 +48,8 @@ parents, so a node must not insist on the highest one.
 The settlement is proved piece by piece against the definitions the reference repository proves
 equal to its transfer rules (`settle_is_send`). The rule each piece is compared with is written by
 hand in `settlement_proofs.rs`; the table, which those definitions print, is the check on that. The
-one division is replaced in the proof by any quotient of the right two numbers, so that it divides
-as the language says is assumed.
+one division, `affordable`, is replaced in the proof by any quotient of the right two numbers, so its
+body is held to the rule by the table only.
 
 ## What is not checked
 

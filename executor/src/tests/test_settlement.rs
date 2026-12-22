@@ -40,7 +40,7 @@ fn settlement_matches_every_row_of_the_table() {
         assert_eq!(format!("{allowed} {}", show(trial)), expected, "{line}");
         rows += 1;
     }
-    assert_eq!(rows, 3748);
+    assert_eq!(rows, 8274);
 }
 
 /// Each bound is outside the range and the amount below it is inside.

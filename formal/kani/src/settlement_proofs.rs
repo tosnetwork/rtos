@@ -101,6 +101,7 @@ fn some_part(_: &Prices, fee: u64) -> u128 {
 
 /// A trial is made of the pieces above: a stopped reader pays for its
 /// allowance, a message that was read goes on to its own fee.
+/// The count may be anything: a reader can pass the limit more than once.
 #[kani::proof]
 #[kani::stub(crate::settlement::forward_fee, any_fee)]
 #[kani::stub(crate::settlement::first_part, some_part)]
@@ -109,7 +110,7 @@ fn some_part(_: &Prices, fee: u64) -> u128 {
 fn settle_joins_the_pieces() {
     let (p, r) = in_range_inputs();
     let (allowed, cells, bits): (u64, u64, u64) = (kani::any(), kani::any(), kani::any());
-    kani::assume(allowed <= r.limit && cells <= r.limit + 1 && bits <= MAX_BITS);
+    kani::assume(allowed <= r.limit && bits <= MAX_BITS);
     let got = settle(&p, &r, allowed, cells, bits);
     let read = if cells < allowed { cells } else { allowed };
     let fine = u128::from(p.cell / 65536 / 4 * read);

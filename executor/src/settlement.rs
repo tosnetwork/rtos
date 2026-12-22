@@ -27,7 +27,7 @@ pub struct Request {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
-    /// The funds do not reach for reading the message.
+    /// It has more cells than the funds or the limit allow to be read.
     Unread,
     /// The funds do not reach for sending it.
     Unpaid,
