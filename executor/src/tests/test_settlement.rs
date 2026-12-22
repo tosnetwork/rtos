@@ -1,7 +1,8 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! Holds the settlement of a plain send to every row of
-//! `formal/vectors/settlement.txt`, printed by its proved definition in the
-//! reference repository, and checks where its range ends.
+//! `formal/vectors/settlement.txt`, and an attempt and its bookkeeping to every
+//! row of `formal/vectors/attempts.txt`. Both are printed by the proved
+//! definitions in the reference repository. Also checks where the range ends.
 use super::*;
 
 fn show(trial: Trial) -> String {
@@ -41,6 +42,106 @@ fn settlement_matches_every_row_of_the_table() {
         rows += 1;
     }
     assert_eq!(rows, 8274);
+}
+
+/// One attempt from the plan to the book, as the send action is to call it.
+#[test]
+fn attempts_match_every_row_of_the_table() {
+    let table = include_str!("../../../formal/vectors/attempts.txt");
+    let mut rows = 0;
+    for line in table.lines() {
+        let (input, expected) = line.split_once(" : ").unwrap();
+        let mut input = input.split(' ').map(|word| word.parse::<u128>().unwrap());
+        let mut next = || input.next().unwrap();
+        let small = |x: u128| u64::try_from(x).unwrap();
+        // Fields are read in the order in which they are written here.
+        let prices = Prices {
+            lump: small(next()),
+            bit: small(next()),
+            cell: small(next()),
+            first_frac: u32::try_from(next()).unwrap(),
+        };
+        let limit = small(next());
+        let limits = Limits {
+            bits: small(next()),
+            depth: small(next()),
+            all_cells: small(next()),
+            all_bits: small(next()),
+        };
+        let book = Book {
+            balance: next(),
+            fines: next(),
+            collected: next(),
+            forwarding: next(),
+            reserve: next(),
+            cells: next(),
+            bits: next(),
+            skipped: next(),
+        };
+        let (value, pay_fees, ignore_errors) = (next(), next() != 0, next() != 0);
+        let request = Request { balance: book.balance, value, pay_fees, limit };
+        let seen = Seen { cells: small(next()), bits: small(next()), depth: small(next()) };
+        let root_bits = small(next());
+        assert!(input.next().is_none(), "{line}");
+        assert!(in_range(&prices, &request) && limits.bits <= MAX_BITS, "{line}");
+
+        let allowed = allowance(&prices, &request);
+        let end = match end_reading(&prices, &request, &limits, allowed, &seen).unwrap() {
+            Reading::ToPack(amounts) => end_packing(&limits, &book, &amounts, root_bits).unwrap(),
+            Reading::Refused { why, fine } => End::Refused { why, fine },
+        };
+        let after = finish(&book, ignore_errors, &end).unwrap();
+        let answer = match answer(&end, ignore_errors) {
+            Answer::Sent => 0,
+            Answer::Skipped => 1,
+            Answer::Failed(why) => why as u8,
+        };
+        let (net, rest) = match end {
+            End::Sent(amounts) => (amounts.net, amounts.rest),
+            End::Refused { .. } => (0, 0),
+        };
+        let Book { balance, fines, collected, forwarding, reserve, cells, bits, skipped } = after;
+        let got = format!(
+            "{answer} {balance} {fines} {collected} {forwarding} {reserve} {cells} {bits} \
+             {skipped} {net} {rest}"
+        );
+        assert_eq!(got, expected, "{line}");
+        rows += 1;
+    }
+    assert_eq!(rows, 3168);
+}
+
+/// A total that does not fit, or an amount that is not there, is not booked.
+#[test]
+fn a_book_is_not_changed_in_part() {
+    let most = u128::MAX;
+    let limits =
+        Limits { bits: u64::MAX, depth: u64::MAX, all_cells: u64::MAX, all_bits: u64::MAX };
+    let one = Amounts { debit: 1, net: 0, mine: 1, rest: 0, reserve: 1, cells: 1, bits: 1 };
+    let book = Book { balance: 1, ..Book::default() };
+    assert!(end_packing(&limits, &book, &Amounts { cells: most, ..one }, 0).is_none());
+    assert!(end_packing(&limits, &book, &Amounts { bits: most, ..one }, 1).is_none());
+    assert!(end_packing(&limits, &Book { cells: most, ..book }, &one, 0).is_none());
+    assert!(end_packing(&limits, &Book { bits: most, ..book }, &one, 0).is_none());
+
+    assert!(finish(&book, false, &End::Sent(one)).is_some());
+    for full in [
+        Book { balance: 0, ..book },
+        Book { collected: most, ..book },
+        Book { forwarding: most, ..book },
+        Book { reserve: most, ..book },
+        Book { cells: most, ..book },
+        Book { bits: most, ..book },
+    ] {
+        assert!(finish(&full, false, &End::Sent(one)).is_none(), "{full:?}");
+    }
+    let refused = End::Refused { why: Reason::Unpaid, fine: 1 };
+    assert!(finish(&book, true, &refused).is_some());
+    for full in
+        [Book { balance: 0, ..book }, Book { fines: most, ..book }, Book { skipped: most, ..book }]
+    {
+        assert!(finish(&full, true, &refused).is_none(), "{full:?}");
+    }
 }
 
 /// Each bound is outside the range and the amount below it is inside.

@@ -137,3 +137,150 @@ fn settle_joins_the_pieces() {
         assert!(got == settle_fee(&r, u128::from(fee), u128::from(fee >> 1), fine));
     }
 }
+
+fn limits() -> Limits {
+    let l = Limits {
+        bits: kani::any(),
+        depth: kani::any(),
+        all_cells: kani::any(),
+        all_bits: kani::any(),
+    };
+    kani::assume(l.bits <= MAX_BITS);
+    l
+}
+
+/// Stands for `settle`: any trial of a message that was read whole, for bits in
+/// range. `settle_joins_the_pieces` is about the real one.
+fn any_trial(_: &Prices, _: &Request, allowed: u64, cells: u64, bits: u64) -> Option<Trial> {
+    assert!(cells <= allowed && bits <= MAX_BITS);
+    let [debit, net, mine, rest, fine] =
+        [cells, bits, cells ^ 1, bits ^ 1, cells ^ bits].map(u128::from);
+    Some(if cells & 1 == 0 {
+        Trial::Sent { debit, net, mine, rest, reserve: fine }
+    } else {
+        Trial::Refused { why: Refusal::Unpaid, fine }
+    })
+}
+
+/// The size of a message is judged first; one that passes is settled, whatever
+/// was counted.
+#[kani::proof]
+#[kani::stub(crate::settlement::settle, any_trial)]
+fn reading_ends_by_the_rule() {
+    let (p, r) = in_range_inputs();
+    let l = limits();
+    let seen = Seen { cells: kani::any(), bits: kani::any(), depth: kani::any() };
+    let allowed: u64 = kani::any();
+    kani::assume(allowed <= r.limit);
+    let (cells, bits) = (seen.cells.into(), seen.bits.into());
+    let big =
+        rules::too_big(allowed.into(), cells, l.bits.into(), bits, l.depth.into(), seen.depth.into());
+    let got = end_reading(&p, &r, &l, allowed, &seen);
+    let rule = if big == 1 {
+        let fine = rules::fine(look_price(&p).into(), allowed.into(), cells);
+        Reading::Refused { why: Reason::TooBig, fine }
+    } else {
+        match any_trial(&p, &r, allowed, seen.cells, seen.bits) {
+            Some(Trial::Sent { debit, net, mine, rest, reserve }) => {
+                Reading::ToPack(Amounts { debit, net, mine, rest, reserve, cells, bits })
+            }
+            Some(Trial::Refused { fine, .. }) => Reading::Refused { why: Reason::Unpaid, fine },
+            None => return,
+        }
+    };
+    assert!(got == Some(rule));
+}
+
+/// An amount of a running total. No total comes near this.
+fn total() -> u128 {
+    let amount = kani::any();
+    kani::assume(amount < 1 << 126);
+    amount
+}
+
+fn book() -> Book {
+    Book {
+        balance: total(),
+        fines: total(),
+        collected: total(),
+        forwarding: total(),
+        reserve: total(),
+        cells: total(),
+        bits: total(),
+        skipped: total(),
+    }
+}
+
+fn amounts() -> Amounts {
+    Amounts {
+        debit: total(),
+        net: total(),
+        mine: total(),
+        rest: total(),
+        reserve: total(),
+        cells: total(),
+        bits: total(),
+    }
+}
+
+#[kani::proof]
+fn packing_ends_by_the_rule() {
+    let (l, book, a) = (limits(), book(), amounts());
+    let root: u64 = kani::any();
+    let (cells, bits) = (rules::sum(a.cells, 1), rules::sum(a.bits, root.into()));
+    let (cell_limit, bit_limit) = (l.all_cells.into(), l.all_bits.into());
+    let rule = if rules::too_much(cell_limit, book.cells, cells, bit_limit, book.bits, bits) == 1 {
+        End::Refused { why: Reason::TooMuch, fine: a.reserve }
+    } else {
+        End::Sent(Amounts { cells, bits, ..a })
+    };
+    assert!(end_packing(&l, &book, &a, root) == Some(rule));
+}
+
+fn number(answer: Answer) -> u128 {
+    match answer {
+        Answer::Sent => 0,
+        Answer::Skipped => 1,
+        Answer::Failed(why) => why as u128,
+    }
+}
+
+/// Every field of the book, for an end that takes no more than the balance, as
+/// the theorem `attempt_sound` says of every attempt.
+#[kani::proof]
+fn finishing_is_the_rule() {
+    let (book, a) = (book(), amounts());
+    let ignore: bool = kani::any();
+    let (end, code, rule) = if kani::any() {
+        kani::assume(a.debit <= book.balance);
+        let rule = Book {
+            balance: rules::left(book.balance, a.debit),
+            fines: book.fines,
+            collected: rules::sum(book.collected, a.mine),
+            forwarding: rules::sum(book.forwarding, rules::sum(a.mine, a.rest)),
+            reserve: rules::sum(book.reserve, a.reserve),
+            cells: rules::sum(book.cells, a.cells),
+            bits: rules::sum(book.bits, a.bits),
+            skipped: book.skipped,
+        };
+        (End::Sent(a), 0, rule)
+    } else {
+        let fine = total();
+        kani::assume(fine <= book.balance);
+        let which: u8 = kani::any();
+        let (why, code) = match which {
+            0 => (Reason::Unpaid, 37),
+            1 => (Reason::TooBig, 40),
+            _ => (Reason::TooMuch, 47),
+        };
+        let rule = Book {
+            balance: rules::left(book.balance, fine),
+            fines: rules::sum(book.fines, fine),
+            skipped: rules::sum(book.skipped, ignore.into()),
+            ..book
+        };
+        (End::Refused { why, fine }, code, rule)
+    };
+    assert!(finish(&book, ignore, &end) == Some(rule));
+    assert!(number(answer(&end, ignore)) == rules::answer(code, ignore.into()));
+}
