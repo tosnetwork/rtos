@@ -332,7 +332,7 @@ pub trait TransactionExecutor {
             if need_delete {
                 log::debug!(target: "executor", "due payment {} have to delete", fee);
                 tr.total_fees_mut().add(acc_balance)?;
-                *acc = Account::default();
+                acc.delete();
                 acc_balance.other = Default::default();
                 Ok(TrStoragePhase::with_params(
                     storage_fees_collected,
@@ -745,7 +745,7 @@ pub trait TransactionExecutor {
         let visited_cells = vm.take_visited_cells();
         let (new_data, out_actions) = vm.get_committed_state().unzip();
         *acc = result_acc;
-        acc.add_storage_stat_hint(&visited_cells);
+        acc.add_storage_stat_hint(visited_cells);
         Ok((TrComputePhase::Vm(vm_phase), out_actions, new_data))
     }
 

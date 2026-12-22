@@ -18,9 +18,9 @@ use crate::{
     shard::{ShardIdent, ShardStateUnsplit},
     shard_accounts::DepthBalanceInfo,
     types::{AddSub, ChildCell, Coins, CurrencyCollection, Number5, VarUInteger7},
-    AccountId, AccountStorageStat, BuilderData, Cell, ConfigParams, Deserializable, GasConsumer,
-    GetRepresentationHash, HashmapType, IBitstring, Serializable, SliceData, StorageRoots, UInt256,
-    UsageTree, DICT_HASH_MIN_CELLS,
+    AccountId, AccountStorageStat, BuilderData, Cell, CellHashSet, ConfigParams, Deserializable,
+    GasConsumer, GetRepresentationHash, HashmapType, IBitstring, Serializable, SliceData,
+    StorageRoots, UInt256, UsageTree, DICT_HASH_MIN_CELLS,
 };
 use std::{collections::HashMap, fmt};
 
@@ -714,6 +714,10 @@ impl Serializable for AccountStuff {
 #[derive(Debug, Default, Clone)]
 pub struct Account {
     stuff: Option<AccountStuff>,
+    /// What was counted of the state of an account that is deleted. An account made
+    /// in its place in the same block is counted from there, as the reference does:
+    /// what is read of the old state decides what the proof of the block holds.
+    former: Option<Box<AccountStorageStat>>,
 }
 
 impl PartialEq for Account {
@@ -734,10 +738,10 @@ impl Eq for Account {}
 
 impl Account {
     pub const fn new() -> Self {
-        Account { stuff: None }
+        Account { stuff: None, former: None }
     }
     const fn with_stuff(stuff: AccountStuff) -> Self {
-        Self { stuff: Some(stuff) }
+        Self { stuff: Some(stuff), former: None }
     }
 
     pub fn active(
@@ -1037,6 +1041,21 @@ impl Account {
         }
     }
 
+    /// Deletes the account and keeps the count of its state for the rest of the block.
+    pub fn delete(&mut self) {
+        if let Some(stuff) = self.stuff.take() {
+            self.former = Some(Box::new(stuff.storage_stat));
+        }
+    }
+
+    /// Puts a new account in the place of one that does not exist, or no longer.
+    pub fn create(&mut self, mut made: Account) {
+        if let (Some(stuff), Some(former)) = (made.stuff_mut(), self.former.take()) {
+            stuff.storage_stat = former.inherited();
+        }
+        *self = made;
+    }
+
     /// Forgets what was counted of this state, so that all of it is new again.
     pub fn forget_storage_stat(&mut self) {
         if let Some(stuff) = self.stuff_mut() {
@@ -1055,10 +1074,7 @@ impl Account {
     }
 
     /// Seed the storage-stat hint from VM-loaded cells.
-    pub fn add_storage_stat_hint<S: std::hash::BuildHasher>(
-        &mut self,
-        loaded: &std::collections::HashSet<UInt256, S>,
-    ) {
+    pub fn add_storage_stat_hint(&mut self, loaded: CellHashSet) {
         if let Some(stuff) = self.stuff_mut() {
             stuff.storage_stat.add_hint(loaded);
         }

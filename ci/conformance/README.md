@@ -1357,6 +1357,11 @@ and raw input hashes are retained under
 `/datax/rtos-conformance/2026-11-15-collated-proof-selection`, rather than adding
 tracing paths to production code.
 
+Four of the eight records were captured anew when marks of loaded cells stopped
+outliving a transaction: those dictionary proofs are smaller now and equal to
+what the reference itself reads for the same transactions. The other four
+reproduced their earlier budgets, statuses and decisions. All choices are as before.
+
 ### Legacy collator size-limit fixtures
 
 `collator_size_limits_reference.py --cpp-build <pinned-TOS-Ninja-build> --out <empty-directory>`

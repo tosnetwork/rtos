@@ -362,7 +362,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                     if new_acc.is_active() {
                         new_acc.uninit_account();
                     }
-                    *account = new_acc;
+                    account.create(new_acc);
                 } else {
                     bad_state = true;
                 }
@@ -489,7 +489,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                 );
                 if AccStatusChange::Deleted == phase.status_change {
                     if acc_balance.is_zero()? || account.is_none() {
-                        *account = Account::default();
+                        account.delete();
                     } else {
                         // Extra currencies are not sent by mode 128, so a deletion
                         // request leaves the account uninitialized. It keeps its
@@ -538,13 +538,13 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
         }
         if account.is_uninit() && acc_balance.is_zero()? {
             log::debug!(target: "executor", "delete uninitialized account with zero balance");
-            *account = Account::default();
+            account.delete();
         } else if account.is_none() && !acc_balance.is_zero()? {
             // if !was_not_exist {
             //     fail!("cannot delete account with non-zero balance")
             // } else {
             log::debug!(target: "executor", "balance is not zero, so make uninit account");
-            *account = Account::uninit(account_address, acc_balance.clone(), 0, last_paid);
+            account.create(Account::uninit(account_address, acc_balance.clone(), 0, last_paid));
             // }
         } else {
             // A compute-phase early return has not normalized a historical
