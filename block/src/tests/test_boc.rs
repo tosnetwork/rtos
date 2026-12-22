@@ -1635,6 +1635,32 @@ fn stream_reader_ignores_the_reserved_header_flags() -> Result<()> {
 }
 
 #[test]
+fn legacy_indexed_headers_use_only_three_width_bits() -> Result<()> {
+    for tag in [BOC_INDEXED_TAG, BOC_INDEXED_CRC32_TAG] {
+        for high in 0u8..32 {
+            for width in [0, 1, 5, 6, 7] {
+                let mut bytes = tag.to_be_bytes().to_vec();
+                // One empty cell, implicit root, index ends at offset two.
+                bytes.extend_from_slice(&[(high << 3) | width, 1, 1, 1, 0, 2, 2, 0, 0]);
+                if tag == BOC_INDEXED_CRC32_TAG {
+                    bytes.extend_from_slice(&crc32_digest(&bytes).to_le_bytes());
+                }
+                if width == 1 {
+                    assert_eq!(stream_read(&bytes)?.roots, vec![Cell::default()]);
+                    if tag == BOC_INDEXED_CRC32_TAG {
+                        bytes[4] ^= 8;
+                        assert!(stream_read(&bytes).is_err());
+                    }
+                } else {
+                    assert!(stream_read(&bytes).is_err());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn stream_reader_requires_each_index_entry_to_end_its_cell() -> Result<()> {
     const INDEX: u8 = 0b1000_0000;
     stream_read(&three_cell_boc(1 | INDEX, 0, &[6, 9, 12], &THREE_CELLS))?;

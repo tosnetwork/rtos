@@ -22,6 +22,10 @@ mod decision_rule;
 mod parent_rule;
 #[path = "../../../block/src/quorum.rs"]
 mod quorum;
+#[path = "../../rules/settlement.rs"]
+#[rustfmt::skip]
+#[allow(unused_parens)]
+mod rules;
 #[path = "../../../executor/src/settlement.rs"]
 mod settlement;
 
