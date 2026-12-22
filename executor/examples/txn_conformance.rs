@@ -90,7 +90,8 @@ pub(crate) enum Outcome {
 /// both an error; a replay that takes refusals as evidence must not.
 #[derive(Debug)]
 pub(crate) enum Failure {
-    /// The account cannot pay for the import of the external message.
+    /// The external message is not taken into a block: it is outside the limits
+    /// or the account cannot pay for its import.
     NotImported,
     Other(String),
 }
@@ -175,7 +176,11 @@ pub(crate) fn execute_with_history(ctx: &Value, history: Option<StackItem>) -> R
                 let known = err.downcast_ref::<ExecutorError>();
                 return Ok(match known.and_then(ExecutorError::external_rejection_code) {
                     Some(code) => Outcome::Rejected(code),
-                    None if matches!(known, Some(ExecutorError::NoFundsToImportMsg)) => {
+                    None if matches!(
+                        known,
+                        Some(ExecutorError::NoFundsToImportMsg | ExecutorError::InvalidExtMessage)
+                    ) =>
+                    {
                         Outcome::Error(Failure::NotImported)
                     }
                     None => Outcome::Error(Failure::Other(err.to_string())),
