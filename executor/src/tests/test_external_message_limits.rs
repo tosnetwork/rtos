@@ -573,3 +573,64 @@ fn totals_that_were_never_counted_end_with_the_account() {
     plain.finalize_storage_stat(16, 26).unwrap();
     assert_eq!(account.storage_info().unwrap().used(), plain.storage_info().unwrap().used());
 }
+
+/// The storage debt of an account that is deleted stays for the rest of the block
+/// and is collected from what comes in. After each plan: what is left and owed.
+#[test]
+fn the_debt_of_a_deleted_account_is_collected_in_the_block() {
+    let mut state = StateInit::default();
+    state.set_code(rtos_assembler::compile_code_to_cell("ACCEPT").unwrap());
+    let address = MsgAddressInt::with_standart(None, 0, state.hash().unwrap().into()).unwrap();
+    let tos = 1_000_000_000u64;
+    let steps = |plan: &str, debt: u64| {
+        let mut account = Account::active(
+            address.clone(),
+            CurrencyCollection::default(),
+            0,
+            // Paid up to this block, so that no rent adds to the debt.
+            at_block().block_unixtime,
+            state.clone(),
+            26,
+        )
+        .unwrap();
+        account.set_due_payment(Some(debt.into()));
+        account.finalize_storage_stat(16, 26).unwrap();
+        for (sent, step) in (0..).zip(plan.chars()) {
+            let mut header = InternalMessageHeader::with_addresses(
+                MsgAddressInt::with_standart(None, 0, UInt256::from([7; 32]).into()).unwrap(),
+                address.clone(),
+                CurrencyCollection::with_coins(if step == 't' { 1000 } else { 5000 * tos }),
+            );
+            header.bounce = false;
+            let mut message = Message::with_int_header(header);
+            if step == 'D' {
+                message.set_state_init(state.clone());
+            }
+            let mut params = at_block();
+            params.last_tr_lt += 1000 * sent;
+            OrdinaryTransactionExecutor::new(config(None, Some(16)))
+                .execute_with_params(Some(message.serialize().unwrap()), &mut account, params)
+                .unwrap();
+            account.finalize_storage_stat(16, 26).unwrap();
+        }
+        account
+    };
+    // Frozen, deleted, and still owing what the two messages did not cover.
+    let debt = 900 * tos;
+    let gone = steps("tt", debt);
+    assert_eq!(gone.status(), AccountStatus::AccStateNonexist);
+    assert_eq!(gone.due_payment().map(|due| due.as_u128()), Some(u128::from(debt) - 2000));
+    let more = steps("ttt", debt);
+    assert_eq!(more.status(), AccountStatus::AccStateNonexist);
+    assert_eq!(more.due_payment().map(|due| due.as_u128()), Some(u128::from(debt) - 3000));
+
+    let back = steps("ttT", debt);
+    assert_eq!(back.status(), AccountStatus::AccStateUninit);
+    assert_eq!(back.balance().unwrap().coins.as_u128(), u128::from(4100 * tos + 2000));
+    assert_eq!(back.due_payment(), None);
+
+    let made = steps("ttD", debt);
+    assert_eq!(made.status(), AccountStatus::AccStateActive);
+    assert!(made.balance().unwrap().coins.as_u128() <= u128::from(4100 * tos + 2000));
+    assert_eq!(made.due_payment(), None);
+}

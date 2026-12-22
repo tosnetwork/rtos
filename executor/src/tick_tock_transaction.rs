@@ -201,7 +201,7 @@ impl TransactionExecutor for TickTockTransactionExecutor {
             }
         }
         if account.is_uninit() && acc_balance.is_zero()? {
-            *account = Account::default();
+            account.delete();
         }
         account.set_balance(acc_balance);
         tr.set_end_status(account.status());

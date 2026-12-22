@@ -718,6 +718,9 @@ pub struct Account {
     /// in its place in the same block is counted from there, as the reference does:
     /// what is read of the old state decides what the proof of the block holds.
     former: Option<Box<AccountStorageStat>>,
+    /// The storage debt while there is no account. The reference keeps it for the
+    /// rest of the block and collects it when value comes in.
+    debt: Option<Coins>,
 }
 
 impl PartialEq for Account {
@@ -738,10 +741,10 @@ impl Eq for Account {}
 
 impl Account {
     pub const fn new() -> Self {
-        Account { stuff: None, former: None }
+        Account { stuff: None, former: None, debt: None }
     }
     const fn with_stuff(stuff: AccountStuff) -> Self {
-        Self { stuff: Some(stuff), former: None }
+        Self { stuff: Some(stuff), former: None, debt: None }
     }
 
     pub fn active(
@@ -1041,17 +1044,24 @@ impl Account {
         }
     }
 
-    /// Deletes the account and keeps the count of its state for the rest of the block.
+    /// Deletes the account and keeps the count of its state and its storage debt
+    /// for the rest of the block.
     pub fn delete(&mut self) {
         if let Some(stuff) = self.stuff.take() {
+            self.debt = stuff.storage_info.due_payment;
             self.former = Some(Box::new(stuff.storage_stat));
         }
     }
 
     /// Puts a new account in the place of one that does not exist, or no longer.
     pub fn create(&mut self, mut made: Account) {
-        if let (Some(stuff), Some(former)) = (made.stuff_mut(), self.former.take()) {
-            stuff.storage_stat = former.inherited();
+        if let Some(stuff) = made.stuff_mut() {
+            if let Some(former) = self.former.take() {
+                stuff.storage_stat = former.inherited();
+            }
+            if self.stuff.is_none() {
+                stuff.storage_info.due_payment = self.debt.take();
+            }
         }
         *self = made;
     }
@@ -1263,9 +1273,12 @@ impl Account {
         }
     }
 
-    /// getting due payment
+    /// The storage debt, also of an account that was deleted in this block.
     pub fn due_payment(&self) -> Option<&Coins> {
-        self.stuff().and_then(|s| s.storage_info.due_payment.as_ref())
+        match self.stuff() {
+            Some(stuff) => stuff.storage_info.due_payment.as_ref(),
+            None => self.debt.as_ref(),
+        }
     }
 
     /// setting due payment
@@ -1273,7 +1286,7 @@ impl Account {
         if let Some(stuff) = self.stuff_mut() {
             stuff.storage_info.due_payment = due_payment
         } else {
-            debug_assert!(due_payment.is_none(), "Account is None, but due payment is not None");
+            self.debt = due_payment
         }
     }
 

@@ -332,6 +332,7 @@ pub trait TransactionExecutor {
             if need_delete {
                 log::debug!(target: "executor", "due payment {} have to delete", fee);
                 tr.total_fees_mut().add(acc_balance)?;
+                acc.set_due_payment(Some(fee));
                 acc.delete();
                 acc_balance.other = Default::default();
                 Ok(TrStoragePhase::with_params(
