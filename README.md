@@ -1,5 +1,9 @@
 # RTOS
 
+[![Pull request CI](https://github.com/tosnetwork/rtos/actions/workflows/ci.yml/badge.svg?event=pull_request)](https://github.com/tosnetwork/rtos/actions/workflows/ci.yml?query=event%3Apull_request)
+[![Conformance on main](https://github.com/tosnetwork/rtos/actions/workflows/conformance.yml/badge.svg?branch=main&event=push)](https://github.com/tosnetwork/rtos/actions/workflows/conformance.yml?query=branch%3Amain+event%3Apush)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+
 RTOS is a Rust implementation of a [TOS](https://github.com/tosnetwork/tos)
 full node and validator. It synchronizes the masterchain and workchains,
 executes TVM contracts, verifies blocks and finality proofs, and serves
