@@ -139,23 +139,28 @@ fn test_loaded_cells_do_not_outlive_a_transaction() {
 #[test]
 fn test_the_count_of_a_root_is_read() {
     let data = node(0x55, &[leaf(0xCC)]);
-    let code = |tag| node(tag, &[data.clone()]);
+    // Enough else in the dictionary that no other lookup comes by the count of the data.
+    let many = (1..=64).fold(leaf(0), |below, tag| node(tag, &[below]));
+    let code = |tag| node(tag, &[data.clone(), many.clone()]);
     let mut full = AccountStorageStat::default();
-    full.replace_roots([code(1), data.clone()].as_slice().into()).unwrap();
+    full.replace_roots([code(101), data.clone()].as_slice().into()).unwrap();
     let dictionary = full.calc_dict().unwrap().cloned().unwrap();
-    let usage = UsageTree::with_params(dictionary.clone(), true);
-    let mut stat = over(&[code(1), data.clone()], usage.root_cell(), &full);
-    // As an earlier change of the block leaves it: met below the code, count unknown.
-    stat.cache.insert(
-        data.repr_hash().clone(),
-        StorageStatCellInfo { ref_count: None, max_merkle_depth: 0, ref_count_diff: 0 },
-    );
-    stat.add_hint([code(1).repr_hash().clone()].into_iter().collect());
-    stat.replace_roots([code(2), data.clone()].as_slice().into()).unwrap();
-    assert_eq!(stat.total_cells(), full.total_cells());
-    let proof = MerkleProof::create_by_usage_tree(&dictionary, &usage).unwrap();
-    let proof = StorageStatDict::with_hashmap(Some(proof.proof.virtualize(1)));
-    assert!(proof.get(data.repr_hash()).is_ok());
+    // A state that is given up is no exception.
+    for next in [vec![code(102), data.clone()], vec![]] {
+        let usage = UsageTree::with_params(dictionary.clone(), true);
+        let mut stat = over(&[code(101), data.clone()], usage.root_cell(), &full);
+        // As an earlier change of the block leaves it: met below the code, count unknown.
+        stat.cache.insert(
+            data.repr_hash().clone(),
+            StorageStatCellInfo { ref_count: None, max_merkle_depth: 0, ref_count_diff: 0 },
+        );
+        stat.add_hint([code(101).repr_hash().clone()].into_iter().collect());
+        stat.replace_roots(next.as_slice().into()).unwrap();
+        assert_eq!(stat.total_cells(), if next.is_empty() { 0 } else { full.total_cells() });
+        let proof = MerkleProof::create_by_usage_tree(&dictionary, &usage).unwrap();
+        let proof = StorageStatDict::with_hashmap(Some(proof.proof.virtualize(1)));
+        assert!(proof.get(data.repr_hash()).is_ok());
+    }
 }
 
 // A subtree that is full in the new state but pruned in the old (collated-data) proof — both in the

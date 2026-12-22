@@ -118,7 +118,8 @@ pub struct AccountStorageStat {
     // `add_hint(vm_loaded_cells)` (called before the recalc) keeps the loaded cells. The next
     // `replace_roots` takes them; if the roots change, it walks the OLD roots, recursing only into
     // VM-loaded cells, for the hint of this one diff. Until then nothing is marked: a mark that
-    // outlived a transaction without a change would hide a read that the reference makes. In `add_cell` a hinted cell that misses both cache and dict is pre-existing → inserted
+    // outlived a transaction without a change would hide a read that the reference makes.
+    // In `add_cell` a hinted cell that misses both cache and dict is pre-existing → inserted
     // with `ref_count = None`, not recursed, totals untouched; `remove_cell` keeps it `None`.
     //
     // Such a cell never changed refcount (else its dict path wouldn't be pruned), so its net diff
@@ -463,6 +464,14 @@ impl AccountStorageStat {
     fn replace_roots_within(&mut self, roots: StorageRoots, most: Option<u8>) -> Result<bool> {
         // valid for this one diff only (see the `loaded` field)
         let loaded = self.loaded.take();
+        // hint applies only with a (proof) dict; empty dict → rebuilt from scratch, count everything.
+        // The reference reads the counts of the old roots also for a state that is given up.
+        let hint = match loaded {
+            Some(loaded) if roots != self.roots && !loaded.is_empty() && !self.dict.is_empty() => {
+                self.hint(&loaded)
+            }
+            _ => Default::default(),
+        };
         if roots.is_empty() {
             self.dict = StorageStatDict::new();
             self.roots.clear();
@@ -487,11 +496,6 @@ impl AccountStorageStat {
         }
 
         self.dict_updated = false;
-        // hint applies only with a (proof) dict; empty dict → rebuilt from scratch, count everything
-        let hint = match loaded {
-            Some(loaded) if !loaded.is_empty() && !self.dict.is_empty() => self.hint(&loaded),
-            _ => Default::default(),
-        };
         // Each root contributes a reference, even when code and data are identical.
         // Match occurrences one at a time: set membership loses multiplicity and
         // leaves incorrect refcounts in the committed storage dictionary.
