@@ -8,6 +8,8 @@ use crate::{
 
 #[cfg(test)]
 thread_local! {
+    // 0..=4 stop at a layout, 5 before finish, 6 force legacy,
+    // 7 simulate an encoder rejecting every proposed layout.
     pub(super) static STOP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub(super) static LAYOUT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
@@ -117,6 +119,10 @@ pub(super) fn apply(
                 let header = trial.int_header_mut()?;
                 header.value.coins = Coins::try_from(amounts.net).ok()?;
                 header.fwd_fee = Coins::try_from(amounts.rest).ok()?;
+                #[cfg(test)]
+                if STOP.get() == Some(7) {
+                    continue;
+                }
                 let Ok((root, _, _)) = trial.serialize_with_params(Some(body_ref), Some(init_ref))
                 else {
                     continue;

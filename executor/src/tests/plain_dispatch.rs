@@ -382,3 +382,61 @@ fn check_outer_loop_and_rollback() {
         assert_eq!(run(None), run(Some(6)));
     }
 }
+
+#[test]
+fn state_init_and_shared_body_retries() {
+    use rtos_block::BuilderData;
+    let src = MsgAddressInt::with_standart(None, -1, [0; 32].into()).unwrap();
+    let dst = MsgAddressInt::with_standart(None, 0, [1; 32].into()).unwrap();
+    let mut cfg = common::custom_config(Some(17), None);
+    cfg.send_fixture(8192, 1 << 21, 8192, 6553600000);
+    for (bits, refs, expected) in [(316, 0, 3), (580, 3, 4)] {
+        let mut header = InternalMessageHeader::with_addresses(
+            src.clone(),
+            dst.clone(),
+            CurrencyCollection::with_coins(100_000_000),
+        );
+        header.ihr_disabled = true;
+        let mut msg = Message::with_int_header(header);
+        let shared = Cell::default();
+        msg.set_state_init(StateInit {
+            code: Some(shared.clone()),
+            data: Some(shared.clone()),
+            ..Default::default()
+        });
+        let mut body = BuilderData::new();
+        body.append_raw(&[0; 73], bits).unwrap();
+        for _ in 0..refs {
+            body.checked_append_reference(shared.clone()).unwrap();
+        }
+        msg.set_body(SliceData::load_cell(body.into_cell().unwrap()).unwrap());
+        let input = State {
+            phase: TrActionPhase { tot_actions: 1, ..Default::default() },
+            balance: CurrencyCollection::with_coins(300_000_000),
+            incoming: CurrencyCollection::with_coins(99),
+            msg,
+            deleted: false,
+            reserve: Coins::zero(),
+        };
+        for mode in 0..4 {
+            let mut old = input.clone();
+            plain_send::STOP.set(Some(6));
+            let want = original(&mut old, mode, &cfg, &src).unwrap();
+            plain_send::STOP.set(None);
+            for stop in [None, Some(expected), Some(5), Some(7)] {
+                let mut routed = input.clone();
+                plain_send::STOP.set(stop);
+                plain_send::LAYOUT.set(None);
+                let got = original(&mut routed, mode, &cfg, &src).unwrap();
+                plain_send::STOP.set(None);
+                assert_eq!(
+                    plain_send::LAYOUT.get(),
+                    if stop.is_some() { None } else { Some(expected) }
+                );
+                assert_eq!(got, want);
+                assert_eq!(routed, old);
+                assert_eq!(routed.msg.serialize().unwrap(), old.msg.serialize().unwrap());
+            }
+        }
+    }
+}

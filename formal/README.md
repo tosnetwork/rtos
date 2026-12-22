@@ -108,3 +108,9 @@ harness native_field_identity checks the production field projections
 against arbitrary accessor results. It assumes the native accessors
 and their receivers are correct. The tests exercise writeback, retries
 and fallback before commit. They do not prove these for arbitrary cells.
+
+The additional StateInit cases share a cell between code, data and body
+references. They reach the fourth and fifth layouts under all four modes
+and force the trial encoder to refuse every layout before fallback. The
+latter is an injected condition, without claiming that every layout can
+fail for a well-formed message.
