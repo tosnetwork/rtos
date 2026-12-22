@@ -389,10 +389,12 @@ impl MsgAddressInt {
         let account_id = account_id.into();
         if workchain_id < MASTERCHAIN_ID {
             fail!("Wrong workchain id {}", workchain_id)
-        } else if workchain_id > 255 || account_id.remaining_bits() != 256 {
-            MsgAddressInt::with_variant(None, workchain_id, account_id)
-        } else {
-            MsgAddressInt::with_standart(None, workchain_id as i8, account_id)
+        }
+        match i8::try_from(workchain_id) {
+            Ok(short) if account_id.remaining_bits() == 256 => {
+                MsgAddressInt::with_standart(None, short, account_id)
+            }
+            _ => MsgAddressInt::with_variant(None, workchain_id, account_id),
         }
     }
     pub fn with_variant(

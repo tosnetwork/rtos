@@ -702,3 +702,30 @@ fn test_non_usage_update() {
     account.calc_storage_stat_dict(DICT_HASH_MIN_CELLS).unwrap();
     assert_eq!(visited, usage_tree.build_visited_set());
 }
+
+#[test]
+fn a_proof_met_again_nests_as_deep() {
+    let nest = |proof: Cell| {
+        MerkleProof { hash: proof.repr_hash().clone(), depth: proof.repr_depth(), proof }
+            .serialize()
+            .unwrap()
+    };
+    let two = nest(nest(Cell::default()));
+    let mut root = BuilderData::new();
+    root.checked_append_reference(two.clone()).unwrap();
+    root.checked_append_reference(nest(two)).unwrap();
+    let root = root.into_cell().unwrap();
+
+    let mut calc = StorageUsageCalc::with_limits(0, 0);
+    assert_eq!(calc.append_cell(&root, true, &mut 0).unwrap(), 3);
+    assert_eq!((calc.cells(), calc.max_merkle_depth()), (5, 3));
+    // Adding it all again counts nothing and forgets nothing.
+    assert_eq!(calc.append_cell(&root, true, &mut 0).unwrap(), 3);
+    assert_eq!(calc.append_cell_no_root_gas(&root, true, &mut 0).unwrap(), 3);
+    assert_eq!((calc.cells(), calc.max_merkle_depth()), (5, 3));
+
+    let mut calc = StorageUsageCalc::with_limits(0, 0);
+    assert_eq!(calc.append_cell_no_root_gas(&root, true, &mut 0).unwrap(), 3);
+    assert_eq!(calc.append_cell(&root, true, &mut 0).unwrap(), 3);
+    assert_eq!(calc.cells(), 5);
+}
