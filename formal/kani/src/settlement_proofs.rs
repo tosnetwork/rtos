@@ -27,12 +27,27 @@ static DIVIDED: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU6
 
 /// Stands for the one division: any quotient, with what it was asked for.
 fn any_quotient(funds: u128, each: u128) -> Option<u64> {
-    assert!(each != 0 && funds >> 64 == 0 && each >> 64 == 0);
+    // Inside what `affordable_is_the_whole_share` covers.
+    assert!(each != 0 && each < 1 << 30 && funds < each << 13);
     let quotient = kani::any();
     for (slot, x) in DIVIDED.iter().zip([funds as u64, each as u64, quotient]) {
         slot.store(x, Relaxed);
     }
     Some(quotient)
+}
+
+/// The division itself, stated without one: `funds` is `share` times `each` and a
+/// rest below `each`. A cell price is below 2^30 before it is asked for, and a
+/// share that would reach the limit is never asked for.
+#[kani::proof]
+#[kani::solver(kissat)]
+fn affordable_is_the_whole_share() {
+    let (share, each, rest): (u64, u64, u64) = (kani::any(), kani::any(), kani::any());
+    kani::assume(each < 1 << 30 && rest < each && share < 1 << 13);
+    let funds = share * each + rest;
+    let got = affordable(funds.into(), each.into()).unwrap_or(u64::MAX);
+    assert!(got < 1 << 13);
+    assert!(got * each <= funds && funds - got * each < each);
 }
 
 /// The rule for every share, with the share asked for the right funds and price
@@ -149,23 +164,35 @@ fn limits() -> Limits {
     l
 }
 
+/// What the last trial was asked for, and what it answered.
+static TRIAL: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+
+/// Amounts that do not depend on one another, in both halves of their width.
+fn trial_made() -> Trial {
+    let x = |i: usize| u128::from(TRIAL[i].load(Relaxed));
+    let [debit, net, mine, rest, fine] = [3, 4, 5, 6, 7].map(|i| x(i) << 64 | (x(i) ^ 1));
+    if x(8) & 1 == 0 {
+        Trial::Sent { debit, net, mine, rest, reserve: fine }
+    } else {
+        Trial::Refused { why: Refusal::Unpaid, fine }
+    }
+}
+
 /// Stands for `settle`: any trial of a message that was read whole, for bits in
 /// range. `settle_joins_the_pieces` is about the real one.
 fn any_trial(_: &Prices, _: &Request, allowed: u64, cells: u64, bits: u64) -> Option<Trial> {
     assert!(cells <= allowed && bits <= MAX_BITS);
-    let [debit, net, mine, rest, fine] =
-        [cells, bits, cells ^ 1, bits ^ 1, cells ^ bits].map(u128::from);
-    Some(if cells & 1 == 0 {
-        Trial::Sent { debit, net, mine, rest, reserve: fine }
-    } else {
-        Trial::Refused { why: Refusal::Unpaid, fine }
-    })
+    for (i, slot) in TRIAL.iter().enumerate() {
+        slot.store([allowed, cells, bits].get(i).copied().unwrap_or_else(kani::any), Relaxed);
+    }
+    Some(trial_made())
 }
 
 /// The size of a message is judged first; one that passes is settled, whatever
 /// was counted.
 #[kani::proof]
 #[kani::stub(crate::settlement::settle, any_trial)]
+#[kani::unwind(10)]
 fn reading_ends_by_the_rule() {
     let (p, r) = in_range_inputs();
     let l = limits();
@@ -180,12 +207,13 @@ fn reading_ends_by_the_rule() {
         let fine = rules::fine(look_price(&p).into(), allowed.into(), cells);
         Reading::Refused { why: Reason::TooBig, fine }
     } else {
-        match any_trial(&p, &r, allowed, seen.cells, seen.bits) {
-            Some(Trial::Sent { debit, net, mine, rest, reserve }) => {
+        let [upto, asked_cells, asked_bits] = [0, 1, 2].map(|i| TRIAL[i].load(Relaxed));
+        assert!(upto == allowed && asked_cells == seen.cells && asked_bits == seen.bits);
+        match trial_made() {
+            Trial::Sent { debit, net, mine, rest, reserve } => {
                 Reading::ToPack(Amounts { debit, net, mine, rest, reserve, cells, bits })
             }
-            Some(Trial::Refused { fine, .. }) => Reading::Refused { why: Reason::Unpaid, fine },
-            None => return,
+            Trial::Refused { fine, .. } => Reading::Refused { why: Reason::Unpaid, fine },
         }
     };
     assert!(got == Some(rule));

@@ -81,8 +81,8 @@ pub fn allowance(p: &Prices, r: &Request) -> u64 {
     }
 }
 
-/// The cells that `funds` pay for at `each`, which is not zero. On its own
-/// because the checker does not follow a division of this width.
+/// The cells that `funds` pay for at `each`, which is not zero. On its own, so
+/// that the checker proves the division apart from its use.
 pub(crate) fn affordable(funds: u128, each: u128) -> Option<u64> {
     u64::try_from(funds.checked_div(each)?).ok()
 }

@@ -41,7 +41,7 @@ CI compares them.
 | Two votes of a slot are refused exactly when they conflict, in either order; a slot takes one proposal | every kind and every 32-byte hash |
 | A parent is taken for ready only when it is, and whenever it is; a rejection is final | every set of certificates over five slots |
 | The settlement of a plain send: the cells its funds let it read, the fee and its first part, and what is debited, sent and fined | every price and amount in `in_range` |
-| An attempt of a send: its size is judged before its price, all messages stay below the total limits, and the running amounts change once | as above, any size, and running totals below 2^126 |
+| An attempt of a send: its size is judged before its price, all messages stay at or below the total limits, and the running amounts change once | as above, any size, and running totals below 2^126 |
 
 The parent proof assumes what the protocol proof establishes: a slot certifies one candidate, and
 a finalized slot is not skipped. `two_parents_can_be_ready` shows that a slot can have two ready
@@ -50,8 +50,8 @@ parents, so a node must not insist on the highest one.
 The settlement is proved piece by piece against the definitions the reference repository proves
 equal to its transfer rules (`settle_is_send`, `attempt_is_send`). Lean prints those definitions into
 `rules/settlement.rs`, and each piece is compared with the printed rule; the printer itself is not
-proved. The one division, `affordable`, is replaced in the proof by any quotient of the right two numbers, so its
-body is held to the rule by the table only.
+proved. The one division, `affordable`, is replaced there by any quotient of the right two numbers, and
+`affordable_is_the_whole_share` proves it on its own.
 
 ## What is not checked
 
