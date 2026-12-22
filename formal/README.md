@@ -9,11 +9,17 @@ and any schedule. This directory ties this node to that proof.
 - `vectors/` are the tables the proved definitions print, copied unchanged from the reference
   repository. The unit tests of the signing journal and of the quorum replay every line, and the
   reference node's tests replay the same files, so both nodes answer to one rule.
+- `vectors/fees.txt` is what the proved transfer rules charge for messages, gas and rent at 982
+  combinations of prices, sizes and amounts. `block/src/tests/test_fee_table.rs` holds the functions
+  this node charges by to every row.
 - `transfer/` holds 43 transfers and their results, copied unchanged from the reference
-  repository at the commit in `transfer/SOURCE`; CI compares them. The results are what proved, money-conserving rules compute, and the hashes are those
+  repository. The results are what proved, money-conserving rules compute, and the hashes are those
   of the reference node. `executor/examples/txn_execute.rs` runs every case on this node, each step
   on its own earlier output, and must arrive at the same transactions and accounts. The field by
   field comparison of the rules and both nodes is `formal/transfer/replay.py` there.
+
+`SOURCE` names the commit of the reference repository that `vectors/` and `transfer/` are copied from;
+CI compares them.
 
 ## Run
 
