@@ -56,6 +56,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config clang cmake libssl-dev libzstd-dev build-essential
 
+      - name: Compare the cases with the reference repository
+        run: |
+          commit="$(cat formal/transfer/SOURCE)"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          for file in cases.json results.json; do
+            curl -fsSL --retry 5 "https://raw.githubusercontent.com/tosnetwork/tos/$commit/formal/transfer/$file" | cmp - "formal/transfer/$file"
+          done
+
       - name: Run the proved transfers on this node
         run: |
           set -o pipefail

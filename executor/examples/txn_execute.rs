@@ -26,7 +26,10 @@ fn execute(line: &str) -> Result<Value> {
             "shard_account_hash": format!("{:X}", shard_account.repr_hash()),
         }),
         txn::Outcome::Rejected(code) => json!({"outcome": "rejected", "vm_exit_code": code}),
-        txn::Outcome::Error => json!({"outcome": "error"}),
+        txn::Outcome::Error(txn::Failure::NotImported) => json!({"outcome": "not_imported"}),
+        txn::Outcome::Error(txn::Failure::Other(reason)) => {
+            json!({"outcome": "error", "reason": reason})
+        }
     })
 }
 
@@ -77,8 +80,8 @@ mod tests {
         let results: HashMap<String, Vec<Value>> =
             serde_json::from_str(include_str!("../../formal/transfer/results.json")).unwrap();
         let cases = document["cases"].as_array().unwrap();
-        assert_eq!((cases.len(), results.len()), (38, 38));
-        let mut transactions = 0;
+        assert_eq!((cases.len(), results.len()), (43, 43));
+        let (mut transactions, mut refusals) = (0, 0);
         for case in cases {
             let id = case["id"].as_str().unwrap();
             let mut accounts = case["accounts"].clone();
@@ -94,15 +97,22 @@ mod tests {
                     "rand_seed": "2a".repeat(32),
                 });
                 let result = execute(&context.to_string()).unwrap();
-                transactions += 1;
                 if expected["outcome"] == "refused" {
-                    // A message refused before the contract ran is reported as an error.
-                    let early = id.starts_with("sender-too-poor/");
-                    let outcome = if early { "error" } else { "rejected" };
-                    assert_eq!(result["outcome"], outcome, "{id} step {step}");
+                    // A refusal counts only with its recorded reason.
+                    let refusal = match case["observed"][step]["phases"].as_str().unwrap() {
+                        "refused import" => json!({"outcome": "not_imported"}),
+                        exit => json!({
+                            "outcome": "rejected",
+                            "vm_exit_code":
+                                exit.strip_prefix("refused ").unwrap().parse::<i32>().unwrap(),
+                        }),
+                    };
+                    assert_eq!(result, refusal, "{id} step {step}");
+                    refusals += 1;
                     continue;
                 }
-                assert_eq!(result["outcome"], "accepted", "{id} step {step}");
+                assert_eq!(result["outcome"], "accepted", "{id} step {step}: {result}");
+                transactions += 1;
                 for hash in HASHES {
                     assert!(expected[hash].is_string(), "{id} step {step} {hash}");
                     assert_eq!(result[hash], expected[hash], "{id} step {step} {hash}");
@@ -112,6 +122,6 @@ mod tests {
             }
             assert!(message.is_none(), "{id} does not settle");
         }
-        assert_eq!(transactions, 70);
+        assert_eq!((transactions, refusals), (73, 6));
     }
 }

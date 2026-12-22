@@ -158,7 +158,7 @@ fn effects(outcome: &txn::Outcome) -> Value {
             "shard_account_hash": format!("{:X}", shard_account.repr_hash()),
         }),
         txn::Outcome::Rejected(code) => json!({"outcome": "rejected", "vm_exit_code": code}),
-        txn::Outcome::Error => json!({"outcome": "error"}),
+        txn::Outcome::Error(_) => json!({"outcome": "error"}),
     }
 }
 
@@ -762,7 +762,9 @@ fn serve() -> Result<()> {
             cases.iter().find(|case| case.0 == id).ok_or_else(|| anyhow!("no case {id}"))?;
         match txn::execute_context(&blobs.expand(context)?)? {
             txn::Outcome::Accepted { shard_account, .. } => Ok(shard_account),
-            txn::Outcome::Rejected(_) | txn::Outcome::Error => bail!("case {id} is not accepted"),
+            txn::Outcome::Rejected(_) | txn::Outcome::Error(_) => {
+                bail!("case {id} is not accepted")
+            }
         }
     };
     let late_lt = wlt.checked_add(1_000_000).ok_or_else(|| anyhow!("lt overflow"))?;
@@ -967,7 +969,7 @@ fn serve() -> Result<()> {
             txn::Outcome::Rejected(code) => {
                 json!({"kind": "rejected", "compute": format!("exit{code}")})
             }
-            txn::Outcome::Error => json!({"kind": "error"}),
+            txn::Outcome::Error(_) => json!({"kind": "error"}),
         };
         let entry = variants.entry(combination(&described)).or_insert(0);
         *entry = entry.checked_add(1).ok_or_else(|| anyhow!("counter overflow"))?;

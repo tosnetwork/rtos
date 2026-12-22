@@ -83,7 +83,16 @@ fn stack_value(cell: Cell, depth: usize, budget: &mut usize) -> Result<StackItem
 pub(crate) enum Outcome {
     Accepted { transaction: Cell, shard_account: Cell, account_hash: UInt256 },
     Rejected(i32),
-    Error,
+    Error(Failure),
+}
+
+/// Why there is no transaction and no exit code. The conformance protocol calls
+/// both an error; a replay that takes refusals as evidence must not.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    /// The account cannot pay for the import of the external message.
+    NotImported,
+    Other(String),
 }
 
 pub(crate) fn execute_context(ctx: &Value) -> Result<Outcome> {
@@ -136,7 +145,7 @@ pub(crate) fn execute_with_history(ctx: &Value, history: Option<StackItem>) -> R
     // configuration failure as a transaction setup error.
     let config = match BlockchainConfig::with_config(config) {
         Ok(config) => config,
-        Err(_) => return Ok(Outcome::Error),
+        Err(err) => return Ok(Outcome::Error(Failure::Other(err.to_string()))),
     };
     let threshold = config.size_limits_config().acc_state_cells_for_storage_dict;
     let version = config.block_version();
@@ -163,15 +172,14 @@ pub(crate) fn execute_with_history(ctx: &Value, history: Option<StackItem>) -> R
         let mut tx = match result {
             Ok(tx) => tx,
             Err(err) => {
-                return Ok(
-                    match err
-                        .downcast_ref::<ExecutorError>()
-                        .and_then(ExecutorError::external_rejection_code)
-                    {
-                        Some(code) => Outcome::Rejected(code),
-                        _ => Outcome::Error,
-                    },
-                )
+                let known = err.downcast_ref::<ExecutorError>();
+                return Ok(match known.and_then(ExecutorError::external_rejection_code) {
+                    Some(code) => Outcome::Rejected(code),
+                    None if matches!(known, Some(ExecutorError::NoFundsToImportMsg)) => {
+                        Outcome::Error(Failure::NotImported)
+                    }
+                    None => Outcome::Error(Failure::Other(err.to_string())),
+                });
             }
         };
         account.finalize_storage_stat(version, threshold)?;
@@ -186,7 +194,7 @@ pub(crate) fn execute_with_history(ctx: &Value, history: Option<StackItem>) -> R
         let account_hash = shard.account_hash().clone();
         Ok(Outcome::Accepted { transaction: tx, shard_account: shard.serialize()?, account_hash })
     };
-    Ok(execute().unwrap_or(Outcome::Error))
+    Ok(execute().unwrap_or_else(|err| Outcome::Error(Failure::Other(err.to_string()))))
 }
 
 fn run_txn(ctx: &Value) -> Result<Value> {
@@ -197,7 +205,7 @@ fn run_txn(ctx: &Value) -> Result<Value> {
             "shard_account_hash":format!("{:X}",shard_account.repr_hash()),
         }),
         Outcome::Rejected(code) => json!({"outcome":"rejected", "vm_exit_code":code}),
-        Outcome::Error => json!({"outcome":"error"}),
+        Outcome::Error(_) => json!({"outcome":"error"}),
     })
 }
 

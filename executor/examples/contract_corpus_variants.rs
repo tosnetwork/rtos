@@ -127,7 +127,7 @@ fn effects(outcome: &txn::Outcome) -> Value {
             "shard_account_hash": format!("{:X}", shard_account.repr_hash()),
         }),
         txn::Outcome::Rejected(code) => json!({"outcome": "rejected", "vm_exit_code": code}),
-        txn::Outcome::Error => json!({"outcome": "error"}),
+        txn::Outcome::Error(_) => json!({"outcome": "error"}),
     }
 }
 
@@ -461,7 +461,7 @@ fn accepted(outcome: &txn::Outcome, what: &str) -> Result<(Transaction, Cell)> {
             Ok((Transaction::construct_from_cell(transaction.clone())?, shard_account.clone()))
         }
         txn::Outcome::Rejected(code) => bail!("{what} was rejected with exit {code}"),
-        txn::Outcome::Error => bail!("{what} failed"),
+        txn::Outcome::Error(_) => bail!("{what} failed"),
     }
 }
 
@@ -1171,7 +1171,7 @@ fn serve() -> Result<()> {
             txn::Outcome::Rejected(code) => {
                 json!({"kind": "rejected", "compute": format!("exit{code}")})
             }
-            txn::Outcome::Error => json!({"kind": "error"}),
+            txn::Outcome::Error(_) => json!({"kind": "error"}),
         };
         let entry = variants.entry(combination(&described)).or_insert(0);
         *entry = entry.checked_add(1).ok_or_else(|| anyhow!("counter overflow"))?;
