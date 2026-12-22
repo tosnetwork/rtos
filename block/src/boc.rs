@@ -1647,6 +1647,7 @@ impl<'a> BocReader<'a> {
 
             let cell =
                 Cell::from_boc_draft(draft, refs, Some(self.max_depth), self.arena.as_ref())?;
+            Self::check_merkle_children(&cell, None)?;
             if !self.push_cell(cell, &mut done_cells) {
                 interrupted = true;
                 break;
@@ -1876,6 +1877,7 @@ impl<'a> BocReader<'a> {
                 Some(self.max_depth),
                 self.arena.clone(),
             )?;
+            Self::check_merkle_children(&cell, None)?;
             if !self.push_cell(cell, &mut cells) {
                 interrupted = true;
                 break;
@@ -2216,6 +2218,40 @@ impl<'a> BocReader<'a> {
         Ok((raw, children))
     }
 
+    // Merkle payloads bind each child's level-zero hash and depth. These
+    // differ from representation values for a leveled child. Only the
+    // all-level-zero storage path can use its already fetched observations.
+    fn check_merkle_children(
+        cell: &Cell,
+        observations: Option<(&[UInt256], &[u16])>,
+    ) -> Result<()> {
+        let count = match cell.cell_type() {
+            cell::CellType::MerkleProof => 1,
+            cell::CellType::MerkleUpdate => 2,
+            _ => return Ok(()),
+        };
+        // Cell construction checked the exact payload size and arity.
+        let data = cell.data();
+        for i in 0..count {
+            let child;
+            let (hash, depth) = if let Some((hashes, depths)) = observations {
+                (&hashes[i], depths[i])
+            } else {
+                child = cell.reference(i)?;
+                child.hash_depth(0)
+            };
+            let h = 1 + i * SHA256_SIZE;
+            let d = 1 + count * SHA256_SIZE + i * DEPTH_SIZE;
+            if &data[h..h + SHA256_SIZE] != hash.as_slice() {
+                fail!("Merkle child {} hash mismatch", i);
+            }
+            if data[d..d + DEPTH_SIZE] != depth.to_be_bytes() {
+                fail!("Merkle child {} depth mismatch", i);
+            }
+        }
+        Ok(())
+    }
+
     fn build_storage_cell(
         &self,
         raw: &[u8],
@@ -2236,6 +2272,7 @@ impl<'a> BocReader<'a> {
             }
             Cell::check_wire_level_mask(raw, &refs)?;
             let cell = Cell::with_data_and_refs(raw, true, &refs, Some(self.max_depth), None)?;
+            Self::check_merkle_children(&cell, None)?;
             leveled.record(index, &cell);
             return Ok(cell);
         }
@@ -2262,6 +2299,7 @@ impl<'a> BocReader<'a> {
         };
         let cell =
             Cell::with_data_and_loader(data, true, &hashes, &depths, cells_storage.loader(), None)?;
+        Self::check_merkle_children(&cell, Some((&hashes, &depths)))?;
         if validate_wire_hashes {
             if cell.repr_depth() > self.max_depth {
                 fail!("BOC cell depth exceeds the reader limit");
