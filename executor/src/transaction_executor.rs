@@ -224,6 +224,9 @@ pub enum IncorrectCheckRewrite {
 }
 
 #[cfg(test)]
+#[path = "tests/plain_dispatch.rs"]
+mod plain_dispatch;
+#[cfg(test)]
 #[path = "tests/test_tr_phases.rs"]
 mod tests;
 

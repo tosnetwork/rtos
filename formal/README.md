@@ -81,3 +81,23 @@ to replay all four endpoint combinations for the attempt table. A deliberately
 out-of-range price schedule occupies the unused slot. The proof assumes
 the original list shape, balances and pricing configuration have been
 faithfully extracted. It does not prove that extraction or writeback.
+
+### Isolated action comparison
+
+Run cargo test --locked --release -p rtos_executor --lib plain_dispatch -- --nocapture.
+Only test builds include the alternate path. On a copy of each canonical
+fixture, the real action handler runs independently of the candidate. The
+candidate starts with a validated internal message, no StateInit, no extra
+currencies and an already rewritten source, destination and flags. It uses
+the native cell counter and packer. Test both endpoints in either chain,
+two cell prices, modes 0 through 3 and six scenarios including a retry,
+a post-pack size failure and a message that is both oversized and unpaid.
+Check excluded mode bits and high amounts before any trial.
+
+The 192 SEND rows contain ordinal, effective result (1 means skipped),
+remaining balance, fine, action fee excluding fine, forwarding fees,
+reserve, cell and bit totals and the published message hash or a dash.
+CI checks the same ordered digest as the C++ action-phase test. Compare
+skipping at the handler boundary, before the caller increments the counter.
+The full action loop, arbitrary messages and later phase rollback require
+separate checks.

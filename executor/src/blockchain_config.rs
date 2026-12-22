@@ -497,3 +497,18 @@ impl BlockchainConfig {
 #[cfg(test)]
 #[path = "tests/test_storage_fees.rs"]
 mod storage_fee_tests;
+
+#[cfg(test)]
+impl BlockchainConfig {
+    pub(crate) fn send_fixture(&mut self, cells: u32, bits: u32, total: u32, cell_price: u64) {
+        let config = self;
+        config.fwd_prices_mc = MsgForwardPrices::default_mc();
+        config.fwd_prices_wc = MsgForwardPrices::default_wc();
+        config.limits.max_msg_cells = cells;
+        config.limits.max_msg_bits = bits;
+        config.limits.max_total_msg_cells = total;
+        config.limits.max_total_msg_bits = 1 << 23;
+        config.fwd_prices_mc.cell_price = cell_price;
+        config.fwd_prices_wc.cell_price = cell_price;
+    }
+}
