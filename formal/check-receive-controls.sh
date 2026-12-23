@@ -97,6 +97,46 @@ CONTROLS = [
         "a_message_costs_what_the_rule_says",
         "calc_fwd_fee",
     ),
+    (
+        "a price is charged past the start of the next",
+        PRICES,
+        "Some(next) => now.min(next.utime_since),",
+        "Some(_) => now,",
+        "every_second_is_charged_at_the_price_in_force",
+        "asked.map_or(0, u128::from)",
+    ),
+    (
+        "an account that never paid owes from the start",
+        PRICES,
+        "now <= last_paid || last_paid == 0 || is_special",
+        "now <= last_paid || is_special",
+        "every_second_is_charged_at_the_price_in_force",
+        "asked.map_or(0, u128::from)",
+    ),
+    (
+        "two prices with one start are taken",
+        PRICES,
+        "if earlier.utime_since >= later.utime_since {",
+        "if earlier.utime_since > later.utime_since {",
+        "every_second_is_charged_at_the_price_in_force",
+        "fee.is_ok() == ordered",
+    ),
+    (
+        "the rent is rounded down",
+        PRICES,
+        "Some((total + BigInt::from(0xffffu32)) >> 16u8)",
+        "Some(total >> 16u8)",
+        "every_second_is_charged_at_the_price_in_force",
+        "fee.number() == rules::round_up(total)",
+    ),
+    (
+        "a masterchain account pays the other price for bits",
+        PRICES,
+        "(period.mc_bit_price_ps, period.mc_cell_price_ps)",
+        "(period.bit_price_ps, period.mc_cell_price_ps)",
+        "a_price_comes_to_what_the_rule_says",
+        "fee == rules::round_up(total)",
+    ),
 ]
 for name, path, old, new, proof, assertion in CONTROLS:
     file = root / path

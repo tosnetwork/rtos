@@ -122,17 +122,26 @@ the printed rules. That these conserve money is a theorem of the reference repos
 `mine_fee_checked` for every 64-bit fee, and `compute_gas_price` for prices and
 amounts of gas of 32 bits and a flat price below 2^63, which the node adds as a signed number.
 
+`rent.rs` proves the amount of the rent: `accrued_storage_fee`, with `compute_storage_fees` under it,
+against `rules/rent.rs`, which charges every second at the price in force and rounds the sum once. One
+proof takes up to five prices, all times and every price, cell and bit count below 2^63, and leaves the
+products alone: it proves of which numbers each is made, that each price gets its own seconds, that
+whatever the products come to below 2^121 is added up and rounded once, and that a history whose starts
+do not rise is refused. No two prices have the same numbers there, so that a product tells its price.
+The other proof computes the products for one price below 2^40, with at most one bit set in cells, bits
+and seconds. The wide number is a model in both. `calc_storage_fees`, which passes the counts on and
+turns the result into an amount, is read and not proved.
+
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants nine errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants fourteen errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
 the action phase up to where it books its fine. The amount type has to refuse what the one in
 `block/src/types.rs` refuses. Not covered: a message whose contract succeeds, extra currencies,
-special accounts, external messages, accounts frozen or deleted for their debt, the fee for
-storage (`calc_storage_fees` is held to its rule by tests only), protocol versions other than 17,
+special accounts, external messages, accounts frozen or deleted for their debt, protocol versions other than 17,
 that the value is put back to what it was before the actions when one of them fails, and the size and
 body of the returned message, so also that `bounce_phase` asks for the price of that size.
 
