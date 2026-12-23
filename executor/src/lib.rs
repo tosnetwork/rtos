@@ -26,6 +26,7 @@ pub use error::*;
 pub mod blockchain_config;
 pub use blockchain_config::*;
 
+pub mod send_adapter;
 pub mod settlement;
 
 include!("../../common/src/info.rs");

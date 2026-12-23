@@ -90,6 +90,51 @@ fn attempts_match_every_row_of_the_table() {
             Reading::ToPack(amounts) => end_packing(&limits, &book, &amounts, root_bits).unwrap(),
             Reading::Refused { why, fine } => End::Refused { why, fine },
         };
+        assert_eq!(rtos_block::SUPPORTED_VERSION, 17);
+        let other = Prices { lump: u64::MAX, ..prices };
+        for (from_mc, to_mc, master, base) in [
+            (false, false, other, prices),
+            (true, false, prices, other),
+            (false, true, prices, other),
+            (true, true, prices, other),
+        ] {
+            let c = crate::send_adapter::Context {
+                version: 17,
+                mode: u32::from(pay_fees) + 2 * u32::from(ignore_errors),
+                actions: 1,
+                original_send: true,
+                internal: true,
+                special: false,
+                fines_enabled: true,
+                custom_fees_disabled: true,
+                account_extra: false,
+                message_extra: false,
+                from_mc,
+                to_mc,
+                master,
+                base,
+                max_cells: limit,
+                limits,
+            };
+            let adapted = crate::send_adapter::dispatch(&c, &book, value);
+            assert_eq!(
+                adapted.is_some(),
+                book == Book { balance: book.balance, ..Book::default() },
+                "{line}"
+            );
+            if let Some(d) = adapted {
+                let allowed = allowance(&d.prices, &d.request);
+                let adapted_end =
+                    match end_reading(&d.prices, &d.request, &d.limits, allowed, &seen).unwrap() {
+                        Reading::ToPack(amounts) => {
+                            end_packing(&d.limits, &book, &amounts, root_bits).unwrap()
+                        }
+                        Reading::Refused { why, fine } => End::Refused { why, fine },
+                    };
+                assert_eq!(d.ignore_errors, ignore_errors);
+                assert_eq!(adapted_end, end, "{line}");
+            }
+        }
         let after = finish(&book, ignore_errors, &end).unwrap();
         let answer = match answer(&end, ignore_errors) {
             Answer::Sent => 0,

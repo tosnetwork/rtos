@@ -74,3 +74,17 @@ modules. Both expected assertions must fail. A compilation error fails the job.
   release planted before the second write.
 - Transactions other than the 43 transfers; signatures, the virtual machine, storage and
   networking.
+
+### Dispatch of a single internal send
+
+The candidate in executor/src/send_adapter.rs is not called by the action
+handler yet. In formal/kani run cargo kani -Z stubbing --harness
+dispatch_exactly_on_plain_sends. For arbitrary full-width inputs the
+decision is equivalent to the v17 eligibility predicate. The proof checks
+selected prices, mode flags, the two amounts and every limit. A cover
+requires a cross-chain send with distinct amounts and both flags set.
+Run cargo test --locked --release -p rtos_executor --lib settlement::tests
+to replay all four endpoint combinations for the attempt table. A deliberately
+out-of-range price schedule occupies the unused slot. The proof assumes
+the original list shape, balances and pricing configuration have been
+faithfully extracted. It does not prove that extraction or writeback.

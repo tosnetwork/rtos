@@ -26,9 +26,13 @@ mod quorum;
 #[rustfmt::skip]
 #[allow(unused_parens)]
 mod rules;
+#[path = "../../../executor/src/send_adapter.rs"]
+mod send_adapter;
 #[path = "../../../executor/src/settlement.rs"]
 mod settlement;
 
+#[cfg(kani)]
+mod adapter_proofs;
 #[cfg(kani)]
 mod decision_proofs;
 #[cfg(kani)]
