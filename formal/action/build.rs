@@ -109,6 +109,17 @@ fn main() {
     println!("cargo:rerun-if-changed={types_path}");
     let slice = fs::read_to_string(slice_path).unwrap();
     let types = fs::read_to_string(types_path).unwrap();
+    let dictionary = "../../block/src/dictionary/mod.rs";
+    println!("cargo:rerun-if-changed={dictionary}");
+    let dict = fs::read_to_string(dictionary).unwrap();
+    let skip = part(&dict, "    pub fn skip_label(", "    pub fn is_fork<");
+    let size = part(&slice, "    pub fn get_next_size(", "    pub fn get_next_u16(");
+    let libraries =
+        part(&s, "fn validate_send_message_libraries(", "#[path = \"plain_fields.rs\"]");
+    let code =
+        format!("impl LabelReader<'_> {{\n{skip}}}\nimpl Cursor<'_> {{\n{size}}}\n{libraries}");
+    fs::write(out.join("libraries.rs"), code).unwrap();
+
     let bytes = part(&types, "pub fn bits_to_bytes(", "/// var_uint$_");
     let mut wire = format!("{bytes}\nimpl SliceData {{\n");
     for (start, stop) in [

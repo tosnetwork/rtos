@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-inputs=(formal/action ':(glob)executor/src/*.rs' block/src/{lib,messages,out_actions,types,cell/slice,cell/builder,cell/builder_operations,cell/mod}.rs)
+inputs=(formal/action ':(glob)executor/src/*.rs' block/src/{lib,dictionary/mod,messages,out_actions,types,cell/slice,cell/builder,cell/builder_operations,cell/mod}.rs)
 git diff --quiet HEAD -- "${inputs[@]}"
 git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
 cd "$tmp/formal/action"
@@ -24,6 +24,61 @@ def concrete():
         ["cargo", "test", "--offline", "--test", "storage"],
         check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
+
+
+def check_libraries():
+    return subprocess.run(
+        ["cargo", "test", "--offline", "--test", "libraries"],
+        check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+
+
+validator = "fn validate_send_message_libraries("
+budget_test = "library_budget"
+shape_test = "concrete_libraries"
+push = """            pending.push((rest.reference(1)?, key_bits - 1));
+            pending.push((rest.reference(0)?, key_bits - 1));"""
+edits = [
+    (source, validator, "msg.serialization_params().1", "msg.serialization_params().0", budget_test),
+    (source, validator, "remaining_cells == 0", "remaining_cells == 1", budget_test),
+    (source, validator, "remaining_cells -= 1", "remaining_cells -= 0", budget_test),
+    (source, validator, "256usize", "255usize", shape_test),
+    (source, validator, "cell.bit_length() == 0", "false", shape_test),
+    (source, validator, "cell.cell_type() != rtos_block::CellType::Ordinary", "false", shape_test),
+    (source, validator, "rest.remaining_bits() != 1", "rest.remaining_bits() != 2", shape_test),
+    (source, validator, "rest.remaining_references() != 1", "rest.remaining_references() != 0", shape_test),
+    (source, validator, "rest.remaining_bits() != 0", "rest.remaining_bits() > 1", shape_test),
+    (source, validator, "rest.remaining_references() != 2", "rest.remaining_references() < 2", shape_test),
+    (source, validator, push, "\n".join(reversed(push.splitlines())), shape_test),
+    (source, validator, "rest.reference(0)?, key_bits - 1", "rest.reference(0)?, key_bits", shape_test),
+    (Path("../../block/src/dictionary/mod.rs"), "pub fn skip_label(",
+     "while self.cursor.get_next_bit()? {", "if self.cursor.get_next_bit()? {", shape_test),
+    (Path("../../block/src/cell/slice.rs"), "pub fn get_next_size(",
+     "let bits = 16 -", "let bits = 17 -", shape_test),
+]
+for target, marker, before, after, test in edits:
+    original = target.read_text()
+    if original.count(marker) != 1:
+        raise ValueError(marker)
+    start = original.index(marker)
+    stop = original.index("\n}", start) if target == source else original.index("\n    }", start)
+    part = original[start:stop]
+    if part.count(before) != 1:
+        raise ValueError(before)
+    try:
+        target.write_text(original[:start] + part.replace(before, after) + original[stop:])
+        result = check_libraries()
+        if (result.returncode != 101 or f"test libraries::{test} ... FAILED" not in result.stdout
+                or "assertion `left == right` failed" not in result.stdout):
+            raise RuntimeError(result.stdout)
+        print("Rejected library", repr(before), flush=True)
+    finally:
+        target.write_text(original)
+result = check_libraries()
+if result.returncode or any(f"test libraries::{test} ... ok" not in result.stdout
+                            for test in (shape_test, budget_test)):
+    raise RuntimeError(result.stdout)
+print("Restored libraries", flush=True)
 
 
 storage_edits = [

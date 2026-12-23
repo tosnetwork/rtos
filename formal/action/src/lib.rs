@@ -594,6 +594,7 @@ mod decoder;
 mod entry;
 mod image;
 mod layout;
+mod libraries;
 mod outer;
 mod rebuild;
 mod storage;
