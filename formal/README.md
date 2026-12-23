@@ -233,3 +233,33 @@ successful state-limit query returning a symbolic boolean. It does not
 cover storage roots, logs, allocation failure, action decoding, entry
 validation, message serialization or transaction execution after the
 action phase. These obligations remain separate from the three harnesses.
+
+### Internal send validation up to dispatch
+
+Run `cargo kani -Z stubbing --harness validation_entry` in formal/action.
+The build script extracts the production handler from its signature through
+the return from plain_send::apply. It also takes the source-address check,
+mask operations, flags, validation budget and result codes from their
+definitions. The proof uses v17 internal messages and all 256 mode bytes.
+
+An independent decision table checks the first rejection, its code and
+whether the ignore-error flag applies. The handoff observation checks the
+original mode, the extra-currency flag captured before normalization, the
+rewritten addresses, cleared forwarding fee, IHR and bounce flags, and
+the balance, configuration, special-account flag and fine. An arbitrary
+reply must be returned unchanged. Only an absent reply reaches the old
+handler. The stub observes the call without changing balances or messages.
+The separate publication harness covers the implementation of apply.
+
+Address payloads are equality classes. Native accessors, library validity,
+destination rewriting and dictionary validation, counting and normalization
+are modeled by their results. These results can vary independently. The six
+coverage checks are witnesses in this model. They cover a hard rejection
+despite mode bit 2, a skipped error, a hard dictionary error, mode bit 16
+at fallback, disappearance of extras at fallback and a successful reply.
+This proof starts inside the handler. It excludes action decoding, external
+messages and the implementation of the fallback path.
+
+From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
+requires seven edits to fail at the intended assertions, followed by the
+unchanged proof with all six witnesses.

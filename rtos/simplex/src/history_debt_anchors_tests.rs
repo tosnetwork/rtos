@@ -6,8 +6,8 @@ fn anchor(seqno: u32) -> BlockIdExt {
     BlockIdExt::with_params(
         rtos_block::ShardIdent::masterchain(),
         seqno,
-        UInt256::from([seqno as u8 + 0x40; 32]),
-        UInt256::from([seqno as u8 + 0x50; 32]),
+        UInt256::from([(seqno as u8).wrapping_add(0x40); 32]),
+        UInt256::from([(seqno as u8).wrapping_add(0x50); 32]),
     )
 }
 
