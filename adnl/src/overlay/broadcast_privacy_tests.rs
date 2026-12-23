@@ -589,3 +589,138 @@ async fn outstanding_application_checks_are_bounded() {
     }
     assert_eq!(policy.outstanding_checks(), 0);
 }
+
+/// A part that comes while another one is still creating the transfer waits for it. It may
+/// be needed to decode, and it may not come again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_part_waits_for_the_transfer_another_part_creates() {
+    let mut h = harness(120, shard_rules()).await;
+    let data = vec![7u8; 700];
+    let empty = OverlayCertificate::Overlay_EmptyCertificate;
+    let (id, parts) = fec_parts(&h.overlay, &seed_key(DIRECT), empty, 0, &data, 1);
+    let creating = add_unbound_object_to_map(&h.overlay.owned_broadcasts, id, || {
+        Ok(OwnedBroadcast::WillBeRecv(BroadcastType::Fec))
+    });
+    assert!(creating.unwrap());
+    {
+        let received = h.receive(&parts[0], 70);
+        tokio::pin!(received);
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut received).await.is_err());
+        // The other part gives up, so this one creates the transfer.
+        h.overlay.owned_broadcasts.remove(&id);
+        tokio::time::timeout(Duration::from_secs(5), received).await.unwrap().unwrap();
+    }
+    assert_eq!(h.delivered(2000).await.unwrap().data, data);
+}
+
+/// Exactly the parts needed to decode, all at the same time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parts_that_come_at_once_are_all_kept() {
+    let mut h = harness(121, shard_rules()).await;
+    for round in 0..2000u32 {
+        let mut data = vec![5u8; 3000];
+        data[..4].copy_from_slice(&round.to_le_bytes());
+        let empty = OverlayCertificate::Overlay_EmptyCertificate;
+        let (_, parts) = fec_parts(&h.overlay, &seed_key(DIRECT), empty, 0, &data, 4);
+        receive_at_once(&h, parts).await.into_iter().for_each(|r| assert!(r.is_ok()));
+        let delivered = h.delivered(2000).await;
+        assert_eq!(delivered.map(|b| b.data), Some(data), "round {round}");
+    }
+}
+
+/// Parts that come at once do not use up the budget of their source for each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parts_that_come_at_once_take_one_charge() {
+    let mut h = harness(123, shard_rules()).await;
+    let source = seed_key(DIRECT);
+    // Room for one more decoder of this source.
+    let share = MAX_FEC_RECEIVES / FEC_RECEIVE_SOURCE_SHARE;
+    let ledger = h.overlay.fec_receives.clone();
+    let _held: Vec<_> = (1..share)
+        .map(|_| ledger.try_charge(FecReceiveSource::Key(*source.id().data()), 1).unwrap())
+        .collect();
+    for round in 0..500u32 {
+        let mut data = vec![6u8; 3000];
+        data[..4].copy_from_slice(&round.to_le_bytes());
+        let empty = OverlayCertificate::Overlay_EmptyCertificate;
+        let (_, parts) = fec_parts(&h.overlay, &source, empty, 0, &data, 4);
+        receive_at_once(&h, parts).await.into_iter().for_each(|r| assert!(r.is_ok()));
+        assert_eq!(h.delivered(2000).await.map(|b| b.data), Some(data), "round {round}");
+        eventually(|| ledger.usage().0 == share - 1).await;
+    }
+}
+
+/// A forged copy that is still being checked does not make the real one a duplicate, and
+/// real ones that are checked at the same time are delivered once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forged_copy_does_not_hide_the_real_simple_broadcast() {
+    let mut h = harness(124, shard_rules()).await;
+    let source = seed_key(DIRECT);
+    let empty = || OverlayCertificate::Overlay_EmptyCertificate;
+    for twostep in [false, true] {
+        for round in 0..1000u32 {
+            let mut data = vec![u8::from(twostep); 700];
+            data[..4].copy_from_slice(&round.to_le_bytes());
+            let copy = || match twostep {
+                true => twostep_simple_bytes(&h.overlay, &source, empty(), &data),
+                false => simple_bytes(&h.overlay, &source, empty(), 0, &data, false),
+            };
+            // Both messages end with the signature.
+            let forged = |at: usize| {
+                let mut copy = copy();
+                let end = copy.len() - at;
+                copy[end] ^= 1;
+                copy
+            };
+            receive_at_once(&h, vec![forged(20), copy(), copy(), forged(21), copy()]).await;
+            let delivered = h.delivered(2000).await.map(|b| b.data);
+            assert_eq!(delivered, Some(data), "round {round}, two-step {twostep}");
+            let again = h.delivered(1).await.map(|b| b.data);
+            assert_eq!(again, None, "round {round}, two-step {twostep}");
+        }
+    }
+}
+
+/// A part that may not create the transfer leaves nothing behind that later parts wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_that_is_not_created_leaves_no_placeholder() {
+    let mut h = harness(122, shard_rules()).await;
+    let source = seed_key(DIRECT);
+    let share = MAX_FEC_RECEIVES / FEC_RECEIVE_SOURCE_SHARE;
+    let ledger = h.overlay.fec_receives.clone();
+    let mut held: Vec<_> = (0..share)
+        .map(|_| ledger.try_charge(FecReceiveSource::Key(*source.id().data()), 1).unwrap())
+        .collect();
+    let empty = OverlayCertificate::Overlay_EmptyCertificate;
+    let (id, parts) = fec_parts(&h.overlay, &source, empty, 0, &[3; 700], 1);
+    for room in [false, false, true] {
+        if room {
+            held.pop();
+        }
+        let received = tokio::time::timeout(Duration::from_secs(5), h.receive(&parts[0], 70));
+        received.await.unwrap().unwrap();
+        assert_eq!(h.overlay.owned_broadcasts.get(&id).is_some(), room);
+    }
+    assert_eq!(h.delivered(2000).await.unwrap().data, [3; 700]);
+}
+
+/// Hands the messages to the node at the same time, each from a peer of its own: a forged
+/// one bans the peer that brought it.
+async fn receive_at_once(h: &Harness, messages: Vec<Vec<u8>>) -> Vec<Result<bool>> {
+    let start = Arc::new(tokio::sync::Barrier::new(messages.len()));
+    let mut tasks = tokio::task::JoinSet::new();
+    for (n, message) in messages.into_iter().enumerate() {
+        let from = KeyId::from_data(sha256_digest(&[&message[..], &[n as u8]].concat()));
+        let (node, local, start) = (h.node.clone(), h.local.clone(), start.clone());
+        tasks.spawn(async move {
+            let peers = AdnlPeers::with_keys(local, from);
+            start.wait().await;
+            node.try_consume_custom(&message, &peers).await
+        });
+    }
+    let mut results = Vec::new();
+    while let Some(received) = tasks.join_next().await {
+        results.push(received.unwrap());
+    }
+    results
+}
