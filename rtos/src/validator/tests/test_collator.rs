@@ -1738,6 +1738,7 @@ async fn a_listed_address_is_ordinary_in_the_block_that_makes_it() {
     let sender = ticking_state(SENDS_ITS_DATA_TWICE, message.serialize().unwrap()).unwrap();
     let made = fixture_clock(first_block_with(sender, &id)).await.unwrap();
     let turns: Vec<_> = made.iter().map(|t| (kind_of(t).unwrap(), t.end_status.clone())).collect();
-    assert_eq!(turns, [("message", AccountStatus::AccStateActive); 2]);
+    let active = || ("message", AccountStatus::AccStateActive);
+    assert_eq!(turns, [active(), active()]);
     assert!(!made[0].total_fees().coins.is_zero(), "a special account pays nothing");
 }
