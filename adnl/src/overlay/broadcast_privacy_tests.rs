@@ -661,10 +661,13 @@ async fn a_forged_copy_does_not_hide_the_real_simple_broadcast() {
         for round in 0..1000u32 {
             let mut data = vec![u8::from(twostep); 700];
             data[..4].copy_from_slice(&round.to_le_bytes());
-            let copy = || match twostep {
+            // One message for the whole round. Its date is part of the two-step id, so one
+            // built again in the next second would be another broadcast, not a copy.
+            let real = match twostep {
                 true => twostep_simple_bytes(&h.overlay, &source, empty(), &data),
                 false => simple_bytes(&h.overlay, &source, empty(), 0, &data, false),
             };
+            let copy = || real.clone();
             // Both messages end with the signature.
             let forged = |at: usize| {
                 let mut copy = copy();
