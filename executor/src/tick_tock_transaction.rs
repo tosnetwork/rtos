@@ -66,7 +66,8 @@ impl TransactionExecutor for TickTockTransactionExecutor {
         let mut acc_balance = account.balance().cloned().unwrap_or_default();
 
         let is_masterchain = account_address.is_masterchain();
-        let is_special = self.config.is_special_account(is_masterchain, &account_id)?;
+        let is_special =
+            !params.new_in_block && self.config.is_special_account(is_masterchain, &account_id)?;
         let lt = std::cmp::max(account.last_tr_time().unwrap_or_default(), params.last_tr_lt);
         let mut tr = self.create_transaction(account_id.clone());
         tr.orig_status = account.status();

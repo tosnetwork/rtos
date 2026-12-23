@@ -361,9 +361,15 @@ impl ValidateBase {
     fn max_shard_lt(&self) -> u64 {
         self.result.max_shard_lt.load(Ordering::Relaxed)
     }
+    /// Whether the account is special in this block: it is the configuration contract or
+    /// a listed one, and the state before the block has an entry for it.
     fn is_special_smartcontract(&self, addr: &AccountId) -> Result<bool> {
-        Ok(*addr == self.config_params.config_addr
-            || self.special_smartcontracts.get_raw(addr.clone())?.is_some())
+        let listed = *addr == self.config_params.config_addr
+            || self.special_smartcontracts.get_raw(addr.clone())?.is_some();
+        Ok(listed && !self.is_new_in_block(addr)?)
+    }
+    fn is_new_in_block(&self, addr: &AccountId) -> Result<bool> {
+        Ok(self.prev_state_accounts.get(addr)?.is_none())
     }
     fn have_unprocessed_account_dispatch_queue(&self) -> bool {
         self.result.have_unprocessed_account_dispatch_queue.load(Ordering::Relaxed)
@@ -6091,6 +6097,8 @@ impl ValidateQuery {
             seed_block: base.extra.rand_seed().clone(),
             debug: false,
             prev_blocks_info: base.prev_blocks_info.clone(),
+            // only a masterchain account can be special
+            new_in_block: base.shard().is_masterchain() && base.is_new_in_block(account_addr)?,
             ..ExecuteParams::default()
         };
         let executor: Box<dyn TransactionExecutor> = match descr {

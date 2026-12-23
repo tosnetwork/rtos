@@ -1000,7 +1000,9 @@ impl ExecutionManager {
             self.wait_tr.request();
             sender.send((Arc::new(msg), msg_metadata))?;
         } else {
-            let shard_acc = if let Some(shard_acc) = prev_data.accounts().account(&account_id)? {
+            let old_acc = prev_data.accounts().account(&account_id)?;
+            let new_in_block = old_acc.is_none();
+            let shard_acc = if let Some(shard_acc) = old_acc {
                 shard_acc
             } else if let AsyncMessage::Ext(_, _, msg_id) = msg {
                 log::trace!(
@@ -1016,7 +1018,7 @@ impl ExecutionManager {
                 ShardAccount::default()
             };
             let (sender, handle) =
-                self.spawn_account_job(account_id.clone(), shard_acc, collator_data)?;
+                self.spawn_account_job(account_id.clone(), shard_acc, new_in_block, collator_data)?;
             self.wait_tr.request();
             sender.send((Arc::new(msg), msg_metadata))?;
             self.changed_accounts.insert(account_id, (sender, handle));
@@ -1043,6 +1045,7 @@ impl ExecutionManager {
         &self,
         account_id: AccountId,
         shard_acc: ShardAccount,
+        new_in_block: bool,
         collator_data: &CollatorData,
     ) -> Result<(MessageSender, tokio::task::JoinHandle<Result<Option<ShardAccountStuff>>>)> {
         log::trace!("{}: start_account_job: {:x}", self.collated_block_descr, account_id);
@@ -1194,6 +1197,7 @@ impl ExecutionManager {
                     debug,
                     prev_blocks_info: prev_blocks_info.clone(),
                     unpacked_config: Some(unpacked_config.clone()),
+                    new_in_block,
                     ..ExecuteParams::default()
                 };
                 let (mut transaction_res, account, duration) =
@@ -3736,14 +3740,15 @@ impl Collator {
         );
         CHECK!(self.shard.is_masterchain());
 
+        // An address of the list may have no account. One that this block makes is not
+        // special before the next block, and a tock for it would not pass validation.
+        let Some(account) = prev_data.account(&account_id)? else {
+            return Ok(());
+        };
         // An account that this block has touched is judged by what it is when its turn
-        // comes, in its own job; any other one by the state before the block. An address
-        // of the list may have no account.
+        // comes, in its own job; any other one by the state before the block.
         let has_turn = exec_manager.changed_accounts.contains_key(&account_id)
-            || match prev_data.account(&account_id)? {
-                Some(account) => owes_ticktock(&account.read_account()?, tock),
-                None => false,
-            };
+            || owes_ticktock(&account.read_account()?, tock);
         if has_turn {
             let tt = TransactionTickTock::new(tock);
             // different accounts can produce messages with same LT which cause order violation

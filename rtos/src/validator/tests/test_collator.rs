@@ -1616,19 +1616,48 @@ async fn test_collated_data_reference_subsets() {
     assert_eq!(rows, include_str!("../../tests/static/collated-validator-subsets.tsv"));
 }
 
-/// What the first masterchain block has for a contract of the fundamental list that
-/// ticks and tocks and runs `code`, its data being the address `heir`: the kind of each
-/// transaction and the status it leaves. The validator has taken the block. The list
-/// also has the configuration contract and an address without an account.
+/// A state that ticks and tocks, with `code` and `data`.
+fn ticking_state(code: &str, data: Cell) -> Result<rtos_block::StateInit> {
+    let mut init = rtos_block::StateInit::default();
+    init.set_special(rtos_block::TickTock::with_values(true, true));
+    init.set_code(rtos_block::read_single_root_boc(hex::decode(code)?)?);
+    init.set_data(data);
+    Ok(init)
+}
+
+/// What the first masterchain block has for the contract `LISTED`, which is of the
+/// fundamental list, ticks and tocks and runs `code`, its data being the address `heir`.
 async fn turns_of_a_listed_contract(
     code: &str,
     heir: [u8; 32],
 ) -> Result<Vec<(&'static str, AccountStatus)>> {
+    let heir = MsgAddressInt::with_params(-1, AccountId::from(heir))?;
+    let init = ticking_state(code, heir.serialize()?)?;
+    let transactions = first_block_with(init, &AccountId::from(LISTED)).await?;
+    transactions.iter().map(|t| Ok((kind_of(t)?, t.end_status.clone()))).collect()
+}
+
+fn kind_of(transaction: &Transaction) -> Result<&'static str> {
+    Ok(match transaction.read_description()? {
+        TransactionDescr::TickTock(info) if info.tt.is_tock() => "tock",
+        TransactionDescr::TickTock(_) => "tick",
+        _ => "message",
+    })
+}
+
+/// The transactions of the account `watched` in a first masterchain block where the
+/// contract `LISTED` has the state `init`. The validator has taken the block. The
+/// fundamental list also has the configuration contract, `watched` and an address
+/// without an account.
+async fn first_block_with(
+    init: rtos_block::StateInit,
+    watched: &AccountId,
+) -> Result<Vec<Transaction>> {
     let mut state = ShardStateUnsplit::construct_from_file("src/tests/static/zerostate.boc")?;
     let mut custom = state.read_custom()?.unwrap();
     let mut list = custom.config.fundamental_smc_addr()?;
     let listed = AccountId::from(LISTED);
-    for id in [&listed, &AccountId::from([6; 32]), &custom.config.config_addr] {
+    for id in [&listed, watched, &AccountId::from([6; 32]), &custom.config.config_addr] {
         list.add_key(id)?;
     }
     custom.config.set_config(ConfigParamEnum::ConfigParam31(rtos_block::ConfigParam31 {
@@ -1636,13 +1665,9 @@ async fn turns_of_a_listed_contract(
     }))?;
     state.write_custom(Some(&custom))?;
     state.update_config_smc()?;
-    let address = |id| MsgAddressInt::with_params(-1, AccountId::from(id));
-    let mut init = rtos_block::StateInit::default();
-    init.set_special(rtos_block::TickTock::with_values(true, true));
-    init.set_code(rtos_block::read_single_root_boc(hex::decode(code)?)?);
-    init.set_data(address(heir)?.serialize()?);
+    let address = MsgAddressInt::with_params(-1, listed.clone())?;
     let balance = CurrencyCollection::with_coins(1_000_000_000_000);
-    let contract = Account::active(address(LISTED)?, balance, 0, state.gen_time(), init, 26)?;
+    let contract = Account::active(address, balance, 0, state.gen_time(), init, 26)?;
     let contract = ShardAccount::with_params(&contract, UInt256::default(), 0)?;
     state.insert_account(&listed, &contract)?;
     let total = state.read_accounts()?.full_balance().clone();
@@ -1657,14 +1682,9 @@ async fn turns_of_a_listed_contract(
     let candidate = try_collate_by_bundle(Arc::new(bundle), false).await?;
     let extra = Block::construct_from_bytes(&candidate.data)?.read_extra()?;
     let mut found = vec![];
-    if let Some(block) = extra.read_account_blocks()?.get(&listed)? {
+    if let Some(block) = extra.read_account_blocks()?.get(watched)? {
         block.transactions().iterate_objects(|InRefValue(transaction)| {
-            let kind = match transaction.read_description()? {
-                TransactionDescr::TickTock(info) if info.tt.is_tock() => "tock",
-                TransactionDescr::TickTock(_) => "tick",
-                _ => "message",
-            };
-            found.push((kind, transaction.end_status.clone()));
+            found.push(transaction);
             Ok(true)
         })?;
     }
@@ -1696,4 +1716,28 @@ async fn a_contract_gets_a_tock_only_while_it_is_one() {
     // Its money comes back to the empty place, which is no contract any more.
     let back = fixture_clock(turns_of_a_listed_contract(ENDS_ITSELF, LISTED)).await.unwrap();
     assert_eq!(back, [("tick", AccStateNonexist), ("message", AccStateUninit)]);
+}
+
+/// ACCEPT; sends the message that is its data: `ACCEPT c4 PUSHCTR 1 PUSHINT SENDRAWMSG`.
+const SENDS_ITS_DATA: &str = "b5ee9c7201010101000900000ef800ed4471fb00";
+
+/// A listed address that gets its contract in this very block is an ordinary account to
+/// the end of it, as in the reference: it pays for gas and storage and has no tock.
+#[tokio::test(start_paused = true)]
+async fn a_listed_address_is_ordinary_in_the_block_that_makes_it() {
+    let init = ticking_state("b5ee9c72010101010004000004f800", Cell::default()).unwrap();
+    let id = AccountId::from(init.serialize().unwrap().repr_hash().clone());
+    let mut header = rtos_block::InternalMessageHeader::with_addresses(
+        MsgAddressInt::with_params(-1, AccountId::from(LISTED)).unwrap(),
+        MsgAddressInt::with_params(-1, id.clone()).unwrap(),
+        CurrencyCollection::with_coins(100_000_000_000),
+    );
+    header.ihr_disabled = true;
+    let mut message = Message::with_int_header(header);
+    message.set_state_init(init);
+    let sender = ticking_state(SENDS_ITS_DATA, message.serialize().unwrap()).unwrap();
+    let made = fixture_clock(first_block_with(sender, &id)).await.unwrap();
+    let turns: Vec<_> = made.iter().map(|t| (kind_of(t).unwrap(), t.end_status.clone())).collect();
+    assert_eq!(turns, [("message", AccountStatus::AccStateActive)]);
+    assert!(!made[0].total_fees().coins.is_zero(), "a special account pays nothing");
 }
