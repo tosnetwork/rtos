@@ -124,4 +124,32 @@ mod tests {
         }
         assert_eq!((transactions, refusals), (73, 6));
     }
+
+    /// A message with a state, to an address that has an account without a state or has
+    /// none, that asks for its value back or not. The expected results are those of the
+    /// reference node, which has the same uninitialized account in both places: the state
+    /// in the message is judged only by the compute phase.
+    #[test]
+    fn a_state_in_a_message_makes_an_account_as_in_the_reference() {
+        let document: Value =
+            serde_json::from_str(include_str!("../src/tests/data/new_account_state.json")).unwrap();
+        let cases = document["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 36);
+        for case in cases {
+            let context = json!({
+                "config": document["config"],
+                "shard_account": case["shard_account"],
+                "message": case["message"],
+                "now": document["now"],
+                "lt": document["lt"],
+                "rand_seed": document["rand_seed"],
+            });
+            let result = execute(&context.to_string()).unwrap();
+            assert_eq!(result["outcome"], case["expected"]["outcome"], "{}: {result}", case["id"]);
+            for hash in HASHES {
+                assert!(case["expected"][hash].is_string(), "{} {hash}", case["id"]);
+                assert_eq!(result[hash], case["expected"][hash], "{} {hash}", case["id"]);
+            }
+        }
+    }
 }
