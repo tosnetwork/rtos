@@ -1332,7 +1332,18 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
                 tokio::task::yield_now().await;
                 continue;
             }
-            // A new broadcast needs a decoder: charge it to its source first.
+            if !add_unbound_object_to_map(&ctx.overlay.owned_broadcasts, *bcast_id, || {
+                Ok(OwnedBroadcast::WillBeRecv(bcast_type.clone()))
+            })? {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            // Other parts wait while the placeholder is there, so it must not
+            // outlive a creation that fails in any way.
+            let placeholder = TransferPlaceholder { overlay: ctx.overlay, bcast_id };
+            // A new broadcast needs a decoder, charged to its source. Only the part
+            // that creates it charges, or parts that come at once would use up the
+            // budget for each other.
             let source = if verdict == BroadcastCheckResult::NeedCheck {
                 FecReceiveSource::Unauthorized
             } else {
@@ -1349,12 +1360,6 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
                 );
                 return Ok(None);
             };
-            if !add_unbound_object_to_map(&ctx.overlay.owned_broadcasts, *bcast_id, || {
-                Ok(OwnedBroadcast::WillBeRecv(bcast_type.clone()))
-            })? {
-                tokio::task::yield_now().await;
-                continue;
-            }
             #[cfg(feature = "xp25")]
             if (bcast.flags() & OverlayNode::FLAG_BCAST_REPEATED) != 0 {
                 log::debug!(
@@ -1363,9 +1368,6 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
                     base64_encode(bcast_id)
                 );
             }
-            // Other parts wait while the placeholder is there, so it must not
-            // outlive a creation that fails in any way.
-            let placeholder = TransferPlaceholder { overlay: ctx.overlay, bcast_id };
             let transfer = Self::create_transfer(ctx, bcast_id, &bcast, charge)?;
             let replaced = ctx.overlay.owned_broadcasts.insert(*bcast_id, transfer);
             std::mem::forget(placeholder);
@@ -2126,9 +2128,7 @@ impl BroadcastSimpleProtocol {
         let flags = bcast.flags as u32;
         let bcast_id = Self::calc_broadcast_id(&bcast.data, &src_key, flags)?;
         let mut verdict = BroadcastCheckResult::Allowed;
-        let dup = if add_unbound_object_to_map(&ctx.overlay.owned_broadcasts, bcast_id, || {
-            Ok(OwnedBroadcast::Send)
-        })? {
+        let dup = if ctx.overlay.owned_broadcasts.get(&bcast_id).is_none() {
             verdict = ctx.overlay.broadcast_verdict(
                 &src_key,
                 &bcast.certificate,
@@ -2149,12 +2149,12 @@ impl BroadcastSimpleProtocol {
                     )
                 })
             };
-            if let Err(e) = checked {
-                // A refused broadcast is not registered: a valid copy may follow.
-                ctx.overlay.owned_broadcasts.remove(&bcast_id);
-                return Err(e);
-            }
-            false
+            // A refused broadcast is not registered, not even while it is checked:
+            // a valid copy may come at the same time.
+            checked?;
+            !add_unbound_object_to_map(&ctx.overlay.owned_broadcasts, bcast_id, || {
+                Ok(OwnedBroadcast::Send)
+            })?
         } else {
             true
         };
@@ -2959,9 +2959,7 @@ impl BroadcastProtocol<BroadcastTwostepSimple> for BroadcastTwostepSimpleProtoco
             &bcast.extra,
         )?;
         let mut verdict = BroadcastCheckResult::Allowed;
-        let dup = if add_unbound_object_to_map(&ctx.overlay.owned_broadcasts, bcast_id, || {
-            Ok(OwnedBroadcast::Send)
-        })? {
+        let dup = if ctx.overlay.owned_broadcasts.get(&bcast_id).is_none() {
             // Two-step checks its simple carrier as FEC and never any-sender.
             verdict = ctx.overlay.broadcast_verdict(
                 &src_key,
@@ -2985,11 +2983,11 @@ impl BroadcastProtocol<BroadcastTwostepSimple> for BroadcastTwostepSimpleProtoco
                     },
                 )
             };
-            if let Err(e) = checked {
-                ctx.overlay.owned_broadcasts.remove(&bcast_id);
-                return Err(e);
-            }
-            false
+            // Registered only now, as in `BroadcastSimpleProtocol`.
+            checked?;
+            !add_unbound_object_to_map(&ctx.overlay.owned_broadcasts, bcast_id, || {
+                Ok(OwnedBroadcast::Send)
+            })?
         } else {
             true
         };
