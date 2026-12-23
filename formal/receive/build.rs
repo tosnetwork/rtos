@@ -33,8 +33,11 @@ fn main() {
         "    fn storage_phase(\n",
         "    /// Implementation of transaction's credit phase.",
     );
-    let credit =
-        part(&phases, "    fn credit_phase(\n", "    /// Implementation of transaction's computing");
+    let credit = part(
+        &phases,
+        "    fn credit_phase(\n",
+        "    /// Implementation of transaction's computing",
+    );
     let fine = part(
         &phases,
         "fn finish_action_phase_with_fine(",
