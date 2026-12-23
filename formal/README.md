@@ -77,8 +77,11 @@ modules. Both expected assertions must fail. A compilation error fails the job.
 
 ### Dispatch of a single internal send
 
-The candidate in executor/src/send_adapter.rs is not called by the action
-handler yet. In formal/kani run cargo kani -Z stubbing --harness
+After validating the message the handler calls executor/src/plain_send.rs.
+The one original SendMsg arm supplies the still unmasked mode and the
+original list length. A failed trial cannot change the caller before
+all conversions succeed. The legacy handler handles unsupported inputs,
+exceptional packing failures and traversal errors. In formal/kani run cargo kani -Z stubbing --harness
 dispatch_exactly_on_plain_sends. For arbitrary full-width inputs the
 decision is equivalent to the v17 eligibility predicate. The proof checks
 selected prices, mode flags, the two amounts and every limit. A cover
@@ -91,8 +94,8 @@ faithfully extracted. It does not prove that extraction or writeback.
 
 ### Isolated action comparison
 
-Run cargo test --locked --release -p rtos_executor --lib plain_dispatch -- --nocapture.
-Only test builds include the alternate path. On a copy of each canonical
+Run cargo test --locked --release -p rtos_executor --lib plain_dispatch -- --test-threads=1 --nocapture.
+Only test builds include dual execution and forced stops. On a copy of each canonical
 fixture, the real action handler runs independently of the candidate. The
 candidate starts with a validated internal message, no StateInit, no extra
 currencies and an already rewritten source, destination and flags. It uses
@@ -106,5 +109,15 @@ remaining balance, fine, action fee excluding fine, forwarding fees,
 reserve, cell and bit totals and the published message hash or a dash.
 CI checks the same ordered digest as the C++ action-phase test. Compare
 skipping at the handler boundary, before the caller increments the counter.
-The full action loop, arbitrary messages and later phase rollback require
-separate checks.
+A separate outer-loop test checks a send, errors 40 and 37, an ignored
+error and a state-size rollback that consumes the deferred fine. The
+harness native_field_identity checks the production field projections
+against arbitrary accessor results. It assumes the native accessors
+and their receivers are correct. The tests exercise writeback, retries
+and fallback before commit. They do not prove these for arbitrary cells.
+
+The additional StateInit cases share a cell between code, data and body
+references. They reach the fourth and fifth layouts under all four modes
+and force the trial encoder to refuse every layout before fallback. The
+latter is an injected condition, without claiming that every layout can
+fail for a well-formed message.

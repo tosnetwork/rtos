@@ -1746,6 +1746,11 @@ fn validate_send_message_libraries(msg: &Message) -> Result<bool> {
     Ok(true)
 }
 
+#[path = "plain_fields.rs"]
+mod plain_fields;
+#[path = "plain_send.rs"]
+mod plain_send;
+
 fn outmsg_action_handler(
     phase: &mut TrActionPhase,
     mut mode: u8,
@@ -1760,6 +1765,7 @@ fn outmsg_action_handler(
     account_deleted: &mut bool,
     fail_action_fine: &mut Coins,
 ) -> std::result::Result<CurrencyCollection, i32> {
+    let had_extra = msg.int_header().is_some_and(|h| !h.value.other.is_empty());
     let check_skip_invalid = move |code: i32| {
         if mode.bit(SENDMSG_IGNORE_ERROR) {
             Err(RESULT_CODE_SKIPPED)
@@ -1876,6 +1882,20 @@ fn outmsg_action_handler(
         })?;
     }
 
+    // Called only from the SendMsg arm. tot_actions counts the original
+    // list, including any invalid or ignored actions. Mode is still intact.
+    if let Some(outcome) = plain_send::apply(
+        phase,
+        mode,
+        msg,
+        acc_balance,
+        config,
+        is_special,
+        fail_action_fine,
+        had_extra,
+    ) {
+        return outcome;
+    }
     let fwd_prices = config.get_fwd_prices(msg.is_masterchain());
     let limits = config.size_limits_config();
     // calc max cells according to funds
