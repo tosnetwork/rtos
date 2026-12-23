@@ -8,6 +8,9 @@ directory ties this node to it.
 - `kani/` checks the source files of three consensus rules, included by path and not copied:
   `block/src/quorum.rs`, `rtos/simplex/src/decision_rule.rs` and `rtos/simplex/src/parent_rule.rs`.
   It also checks `executor/src/settlement.rs`, which the executor does not call yet.
+- `receive/` takes the phases that move the money of an incoming message out of
+  `executor/src/transaction_executor.rs` and `executor/src/ordinary_transaction.rs`, unchanged, and
+  proves that they follow `rules/receive.rs`. See "The receiving side" below.
 - `vectors/` are the tables the proved definitions print, copied unchanged from the reference
   repository. The unit tests of the signing journal and of the quorum replay every line, and the
   reference node's tests replay the same files, so both nodes answer to one rule.
@@ -101,6 +104,35 @@ to replay all four endpoint combinations for the attempt table. A deliberately
 out-of-range price schedule occupies the unused slot. The proof assumes
 the original list shape, balances and pricing configuration have been
 faithfully extracted. It does not prove that extraction or writeback.
+
+### The receiving side
+
+`receive/build.rs` copies `storage_phase`, `credit_phase`, `finish_action_phase_with_fine`, the bounce
+from where the price of the message is known, and the parts of `execute_with_params` that order them,
+keep the old balance and put it back. A delimiter that is missing or not unique fails the build. The
+proofs run this text for every balance, value, accrued rent, debt, gas charge and fine of 120 bits, as
+long as balance and value together, and rent and debt together, stay within 120 bits, for every price
+of the bounce of 64 bits and every first part up to it. There is one proof for each way a message can
+fail (there is nothing to run, the contract fails, its action phase fails and returns the message or
+keeps it), each with and without the bounce flag. They hold the rent collected and owed, the credit,
+the funds and the value the contract sees, the final balance, all fees and the returned message to
+the printed rules. That these conserve money is a theorem of the reference repository.
+
+`fees.rs` proves the prices: `compute_fwd_fees` for all 64-bit prices, 32-bit sizes and fees below 2^64,
+`mine_fee_checked` for every 64-bit fee, and `compute_gas_price` for prices and amounts of gas of 32 bits.
+
+    (cd formal/receive && cargo kani -j 4)
+    bash formal/check-receive-controls.sh "$(mktemp -d)"
+
+The second command plants eight errors, one at a time, in a copy of the source. Each has to fail its proof.
+
+What is a model and not the source: the amount type, the account, the transaction and the phase
+records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
+the action phase up to where it books its fine. The amount type has to refuse what the one in
+`block/src/types.rs` refuses. Not covered: a message whose contract succeeds, extra currencies,
+special accounts, external messages, accounts frozen or deleted for their debt, the fee for
+storage (`calc_storage_fees` is held to its rule by tests only), protocol versions other than 17, and
+the size and body of the returned message.
 
 ### Isolated action comparison
 

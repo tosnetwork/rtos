@@ -58,11 +58,11 @@ CONTROLS = [
         "end.storage",
     ),
     (
-        "rent is paid from a value that may go back",
+        "a value is credited twice",
         ORDINARY,
-        "        if description.credit_first && !is_ext_msg {",
+        "        if !description.credit_first && !is_ext_msg {",
         "        if !is_ext_msg {",
-        "no_contract_and_a_bounce",
+        "no_contract_and_no_bounce",
         "end.",
     ),
     (
