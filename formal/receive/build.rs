@@ -1,0 +1,78 @@
+// Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
+//! Takes the phases that move money out of the production source, unchanged.
+use std::{env, fs, path::PathBuf};
+
+fn read(path: &str) -> String {
+    println!("cargo:rerun-if-changed={path}");
+    fs::read_to_string(path).unwrap()
+}
+
+/// From the only `start` to the only `end` after it.
+fn part<'a>(s: &'a str, start: &str, end: &str) -> &'a str {
+    assert_eq!(s.matches(start).count(), 1, "ambiguous {start}");
+    let rest = &s[s.find(start).unwrap()..];
+    assert_eq!(rest.matches(end).count(), 1, "ambiguous {end}");
+    &rest[..rest.find(end).unwrap()]
+}
+
+/// The first function after `scope` that starts with `start`, with its indentation of four.
+fn method<'a>(s: &'a str, scope: &str, start: &str) -> &'a str {
+    assert_eq!(s.matches(scope).count(), 1, "ambiguous {scope}");
+    let rest = &s[s.find(scope).unwrap()..];
+    let rest = &rest[rest.find(start).unwrap()..];
+    &rest[..rest.find("\n    }\n").unwrap() + 7]
+}
+
+fn main() {
+    let phases = read("../../executor/src/transaction_executor.rs");
+    let ordinary = read("../../executor/src/ordinary_transaction.rs");
+    let prices = read("../../block/src/config_params.rs");
+
+    let storage = part(
+        &phases,
+        "    fn storage_phase(\n",
+        "    /// Implementation of transaction's credit phase.",
+    );
+    let credit =
+        part(&phases, "    fn credit_phase(\n", "    /// Implementation of transaction's computing");
+    let fine = part(
+        &phases,
+        "fn finish_action_phase_with_fine(",
+        "#[cfg(debug_assertions)]\nfn check_vm_init_params",
+    );
+    // The bounce from where the price of the message is known.
+    let bounce = part(
+        &phases,
+        "        let fwd_mine_fees = fwd_prices.mine_fee_checked(&fwd_full_fees)?;\n        let fwd_fees =",
+        "    fn add_messages(",
+    );
+    let first = part(
+        &ordinary,
+        "        if description.credit_first && !is_ext_msg {",
+        "        let last_paid = if !is_special",
+    );
+    let second = part(
+        &ordinary,
+        "        let mut out_msgs = vec![];",
+        "        if account.is_uninit() && acc_balance.is_zero()? {",
+    );
+    let environment = read("src/ordinary.in");
+    let (before, rest) = environment.split_once("// FIRST\n").unwrap();
+    let (compute, after) = rest.split_once("// SECOND\n").unwrap();
+    let (after, bounce_head) = after.split_once("// BOUNCE\n").unwrap();
+    let node = format!(
+        "{fine}\nimpl Node {{\n{storage}\n{credit}\n{before}{first}{compute}{second}{after}\
+         {bounce_head}{bounce}}}\n"
+    );
+
+    let gas = method(&prices, "\nimpl GasLimitsPrices {", "    pub fn compute_gas_price(");
+    let forward = method(&prices, "\nimpl MsgPrices {", "    pub fn compute_fwd_fees(");
+    let share = method(&prices, "\nimpl MsgForwardPrices {", "    pub fn mine_fee_checked(");
+    let fees = format!(
+        "impl GasLimitsPrices {{\n{gas}}}\nimpl MsgPrices {{\n{forward}}}\n\
+         impl MsgForwardPrices {{\n{share}}}\n"
+    );
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("node.rs"), node).unwrap();
+    fs::write(out.join("fees.rs"), fees).unwrap();
+}

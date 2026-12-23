@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
+# Plants one error at a time in the source the receiving proofs read, and
+# requires the named proof to fail on the named assertion.
+# Run from a clean revision, with an empty directory. The errors live in a copy there.
+set -euo pipefail
+tmp=$(realpath "${1:?an empty directory for the copy}")
+test -z "$(ls -A "$tmp")"
+cd "$(dirname "$0")/.."
+inputs=(formal/receive formal/rules block/src/config_params.rs
+        executor/src/{transaction_executor,ordinary_transaction}.rs)
+git diff --quiet HEAD -- "${inputs[@]}"
+git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
+export CARGO_TARGET_DIR="$tmp/target"
+export PYTHONUNBUFFERED=1
+python3 - "$tmp" <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+PHASES = "executor/src/transaction_executor.rs"
+ORDINARY = "executor/src/ordinary_transaction.rs"
+PRICES = "block/src/config_params.rs"
+# What is planted, where, the proof that must fail and on what.
+CONTROLS = [
+    (
+        "a fine above the value pays for a free bounce",
+        PHASES,
+        "if fine_above_value || remaining_msg_balance",
+        "if remaining_msg_balance",
+        "a_fine_and_a_bounce",
+        "end.sent.count == 0",
+    ),
+    (
+        "gas is not taken from the returned value",
+        PHASES,
+        "        remaining_msg_balance.coins.sub(&compute_phase_fees)?;\n",
+        "",
+        "a_failure_and_a_bounce",
+        "end.sent.last.value",
+    ),
+    (
+        "the fine is taken twice from the value",
+        PHASES,
+        "            msg_remaining_balance.coins.clear();\n        }\n",
+        "            msg_remaining_balance.coins.clear();\n        }\n"
+        "        msg_remaining_balance.coins.sub_checked(&phase.action_fine);\n",
+        "a_fine_and_a_bounce",
+        "end.sent",
+    ),
+    (
+        "the old debt is forgotten",
+        PHASES,
+        "            fee.add(due_payment)?;\n",
+        "",
+        "no_contract_and_no_bounce",
+        "end.storage",
+    ),
+    (
+        "rent is paid from a value that may go back",
+        ORDINARY,
+        "        if description.credit_first && !is_ext_msg {",
+        "        if !is_ext_msg {",
+        "no_contract_and_a_bounce",
+        "end.",
+    ),
+    (
+        "the old balance does not come back",
+        ORDINARY,
+        "                acc_balance = original_acc_balance;\n",
+        "",
+        "a_fine_and_a_bounce",
+        "end.balance",
+    ),
+    (
+        "gas is rounded down",
+        PRICES,
+        "* amount + 0xffff) >> 16)",
+        "* amount) >> 16)",
+        "gas_costs_what_the_rule_says",
+        "compute_gas_price",
+    ),
+    (
+        "a message is rounded down",
+        PRICES,
+        "            .wrapping_add(0xffff);",
+        "            .wrapping_add(0);",
+        "a_message_costs_what_the_rule_says",
+        "compute_fwd_fees",
+    ),
+]
+for name, path, old, new, proof, assertion in CONTROLS:
+    file = root / path
+    source = file.read_text()
+    if source.count(old) != 1:
+        raise SystemExit(f"review the place of this control: {name}")
+    file.write_text(source.replace(old, new))
+    run = subprocess.run(
+        ["cargo", "kani", "--output-format=terse", "--harness", proof],
+        cwd=root / "formal/receive",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    file.write_text(source)
+    failed = [line for line in run.stdout.splitlines() if line.startswith("Failed Checks:")]
+    ended = "Complete - 0 successfully verified harnesses, 1 failures, 1 total." in run.stdout
+    if run.returncode == 0 or not ended or not any(assertion in line for line in failed):
+        raise SystemExit(f"{run.stdout[-4000:]}\nnot caught as expected: {name}")
+    print(f"caught: {name}: {failed[0]}")
+PY

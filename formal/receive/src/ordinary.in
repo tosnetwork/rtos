@@ -1,0 +1,50 @@
+    /// `execute_with_params` of an ordinary transaction, from the credit and
+    /// storage phases to the bounce. The compute phase is any charge for gas.
+    fn receive(&self, bounce: bool, balance: Coins, value: Coins, account: &mut Account) -> Result<End> {
+        let is_ext_msg = false;
+        let is_masterchain = false;
+        let is_special = false;
+        let was_not_exist = false;
+        let in_msg = Message::default();
+        let account_address = ();
+        let mut msg_balance = CurrencyCollection::from(value);
+        let mut acc_balance = CurrencyCollection::from(balance);
+        let mut original_acc_balance = acc_balance.clone();
+        let mut tr = Transaction::default();
+        let mut description = Description { credit_first: !bounce, ..Default::default() };
+// FIRST
+        let funded = acc_balance.coins;
+        let left_of_value = msg_balance.coins;
+        let _ = (storage_fees_collected, was_deleted_or_frozen);
+        let actions: Option<()> = None;
+        let new_data: Option<()> = None;
+        let compute_ph = self.compute(&mut acc_balance);
+// SECOND
+        Ok(End {
+            balance: acc_balance.coins,
+            funded,
+            left_of_value,
+            fees: tr.total_fees.coins,
+            storage: description.storage_ph.unwrap(),
+            credit: description.credit_ph.unwrap().credit.coins,
+            bounce: description.bounce,
+            sent: out_msgs,
+        })
+    }
+// BOUNCE
+    /// `bounce_phase` from where the size and so the price of the message is known.
+    fn bounce_phase(
+        &self,
+        mut remaining_msg_balance: CurrencyCollection,
+        fine_above_value: bool,
+        acc_balance: &mut CurrencyCollection,
+        compute_phase: &TrComputePhase,
+        _action_phase: Option<&TrActionPhase>,
+        _msg: &Message,
+        tr: &mut Transaction,
+        _my_addr: &(),
+    ) -> Result<(TrBouncePhase, Option<Message>)> {
+        let fwd_prices = &self.config;
+        let fwd_full_fees = self.config.bounce_price;
+        let msg_size = ();
+        let mut bounce_msg = Message::default();
