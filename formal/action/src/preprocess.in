@@ -1,0 +1,210 @@
+// Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
+// Field-level observations for a single outbound action. The parser,
+// extra-currency visitor and cell operations are modeled dependencies.
+mod rtos_block {
+    include!(concat!(env!("OUT_DIR"), "/send_tag.rs"));
+}
+const SENDMSG_IGNORE_ERROR: u8 = 2;
+const CURRENCY_VALIDATION_BUDGET: usize = 1024;
+
+trait Mask {
+    fn bit(self, mask: u8) -> bool;
+}
+impl Mask for u8 {
+    fn bit(self, mask: u8) -> bool {
+        self & mask != 0
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SliceData {
+    tag: Option<u32>,
+    mode: Option<u8>,
+    shape_ok: bool,
+    prefix: Option<u8>,
+    trailing: bool,
+    currency_ok: bool,
+    extras: Option<Extras>,
+    cursor: u8,
+}
+impl SliceData {
+    fn ordinary(mode: u8) -> Self {
+        Self {
+            tag: Some(0x0ec3c86d),
+            mode: Some(mode),
+            shape_ok: true,
+            prefix: Some(0),
+            trailing: false,
+            currency_ok: true,
+            extras: None,
+            cursor: 0,
+        }
+    }
+    fn get_next_u32(&mut self) -> Result<u32> {
+        assert!(self.cursor == 0);
+        self.cursor = 1;
+        self.tag.ok_or(())
+    }
+    fn get_next_byte(&mut self) -> Result<u8> {
+        assert!(self.cursor == 1);
+        self.cursor = 2;
+        self.mode.ok_or(())
+    }
+    fn checked_drain_reference(&mut self) -> Result<u8> {
+        assert!(self.cursor == 2);
+        self.cursor = 3;
+        self.prefix.ok_or(())
+    }
+    fn load_cell(prefix: u8) -> Result<MessageCell> {
+        Ok(MessageCell(prefix))
+    }
+    fn is_empty_cell(&self) -> bool {
+        assert!(self.cursor == 4);
+        !self.trailing
+    }
+}
+struct MessageCell(u8);
+impl MessageCell {
+    fn get_next_int(&mut self, width: u8) -> Result<u8> {
+        assert!(width == 2);
+        Ok(self.0)
+    }
+}
+impl OutAction {
+    fn skip(slice: &mut SliceData) -> Result<()> {
+        assert!(slice.cursor == 0);
+        slice.cursor = 4;
+        slice.shape_ok.then_some(()).ok_or(())
+    }
+}
+#[derive(Clone, Copy)]
+struct Extras {
+    visited: usize,
+    required: usize,
+    valid: bool,
+}
+enum ExtraCurrencyEncoding {
+    Structural,
+}
+impl Extras {
+    fn values_are_valid(&self, _: ExtraCurrencyEncoding, budget: usize) -> bool {
+        assert!(budget == if self.visited > 1024 { 0 } else { 1024 - self.visited });
+        self.valid && self.required <= budget
+    }
+}
+fn action_currency(slice: &SliceData) -> Result<Option<(Extras, usize)>> {
+    assert!(slice.cursor == 0);
+    if !slice.currency_ok {
+        return Err(());
+    }
+    Ok(slice.extras.map(|e| (e, e.visited)))
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+fn preprocessing() {
+    let input = SliceData {
+        tag: if any() { Some(0x0ec3c86d) } else { any() },
+        mode: any(),
+        shape_ok: any(),
+        prefix: any(),
+        trailing: any(),
+        currency_ok: any(),
+        extras: if any() {
+            Some(Extras { visited: any(), required: any(), valid: any() })
+        } else {
+            None
+        },
+        cursor: 0,
+    };
+    kani::assume(input.prefix.is_none_or(|p| p < 4));
+    let version = if any() {
+        17
+    } else if any() {
+        8
+    } else {
+        7
+    };
+    let send = input.tag == Some(0x0ec3c86d);
+    let mode = input.mode.unwrap_or(0);
+    let within = input.extras.is_none_or(|e| {
+        let available = 1024usize.saturating_sub(e.visited);
+        e.valid && e.required <= available
+    });
+    let accepted = input.shape_ok
+        && input.tag.is_some()
+        && !input.trailing
+        && input.currency_ok
+        && within
+        && (!send || (input.mode.is_some() && matches!(input.prefix, Some(0 | 1 | 3))));
+    // Use the existing successful internal send contract only on its domain.
+    // Rejected inputs can carry every mode, other tags or a partial header.
+    kani::assume(!accepted || (send && mode < 4 && version == 17 && input.prefix.unwrap() < 2));
+    let can_skip = !accepted && version >= 8 && send && input.mode.is_some();
+    let skipped = can_skip && mode & 2 != 0;
+    let rejected = !accepted && !skipped;
+    let limits_ok = any();
+    let initial = crate::coin().0;
+    let incoming = crate::coin().0;
+    let context = Context {
+        version,
+        input,
+        mode,
+        initial,
+        incoming,
+        limits_ok,
+        compute_fee: any(),
+        owner: any(),
+        called: std::cell::Cell::new(false),
+        end: End::Sent(Amounts {
+            debit: 0,
+            net: 0,
+            mine: 0,
+            rest: 0,
+            reserve: 0,
+            cells: 0,
+            bits: 0,
+        }),
+    };
+    let mut tr = Transaction(0);
+    let mut acc = Account(0);
+    let mut cash = CurrencyCollection { coins: initial };
+    let mut msg = CurrencyCollection { coins: incoming };
+    let ActionPhaseResult(p, outputs, bounce) =
+        context.complete(&mut tr, &mut cash, &mut msg, &mut acc).unwrap();
+    let committed = !rejected && limits_ok;
+    assert!(context.called.get() == accepted);
+    assert!(p.valid == !rejected && p.success == committed && !p.no_funds);
+    assert!(p.skipped_actions == skipped as i16);
+    assert!(p.msgs_created == accepted as i16);
+    assert!(
+        p.result_code
+            == if rejected {
+                34
+            } else if !limits_ok {
+                50
+            } else {
+                0
+            }
+    );
+    assert!(p.result_arg == if accepted && !limits_ok { Some(0) } else { None });
+    assert!(bounce == if rejected { can_skip && mode & 16 != 0 } else { !limits_ok });
+    assert!(tr.0 == 0 && p.action_fine == 0 && p.fees == 0);
+    assert!(cash.coins == initial && msg.coins == incoming && acc.0 == committed as u8);
+    assert!(outputs.len() == (accepted && committed) as usize);
+    kani::cover!(accepted && committed && input.extras.is_some());
+    kani::cover!(version == 7 && send && mode == 18 && rejected && !bounce);
+    kani::cover!(version == 8 && skipped && mode == 18 && committed && !bounce);
+    kani::cover!(skipped && !limits_ok && bounce);
+    kani::cover!(
+        rejected
+            && bounce
+            && input.prefix == Some(2)
+            && input.shape_ok
+            && !input.trailing
+            && within
+            && input.currency_ok
+    );
+    kani::cover!(rejected && input.tag.is_none());
+    kani::cover!(rejected && send && input.mode.is_none());
+}

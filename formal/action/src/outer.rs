@@ -12,6 +12,9 @@ mod log {
     pub(super) use debug;
 }
 macro_rules! fail {
+    ($msg:literal) => {
+        return Err(())
+    };
     ($msg:literal, $err:ident) => {{
         let _ = $err;
         return Err(());
@@ -115,12 +118,17 @@ impl ActionPhaseResult {
 enum OutAction {
     SendMsg { mode: u8, out_msg: u8 },
 }
-fn decode_action(mode: &mut u8, version: i32) -> Result<OutAction> {
+include!("preprocess.in");
+
+fn decode_action(slice: &mut SliceData, version: i32) -> Result<OutAction> {
     assert!(version == 17);
-    Ok(OutAction::SendMsg { mode: *mode, out_msg: 41 })
+    assert!(slice.cursor == 0);
+    Ok(OutAction::SendMsg { mode: slice.mode.unwrap(), out_msg: 41 })
 }
 
 struct Context {
+    version: i32,
+    input: SliceData,
     mode: u8,
     initial: u128,
     incoming: u128,
@@ -135,7 +143,7 @@ impl Context {
         self
     }
     fn block_version(&self) -> i32 {
-        17
+        self.version
     }
 }
 
@@ -192,6 +200,8 @@ fn action_tail() {
     let mut cash = CurrencyCollection { coins: balance };
     let mut msg = CurrencyCollection { coins: incoming };
     let context = Context {
+        version: 17,
+        input: SliceData::ordinary(mode),
         mode,
         initial: balance,
         incoming,
@@ -266,6 +276,8 @@ pub(super) fn check_projection(
     }
     let incoming = crate::coin().0;
     let cfg = Context {
+        version: 17,
+        input: SliceData::ordinary(mode),
         mode,
         initial,
         incoming,

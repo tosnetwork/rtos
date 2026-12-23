@@ -163,15 +163,42 @@ codec behavior. It does not establish bitwise BOC identity, handling of
 errors inside those dependencies, or the outer transaction's counters,
 no-funds state and rollback. The native tests above exercise that boundary.
 
+### Single-action preprocessing
+
+In formal/action run `cargo kani -Z stubbing --harness preprocessing`.
+The same production loop used by action_tail now starts at allocation of
+the parsed action list. A separate harness checks the structural gate,
+including the inbound external prefix, trailing data, and the remaining
+budget for visiting extra-currency values. It compares the handler call,
+status, counters, bounce decision, spend, rollback and publication with
+an independent case split.
+
+For rejected actions, versions 7, 8 and 17 include every mode, a missing
+tag or mode, unreadable message reference and non-send tags. Ignoring
+errors takes precedence over bounce only for a readable send header at
+version 8 or later. A skipped action still goes through the state-limit
+check. A preprocessing failure sets code 34 without a result index for
+the first action. Accepted inputs here are ordinary v17 internal sends
+with modes 0–3 and a zero-debit handler result. The other caller harness
+varies the debit, fees and refusal. Both use a single action.
+
+Seven witnesses exercise a successful send with extra-currency validation,
+the version boundary with both mode bits, a state-limit rollback after
+a skip, rejection of the inbound external prefix, and missing tag and
+mode. Schema skipping, header and cell reads, and the outcome and cost
+of a dictionary walk are modeled inputs. The proof checks how these
+results are used. It does not prove the parser or connect the low-level
+decoder to the caller.
+
 ### Isolated send through action-phase completion
 
 In formal/action, `cargo kani -Z stubbing --harness action_tail` checks
 the v17 single internal send with modes 0–3 and no extra currencies.
-The build script extracts the production loop from its validity flag
+The build script extracts the production loop from preprocessing
 through the SendMsg arm, including the call to outmsg_action_handler.
 It resumes at the balance delta and retains the rest of action completion
 and finish_action_phase_with_fine. Missing or ambiguous delimiters fail
-the build. The model supplies a singleton list, a successful decoder and
+the build. The model supplies a well-formed singleton list, a successful decoder and
 initial fields for a fresh phase. It omits unrelated action arms.
 
 The handler contract uses the extracted production signature. It checks
@@ -280,13 +307,17 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires six decoder edits, seven validation edits, six caller edits, five traversal edits and three edits to
+requires six decoder edits, seven validation edits, five preprocessing
+edits, six caller edits, five traversal edits and three edits to
 the handler contract to fail at specific assertions. Traversal edits
 retry after a refusal, exchange the two root flags one at a time, replace cells with bits or
 zero the observed depth. Decoder edits change
 the version boundary, leading-byte test, shift width, forwarding fee or
-mode on the success and error paths. Caller edits drop mode bit 2, exchange the balances, invert the
+mode on the success and error paths. Preprocessing edits change the inbound prefix, trailing data,
+visit budget, version gate and bounce decision. Caller edits drop mode bit 2,
+exchange the balances, invert the
 special flag, publish the old message, count a skip twice or lose the
 deferred fine. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover eight decoder, six validation, five caller and nine publication witnesses.
+recover eight decoder, six validation, seven preprocessing, five caller
+and nine publication witnesses.

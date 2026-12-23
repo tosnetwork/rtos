@@ -1,4 +1,4 @@
-// The decoder supplies one internal send. The generated loop retains its call,
+// Preprocess one action, then decode any surviving send. The generated loop retains its call,
 // result handling, balance delta, phase completion and rollback.
 impl Context {
     fn complete(
@@ -23,4 +23,4 @@ impl Context {
         let mut fail_action_fine = 0u128;
         let compute_phase_fees = &self.compute_fee;
         let my_addr = &self.owner;
-        let parsed_actions = [Some(self.mode)];
+        let action_slices = [self.input];

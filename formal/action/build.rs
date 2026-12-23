@@ -27,9 +27,17 @@ fn main() {
         1
     );
 
+    assert_eq!(
+        fs::read_to_string(actions)
+            .unwrap()
+            .matches("pub const SENDMSG_IGNORE_ERROR: u8 = 2;")
+            .count(),
+        1
+    );
+    assert_eq!(s.matches("const CURRENCY_VALIDATION_BUDGET: usize = 1024;").count(), 1);
     let dispatch = part(
         &s,
-        "        phase.valid = true;\n        for (i, slice) in parsed_actions.into_iter().enumerate() {",
+        "        let mut parsed_actions = Vec::with_capacity(action_slices.len());",
         "\n                Ok(OutAction::ReserveCurrency",
     );
     let tail = part(
