@@ -287,7 +287,12 @@ impl Emulator {
         };
         let last_tr_lt = self.lt;
         let block_lt = last_tr_lt.saturating_sub(last_tr_lt % 1_000_000);
+        let mut account = shard_acc
+            .read_account()
+            .inspect_err(|err| log::error!("Failed to read account: {err}"))?;
         let params = ExecuteParams {
+            // an empty account is a new one to the reference emulator
+            new_in_block: account.is_none(),
             block_lt,
             last_tr_lt,
             block_unixtime: self.unixtime,
@@ -297,9 +302,6 @@ impl Emulator {
             prev_blocks_info: self.prev_blocks_info.clone(),
             ..Default::default()
         };
-        let mut account = shard_acc
-            .read_account()
-            .inspect_err(|err| log::error!("Failed to read account: {err}"))?;
         let now = std::time::Instant::now();
         let result = executor.execute_with_params(in_msg_cell, &mut account, params);
         let elapsed_time = i64::try_from(now.elapsed().as_micros()).unwrap_or(i64::MAX);
