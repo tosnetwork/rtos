@@ -404,6 +404,8 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
         let mut out_msgs = vec![];
         let need_bounce;
         // What is left of a value never goes below zero, so a fine above it is noted.
+        // From version 14 a failed action phase is fined from the value before its
+        // actions; earlier versions keep what the actions had left of it.
         let value_before_actions = msg_balance.coins;
         let mut fine_above_value = false;
         description.compute_ph = compute_ph;

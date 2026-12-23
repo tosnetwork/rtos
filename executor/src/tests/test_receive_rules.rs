@@ -4,8 +4,8 @@
 //! credit, gas, fine and bounce of a message that fails.
 //!
 //! Random accounts, prices and messages go through whole ordinary transactions.
-//! The gas used, the fine and the size of the bounce are read from the
-//! transaction; every amount that follows from them must be the one of the
+//! The gas used, whether the contract ran to its end, the fine and the size of
+//! the bounce are read from the transaction; every amount that follows from them must be the one of the
 //! rules. Each case is then repeated with the value and with the balance set to
 //! where the outcome changes, and one unit beside it.
 use super::*;
@@ -386,6 +386,9 @@ fn check(config: &mut BlockchainConfig, c: &Case, paths: &mut BTreeMap<String, u
     if c.bounce && spent > c.value {
         *paths.entry("more spent than came".into()).or_default() += 1;
     }
+    if bounces && gas + fee == 0 && fine > c.value {
+        *paths.entry("free bounce, fine unpaid".into()).or_default() += 1;
+    }
     if owed != 0 {
         *paths.entry("rent stays owed".into()).or_default() += 1;
     }
@@ -437,4 +440,6 @@ fn a_failed_transfer_follows_the_rules() {
     ] {
         assert!(paths.get(path).copied().unwrap_or(0) >= count / 200, "{path}: {paths:?}");
     }
+    // Only free prices lead here, so it is rare.
+    assert!(paths.contains_key("free bounce, fine unpaid"), "{paths:?}");
 }
