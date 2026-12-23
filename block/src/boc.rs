@@ -1820,7 +1820,8 @@ impl<'a> BocReader<'a> {
         let mut uses = if header.has_cache_bits {
             if let Some(b) = budget {
                 b.workspace(header.cells_count)?;
-                crate::config_read_budget::steps(b, header.cells_count)?;
+                // One pass to clear the counts and one to check the flags.
+                crate::config_read_budget::steps(b, header.cells_count.saturating_mul(2))?;
             }
             Some(CellUses::new(&header)?)
         } else {
@@ -2494,9 +2495,6 @@ impl<'a> BocReader<'a> {
         }
         let mut copy = [0; cell::MAX_WIRE_CELL_BYTES];
         let raw = &raw[..cell::wire_len(raw)];
-        if raw.len() > copy.len() {
-            fail!("The root cell is too large");
-        }
         let cell_data = Cell::check_data(cell::from_wire(raw, &mut copy)?, true)?;
         let slice = SliceData::with_bitstring(cell_data.data, cell_data.bit_len);
 

@@ -592,18 +592,19 @@ fn is_depth_limit(result: Result<Cell>) -> bool {
     }
 }
 
+struct Unlimited;
+impl crate::config_read_budget::ConfigReadBudget for Unlimited {
+    fn step(&self) -> Result<()> {
+        Ok(())
+    }
+    fn workspace(&self, _bytes: usize) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// Every bag decoding entry point, each with the widest caller limit, so a
 /// caller-supplied limit can never widen the consensus cell depth limit.
 fn decode_every_way(bag: &[u8]) -> Vec<(&'static str, Result<Cell>)> {
-    struct Unlimited;
-    impl crate::config_read_budget::ConfigReadBudget for Unlimited {
-        fn step(&self) -> Result<()> {
-            Ok(())
-        }
-        fn workspace(&self, _bytes: usize) -> Result<()> {
-            Ok(())
-        }
-    }
     vec![
         ("read_single_root_boc", read_single_root_boc(bag)),
         ("read", BocReader::new().read(bag).and_then(|r| r.withdraw_single_root())),
@@ -1884,6 +1885,8 @@ fn test_readers_take_what_the_reference_takes() {
     };
     let mut accepted = 0;
     let mut refused = 0;
+    let mut file_accepted = 0;
+    let mut file_refused = 0;
     for line in include_str!("data/packet_reader.txt").lines() {
         let (hex, expected) = line.split_once(' ').unwrap();
         let data = hex::decode(hex).unwrap();
@@ -1898,6 +1901,26 @@ fn test_readers_take_what_the_reference_takes() {
         }
         let reader = || BocReader::new().set_max_roots(1 << 14);
         assert_eq!(answer(reader().read(&data)), roots, "read {hex}");
+        assert_eq!(answer(reader().read_bounded(&data, &Unlimited)), roots, "bounded {hex}");
+        // This one takes a single root and no bytes after the bag.
+        if roots.matches(',').count() == 1 && !trailing {
+            assert!(reader().read_root(&data).is_ok(), "root {hex}");
+        }
+        // The reader of state files wants every cell reachable and, like that
+        // of the reference, passes over cache flags.
+        let mut storage = CellsHMStorage::new();
+        let file =
+            answer(reader().read_to_storage_from_reader(&mut Cursor::new(&data), &mut storage));
+        if file == "-" {
+            file_refused += usize::from(roots != "-" && !trailing);
+        } else if roots == "-" {
+            assert!(data[..4] == [0xb5, 0xee, 0x9c, 0x72] && data[4] & 0x20 != 0, "file {hex}");
+        } else {
+            assert_eq!(file, roots, "file {hex}");
+            file_accepted += 1;
+        }
+        // The other two end with the bag. Where bytes follow, one refuses them
+        // and one looks for the checksum before them, unlike the reference.
         if !trailing {
             assert_eq!(answer(reader().stream_read(&mut Cursor::new(&data))), roots, "{hex}");
             let mut storage = CellsHMStorage::new();
@@ -1905,4 +1928,5 @@ fn test_readers_take_what_the_reference_takes() {
         }
     }
     assert!(accepted > 50 && refused > 50, "{accepted} accepted, {refused} refused");
+    assert!(file_accepted > 50, "{file_accepted} accepted from a file, {file_refused} refused");
 }
