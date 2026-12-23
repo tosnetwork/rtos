@@ -176,7 +176,8 @@ an independent case split.
 For rejected actions, versions 7, 8 and 17 include every mode, a missing
 tag or mode, unreadable message reference and non-send tags. Ignoring
 errors takes precedence over bounce only for a readable send header at
-version 8 or later. A skipped action still goes through the state-limit
+version 8 or later. The loop uses the production Mask implementation
+extracted for the entry proof. A skipped action still goes through the state-limit
 check. A preprocessing failure sets code 34 without a result index for
 the first action. Accepted inputs here are ordinary v17 internal sends
 with modes 0–3 and a zero-debit handler result. The other caller harness
@@ -307,14 +308,14 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires six decoder edits, seven validation edits, five preprocessing
+requires six decoder edits, seven validation edits, six preprocessing
 edits, six caller edits, five traversal edits and three edits to
 the handler contract to fail at specific assertions. Traversal edits
 retry after a refusal, exchange the two root flags one at a time, replace cells with bits or
 zero the observed depth. Decoder edits change
 the version boundary, leading-byte test, shift width, forwarding fee or
 mode on the success and error paths. Preprocessing edits change the inbound prefix, trailing data,
-visit budget, version gate and bounce decision. Caller edits drop mode bit 2,
+visit budget, version gate, bounce decision and required mode bits. Caller edits drop mode bit 2,
 exchange the balances, invert the
 special flag, publish the old message, count a skip twice or lose the
 deferred fine. Contract edits lose the rollback reserve, drop the

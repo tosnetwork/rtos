@@ -7,14 +7,8 @@ mod rtos_block {
 const SENDMSG_IGNORE_ERROR: u8 = 2;
 const CURRENCY_VALIDATION_BUDGET: usize = 1024;
 
-trait Mask {
-    fn bit(self, mask: u8) -> bool;
-}
-impl Mask for u8 {
-    fn bit(self, mask: u8) -> bool {
-        self & mask != 0
-    }
-}
+// Use the production trait and integer implementations extracted by build.rs.
+use crate::entry::Mask;
 
 #[derive(Clone, Copy)]
 struct SliceData {

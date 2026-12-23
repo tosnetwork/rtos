@@ -45,6 +45,9 @@ preprocessing = [
     ("} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL) {\n                            bounce = true;",
      "} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL) {\n                            bounce = false;",
      "bounce == if rejected { can_skip && mode & 16 != 0 } else { !limits_ok }"),
+    ("} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL) {\n                            bounce = true;",
+     "} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL | SENDMSG_IGNORE_ERROR) {\n                            bounce = true;",
+     "bounce == if rejected { can_skip && mode & 16 != 0 } else { !limits_ok }"),
 ]
 
 
