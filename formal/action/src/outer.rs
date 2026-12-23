@@ -240,3 +240,67 @@ fn action_tail() {
     kani::cover!(code == 37 && !limits_ok);
     kani::cover!(code == 47 && limits_ok);
 }
+
+// Compare the very contract invoked by action_tail to the actual apply
+// result checked in publish. No new assumptions on the reader or codec.
+pub(super) fn check_projection(
+    mode: u8,
+    initial: u128,
+    end: End,
+    reply: Result<crate::CurrencyCollection, i32>,
+    published: crate::TrActionPhase,
+    remaining: crate::CurrencyCollection,
+    held: crate::Coins,
+) {
+    assert!(mode < 4 && initial < 1 << 120);
+    match end {
+        End::Sent(a) => {
+            assert!(a.debit <= initial && a.mine < 1 << 120 && a.reserve < 1 << 120);
+            kani::cover!(a.debit > 0 && a.mine > 0 && a.reserve > initial);
+        }
+        End::Refused { why, fine } => {
+            assert!(fine <= initial);
+            kani::cover!(why == Reason::Unpaid && mode < 2 && fine > 0);
+            kani::cover!(why == Reason::TooBig && mode >= 2 && fine > 0);
+        }
+    }
+    let incoming = crate::coin().0;
+    let cfg = Context {
+        mode,
+        initial,
+        incoming,
+        compute_fee: any(),
+        owner: any(),
+        end,
+        limits_ok: any(),
+        called: std::cell::Cell::new(false),
+    };
+    let mut phase = TrActionPhase { valid: true, result_arg: Some(0), ..Default::default() };
+    let mut token = 41;
+    let mut balance = CurrencyCollection { coins: initial };
+    let mut remainder = CurrencyCollection { coins: incoming };
+    let mut deleted = false;
+    let mut reserve = 0;
+    let result = outmsg_action_handler(
+        &mut phase,
+        mode,
+        &mut token,
+        &mut balance,
+        &mut remainder,
+        &cfg.compute_fee,
+        &cfg,
+        false,
+        &cfg.owner,
+        &0,
+        &mut deleted,
+        &mut reserve,
+    );
+    assert!(cfg.called.get() && !deleted && remainder.coins == incoming);
+    assert!(result.map(|v| v.coins) == reply.map(|v| v.coins.0));
+    assert!(token == if reply.is_ok() { 42 } else { 41 });
+    assert!(balance.coins == remaining.coins.0);
+    assert!(reserve == held.0);
+    assert!(phase.action_fine == published.action_fine.0);
+    assert!(phase.fees == published.action.0);
+    assert!(phase.skipped_actions == published.skipped_actions && phase.msgs_created == 0);
+}

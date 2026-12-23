@@ -134,6 +134,11 @@ covers the initial layout and all four retries, with unwinding assertions on.
   A skipped refusal returns 1 with its fine. None preserves all fields.
   CI requires witnesses for fifth-attempt success, exhaustion, skip,
   total-size refusal and an excluded send with a negative counter.
+  Three additional witnesses exercise the caller contract. They require
+  a sent message with positive debit and fee and a reserve above the
+  initial balance, a hard 37 with a fine and a skipped 40 with a fine.
+  The reserve witness uses an arbitrary reader proposal. It makes no
+  claim about reachability under the real fee calculation.
 
 The proof starts at `plain_send::apply` after validation. It models native
 accessors, numeric fee totals (absent and zero coincide), 120-bit Coins,
@@ -185,9 +190,28 @@ no library mutation, code change, deletion or reserved currency, and a
 successful state-limit query returning a symbolic boolean. It does not
 cover storage roots, logs, allocation failure, action decoding, entry
 validation, message serialization or transaction execution after the
-action phase. Source extraction and the projection from the
-separately checked handler to its contract remain
-trusted. This harness does not inline validation or plain_send::apply.
+action phase. Source extraction remains trusted. This harness does
+not inline validation or plain_send::apply.
+
+### Checking the caller contract against publication
+
+Run `cargo kani -Z stubbing --harness publish` in formal/action. For
+every handled result, the publication proof constructs the corresponding
+send or refusal from its final reader observation and packing outcome.
+It checks the input bounds assumed by action_tail, then calls the same
+handler contract as action_tail. It compares the returned debit or
+error, account balance, deferred reserve, fine, collected fee and
+skip count with the values produced by plain_send::apply. It also
+checks the contract's publication token, unchanged incoming balance,
+zero created count and absence of deletion before caller processing.
+A fallback must have no projected outcome.
+
+The token records a publication decision. Message fields, forwarding
+fees and size are checked separately in publish. The caller model
+discards the net value, remaining fee, bit count and cell count.
+The proof assumes the same modeled accessors, packer and reader as
+publish. It does not connect the decoder, native message bytes or
+legacy fallback implementation to the caller.
 
 ### Internal send validation up to dispatch
 
@@ -216,8 +240,9 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires seven validation edits and six caller edits to fail at specific
-assertions. Caller edits drop mode bit 2, exchange the balances, invert the
+requires seven validation edits, six caller edits and three edits to
+the handler contract to fail at specific assertions. Caller edits drop mode bit 2, exchange the balances, invert the
 special flag, publish the old message, count a skip twice or lose the
-deferred fine. The restored proofs must recover all six validation and
-five action witnesses respectively.
+deferred fine. Contract edits lose the rollback reserve, drop the
+collected fee or retain the old message token. The restored proofs must
+recover six validation, five caller and seven publication witnesses.
