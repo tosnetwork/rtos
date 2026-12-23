@@ -710,7 +710,8 @@ fn a_tick_deletes_and_freezes_as_a_message_does() {
 /// reference made of what it read itself, everything else pruned. A line holds
 /// the name, the two proofs, the messages of one block and, for each of them,
 /// the reference's hashes of the account and of the transaction. The accounts
-/// are deleted, frozen, made anew and given states that are refused.
+/// are deleted, frozen, made anew and given states that are refused; some owe more
+/// than they hold, and some have moved on from the state that a message brings back.
 #[test]
 fn a_block_runs_on_the_proofs_of_the_reference() {
     let read = |text: &str| {
@@ -724,8 +725,11 @@ fn a_block_runs_on_the_proofs_of_the_reference() {
             line.split(' ').collect::<Vec<_>>().try_into().unwrap();
         let shard = rtos_block::ShardAccount::construct_from_cell(open(shard)).unwrap();
         let mut account = Account::construct_from_cell(shard.account_cell()).unwrap();
-        if account.dict_hash().is_some() {
-            account.import_storage_stat_dict(open(dictionary)).unwrap();
+        let dictionary = open(dictionary);
+        let usage = UsageTree::with_params(dictionary.clone(), true);
+        let counted = account.dict_hash().is_some();
+        if counted {
+            account.import_storage_stat_dict(usage.root_cell()).unwrap();
         }
         let mut last = (shard.last_trans_lt(), shard.last_trans_hash().clone());
         let mut hash = account.serialize().unwrap().repr_hash().clone();
@@ -747,7 +751,18 @@ fn a_block_runs_on_the_proofs_of_the_reference() {
             hash = new;
         }
         assert_eq!(results.join(","), expected, "{name}");
+        // A proof made by this node has to hold all that the reference reads.
+        let read = usage.build_visited_set();
+        let mut cells = if counted { vec![dictionary] } else { vec![] };
+        while let Some(cell) = cells.pop() {
+            // A proof never prunes a leaf, so one may be there without having been read.
+            if cell.is_pruned() || cell.references_count() == 0 {
+                continue;
+            }
+            assert!(read.contains(cell.repr_hash()), "{name}: not read");
+            cells.extend((0..cell.references_count()).map(|i| cell.reference(i).unwrap()));
+        }
         count += 1;
     }
-    assert_eq!(count, 13);
+    assert_eq!(count, 20);
 }
