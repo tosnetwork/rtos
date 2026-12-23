@@ -22,6 +22,7 @@ use crate::{
         compare_blocks, fixture_clock, fixture_clock_bounded, init_test_log, test_async, TestEngine,
     },
     types::messages::{count_matching_bits, MsgEnvelopeStuff},
+    validator::validate_query::PROOFS_ARE_USED,
 };
 #[cfg(feature = "telemetry")]
 use crate::{collator_test_bundle::create_engine_telemetry, engine_traits::EngineTelemetry};
@@ -1818,4 +1819,209 @@ fn the_gas_that_may_still_be_used_is_reserved() {
     assert!(status.has_room_for_gas(5, 2_000_000));
     assert!(!status.has_room_for_gas(5, 2_000_001));
     assert!(!status.has_room_for_gas(2, u64::MAX));
+}
+
+/// The first basechain block where each of `accounts`, an address and its state, gets an
+/// external message with a number. The validator has taken the block: on its own states,
+/// as nodes do today, unless the test has set `PROOFS_ARE_USED`.
+async fn basechain_block(
+    accounts: &[([u8; 32], rtos_block::StateInit, u32)],
+    threads: u32,
+) -> Result<BlockCandidate> {
+    let mut base = ShardStateUnsplit::construct_from_file("src/tests/static/basestate0.boc")?;
+    let shard = base.shard().clone();
+    let mut external = vec![];
+    for (id, init, number) in accounts {
+        let id = AccountId::from(*id);
+        let address = MsgAddressInt::with_params(0, id.clone())?;
+        let balance = CurrencyCollection::with_coins(1_000_000_000_000);
+        let account =
+            Account::active(address.clone(), balance, 0, base.gen_time(), init.clone(), 26)?;
+        base.insert_account(&id, &ShardAccount::with_params(&account, UInt256::default(), 0)?)?;
+        let source = Default::default();
+        let header = rtos_block::ExternalInboundMessageHeader::new(source, address);
+        let mut message = Message::with_ext_in_header(header);
+        message.set_body(SliceData::from_raw(number.to_be_bytes().to_vec(), 32));
+        external.push(message);
+    }
+    let total = base.read_accounts()?.full_balance().clone();
+    base.set_total_balance(total);
+    let base_file = tempfile::NamedTempFile::new()?;
+    let base_root = base.serialize()?;
+    let base_boc = rtos_block::write_boc(&base_root)?;
+    std::fs::write(base_file.path(), &base_boc)?;
+
+    let mut master = ShardStateUnsplit::construct_from_file("src/tests/static/zerostate.boc")?;
+    let mut custom = master.read_custom()?.unwrap();
+    let mut workchains = custom.config.workchains()?;
+    let mut descr = workchains.get(&0)?.unwrap();
+    descr.zerostate_root_hash = base_root.repr_hash().clone();
+    descr.zerostate_file_hash = UInt256::calc_file_hash(&base_boc);
+    workchains.set(&0, &descr)?;
+    custom
+        .config
+        .set_config(ConfigParamEnum::ConfigParam12(rtos_block::ConfigParam12 { workchains }))?;
+    master.write_custom(Some(&custom))?;
+    master.update_config_smc()?;
+    let master_file = tempfile::NamedTempFile::new()?;
+    std::fs::write(master_file.path(), rtos_block::write_boc(&master.serialize()?)?)?;
+
+    let mut bundle = CollatorTestBundle::build_with_zero_state(
+        master_file.path().to_str().unwrap(),
+        &[base_file.path().to_str().unwrap()],
+    )
+    .await?;
+    let first = Arc::new(bundle);
+    let engine = first.clone() as Arc<dyn EngineOperations>;
+    let result = crate::collator_test_bundle::try_collate(
+        engine,
+        &first.load_last_applied_mc_block_id()?.unwrap(),
+        first.block_id().shard().clone(),
+        first.prev_blocks_ids().clone(),
+        None,
+        Some(first.created_by().clone()),
+        None,
+        true,
+        true,
+        false,
+    )
+    .await?;
+    let CollateResult::Ok { candidate, mut new_state, .. } = result else {
+        fail!("no masterchain block");
+    };
+    // The fixture is of an old version, where accounts have no storage dictionary yet.
+    let mut custom = new_state.read_custom()?.unwrap();
+    let capabilities =
+        custom.config.capabilities() | GlobalCapabilities::CapFullCollatedData as u64;
+    custom.config.set_config(ConfigParamEnum::ConfigParam8(rtos_block::ConfigParam8 {
+        global_version: rtos_block::GlobalVersion { version: 16, capabilities },
+    }))?;
+    new_state.write_custom(Some(&custom))?;
+    bundle = Arc::into_inner(first).ok_or_else(|| error!("the bundle is still used"))?;
+    bundle.go_on_to_shard(&shard, candidate.block_id, new_state, external)?;
+    bundle.set_max_collate_threads(threads);
+    try_collate_by_bundle(Arc::new(bundle), false).await
+}
+
+/// Puts next to its data the child of it that the message names, 0 to 3:
+/// `ACCEPT DROP 32 LDU DROP c4 PUSHCTR DUP CTOS ROT PLDREFVAR NEWC STREF STREF ENDC
+/// c4 POPCTR`. With another number it fails.
+const ADDS_A_CHILD: &str = "b5ee9c72010101010015000026f80030d31f30ed4420d058d748c8ccccc9ed54";
+
+/// Keeps only that child of its data: `ACCEPT DROP 32 LDU DROP c4 PUSHCTR CTOS SWAP
+/// PLDREFVAR c4 POPCTR`.
+const KEEPS_A_CHILD: &str = "b5ee9c7201010101001000001cf80030d31f30ed44d001d748ed54";
+
+/// A contract with this code and a big tree in its data.
+fn state_with_a_tree(code: &str) -> Result<rtos_block::StateInit> {
+    let mut tree = vec![];
+    for number in 0..256u32 {
+        let mut leaf = rtos_block::BuilderData::new();
+        leaf.append_raw(&[number.to_be_bytes().to_vec(), vec![1; 96]].concat(), 800)?;
+        tree.push(leaf.into_cell()?);
+    }
+    while tree.len() > 1 {
+        tree = tree
+            .chunks(4)
+            .map(|children| {
+                let mut node = rtos_block::BuilderData::new();
+                for child in children {
+                    node.checked_append_reference(child.clone())?;
+                }
+                node.into_cell()
+            })
+            .collect::<Result<_>>()?;
+    }
+    let mut init = rtos_block::StateInit::default();
+    init.set_code(rtos_block::read_single_root_boc(hex::decode(code)?)?);
+    init.set_data(tree.remove(0));
+    Ok(init)
+}
+
+/// The number of dictionary proofs in a block where accounts with these states get these
+/// numbers. The validator has taken it on nothing but what the block proves.
+async fn dictionary_proofs(accounts: &[(&rtos_block::StateInit, u32)]) -> Result<usize> {
+    let accounts: Vec<_> = (1..)
+        .zip(accounts)
+        .map(|(id, (init, number))| ([id; 32], (*init).clone(), *number))
+        .collect();
+    PROOFS_ARE_USED.set(true);
+    let made = basechain_block(&accounts, 1).await;
+    PROOFS_ARE_USED.set(false);
+    let roots = read_boc(&made?.collated_data)?.roots;
+    Ok(roots.into_iter().filter(|root| read_dict_proof(root.clone()).is_ok()).count())
+}
+
+/// Accounts with the same code and data have the same dictionary of its cells. The block
+/// has one proof of it, as with the reference, since every validator refuses a second one.
+/// The proof has what any of the accounts needs: here they look up different cells.
+#[tokio::test(start_paused = true)]
+async fn accounts_with_the_same_state_share_one_dictionary_proof() {
+    let one = state_with_a_tree(ADDS_A_CHILD).unwrap();
+    let fails = 9;
+    for (accounts, expected) in [
+        (vec![(&one, 0), (&one, 3)], 1),
+        (vec![(&one, 0), (&one, 1), (&one, 2), (&one, 3)], 1),
+        (vec![(&one, fails), (&one, 3)], 1),
+        (vec![(&one, 0), (&one, fails)], 1),
+    ] {
+        let numbers: Vec<_> = accounts.iter().map(|(_, number)| *number).collect();
+        let proofs = fixture_clock(dictionary_proofs(&accounts)).await;
+        assert_eq!(proofs.unwrap_or_else(|err| panic!("{numbers:?}: {err}")), expected);
+    }
+}
+
+/// Where the cells that stay in the states take less room than the proof of the
+/// dictionary, the block has them instead.
+#[tokio::test(start_paused = true)]
+async fn accounts_with_the_same_state_prove_the_cells_they_keep() {
+    let state = state_with_a_tree(KEEPS_A_CHILD).unwrap();
+    for numbers in [vec![0], vec![2, 2], vec![0, 3]] {
+        let accounts: Vec<_> = numbers.iter().map(|number| (&state, *number)).collect();
+        let proofs = fixture_clock(dictionary_proofs(&accounts)).await;
+        assert_eq!(proofs.unwrap_or_else(|err| panic!("{numbers:?}: {err}")), 0);
+    }
+}
+
+/// The gas of a basechain block where many accounts burn all they get at the same time,
+/// with the hard limit of the block and the limit of a transaction.
+async fn basechain_burns_at_once() -> Result<(u64, u64, u64)> {
+    let state = ShardStateUnsplit::construct_from_file("src/tests/static/zerostate.boc")?;
+    let config = state.read_custom()?.unwrap().config;
+    let hard = u64::from(config.block_limits(false)?.gas().hard_limit());
+    let one = config.gas_prices(false)?.gas_limit;
+    let count = u8::try_from(hard / one + 5)?;
+    let mut init = rtos_block::StateInit::default();
+    init.set_code(rtos_block::read_single_root_boc(hex::decode(BURNS_ALL_GAS)?)?);
+    init.set_data(Cell::default());
+    let accounts: Vec<_> = (1..=count).map(|id| ([id; 32], init.clone(), 0)).collect();
+    let candidate = basechain_block(&accounts, u32::from(count)).await?;
+    let extra = Block::construct_from_bytes(&candidate.data)?.read_extra()?;
+    let mut gas = 0;
+    extra.read_account_blocks()?.iterate_objects(|block| {
+        block.transactions().iterate_objects(|InRefValue(transaction)| {
+            gas += transaction.gas_used().unwrap_or(0);
+            Ok(true)
+        })
+    })?;
+    Ok((gas, hard, one))
+}
+
+/// Different accounts that run at the same time do not carry a basechain block past the
+/// hard gas limit and one transaction more, which is what a validator takes.
+#[tokio::test(start_paused = true)]
+async fn parallel_accounts_keep_to_the_gas_of_a_basechain_block() {
+    let (gas, hard, one) = fixture_clock(basechain_burns_at_once()).await.unwrap();
+    assert!(gas > hard - one && gas <= hard + one, "{gas} {hard} {one}");
+}
+
+/// The validator refuses the basechain block of a collator that does not keep to it.
+#[tokio::test(start_paused = true)]
+async fn a_basechain_block_with_too_much_gas_is_refused() {
+    use crate::types::limits::GAS_ROOM_UNCHECKED;
+    GAS_ROOM_UNCHECKED.set(true);
+    let made = fixture_clock(basechain_burns_at_once()).await;
+    GAS_ROOM_UNCHECKED.set(false);
+    let error = made.unwrap_err().to_string();
+    assert!(error.contains("gas block limits are exceeded: total_gas_used"), "{error}");
 }

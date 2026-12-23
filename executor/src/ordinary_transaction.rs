@@ -380,6 +380,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
             .push(StackItem::Cell(in_msg_cell))
             .push(StackItem::Slice(in_msg.body().cloned().unwrap_or_default()))
             .push(boolean!(is_ext_msg));
+        let had_state = account.status() == rtos_block::AccountStatus::AccStateActive;
         let (compute_ph, actions, new_data) = match self.compute_phase(
             Some(&in_msg),
             account,
@@ -426,6 +427,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                         new_data,
                         &account_address,
                         is_special,
+                        had_state,
                     ) {
                         Ok(ActionPhaseResult { phase, messages, bounce }) => {
                             need_bounce = bounce;
