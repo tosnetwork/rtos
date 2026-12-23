@@ -442,6 +442,36 @@ It stops before allocation, depth computation, child content checks,
 hash calculation and construction of the final message. It does not
 cover exotic builders or arbitrary malformed input.
 
+### Storage accounting for a shared message graph
+
+Run `cargo kani -Z stubbing --harness storage::send_storage` and
+`cargo test --offline --test storage` in `formal/action`. The extracted
+`ActionMessageStorage` visits an optional initializer followed by a body.
+The initializer references a leaf. The body references both the initializer
+and that leaf, in either order. Each root may be counted or skipped.
+The graph has three distinct opaque identities. Repeated references to
+an identity always return the same cell.
+
+A separate specification evaluates the three levels directly. After
+each append, including a loader failure, it checks the status, limit,
+counts, maximum completed Merkle depth and all three memoized depths.
+On a first visit past the limit the counter and a zero depth have already
+been recorded. The cell's bits are excluded. That traversal stops with
+a successful append, so a later append can encounter the limit again.
+A loader error stops the pair. The depth maximum changes only on a
+completed traversal.
+
+Kani ranges over every 64-bit cell limit, 0–1,023 bits per cell,
+independent Merkle and load-failure flags, both child orders and both
+root flags. It uses a three-key depth table and checked four-slot stacks.
+The unwind bound of nine allows all enter and exit frames, including
+a repeated leaf. Sixteen witnesses exercise errors, shared visits, both
+limit crossings, skipped roots, full cells and depth three. The native
+test repeats 43,008 concrete cases with standard collections. The
+adapters assume stable identity and infallible access to declared edges.
+The proof excludes other graph shapes, actual hashing, allocation,
+cell parsing, validity of Merkle contents and the caller's choice of fees.
+
 ### Send action decoding
 
 Run `cargo kani -Z stubbing --harness decoder::send_decode` in
@@ -571,11 +601,13 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
+requires seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. Cell edits change the level-mask union,
+the handler contract to fail at specific assertions. Storage edits alter root counting, the limit boundary, bit charging,
+maximum and cached depths, child order or load failure propagation.
+The original native test must pass after restoring the source. Cell edits change the level-mask union,
 completion bit on aligned or partial data, descriptor, decoded metadata,
 reference slice or depth limit. Rebuild edits change the flags, fee,
 suffix source, length nibble, byte order, suffix width, reference index

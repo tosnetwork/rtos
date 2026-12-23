@@ -98,6 +98,8 @@ fn main() {
     );
     let action_tag = part(&fs_actions, "pub const ACTION_SEND_MSG:", "pub const ACTION_SET_CODE:");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let storage = part(&s, "struct ActionMessageStorage {", "// Validate StateInitWithLibs");
+    fs::write(out.join("storage.rs"), storage).unwrap();
     fs::write(out.join("decoder.rs"), decoder).unwrap();
     fs::write(out.join("send_tag.rs"), action_tag).unwrap();
 

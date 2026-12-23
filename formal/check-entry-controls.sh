@@ -17,6 +17,43 @@ from pathlib import Path
 source = Path("../../executor/src/transaction_executor.rs")
 observed = "phase.observed =="
 rejected = "phase.observed.is_none() && !phase.fallback && result == Err(code)"
+
+
+def concrete():
+    return subprocess.run(
+        ["cargo", "test", "--offline", "--test", "storage"],
+        check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+
+
+storage_edits = [
+    ("if count_root {\n                        if let Some(depth)", "if true {\n                        if let Some(depth)", "stat.seen.get(&(i as u8)).copied() == spec.memo[i]"),
+    ("if self.cells > self.limit", "if self.cells >= self.limit", "stat.cells() == spec.cells"),
+    ("self.bits += cell.bit_length() as u64;", "self.bits += 1;", "stat.bits() == spec.bits"),
+    ("self.max_merkle_depth.max(depth)", "self.max_merkle_depth.min(depth)", "stat.max_merkle_depth() == spec.depth"),
+    ("self.seen.insert(hash, depth);", "self.seen.insert(hash, 0);", "stat.seen.get(&(i as u8)).copied() == spec.memo[i]"),
+    ("(0..slice.remaining_references()).rev() {\n                        pending.push", "(0..slice.remaining_references()) {\n                        pending.push", "stat.seen.get(&(i as u8)).copied() == spec.memo[i]"),
+    ("let slice = SliceData::load_cell(cell.clone())?;", "let Ok(slice) = SliceData::load_cell(cell.clone()) else {return Ok(None)};", "actual.is_ok() == expected.is_ok()"),
+]
+original = source.read_text()
+for before, after, expected in storage_edits:
+    if original.count(before) != 1:
+        raise ValueError(before)
+    try:
+        source.write_text(original.replace(before, after))
+        result = concrete()
+        if (result.returncode != 101 or "test storage::concrete_storage ... FAILED" not in result.stdout
+                or "assertion failed: " + expected not in result.stdout):
+            raise RuntimeError(result.stdout)
+        print("Rejected storage", repr(after), flush=True)
+    finally:
+        source.write_text(original)
+result = concrete()
+if result.returncode or "test storage::concrete_storage ... ok" not in result.stdout:
+    raise RuntimeError(result.stdout)
+print("Restored storage", flush=True)
+
+
 image = [
     ("self.0 |= rhs.0;", "self.0 = rhs.0;", "buf[0] as usize == 32 * mask as usize + count"),
     ("data.push(0x80);", "data.push(0x40);", "buf.len() == len + 2"),
