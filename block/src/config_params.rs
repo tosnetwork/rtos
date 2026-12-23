@@ -168,7 +168,8 @@ impl ConfigParams {
     ) -> Result<usize> {
         let account = match accounts.get(smc_addr)? {
             Some(shard_account) => shard_account.read_account()?,
-            None => fail!("Tick-tock smartcontract not found"),
+            // an address of the list may have no account, and owes nothing then
+            None => return Ok(0),
         };
         Ok(account.get_tick_tock().map(|tick_tock| tick_tock.as_usize()).unwrap_or_default())
     }

@@ -289,6 +289,10 @@ pub struct ExecuteParams {
     /// c7 parameter 14 built once for the block by
     /// `SmartContractInfo::unpacked_config`; built per transaction when absent.
     pub unpacked_config: Option<StackItem>,
+    /// The state before the block has no entry for the account. Such an account is an
+    /// ordinary one until the end of the block, even if the configuration lists it as
+    /// special, as in the reference.
+    pub new_in_block: bool,
 }
 
 pub struct ActionPhaseResult {

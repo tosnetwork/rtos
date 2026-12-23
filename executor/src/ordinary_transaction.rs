@@ -194,7 +194,8 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
         let was_not_exist = account.is_none();
         let mut acc_balance = account.balance().cloned().unwrap_or_default();
         let mut original_acc_balance = acc_balance.clone();
-        let is_special = self.config.is_special_account(is_masterchain, &account_id)?;
+        let is_special =
+            !params.new_in_block && self.config.is_special_account(is_masterchain, &account_id)?;
         let account_address = MsgAddressInt::with_params(wc_id, account_id.clone())?;
         // Uninitialized accounts discard their historical rewrite when loaded,
         // before compute admission (including Suspended and NoGas).
