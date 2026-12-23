@@ -65,7 +65,7 @@ use rtos_vm::{
 };
 use std::{
     cmp::{max, min},
-    collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
+    collections::{hash_map::Entry, BTreeMap, BinaryHeap, HashMap, HashSet},
     mem,
     ops::Deref,
     sync::{
@@ -1476,7 +1476,7 @@ impl ExecutionManager {
         // );
         collator_data.execute_count += 1;
         let gas_used = transaction.gas_used().unwrap_or(0);
-        collator_data.block_limit_status.add_gas_used(gas_used as u32);
+        collator_data.block_limit_status.add_gas_used(gas_used.try_into().unwrap_or(u32::MAX));
         collator_data
             .block_limit_status
             .add_transaction(transaction.logical_time() == collator_data.start_lt()? + 1);
@@ -5614,17 +5614,36 @@ impl Collator {
                     stat.set_loaded_hash(hash);
                 }
             }
+            // Accounts with the same state have the same dictionary, which can be proven only
+            // once: that proof has what was read for any of them.
+            let mut shared: HashMap<UInt256, (UsageTree, Vec<Cell>)> = HashMap::new();
+            for account_stuff in accounts.clone() {
+                let Some(usage) = account_stuff.storage_dict_usage() else { continue };
+                let updates = account_stuff.account_updates();
+                match shared.entry(usage.original_root().repr_hash().clone()) {
+                    Entry::Vacant(entry) => {
+                        entry.insert((usage.clone(), updates.to_vec()));
+                    }
+                    Entry::Occupied(mut entry) => {
+                        let (all_usage, all_updates) = entry.get_mut();
+                        all_usage.add_visited(usage);
+                        all_updates.extend_from_slice(updates);
+                    }
+                }
+            }
             for account_stuff in accounts {
                 if let Some(dict_usage) = account_stuff.storage_dict_usage() {
+                    // The first account with this dictionary decides for all of them.
+                    let hash = dict_usage.original_root().repr_hash().clone();
+                    let Some((dict_usage, updates)) = shared.remove(&hash) else { continue };
                     let dict_proof_size = dict_usage.estimate_proof_serialized_size()?;
                     let dict = StorageStatDict::with_hashmap(Some(dict_usage.original_root()))
                         .export_keys::<UInt256>()?;
-                    let updates = account_stuff.account_updates();
                     // Single walk with early-exit: if keeping the account's cells in the state
                     // proof is no larger than the dict proof, it commits them and returns true;
                     // otherwise it bails out as soon as that's known and we emit the dict proof.
                     if !stat.try_load_branches(
-                        updates,
+                        &updates,
                         &|hash| dict.contains(hash),
                         dict_proof_size,
                     )? {
@@ -5633,7 +5652,7 @@ impl Collator {
                         stat.add_loaded_cells(&dict_usage.build_proof_stat()?);
                         let proof = MerkleProof::create_by_usage_tree(
                             &dict_usage.original_root(),
-                            dict_usage,
+                            &dict_usage,
                         )?;
                         roots.push(
                             AccountStorageDictProof { proof: proof.serialize()? }.serialize()?,

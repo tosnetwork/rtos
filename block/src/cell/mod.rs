@@ -3354,6 +3354,13 @@ impl UsageTree {
         visited
     }
 
+    /// Adds what was visited through `other`.
+    pub fn add_visited(&self, other: &UsageTree) {
+        for guard in other.visited.iter() {
+            self.visited.insert(guard.key().clone(), guard.val().clone());
+        }
+    }
+
     pub fn original_root(&self) -> Cell {
         self.original_root.clone()
     }
