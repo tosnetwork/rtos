@@ -12,6 +12,12 @@
 use rtos_block::{BlockLimits, Cell, ParamLimitIndex, Result, UInt256, UsageTree};
 use std::{cmp::max, collections::HashSet, sync::Arc};
 
+#[cfg(test)]
+thread_local! {
+    /// Lets a test make a block that is too large, to see it refused.
+    pub static GAS_ROOM_UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub struct BlockLimitStatus {
     accounts: u32,
     gas_used: u32,
@@ -60,6 +66,10 @@ impl BlockLimitStatus {
     /// Whether the block stays within its hard gas limit if it also gets `count`
     /// transactions that use `each` gas.
     pub fn has_room_for_gas(&self, count: usize, each: u64) -> bool {
+        #[cfg(test)]
+        if GAS_ROOM_UNCHECKED.get() {
+            return true;
+        }
         (count as u64)
             .checked_mul(each)
             .and_then(|gas| gas.checked_add(u64::from(self.gas_used)))

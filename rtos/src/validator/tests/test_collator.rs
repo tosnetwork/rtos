@@ -1762,23 +1762,60 @@ async fn a_listed_address_is_ordinary_in_the_block_that_makes_it() {
 /// ACCEPT; then runs until its gas is gone: `ACCEPT <{ NOP }> PUSHCONT AGAIN`.
 const BURNS_ALL_GAS: &str = "b5ee9c7201010101000700000af8009100ea";
 
+/// The gas of each transaction of a contract that burns all it gets, when eight messages
+/// come to it at once; with the hard limit of the block and the limit of a transaction.
+async fn eight_burns_at_once() -> Result<(Vec<u64>, u64, u64)> {
+    let state = ShardStateUnsplit::construct_from_file("src/tests/static/zerostate.boc")?;
+    let config = state.read_custom()?.unwrap().config;
+    let hard = u64::from(config.block_limits(true)?.gas().hard_limit());
+    let one = config.gas_prices(true)?.gas_limit;
+    assert!(8 * one > hard + one, "eight transactions must be too many: {hard} {one}");
+
+    let init = ticking_state(BURNS_ALL_GAS, Cell::default())?;
+    let (id, message) = message_with_state(init, 50_000_000_000);
+    // ACCEPT; then eight times `c4 PUSHCTR 1 PUSHINT SENDRAWMSG`.
+    let sends = format!("b5ee9c7201010101002c000054f800{}", "ed4471fb00".repeat(8));
+    let sender = ticking_state(&sends, message.serialize()?)?;
+    let made = first_block_by(10, sender, &id).await?;
+    Ok((made.iter().map(|t| t.gas_used().unwrap()).collect(), hard, one))
+}
+
 /// Transactions that run at the same time do not carry the block past what a validator
 /// takes: the hard gas limit and one transaction more.
 #[tokio::test(start_paused = true)]
 async fn parallel_transactions_keep_to_the_gas_of_a_block() {
-    let state = ShardStateUnsplit::construct_from_file("src/tests/static/zerostate.boc").unwrap();
-    let config = state.read_custom().unwrap().unwrap().config;
-    let hard = u64::from(config.block_limits(true).unwrap().gas().hard_limit());
-    let one = config.gas_prices(true).unwrap().gas_limit;
-
-    let init = ticking_state(BURNS_ALL_GAS, Cell::default()).unwrap();
-    let (id, message) = message_with_state(init, 50_000_000_000);
-    // ACCEPT; then eight times `c4 PUSHCTR 1 PUSHINT SENDRAWMSG`.
-    let sends = format!("b5ee9c7201010101002c000054f800{}", "ed4471fb00".repeat(8));
-    let sender = ticking_state(&sends, message.serialize().unwrap()).unwrap();
-    let made = fixture_clock(first_block_by(10, sender, &id)).await.unwrap();
-    let gas: Vec<_> = made.iter().map(|t| t.gas_used().unwrap()).collect();
+    let (gas, hard, one) = fixture_clock(eight_burns_at_once()).await.unwrap();
     assert!(gas.iter().all(|used| *used >= one), "{gas:?}");
-    assert!(8 * one > hard + one, "eight transactions must be too many: {hard} {one}");
     assert!(gas.len() > 1 && gas.iter().sum::<u64>() <= hard + one, "{gas:?} {hard}");
+}
+
+/// The validator refuses the block of a collator that does not keep to it.
+#[tokio::test(start_paused = true)]
+async fn a_block_with_too_much_gas_is_refused() {
+    use crate::types::limits::GAS_ROOM_UNCHECKED;
+    GAS_ROOM_UNCHECKED.set(true);
+    let made = fixture_clock(eight_burns_at_once()).await;
+    GAS_ROOM_UNCHECKED.set(false);
+    let error = made.unwrap_err().to_string();
+    assert!(error.contains("gas block limits are exceeded: total_gas_used"), "{error}");
+}
+
+/// What still runs is counted at its worst: a basechain block takes the next message only
+/// while all of it fits in the hard limit.
+#[test]
+fn the_gas_that_may_still_be_used_is_reserved() {
+    let limits = rtos_block::BlockLimits::with_limits(
+        rtos_block::ParamLimits::with_limits(1, 2, 3).unwrap(),
+        rtos_block::ParamLimits::with_limits(2_000_000, 10_000_000, 20_000_000).unwrap(),
+        rtos_block::ParamLimits::with_limits(1, 2, 3).unwrap(),
+        None,
+        None,
+    );
+    let mut status = BlockLimitStatus::with_limits(Arc::new(limits));
+    assert!(status.has_room_for_gas(10, 2_000_000));
+    assert!(!status.has_room_for_gas(11, 2_000_000));
+    status.add_gas_used(10_000_000);
+    assert!(status.has_room_for_gas(5, 2_000_000));
+    assert!(!status.has_room_for_gas(5, 2_000_001));
+    assert!(!status.has_room_for_gas(2, u64::MAX));
 }

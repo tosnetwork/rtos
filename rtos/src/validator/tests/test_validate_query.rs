@@ -737,8 +737,7 @@ fn d8_workchain_cannot_split_so_a_split_with_a_rotation_fails_closed() {
         .unwrap();
 }
 
-/// A tick or a tock is taken only of a special account that asks for it, the tick as the
-/// first transaction of the account and of the block, the tock as its last one.
+/// The gas of a block may pass the hard limit by one transaction, for each kind of account.
 #[test]
 fn a_block_has_its_gas_and_one_transaction_more_at_most() {
     let prices = GasLimitsPrices { gas_limit: 10, special_gas_limit: 70, ..Default::default() };
@@ -754,6 +753,8 @@ fn a_block_has_its_gas_and_one_transaction_more_at_most() {
     assert!(!add(false, 0));
 }
 
+/// A tick or a tock is taken only of a special account that asks for it, the tick as the
+/// first transaction of the account and of the block, the tock as its last one.
 #[test]
 fn a_tick_or_a_tock_has_one_place() {
     for case in 0..64u32 {
