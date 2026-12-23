@@ -40,6 +40,11 @@ fn main() {
         "        let mut parsed_actions = Vec::with_capacity(action_slices.len());",
         "\n                Ok(OutAction::ReserveCurrency",
     );
+    let decode_error = part(
+        &s,
+        "                Err(err) => {\n                    let msg = match err.downcast_ref()",
+        "            init_balance.sub(&acc_remaining_balance)?;",
+    );
     let tail = part(
         &s,
         "            init_balance.sub(&acc_remaining_balance)?;",
@@ -54,7 +59,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/handler.in");
     let contract = fs::read_to_string("src/handler.in").unwrap();
     let prefix = fs::read_to_string("src/outer.in").unwrap();
-    let output = format!("{constants}\n{fine}\n#[allow(unused_mut)]\n{signature}{contract}\n{prefix}\n{dispatch}\n                Err(()) => unreachable!(),\n            }};\n{tail}\n}}");
+    let output = format!("{constants}\n{fine}\n#[allow(unused_mut)]\n{signature}{contract}\n{prefix}\n{dispatch}\n{decode_error}{tail}\n}}");
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("outer.rs"), output).unwrap();
 
     // Verify the uninterrupted validation prefix through the actual handoff.

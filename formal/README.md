@@ -188,8 +188,9 @@ the version boundary with both mode bits, a state-limit rollback after
 a skip, rejection of the inbound external prefix, and missing tag and
 mode. Schema skipping, header and cell reads, and the outcome and cost
 of a dictionary walk are modeled inputs. The proof checks how these
-results are used. It does not prove the parser or connect the low-level
-decoder to the caller.
+results are used. The admitted send now goes through the extracted
+decoder on a complete field model with zero-length fee and flags.
+The structural parser remains outside this proof.
 
 ### Isolated send through action-phase completion
 
@@ -199,8 +200,10 @@ The build script extracts the production loop from preprocessing
 through the SendMsg arm, including the call to outmsg_action_handler.
 It resumes at the balance delta and retains the rest of action completion
 and finish_action_phase_with_fine. Missing or ambiguous delimiters fail
-the build. The model supplies a well-formed singleton list, a successful decoder and
-initial fields for a fresh phase. It omits unrelated action arms.
+the build. The model supplies a well-formed singleton list, a complete
+zero-length encoding of both amounts and initial fields for a fresh
+phase. The extracted decoder runs before the send contract. The model
+omits unrelated action arms.
 
 The handler contract uses the extracted production signature. It checks
 one call with the decoded mode and message, both balances, fee, owner,
@@ -228,7 +231,7 @@ The proof models coin operations, fee accessors, two message tokens and
 one trial account token. It assumes successful transaction fee addition,
 no library mutation, code change, deletion or reserved currency, and a
 successful state-limit query returning a symbolic boolean. It does not
-cover storage roots, logs, allocation failure, action decoding, entry
+cover storage roots, logs, allocation failure, general action decoding, entry
 validation, message serialization or transaction execution after the
 action phase. Source extraction remains trusted. This harness does
 not inline validation or plain_send::apply.
@@ -278,8 +281,38 @@ the tag, mode, message reference, address and currency reads and length
 nibbles are available. Its byte budget models truncation within the two
 payloads. The builder records field order and tokens. The standard decoder,
 cell operations, serialization and parsing of other fields remain trusted.
-The caller proof still takes a decoded token as input. These checks do not
-establish a byte-level decoder or a composed proof through the caller.
+The caller uses the same extracted decoder over a subset of these
+inputs. The independent send_decode harness assumes that final message
+construction succeeds when the fields are complete.
+
+### Decode failure in the action loop
+
+Run `cargo kani -Z stubbing --harness outer::decode_completion` in
+formal/action. The singleton v17 action passes the structural check.
+The adapter passes its tag, mode and envelope kind to the extracted
+decoder. Internal sends have a zero-length flags field and zero-valued
+bytes in a forwarding fee field of length 0–15. A symbolic result for
+final message construction admits both success and error. This outcome
+is independent of structural admission. Witnesses describe field-level
+paths and do not assert that a particular serialized cell realizes them.
+
+Before either result the field reader checks whether it received the
+original external cell or the completed internal reconstruction.
+The production decode error arm and the caller's normalization of -1 to
+34 run together. For any mode on failure, including ignore and bounce
+bits together, the handler must remain uncalled. The action is valid
+but unsuccessful, reports index zero, and neither skips nor creates
+a message. The modeled balances, fees and account token do not change.
+A failed state-limit check replaces 34 with 50 and requests bounce.
+The diagnostic string is discarded. Error tagging is checked before
+the diagnostic wrapper. The success control uses modes 0–3, an internal
+send and a zero-debit handler contract.
+
+Four witnesses require an internal error at length 15 in mode 18,
+an external error in mode 2, an error followed by a state-limit failure,
+and successful publication at length 15. Neither the single action
+nor this decoder model covers multi-action rollback, native byte parsing
+or the legacy send fallback.
 
 ### Internal send validation up to dispatch
 
@@ -309,16 +342,20 @@ messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
 requires six decoder edits, seven validation edits, six preprocessing
-edits, six caller edits, five traversal edits and three edits to
+edits, five decode failure edits, six caller edits, five traversal edits
+and three edits to
 the handler contract to fail at specific assertions. Traversal edits
 retry after a refusal, exchange the two root flags one at a time, replace cells with bits or
 zero the observed depth. Decoder edits change
 the version boundary, leading-byte test, shift width, forwarding fee or
 mode on the success and error paths. Preprocessing edits change the inbound prefix, trailing data,
-visit budget, version gate, bounce decision and required mode bits. Caller edits drop mode bit 2,
+visit budget, version gate, bounce decision and required mode bits. Decode failure edits swap envelope paths, skip the error,
+misclassify it as insufficient funds,
+force bounce or clear the account balance. Caller edits drop mode bit 2,
 exchange the balances, invert the
 special flag, publish the old message, count a skip twice or lose the
 deferred fine. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover eight decoder, six validation, seven preprocessing, five caller
+recover eight decoder, six validation, seven preprocessing, four decode
+completion, five caller
 and nine publication witnesses.

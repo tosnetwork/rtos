@@ -120,10 +120,42 @@ enum OutAction {
 }
 include!("preprocess.in");
 
-fn decode_action(slice: &mut SliceData, version: i32) -> Result<OutAction> {
+// The error wrapper only supplies the diagnostic operations used in the
+// production error arm. The mode inside it is the actual decoder result.
+struct Diagnostic;
+enum BlockError {
+    OutActionError(Diagnostic, u8),
+}
+impl BlockError {
+    fn downcast_ref(&self) -> Option<&Self> {
+        Some(self)
+    }
+}
+trait Summary {
+    fn to_string(&self) {}
+}
+impl Summary for BlockError {}
+impl Summary for Diagnostic {}
+
+fn decode_action(slice: &mut SliceData, version: i32) -> Result<OutAction, BlockError> {
     assert!(version == 17);
     assert!(slice.cursor == 0);
-    Ok(OutAction::SendMsg { mode: slice.mode.unwrap(), out_msg: 41 })
+    let mode = slice.mode.unwrap();
+    match crate::decoder::for_caller(
+        slice.tag.unwrap(),
+        mode,
+        version,
+        slice.prefix.unwrap() == 3,
+        slice.fee_len,
+        slice.reject_cell,
+    ) {
+        Ok((mode, out_msg)) => Ok(OutAction::SendMsg { mode, out_msg }),
+        Err(crate::decoder::BlockError::Tagged(tag)) => {
+            assert!(tag == mode);
+            Err(BlockError::OutActionError(Diagnostic, tag))
+        }
+        Err(crate::decoder::BlockError::Short) => panic!("send decode error lost its mode"),
+    }
 }
 
 struct Context {
@@ -315,4 +347,73 @@ pub(super) fn check_projection(
     assert!(phase.action_fine == published.action_fine.0);
     assert!(phase.fees == published.action.0);
     assert!(phase.skipped_actions == published.skipped_actions && phase.msgs_created == 0);
+}
+
+// Error after structural admission. The final reader outcome is symbolic.
+// Include successful decoding to detect a caller which rejects every action.
+#[kani::proof]
+#[kani::unwind(17)]
+fn decode_completion() {
+    let mode: u8 = any();
+    let reject_cell: bool = any();
+    let external: bool = any();
+    let fee_len: u8 = any();
+    kani::assume(fee_len <= 15);
+    kani::assume(!external || fee_len == 0);
+    kani::assume(reject_cell || (!external && mode < 4));
+    let limits_ok: bool = any();
+    let initial = crate::coin().0;
+    let incoming = crate::coin().0;
+    let context = Context {
+        version: 17,
+        input: SliceData {
+            prefix: Some(if external { 3 } else { 0 }),
+            fee_len,
+            reject_cell,
+            ..SliceData::ordinary(mode)
+        },
+        mode,
+        initial,
+        incoming,
+        limits_ok,
+        compute_fee: any(),
+        owner: any(),
+        called: std::cell::Cell::new(false),
+        end: End::Sent(Amounts {
+            debit: 0,
+            net: 0,
+            mine: 0,
+            rest: 0,
+            reserve: 0,
+            cells: 0,
+            bits: 0,
+        }),
+    };
+    let mut tr = Transaction(0);
+    let mut acc = Account(0);
+    let mut cash = CurrencyCollection { coins: initial };
+    let mut msg = CurrencyCollection { coins: incoming };
+    let ActionPhaseResult(p, outputs, bounce) =
+        context.complete(&mut tr, &mut cash, &mut msg, &mut acc).unwrap();
+    let delivered = !reject_cell && limits_ok;
+    assert!(context.called.get() == !reject_cell);
+    let expected = if !limits_ok {
+        50
+    } else if reject_cell {
+        34
+    } else {
+        0
+    };
+    assert!(p.result_code == expected);
+    assert!(p.valid && p.success == delivered && !p.no_funds);
+    assert!(p.result_arg == if delivered { None } else { Some(0) });
+    assert!(p.skipped_actions == 0 && p.msgs_created == (!reject_cell) as i16);
+    assert!(bounce == !limits_ok);
+    assert!(tr.0 == 0 && p.action_fine == 0 && p.fees == 0);
+    assert!(cash.coins == initial && msg.coins == incoming && acc.0 == delivered as u8);
+    assert!(outputs.len() == delivered as usize && (!delivered || outputs[0] == 42));
+    kani::cover!(reject_cell && limits_ok && mode == 18 && !external && fee_len == 15);
+    kani::cover!(reject_cell && limits_ok && mode == 2 && external);
+    kani::cover!(reject_cell && !limits_ok && mode == 0);
+    kani::cover!(delivered && fee_len == 15);
 }
