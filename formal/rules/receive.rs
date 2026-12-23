@@ -6,8 +6,8 @@ pub fn due(bit: u128, cell: u128, cells: u128, bits: u128, seconds: u128, owed: 
 }
 
 /// The fee for gas.
-pub fn gas_fee(flat_limit: u128, flat_price: u128, price: u128, used: u128) -> u128 {
-    (if flat_limit < used { (flat_price + (((price * (used - flat_limit)) + 65535) / 65536)) } else { flat_price })
+pub fn gas_fee(limit: u128, flat: u128, price: u128, used: u128) -> u128 {
+    (if limit < used { (flat + (((price * (used - limit)) + 65535) / 65536)) } else { flat })
 }
 
 /// The lesser of two amounts.
