@@ -524,6 +524,11 @@ impl CollatorTestBundle {
         })
     }
 
+    #[cfg(test)]
+    pub fn set_max_collate_threads(&mut self, threads: u32) {
+        self.collator_config.max_collate_threads = threads;
+    }
+
     // returns ethalon block or desrialize it from candidate if present
     pub fn ethalon_block(&self) -> Result<Option<BlockStuff>> {
         if self.index.contains_ethalon {

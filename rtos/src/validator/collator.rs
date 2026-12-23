@@ -872,6 +872,8 @@ struct ExecutionManager {
     >,
     wait_tr: Arc<Wait<(Arc<AsyncMessage>, Option<MsgMetadata>, Result<Transaction>)>>,
     max_collate_threads: usize,
+    /// the most gas that one transaction can use
+    max_transaction_gas: u64,
     libraries: Libraries,
     gen_utime: u32,
 
@@ -940,6 +942,7 @@ impl ExecutionManager {
         prev_blocks_info: PrevBlocksInfo,
         config: BlockchainConfig,
         max_collate_threads: usize,
+        max_transaction_gas: u64,
         collated_block_descr: Arc<String>,
         stop_flag: tokio_util::sync::CancellationToken,
         cancel_ext: tokio_util::sync::CancellationToken,
@@ -955,6 +958,7 @@ impl ExecutionManager {
             receive_tr,
             wait_tr,
             max_collate_threads,
+            max_transaction_gas,
             libraries: mc_data.libraries()?.clone(),
             config,
             start_lt,
@@ -982,6 +986,16 @@ impl ExecutionManager {
     ) -> Result<()> {
         log::trace!("{}: check_parallel_transactions", self.collated_block_descr);
         if self.wait_tr.count() >= self.max_collate_threads {
+            self.wait_transaction(collator_data).await?;
+        }
+        // Validators refuse a block whose gas is above the hard limit by more than one
+        // transaction can use. What still runs may use all it can, so the next message is
+        // taken only when all that together stays within the hard limit, or alone.
+        while self.wait_tr.count() > 0
+            && !collator_data
+                .block_limit_status
+                .has_room_for_gas(self.wait_tr.count(), self.max_transaction_gas)
+        {
             self.wait_transaction(collator_data).await?;
         }
         Ok(())
@@ -2115,6 +2129,12 @@ impl Collator {
             );
             self.engine.collator_config().max_collate_threads as usize
         };
+        let gas_config = collator_data.config.get_gas_config(self.shard.is_masterchain());
+        let max_transaction_gas = if self.shard.is_masterchain() {
+            gas_config.gas_limit.max(gas_config.special_gas_limit)
+        } else {
+            gas_config.gas_limit
+        };
         let mut exec_manager = ExecutionManager::new(
             self.engine.clone(),
             collator_data.gen_utime(),
@@ -2124,6 +2144,7 @@ impl Collator {
             prev_blocks_info.join().await?,
             collator_data.config.clone(),
             max_collate_threads,
+            max_transaction_gas,
             self.collated_block_descr.clone(),
             self.stop_flag.clone(),
             self.cancel_ext.clone(),

@@ -57,6 +57,15 @@ impl BlockLimitStatus {
         self.gas_used
     }
 
+    /// Whether the block stays within its hard gas limit if it also gets `count`
+    /// transactions that use `each` gas.
+    pub fn has_room_for_gas(&self, count: usize, each: u64) -> bool {
+        (count as u64)
+            .checked_mul(each)
+            .and_then(|gas| gas.checked_add(u64::from(self.gas_used)))
+            .is_some_and(|gas| gas <= u64::from(self.limits.gas().hard_limit()))
+    }
+
     /// Add transactions
     pub fn add_transaction(&mut self, account: bool) {
         self.transactions += 1;
