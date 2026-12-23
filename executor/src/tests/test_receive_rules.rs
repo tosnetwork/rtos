@@ -50,7 +50,7 @@ struct Case {
     seconds: u32,
     rent: StoragePrices,
     prices: [MsgForwardPrices; 2],
-    gas: GasLimitsPrices,
+    gas: [GasLimitsPrices; 2],
 }
 
 /// Every width is as likely as another.
@@ -59,6 +59,26 @@ fn amount(random: &mut StdRng, bits: u32) -> u128 {
         0 => 0,
         width => random.gen::<u128>() >> (128 - width),
     }
+}
+
+fn draw_gas(random: &mut StdRng, free: bool) -> GasLimitsPrices {
+    let mut price = |bits| if free { 0 } else { amount(random, bits) as u64 };
+    let (gas_price, flat_gas_price) = (price(44), price(30));
+    let gas_limit = random.gen_range(1000..6000);
+    let mut gas = GasLimitsPrices {
+        gas_price,
+        gas_limit,
+        special_gas_limit: gas_limit,
+        flat_gas_limit: random.gen_range(0..200),
+        flat_gas_price,
+        // Accounts frozen or deleted for debt are outside the rules: no debt
+        // here reaches this limit.
+        freeze_due_limit: 1 << 63,
+        delete_due_limit: 1 << 63,
+        ..GasLimitsPrices::default()
+    };
+    gas.max_gas_threshold = gas.calc_max_gas_threshold(gas_limit);
+    gas
 }
 
 fn draw(random: &mut StdRng) -> Case {
@@ -80,22 +100,14 @@ fn draw(random: &mut StdRng) -> Case {
         first_frac: price(16) as u16,
         next_frac: 0,
     };
-    let prices = [prices(), prices()];
-    let (gas_price, flat_gas_price) = (price(44), price(30));
-    let gas_limit = random.gen_range(1000..6000);
-    let mut gas = GasLimitsPrices {
-        gas_price,
-        gas_limit,
-        special_gas_limit: gas_limit,
-        flat_gas_limit: random.gen_range(0..200),
-        flat_gas_price,
-        // Accounts frozen or deleted for debt are outside the rules: no debt
-        // here reaches this limit.
-        freeze_due_limit: 1 << 63,
-        delete_due_limit: 1 << 63,
-        ..GasLimitsPrices::default()
-    };
-    gas.max_gas_threshold = gas.calc_max_gas_threshold(gas_limit);
+    let mut prices = [prices(), prices()];
+    // Sometimes only the fine costs something, so it alone decides whether
+    // there is a bounce.
+    let free = random.gen_ratio(1, 16);
+    if free {
+        prices.iter_mut().for_each(|prices| prices.lump_price = 0);
+    }
+    let gas = [(); 2].map(|_| draw_gas(random, free));
     Case {
         mc: random.gen(),
         from_mc: random.gen(),
@@ -232,8 +244,8 @@ struct Seen {
 
 fn check(config: &mut BlockchainConfig, c: &Case, paths: &mut BTreeMap<String, u32>) -> Seen {
     config.storage_prices = AccStoragePrices { prices: vec![c.rent.clone()] };
-    config.gas_prices_mc = c.gas.clone();
-    config.gas_prices_wc = c.gas.clone();
+    config.gas_prices_wc = c.gas[0].clone();
+    config.gas_prices_mc = c.gas[1].clone();
     config.fwd_prices_wc = c.prices[0].clone();
     config.fwd_prices_mc = c.prices[1].clone();
     let mut account = account(c);
@@ -295,10 +307,11 @@ fn check(config: &mut BlockchainConfig, c: &Case, paths: &mut BTreeMap<String, u
         TrComputePhase::Skipped(_) => (0, "skipped"),
         TrComputePhase::Vm(run) => {
             let used = u128::from(run.gas_used.as_u64());
+            let prices = &c.gas[usize::from(c.mc)];
             let gas = rules::gas_fee(
-                c.gas.flat_gas_limit.into(),
-                c.gas.flat_gas_price.into(),
-                c.gas.gas_price.into(),
+                prices.flat_gas_limit.into(),
+                prices.flat_gas_price.into(),
+                prices.gas_price.into(),
                 used,
             );
             same("the gas fee", run.gas_fees.as_u128(), gas);
@@ -351,6 +364,8 @@ fn check(config: &mut BlockchainConfig, c: &Case, paths: &mut BTreeMap<String, u
                 let message = transaction.get_out_msg(0).unwrap().unwrap();
                 let header = message.int_header().unwrap();
                 assert!(!header.bounce && header.bounced, "a bounce does not bounce");
+                assert_eq!(*header.src().unwrap(), address(c.mc, 0x77), "who returns it");
+                assert_eq!(header.dst, address(c.from_mc, 0x55), "the bounce goes to the sender");
                 let value = header.value.coins.as_u128();
                 same("the value of the bounce", value, rules::left(back, fee));
                 same("the fee in the bounce", header.fwd_fee.as_u128(), rest);
@@ -359,6 +374,9 @@ fn check(config: &mut BlockchainConfig, c: &Case, paths: &mut BTreeMap<String, u
         }
     } else {
         assert_eq!(transaction.msg_count(), 0, "nothing leaves: {c:?}");
+    }
+    if let Some(info) = account.storage_info() {
+        assert_eq!(info.last_paid(), NOW, "the time the rent is paid to: {c:?}");
     }
     let left = account.balance().map_or(0, |balance| balance.coins.as_u128());
     same("the balance at the end", left, balance);
@@ -394,7 +412,9 @@ fn a_failed_transfer_follows_the_rules() {
     for _ in 0..count {
         let c = draw(&mut random);
         let seen = check(&mut config, &c, &mut paths);
-        for balance in around(seen.rent_due) {
+        // Rent is taken from the balance, or from the balance and the value.
+        let credited = if c.bounce { 0 } else { c.value };
+        for balance in around(seen.rent_due.saturating_sub(credited)) {
             check(&mut config, &Case { balance, ..c.clone() }, &mut paths);
         }
         if seen.bounced {

@@ -25,8 +25,8 @@ directory ties this node to it.
 - `rules/receive.rs` is what a message does to the account it reaches: rent, debt, gas, the fine of a
   failed action phase, and what goes back. `executor/src/tests/test_receive_rules.rs` draws accounts,
   messages and prices at random, runs whole ordinary transactions of messages that fail, and compares
-  every balance, fee, debt and returned value with those rules, also one unit to either side of each
-  boundary. This node puts the old balance back after a bounce where the reference takes each amount
+  every balance, fee, debt and returned value with those rules, also one unit to either side of the
+  points where the rent and the bounce are just paid. This node puts the old balance back after a bounce where the reference takes each amount
   off in turn; the rules prove that both are the same number. `RECEIVE_CASES` sets the size of the sample.
 
 `SOURCE` names the commit of the reference repository that `vectors/`, `rules/` and `transfer/` are copied from;
@@ -79,7 +79,8 @@ modules. Both expected assertions must fail. A compilation error fails the job.
   tests fail a write or cut the process at each boundary, and two of them were seen to fail with a
   release planted before the second write.
 - Transactions other than the 43 transfers and the random failing messages of the receiving test. That
-  test takes the gas used, the fine and the size of the returned message from the node, and leaves out
+  test takes the gas used, the fine and the size of the returned message from the node, does not
+  see how much of a value is left to buy gas after rent has eaten into it, and leaves out
   extra currencies, special accounts, and accounts frozen or deleted for debt. It is not a proof about
   the source of these phases. Nor are covered: signatures, the virtual machine, storage and
   networking.
