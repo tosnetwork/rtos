@@ -22,11 +22,11 @@ use rtos_assembler::compile_code_to_cell;
 use rtos_block::{
     AccStatusChange, Account, AccountId, AccountStatus, BuilderData, Coins, ComputeSkipReason,
     ConfigParamEnum, CurrencyCollection, ExtOutMessageHeader, ExternalInboundMessageHeader,
-    GetRepresentationHash, InternalMessageHeader, Message, MsgAddressExt, MsgAddressInt, OutAction,
-    OutActions, Serializable, SliceData, StateInit, StorageUsed, SuspendedAddressList,
-    TrActionPhase, TrComputePhase, TrComputePhaseVm, Transaction, VarUInteger32,
-    DICT_HASH_MIN_CELLS, RESERVE_ALL_BUT, RESERVE_EXACTLY, RESERVE_IGNORE_ERROR,
-    SENDMSG_ALL_BALANCE, SENDMSG_IGNORE_ERROR, SENDMSG_ORDINARY, SENDMSG_PAY_FEE_SEPARATELY,
+    GetRepresentationHash, InternalMessageHeader, Message, MsgAddressInt, OutAction, OutActions,
+    Serializable, SliceData, StateInit, StorageUsed, SuspendedAddressList, TrActionPhase,
+    TrComputePhase, TrComputePhaseVm, Transaction, VarUInteger32, DICT_HASH_MIN_CELLS,
+    RESERVE_ALL_BUT, RESERVE_EXACTLY, RESERVE_IGNORE_ERROR, SENDMSG_ALL_BALANCE,
+    SENDMSG_IGNORE_ERROR, SENDMSG_ORDINARY, SENDMSG_PAY_FEE_SEPARATELY,
 };
 use rtos_vm::{
     executor::gas::gas_state::Gas,
