@@ -1265,6 +1265,13 @@ impl SimplexState {
         }
     }
 
+    /// The candidate of the last finalized boundary.
+    pub(crate) fn get_last_finalized_candidate(&self) -> Option<CandidateParentInfo> {
+        self.last_finalized
+            .as_ref()
+            .map(|(slot, hash)| CandidateParentInfo { slot: *slot, hash: hash.clone() })
+    }
+
     fn note_final_certificate(&mut self, certificate: &FinalCertPtr) {
         let slot = certificate.vote.slot;
         if self.last_final_certificate.as_ref().map_or(true, |last| last.vote.slot < slot) {
