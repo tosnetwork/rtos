@@ -654,7 +654,7 @@ two arbitrary leaves. It compares both encodings against an independent
 length and mask predicate over 0–1,023 bits, 0–4 references and any
 visit budget. The walk and slice accessors are modeled. The first
 thirteen bits suffice because the checker only skips the remaining
-amount bits. The entry proof still assumes the validation result.
+amount bits. The entry proof below also invokes this validator for these bounded walks.
 
 The native test checks each length and leading byte at exact size and
 one bit to either side, with and without a remaining reference. It also
@@ -714,9 +714,22 @@ skip before counting extra currencies. Every successful handoff must
 carry the address selected by the independent destination specification,
 including conversion from variable to standard form before fallback.
 
-Address payloads are equality classes. Native accessors, library validity,
-dictionary validation, counting and normalization still have independent
-modeled outcomes. The workchain directory follows the contract above.
+Address payloads are equality classes. The proof assumes native accessors,
+library validation results and the workchain directory contract above.
+For an absent root, a failed dictionary walk or one or two leaves, the
+handler calls the extracted amount validator in strict mode with the
+1,024-visit budget. The independent predicate determines the expected
+first error. Invalid amounts must remain hard failures even under mode
+bit 2. For a successful walk the environment supplies its length to the
+counter. Normalization preserves each strictly positive amount. Neither
+counting nor normalization is proved here. A separate symbolic choice
+retains the unrestricted validation, counting and normalization outcomes,
+including their individual failure paths and arbitrary counts.
+
+Ten additional witnesses cover successful empty, one- and two-leaf
+handoffs, two leaves at or above the configured count limit, a malformed
+second amount, a nonminimal first amount, library and flag precedence,
+and fallback after address repacking.
 Fifteen address witnesses cover refusal order, both outcomes for each
 error class, retention and repacking. Six more cover a hard rejection
 despite mode bit 2, a skipped error, a hard dictionary error, mode bit 16
@@ -725,13 +738,13 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires eleven extra currency edits, thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, fourteen validation
+requires eleven extra currency edits, thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seventeen validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
 the handler contract to fail at specific assertions. The extra currency edits change root handling, visit arithmetic, leaf aggregation, strict encoding or exact consumption. Destination edits change the allowed lengths,
 step alignment, workchain admission, anycast rejection, signed range,
-error category and payload preservation. Validation edits also skip or
+error category and payload preservation. Validation edits change encoding mode, visit allowance and hard refusal, skip or
 duplicate the rewrite, drop its result or change the admission and
 normalization that the caller observes. Layout edits change capacity equality, slot reservation,
 flag order, tags, field publication and selector length. Storage edits alter root counting, the limit boundary, bit charging,
@@ -766,6 +779,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover twenty-two extra currency, twenty destination, nineteen layout, two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, twenty-one validation, seven preprocessing,
+recover twenty-two extra currency, twenty destination, nineteen layout, two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, thirty-one validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.
