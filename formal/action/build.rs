@@ -45,4 +45,25 @@ fn main() {
     let prefix = fs::read_to_string("src/outer.in").unwrap();
     let output = format!("{constants}\n{fine}\n{prefix}\n{answer};\n{tail}\n}}");
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("outer.rs"), output).unwrap();
+
+    // Verify the uninterrupted validation prefix through the actual handoff.
+    let block = "../../block/src/lib.rs";
+    println!("cargo:rerun-if-changed={block}");
+    let mask = fs::read_to_string(block).unwrap();
+    let mask = part(&mask, "pub trait Mask:", "pub trait GasConsumer");
+    let flags = fs::read_to_string(actions).unwrap();
+    let flags = part(&flags, "pub const SENDMSG_ORDINARY:", "/// variants of reserve action");
+    let codes = part(&s, "pub const RESULT_CODE_SKIPPED:", "const RESULT_CODE_LIB_BAD_CELL:");
+    let budget =
+        part(&s, "const CURRENCY_VALIDATION_BUDGET:", "/// Whether the extra currencies of");
+    let source = part(&s, "fn check_replace_src_addr<'a>(", "fn is_valid_addr_len(");
+    let handler = part(
+        &s,
+        "fn outmsg_action_handler(",
+        "    let fwd_prices = config.get_fwd_prices(msg.is_masterchain());",
+    );
+    let entry = format!(
+        "{mask}\n{flags}\n{codes}\n{budget}\n{source}\n{handler}\n    phase.fallback = true; Err(0)\n}}"
+    );
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("entry.rs"), entry).unwrap();
 }
