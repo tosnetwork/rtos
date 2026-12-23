@@ -1,0 +1,499 @@
+// Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
+//! Symbolic environment of the production send caller. See ../README.md.
+#![cfg(kani)]
+#![allow(dead_code)]
+#[path = "../../../executor/src/plain_fields.rs"]
+mod plain_fields;
+#[path = "../../../executor/src/plain_send.rs"]
+mod plain_send;
+#[path = "../../../executor/src/send_adapter.rs"]
+mod send_adapter;
+#[path = "../../../executor/src/settlement.rs"]
+mod settlement;
+use kani::any;
+use settlement::{Amounts, Limits, Prices, Reading, Reason, Request, Seen};
+use std::cell::Cell;
+
+const MASTERCHAIN_ID: i32 = -1;
+const RESULT_CODE_SKIPPED: i32 = 1;
+const MAX_MSG_MERKLE_DEPTH: u32 = 2;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Coins(u128);
+impl Coins {
+    fn as_u128(&self) -> u128 {
+        self.0
+    }
+}
+impl TryFrom<u128> for Coins {
+    type Error = ();
+    fn try_from(x: u128) -> Result<Self, ()> {
+        if x < 1 << 120 {
+            Ok(Self(x))
+        } else {
+            Err(())
+        }
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Extras(bool);
+impl Extras {
+    fn is_empty(&self) -> bool {
+        !self.0
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct CurrencyCollection {
+    coins: Coins,
+    other: Extras,
+}
+impl CurrencyCollection {
+    fn from_coins(coins: Coins) -> Self {
+        Self { coins, other: Extras(false) }
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Size {
+    bits: u64,
+    cells: u64,
+}
+impl Size {
+    fn bits(&self) -> u64 {
+        self.bits
+    }
+    fn cells(&self) -> u64 {
+        self.cells
+    }
+    fn add_bits_and_cells(&mut self, bits: u64, cells: u64) {
+        self.bits += bits;
+        self.cells += cells;
+        assert!(self.bits < 1 << 48 && self.cells < 1 << 48);
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct TrActionPhase {
+    tot_actions: i16,
+    skipped_actions: i16,
+    action_fine: Coins,
+    action: Coins,
+    fwd: Coins,
+    tot_msg_size: Size,
+}
+impl TrActionPhase {
+    fn total_action_fees(&self) -> Coins {
+        self.action
+    }
+    fn total_fwd_fees(&self) -> Coins {
+        self.fwd
+    }
+    fn add_action_fees(&mut self, x: &Coins) {
+        self.action.0 += x.0;
+    }
+    fn add_fwd_fees(&mut self, x: &Coins) {
+        self.fwd.0 += x.0;
+    }
+}
+#[derive(Clone, Copy)]
+struct Schedule {
+    lump_price: u64,
+    bit_price: u64,
+    cell_price: u64,
+    first_frac: u16,
+}
+impl Schedule {
+    fn symbolic() -> Self {
+        Self { lump_price: any(), bit_price: any(), cell_price: any(), first_frac: any() }
+    }
+}
+struct BlockchainConfig {
+    base: Schedule,
+    master: Schedule,
+    max_msg_bits: u32,
+    max_msg_cells: u32,
+    max_total_msg_cells: u32,
+    max_total_msg_bits: u32,
+}
+impl BlockchainConfig {
+    fn get_fwd_prices(&self, mc: bool) -> &Schedule {
+        if mc {
+            &self.master
+        } else {
+            &self.base
+        }
+    }
+    fn size_limits_config(&self) -> &Self {
+        self
+    }
+    fn block_version(&self) -> i32 {
+        17
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Header {
+    value: CurrencyCollection,
+    fwd_fee: Coins,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Message {
+    header: Header,
+    src: i32,
+    dst: i32,
+    body: Option<Part>,
+    init: Option<Part>,
+    params: (Option<bool>, Option<bool>),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Part(u8);
+impl Part {
+    fn references_count(&self) -> u8 {
+        self.0
+    }
+    fn serialize(&self) -> Result<Self, ()> {
+        Ok(*self)
+    }
+    fn into_cell(self) -> Result<Self, ()> {
+        Ok(self)
+    }
+}
+struct Root(Message, u16);
+impl Root {
+    fn length_in_bits(&self) -> usize {
+        self.1 as usize
+    }
+    fn into_cell(self) -> Result<Message, ()> {
+        Ok(self.0)
+    }
+}
+impl Message {
+    fn int_header(&self) -> Option<&Header> {
+        Some(&self.header)
+    }
+    fn int_header_mut(&mut self) -> Option<&mut Header> {
+        Some(&mut self.header)
+    }
+    fn src_workchain_id(&self) -> Option<i32> {
+        Some(self.src)
+    }
+    fn dst_workchain_id(&self) -> Option<i32> {
+        Some(self.dst)
+    }
+    fn body(&self) -> Option<Part> {
+        self.body
+    }
+    fn state_init(&self) -> Option<&Part> {
+        self.init.as_ref()
+    }
+    fn serialization_params(&self) -> (Option<bool>, Option<bool>) {
+        self.params
+    }
+    fn construct_from_cell(cell: Message) -> Result<Message, ()> {
+        Ok(cell)
+    }
+    fn serialize_with_params(
+        &self,
+        b: Option<bool>,
+        i: Option<bool>,
+    ) -> Result<(Root, (), ()), ()> {
+        // Rank the retry layouts by the independent Cartesian product of
+        // allowed body and init choices. Body changes first.
+        let (body, init, initial) = LAYOUTS.get().unwrap();
+        let k = TRIES.get();
+        if k == 1 {
+            assert!(b == Some(initial.0.unwrap_or(false)) && i == Some(initial.1.unwrap_or(false)));
+        } else {
+            let j = k - 2;
+            assert!(b == Some(!body || j % 2 == 1));
+            assert!(i == Some(!init || j >= 1 + u8::from(body)));
+        }
+        let Some(Reading::ToPack(amounts)) = LAST.get() else { panic!("unexpected pack") };
+        assert!(self.header.value.coins.0 == amounts.net && self.header.fwd_fee.0 == amounts.rest);
+        ENCODED.set(k);
+        if !any::<bool>() {
+            return Err(());
+        }
+        let bits = any::<u16>() & 1023;
+        ROOT.set(Some((bits, b, i)));
+        Ok((Root(Self { params: (b, i), ..*self }, bits), (), ()))
+    }
+}
+
+struct ActionMessageStorage(Seen);
+impl ActionMessageStorage {
+    fn new(allowed: u64) -> Self {
+        assert!(BUDGET.get() == Some(allowed));
+        Self(Seen { cells: any(), bits: any(), depth: any::<u32>().into() })
+    }
+    fn append_cell(&mut self, _: &Part, _: bool) -> Result<(), ()> {
+        Ok(())
+    }
+    fn cells(&self) -> u64 {
+        self.0.cells
+    }
+    fn bits(&self) -> u64 {
+        self.0.bits
+    }
+    fn max_merkle_depth(&self) -> u32 {
+        self.0.depth as u32
+    }
+}
+
+// Per-harness observations. No concurrent access or nondeterminism in getters.
+type Layout = (Option<bool>, Option<bool>);
+thread_local! {
+    static LAYOUTS: Cell<Option<(bool, bool, Layout)>> = const { Cell::new(None) };
+    static ENCODED: Cell<u8> = const { Cell::new(0) };
+    static BUDGET: Cell<Option<u64>> = const { Cell::new(None) };
+    static QUOTE: Cell<Option<(Prices, Request)>> = const { Cell::new(None) };
+    static LAST: Cell<Option<Reading>> = const { Cell::new(None) };
+    static ROOT: Cell<Option<(u16, Option<bool>, Option<bool>)>> = const { Cell::new(None) };
+    static TRIES: Cell<u8> = const { Cell::new(0) };
+    static INPUT: Cell<Option<(Prices, Request, Limits)>> = const { Cell::new(None) };
+}
+
+fn budget(p: &Prices, r: &Request) -> u64 {
+    QUOTE.set(Some((*p, *r)));
+    let count = any();
+    BUDGET.set(Some(count));
+    count
+}
+fn read(p: &Prices, r: &Request, l: &Limits, allowed: u64, seen: &Seen) -> Option<Reading> {
+    assert!(BUDGET.get() == Some(allowed));
+    let (q, order) = QUOTE.get().unwrap();
+    assert!(p.lump == q.lump && p.bit == q.bit && p.cell == q.cell && p.first_frac == q.first_frac);
+    assert!(
+        r.balance == order.balance
+            && r.value == order.value
+            && r.pay_fees == order.pay_fees
+            && r.limit == order.limit
+    );
+    INPUT.set(Some((*p, *r, *l)));
+    TRIES.set(TRIES.get() + 1);
+    if any() {
+        LAST.set(None);
+        return None;
+    }
+    let result = if any() {
+        Reading::Refused { why: if any() { Reason::Unpaid } else { Reason::TooBig }, fine: any() }
+    } else {
+        Reading::ToPack(Amounts {
+            debit: any(),
+            net: any(),
+            mine: any(),
+            rest: any(),
+            reserve: any(),
+            bits: seen.bits.into(),
+            cells: seen.cells.into(),
+        })
+    };
+    LAST.set(Some(result));
+    Some(result)
+}
+
+fn coin() -> Coins {
+    Coins(any::<u128>() >> 8)
+}
+fn part() -> Option<Part> {
+    if any() {
+        Some(Part(any()))
+    } else {
+        None
+    }
+}
+fn param() -> Option<bool> {
+    if any() {
+        Some(any())
+    } else {
+        None
+    }
+}
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::stub(settlement::allowance, budget)]
+#[kani::stub(settlement::end_reading, read)]
+fn publish() {
+    let mode = any::<u8>() & 3;
+    let cfg = BlockchainConfig {
+        base: Schedule::symbolic(),
+        master: Schedule::symbolic(),
+        max_msg_bits: any(),
+        max_msg_cells: any(),
+        max_total_msg_cells: any(),
+        max_total_msg_bits: any(),
+    };
+    let original = Message {
+        header: Header { value: CurrencyCollection::from_coins(coin()), fwd_fee: coin() },
+        src: any(),
+        dst: any(),
+        body: part(),
+        init: part(),
+        params: (param(), param()),
+    };
+    let p = if original.src == -1 || original.dst == -1 { cfg.master } else { cfg.base };
+    kani::assume(
+        p.lump_price < 1 << 62
+            && p.bit_price < 1 << 48
+            && p.cell_price < 1 << 48
+            && cfg.max_msg_cells <= 8192
+            && cfg.max_msg_bits <= 1 << 21,
+    );
+    let body = original.body.is_none_or(|x| x.0 < 2);
+    let init = original.init.is_none_or(|x| x.0 < 2);
+    LAYOUTS.set(Some((body, init, original.params)));
+    let count = 1 + (1 + u8::from(body)) * (1 + u8::from(init));
+    let funds = CurrencyCollection::from_coins(coin());
+    let start = TrActionPhase { tot_actions: 1, ..Default::default() };
+    let (mut phase, mut msg, mut balance, mut held) = (start, original, funds, Coins(0));
+    let result =
+        plain_send::apply(&mut phase, mode, &mut msg, &mut balance, &cfg, false, &mut held, false);
+    let (prices, r, l) = INPUT.get().unwrap();
+    assert!(
+        prices.lump == p.lump_price
+            && prices.bit == p.bit_price
+            && prices.cell == p.cell_price
+            && prices.first_frac == p.first_frac as u32
+    );
+    assert!(
+        r.balance == funds.coins.0
+            && r.value == original.header.value.coins.0
+            && r.pay_fees == (mode & 1 != 0)
+            && r.limit == cfg.max_msg_cells as u64
+    );
+    assert!(
+        l.bits == cfg.max_msg_bits as u64
+            && l.depth == 2
+            && l.all_bits == cfg.max_total_msg_bits as u64
+            && l.all_cells == cfg.max_total_msg_cells as u64
+    );
+    let tries = TRIES.get();
+    assert!((1..=count).contains(&tries));
+    let mut expected = start;
+    let mut sent = original;
+    let mut reserve = Coins(0);
+    let mut remaining = funds;
+    let limit = 1u128 << 120;
+    // Compute the expected public fields independently from the final
+    // reader observation. Nothing changes until all conversions succeed.
+    let outcome = (|| {
+        let (why, fine) = match LAST.get()? {
+            Reading::Refused { why, fine } => (why, fine),
+            Reading::ToPack(a) => {
+                if a.net >= limit || a.rest >= limit {
+                    return None;
+                }
+                assert!(ENCODED.get() == tries);
+                if ROOT.get().is_none() {
+                    assert!(tries == count);
+                }
+                let (bits, b, i) = ROOT.get()?;
+                let cells = a.cells + 1;
+                let total = a.bits + bits as u128;
+                if cells <= cfg.max_total_msg_cells as u128
+                    && total <= cfg.max_total_msg_bits as u128
+                {
+                    if a.mine >= limit - a.rest || a.reserve >= limit || a.debit > funds.coins.0 {
+                        return None;
+                    }
+                    expected.action = Coins(a.mine);
+                    expected.fwd = Coins(a.mine + a.rest);
+                    expected.tot_msg_size = Size { cells: cells as u64, bits: total as u64 };
+                    sent.header.value.coins = Coins(a.net);
+                    sent.header.fwd_fee = Coins(a.rest);
+                    if tries > 1 {
+                        sent.params = (b, i);
+                    }
+                    reserve = Coins(a.reserve);
+                    remaining.coins.0 -= a.debit;
+                    return Some(Ok(CurrencyCollection::from_coins(Coins(a.debit))));
+                }
+                (Reason::TooMuch, a.reserve)
+            }
+        };
+        if fine > funds.coins.0 {
+            return None;
+        }
+        expected.action_fine = Coins(fine);
+        remaining.coins.0 -= fine;
+        Some(Err(if mode >= 2 { 1 } else { why as i32 }))
+    })();
+    assert!(result == outcome);
+    assert!(phase == expected);
+    assert!(msg == sent);
+    assert!(held == reserve);
+    assert!(balance == remaining);
+    kani::cover!(tries == 5 && matches!(result, Some(Ok(_))), "last layout sent");
+    kani::cover!(matches!(result, Some(Err(1))), "skip");
+    kani::cover!(matches!(result, Some(Err(47))), "total exceeded");
+    kani::cover!(ENCODED.get() == 5 && ROOT.get().is_none() && result.is_none(), "fallback");
+}
+
+fn unexpected_budget(_: &Prices, _: &Request) -> u64 {
+    panic!("excluded send entered settlement")
+}
+#[kani::proof]
+#[kani::unwind(7)]
+#[kani::stub(settlement::allowance, unexpected_budget)]
+#[kani::stub(settlement::end_reading, read)]
+fn abstain() {
+    let mode = any::<u8>();
+    let cfg = BlockchainConfig {
+        base: Schedule::symbolic(),
+        master: Schedule::symbolic(),
+        max_msg_bits: any(),
+        max_msg_cells: any(),
+        max_total_msg_cells: any(),
+        max_total_msg_bits: any(),
+    };
+    let original = Message {
+        header: Header {
+            value: CurrencyCollection { coins: coin(), other: Extras(any()) },
+            fwd_fee: coin(),
+        },
+        src: any(),
+        dst: any(),
+        body: part(),
+        init: part(),
+        params: (param(), param()),
+    };
+    let p = if original.src == -1 || original.dst == -1 { cfg.master } else { cfg.base };
+    let funds = CurrencyCollection { coins: coin(), other: Extras(any()) };
+    let start = TrActionPhase {
+        tot_actions: any(),
+        skipped_actions: any(),
+        action_fine: coin(),
+        action: coin(),
+        fwd: coin(),
+        tot_msg_size: Size { cells: any(), bits: any() },
+    };
+    let reserve = coin();
+    let special = any::<bool>();
+    let extra = any::<bool>();
+    kani::assume(
+        mode > 3
+            || special
+            || extra
+            || original.header.value.other.0
+            || funds.other.0
+            || reserve.0 != 0
+            || start != TrActionPhase { tot_actions: 1, ..Default::default() }
+            || p.lump_price >= 1 << 62
+            || p.bit_price >= 1 << 48
+            || p.cell_price >= 1 << 48
+            || cfg.max_msg_cells > 8192
+            || cfg.max_msg_bits > 1 << 21,
+    );
+    let (mut phase, mut msg, mut balance, mut held) = (start, original, funds, reserve);
+    let result = plain_send::apply(
+        &mut phase,
+        mode,
+        &mut msg,
+        &mut balance,
+        &cfg,
+        special,
+        &mut held,
+        extra,
+    );
+    assert!(BUDGET.get().is_none());
+    assert!(result.is_none());
+    assert!(phase == start && msg == original && balance == funds && held == reserve);
+    kani::cover!(mode == 0 && !special && !extra && start.skipped_actions < 0, "negative counter");
+}

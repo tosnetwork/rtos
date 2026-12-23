@@ -121,3 +121,34 @@ references. They reach the fourth and fifth layouts under all four modes
 and force the trial encoder to refuse every layout before fallback. The
 latter is an injected condition, without claiming that every layout can
 fail for a well-formed message.
+
+### Symbolic publication at the Rust caller
+
+Run `cd formal/action && cargo kani -j 2 -Z stubbing --output-format=terse`
+with Kani 0.68.0. The isolated crate imports the production `plain_send`,
+`plain_fields`, `send_adapter` and `settlement` modules by path. Unwind 7
+covers the initial layout and all four retries, with unwinding assertions on.
+
+* `abstain` checks that an excluded v17 internal send returns None before
+  asking for a budget, with every modeled field unchanged. Inputs include
+  signed counters, extras, prior charges, out-of-range prices and all modes.
+* `publish` starts with one admitted action and an empty phase. It checks
+  the selected schedule, request, limits and budget handoff, retry order
+  at encoding, and the result, message, balance, reserve, fees and size
+  against independent arithmetic over the observed last reading. Each
+  reading can fail, refuse with 37 or 40, or propose arbitrary u128
+  amounts. Packing can fail on every attempt. A total-size refusal is 47.
+  A skipped refusal returns 1 with its fine. None preserves all fields.
+  CI requires witnesses for fifth-attempt success, exhaustion, skip,
+  total-size refusal and an excluded send with a negative counter.
+
+The proof starts at `plain_send::apply` after validation. It models native
+accessors, numeric fee totals (absent and zero coincide), 120-bit Coins,
+48-bit size fields (VarUInteger 7), and a successful round trip of message fields with
+the chosen layout on retry. Traversal supplies arbitrary u64 counts and
+u32 depth. Root length ranges from 0 to 1023 bits. The allowance and
+end_reading stubs separate this proof from the arithmetic in formal/kani.
+This assumes correct external types, validation, traversal, getters and
+codec behavior. It does not establish bitwise BOC identity, handling of
+errors inside those dependencies, or the outer transaction's counters,
+no-funds state and rollback. The native tests above exercise that boundary.
