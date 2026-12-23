@@ -410,6 +410,38 @@ lack of space at each write, too many references, prefix and suffix bits,
 zero and maximal encodings, the unsupported sentinel, an unaligned fee
 and duplicate references.
 
+### Ordinary send cell construction
+
+Run `cargo kani -Z stubbing --harness image::send_image` from
+`formal/action`. The proof starts at an ordinary builder containing
+0 to 1,023 bits, with exactly the occupied number of bytes and arbitrary
+unused bits. Up to four children have independent symbolic identity bytes
+and three-bit masks. The proof does not assume that the children are
+distinct.
+
+The extracted `into_cell` and `finalize` methods invoke the real
+completion-tag and raw cell encoding routines. A recorder replaces
+`with_data_and_refs` at the allocation boundary and calls the extracted
+`Cell::check_data` on the exact output. It checks the request for bounded
+input, the default depth limit, no arena and agreement between the
+reference count and the supplied slice. It checks the reader's
+descriptors, payload span and bit length. The harness separately
+requires the union of child masks, the original child order, the
+ordinary descriptor without embedded hashes, the exact number of
+payload bytes and the original length. A symbolic bit position must
+hold the original bit, the completion bit or zero. An aligned payload
+omits the temporary tag byte in its wire representation.
+
+Unwind six covers the four references and the tag reader. For a
+well-formed output the latter needs only the final byte. Fifteen
+witnesses cover empty and full cells, partial and aligned bytes,
+dirty padding, repeated children and combined masks. The two witnesses
+in `image::short_image` use lengths of 8 and 15 bits for fault injection.
+The proof assumes fixed-capacity byte storage and the child accessors.
+It stops before allocation, depth computation, child content checks,
+hash calculation and construction of the final message. It does not
+cover exotic builders or arbitrary malformed input.
+
 ### Send action decoding
 
 Run `cargo kani -Z stubbing --harness decoder::send_decode` in
@@ -539,11 +571,13 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
+requires eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. Rebuild edits change the flags, fee,
+the handler contract to fail at specific assertions. Cell edits change the level-mask union,
+completion bit on aligned or partial data, descriptor, decoded metadata,
+reference slice or depth limit. Rebuild edits change the flags, fee,
 suffix source, length nibble, byte order, suffix width, reference index
 or either exact capacity comparison. Append edits drop the initial prefix,
 change the carry shift or the emitted byte, force a padding bit,
@@ -571,6 +605,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
+recover two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.

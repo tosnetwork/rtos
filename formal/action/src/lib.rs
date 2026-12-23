@@ -592,6 +592,7 @@ mod append;
 mod copy;
 mod decoder;
 mod entry;
+mod image;
 mod outer;
 mod rebuild;
 mod windows;
