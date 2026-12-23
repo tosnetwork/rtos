@@ -73,6 +73,9 @@ decoder = [
 
 
 traversal = [
+    ("Reading::Refused { why, fine } => End::Refused { why, fine },",
+     "Reading::Refused { why, fine } => { if index == 0 { continue; } End::Refused { why, fine } },",
+     "matches!(LAST.get(), Some(Reading::ToPack(_)))"),
     ("append_cell(cell, init_ref)", "append_cell(cell, body_ref)",
      "obs.init == init.map(|part| (part, i))"),
     ("append_cell(cell, body_ref)", "append_cell(cell, init_ref)",

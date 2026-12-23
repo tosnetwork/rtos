@@ -207,6 +207,7 @@ impl Message {
         }
         let Some(Reading::ToPack(amounts)) = LAST.get() else { panic!("unexpected pack") };
         assert!(self.header.value.coins.0 == amounts.net && self.header.fwd_fee.0 == amounts.rest);
+        assert!(ENCODED.get() < k);
         ENCODED.set(k);
         if !any::<bool>() {
             return Err(());
@@ -285,6 +286,13 @@ fn check_traversal(seen: &Seen) {
     let (init, body) = PARTS.get();
     let (_, _, params) = LAYOUTS.get().unwrap();
     let rank = TRIES.get();
+    // Only a failed encode can advance to the next admissible layout.
+    // Check the previous read before replacing LAST.
+    if rank != 0 {
+        assert!(matches!(LAST.get(), Some(Reading::ToPack(_))));
+        assert!(ENCODED.get() == rank);
+        assert!(ROOT.get().is_none());
+    }
     let (b, i) = if rank == 0 {
         (params.0.unwrap_or(false), params.1.unwrap_or(false))
     } else {

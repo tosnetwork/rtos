@@ -147,7 +147,9 @@ part once, init first, using the correct root flag for the layout. The
 reader checks the original field values and flags before choosing its
 outcome. This includes refusals and fallback before encoding. The count
 inputs must preserve the symbolic cell count, bit count and Merkle depth
-for this traversal. Two additional witnesses require a mixed retry
+for this traversal. Before a retry, the previous read must have requested
+packing and the encoder must have run exactly once without producing a
+root. A refusal or fallback ends the loop. Two additional witnesses require a mixed retry
 refusing before packing and a successful fifth attempt with both parts.
 
 The proof starts at `plain_send::apply` after validation. It models native
@@ -278,9 +280,9 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires six decoder edits, seven validation edits, six caller edits, four traversal edits and three edits to
+requires six decoder edits, seven validation edits, six caller edits, five traversal edits and three edits to
 the handler contract to fail at specific assertions. Traversal edits
-exchange the two root flags one at a time, replace cells with bits or
+retry after a refusal, exchange the two root flags one at a time, replace cells with bits or
 zero the observed depth. Decoder edits change
 the version boundary, leading-byte test, shift width, forwarding fee or
 mode on the success and error paths. Caller edits drop mode bit 2, exchange the balances, invert the
