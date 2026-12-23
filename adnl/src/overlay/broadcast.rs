@@ -197,6 +197,18 @@ pub(crate) enum OwnedBroadcast {
     WillBeRecv(BroadcastType),
 }
 
+/// Removes the placeholder of a transfer that was not created.
+struct TransferPlaceholder<'a> {
+    overlay: &'a Overlay,
+    bcast_id: &'a BroadcastId,
+}
+
+impl Drop for TransferPlaceholder<'_> {
+    fn drop(&mut self) {
+        self.overlay.owned_broadcasts.remove(self.bcast_id);
+    }
+}
+
 /// Parts of one ordinary FEC broadcast that wait for its application check.
 const MAX_HELD_PARTS: usize = 4096;
 
@@ -1310,8 +1322,15 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
             return Ok(None);
         }
         let transfer = loop {
-            if let Some(transfer) = ctx.overlay.owned_broadcasts.get(bcast_id) {
-                break transfer;
+            if let Some(found) = ctx.overlay.owned_broadcasts.get(bcast_id) {
+                if !matches!(found.val(), OwnedBroadcast::WillBeRecv(x) if x == &bcast_type) {
+                    break found;
+                }
+                // Another part of this broadcast is creating the transfer right
+                // now. Wait for it: this part may be needed to decode.
+                drop(found);
+                tokio::task::yield_now().await;
+                continue;
             }
             // A new broadcast needs a decoder: charge it to its source first.
             let source = if verdict == BroadcastCheckResult::NeedCheck {
@@ -1344,11 +1363,13 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
                     base64_encode(bcast_id)
                 );
             }
-            let transfer = Self::create_transfer(ctx, bcast_id, &bcast, charge);
-            if transfer.is_err() {
-                ctx.overlay.owned_broadcasts.remove(bcast_id);
-            }
-            let ok = match ctx.overlay.owned_broadcasts.insert(*bcast_id, transfer?) {
+            // Other parts wait while the placeholder is there, so it must not
+            // outlive a creation that fails in any way.
+            let placeholder = TransferPlaceholder { overlay: ctx.overlay, bcast_id };
+            let transfer = Self::create_transfer(ctx, bcast_id, &bcast, charge)?;
+            let replaced = ctx.overlay.owned_broadcasts.insert(*bcast_id, transfer);
+            std::mem::forget(placeholder);
+            let ok = match replaced {
                 Some(removed) => matches!(
                     removed.val(),
                     OwnedBroadcast::WillBeRecv(x) if x == &bcast_type

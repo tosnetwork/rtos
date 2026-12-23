@@ -589,3 +589,66 @@ async fn outstanding_application_checks_are_bounded() {
     }
     assert_eq!(policy.outstanding_checks(), 0);
 }
+
+/// A part that comes while another one is still creating the transfer waits for it. It may
+/// be needed to decode, and nobody sends it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_part_waits_for_the_transfer_another_part_creates() {
+    let mut h = harness(120, shard_rules()).await;
+    let data = vec![7u8; 700];
+    let empty = OverlayCertificate::Overlay_EmptyCertificate;
+    let (id, parts) = fec_parts(&h.overlay, &seed_key(DIRECT), empty, 0, &data, 1);
+    let creating = add_unbound_object_to_map(&h.overlay.owned_broadcasts, id, || {
+        Ok(OwnedBroadcast::WillBeRecv(BroadcastType::Fec))
+    });
+    assert!(creating.unwrap());
+    {
+        let received = h.receive(&parts[0], 70);
+        tokio::pin!(received);
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut received).await.is_err());
+        // The other part gives up, so this one creates the transfer.
+        h.overlay.owned_broadcasts.remove(&id);
+        tokio::time::timeout(Duration::from_secs(5), received).await.unwrap().unwrap();
+    }
+    assert_eq!(h.delivered(2000).await.unwrap().data, data);
+}
+
+/// Exactly the parts needed to decode, all at the same time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parts_that_come_at_once_are_all_kept() {
+    let mut h = harness(121, shard_rules()).await;
+    for round in 0..2000u32 {
+        let mut data = vec![5u8; 3000];
+        data[..4].copy_from_slice(&round.to_le_bytes());
+        let empty = OverlayCertificate::Overlay_EmptyCertificate;
+        let (_, parts) = fec_parts(&h.overlay, &seed_key(DIRECT), empty, 0, &data, 4);
+        let start = Arc::new(tokio::sync::Barrier::new(parts.len()));
+        let mut tasks = tokio::task::JoinSet::new();
+        for part in parts {
+            let (node, local, start) = (h.node.clone(), h.local.clone(), start.clone());
+            tasks.spawn(async move {
+                let peers = AdnlPeers::with_keys(local, KeyId::from_data([70; 32]));
+                start.wait().await;
+                node.try_consume_custom(&part, &peers).await
+            });
+        }
+        while let Some(received) = tasks.join_next().await {
+            received.unwrap().unwrap();
+        }
+        let delivered = h.delivered(2000).await;
+        assert_eq!(delivered.map(|b| b.data), Some(data), "round {round}");
+    }
+}
+
+/// A transfer that cannot be created leaves nothing behind that later parts would wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_that_is_not_created_leaves_no_placeholder() {
+    let h = harness(122, shard_rules()).await;
+    let id = [9; 32];
+    let creating = add_unbound_object_to_map(&h.overlay.owned_broadcasts, id, || {
+        Ok(OwnedBroadcast::WillBeRecv(BroadcastType::Fec))
+    });
+    assert!(creating.unwrap());
+    drop(TransferPlaceholder { overlay: &h.overlay, bcast_id: &id });
+    assert!(h.overlay.owned_broadcasts.get(&id).is_none());
+}
