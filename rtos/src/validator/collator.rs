@@ -5614,8 +5614,8 @@ impl Collator {
                     stat.set_loaded_hash(hash);
                 }
             }
-            // Accounts with the same state have the same dictionary, which can be proven only
-            // once: that proof has what was read for any of them.
+            // Accounts with the same code, data and libraries have the same dictionary, which
+            // can be proven only once: that proof has what was read for any of them.
             let mut shared: HashMap<UInt256, (UsageTree, Vec<Cell>)> = HashMap::new();
             for account_stuff in accounts.clone() {
                 let Some(usage) = account_stuff.storage_dict_usage() else { continue };
@@ -5633,7 +5633,8 @@ impl Collator {
             }
             for account_stuff in accounts {
                 if let Some(dict_usage) = account_stuff.storage_dict_usage() {
-                    // The first account with this dictionary decides for all of them.
+                    // Decided once, at the first account that has it, from what all of them
+                    // read and changed.
                     let hash = dict_usage.original_root().repr_hash().clone();
                     let Some((dict_usage, updates)) = shared.remove(&hash) else { continue };
                     let dict_proof_size = dict_usage.estimate_proof_serialized_size()?;

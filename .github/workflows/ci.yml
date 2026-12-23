@@ -165,6 +165,8 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       RUST_TEST_THREADS: "1"
       TOKIO_WORKER_THREADS: "4"
+      # No test may pass only because a number wraps around.
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
     defaults:
       run:
         working-directory: ${{ env.WORKING_DIR }}
@@ -218,16 +220,11 @@ jobs:
       - name: Check native input audit
         run: python3 ci/test_audit_native_inputs.py
 
-      # Both steps have overflow checks, so that no test passes only by wrapping around.
       - name: Build workspace binary tests
-        env:
-          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
         run: bash ci/run_with_resources.sh build-bins cargo test --release --bins --features ci_run --no-run
 
       - name: Run cargo tests
         # Every package runs even after a failure; the failures are listed at the end.
-        env:
-          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
         run: bash ci/run_with_resources.sh full-tests env NODE_SKIP_TEST_LOGS=yes bash ci/run_all_tests.sh
 
       - name: Retain test resource evidence

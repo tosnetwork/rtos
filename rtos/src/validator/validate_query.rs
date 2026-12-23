@@ -284,6 +284,12 @@ impl GasTotals {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Lets a test validate a shard block on the states that its collated data proves.
+    pub static PROOFS_ARE_USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Default for ValidateResult {
     fn default() -> Self {
         let lt_hash = lockfree::map::Map::new();
@@ -341,7 +347,7 @@ struct ValidateBase {
     governing_states: HashMap<BlockIdExt, Arc<ShardStateStuff>>,
     virt_states: HashMap<UInt256, ShardStateUnsplit>, // prev state and neighbour out msg queues proofs by block root hash
     storage_dict_proofs: HashMap<UInt256, Cell>,
-    // Never set: the reference validator keeps its full-collated-data mode
+    // Set in tests only: the reference validator keeps its full-collated-data mode
     // off whatever the collated data holds, and reads every state it needs
     // from its own storage.
     full_collated_data: bool,
@@ -1130,6 +1136,10 @@ impl ValidateQuery {
             };
             // 9. extract/classify collated data
             Self::extract_collated_data_from_roots(base, collated_roots)?;
+            #[cfg(test)]
+            if PROOFS_ARE_USED.get() && !base.shard().is_masterchain() {
+                base.full_collated_data = true;
+            }
         }
         Ok(())
     }

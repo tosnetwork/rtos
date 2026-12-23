@@ -22,6 +22,7 @@ use crate::{
         compare_blocks, fixture_clock, fixture_clock_bounded, init_test_log, test_async, TestEngine,
     },
     types::messages::{count_matching_bits, MsgEnvelopeStuff},
+    validator::validate_query::PROOFS_ARE_USED,
 };
 #[cfg(feature = "telemetry")]
 use crate::{collator_test_bundle::create_engine_telemetry, engine_traits::EngineTelemetry};
@@ -1821,7 +1822,8 @@ fn the_gas_that_may_still_be_used_is_reserved() {
 }
 
 /// The first basechain block where each of `accounts`, an address and its state, gets an
-/// external message with a number. The validator has taken the block.
+/// external message with a number. The validator has taken the block: on its own states,
+/// as nodes do today, unless the test has set `PROOFS_ARE_USED`.
 async fn basechain_block(
     accounts: &[([u8; 32], rtos_block::StateInit, u32)],
     threads: u32,
@@ -1903,11 +1905,15 @@ async fn basechain_block(
 
 /// Puts next to its data the child of it that the message names, 0 to 3:
 /// `ACCEPT DROP 32 LDU DROP c4 PUSHCTR DUP CTOS ROT PLDREFVAR NEWC STREF STREF ENDC
-/// c4 POPCTR`.
-const PICKS_A_CHILD: &str = "b5ee9c72010101010015000026f80030d31f30ed4420d058d748c8ccccc9ed54";
+/// c4 POPCTR`. With another number it fails.
+const ADDS_A_CHILD: &str = "b5ee9c72010101010015000026f80030d31f30ed4420d058d748c8ccccc9ed54";
 
-/// A contract with that code and a big tree in its data.
-fn picking_state() -> Result<rtos_block::StateInit> {
+/// Keeps only that child of its data: `ACCEPT DROP 32 LDU DROP c4 PUSHCTR CTOS SWAP
+/// PLDREFVAR c4 POPCTR`.
+const KEEPS_A_CHILD: &str = "b5ee9c7201010101001000001cf80030d31f30ed44d001d748ed54";
+
+/// A contract with this code and a big tree in its data.
+fn state_with_a_tree(code: &str) -> Result<rtos_block::StateInit> {
     let mut tree = vec![];
     for number in 0..256u32 {
         let mut leaf = rtos_block::BuilderData::new();
@@ -1927,44 +1933,54 @@ fn picking_state() -> Result<rtos_block::StateInit> {
             .collect::<Result<_>>()?;
     }
     let mut init = rtos_block::StateInit::default();
-    init.set_code(rtos_block::read_single_root_boc(hex::decode(PICKS_A_CHILD)?)?);
+    init.set_code(rtos_block::read_single_root_boc(hex::decode(code)?)?);
     init.set_data(tree.remove(0));
     Ok(init)
 }
 
-/// Accounts with the same state have the same dictionary of its cells. The block has one
-/// proof of it, as with the reference, since every validator refuses a second one. The
-/// proof has what either account needs: they look up different cells.
+/// The number of dictionary proofs in a block where accounts with these states get these
+/// numbers. The validator has taken it on nothing but what the block proves.
+async fn dictionary_proofs(accounts: &[(&rtos_block::StateInit, u32)]) -> Result<usize> {
+    let accounts: Vec<_> = (1..)
+        .zip(accounts)
+        .map(|(id, (init, number))| ([id; 32], (*init).clone(), *number))
+        .collect();
+    PROOFS_ARE_USED.set(true);
+    let made = basechain_block(&accounts, 1).await;
+    PROOFS_ARE_USED.set(false);
+    let roots = read_boc(&made?.collated_data)?.roots;
+    Ok(roots.into_iter().filter(|root| read_dict_proof(root.clone()).is_ok()).count())
+}
+
+/// Accounts with the same code and data have the same dictionary of its cells. The block
+/// has one proof of it, as with the reference, since every validator refuses a second one.
+/// The proof has what any of the accounts needs: here they look up different cells.
 #[tokio::test(start_paused = true)]
 async fn accounts_with_the_same_state_share_one_dictionary_proof() {
-    let init = picking_state().unwrap();
-    let data = init.data().unwrap().clone();
-    let accounts = [([1; 32], init.clone(), 0), ([2; 32], init, 3)];
-    let candidate = fixture_clock(basechain_block(&accounts, 1)).await.unwrap();
-    let block = Block::construct_from_bytes(&candidate.data).unwrap();
-    let mut ends = vec![];
-    let changed = block.read_extra().unwrap().read_account_blocks().unwrap();
-    changed
-        .iterate_objects(|account| {
-            account.transactions().iterate_objects(|InRefValue(transaction)| {
-                ends.push(transaction.read_description()?.is_aborted());
-                Ok(true)
-            })
-        })
-        .unwrap();
-    assert_eq!(ends, [false, false]);
-    let roots = read_boc(&candidate.collated_data).unwrap().roots;
-    let proofs: Vec<_> = roots.into_iter().filter_map(|root| read_dict_proof(root).ok()).collect();
-    let [proof] = &proofs[..] else { panic!("{} proofs", proofs.len()) };
-    let dictionary =
-        rtos_block::StorageStatDict::with_hashmap(Some(proof.proof.clone().virtualize(1)));
-    for child in [0, 3] {
-        let child = data.reference(child).unwrap();
-        assert!(dictionary.get(child.repr_hash()).unwrap().is_some());
+    let one = state_with_a_tree(ADDS_A_CHILD).unwrap();
+    let fails = 9;
+    for (accounts, expected) in [
+        (vec![(&one, 0), (&one, 3)], 1),
+        (vec![(&one, 0), (&one, 1), (&one, 2), (&one, 3)], 1),
+        (vec![(&one, fails), (&one, 3)], 1),
+        (vec![(&one, 0), (&one, fails)], 1),
+    ] {
+        let numbers: Vec<_> = accounts.iter().map(|(_, number)| *number).collect();
+        let proofs = fixture_clock(dictionary_proofs(&accounts)).await;
+        assert_eq!(proofs.unwrap_or_else(|err| panic!("{numbers:?}: {err}")), expected);
     }
-    // It still is a proof: what neither account needs is pruned.
-    let whole = dictionary.export_keys::<UInt256>();
-    assert!(whole.is_err());
+}
+
+/// Where the cells that stay in the states take less room than the proof of the
+/// dictionary, the block has them instead.
+#[tokio::test(start_paused = true)]
+async fn accounts_with_the_same_state_prove_the_cells_they_keep() {
+    let state = state_with_a_tree(KEEPS_A_CHILD).unwrap();
+    for numbers in [vec![0], vec![2, 2], vec![0, 3]] {
+        let accounts: Vec<_> = numbers.iter().map(|number| (&state, *number)).collect();
+        let proofs = fixture_clock(dictionary_proofs(&accounts)).await;
+        assert_eq!(proofs.unwrap_or_else(|err| panic!("{numbers:?}: {err}")), 0);
+    }
 }
 
 /// The gas of a basechain block where many accounts burn all they get at the same time,
