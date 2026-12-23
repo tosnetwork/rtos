@@ -76,3 +76,11 @@ jobs:
           set -o pipefail
           cargo test --locked --release -p rtos_executor --example txn_execute transfers 2>&1 | tee "$RUNNER_TEMP/transfers.log"
           grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/transfers.log"
+
+      - name: Compare isolated send outcomes with the common receipt digest
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p rtos_executor --lib plain_dispatch -- --nocapture > "$RUNNER_TEMP/dispatch.log"
+          grep '^SEND ' "$RUNNER_TEMP/dispatch.log" > "$RUNNER_TEMP/receipts"
+          test "$(wc -l < "$RUNNER_TEMP/receipts")" = 192
+          echo "4f67db13f75808b1c6ed460f8d248936659b122e9008d3d532a6800afa50c6ac  $RUNNER_TEMP/receipts" | sha256sum --check --strict
