@@ -169,6 +169,8 @@ pub(crate) fn execute_with_history(ctx: &Value, history: Option<StackItem>) -> R
         let mut shard = ShardAccount::construct_from_cell(shard)?;
         let old_hash = shard.account_hash();
         let mut account = shard.read_account()?;
+        // an empty account is a new one to the reference emulator
+        let params = ExecuteParams { new_in_block: account.is_none(), ..params };
         let result = exec.execute_with_params(msg, &mut account, params);
         let mut tx = match result {
             Ok(tx) => tx,

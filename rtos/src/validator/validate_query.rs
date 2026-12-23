@@ -49,14 +49,14 @@ use rtos_block::{
     BlockInfo, BlockLimits, Cell, CellType, Coins, ConfigParamEnum, ConfigParams,
     ConsensusExtraData, Counters, CreatorStats, CurrencyCollection, DepthBalanceInfo,
     Deserializable, EnqueuedMsg, ExceptionCode, ExtraCurrencyEncoding, FundamentalSmcAddresses,
-    GlobalCapabilities, HashmapAugType, HashmapType, InMsg, InMsgDescr, InternalMessageHeader,
-    KeyExtBlkRef, KeyMaxLt, LibDescr, Libraries, McBlockExtra, McShardRecord, McStateExtra,
-    MerkleProof, MerkleUpdate, Message, MsgAddressInt, MsgEnvelope, MsgMetadata, OutMsg,
-    OutMsgDescr, OutMsgQueueKey, Result, Serializable, ShardAccount, ShardAccountBlocks,
-    ShardAccounts, ShardFeeCreated, ShardHashes, ShardIdent, ShardStateUnsplit, SizeLimitsConfig,
-    SliceData, StateInitLib, TopBlockDescrSet, TrComputePhase, Transaction, TransactionDescr,
-    UInt15, UInt256, ValidatorSet, ValueFlow, WcSplitMergeTimings, WorkchainDescr,
-    INVALID_WORKCHAIN_ID, MASTERCHAIN_ID, MAX_SPLIT_DEPTH,
+    GasLimitsPrices, GlobalCapabilities, HashmapAugType, HashmapType, InMsg, InMsgDescr,
+    InternalMessageHeader, KeyExtBlkRef, KeyMaxLt, LibDescr, Libraries, McBlockExtra,
+    McShardRecord, McStateExtra, MerkleProof, MerkleUpdate, Message, MsgAddressInt, MsgEnvelope,
+    MsgMetadata, OutMsg, OutMsgDescr, OutMsgQueueKey, Result, Serializable, ShardAccount,
+    ShardAccountBlocks, ShardAccounts, ShardFeeCreated, ShardHashes, ShardIdent, ShardStateUnsplit,
+    SizeLimitsConfig, SliceData, StateInitLib, TopBlockDescrSet, TrComputePhase, Transaction,
+    TransactionDescr, UInt15, UInt256, ValidatorSet, ValueFlow, WcSplitMergeTimings,
+    WorkchainDescr, INVALID_WORKCHAIN_ID, MASTERCHAIN_ID, MAX_SPLIT_DEPTH,
 };
 #[cfg(feature = "xp25")]
 use rtos_block::{ShardDescr, SHARD_FULL};
@@ -243,6 +243,45 @@ struct ValidateResult {
     accounts_with_dispatch_queue_diff: lockfree::set::Set<AccountId>,
     account_expected_defer_all_messages: lockfree::set::Set<AccountId>,
     blackhole_burned: Mutex<Coins>,
+    gas_totals: GasTotals,
+}
+
+/// The gas of the ordinary transactions of a block, apart for the special accounts.
+/// Ticks, tocks and the recover and mint transactions do not count.
+#[derive(Default)]
+struct GasTotals {
+    ordinary: AtomicU64,
+    special: AtomicU64,
+}
+
+impl GasTotals {
+    /// Counts one more transaction. Says why the block must be refused when a sum is above
+    /// the hard limit of the block by more than one transaction of its kind can use: a
+    /// collator stops at the limit, but only after the transaction that reaches it.
+    ///
+    /// The reference leaves out accounts whose gas limit it overrides; the last such
+    /// override ended in March 2025.
+    fn add(
+        &self,
+        special: bool,
+        gas_used: u64,
+        hard_limit: u32,
+        prices: &GasLimitsPrices,
+    ) -> Option<String> {
+        let (total, name, one) = if special {
+            (&self.special, "total_special_gas_used", prices.special_gas_limit)
+        } else {
+            (&self.ordinary, "total_gas_used", prices.gas_limit)
+        };
+        let total = total.fetch_add(gas_used, Ordering::Relaxed).saturating_add(gas_used);
+        // wraps for an enormous transaction limit, as in the reference
+        (total > one.wrapping_add(u64::from(hard_limit))).then(|| {
+            format!(
+                "gas block limits are exceeded: {name} = {total}, block hard limit = \
+                {hard_limit}, transaction limit = {one}"
+            )
+        })
+    }
 }
 
 impl Default for ValidateResult {
@@ -265,6 +304,7 @@ impl Default for ValidateResult {
             accounts_with_dispatch_queue_diff: lockfree::set::Set::new(),
             account_expected_defer_all_messages: lockfree::set::Set::new(),
             blackhole_burned: Mutex::new(Coins::default()),
+            gas_totals: GasTotals::default(),
         }
     }
 }
@@ -5734,6 +5774,8 @@ impl ValidateQuery {
         let in_msg_cell = trans.in_msg_cell();
         let mut msg_metadata = None;
         let mut simple_msg_metadata = true;
+        // recover or mint
+        let mut is_special_tx = false;
         if let Some(msg) = &in_msg_opt {
             let in_msg_hash = trans.in_msg.hash();
             let in_msg = match base.in_msg_descr.get(&in_msg_hash)? {
@@ -5768,6 +5810,7 @@ impl ValidateQuery {
                     let mut emitted_lt = header.created_lt;
                     let is_special = base.is_special_in_msg(&in_msg);
                     simple_msg_metadata = is_special;
+                    is_special_tx = is_special;
                     let Some(env) = in_msg.read_in_msg_envelope()? else {
                         reject_query!(
                             "InMsg record for inbound message with hash {in_msg_hash:x} of \
@@ -6089,6 +6132,17 @@ impl ValidateQuery {
         }
         let block_version = config.block_version();
         let dict_hash_min_cells = config.size_limits_config().acc_state_cells_for_storage_dict;
+        if !is_special_tx && matches!(descr, TransactionDescr::Ordinary(_)) {
+            let is_masterchain = base.shard().is_masterchain();
+            if let Some(reason) = base.result.gas_totals.add(
+                is_masterchain && base.is_special_smartcontract(account_addr)?,
+                trans.gas_used().unwrap_or_default(),
+                base.block_limits.gas().hard_limit(),
+                config.get_gas_config(is_masterchain),
+            ) {
+                reject_query!("{reason}")
+            }
+        }
         let params = ExecuteParams {
             state_libs: libraries.inner(),
             block_unixtime: base.now(),

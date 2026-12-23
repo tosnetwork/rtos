@@ -2000,6 +2000,8 @@ impl Deserializable for GasLimitsPrices {
                 GAS_PRICES_TAG => {
                     self.gas_price.read_from(cell)?;
                     self.gas_limit.read_from(cell)?;
+                    // this form has no limit of its own for special accounts
+                    self.special_gas_limit = self.gas_limit;
                     self.gas_credit.read_from(cell)?;
                     self.block_gas_limit.read_from(cell)?;
                     self.freeze_due_limit.read_from(cell)?;

@@ -737,6 +737,22 @@ fn d8_workchain_cannot_split_so_a_split_with_a_rotation_fails_closed() {
         .unwrap();
 }
 
+/// The gas of a block may pass the hard limit by one transaction, for each kind of account.
+#[test]
+fn a_block_has_its_gas_and_one_transaction_more_at_most() {
+    let prices = GasLimitsPrices { gas_limit: 10, special_gas_limit: 70, ..Default::default() };
+    let totals = GasTotals::default();
+    let mut add = |special, gas| totals.add(special, gas, 100, &prices).is_none();
+    // the two kinds of accounts do not share a sum
+    assert!(add(false, 100));
+    assert!(add(true, 170));
+    assert!(add(false, 10));
+    assert!(!add(false, 1));
+    assert!(!add(true, 1));
+    // one transaction that uses no gas does not heal a block
+    assert!(!add(false, 0));
+}
+
 /// A tick or a tock is taken only of a special account that asks for it, the tick as the
 /// first transaction of the account and of the block, the tock as its last one.
 #[test]
