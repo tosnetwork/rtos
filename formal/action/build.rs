@@ -27,10 +27,10 @@ fn main() {
         1
     );
 
-    let answer = part(
+    let dispatch = part(
         &s,
-        "                    match result {",
-        "\n                }\n                Ok(OutAction::ReserveCurrency",
+        "        phase.valid = true;\n        for (i, slice) in parsed_actions.into_iter().enumerate() {",
+        "\n                Ok(OutAction::ReserveCurrency",
     );
     let tail = part(
         &s,
@@ -42,8 +42,11 @@ fn main() {
         "fn finish_action_phase_with_fine(",
         "#[cfg(debug_assertions)]\nfn check_vm_init_params",
     );
+    let signature = part(&s, "fn outmsg_action_handler(", "    let had_extra = msg.int_header()");
+    println!("cargo:rerun-if-changed=src/handler.in");
+    let contract = fs::read_to_string("src/handler.in").unwrap();
     let prefix = fs::read_to_string("src/outer.in").unwrap();
-    let output = format!("{constants}\n{fine}\n{prefix}\n{answer};\n{tail}\n}}");
+    let output = format!("{constants}\n{fine}\n#[allow(unused_mut)]\n{signature}{contract}\n{prefix}\n{dispatch}\n                Err(()) => unreachable!(),\n            }};\n{tail}\n}}");
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("outer.rs"), output).unwrap();
 
     // Verify the uninterrupted validation prefix through the actual handoff.

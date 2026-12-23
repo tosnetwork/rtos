@@ -110,7 +110,24 @@ impl ActionPhaseResult {
         Self(p, m, b)
     }
 }
+// Decode only the supported arm. Distinguish the input token from the
+// message updated by the handler so a stale publication cannot pass.
+enum OutAction {
+    SendMsg { mode: u8, out_msg: u8 },
+}
+fn decode_action(mode: &mut u8, version: i32) -> Result<OutAction> {
+    assert!(version == 17);
+    Ok(OutAction::SendMsg { mode: *mode, out_msg: 41 })
+}
+
 struct Context {
+    mode: u8,
+    initial: u128,
+    incoming: u128,
+    compute_fee: u128,
+    owner: u8,
+    end: End,
+    called: std::cell::Cell<bool>,
     limits_ok: bool,
 }
 impl Context {
@@ -121,6 +138,14 @@ impl Context {
         17
     }
 }
+
+// The generated caller and the handler contract use the production
+// signature, including the order of same-typed parameters.
+type Coins = u128;
+type MsgAddressInt = u8;
+type Message = u8;
+type BlockchainConfig = Context;
+
 include!(concat!(env!("OUT_DIR"), "/outer.rs"));
 
 #[kani::proof]
@@ -162,46 +187,26 @@ fn action_tail() {
         };
         End::Refused { why, fine }
     };
-    let book = Book {
-        balance,
-        fines: 0,
-        collected: 0,
-        forwarding: 0,
-        reserve: 0,
-        cells: 0,
-        bits: 0,
-        skipped: 0,
-    };
-    let next = finish(&book, mode & 2 != 0, &end).unwrap();
-    let outcome = match answer(&end, mode & 2 != 0) {
-        Answer::Sent => Ok(()),
-        Answer::Skipped => Err(RESULT_CODE_SKIPPED),
-        Answer::Failed(why) => Err(why as i32),
-    };
     let mut tr = Transaction(0);
     let mut acc = Account(0);
     let mut cash = CurrencyCollection { coins: balance };
     let mut msg = CurrencyCollection { coins: incoming };
-    let phase = TrActionPhase {
-        result_arg: Some(0),
-        action_fine: next.fines,
-        fees: next.collected,
-        ..Default::default()
-    };
-    let after = CurrencyCollection { coins: next.balance };
-    let Ok(ActionPhaseResult(p, m, bounce)) = (Context { limits_ok }).complete(
-        &mut tr,
-        &mut cash,
-        &mut msg,
-        phase,
-        after,
-        next.reserve,
+    let context = Context {
         mode,
-        outcome,
-        &mut acc,
-    ) else {
+        initial: balance,
+        incoming,
+        compute_fee: any(),
+        owner: any(),
+        end,
+        limits_ok,
+        called: std::cell::Cell::new(false),
+    };
+    let Ok(ActionPhaseResult(p, m, bounce)) =
+        context.complete(&mut tr, &mut cash, &mut msg, &mut acc)
+    else {
         panic!()
     };
+    assert!(context.called.get());
     let fine = fine.min(balance);
     let success = limits_ok && !fails;
     let delivered = sent && limits_ok;
