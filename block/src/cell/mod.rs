@@ -278,6 +278,9 @@ pub fn append_tag(data: &mut smallvec::SmallVec<[u8; 128]>, bits: usize) {
 const LEVELMASK_D1_OFFSET: usize = 5;
 const HASHES_D1_FLAG: u8 = 16;
 const EXOTIC_D1_FLAG: u8 = 8;
+/// The longest cell in a bag without its references: d1 and d2, four hashes
+/// and depths, and the data.
+pub(crate) const MAX_WIRE_CELL_BYTES: usize = 2 + 4 * (SHA256_SIZE + DEPTH_SIZE) + MAX_DATA_BYTES;
 const REFS_D1_MASK: u8 = 7;
 // next byte is desription byte 2 contains data size (in special encoding, see cell_data_len)
 
@@ -395,6 +398,55 @@ pub fn hashes_count(buf: &[u8]) -> usize {
 #[inline(always)]
 pub fn full_len(buf: &[u8]) -> usize {
     data_offset(buf) + cell_data_len(buf)
+}
+
+/// Length of a cell in a bag of cells, without its references. Where hashes are
+/// stored, a bag holds one hash and one depth for each level and the
+/// representation, for a pruned branch as well.
+#[inline(always)]
+pub fn wire_len(buf: &[u8]) -> usize {
+    let pairs = if store_hashes(buf) { level(buf) as usize + 1 } else { 0 };
+    2 + pairs * (SHA256_SIZE + DEPTH_SIZE) + cell_data_len(buf)
+}
+
+/// A cell read from a bag in the layout cells have in memory. The two differ
+/// for a pruned branch with stored hashes: memory keeps the representation
+/// pair only, as the data of the cell holds those of the lower levels. The
+/// lower pairs must equal the data. The caller checks everything else when it
+/// builds the cell. `raw` holds exactly the cell, `buf` receives a copy where
+/// one is needed.
+pub(crate) fn from_wire<'a>(
+    raw: &'a [u8],
+    buf: &'a mut [u8; MAX_WIRE_CELL_BYTES],
+) -> Result<&'a [u8]> {
+    if raw.len() < 2 || raw.len() != wire_len(raw) {
+        fail!("cell length {} does not match its descriptor", raw.len());
+    }
+    let levels = level(raw) as usize;
+    if !store_hashes(raw) || !exotic(raw) || refs_count(raw) != 0 || levels == 0 {
+        return Ok(raw);
+    }
+    let depths = 2 + (levels + 1) * SHA256_SIZE;
+    let start = depths + (levels + 1) * DEPTH_SIZE;
+    let data = &raw[start..];
+    let lower_hashes = 2 + levels * SHA256_SIZE;
+    let lower_depths = lower_hashes + levels * DEPTH_SIZE;
+    if data.get(2..lower_hashes) != Some(&raw[2..lower_hashes])
+        || data.get(lower_hashes..lower_depths) != Some(&raw[depths..depths + levels * DEPTH_SIZE])
+    {
+        fail!("stored lower hashes or depths of a pruned branch differ from its data");
+    }
+    let mut len = 0;
+    for part in [
+        &raw[..2],
+        &raw[lower_hashes..depths],
+        &raw[depths + levels * DEPTH_SIZE..start],
+        data,
+    ] {
+        buf[len..len + part.len()].copy_from_slice(part);
+        len += part.len();
+    }
+    Ok(&buf[..len])
 }
 
 #[inline(always)]
@@ -2291,30 +2343,31 @@ impl Cell {
         read_ref: &dyn Fn(&mut T, &mut [u8; 4]) -> std::io::Result<u32>,
     ) -> Result<BocCellDraft> {
         // --- Read wire data into stack buffer ---
-        // Max raw cell: d1(1) + d2(1) + hashes(32*4) + depths(2*4) + data(128) = 266
-        let mut buf = [0u8; 266];
-        src.read_exact(&mut buf[0..2])?;
+        let mut wire = [0u8; MAX_WIRE_CELL_BYTES];
+        src.read_exact(&mut wire[0..2])?;
 
-        let rc = refs_count(&buf);
+        let rc = refs_count(&wire);
         if rc > MAX_REFERENCES_COUNT {
             fail!("refs_count can't be {}", rc);
         }
 
-        let wire_len = full_len(&buf[..2]);
-        if wire_len > buf.len() {
+        let wire_len = wire_len(&wire[..2]);
+        if wire_len > wire.len() {
             fail!("cell data too large: {}", wire_len);
         }
         if wire_len > 2 {
-            src.read_exact(&mut buf[2..wire_len])?;
+            src.read_exact(&mut wire[2..wire_len])?;
         }
 
         // BOC-specific: stricter tag-completion check than check_data
-        if buf[1] & 1 != 0 && wire_len > 2 && (buf[wire_len - 1] & 0x7f == 0) {
+        if wire[1] & 1 != 0 && wire_len > 2 && (wire[wire_len - 1] & 0x7f == 0) {
             fail!("overly long tag-completed encoding");
         }
+        let mut copy = [0u8; MAX_WIRE_CELL_BYTES];
+        let buf = from_wire(&wire[..wire_len], &mut copy)?;
 
         // Validate & allocate (reuse shared helpers)
-        let info = Self::check_data(&buf[..wire_len], true)?;
+        let info = Self::check_data(buf, true)?;
         let (ptr, tag, _total_size) = Self::alloc_data_cell(&info, rc, arena);
         let prefix = Self::prefix_size_for(arena);
         let content = unsafe { ptr.add(prefix) };
@@ -2340,7 +2393,7 @@ impl Cell {
         }
 
         // Copy pre-existing hashes/depths from wire data
-        if store_hashes(&buf) {
+        if store_hashes(buf) {
             let d1 = unsafe { *content };
             let hash_count = hashes_count(&[d1, info.d2]);
             unsafe {
@@ -2349,7 +2402,7 @@ impl Cell {
                     content.add(2),
                     SHA256_SIZE * hash_count,
                 );
-                let depths_src = depths_offset(&buf[..wire_len]);
+                let depths_src = depths_offset(buf);
                 std::ptr::copy_nonoverlapping(
                     buf[depths_src..].as_ptr(),
                     content.add(2 + SHA256_SIZE * hash_count),
