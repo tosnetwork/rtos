@@ -340,8 +340,11 @@ The combined rollback charge includes earlier deferred fines and is
 capped at the original balance. A failed limit check after either
 success or refusal returns 50.
 
-Amounts are independent unsigned 120-bit inputs. The sum of the first
+Amounts are unsigned 120-bit inputs. The sum of the first
 debit and second debit or fine may not exceed the initial balance.
+The first fee plus the second fee or immediate fine, and the total
+of immediate and deferred fines before capping, must each fit in Coins
+(less than 2^120). This excludes overflow of the projected accumulators.
 These are projected effects, so fee and reserve values need not describe
 a realizable message. The proof does not derive their prices or verify
 the fallback implementation. Address parsing, construction outcomes,
@@ -351,7 +354,8 @@ list traversal, concurrency, persistent storage and longer lists.
 
 The loop unwind bound is five. Ten cover properties include two
 publications, an ignored error with insufficient inbound remainder,
-a capped rollback, a second decode failure, a state-limit failure with
+a rollback strictly exceeding a positive balance before capping,
+a second decode failure, a state-limit failure with
 two reserves, other combinations of failures and zero or exact balances.
 
 ### Internal send validation up to dispatch

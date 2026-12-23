@@ -54,6 +54,12 @@ fn paired_sends() {
     let ignored: bool = any();
     let second_mode = if ignored { 3 } else { 1 };
     let limits_ok: bool = any();
+    // Match checked Coins addition before settlement and before the rollback cap.
+    let both = !refused && !decode_error;
+    let immediate = if refused { second } else { 0 };
+    let deferred = held1 + if both { held2 } else { 0 };
+    kani::assume(fee1 + if both { fee2 } else { immediate } < 1 << 120);
+    kani::assume(immediate + deferred < 1 << 120);
     let context = Context {
         inputs: [
             SliceData::ordinary(0),
@@ -83,7 +89,6 @@ fn paired_sends() {
         context.complete(&mut tr, &mut cash, &mut msg, &mut acc).unwrap();
     let hard = refused && !ignored;
     let skipped = refused && ignored;
-    let both = !refused && !decode_error;
     let committed = limits_ok && !hard && !decode_error;
     let code = if !limits_ok {
         50
@@ -100,8 +105,6 @@ fn paired_sends() {
     assert!(p.result_code == code && bounce == !limits_ok);
     assert!(p.skipped_actions == skipped as i16 && p.msgs_created == 1 + both as i16);
     assert!(acc.0 == committed as u8);
-    let immediate = if refused { second } else { 0 };
-    let deferred = held1 + if both { held2 } else { 0 };
     let rollback = (immediate + deferred).min(initial);
     assert!(p.action_fine == if committed { immediate } else { rollback });
     assert!(tr.0 == p.fees);
@@ -118,7 +121,9 @@ fn paired_sends() {
     }
     kani::cover!(committed && both && first > 0 && second > 0 && fee1 != fee2);
     kani::cover!(committed && skipped && second > incoming);
-    kani::cover!(hard && limits_ok && held1 > 0 && rollback == initial);
+    kani::cover!(
+        hard && limits_ok && initial > 0 && immediate + deferred > initial && rollback == initial
+    );
     kani::cover!(decode_error && limits_ok && held1 > 0 && first != held1);
     kani::cover!(both && !limits_ok && rollback > held1 && held1 > 0);
     kani::cover!(skipped && !limits_ok && rollback > incoming);
