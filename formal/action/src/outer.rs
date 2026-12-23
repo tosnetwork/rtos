@@ -395,6 +395,9 @@ fn decode_completion() {
     let mut msg = CurrencyCollection { coins: incoming };
     let ActionPhaseResult(p, outputs, bounce) =
         context.complete(&mut tr, &mut cash, &mut msg, &mut acc).unwrap();
+    let (constructed, bytes) = crate::decoder::take_observations();
+    assert!(constructed == Some(if external { 3 } else { 14 }));
+    assert!(bytes == fee_len);
     let delivered = !reject_cell && limits_ok;
     assert!(context.called.get() == !reject_cell);
     let expected = if !limits_ok {

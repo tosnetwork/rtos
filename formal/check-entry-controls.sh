@@ -69,6 +69,13 @@ decode_failure = [
 ]
 
 
+decode_adapter = [
+    ("slice.prefix.unwrap() == 3,", "false,",
+     "constructed == Some(if external { 3 } else { 14 })"),
+    ("slice.fee_len,", "0,", "bytes == fee_len"),
+]
+
+
 dispatch = [
     ("                        mode,\n                        &mut out_msg,",
      "                        mode & !2,\n                        &mut out_msg,",
@@ -139,6 +146,7 @@ for harness, mutations, count, target in [
     ("entry::validation_entry", changes, 6, source),
     ("outer::preprocessing", preprocessing, 7, source),
     ("outer::decode_completion", decode_failure, 4, source),
+    ("outer::decode_completion", decode_adapter, 4, Path("src/outer.rs")),
     ("outer::action_tail", dispatch, 5, source),
     ("publish", traversal, 9, Path("../../executor/src/plain_send.rs")),
     ("publish", projection, 9, Path("src/handler.in")),

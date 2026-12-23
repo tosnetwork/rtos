@@ -298,6 +298,9 @@ paths and do not assert that a particular serialized cell realizes them.
 
 Before either result the field reader checks whether it received the
 original external cell or the completed internal reconstruction.
+The caller also checks the observed construction path and number of
+fee bytes actually read against its own original inputs. This catches
+adapters that change the envelope kind or discard the fee length.
 The production decode error arm and the caller's normalization of -1 to
 34 run together. For any mode on failure, including ignore and bounce
 bits together, the handler must remain uncalled. The action is valid
@@ -342,7 +345,8 @@ messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
 requires six decoder edits, seven validation edits, six preprocessing
-edits, five decode failure edits, six caller edits, five traversal edits
+edits, five decode failure edits, two decoder adapter edits, six caller edits,
+five traversal edits
 and three edits to
 the handler contract to fail at specific assertions. Traversal edits
 retry after a refusal, exchange the two root flags one at a time, replace cells with bits or
@@ -351,7 +355,8 @@ the version boundary, leading-byte test, shift width, forwarding fee or
 mode on the success and error paths. Preprocessing edits change the inbound prefix, trailing data,
 visit budget, version gate, bounce decision and required mode bits. Decode failure edits swap envelope paths, skip the error,
 misclassify it as insufficient funds,
-force bounce or clear the account balance. Caller edits drop mode bit 2,
+force bounce or clear the account balance. Adapter edits force an
+internal envelope or a zero fee length. Caller edits drop mode bit 2,
 exchange the balances, invert the
 special flag, publish the old message, count a skip twice or lose the
 deferred fine. Contract edits lose the rollback reserve, drop the

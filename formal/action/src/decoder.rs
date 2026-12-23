@@ -1,6 +1,19 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! Execute decode_action itself over symbolic field readers and a recording builder.
 use kani::any;
+use std::cell::Cell;
+
+// Observe operations in the reader, before either constructor outcome.
+// The caller compares these with its original input, independently of
+// the tag, envelope and length passed through the adapter.
+thread_local! {
+    static CONSTRUCTED: Cell<Option<u8>> = const { Cell::new(None) };
+    static FEE_BYTES: Cell<u8> = const { Cell::new(0) };
+}
+
+pub(super) fn take_observations() -> (Option<u8>, u8) {
+    (CONSTRUCTED.take(), FEE_BYTES.take())
+}
 
 type Result<T> = std::result::Result<T, BlockError>;
 #[derive(Debug, PartialEq)]
@@ -29,6 +42,7 @@ impl Message {
         // External sends consume the original cell. Internal sends must
         // finish reconstruction even when final construction will fail.
         assert!(cell.pos == cell.msg.expected_pos);
+        assert!(CONSTRUCTED.replace(Some(cell.pos)).is_none());
         if cell.msg.reject_cell {
             return Err(BlockError::Short);
         }
@@ -83,6 +97,9 @@ impl SliceData {
         assert!(self.left > 0);
         if self.available == 0 {
             return Err(BlockError::Short);
+        }
+        if self.pos == 10 {
+            FEE_BYTES.set(FEE_BYTES.get() + 1);
         }
         self.available -= 1;
         self.left -= 1;
