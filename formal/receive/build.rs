@@ -15,10 +15,12 @@ fn part<'a>(s: &'a str, start: &str, end: &str) -> &'a str {
     &rest[..rest.find(end).unwrap()]
 }
 
-/// The first function after `scope` that starts with `start`, with its indentation of four.
+/// The only function that starts with `start` in the only `scope`, with its indentation of four.
 fn method<'a>(s: &'a str, scope: &str, start: &str) -> &'a str {
     assert_eq!(s.matches(scope).count(), 1, "ambiguous {scope}");
     let rest = &s[s.find(scope).unwrap()..];
+    let rest = &rest[..rest.find("\n}\n").unwrap()];
+    assert_eq!(rest.matches(start).count(), 1, "ambiguous {start}");
     let rest = &rest[rest.find(start).unwrap()..];
     &rest[..rest.find("\n    }\n").unwrap() + 7]
 }
@@ -70,10 +72,11 @@ fn main() {
 
     let gas = method(&prices, "\nimpl GasLimitsPrices {", "    pub fn compute_gas_price(");
     let forward = method(&prices, "\nimpl MsgPrices {", "    pub fn compute_fwd_fees(");
+    let sized = method(&prices, "\nimpl MsgForwardPrices {", "    pub fn calc_fwd_fee(");
     let share = method(&prices, "\nimpl MsgForwardPrices {", "    pub fn mine_fee_checked(");
     let fees = format!(
         "impl GasLimitsPrices {{\n{gas}}}\nimpl MsgPrices {{\n{forward}}}\n\
-         impl MsgForwardPrices {{\n{share}}}\n"
+         impl MsgForwardPrices {{\n{sized}{share}}}\n"
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("node.rs"), node).unwrap();

@@ -118,21 +118,23 @@ keeps it), each with and without the bounce flag. They hold the rent collected a
 the funds and the value the contract sees, the final balance, all fees and the returned message to
 the printed rules. That these conserve money is a theorem of the reference repository.
 
-`fees.rs` proves the prices: `compute_fwd_fees` for all 64-bit prices, 32-bit sizes and fees below 2^64,
-`mine_fee_checked` for every 64-bit fee, and `compute_gas_price` for prices and amounts of gas of 32 bits.
+`fees.rs` proves the prices: `calc_fwd_fee`, with `compute_fwd_fees` under it, for all 64-bit prices, 32-bit sizes and fees below 2^64,
+`mine_fee_checked` for every 64-bit fee, and `compute_gas_price` for prices and
+amounts of gas of 32 bits and a flat price below 2^63, which the node adds as a signed number.
 
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants eight errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants nine errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
 the action phase up to where it books its fine. The amount type has to refuse what the one in
 `block/src/types.rs` refuses. Not covered: a message whose contract succeeds, extra currencies,
 special accounts, external messages, accounts frozen or deleted for their debt, the fee for
-storage (`calc_storage_fees` is held to its rule by tests only), protocol versions other than 17, and
-the size and body of the returned message.
+storage (`calc_storage_fees` is held to its rule by tests only), protocol versions other than 17,
+that the value is put back to what it was before the actions when one of them fails, and the size and
+body of the returned message, so also that `bounce_phase` asks for the price of that size.
 
 ### Isolated action comparison
 

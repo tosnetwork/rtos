@@ -23,6 +23,7 @@ struct MsgPrices {
     cell_price: u64,
 }
 struct MsgForwardPrices {
+    prices: MsgPrices,
     first_frac: u16,
 }
 struct Coins(u128);
@@ -52,8 +53,8 @@ impl BigInt {
     }
 }
 impl From<&MsgForwardPrices> for MsgPrices {
-    fn from(_: &MsgForwardPrices) -> Self {
-        unreachable!()
+    fn from(all: &MsgForwardPrices) -> Self {
+        all.prices
     }
 }
 impl MsgPrices {
@@ -101,13 +102,17 @@ fn a_message_costs_what_the_rule_says() {
         bits.into(),
     );
     kani::assume(rule < 1 << 64);
-    assert!(u128::from(prices.compute_fwd_fees(cells.into(), bits.into())) == rule);
+    let all = MsgForwardPrices { prices, first_frac: 0 };
+    assert!(all.calc_fwd_fee(bits.into(), cells.into()) == rule);
 }
 
 #[kani::proof]
 #[kani::solver(kissat)]
 fn the_first_part_is_what_the_rule_says() {
-    let prices = MsgForwardPrices { first_frac: any() };
+    let prices = MsgForwardPrices {
+        prices: MsgPrices { lump_price: 0, bit_price: 0, cell_price: 0 },
+        first_frac: any(),
+    };
     let fee: u64 = any();
     let Ok(part) = prices.mine_fee_checked(&Coins(fee.into())) else { panic!() };
     assert!(part.0 == rules::first(prices.first_frac.into(), fee.into()));

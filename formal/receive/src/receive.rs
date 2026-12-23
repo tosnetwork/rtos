@@ -452,6 +452,7 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
 
     assert!(end.storage.storage_fees_collected.0 == paid);
     assert!(end.storage.storage_fees_due.map_or(0, |due| due.0) == owed);
+    assert!(end.storage.status_change == AccStatusChange::Unchanged);
     assert!(account.due.map_or(0, |due| due.0) == owed);
     assert!(end.credit == value);
     assert!(end.funded.0 == funds);

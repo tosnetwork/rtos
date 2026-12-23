@@ -74,6 +74,14 @@ CONTROLS = [
         "end.balance",
     ),
     (
+        "cells are charged as bits",
+        PRICES,
+        "u128::from(MsgPrices::from(self).compute_fwd_fees(cells, bits))",
+        "u128::from(MsgPrices::from(self).compute_fwd_fees(bits, cells))",
+        "a_message_costs_what_the_rule_says",
+        "calc_fwd_fee",
+    ),
+    (
         "gas is rounded down",
         PRICES,
         "* amount + 0xffff) >> 16)",
@@ -87,7 +95,7 @@ CONTROLS = [
         "            .wrapping_add(0xffff);",
         "            .wrapping_add(0);",
         "a_message_costs_what_the_rule_says",
-        "compute_fwd_fees",
+        "calc_fwd_fee",
     ),
 ]
 for name, path, old, new, proof, assertion in CONTROLS:
