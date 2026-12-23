@@ -62,6 +62,15 @@ fn main() {
     let output = format!("{constants}\n{fine}\n#[allow(unused_mut)]\n{signature}{contract}\n{prefix}\n{dispatch}\n{decode_error}{tail}\n}}");
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("outer.rs"), output).unwrap();
 
+    // Exercise the same production blocks for two actions. Change only the
+    // model array and handler contract, keeping the production loop intact.
+    println!("cargo:rerun-if-changed=src/pair.in");
+    let pair = fs::read_to_string("src/pair.in").unwrap();
+    assert_eq!(prefix.matches("[self.input]").count(), 1);
+    let pair_prefix = prefix.replace("[self.input]", "self.inputs");
+    let pair_output = format!("#[allow(unused_mut)]\n{signature}{pair}\n{pair_prefix}\n{dispatch}\n{decode_error}{tail}\n}}");
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("pair.rs"), pair_output).unwrap();
+
     // Verify the uninterrupted validation prefix through the actual handoff.
     let block = "../../block/src/lib.rs";
     println!("cargo:rerun-if-changed={block}");

@@ -134,6 +134,23 @@ traversal = [
 ]
 
 
+paired = [
+    ("parsed_actions.into_iter().enumerate()", "parsed_actions.into_iter().take(1).enumerate()",
+     "context.calls.get() == if decode_error { 1 } else { 2 }"),
+    ("out_msgs.push(out_msg);", "out_msgs.push(out_msg); if i == 1 { out_msgs.swap(0, 1); }",
+     "out[0] == 42 && (!both || out[1] == 43)"),
+    ("let mut init_balance = acc_remaining_balance.clone();",
+     "if i == 1 { acc_remaining_balance = *acc_balance; } let mut init_balance = acc_remaining_balance.clone();",
+     "book == config.expected.get()"),
+    ("phase.result_arg = Some(i as i32);\n            let mut init_balance",
+     "phase.result_arg = Some(0);\n            let mut init_balance",
+     "phase.valid && phase.result_arg == Some(index as i32)"),
+    ("phase.action_fine += fail_action_fine;\n            if self.config().block_version() >= 14",
+     "phase.action_fine += 0;\n            if self.config().block_version() >= 14",
+     "p.action_fine == if committed { immediate } else { rollback }"),
+]
+
+
 projection = [
     ("*fail_action_fine = next.reserve;", "*fail_action_fine = 0;", "reserve == held.0"),
     ("phase.fees = next.collected;", "phase.fees = 0;", "phase.fees == published.action.0"),
@@ -148,6 +165,7 @@ for harness, mutations, count, target in [
     ("outer::decode_completion", decode_failure, 4, source),
     ("outer::decode_completion", decode_adapter, 4, Path("src/outer.rs")),
     ("outer::action_tail", dispatch, 5, source),
+    ("outer::pair::paired_sends", paired, 10, source),
     ("publish", traversal, 9, Path("../../executor/src/plain_send.rs")),
     ("publish", projection, 9, Path("src/handler.in")),
 ]:

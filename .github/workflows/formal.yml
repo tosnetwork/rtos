@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo kani -j 2 -Z stubbing --output-format=terse 2>&1 | tee "$RUNNER_TEMP/action.log"
-          grep -Fxq "Complete - 7 successfully verified harnesses, 0 failures, 7 total." "$RUNNER_TEMP/action.log"
+          grep -Fxq "Complete - 8 successfully verified harnesses, 0 failures, 8 total." "$RUNNER_TEMP/action.log"
           awk '/cover properties/ {
             if ($0 ~ /[*][*] 1 of 1 cover properties satisfied$/) excluded++
             else if ($0 ~ /[*][*] 9 of 9 cover properties satisfied$/) admitted++
@@ -64,8 +64,9 @@ jobs:
             else if ($0 ~ /[*][*] 6 of 6 cover properties satisfied$/) validated++
             else if ($0 ~ /[*][*] 8 of 8 cover properties satisfied$/) decoded++
             else if ($0 ~ /[*][*] 7 of 7 cover properties satisfied$/) preprocessed++
+            else if ($0 ~ /[*][*] 10 of 10 cover properties satisfied$/) paired++
             else bad = 1
-          } END { exit (bad || excluded != 1 || admitted != 1 || outer != 1 || validated != 1 || decoded != 1 || preprocessed != 1 || completion != 1) }' "$RUNNER_TEMP/action.log"
+          } END { exit (bad || excluded != 1 || admitted != 1 || outer != 1 || validated != 1 || decoded != 1 || preprocessed != 1 || completion != 1 || paired != 1) }' "$RUNNER_TEMP/action.log"
 
       - name: Reject incorrect validation and handoff behavior
         run: bash formal/check-entry-controls.sh

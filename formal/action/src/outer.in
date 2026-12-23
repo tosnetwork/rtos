@@ -1,4 +1,4 @@
-// Preprocess one action, then decode any surviving send. The generated loop retains its call,
+// Preprocess the model inputs, then decode any surviving send. The generated loop retains its call,
 // result handling, balance delta, phase completion and rollback.
 impl Context {
     fn complete(
