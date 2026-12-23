@@ -2669,7 +2669,8 @@ pub struct EmulatorOptions {
     /// `on_generate_slot` is invoked, the emulator schedules a deadline at
     /// `now + local_collation_timeout`. If no candidate has been registered
     /// by then, the request's [`AsyncRequest`] is marked cancelled and the
-    /// slot is dropped silently. `None` disables the safety net.
+    /// slot is dropped silently. `None` disables the safety net: a listener
+    /// that never answers then stops all later slots, which wait for it.
     pub local_collation_timeout: Option<Duration>,
 
     /// Number of consecutive slots owned by one leader before rotating to the
