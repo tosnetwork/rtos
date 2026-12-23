@@ -45,12 +45,24 @@ jobs:
         run: |
           set -o pipefail
           cargo kani -Z stubbing -j 4 --output-format=terse 2>&1 | tee "$RUNNER_TEMP/kani.log"
-          grep -q "Complete - 22 successfully verified harnesses, 0 failures, 22 total." "$RUNNER_TEMP/kani.log"
+          grep -q "Complete - 23 successfully verified harnesses, 0 failures, 23 total." "$RUNNER_TEMP/kani.log"
           # One cover each for parent admission and cross-chain dispatch.
           awk '/cover properties/ {
             if ($0 !~ /[*][*] 1 of 1 cover properties satisfied$/) bad = 1
             count++
           } END { exit (bad || count != 2) }' "$RUNNER_TEMP/kani.log"
+
+      - name: Check the production send caller and require all witnesses
+        working-directory: formal/action
+        run: |
+          set -euo pipefail
+          cargo kani -j 2 -Z stubbing --output-format=terse 2>&1 | tee "$RUNNER_TEMP/action.log"
+          grep -Fxq "Complete - 2 successfully verified harnesses, 0 failures, 2 total." "$RUNNER_TEMP/action.log"
+          awk '/cover properties/ {
+            if ($0 ~ /[*][*] 1 of 1 cover properties satisfied$/) excluded++
+            else if ($0 ~ /[*][*] 4 of 4 cover properties satisfied$/) admitted++
+            else bad = 1
+          } END { exit (bad || excluded != 1 || admitted != 1) }' "$RUNNER_TEMP/action.log"
 
   transfers:
     runs-on: ubuntu-latest
@@ -80,7 +92,7 @@ jobs:
       - name: Compare isolated send outcomes with the common receipt digest
         run: |
           set -euo pipefail
-          cargo test --locked --release -p rtos_executor --lib plain_dispatch -- --nocapture > "$RUNNER_TEMP/dispatch.log"
+          cargo test --locked --release -p rtos_executor --lib plain_dispatch -- --test-threads=1 --nocapture > "$RUNNER_TEMP/dispatch.log"
           grep '^SEND ' "$RUNNER_TEMP/dispatch.log" > "$RUNNER_TEMP/receipts"
           test "$(wc -l < "$RUNNER_TEMP/receipts")" = 192
           echo "4f67db13f75808b1c6ed460f8d248936659b122e9008d3d532a6800afa50c6ac  $RUNNER_TEMP/receipts" | sha256sum --check --strict

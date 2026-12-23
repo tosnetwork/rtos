@@ -500,6 +500,10 @@ mod storage_fee_tests;
 
 #[cfg(test)]
 impl BlockchainConfig {
+    pub(crate) fn force_state_rollback(&mut self) {
+        self.limits.max_mc_acc_state_cells = 0;
+    }
+
     pub(crate) fn send_fixture(&mut self, cells: u32, bits: u32, total: u32, cell_price: u64) {
         let config = self;
         config.fwd_prices_mc = MsgForwardPrices::default_mc();
