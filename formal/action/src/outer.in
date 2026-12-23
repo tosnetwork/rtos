@@ -18,6 +18,9 @@ impl Context {
         let mut out_msgs = Vec::new();
         let out_msg = 42u8;
         let is_special = false;
+        // Which state the limits compare with; the model has them hold or not in any case.
+        let had_state: bool = kani::any();
+        let without_state = Account(0);
         let limits = self.limits_ok;
         let total_reserved_value = 0u128;
         let pending_code: Option<()> = None;
