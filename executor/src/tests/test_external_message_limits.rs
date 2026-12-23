@@ -764,5 +764,5 @@ fn a_block_runs_on_the_proofs_of_the_reference() {
         }
         count += 1;
     }
-    assert_eq!(count, 20);
+    assert_eq!(count, 21);
 }
