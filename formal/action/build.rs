@@ -125,6 +125,16 @@ fn main() {
     println!("cargo:rerun-if-changed={types_path}");
     let slice = fs::read_to_string(slice_path).unwrap();
     let types = fs::read_to_string(types_path).unwrap();
+    let values = part(
+        &types,
+        "pub enum ExtraCurrencyEncoding {",
+        "impl Serializable for CurrencyCollection {",
+    );
+    let (encoding, body) = values.split_once("impl ExtraCurrencyCollection {").unwrap();
+    fs::write(
+        out.join("extras.rs"),
+        format!("#[derive(Clone, Copy, PartialEq)]\n{encoding}impl ExtraCurrencyCollection<'_> {{{body}"),
+    ).unwrap();
     let dictionary = "../../block/src/dictionary/mod.rs";
     println!("cargo:rerun-if-changed={dictionary}");
     let dict = fs::read_to_string(dictionary).unwrap();

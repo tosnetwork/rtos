@@ -411,7 +411,23 @@ projection = [
 ]
 
 
+extras = [
+    ("return true;", "return false;", "actual == expected"),
+    ("else {\n            return false;", "else {\n            return true;", "actual == expected"),
+    ("saturating_mul(2)", "saturating_mul(1)", "actual == expected"),
+    ("saturating_sub(1)", "saturating_sub(0)", "actual == expected"),
+    ("> budget", ">= budget", "actual == expected"),
+    ("into_iter().all", "into_iter().any", "actual == expected"),
+    ("== ExtraCurrencyEncoding::Strict", "!= ExtraCurrencyEncoding::Strict", "actual == expected"),
+    ("len == 0", "len == 1", "actual == expected"),
+    ("first == 0", "first == 1", "actual == expected"),
+    ("len as usize * 8", "len as usize * 7", "actual == expected"),
+    (" && leaf.is_empty_cell()", "", "actual == expected"),
+]
+subprocess.run(["cargo", "test", "--offline", "--test", "extras"], check=True)
+
 for harness, mutations, count, target in [
+    ("extras::extra_values", extras, 22, Path("../../block/src/types.rs")),
     ("destination::send_destination", destination, 20, source),
     ("layout::send_layout", layout, 19, Path("../../block/src/messages.rs")),
     ("image::short_image", image, 2, Path("../../block/src/cell/mod.rs")),
@@ -437,6 +453,9 @@ for harness, mutations, count, target in [
 ]:
     original = target.read_text()
     start, stop = 0, len(original)
+    if harness == "extras::extra_values":
+        start = original.index("    pub fn values_are_valid(")
+        stop = original.index("impl Serializable for CurrencyCollection {", start)
     if harness == "destination::send_destination":
         start = original.index("fn is_valid_addr_len(")
         storage_start = original.index("struct ActionMessageStorage {", start)

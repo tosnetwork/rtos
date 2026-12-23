@@ -638,6 +638,30 @@ Fourteen edits of the validator, skip rule and length reader must break
 the named native tests. Restoring the three source files must make
 both tests pass.
 
+### Extra currency value checks
+
+Run `cargo kani -Z stubbing --harness extras::extra_values` and
+`cargo test --offline --test extras` in `formal/action`. The extracted
+`ExtraCurrencyCollection::values_are_valid` checks the result of a
+32-bit dictionary walk. Missing roots are valid and failed walks are
+invalid. A successful walk with n leaves needs 2n − 1 cell visits.
+Each value consumes exactly five length bits and the stated number of
+whole bytes, with no remaining references. Strict encoding also requires
+a nonempty amount and a nonzero first byte.
+
+The symbolic proof uses the missing and malformed cases and one or
+two arbitrary leaves. It compares both encodings against an independent
+length and mask predicate over 0–1,023 bits, 0–4 references and any
+visit budget. The walk and slice accessors are modeled. The first
+thirteen bits suffice because the checker only skips the remaining
+amount bits. The entry proof still assumes the validation result.
+
+The native test checks each length and leading byte at exact size and
+one bit to either side, with and without a remaining reference. It also
+checks 511–514 leaves at the visit boundary and the 1,024-visit send
+limit, with invalid amounts at the first, middle and last positions.
+These larger examples do not establish an unbounded traversal proof.
+
 ### Destination workchain and address normalization
 
 Run `cargo kani -Z stubbing --harness destination::send_destination`
@@ -701,11 +725,11 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, fourteen validation
+requires eleven extra currency edits, thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, fourteen validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. Destination edits change the allowed lengths,
+the handler contract to fail at specific assertions. The extra currency edits change root handling, visit arithmetic, leaf aggregation, strict encoding or exact consumption. Destination edits change the allowed lengths,
 step alignment, workchain admission, anycast rejection, signed range,
 error category and payload preservation. Validation edits also skip or
 duplicate the rewrite, drop its result or change the admission and
@@ -742,6 +766,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover twenty destination, nineteen layout, two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, twenty-one validation, seven preprocessing,
+recover twenty-two extra currency, twenty destination, nineteen layout, two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, twenty-one validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.
