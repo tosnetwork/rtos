@@ -372,6 +372,7 @@ impl Node {
         _: Option<()>,
         _: &(),
         _: bool,
+        _: bool,
     ) -> Result<ActionPhaseResult> {
         let phase = TrActionPhase {
             action_fine: self.config.fine,

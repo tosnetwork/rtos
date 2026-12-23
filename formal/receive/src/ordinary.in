@@ -19,6 +19,8 @@
         let actions: Option<()> = None;
         let new_data: Option<()> = None;
         let compute_ph = self.compute(&mut acc_balance);
+        // Whether the account had a state decides which cells a proof holds, not an amount.
+        let had_state: bool = any();
 // SECOND
         Ok(End {
             balance: acc_balance.coins,
