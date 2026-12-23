@@ -26,7 +26,7 @@ concurrency:
 jobs:
   bounded-proofs:
     runs-on: ubuntu-latest
-    # The publication proof also runs on seven edits and both restorations.
+    # Each publication mutation must fail, and both groups must restore the proof.
     timeout-minutes: 105
     steps:
       - uses: actions/checkout@v5
