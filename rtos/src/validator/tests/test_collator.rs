@@ -1718,8 +1718,8 @@ async fn a_contract_gets_a_tock_only_while_it_is_one() {
     assert_eq!(back, [("tick", AccStateNonexist), ("message", AccStateUninit)]);
 }
 
-/// ACCEPT; sends the message that is its data: `ACCEPT c4 PUSHCTR 1 PUSHINT SENDRAWMSG`.
-const SENDS_ITS_DATA: &str = "b5ee9c7201010101000900000ef800ed4471fb00";
+/// ACCEPT; then twice `c4 PUSHCTR 1 PUSHINT SENDRAWMSG`: sends the message in its data.
+const SENDS_ITS_DATA_TWICE: &str = "b5ee9c7201010101000e000018f800ed4471fb00ed4471fb00";
 
 /// A listed address that gets its contract in this very block is an ordinary account to
 /// the end of it, as in the reference: it pays for gas and storage and has no tock.
@@ -1735,9 +1735,9 @@ async fn a_listed_address_is_ordinary_in_the_block_that_makes_it() {
     header.ihr_disabled = true;
     let mut message = Message::with_int_header(header);
     message.set_state_init(init);
-    let sender = ticking_state(SENDS_ITS_DATA, message.serialize().unwrap()).unwrap();
+    let sender = ticking_state(SENDS_ITS_DATA_TWICE, message.serialize().unwrap()).unwrap();
     let made = fixture_clock(first_block_with(sender, &id)).await.unwrap();
     let turns: Vec<_> = made.iter().map(|t| (kind_of(t).unwrap(), t.end_status.clone())).collect();
-    assert_eq!(turns, [("message", AccountStatus::AccStateActive)]);
+    assert_eq!(turns, [("message", AccountStatus::AccStateActive); 2]);
     assert!(!made[0].total_fees().coins.is_zero(), "a special account pays nothing");
 }
