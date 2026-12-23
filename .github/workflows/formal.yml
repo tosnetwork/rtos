@@ -55,9 +55,10 @@ jobs:
         run: |
           set -euo pipefail
           cargo kani -j 2 -Z stubbing --output-format=terse 2>&1 | tee "$RUNNER_TEMP/action.log"
-          grep -Fxq "Complete - 17 successfully verified harnesses, 0 failures, 17 total." "$RUNNER_TEMP/action.log"
+          grep -Fxq "Complete - 18 successfully verified harnesses, 0 failures, 18 total." "$RUNNER_TEMP/action.log"
           awk '/cover properties/ {
             if ($0 ~ /[*][*] 1 of 1 cover properties satisfied$/) excluded++
+            else if ($0 ~ /[*][*] 19 of 19 cover properties satisfied$/) layout++
             else if ($0 ~ /[*][*] 16 of 16 cover properties satisfied$/) storage++
             else if ($0 ~ /[*][*] 2 of 2 cover properties satisfied$/) short_image++
             else if ($0 ~ /[*][*] 15 of 15 cover properties satisfied$/) image++
@@ -75,7 +76,7 @@ jobs:
             else if ($0 ~ /[*][*] 14 of 14 cover properties satisfied$/) rebuild++
             else if ($0 ~ /[*][*] 13 of 13 cover properties satisfied$/) copies++
             else bad = 1
-          } END { exit (bad || storage != 1 || image != 1 || short_image != 1 || rebuild != 1 || append != 1 || short_append != 1 || copies != 1 || windows != 1 || wire != 1 || excluded != 1 || admitted != 1 || outer != 1 || validated != 1 || decoded != 1 || preprocessed != 1 || completion != 1 || paired != 1) }' "$RUNNER_TEMP/action.log"
+          } END { exit (bad || layout != 1 || storage != 1 || image != 1 || short_image != 1 || rebuild != 1 || append != 1 || short_append != 1 || copies != 1 || windows != 1 || wire != 1 || excluded != 1 || admitted != 1 || outer != 1 || validated != 1 || decoded != 1 || preprocessed != 1 || completion != 1 || paired != 1) }' "$RUNNER_TEMP/action.log"
 
       - name: Reject incorrect validation and handoff behavior
         run: bash formal/check-entry-controls.sh

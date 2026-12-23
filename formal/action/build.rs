@@ -149,6 +149,19 @@ fn main() {
     let builder = read("builder");
     let operations = read("builder_operations");
     let cell = read("mod");
+    let messages = read("../messages");
+    let mut layout = String::new();
+    layout.push_str(part(&cell, "pub const MAX_REFERENCES_COUNT:", "pub const MAX_HASHES_COUNT:"));
+    layout.push_str(part(&cell, "pub const MAX_DATA_BITS:", "pub const MAX_DATA_BYTES:"));
+    layout.push_str("impl Message {\n");
+    layout.push_str(part(
+        &messages,
+        "pub fn serialize_with_params(",
+        "pub fn normalize_external_inbound(",
+    ));
+    layout.push('}');
+    fs::write(out.join("layout.rs"), layout).unwrap();
+
     let mut copy = String::new();
     copy.push_str(part(&cell, "pub const MAX_DATA_BITS:", "pub const MAX_DATA_BYTES:"));
     copy.push_str(part(&builder, "const EXACT_CAPACITY:", "pub type SmallData"));

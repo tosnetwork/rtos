@@ -472,6 +472,34 @@ adapters assume stable identity and infallible access to declared edges.
 The proof excludes other graph shapes, actual hashing, allocation,
 cell parsing, validity of Merkle contents and the caller's choice of fees.
 
+### Message layout and write order
+
+Run `cargo kani -Z stubbing --harness layout::send_layout` from
+`formal/action`. The proof extracts `Message::serialize_with_params`
+from the production message module. It observes each tag bit, inline
+append and child reference in order, the root size and the returned
+body and initializer flags. Each part has a symbolic length from 0
+through 1,023 bits and zero through four references. The initializer
+and body can each be absent.
+
+Two explicit flags override layout selection, including requests that
+fail for lack of space. A lone flag leaves selection automatic. The
+specification selects a fitting layout using the fewest references to
+parts, keeping the body inline on a tie. Absent parts consume only
+their selector bits. The proof checks that construction fails if the
+selected size exceeds either bound, header or initializer writing fails,
+or conversion of a required reference fails. It checks the exact ordered
+operation trace on every success.
+
+Nineteen witnesses include all four layouts for both selection modes,
+single overrides, absent fields, exact and exceeded bounds, write and
+conversion failures and a successful inline layout when conversion would
+fail. Unwind five covers the independent selection loop. The builder
+records part identities and enforces capacity. It assumes correct field
+contents, header and initializer encoders, slice sizes, and the contracts
+of inline writes and reference conversion. This check does not compose
+the entire send path or prove general message parsing.
+
 ### Send action decoding
 
 Run `cargo kani -Z stubbing --harness decoder::send_decode` in
@@ -601,11 +629,12 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
+requires eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. Storage edits alter root counting, the limit boundary, bit charging,
+the handler contract to fail at specific assertions. Layout edits change capacity equality, slot reservation,
+flag order, tags, field publication and selector length. Storage edits alter root counting, the limit boundary, bit charging,
 maximum and cached depths, child order or load failure propagation.
 The original native test must pass after restoring the source. Cell edits change the level-mask union,
 completion bit on aligned or partial data, descriptor, decoded metadata,
@@ -637,6 +666,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
+recover nineteen layout, two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.
