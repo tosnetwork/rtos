@@ -54,9 +54,9 @@ impl BlockLimitStatus {
         }
     }
 
-    /// Add gas usage
+    /// Add gas usage. What does not fit counts as the most there is, so the block is full.
     pub fn add_gas_used(&mut self, gas: u32) {
-        self.gas_used += gas;
+        self.gas_used = self.gas_used.saturating_add(gas);
     }
 
     pub fn gas_used(&self) -> u32 {
