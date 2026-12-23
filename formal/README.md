@@ -15,7 +15,8 @@ directory ties this node to it.
   combinations of prices, sizes and amounts. `block/src/tests/test_fee_table.rs` holds the functions
   this node charges by to every row.
 - `vectors/settlement.txt` is what one send comes to at 8274 combinations around every point where
-  the answer changes. `executor/src/tests/test_settlement.rs` replays it.
+  the answer changes, and `vectors/attempts.txt` what an attempt of a send and its bookkeeping come
+  to at 2688. `executor/src/tests/test_settlement.rs` replays both.
 - `transfer/` holds 43 transfers and their results, copied unchanged from the reference
   repository. The results are what proved, money-conserving rules compute, and the hashes are those
   of the reference node. `executor/examples/txn_execute.rs` runs every case on this node, each step
@@ -40,18 +41,24 @@ CI compares them.
 | Two votes of a slot are refused exactly when they conflict, in either order; a slot takes one proposal | every kind and every 32-byte hash |
 | A parent is taken for ready only when it is, and whenever it is; a rejection is final | every set of certificates over five slots |
 | The settlement of a plain send: the cells its funds let it read, the fee and its first part, and what is debited, sent and fined | every price and amount in `in_range` |
+| An attempt of a send: its size is judged before its price, all messages stay at or below the total limits, and the running amounts change once | as above, any size, and running totals below 2^126 |
 
 The parent proof assumes what the protocol proof establishes: a slot certifies one candidate, and
 a finalized slot is not skipped. `two_parents_can_be_ready` shows that a slot can have two ready
 parents, so a node must not insist on the highest one.
 
 The settlement is proved piece by piece against the definitions the reference repository proves
-equal to its transfer rules (`settle_is_send`). Lean prints those definitions into
+equal to its transfer rules (`settle_is_send`, `attempt_is_send`). Lean prints those definitions into
 `rules/settlement.rs`, and each piece is compared with the printed rule; the printer itself is not
-proved. The composition check records the prices and fee passed to each step and admits
-every first part from zero through the whole fee. The
-one division, `affordable`, is replaced in the proof by any quotient of the right two numbers, so its
-body is held to the rule by the table only.
+proved. The one division, `affordable`, is replaced there by any quotient of the right two numbers, and
+`affordable_is_the_whole_share` proves it on its own.
+The composition proof records the price schedule and fee passed to the split and admits every
+first part through the full fee. The reading proof uses independent high and low words for each
+trial amount. From a clean commit run `formal/check-settlement-controls.sh` to check that the
+proofs reject a split capped at half and a zero debit changed to one.
+The formal workflow also runs these controls. The temporary archive includes all
+top-level Rust modules in executor/src so the proof crate can load its sibling
+modules. Both expected assertions must fail. A compilation error fails the job.
 
 ## What is not checked
 

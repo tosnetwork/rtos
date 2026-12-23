@@ -49,3 +49,23 @@ pub fn verdict(allowed: u128, cells: u128, balance: u128, debit: u128, fee: u128
 pub fn left(whole: u128, taken: u128) -> u128 {
     (whole - taken)
 }
+
+/// What two amounts come to.
+pub fn sum(a: u128, b: u128) -> u128 {
+    (a + b)
+}
+
+/// 1: one message is above what the funds or a limit allow, 0: it is not.
+pub fn too_big(allowed: u128, cells: u128, bit_limit: u128, bits: u128, depth_limit: u128, depth: u128) -> u128 {
+    (if allowed < cells { 1 } else { (if bit_limit < bits { 1 } else { (if depth_limit < depth { 1 } else { 0 }) }) })
+}
+
+/// 1: with this one, all messages are above a limit, 0: they are not.
+pub fn too_much(cell_limit: u128, used_cells: u128, cells: u128, bit_limit: u128, used_bits: u128, bits: u128) -> u128 {
+    (if cell_limit < (used_cells + cells) { 1 } else { (if bit_limit < (used_bits + bits) { 1 } else { 0 }) })
+}
+
+/// 0: sent, 1: refused and skipped, otherwise the result of the refusal.
+pub fn answer(code: u128, ignore_errors: u128) -> u128 {
+    (if code == 0 { 0 } else { (if ignore_errors == 0 { code } else { 1 }) })
+}
