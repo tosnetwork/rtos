@@ -195,7 +195,9 @@ fn run_codec(ctx: &Value) -> Result<Value> {
     let roots = if bytes.is_empty() {
         Vec::new()
     } else {
-        match BocReader::new().stream_read(&mut io::Cursor::new(&bytes)) {
+        // The reference checks any CRC against the entire supplied byte slice.
+        // A stream reader would stop at the end of the first frame.
+        match BocReader::new().read(&bytes) {
             Ok(bag) if bag.roots.len() <= 1 << 14 && bag.roots.iter().all(|r| r.level() == 0) => {
                 bag.roots
             }
