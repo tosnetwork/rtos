@@ -176,4 +176,50 @@ fn main() {
     ));
     append.push('}');
     fs::write(out.join("append.rs"), append).unwrap();
+
+    // Keep the fixed-width coin writer and the builder calls made by decode_action.
+    let fixed =
+        part(&types, "( $varname:ident, $N:expr, $tt:ty ) => {", "// For the fixed-width forms");
+    let mut rebuild = String::from("macro_rules! define_VarIntegerN {\n");
+    rebuild.push_str(part(fixed, "( $varname:ident,", "pub const fn one()"));
+    rebuild.push_str(part(fixed, "fn check_overflow(", "pub fn get_len("));
+    rebuild.push_str("}\n");
+    rebuild.push_str(part(fixed, "impl Serializable for", "impl Deserializable for"));
+    rebuild.push_str(part(fixed, "impl std::convert::TryFrom<$tt>", "impl fmt::Display for"));
+    rebuild.push_str("};}\n");
+    rebuild.push_str(part(
+        &types,
+        "define_VarIntegerN!(Coins,",
+        "// Macro which defines the type using BigInt",
+    ));
+    rebuild.push_str(part(&types, "pub type VarUInteger16 =", "impl Augmentable for Coins"));
+    rebuild.push_str(part(&cell, "pub const MAX_REFERENCES_COUNT:", "pub const MAX_HASHES_COUNT:"));
+    rebuild.push_str(part(&cell, "pub const MAX_DATA_BITS:", "pub const MAX_DATA_BYTES:"));
+    rebuild.push_str("impl BuilderData {\n");
+    for (start, stop) in [
+        ("pub fn references(&self)", "pub fn cell_type("),
+        ("pub const fn length_in_bits(", "pub fn prepend_raw("),
+        ("pub fn checked_append_reference(", "pub fn checked_prepend_reference("),
+        ("pub fn is_empty(", "pub fn trunc("),
+    ] {
+        rebuild.push_str(part(&builder, start, stop));
+    }
+    rebuild.push_str(part(&operations, "pub fn references_capacity(", "pub fn check_enough_refs("));
+    let methods = part(
+        &operations,
+        "fn append_builder(&mut self, data: &BuilderData) -> Result<&mut Self> {",
+        "fn append_u16(",
+    );
+    rebuild.push_str(part(methods, "fn append_builder(", "fn append_bitstring("));
+    rebuild.push_str(part(methods, "fn append_bits(", "fn append_u8("));
+    rebuild.push_str(
+        "}\nfn write(prefix: &SliceData, flags: u128, rest: &SliceData) -> Result<BuilderData> {\n",
+    );
+    rebuild.push_str(part(
+        decoder,
+        "let mut rebuilt = prefix.as_builder()",
+        "Message::construct_from_cell(rebuilt.into_cell()?)",
+    ));
+    rebuild.push_str("Ok(rebuilt)\n}");
+    fs::write(out.join("rebuild.rs"), rebuild).unwrap();
 }

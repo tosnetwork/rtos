@@ -17,6 +17,31 @@ from pathlib import Path
 source = Path("../../executor/src/transaction_executor.rs")
 observed = "phase.observed =="
 rejected = "phase.observed.is_none() && !phase.fallback && result == Err(code)"
+rebuild = [
+    ("VarUInteger16::try_from(flags)?", "VarUInteger16::try_from(flags ^ 1)?",
+     "out.observed == want"),
+    ("Coins::zero().write_to(&mut rebuilt)?", "Coins(1).write_to(&mut rebuilt)?",
+     "out.length_in_bits == end"),
+    ("rebuilt.append_builder(&rest.as_builder()?)?;", "rebuilt.append_builder(&prefix.as_builder()?)?;",
+     "result.is_ok() == fits"),
+]
+coin = [
+    ("cell.append_bits(bytes, bits as usize)?;", "cell.append_bits(bytes ^ 1, bits as usize)?;",
+     "out.observed == want"),
+    ("let be_bytes = self.0.to_be_bytes();", "let be_bytes = self.0.to_le_bytes();",
+     "out.observed == want"),
+]
+join = [
+    ("self.append_raw(data.data(), data.length_in_bits())?;",
+     "self.append_raw(data.data(), 0)?;", "out.length_in_bits == end"),
+    ("self.checked_append_reference(data.references()[i].clone())?;",
+     "self.checked_append_reference(data.references()[0].clone())?;", "out.references.slots[j] == id"),
+]
+capacity = [
+    ("self.bits_free() >= x.bits_used()", "self.bits_free() > x.bits_used()", "result.is_ok() == fits"),
+    ("self.references_free() >= x.references_used()", "self.references_free() > x.references_used()",
+     "result.is_ok() == fits"),
+]
 append = [
     ("let mut x = (dst[0] as u16) >> (8 - shift);", "let mut x = 0u16;",
      "actual == expected"),
@@ -215,6 +240,10 @@ projection = [
 
 
 for harness, mutations, count, target in [
+    ("rebuild::send_rebuild", rebuild, 14, source),
+    ("rebuild::send_rebuild", coin, 14, Path("../../block/src/types.rs")),
+    ("rebuild::send_rebuild", join, 14, Path("../../block/src/cell/builder_operations.rs")),
+    ("rebuild::send_rebuild", capacity, 14, Path("../../block/src/cell/builder.rs")),
     ("append::short_append", append, 2, Path("../../block/src/cell/builder.rs")),
     ("copy::send_copy", copy_slice, 13, Path("../../block/src/cell/slice.rs")),
     ("copy::send_copy", copy_builder, 13, Path("../../block/src/cell/builder.rs")),

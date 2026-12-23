@@ -377,6 +377,36 @@ with an unwind bound of four. The negative tests use this second
 harness to exercise two loop iterations, masking and a spill. CI also
 requires the unrestricted append proof.
 
+### Writing the replacement send fields
+
+Run `cargo kani -Z stubbing --harness rebuild::send_rebuild` in
+`formal/action`. The build extracts the part of `decode_action` from
+the prefix builder through the suffix append. It includes the production
+fixed-width coin conversion and writer, length encoding, builder capacity
+checks and reference loop. It stops before cell finalization.
+
+Both windows independently contain 0 to 1,023 bits and 0 to 4 ordered
+reference tokens. The proof rejects flag values at or above 2^120.
+For every smaller value it counts powers of 256 to derive the minimal
+payload length. Success requires room for the prefix, a four-bit length,
+the flags in network order, four zero fee bits, the entire suffix and all
+references. Compare the exact length, an arbitrary result bit and every
+child in order. The check allows equal tokens across the boundary.
+
+The slice conversion contract supplies the two builders. The raw append
+contract checks source and destination capacity and tracks one output bit
+across writes. It prevents reading a stale backing array after writing.
+The reference recorder holds four entries. The proof assumes these
+contracts and excludes allocation, actual child contents, the choice of
+the input windows, error payloads, final cell construction and parsing.
+The separate append loop proof covers only starts within the first byte.
+It does not discharge the raw append contract for arbitrary builder lengths.
+
+The unwind bound is 16. Fourteen witnesses cover out-of-range flags,
+lack of space at each write, too many references, prefix and suffix bits,
+zero and maximal encodings, the unsupported sentinel, an unaligned fee
+and duplicate references.
+
 ### Send action decoding
 
 Run `cargo kani -Z stubbing --harness decoder::send_decode` in
@@ -506,11 +536,13 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires six append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
+requires nine rebuild edits, six append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. Append edits drop the initial prefix,
+the handler contract to fail at specific assertions. Rebuild edits change the flags, fee,
+suffix source, length nibble, byte order, suffix width, reference index
+or either exact capacity comparison. Append edits drop the initial prefix,
 change the carry shift or the emitted byte, force a padding bit,
 zero the spill byte or omit the partial bit count. Copy edits change the offset, shift direction,
 tail source, tail length and short-window byte. The builder edit
@@ -534,6 +566,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover two short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
+recover fourteen rebuild, two short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.
