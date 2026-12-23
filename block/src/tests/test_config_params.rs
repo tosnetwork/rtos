@@ -1977,8 +1977,9 @@ fn test_pq_launch_resource_config_table() {
         .contains("ConfigParam36"));
 }
 
-/// Gas prices without a limit for special accounts give them the common one, with or
-/// without the prefix of the flat price, as in the reference.
+/// Gas prices without a limit for special accounts give them the common one, as in the
+/// reference. After the prefix of the flat price only its transaction reader takes this
+/// form; its configuration reader refuses it.
 #[test]
 fn plain_gas_prices_give_special_accounts_the_common_limit() {
     for flat in [false, true] {
