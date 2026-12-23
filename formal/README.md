@@ -284,6 +284,35 @@ storage view and valid window, collapses error payloads to failure and
 does not parse references, addresses or the cell container. It checks
 the underlying read operations separately from the decoder model below.
 
+### Child references and send field boundaries
+
+Run `cargo kani -Z stubbing --harness windows::send_windows` in
+`formal/action`. The build extracts the production SliceData methods for
+loading a cell, moving the bit cursor, draining a child, splitting off
+the prefix and copying a window into a builder. The proof checks
+the type, bit interval, child count and ordered child identities of
+both builders. References before the cut go to the prefix. Every other
+reference stays with the suffix, including duplicates. An unavailable
+child prevents building precisely the window that contains it.
+
+The initial cell holds 0 to 1023 bits and 0 to 4 references. A symbolic
+cursor stands for the end of address and currency parsing. Two lengths
+of 0 to 15 bytes determine the span of the flags and fee, including
+both length nibbles. A single move models skipping that span. On a short
+window this move fails without advancing. The decoder itself reads the
+fields incrementally and can consume part of a truncated field before
+reporting an error. On a separate clone, draining skips no child on
+underflow and consumes exactly one slot on success or a storage error.
+
+Twelve witnesses exercise empty and full cells, both ends of the
+reference list, repeated children, unavailable storage on either side,
+unaligned fields, both extreme lengths and a one-bit shortage. The
+unwind bound is six. The cell accessor supplies symbolic identity bytes
+and a fixed failure mask. A four-slot recorder stands in for SmallVec.
+The remaining_data model records the requested bit range. Byte copying,
+child contents, allocation, the cursor supplied by the parser and final
+serialization remain outside this proof.
+
 ### Send action decoding
 
 Run `cargo kani -Z stubbing --harness decoder::send_decode` in
@@ -413,11 +442,14 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires six field reader edits, six decoder edits, seven validation
+requires seven window edits, six field reader edits, six decoder edits, seven validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. Reader edits change
+the handler contract to fail at specific assertions. Window edits
+extend each prefix, reset the drain cursor, read the wrong child on
+drain or copy, reverse the copied children or lose the cell type.
+Reader edits change
 tag endianness, byte advancement, bit value, cross-byte assembly, exact
 length acceptance and integer value. Traversal edits
 retry after a refusal, exchange the two root flags one at a time, replace cells with bits or
@@ -434,6 +466,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover eleven reader, eight decoder, six validation, seven preprocessing,
+recover twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.

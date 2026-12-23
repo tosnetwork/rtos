@@ -17,6 +17,21 @@ from pathlib import Path
 source = Path("../../executor/src/transaction_executor.rs")
 observed = "phase.observed =="
 rejected = "phase.observed.is_none() && !phase.fallback && result == Err(code)"
+windows = [
+    ("self.data_window.end = other.data_window.start", "self.data_window.end = other.data_window.end",
+     "slice.data_window == bits"),
+    ("self.references_window.end = other.references_window.start",
+     "self.references_window.end = other.references_window.end", "slice.references_window == refs"),
+    ("self.references_window.start += 1;", "self.references_window.start = 1;",
+     "header.references_window.start == cut + present as usize"),
+    ("return cell.reference(self.references_window.start - 1);", "return cell.reference(0);",
+     "c.token == input.children[cut]"),
+    ("return cell.reference(self.references_window.start + i);", "return cell.reference(i);",
+     "out.slots[i] == input.children[refs.start + i]"),
+    ("refs.push(slice.reference(i)?);", "refs.push(slice.reference(self.remaining_references() - 1 - i)?);",
+     "out.slots[i] == input.children[refs.start + i]"),
+    ("builder.cell_type = cell_type;", "builder.cell_type = 0;", "builder.cell_type == input.kind"),
+]
 wire = [
     (".map(u32::from_be_bytes)", ".map(u32::from_le_bytes)",
      "field(&input, start, 32, tag as u64)"),
@@ -174,6 +189,7 @@ projection = [
 
 
 for harness, mutations, count, target in [
+    ("windows::send_windows", windows, 12, Path("../../block/src/cell/slice.rs")),
     ("wire::send_fields", wire, 11, Path("../../block/src/cell/slice.rs")),
     ("decoder::send_decode", decoder, 8, source),
     ("entry::validation_entry", changes, 6, source),
