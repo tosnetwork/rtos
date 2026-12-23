@@ -437,12 +437,9 @@ pub(crate) fn from_wire<'a>(
         fail!("stored lower hashes or depths of a pruned branch differ from its data");
     }
     let mut len = 0;
-    for part in [
-        &raw[..2],
-        &raw[lower_hashes..depths],
-        &raw[depths + levels * DEPTH_SIZE..start],
-        data,
-    ] {
+    for part in
+        [&raw[..2], &raw[lower_hashes..depths], &raw[depths + levels * DEPTH_SIZE..start], data]
+    {
         buf[len..len + part.len()].copy_from_slice(part);
         len += part.len();
     }

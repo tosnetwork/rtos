@@ -1675,7 +1675,8 @@ impl<'a> BocReader<'a> {
         Ok(BocReaderResult { roots, header, flags, interrupted })
     }
 
-    /// Optimized in-memory BOC deserialization.
+    /// Optimized in-memory BOC deserialization. As in the reference, bytes may
+    /// follow the bag; a checksum then is at the very end and covers them.
     pub fn read(&mut self, data: &[u8]) -> Result<BocReaderResult> {
         self.read_budgeted(data, None)
     }
@@ -1703,7 +1704,7 @@ impl<'a> BocReader<'a> {
 
         check_abort(self.abort)?;
 
-        Self::precheck_cells_tree_len(&header, header_len as u64, data.len() as u64, false)?;
+        Self::precheck_cells_tree_len(&header, header_len as u64, data.len() as u64, true)?;
 
         // CRC32-C: single call on the whole buffer
         if header.has_crc {
@@ -1963,8 +1964,7 @@ impl<'a> BocReader<'a> {
         if index.offset(header.cells_count, &header)? != cells_end {
             fail!("BOC cells do not consume the declared data size");
         }
-        let mut uses =
-            if header.has_cache_bits { Some(CellUses::new(&header)?) } else { None };
+        let mut uses = if header.has_cache_bits { Some(CellUses::new(&header)?) } else { None };
         #[cfg(not(target_family = "wasm"))]
         let index_time = now1.elapsed().as_millis();
 
@@ -1998,7 +1998,6 @@ impl<'a> BocReader<'a> {
                 &refs_indexes,
                 cells_storage,
                 &mut leveled,
-                false,
             )?;
             cells_storage.store_cell(cell_index as u32, &cell)?;
             if !(self.load_cell_callback)(&cell) {
@@ -2132,14 +2131,8 @@ impl<'a> BocReader<'a> {
             if !root_indices.contains(&(index as u32)) && cell::store_hashes(raw) {
                 flags |= BocFlags::IntHashes;
             }
-            let cell = self.build_storage_cell(
-                raw,
-                index as u32,
-                &refs,
-                cells_storage,
-                &mut leveled,
-                true,
-            )?;
+            let cell =
+                self.build_storage_cell(raw, index as u32, &refs, cells_storage, &mut leveled)?;
             cells_storage.store_cell(index as u32, &cell)?;
             if !(self.load_cell_callback)(&cell) {
                 interrupted = true;
@@ -2311,7 +2304,6 @@ impl<'a> BocReader<'a> {
         children: &[u32],
         cells_storage: &dyn CellsTempStorage,
         leveled: &mut LeveledCells,
-        validate_wire_hashes: bool,
     ) -> Result<Cell> {
         let mut copy = [0; cell::MAX_WIRE_CELL_BYTES];
         let raw = cell::from_wire(raw, &mut copy)?;
@@ -2341,7 +2333,7 @@ impl<'a> BocReader<'a> {
             depths.push(depth);
         }
         let mut unhashed = [0; 2 + MAX_DATA_BYTES];
-        let data = if validate_wire_hashes && cell::store_hashes(raw) {
+        let data = if cell::store_hashes(raw) {
             let data = cell::cell_data(raw);
             unhashed[0] =
                 cell::calc_d1(level_mask(raw), false, cell::cell_type(raw), children.len());
@@ -2354,16 +2346,14 @@ impl<'a> BocReader<'a> {
         let cell =
             Cell::with_data_and_loader(data, true, &hashes, &depths, cells_storage.loader(), None)?;
         Self::check_merkle_children(&cell, Some((&hashes, &depths)))?;
-        if validate_wire_hashes {
-            if cell.repr_depth() > self.max_depth {
-                fail!("BOC cell depth exceeds the reader limit");
-            }
-            if cell::store_hashes(raw)
-                && (cell.repr_hash().as_slice() != cell::hash(raw, 0)
-                    || cell.repr_depth() != cell::depth(raw, 0))
-            {
-                fail!("Stored BOC cell hash or depth does not match the reconstructed cell");
-            }
+        if cell.repr_depth() > self.max_depth {
+            fail!("BOC cell depth exceeds the reader limit");
+        }
+        if cell::store_hashes(raw)
+            && (cell.repr_hash().as_slice() != cell::hash(raw, 0)
+                || cell.repr_depth() != cell::depth(raw, 0))
+        {
+            fail!("Stored BOC cell hash or depth does not match the reconstructed cell");
         }
         Ok(cell)
     }

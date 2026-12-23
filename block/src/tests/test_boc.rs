@@ -1868,3 +1868,41 @@ fn storage_and_memory_readers_keep_merkle_child_order() -> Result<()> {
     }
     Ok(())
 }
+
+/// Small bags with the answer of the reference's reader: the first 16 digits of
+/// every root hash, or `-` where it refuses the bag. `T` marks bytes after the
+/// bag. They cover stored hashes on pruned branches, gaps between cells, wrong
+/// index entries and cache flags, several roots, and flipped bits.
+#[test]
+fn test_readers_take_what_the_reference_takes() {
+    let answer = |result: Result<BocReaderResult>| match result {
+        Ok(result) => {
+            let digits = |cell: &Cell| hex::encode_upper(&cell.repr_hash().as_slice()[..8]);
+            result.roots.iter().map(|cell| digits(cell) + ",").collect()
+        }
+        Err(_) => "-".to_string(),
+    };
+    let mut accepted = 0;
+    let mut refused = 0;
+    for line in include_str!("data/packet_reader.txt").lines() {
+        let (hex, expected) = line.split_once(' ').unwrap();
+        let data = hex::decode(hex).unwrap();
+        let (roots, trailing) = match expected.strip_prefix('T') {
+            Some(roots) => (roots, true),
+            None => (expected, false),
+        };
+        if roots == "-" {
+            refused += 1;
+        } else {
+            accepted += 1;
+        }
+        let reader = || BocReader::new().set_max_roots(1 << 14);
+        assert_eq!(answer(reader().read(&data)), roots, "read {hex}");
+        if !trailing {
+            assert_eq!(answer(reader().stream_read(&mut Cursor::new(&data))), roots, "{hex}");
+            let mut storage = CellsHMStorage::new();
+            assert_eq!(answer(reader().read_to_storage(&data, &mut storage)), roots, "{hex}");
+        }
+    }
+    assert!(accepted > 50 && refused > 50, "{accepted} accepted, {refused} refused");
+}
