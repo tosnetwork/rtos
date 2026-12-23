@@ -10,7 +10,7 @@ mod log {
     pub(super) use ignore_log as debug;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Width(u16);
 impl Width {
     fn as_u16(self) -> u16 {
@@ -21,21 +21,21 @@ impl Width {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Variable {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Variable {
     anycast: Option<()>,
     addr_len: Width,
     workchain_id: i32,
     address: u8,
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Standard {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Standard {
     anycast: Option<()>,
     workchain_id: i8,
     address: u8,
 }
-#[derive(Clone, Debug, PartialEq)]
-enum MsgAddressInt {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MsgAddressInt {
     AddrVar(Variable),
     AddrStd(Standard),
 }
@@ -48,7 +48,7 @@ impl MsgAddressInt {
     }
 }
 
-#[derive(Clone, Copy, kani::Arbitrary)]
+#[derive(Clone, Copy, PartialEq, Eq, kani::Arbitrary)]
 struct Bounds {
     low: u16,
     high: u16,
@@ -65,19 +65,19 @@ impl Bounds {
         self.step
     }
 }
-#[derive(Clone, Copy, kani::Arbitrary)]
+#[derive(Clone, Copy, PartialEq, Eq, kani::Arbitrary)]
 enum WorkchainFormat {
     Basic(()),
     Extended(Bounds),
 }
-#[derive(Clone, Copy, kani::Arbitrary)]
-struct Chain {
+#[derive(Clone, Copy, PartialEq, Eq, kani::Arbitrary)]
+pub(super) struct Chain {
     format: WorkchainFormat,
     accept_msgs: bool,
 }
 
-#[derive(Clone, Copy, kani::Arbitrary)]
-enum Lookup {
+#[derive(Clone, Copy, PartialEq, Eq, kani::Arbitrary)]
+pub(super) enum Lookup {
     NoConfig,
     LoadError,
     Missing,
@@ -119,34 +119,58 @@ impl Chains<'_> {
 
 include!(concat!(env!("OUT_DIR"), "/destination.rs"));
 
-#[kani::proof]
-fn send_destination() {
-    use IncorrectCheckRewrite::*;
-    use MsgAddressInt::*;
-    use WorkchainFormat::*;
-    let address = any();
-    let anycast = any();
-    let dst = if any() {
-        AddrStd(Standard { anycast, workchain_id: any(), address })
-    } else {
-        AddrVar(Variable {
-            anycast,
-            addr_len: Width(any::<u16>() & 511),
-            workchain_id: any(),
-            address,
-        })
-    };
-    let (id, len) = match dst {
-        AddrStd(a) => (i32::from(a.workchain_id), 256),
-        AddrVar(a) => (a.workchain_id, a.addr_len.0),
-    };
-    let lookup = any();
+impl kani::Arbitrary for MsgAddressInt {
+    fn any() -> Self {
+        use MsgAddressInt::*;
+        let address = any();
+        let anycast = any();
+        if any() {
+            AddrStd(Standard { anycast, workchain_id: any(), address })
+        } else {
+            AddrVar(Variable {
+                anycast,
+                addr_len: Width(any::<u16>() & 511),
+                workchain_id: any(),
+                address,
+            })
+        }
+    }
+}
+impl MsgAddressInt {
+    fn dimensions(&self) -> (i32, u16) {
+        match self {
+            Self::AddrStd(a) => (i32::from(a.workchain_id), 256),
+            Self::AddrVar(a) => (a.workchain_id, a.addr_len.0),
+        }
+    }
+}
+
+pub(super) fn rewrite(
+    dst: &MsgAddressInt,
+    lookup: Lookup,
+) -> Result<MsgAddressInt, IncorrectCheckRewrite> {
+    let (id, _) = dst.dimensions();
     let config = BlockchainConfig { lookup, requested: Cell::new(false), key: Cell::new(None) };
-    let actual = check_rewrite_dest_addr(&dst, &config);
+    let actual = check_rewrite_dest_addr(dst, &config);
     assert_eq!(config.requested.get(), id != -1);
     let expect_lookup = id != -1 && !matches!(lookup, Lookup::NoConfig);
     assert_eq!(config.key.get(), expect_lookup.then_some(id));
 
+    actual
+}
+
+pub(super) fn specification(
+    dst: MsgAddressInt,
+    lookup: Lookup,
+) -> Result<MsgAddressInt, IncorrectCheckRewrite> {
+    use IncorrectCheckRewrite::*;
+    use MsgAddressInt::*;
+    use WorkchainFormat::*;
+    let (id, len) = dst.dimensions();
+    let (anycast, address) = match dst {
+        AddrStd(a) => (a.anycast, a.address),
+        AddrVar(a) => (a.anycast, a.address),
+    };
     let refusal = match (id, lookup) {
         (-1, _) => (len != 256).then_some(Other),
         (_, Lookup::Found(Chain { accept_msgs: false, .. })) => Some(Other),
@@ -161,15 +185,30 @@ fn send_destination() {
         }
         _ => Some(WrongWorkchain),
     };
-    let expected = if let Some(reason) = refusal {
+    if let Some(reason) = refusal {
         Err(reason)
     } else if anycast.is_some() {
         Err(Anycast)
     } else if let (256, Ok(workchain_id)) = (len, i8::try_from(id)) {
         Ok(AddrStd(Standard { anycast: None, workchain_id, address }))
     } else {
-        Ok(dst.clone())
+        Ok(dst)
+    }
+}
+#[kani::proof]
+fn send_destination() {
+    use IncorrectCheckRewrite::*;
+    use MsgAddressInt::*;
+    use WorkchainFormat::*;
+    let dst: MsgAddressInt = any();
+    let (id, len) = dst.dimensions();
+    let anycast = match dst {
+        AddrStd(a) => a.anycast,
+        AddrVar(a) => a.anycast,
     };
+    let lookup = any();
+    let actual = rewrite(&dst, lookup);
+    let expected = specification(dst, lookup);
     assert!(actual == expected);
 
     let success = actual.is_ok();

@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 source = Path("../../executor/src/transaction_executor.rs")
-observed = "phase.observed =="
+observed = "phase.observed == handoff"
 rejected = "phase.observed.is_none() && !phase.fallback && result == Err(code)"
 
 
@@ -261,12 +261,22 @@ wire = [
      "field(&input, start, width, number)"),
 ]
 changes = [
+    ("Ok(new_dst) => int_header.dst = new_dst,", "Ok(_) => (),", observed),
+    ("if !wc.accept_msgs {", "if wc.accept_msgs {", rejected),
+    ("if anycast_opt.is_some() {", "if anycast_opt.is_none() {", rejected),
+    ("dst.workchain_id >= -128", "dst.workchain_id > -128", observed),
+    ("workchain_id as i8, address.clone()", "workchain_id as i8, 0", observed),
+    ("match check_rewrite_dest_addr(&int_header.dst, config) {",
+     "match Ok(int_header.dst.clone()) {", "cfg.checked.get() == early.is_none()"),
+    ("Ok(new_dst) => int_header.dst = new_dst,",
+     "Ok(new_dst) => { let _ = check_rewrite_dest_addr(&int_header.dst, config); int_header.dst = new_dst; },",
+     "!cfg.checked.replace(true)"),
     ("        mode,\n        msg,\n        acc_balance,",
      "        mode & !16,\n        msg,\n        acc_balance,", observed),
     ("        had_extra,", "        false,", observed),
     ("return check_skip_invalid(RESULT_CODE_INVALID_EXTRA_FLAGS);",
      "return Err(RESULT_CODE_INVALID_EXTRA_FLAGS);", rejected),
-    ("if src != acc_addr {", "if src == acc_addr {", rejected),
+    ("if src != acc_addr {", "if src == acc_addr {", "cfg.checked.get() == early.is_none()"),
     ("if extras_count > max_extras {", "if extras_count >= max_extras {", observed),
     ("int_header.fwd_fee = Coins::zero();", "int_header.fwd_fee = Coins(1);", observed),
     ("        return outcome;", "        return Err(37);",
@@ -416,7 +426,7 @@ for harness, mutations, count, target in [
     ("windows::send_windows", windows, 12, Path("../../block/src/cell/slice.rs")),
     ("wire::send_fields", wire, 11, Path("../../block/src/cell/slice.rs")),
     ("decoder::send_decode", decoder, 8, source),
-    ("entry::validation_entry", changes, 6, source),
+    ("entry::validation_entry", changes, 21, source),
     ("outer::preprocessing", preprocessing, 7, source),
     ("outer::decode_completion", decode_failure, 4, source),
     ("outer::decode_completion", decode_adapter, 4, Path("src/outer.rs")),
