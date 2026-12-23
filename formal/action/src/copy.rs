@@ -82,6 +82,10 @@ thread_local! {
 }
 impl BuilderData {
     fn append_raw(&mut self, tail: &[u8], bits: usize) -> Result<&mut Self> {
+        // Discharge the input conditions of append::send_append.
+        assert!((1..8).contains(&self.length_in_bits));
+        assert!(self.data.len() == 1 && self.data[0] << self.length_in_bits == 0);
+        assert!(tail.len() <= EXACT_CAPACITY);
         assert!(bits <= tail.len() * 8);
         assert!(self.length_in_bits + bits <= Self::bits_capacity());
         let pos = PROBE.get();

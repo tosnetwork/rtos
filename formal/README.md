@@ -328,7 +328,9 @@ For aligned starts, the entire result goes through the raw constructor.
 For unaligned starts it handles the first partial byte. The append
 contract records the number of extra bits and the value at an arbitrary
 output position. It checks that the source provides enough bits and
-the destination has room. At most one append may occur. The observer
+the destination has room. It also checks that the initial builder
+holds a single byte with one to seven used bits and zero padding,
+and that the input spans at most 128 bytes. At most one append may occur. The observer
 uses the bytes from the real constructor before the cut and the recorded
 bit beyond it. Every in-range position must equal the corresponding
 input bit in network order. Padding in the initial builder must be
@@ -343,6 +345,37 @@ holds the probe and the recorded append in a single invocation. The
 append loop itself, allocation, non-cell-backed slices, the caller's
 choice of cursors, the independent reference contract and final cell
 serialization are outside this proof.
+
+### Appending a suffix to a partial byte
+
+Run `cargo kani -Z stubbing --harness append::send_append` in
+`formal/action`. The separate proof checks the contract above against
+the production `BuilderData::append_raw`, `AppendBits` trait including
+its default methods, and the builder implementation. The prefix can
+contain any one to seven bits, with all unused bits clear. The source
+has zero to 128 arbitrary bytes. The suffix may have any length within
+the source that fits the remaining cell capacity. This includes appends
+of zero bits and the maximum 1,022-bit suffix.
+
+The proof requires success and the exact bit and byte lengths. At any
+position in the occupied bytes the result must contain the original
+prefix, the requested source bit in network order or zero padding.
+The unwind bound of 130 covers the loop of up to 127 full bytes. Three
+witnesses reach the empty append, the last bit of the longest suffix
+and the padding of a full cell.
+
+A fixed array models small-vector storage. Its initially inaccessible
+tail contains the first 127 source bytes. The first extension checks
+the original source pointer and the one-byte destination offset before
+exposing exactly the requested bytes. A further extension must append
+one byte and explicitly writes it. Each extension checks capacity.
+This proof excludes allocation, aligned initial lengths, invalid calls
+and other implementations of the trait.
+
+The same assertions run in `append::short_append` for 16 to 23 bits
+with an unwind bound of four. The negative tests use this second
+harness to exercise two loop iterations, masking and a spill. CI also
+requires the unrestricted append proof.
 
 ### Send action decoding
 
@@ -473,11 +506,13 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
+requires six append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. Copy edits change the offset, shift direction,
+the handler contract to fail at specific assertions. Append edits drop the initial prefix,
+change the carry shift or the emitted byte, force a padding bit,
+zero the spill byte or omit the partial bit count. Copy edits change the offset, shift direction,
 tail source, tail length and short-window byte. The builder edit
 retains a nonzero padding bit. Window edits
 extend each prefix, reset the drain cursor, read the wrong child on
@@ -499,6 +534,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
+recover two short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.
