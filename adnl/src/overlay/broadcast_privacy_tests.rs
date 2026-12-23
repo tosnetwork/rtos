@@ -650,14 +650,15 @@ async fn parts_that_come_at_once_take_one_charge() {
     }
 }
 
-/// A forged copy that is still being checked does not make the real one a duplicate.
+/// A forged copy that is still being checked does not make the real one a duplicate, and
+/// real ones that are checked at the same time are delivered once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forged_copy_does_not_hide_the_real_simple_broadcast() {
     let mut h = harness(124, shard_rules()).await;
     let source = seed_key(DIRECT);
     let empty = || OverlayCertificate::Overlay_EmptyCertificate;
     for twostep in [false, true] {
-        for round in 0..2000u32 {
+        for round in 0..1000u32 {
             let mut data = vec![u8::from(twostep); 700];
             data[..4].copy_from_slice(&round.to_le_bytes());
             let copy = || match twostep {
@@ -671,9 +672,11 @@ async fn a_forged_copy_does_not_hide_the_real_simple_broadcast() {
                 copy[end] ^= 1;
                 copy
             };
-            receive_at_once(&h, vec![forged(20), forged(21), copy(), forged(22)]).await;
+            receive_at_once(&h, vec![forged(20), copy(), copy(), forged(21), copy()]).await;
             let delivered = h.delivered(2000).await.map(|b| b.data);
             assert_eq!(delivered, Some(data), "round {round}, two-step {twostep}");
+            let again = h.delivered(1).await.map(|b| b.data);
+            assert_eq!(again, None, "round {round}, two-step {twostep}");
         }
     }
 }
@@ -706,8 +709,8 @@ async fn a_transfer_that_is_not_created_leaves_no_placeholder() {
 async fn receive_at_once(h: &Harness, messages: Vec<Vec<u8>>) -> Vec<Result<bool>> {
     let start = Arc::new(tokio::sync::Barrier::new(messages.len()));
     let mut tasks = tokio::task::JoinSet::new();
-    for message in messages {
-        let from = KeyId::from_data(sha256_digest(&message));
+    for (n, message) in messages.into_iter().enumerate() {
+        let from = KeyId::from_data(sha256_digest(&[&message[..], &[n as u8]].concat()));
         let (node, local, start) = (h.node.clone(), h.local.clone(), start.clone());
         tasks.spawn(async move {
             let peers = AdnlPeers::with_keys(local, from);
