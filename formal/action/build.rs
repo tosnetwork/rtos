@@ -137,4 +137,24 @@ fn main() {
     }
     windows.push('}');
     fs::write(out.join("windows.rs"), windows).unwrap();
+
+    let cell_dir = "../../block/src/cell";
+    let read = |name| {
+        let path = format!("{cell_dir}/{name}.rs");
+        println!("cargo:rerun-if-changed={path}");
+        fs::read_to_string(path).unwrap()
+    };
+    let builder = read("builder");
+    let operations = read("builder_operations");
+    let cell = read("mod");
+    let mut copy = String::new();
+    copy.push_str(part(&cell, "pub const MAX_DATA_BITS:", "pub const MAX_DATA_BYTES:"));
+    copy.push_str(part(&builder, "const EXACT_CAPACITY:", "pub type SmallData"));
+    copy.push_str("impl BuilderData {\n");
+    copy.push_str(part(&operations, "pub fn bits_capacity(", "/// used number of bits"));
+    copy.push_str(part(&builder, "pub const fn new()", "pub fn with_raw_and_refs("));
+    copy.push_str("}\nimpl SliceData {\n");
+    copy.push_str(part(&slice, "fn remaining_data(", "pub fn shrink_by_remainder("));
+    copy.push('}');
+    fs::write(out.join("copy.rs"), copy).unwrap();
 }

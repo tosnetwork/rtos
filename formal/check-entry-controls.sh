@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-inputs=(formal/action ':(glob)executor/src/*.rs' block/src/{lib,out_actions,types,cell/slice}.rs)
+inputs=(formal/action ':(glob)executor/src/*.rs' block/src/{lib,out_actions,types,cell/slice,cell/builder,cell/builder_operations,cell/mod}.rs)
 git diff --quiet HEAD -- "${inputs[@]}"
 git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
 cd "$tmp/formal/action"
@@ -17,6 +17,21 @@ from pathlib import Path
 source = Path("../../executor/src/transaction_executor.rs")
 observed = "phase.observed =="
 rejected = "phase.observed.is_none() && !phase.fallback && result == Err(code)"
+copy_slice = [
+    ("smallvec::SmallVec::from_slice(&cell.data()[start..]),",
+     "smallvec::SmallVec::from_slice(cell.data()),", "bit == expected"),
+    ("data[0] <<= trailing;", "data[0] >>= trailing;", "bit == expected"),
+    ("builder.append_raw(&cell.data()[start + 1..], bits)?;",
+     "builder.append_raw(&cell.data()[start..], bits)?;", "bit == expected"),
+    ("builder.append_raw(&cell.data()[start + 1..], bits)?;",
+     "builder.append_raw(&cell.data()[start + 1..], 0)?;", "output.length_in_bits + extra == width"),
+    ("data[0] = data[start] << trailing;\n            BuilderData::with_raw",
+     "data[0] = data[0] << trailing;\n            BuilderData::with_raw", "bit == expected"),
+]
+copy_builder = [
+    ("*last_byte = (*last_byte >> (8 - data_shift)) << (8 - data_shift);",
+     "*last_byte |= 1;", "last << used == 0"),
+]
 windows = [
     ("self.data_window.end = other.data_window.start", "self.data_window.end = other.data_window.end",
      "slice.data_window == bits"),
@@ -189,6 +204,8 @@ projection = [
 
 
 for harness, mutations, count, target in [
+    ("copy::send_copy", copy_slice, 13, Path("../../block/src/cell/slice.rs")),
+    ("copy::send_copy", copy_builder, 13, Path("../../block/src/cell/builder.rs")),
     ("windows::send_windows", windows, 12, Path("../../block/src/cell/slice.rs")),
     ("wire::send_fields", wire, 11, Path("../../block/src/cell/slice.rs")),
     ("decoder::send_decode", decoder, 8, source),
