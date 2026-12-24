@@ -147,7 +147,7 @@ records in `receive/src/receive.rs`; the compute phase, which charges any fee th
 the action phase up to where it books its fine. The amount type has to refuse what the one in
 `block/src/types.rs` refuses. Assumed of a success: its actions took from the balance what they sent and paid, and only a send of
 all that there is asks for a deletion. Whether a state is above its limits is an input. Not covered: what each action does, the index of an action that is told with a failure, extra currencies
-in a message, special accounts, external messages, an account that does not exist yet, how the limits are read from the configuration, what is written back of an account that was frozen or deleted, protocol versions other than 17,
+in a message, special accounts, external messages, an account that does not exist yet, how the limits are read from the configuration, what is written back of an account that was frozen or deleted, which options `normalize_account_state_options` leaves out before a freeze (only that it runs first), what the compute phase does with the flag of a changed account (only that it is given it), protocol versions other than 17,
 that the value is put back to what it was before the actions when one of them fails, and the size and
 body of the returned message, so also that `bounce_phase` asks for the price of that size.
 

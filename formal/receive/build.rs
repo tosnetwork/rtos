@@ -72,6 +72,9 @@ fn main() {
         "        let mut out_msgs = vec![];",
         "        if account.is_uninit() && acc_balance.is_zero()? {",
     );
+    // The proofs hold the flag to the rules; here it has to be what the compute phase is told.
+    let told = "            is_special,\n            was_deleted_or_frozen,\n            &params,\n        ) {\n            Ok((compute_ph, ";
+    assert_eq!(ordinary.matches(told).count(), 1, "the compute phase is told something else");
     let environment = read("src/ordinary.in");
     let (before, rest) = environment.split_once("// FIRST\n").unwrap();
     let (compute, after) = rest.split_once("// SECOND\n").unwrap();
