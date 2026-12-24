@@ -196,6 +196,17 @@ paired = [
 ]
 
 
+layouts = [
+    ("cell.references_count() >= 2", "cell.references_count() >= 1",
+     "obs.init == init.map(|part| (part, i))"),
+    ("layouts.push((body_to_ref, true));", "layouts.push((true, true));",
+     "obs.body == body.map(|part| (part, b))"),
+    ("body_to_ref || msg.body().is_some(), init_to_ref || large_init",
+     "body_to_ref || msg.body().is_some(), init_to_ref",
+     "obs.init == init.map(|part| (part, i))"),
+]
+
+
 projection = [
     ("*fail_action_fine = next.reserve;", "*fail_action_fine = 0;", "reserve == held.0"),
     ("phase.fees = next.collected;", "phase.fees = 0;", "phase.fees == published.action.0"),
@@ -216,6 +227,7 @@ for harness, mutations, count, target in [
     ("outer::action_tail", dispatch, 5, source),
     ("outer::pair::paired_sends", paired, 10, source),
     ("publish", traversal, 9, Path("../../executor/src/plain_send.rs")),
+    ("publish", layouts, 9, source),
     ("publish", projection, 9, Path("src/handler.in")),
 ]:
     original = target.read_text()

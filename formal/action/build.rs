@@ -81,6 +81,8 @@ fn main() {
     let codes = part(&s, "pub const RESULT_CODE_SKIPPED:", "const RESULT_CODE_LIB_BAD_CELL:");
     let budget =
         part(&s, "const CURRENCY_VALIDATION_BUDGET:", "/// Whether the extra currencies of");
+    let layouts = part(&s, "fn message_layouts(", "fn outmsg_action_handler(");
+    fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("layouts.rs"), layouts).unwrap();
     let source = part(&s, "fn check_replace_src_addr<'a>(", "fn is_valid_addr_len(");
     let handler = part(
         &s,
