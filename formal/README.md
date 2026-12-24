@@ -665,6 +665,42 @@ a rollback strictly exceeding a positive balance before capping,
 a second decode failure, a state-limit failure with
 two reserves, other combinations of failures and zero or exact balances.
 
+### Library dictionaries in StateInit
+
+Run `cargo kani -Z stubbing --harness libraries::send_libraries` and
+`cargo test --offline --test libraries` in `formal/action`. The build extracts
+the production library validator, `LabelReader::skip_label` and
+`SliceData::get_next_size`. The proof starts at the dictionary root.
+The separate entry proof consumes an arbitrary validator result and
+checks how it combines with mode, version and later errors.
+
+Compare the traversal with a direct check of HmLabel lengths, the
+remaining key width, the leaf or fork shape and the first failure.
+Except for absent state or an empty dictionary, the model has one
+root with up to two terminal children. A child cannot itself have
+two references. Key width starts at 256. Encoded long and same lengths
+use all sizes representable at each width. Short labels range from
+zero to two bits under Kani. Cell lengths range from zero to 1,023
+bits. The model supplies tag and length bits, cell type, reference
+access, remaining data sizes and a potential load failure per node.
+The public bit and the referenced library payload are opaque.
+A two-slot checked stack and unwind five cover the visits and unary
+length loops. CI requires 17 witnesses. This proves the three-way
+result (valid, invalid or read error) within these bounds. It leaves
+real cell loading, bit extraction, payload validity and larger graphs
+outside the symbolic check.
+
+The native test uses the standard vector. It checks 26,985 combinations
+of root length, encoding, payload boundary and reference count. It also
+tests short labels through 256 bits, an overlong label, field-width
+changes and failure order. Balanced trees with 511 through 514 leaves
+exercise the 1,024-cell budget and the one-cell deduction for a referenced
+initializer. An unreadable record at visit 1,023, 1,024 or 1,025
+distinguishes a reached loader from rejection before that load.
+Fourteen edits of the validator, skip rule and length reader must break
+the named native tests. Restoring the three source files must make
+both tests pass.
+
 ### Internal send validation up to dispatch
 
 Run `cargo kani -Z stubbing --harness validation_entry` in formal/action.
@@ -692,7 +728,7 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
+requires fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
