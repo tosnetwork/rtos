@@ -122,4 +122,19 @@ fn main() {
     }
     wire.push('}');
     fs::write(out.join("wire.rs"), wire).unwrap();
+
+    let mut windows = String::from("impl SliceData {\n");
+    for (start, stop) in [
+        ("pub fn load_cell(", "pub fn load_cell_with_window("),
+        ("pub fn remaining_references(", "pub fn remainig("),
+        ("pub fn shrink_by_remainder(", "/// trim zeros from right"),
+        ("fn check_remaining_bits(", "pub fn reference_repr_hash("),
+        ("pub fn into_builder(", "pub fn get_references("),
+        ("pub fn is_empty_cell(", "pub fn pos("),
+        ("pub fn cell_type(", "pub fn level("),
+    ] {
+        windows.push_str(part(&slice, start, stop));
+    }
+    windows.push('}');
+    fs::write(out.join("windows.rs"), windows).unwrap();
 }
