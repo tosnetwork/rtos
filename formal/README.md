@@ -8,6 +8,9 @@ directory ties this node to it.
 - `kani/` checks the source files of three consensus rules, included by path and not copied:
   `block/src/quorum.rs`, `rtos/simplex/src/decision_rule.rs` and `rtos/simplex/src/parent_rule.rs`.
   It also checks `executor/src/settlement.rs`, which the executor does not call yet.
+- `receive/` takes the phases that move the money of an incoming message out of
+  `executor/src/transaction_executor.rs` and `executor/src/ordinary_transaction.rs`, unchanged, and
+  proves that they follow `rules/receive.rs`. See "The receiving side" below.
 - `vectors/` are the tables the proved definitions print, copied unchanged from the reference
   repository. The unit tests of the signing journal and of the quorum replay every line, and the
   reference node's tests replay the same files, so both nodes answer to one rule.
@@ -22,6 +25,12 @@ directory ties this node to it.
   of the reference node. `executor/examples/txn_execute.rs` runs every case on this node, each step
   on its own earlier output, and must arrive at the same transactions and accounts. The field by
   field comparison of the rules and both nodes is `formal/transfer/replay.py` there.
+- `rules/receive.rs` is what a message does to the account it reaches: rent, debt, gas, the fine of a
+  failed action phase, and what goes back. `executor/src/tests/test_receive_rules.rs` draws accounts,
+  messages and prices at random, runs whole ordinary transactions of messages that fail, and compares
+  every balance, fee, debt and returned value with those rules, also one unit to either side of the
+  points where the rent and the bounce are just paid. This node puts the old balance back after a bounce where the reference takes each amount
+  off in turn; the rules prove that both are the same number. `RECEIVE_CASES` sets the size of the sample.
 
 `SOURCE` names the commit of the reference repository that `vectors/`, `rules/` and `transfer/` are copied from;
 CI compares them.
@@ -52,6 +61,13 @@ equal to its transfer rules (`settle_is_send`, `attempt_is_send`). Lean prints t
 `rules/settlement.rs`, and each piece is compared with the printed rule; the printer itself is not
 proved. The one division, `affordable`, is replaced there by any quotient of the right two numbers, and
 `affordable_is_the_whole_share` proves it on its own.
+The composition proof records the price schedule and fee passed to the split and admits every
+first part through the full fee. The reading proof uses independent high and low words for each
+trial amount. From a clean commit run `formal/check-settlement-controls.sh` to check that the
+proofs reject a split capped at half and a zero debit changed to one.
+The formal workflow also runs these controls. The temporary archive includes all
+top-level Rust modules in executor/src so the proof crate can load its sibling
+modules. Both expected assertions must fail. A compilation error fails the job.
 
 ## What is not checked
 
@@ -65,7 +81,11 @@ proved. The one division, `affordable`, is replaced there by any quotient of the
   order "durable intent, sign, durable signature, release" is proved; here the signing coordinator's
   tests fail a write or cut the process at each boundary, and two of them were seen to fail with a
   release planted before the second write.
-- Transactions other than the 43 transfers; signatures, the virtual machine, storage and
+- Transactions other than the 43 transfers and the random failing messages of the receiving test. That
+  test takes the gas used, the fine and the size of the returned message from the node, does not
+  see how much of a value is left to buy gas after rent has eaten into it, and leaves out
+  extra currencies, special accounts, and accounts frozen or deleted for debt. It is not a proof about
+  the source of these phases. Nor are covered: signatures, the virtual machine, storage and
   networking.
 
 ### Dispatch of a single internal send
@@ -84,6 +104,49 @@ to replay all four endpoint combinations for the attempt table. A deliberately
 out-of-range price schedule occupies the unused slot. The proof assumes
 the original list shape, balances and pricing configuration have been
 faithfully extracted. It does not prove that extraction or writeback.
+
+### The receiving side
+
+`receive/build.rs` copies `storage_phase`, `credit_phase`, `finish_action_phase_with_fine`, the bounce
+from where the price of the message is known, and the parts of `execute_with_params` that order them,
+keep the old balance and put it back. A delimiter that is missing or not unique fails the build. The
+proofs run this text for every balance, value, accrued rent, debt, gas charge and fine of 120 bits, as
+long as balance and value together, and rent and debt together, stay within 120 bits, for every price
+of the bounce of 64 bits and every first part up to it. There is one proof for each way a message can
+fail (there is nothing to run, the contract fails, its action phase fails and returns the message or
+keeps it), each with and without the bounce flag. They hold the rent collected and owed, the credit,
+the funds and the value the contract sees, the final balance, all fees and the returned message to
+the printed rules. That these conserve money is a theorem of the reference repository.
+
+`fees.rs` proves the prices: `calc_fwd_fee`, with `compute_fwd_fees` under it, for all 64-bit prices, 32-bit sizes and fees below 2^64,
+`mine_fee_checked` for every 64-bit fee, and `compute_gas_price` for prices and
+amounts of gas of 32 bits and a flat price below 2^63, which the node adds as a signed number.
+
+`rent.rs` proves the amount of the rent: `accrued_storage_fee`, with `compute_storage_fees` under it,
+against `rules/rent.rs`, which charges every second at the price in force and rounds the sum once. One
+proof takes up to five prices, all times and every price, cell and bit count below 2^63, and leaves the
+products alone: it proves of which numbers each is made, that each price gets its own seconds, that
+whatever the products come to below 2^121 is added up and rounded once, and that a history whose starts
+do not rise is refused. That an account which never paid and a special one owe nothing is said in the
+proof itself, not in the printed rules.
+The other proof computes the products for one price below 2^40, with at most one bit set in cells and
+bits, up to 2^47, and in seconds, up to 2^30. That they come to the rule for all numbers is an argument
+and not a proof: both sides are the same sum of products, and the wide number does not
+overflow. That number is a model in both. `calc_storage_fees`, which passes the counts on and
+turns the result into an amount, is read and not proved.
+
+    (cd formal/receive && cargo kani -j 4)
+    bash formal/check-receive-controls.sh "$(mktemp -d)"
+
+The second command plants sixteen errors, one at a time, in a copy of the source. Each has to fail its proof.
+
+What is a model and not the source: the amount type, the account, the transaction and the phase
+records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
+the action phase up to where it books its fine. The amount type has to refuse what the one in
+`block/src/types.rs` refuses. Not covered: a message whose contract succeeds, extra currencies,
+special accounts, external messages, accounts frozen or deleted for their debt, protocol versions other than 17,
+that the value is put back to what it was before the actions when one of them fails, and the size and
+body of the returned message, so also that `bounce_phase` asks for the price of that size.
 
 ### Isolated action comparison
 

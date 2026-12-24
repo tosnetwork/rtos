@@ -1362,6 +1362,56 @@ mod sdcutlast {
         )
         .expect_stack(Stack::new().push(StackItem::Slice(SliceData::new(vec![0x55, 0x99, 0x80]))));
     }
+
+    #[test]
+    fn data_cuts_keep_the_exact_empty_reference_window() {
+        use rtos_vm::{
+            executor::{gas::gas_state::Gas, Engine},
+            stack::savelist::SaveList,
+        };
+
+        let mut builder = BuilderData::new();
+        builder.append_u8(0xab).unwrap();
+        for _ in 0..4 {
+            builder.checked_append_reference(rtos_block::Cell::default()).unwrap();
+        }
+        let cell = builder.into_cell().unwrap();
+        for version in [16, 17] {
+            for window in [0..4, 1..3, 2..2] {
+                for (source, bits, anchor) in [
+                    ("PUSHINT 2 SDCUTFIRST", 1..3, window.start),
+                    ("PUSHINT 2 PUSHINT 3 SDSUBSTR", 3..6, window.start),
+                    ("PUSHINT 2 SDCUTLAST", 5..7, window.end),
+                    ("PUSHINT 0 SDCUTLAST", 7..7, window.end),
+                    ("PUSHINT 6 SDCUTLAST", 1..7, window.end),
+                ] {
+                    let input =
+                        SliceData::load_cell_with_window(cell.clone(), 1..7, window.clone())
+                            .unwrap();
+                    let mut stack = Stack::new();
+                    stack.push(StackItem::Slice(input));
+                    let code = rtos_assembler::compile_code_to_cell(source).unwrap();
+                    let mut vm = Engine::with_capabilities(0)
+                        .setup_checked(
+                            code,
+                            SaveList::new(),
+                            stack,
+                            Gas::test_with_limit(1000),
+                            vec![],
+                        )
+                        .unwrap();
+                    vm.set_block_version(version);
+                    assert_eq!(vm.execute().unwrap(), 0, "{source}");
+                    assert_eq!(vm.stack().depth(), 1);
+                    let slice = vm.stack().get(0).unwrap().as_slice().unwrap();
+                    assert_eq!(slice.cell().unwrap(), cell);
+                    assert_eq!(slice.pos()..slice.pos() + slice.remaining_bits(), bits, "{source}");
+                    // Empty slices compare equal by content even when their offsets differ.
+                    assert_eq!(slice.get_references(), anchor..anchor, "{source} {window:?}");
+                }
+            }
+        }
+    }
 }
 
 mod sdskiplast {

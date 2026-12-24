@@ -10,7 +10,7 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use rtos_assembler::CompileError;
-use rtos_block::{BuilderData, ExceptionCode, SliceData};
+use rtos_block::{BuilderData, Cell, ExceptionCode, IBitstring, SliceData};
 use rtos_vm::{
     int,
     stack::{integer::IntegerData, Stack, StackItem},
@@ -5334,4 +5334,36 @@ fn test_endxc_type_check() {
             .expect_failure(ExceptionCode::CellOverflow),
         };
     }
+}
+
+/// A contract makes a Merkle cell only with the depths of its children, as in the
+/// reference: here a proof of a cell that has a child, and an update of an empty cell to
+/// that one.
+#[test]
+fn test_endxc_checks_the_depths_in_a_merkle_cell() {
+    let empty = Cell::default();
+    let parent = BuilderData::with_raw_and_refs(vec![], 0, [empty.clone()]).unwrap();
+    let parent = parent.into_cell().unwrap();
+    assert_eq!((empty.repr_depth(), parent.repr_depth()), (0, 1));
+    let make = |tag: u8, children: &[&Cell], depths: &[u16]| {
+        let mut data = BuilderData::with_raw(vec![tag], 8).unwrap();
+        for child in children {
+            data.append_raw(child.repr_hash().as_slice(), 256).unwrap();
+        }
+        for depth in depths {
+            data.append_u16(*depth).unwrap();
+        }
+        let store = "PUSHREF SWAP STREF ".repeat(children.len());
+        let mut refs = vec![data.into_cell().unwrap()];
+        refs.extend(children.iter().map(|&child| child.clone()));
+        test_case(format!("PUSHREFSLICE NEWC STSLICE {store} TRUE ENDXC")).with_refs(refs)
+    };
+    make(3, &[&parent], &[1]).expect_success();
+    make(4, &[&empty, &parent], &[0, 1]).expect_success();
+    for depth in [0, 2, 256, u16::MAX] {
+        make(3, &[&parent], &[depth]).expect_failure(ExceptionCode::CellOverflow);
+        make(4, &[&empty, &parent], &[0, depth]).expect_failure(ExceptionCode::CellOverflow);
+    }
+    make(4, &[&empty, &parent], &[1, 1]).expect_failure(ExceptionCode::CellOverflow);
+    make(4, &[&empty, &parent], &[1, 0]).expect_failure(ExceptionCode::CellOverflow);
 }
