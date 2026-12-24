@@ -131,7 +131,8 @@ do not rise is refused. That an account which never paid and a special one owe n
 proof itself, not in the printed rules.
 The other proof computes the products for one price below 2^40, with at most one bit set in cells and
 bits, up to 2^47, and in seconds, up to 2^30. That they come to the rule for all numbers is an argument
-and not a proof: both sides are the same sum of products, and the wide number does not overflow. That number is a model in both. `calc_storage_fees`, which passes the counts on and
+and not a proof: both sides are the same sum of products, and the wide number does not
+overflow. That number is a model in both. `calc_storage_fees`, which passes the counts on and
 turns the result into an amount, is read and not proved.
 
     (cd formal/receive && cargo kani -j 4)
