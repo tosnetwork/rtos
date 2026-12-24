@@ -353,6 +353,47 @@ matrices therefore qualify the RLDP2 transport between implementations, not a
 T0 node path that uses it. `--scratch` holds the peers' databases and can be
 deleted after the run.
 
+## Compare operator RPCs at one block
+
+Run the following check inside the same local network namespace as two
+already running nodes. Both must serve the same chain on loopback with the
+default readiness threshold. The test chain must record creator statistics.
+Select a positive masterchain height applied by both nodes, preferably one
+below the lower ready head. Supply each binary's actual build values from
+`--version` independently of the HTTP replies. The C++ program prints
+`Commit` and `Date`. Rust prints `COMMIT_ID` and `COMMIT_DATE`. Pass the
+literal `null` for an individual field only if that build recorded no value
+of the specified shape.
+
+```sh
+python3 ci/interop/operator_readonly.py \
+  --cpp "http://127.0.0.1:$CPP_PORT" --cpp-commit "$CPP_COMMIT" --cpp-date "$CPP_DATE" \
+  --rust "http://127.0.0.1:$RUST_PORT" --rust-commit "$RUST_COMMIT" --rust-date "$RUST_DATE" \
+  --seqno "$MC_HEIGHT" --out "$NEW_OUTPUT"
+```
+
+The driver issues read-only requests to distinct loopback ports. It checks
+`/healthcheck` and `/readyz` on both nodes and the Rust alias `/livez`.
+Each `getVersion` must report the expected ordered fields, client, build,
+role `node` and integer `rpc_api` 1. Both `lookupBlock` results must identify
+the same complete masterchain block. The driver sends the same fixed
+`getBlockProduction` request once to each node, extracts the original
+top-level `result` bytes and compares them before checking the ordered
+schema, validator order, member limit and decimal counters. A missing row
+is allowed as `null`. This live check needs at least one populated row.
+
+Use a new output directory. The per-node directories retain HTTP status,
+media type, bodies, JSON-RPC requests and raw result files. Success writes
+`summary.json` with the matched block and result digest. Missing services,
+an unavailable height, a protocol error or a mismatch fail the run. There
+is no retry at a different height.
+
+Run the local two-server tests with
+`python3 -B ci/interop/test_operator_readonly.py`. They exercise the byte
+comparison with the TOS production vector for a new validator without a
+row, plus mismatched builds, raw whitespace, wrong block identities,
+incomplete samples and unavailable services.
+
 ## Compare existing local nodes
 
 `local_compare.py` uses a public global network configuration and at least two

@@ -50,6 +50,9 @@ jobs:
           path: tos-reference
           persist-credentials: false
 
+      - name: Test fixed-height operator RPC comparison on loopback
+        run: python3 -B ci/interop/test_operator_readonly.py
+
       - name: Check the reference pin equivalence record
         run: python3 ci/conformance/test_reference_equivalence.py
 
