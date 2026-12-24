@@ -1836,6 +1836,10 @@ mod plain_send;
 /// that is tried. A message keeps the layout it has when it fits a cell. Otherwise a state
 /// of two references or more moves to a cell of its own, and when that is not enough, or
 /// there is no such state, the body does. Nothing else moves.
+///
+/// The reference makes no transaction at all when the header alone does not fit a cell.
+/// Here that is a message that fits in no layout. It takes a destination of nearly 500
+/// bits, which only a workchain with such addresses would accept, and there is none.
 fn message_layouts(msg: &Message, init: Option<&Cell>) -> Vec<(bool, bool)> {
     let (body_to_ref, init_to_ref) = msg.serialization_params();
     let (body_to_ref, init_to_ref) =

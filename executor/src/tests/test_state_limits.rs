@@ -595,6 +595,7 @@ fn skipped_actions_keep_their_index() {
 /// stops, and whether the actions before a refused one have run.
 #[test]
 fn action_lists_are_read_as_far_as_the_reference() {
+    const LONG_ADDRESS: &str = "long-address-";
     let code = rtos_assembler::compile_code_to_cell("DROP LDREF ENDS POPCTR c5").unwrap();
     let cell = |bits: &[(u64, usize)], refs: &[Cell]| {
         let mut b = BuilderData::new();
@@ -906,6 +907,37 @@ fn action_lists_are_read_as_far_as_the_reference() {
             names.push((format!("layout-shortage-{body}-mode{mode}"), action));
         }
     }
+    // To an address so long that the header all but fills a cell. A small state does not
+    // move, so with one the message fits in no layout.
+    for (length, form, tail, more) in [
+        (500u64, "state", vec![(2, 2), (0, 5), (0, 1)], vec![]),
+        (505, "plain", vec![(0, 2)], vec![]),
+        (505, "body", vec![(0, 2), (1, 10)], vec![]),
+        (505, "state", vec![(2, 2), (0, 5), (0, 1)], vec![]),
+        (505, "state-body", vec![(2, 2), (0, 5), (0, 1), (1, 10)], vec![]),
+        (505, "large-state", vec![(2, 2), (0b00110, 5), (0, 1)], vec![empty.clone(); 2]),
+    ] {
+        for mode in [1, 3, 17] {
+            let mut bits = vec![(0b0100, 4), (0, 2), (0b110, 3), (length, 9), (5, 32)];
+            bits.extend(vec![(0, 32); length as usize / 32]);
+            bits.push((0, length as usize % 32));
+            // 2^57 coins, in 8 bytes
+            bits.extend([
+                (8, 4),
+                (1 << 25, 32),
+                (0, 32),
+                (0, 1),
+                (0, 8),
+                (0, 32),
+                (0, 32),
+                (0, 32),
+            ]);
+            bits.extend(tail.iter().copied());
+            let message = cell(&bits, &more).into_cell().unwrap();
+            let action = cell(&[(u64::from(ACTION_SEND_MSG), 32), (mode, 8)], &[message]);
+            names.push((format!("{LONG_ADDRESS}{length}-{form}-mode{mode}"), action));
+        }
+    }
     for mode in [0, 2, 16, 18] {
         let action = cell(&[(0x36e6_b809, 32), (mode, 8), (5, 4), (0, 8), (1, 32), (0, 1)], &[]);
         names.push((format!("coins-reserve-long-mode{mode}"), action));
@@ -923,13 +955,30 @@ fn action_lists_are_read_as_far_as_the_reference() {
         for version in [10, 14, 17] {
             for bounce in [false, true] {
                 let address = MsgAddressInt::with_standart(None, 0, [0x5b; 32].into()).unwrap();
-                let cfg = config(version, false, &address);
+                let mut cfg = config(version, false, &address);
+                let mut coins = 10_000_000_000u64;
+                if kind.starts_with(LONG_ADDRESS) {
+                    // Workchain 5 has addresses of 64 to 1023 bits.
+                    let mut raw = cfg.raw_config().clone();
+                    let mut workchains = raw.workchains().unwrap();
+                    let mut workchain = workchains.get(&0).unwrap().unwrap();
+                    workchain.format = rtos_block::WorkchainFormat::Extended(
+                        rtos_block::WorkchainFormat0::with_params(64, 1023, 1, 1).unwrap(),
+                    );
+                    workchains.set(&5i32, &workchain).unwrap();
+                    raw.set_config(ConfigParamEnum::ConfigParam12(rtos_block::ConfigParam12 {
+                        workchains,
+                    }))
+                    .unwrap();
+                    cfg = BlockchainConfig::with_config(raw).unwrap();
+                    coins = 1_000_000_000_000_000_000;
+                }
                 let mut init = StateInit::default();
                 init.set_code(code.clone());
                 init.set_data(Cell::default());
                 let account = Account::active(
                     address.clone(),
-                    CurrencyCollection::with_coins(10_000_000_000u64),
+                    CurrencyCollection::with_coins(coins),
                     0,
                     100,
                     init,
