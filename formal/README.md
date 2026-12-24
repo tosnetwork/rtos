@@ -25,6 +25,7 @@ directory ties this node to it.
   of the reference node. `executor/examples/txn_execute.rs` runs every case on this node, each step
   on its own earlier output, and must arrive at the same transactions and accounts. The field by
   field comparison of the rules and both nodes is `formal/transfer/replay.py` there.
+- `rules/returned.rs` is what a message that goes back is made of. See "The receiving side" below.
 - `rules/receive.rs` is what a message does to the account it reaches: rent, debt, gas, the fine of a
   failed action phase, and what goes back. `executor/src/tests/test_receive_rules.rs` draws accounts,
   messages and prices at random, runs whole ordinary transactions of messages that fail, and compares
@@ -137,10 +138,22 @@ and not a proof: both sides are the same sum of products, and the wide number do
 overflow. That number is a model in both. `calc_storage_fees`, which passes the counts on and
 turns the result into an amount, is read and not proved.
 
+`returned.rs` proves what is in the message that goes back, against `rules/returned.rs`. All of `bounce_phase` is the
+text of the node, and so are `add_messages`, the parts of `Message` that set its time and write it, and the writing
+of the header and of the new body. There is one proof for each form of the body (none, the mark and the start of
+what came, its root, or all of it, and the second flag alone, which changes nothing) and for a contract that did
+not run, that failed, and whose actions failed. They hold every field of the header and the body in order, which
+cells are counted for the price, whether the body stays in the root of the message, and that a message that is not
+sent leaves the balance and the fees alone. They are for every body, amounts below 2^119, prices below 2^63 and
+versions 12 to 17. A builder is a model that keeps what is written to it and must not be given more than a
+cell holds; the addresses have 267 bits, the cells below the body are not looked into, the sizes that are
+counted are not derived, and extra currencies are one bit and one cell, so that their amounts come back
+is not covered. Which address the sender is rewritten to is an input.
+
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants thirty-two errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants forty-eight errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
@@ -148,8 +161,7 @@ the action phase up to where it books its fine. The amount type has to refuse wh
 `block/src/types.rs` refuses. Assumed of a success: its actions took from the balance what they sent and paid, and only a send of
 all that there is asks for a deletion. Whether a state is above its limits is an input. Not covered: what each action does, the index of an action that is told with a failure, extra currencies
 in a message, special accounts, external messages, an account that does not exist yet, how the limits are read from the configuration, what is written back of an account that was frozen or deleted, which options `normalize_account_state_options` leaves out before a freeze (only that it runs first), what the compute phase does with the flag of a changed account (only that a flag of that name is given to it), which code and data are set (only that the new ones are, or are not when the state is too large), the list of changed cells that is kept for the update of the account, protocol versions other than 17,
-that the value is put back to what it was before the actions when one of them fails, and the size and
-body of the returned message, so also that `bounce_phase` asks for the price of that size.
+that the value is put back to what it was before the actions when one of them fails, and the sizes of the cells that a returned message is paid for.
 
 ### Isolated action comparison
 

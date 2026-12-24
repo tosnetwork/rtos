@@ -11,3 +11,7 @@ publish = false
 
 [lints.rust]
 unexpected_cfgs = { level = 'warn', check-cfg = ['cfg(kani)', 'cfg(feature, values("timings"))'] }
+
+# The covers say what each proof reaches. Asking it for every assertion takes most of the time.
+[package.metadata.kani.flags]
+no-assertion-reach-checks = true

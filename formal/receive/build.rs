@@ -25,10 +25,54 @@ fn method<'a>(s: &'a str, scope: &str, start: &str) -> &'a str {
     &rest[..rest.find("\n    }\n").unwrap() + 7]
 }
 
+/// A type or an implementation at the start of a line, to its closing brace.
+fn item<'a>(s: &'a str, start: &str) -> &'a str {
+    assert_eq!(s.matches(start).count(), 1, "ambiguous {start}");
+    let rest = &s[s.find(start).unwrap() + 1..];
+    &rest[..rest.find("\n}\n").unwrap() + 3]
+}
+
+/// All of the bounce, and the writing of the message that it returns.
+fn returned(phases: &str, messages: &str, options: &str) -> String {
+    let phase = part(phases, "    fn bounce_phase(\n", "    fn add_messages(\n");
+    let add = method(phases, "\npub trait TransactionExecutor {", "    fn add_messages(\n");
+    let written = [
+        "\npub struct NewBounceOriginalInfo {",
+        "\nimpl Serializable for NewBounceOriginalInfo {",
+        "\npub struct NewBounceComputePhaseInfo {",
+        "\nimpl Serializable for NewBounceComputePhaseInfo {",
+        "\npub enum BouncedByPhase {",
+        "\npub struct NewBounceBody {",
+        "\nimpl Serializable for NewBounceBody {",
+        "\nimpl Serializable for InternalMessageHeader {",
+        "\nimpl Serializable for Message {",
+    ]
+    .map(|start| item(messages, start))
+    .concat()
+    // Takes the place of the derive, whose other traits nothing here uses.
+    .replace("pub enum BouncedByPhase", "#[derive(Clone, Copy)]\npub enum BouncedByPhase")
+    .replace("    #[default]\n", "");
+    let tag =
+        part(messages, "pub const NEW_BOUNCE_BODY_TAG", "impl Serializable for NewBounceBody");
+    let scope = "\nimpl Message {";
+    let as_is = method(messages, scope, "    pub fn serialize_as_is(");
+    let layout = method(messages, scope, "    pub fn serialize_with_params(");
+    let time = method(messages, scope, "    pub fn set_at_and_lt(");
+    let option = item(options, "\nimpl<T: Serializable> Serializable for Option<T> {");
+    let flags =
+        part(phases, "pub const EXTRA_FLAG_NEW_BOUNCE_FORMAT", "\nconst RESULT_CODE_LIB_BAD_CELL");
+    format!(
+        "{flags}\n{tag}{written}{option}impl Message {{\n{as_is}{layout}{time}}}\n\
+         impl Node {{\n{phase}{add}}}\n"
+    )
+}
+
 fn main() {
     let phases = read("../../executor/src/transaction_executor.rs");
     let ordinary = read("../../executor/src/ordinary_transaction.rs");
     let prices = read("../../block/src/config_params.rs");
+    let messages = read("../../block/src/messages.rs");
+    let options = read("../../block/src/lib.rs");
 
     let storage = part(
         &phases,
@@ -97,5 +141,6 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("node.rs"), node).unwrap();
     fs::write(out.join("fees.rs"), fees).unwrap();
+    fs::write(out.join("returned.rs"), returned(&phases, &messages, &options)).unwrap();
     fs::write(out.join("rent.rs"), rent).unwrap();
 }
