@@ -36,6 +36,39 @@
             sent: out_msgs,
         })
     }
+// ACTIONS
+    /// `action_phase` from where every action has succeeded: they may have sent
+    /// and paid what they liked, and what they left and reserved is still there.
+    fn end_of_action_phase(
+        &self,
+        tr: &mut Transaction,
+        acc: &mut Account,
+        acc_balance: &mut CurrencyCollection,
+        msg_remaining_balance: &mut CurrencyCollection,
+        msg_balance_before_actions: CurrencyCollection,
+        new_data: Option<()>,
+        had_state: bool,
+    ) -> Result<ActionPhaseResult> {
+        let is_special = false;
+        let limits = &(self.config.outcome != Outcome::Outgrown);
+        let without_state = Account::default();
+        let mut acc_copy = acc.clone();
+        let pending_code = any::<bool>().then_some(());
+        let mut acc_remaining_balance = CurrencyCollection {
+            coins: self.config.remaining,
+            other: Extras(self.config.extras_left),
+        };
+        let total_reserved_value = self.config.reserved;
+        let fail_action_fine = self.config.fine_on_fail;
+        let account_deleted = self.config.delete_req;
+        let out_msgs = Messages { count: self.config.out_msgs, ..Default::default() };
+        let bounce = false;
+        let mut phase = TrActionPhase {
+            action_fine: self.config.fine,
+            fees: self.config.collected,
+            result_arg: any(),
+            ..Default::default()
+        };
 // BOUNCE
     /// `bounce_phase` from where the size and so the price of the message is known.
     fn bounce_phase(

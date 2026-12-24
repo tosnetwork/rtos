@@ -113,6 +113,17 @@ impl CurrencyCollection {
     }
 }
 
+impl CurrencyCollection {
+    fn is_zero(&self) -> Result<bool> {
+        Ok(self.coins.is_zero() && self.other.is_empty())
+    }
+}
+impl std::ops::AddAssign for Coins {
+    fn add_assign(&mut self, other: Self) {
+        self.0 += other.0
+    }
+}
+
 #[derive(PartialEq, Debug)]
 enum AccountStatus {
     AccStateActive,
@@ -120,12 +131,17 @@ enum AccountStatus {
     Other,
 }
 /// Whether it has a contract that runs, and what was done to it.
+#[derive(Clone, Default)]
 struct Account {
     active: bool,
     due: Option<Coins>,
     normalized: bool,
     frozen: bool,
     deleted: bool,
+    /// It lost its state and kept its balance.
+    emptied: bool,
+    /// It has the data that the contract left.
+    written: bool,
 }
 impl Account {
     fn last_paid(&self) -> u32 {
@@ -159,19 +175,35 @@ impl Account {
         Ok(())
     }
     fn delete(&mut self) {
-        assert!(!self.deleted);
         self.deleted = true;
         self.active = false;
     }
-    fn uninit_account(&mut self) {
-        unreachable!()
+    fn is_none(&self) -> bool {
+        self.deleted
     }
+    fn uninit_account(&mut self) {
+        self.emptied = true;
+        self.active = false;
+    }
+    fn set_code(&mut self, _: ()) {}
+    fn set_data(&mut self, _: ()) {
+        self.written = true
+    }
+    fn storage_roots(&self) {}
 }
 fn normalize_account_state_options(account: &mut Account) {
     account.normalized = true
 }
-fn delete_on_request(_: &mut Account, _: &CurrencyCollection, _: &TrActionPhase) -> Result<bool> {
-    Ok(false)
+const RESULT_CODE_EXCEEDED_LIMITS: i32 = 50;
+/// Whether a state is within its limits is chosen by the proof.
+fn check_changed_state_limits(
+    fits: &bool,
+    changed: &mut Account,
+    _: &Account,
+    version: i32,
+) -> Result<bool> {
+    assert!(changed.written && version == VERSION);
+    Ok(*fits)
 }
 
 #[derive(Default)]
@@ -191,10 +223,12 @@ impl Transaction {
     fn total_fees_mut(&mut self) -> &mut CurrencyCollection {
         &mut self.total_fees
     }
+    fn set_account_updates(&mut self, _: ()) {}
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Default)]
 enum AccStatusChange {
+    #[default]
     Unchanged,
     Frozen,
     Deleted,
@@ -244,7 +278,10 @@ impl TrComputePhase {
 #[derive(Default)]
 struct TrActionPhase {
     success: bool,
+    valid: bool,
     result_code: i32,
+    result_arg: Option<i32>,
+    status_change: AccStatusChange,
     action_fine: Coins,
     fees: Coins,
 }
@@ -326,6 +363,9 @@ enum Outcome {
     Failed,
     /// The contract ran, its action phase failed: is the message to go back?
     Fined(bool),
+    /// Every action succeeded, and the state is above its limits then.
+    Outgrown,
+    Succeeded,
 }
 struct Config {
     accrued: Coins,
@@ -337,6 +377,14 @@ struct Config {
     outcome: Outcome,
     gas: Coins,
     fine: Coins,
+    fine_on_fail: Coins,
+    /// Of actions that succeeded: the fees without the fines, what is left and what is reserved.
+    collected: Coins,
+    remaining: Coins,
+    reserved: Coins,
+    delete_req: bool,
+    extras_left: bool,
+    out_msgs: u8,
 }
 impl Config {
     fn block_version(&self) -> i32 {
@@ -375,12 +423,13 @@ impl Node {
             gas_fees,
         })
     }
-    /// An action phase that fails with any fine, up to where the node books it.
+    /// Any action phase from where the node books it: one that fails with any fine, or one with no
+    /// action left. The actions may have taken what they liked from the value.
     #[allow(clippy::too_many_arguments)]
     fn action_phase(
         &self,
         tr: &mut Transaction,
-        _: &mut Account,
+        account: &mut Account,
         _: &CurrencyCollection,
         acc_balance: &mut CurrencyCollection,
         msg_balance: &mut CurrencyCollection,
@@ -389,8 +438,21 @@ impl Node {
         _: Option<()>,
         _: &(),
         _: bool,
-        _: bool,
+        had_state: bool,
     ) -> Result<ActionPhaseResult> {
+        if matches!(self.config.outcome, Outcome::Outgrown | Outcome::Succeeded) {
+            let before = msg_balance.clone();
+            msg_balance.coins = Coins(any());
+            return self.end_of_action_phase(
+                tr,
+                account,
+                acc_balance,
+                msg_balance,
+                before,
+                Some(()),
+                had_state,
+            );
+        }
         let phase = TrActionPhase {
             action_fine: self.config.fine,
             fees: Coins(any()),
@@ -448,10 +510,17 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
             outcome,
             gas: coins(),
             fine: coins(),
+            fine_on_fail: coins(),
+            collected: coins(),
+            remaining: coins(),
+            reserved: coins(),
+            delete_req: any(),
+            extras_left: any(),
+            out_msgs: any(),
         },
     };
     let (active, extras) = (any(), any());
-    let mut account = Account { active, due, normalized: false, frozen: false, deleted: false };
+    let mut account = Account { active, due, ..Default::default() };
 
     // The rules, in the order of `Transfer.Printed.receiving`.
     let rent = accrued.0 + owed_before;
@@ -467,26 +536,45 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
         false => rules::left(has, paid),
     };
 
+    // What the actions of a message that succeeded send away, and what they pay.
+    let done = outcome == Outcome::Succeeded;
+    let (away, action_fees) = (coins().0, node.config.collected.0 + node.config.fine.0);
+    let taken = rules::sum(away, action_fees);
+    let kept = node.config.remaining.0 + node.config.reserved.0;
+    // The books of the actions: what is not taken is still there. An account asks to be deleted
+    // only by a send that takes all of it.
+    kani::assume(!done || node.config.gas.0 + taken + kept == funds);
+    kani::assume(!done || !node.config.delete_req || kept == 0);
+    let gone = done && node.config.delete_req;
+
     let end = node.receive(bounce, balance, extras, value, &mut account).unwrap();
 
     let gas = if outcome == Outcome::Skipped { 0 } else { node.config.gas.0 };
     let fine = match outcome {
         Outcome::Fined(_) => rules::lesser(node.config.fine.0, rules::left(funds, gas)),
+        Outcome::Outgrown => {
+            let fine = node.config.fine.0 + node.config.fine_on_fail.0;
+            rules::lesser(fine, rules::left(funds, gas))
+        }
         _ => 0,
     };
     let spent = rules::sum(gas, fine);
-    let returned = outcome != Outcome::Fined(false);
+    let returned = !matches!(outcome, Outcome::Fined(false) | Outcome::Succeeded);
     let goes_back = bounce && returned && rules::returns(value.0, spent, price.0) == 1;
 
     assert!(end.storage.storage_fees_collected.0 == paid);
     assert!(end.storage.storage_fees_due.map_or(0, |due| due.0) == owed);
     assert!((end.storage.status_change == AccStatusChange::Frozen) == freezes);
     assert!((end.storage.status_change == AccStatusChange::Deleted) == deletes);
-    assert!(account.frozen == freezes && account.deleted == deletes);
-    assert!(account.active == (active && !freezes));
+    // Extra currencies are left behind by a send of all that there is.
+    let empty = deletes || !node.config.extras_left;
+    assert!(account.frozen == freezes && account.deleted == (deletes || (gone && empty)));
+    assert!(account.emptied == (gone && !empty));
+    assert!(account.active == (active && !freezes && !gone));
+    assert!(account.written == done);
     assert!(end.changed == (freezes || deletes));
-    assert!(end.destroyed == deletes);
-    assert!(end.extras == extras);
+    assert!(end.destroyed == (deletes || gone));
+    assert!(end.extras == if done { node.config.extras_left } else { extras });
     assert!(account.due.map_or(0, |due| due.0) == owed);
     assert!(end.credit == value);
     assert!(end.funded.0 == funds);
@@ -506,7 +594,11 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
         let Some(TrBouncePhase::Ok((mine, rest))) = end.bounce else { panic!() };
         assert!(mine == first && rest.0 == price.0 - first.0);
     } else {
-        assert!(end.sent.count == 0);
+        if done {
+            balance_after = rules::left(balance_after, taken);
+            fees += action_fees;
+        }
+        assert!(end.sent.count == if done { node.config.out_msgs } else { 0 });
         match end.bounce {
             None => assert!(!(bounce && returned)),
             Some(TrBouncePhase::Nofunds(fee)) => assert!(bounce && returned && fee == price),
@@ -519,6 +611,7 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
         (false, _) => value.0 > funds,
         (true, Outcome::Fined(true)) => price.0 == 0 && gas == 0 && fine > value.0,
         (true, Outcome::Fined(false)) => fine > 0,
+        (true, Outcome::Succeeded) => away > 0 && action_fees > 0 && node.config.reserved.0 > 0,
         (true, _) => goes_back && owed > 0,
     };
     kani::cover!(interesting, "the hard case is among them");
@@ -546,4 +639,8 @@ proofs! {
     a_fine_and_no_bounce: Outcome::Fined(true), false;
     a_fine_that_keeps_a_message_to_bounce: Outcome::Fined(false), true;
     a_fine_that_keeps_the_message: Outcome::Fined(false), false;
+    a_state_too_large_and_a_bounce: Outcome::Outgrown, true;
+    a_state_too_large_and_no_bounce: Outcome::Outgrown, false;
+    a_success_that_could_bounce: Outcome::Succeeded, true;
+    a_success_that_could_not: Outcome::Succeeded, false;
 }

@@ -114,7 +114,8 @@ proofs run this text for every balance, value, accrued rent, debt, gas charge an
 long as balance and value together, and rent and debt together, stay within 120 bits, for every price
 of the bounce of 64 bits and every first part up to it. There is one proof for each way a message can
 fail (there is nothing to run, the contract fails, its action phase fails and returns the message or
-keeps it), each with and without the bounce flag. They hold the rent collected and owed, the credit,
+keeps it, its state is above the limits after its actions) and one for success, each with and without the
+bounce flag. The end of `action_phase`, from where no action is left, is the text of the node too. They hold the rent collected and owed, the credit,
 the funds and the value the contract sees, the final balance, all fees and the returned message to
 the printed rules, and also whether the account is frozen or deleted for its debt, for every limit
 of its chain, with a contract or without one, and with extra currencies in its balance or none. That these conserve money is a theorem of the reference repository.
@@ -139,12 +140,13 @@ turns the result into an amount, is read and not proved.
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants twenty-two errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants twenty-eight errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
 the action phase up to where it books its fine. The amount type has to refuse what the one in
-`block/src/types.rs` refuses. Not covered: a message whose contract succeeds, extra currencies
+`block/src/types.rs` refuses. Assumed of a success: its actions took from the balance what they sent and paid, and only a send of
+all that there is asks for a deletion. Whether a state is above its limits is an input. Not covered: what each action does, extra currencies
 in a message, special accounts, external messages, an account that does not exist yet, how the limits are read from the configuration, what is written back of an account that was frozen or deleted, protocol versions other than 17,
 that the value is put back to what it was before the actions when one of them fails, and the size and
 body of the returned message, so also that `bounce_phase` asks for the price of that size.
