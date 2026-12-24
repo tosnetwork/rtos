@@ -68,6 +68,7 @@
             action_fine: self.config.fine,
             fees: self.config.collected,
             result_arg: any(),
+            valid: true,
             ..Default::default()
         };
 // BOUNCE

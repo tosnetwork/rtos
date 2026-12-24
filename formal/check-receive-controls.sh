@@ -159,7 +159,7 @@ CONTROLS = [
         "a success is told as an invalid list of actions",
         PHASES,
         "        phase.valid = true;\n\n        if let Some(new_code) = pending_code {",
-        "        if let Some(new_code) = pending_code {",
+        "        phase.valid = false;\n\n        if let Some(new_code) = pending_code {",
         "a_success_that_could_not",
         "|| phase.valid",
     ),

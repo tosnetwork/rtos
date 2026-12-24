@@ -593,6 +593,9 @@ the tag, mode, message reference, address and currency reads and length
 nibbles are available. Its byte budget models truncation within the two
 payloads. The builder records field order and tokens. The standard decoder,
 cell operations, serialization and parsing of other fields remain trusted.
+`with_refusals_that_decode` is the identity here: the model has no kind of source and no width
+of an amount, so an external source and an amount with leading zeros are assumed away.
+Transactions fixed against the reference node cover both.
 The caller uses the same extracted decoder over a subset of these
 inputs. The independent send_decode harness assumes that final message
 construction succeeds when the fields are complete.
@@ -808,7 +811,7 @@ messages and the implementation of the fallback path.
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
 requires eleven extra currency edits, thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seventeen validation
 edits, six preprocessing
-edits, five decode failure edits, two decoder adapter edits, six caller edits,
+edits, six decode failure edits, three edits to the order of layouts, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
 the handler contract to fail at specific assertions. The extra currency edits change root handling, visit arithmetic, leaf aggregation, strict encoding or exact consumption. Destination edits change the allowed lengths,
 step alignment, workchain admission, anycast rejection, signed range,
@@ -839,7 +842,8 @@ the version boundary, leading-byte test, shift width, forwarding fee or
 mode on the success and error paths. Preprocessing edits change the inbound prefix, trailing data,
 visit budget, version gate, bounce decision and required mode bits. Decode failure edits swap envelope paths, skip the error,
 misclassify it as insufficient funds,
-force bounce or clear the account balance. Adapter edits force an
+force or drop the bounce that was asked for, or clear the account balance. Layout order
+edits move the state too early, try the wrong layout or keep a large state inside. Adapter edits force an
 internal envelope or a zero fee length. Caller edits drop mode bit 2,
 exchange the balances, invert the
 special flag, publish the old message, count a skip twice or lose the
