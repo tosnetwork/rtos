@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
+#[cfg(feature = "telemetry")]
+use crate::collator_test_bundle::create_engine_telemetry;
 use crate::{
+    collator_test_bundle::create_engine_allocated,
     engine_traits::Stoppable,
     rpc_server::{wallets::WalletLibrary, RpcServer},
+    shard_state::ShardStateStuff,
+    shard_states_keeper::PinnedShardStateGuard,
 };
 use rtos_block::{
     base64_decode, AccountId, BuilderData, ConfigParam34, ConfigParamEnum, HashmapType, IBitstring,
@@ -313,10 +318,35 @@ fn missing_unsupported_and_malformed_stats_have_distinct_results() -> Result<()>
 struct Engine {
     head: Option<Arc<BlockIdExt>>,
     retained: HashMap<BlockIdExt, (BlockIdExt, Cell)>,
+    shard_client: Option<Arc<BlockIdExt>>,
+    served: crate::served_masterchain::ServedMasterchain,
 }
 
 #[async_trait::async_trait]
 impl EngineOperations for Engine {
+    fn served_masterchain_cache(&self) -> Option<&crate::served_masterchain::ServedMasterchain> {
+        Some(&self.served)
+    }
+
+    fn load_shard_client_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
+        Ok(self.shard_client.clone())
+    }
+
+    async fn load_and_pin_state(&self, id: &BlockIdExt) -> Result<PinnedShardStateGuard> {
+        // Only the header is read, and a new block keeps the shard client within its limit.
+        let mut state = ShardStateUnsplit::with_ident(id.shard().clone());
+        state.set_seq_no(id.seq_no());
+        state.set_gen_time(rtos_block::UnixTime::now().try_into()?);
+        let state = ShardStateStuff::from_state(
+            id.clone(),
+            state,
+            #[cfg(feature = "telemetry")]
+            &create_engine_telemetry(),
+            &create_engine_allocated(),
+        )?;
+        Ok(PinnedShardStateGuard::from_owned_test_state(state))
+    }
+
     fn load_last_applied_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
         Ok(self.head.clone())
     }
@@ -354,38 +384,48 @@ fn node() -> Result<(Engine, BlockIdExt)> {
         (head.clone(), (head.clone(), state(&head, &latest)?)),
         (target.clone(), (target.clone(), state(&target, &extra(validators(1)?))?)),
     ]);
-    Ok((Engine { head: Some(Arc::new(head)), retained }, target))
+    Ok((Engine { head: Some(Arc::new(head)), retained, ..Default::default() }, target))
 }
 
 #[test]
 fn fixed_history_and_typed_failures() -> Result<()> {
     let (mut engine, target) = node()?;
     let deadline = Instant::now() + DEADLINE;
-    let head: Value = serde_json::from_str(&read_production(&engine, None, deadline)?)?;
-    let old: Value = serde_json::from_str(&read_production(&engine, Some(9), deadline)?)?;
+    let head: Value = serde_json::from_str(&read_height(&engine, 12, deadline)?)?;
+    let old: Value = serde_json::from_str(&read_height(&engine, 9, deadline)?)?;
     assert_eq!((head["block_utime"].as_u64(), old["block_utime"].as_u64()), (Some(12), Some(9)));
     assert_eq!(old["validators"].as_array().expect("rows").len(), 1);
-    assert_eq!(
-        kind(read_production(&engine, Some(8), deadline)),
-        ("BLOCK_UNAVAILABLE", -32004, false)
-    );
-    assert_eq!(
-        kind(read_production(&engine, Some(13), deadline)),
-        ("UPSTREAM_UNAVAILABLE", -32603, true)
-    );
+    assert_eq!(kind(read_height(&engine, 8, deadline)), ("BLOCK_UNAVAILABLE", -32004, false));
+    assert_eq!(kind(read_height(&engine, 13, deadline)), ("UPSTREAM_UNAVAILABLE", -32603, true));
     let other = id(9, 99);
     engine.retained.insert(target.clone(), (other.clone(), state(&other, &extra(validators(1)?))?));
-    assert_eq!(
-        kind(read_production(&engine, Some(9), deadline)),
-        ("BLOCK_ID_MISMATCH", -32009, false)
-    );
+    assert_eq!(kind(read_height(&engine, 9, deadline)), ("BLOCK_ID_MISMATCH", -32009, false));
     let mut partial = target;
     partial.file_hash = UInt256::default();
     assert_eq!(kind(check_block_id(&partial, 9)), ("EVIDENCE_INVALID", -32603, false));
     assert_eq!(
-        kind(read_production(&Engine::default(), None, deadline)),
+        kind(read_height(&Engine::default(), 9, deadline)),
         ("UPSTREAM_UNAVAILABLE", -32603, true)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_height_is_the_served_block() -> Result<()> {
+    let height = |engine: Engine| async move {
+        let ctx = Ctx::new(Arc::new(engine), Arc::new(WalletLibrary::new()?));
+        let result: Value = serde_json::from_str(&get(serde_json::json!({}), ctx).await?)?;
+        Ok::<_, rtos_block::Error>(result["block"]["seqno"].as_u64())
+    };
+    let (engine, _) = node()?;
+    assert_eq!(height(engine).await?, Some(12));
+    // The shard client is three blocks behind the applied head.
+    let (mut engine, target) = node()?;
+    engine.shard_client = Some(Arc::new(target));
+    assert_eq!(height(engine).await?, Some(9));
+
+    let ctx = Ctx::new(Arc::new(Engine::default()), Arc::new(WalletLibrary::new()?));
+    assert_eq!(kind(get(serde_json::json!({}), ctx).await), ("UPSTREAM_UNAVAILABLE", -32603, true));
     Ok(())
 }
 
@@ -440,7 +480,7 @@ async fn seqno_zero_is_refused_before_the_node_is_read() -> Result<()> {
     );
     let genesis = Engine { head: Some(Arc::new(id(0, 1))), ..Default::default() };
     assert_eq!(
-        kind(read_production(&genesis, Some(1), Instant::now() + DEADLINE)),
+        kind(read_height(&genesis, 1, Instant::now() + DEADLINE)),
         ("UPSTREAM_UNAVAILABLE", -32603, true),
     );
     Ok(())
@@ -521,18 +561,18 @@ async fn timed_out_worker_retains_the_capacity_slot() -> Result<()> {
     static SLOT: Semaphore = Semaphore::const_new(1);
     let (entered, begins) = tokio::sync::oneshot::channel();
     let (release, held) = std::sync::mpsc::channel();
-    let running =
-        tokio::spawn(run_read(&SLOT, Instant::now() + Duration::from_millis(500), move |_| {
+    let running = tokio::spawn(run_read(
+        reader_slot(&SLOT)?,
+        Instant::now() + Duration::from_millis(500),
+        move |_| {
             entered.send(()).expect("caller");
             held.recv().expect("release worker");
             Ok(())
-        }));
+        },
+    ));
     begins.await?;
     assert_eq!(kind(running.await?), ("UPSTREAM_UNAVAILABLE", -32603, true));
-    assert_eq!(
-        kind(run_read(&SLOT, Instant::now() + DEADLINE, |_| Ok(())).await),
-        ("RATE_LIMITED", -32005, true),
-    );
+    assert_eq!(kind(reader_slot(&SLOT)), ("RATE_LIMITED", -32005, true),);
     release.send(())?;
     drop(tokio::time::timeout(Duration::from_secs(1), SLOT.acquire()).await??);
     Ok(())

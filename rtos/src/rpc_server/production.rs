@@ -12,7 +12,10 @@ use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
 use storage::{bounded_cell::InvalidBoundedState, error::StorageError};
-use tokio::{sync::Semaphore, time::Instant};
+use tokio::{
+    sync::{Semaphore, SemaphorePermit},
+    time::Instant,
+};
 
 const MAX_MEMBERS: u32 = PQ_LAUNCH_MAX_TOTAL_VALIDATORS;
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -69,20 +72,41 @@ pub(super) async fn get(params: Value, ctx: Ctx) -> Result<String> {
             "getBlockProduction: the zero state is not served by this method",
         ));
     }
-    run_read(&READERS, Instant::now() + DEADLINE, move |deadline| {
-        read_production(ctx.engine.as_ref(), seqno, deadline)
+    let deadline = Instant::now() + DEADLINE;
+    let slot = reader_slot(&READERS)?;
+    if let Some(seqno) = seqno {
+        return run_read(slot, deadline, move |deadline| {
+            read_height(ctx.engine.as_ref(), seqno, deadline)
+        })
+        .await;
+    }
+    // The block that getMasterchainInfo reports, which can be behind the applied head.
+    let served = crate::block::get_last_liteserver_state(&ctx.engine);
+    let served = tokio::time::timeout_at(deadline, served)
+        .await
+        .map_err(|_| deadline_error())?
+        .map_err(|error| {
+            log::debug!("No served masterchain state: {error:#}");
+            refusal(envelope::UPSTREAM_UNAVAILABLE, "No served masterchain block")
+        })?;
+    run_read(slot, deadline, move |deadline| {
+        // The worker holds the served state until its own read ends.
+        read_served(ctx.engine.as_ref(), served.state().block_id(), deadline)
     })
     .await
 }
 
+fn reader_slot(readers: &'static Semaphore) -> Result<SemaphorePermit<'static>> {
+    readers
+        .try_acquire()
+        .map_err(|_| refusal(RATE_LIMITED, "Server busy: block-production capacity exhausted"))
+}
+
 async fn run_read<T: Send + 'static>(
-    readers: &'static Semaphore,
+    slot: SemaphorePermit<'static>,
     deadline: Instant,
     read: impl FnOnce(Instant) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let slot = readers
-        .try_acquire()
-        .map_err(|_| refusal(RATE_LIMITED, "Server busy: block-production capacity exhausted"))?;
     let worker = tokio::task::spawn_blocking(move || {
         // The worker retains the slot even if its caller times out or disconnects.
         let _slot = slot;
@@ -149,25 +173,35 @@ fn read_state(
     Ok(state)
 }
 
-fn read_production(
+fn read_served(
     engine: &dyn EngineOperations,
-    seqno: Option<u32>,
+    id: &BlockIdExt,
     deadline: Instant,
 ) -> Result<String> {
+    check_block_id(id, id.seq_no())?;
+    let snapshot = read_state(engine, id, true)?;
+    check_deadline(deadline)?;
+    StateFields::read(snapshot.root(), id)
+        .and_then(StateFields::production)
+        .map_err(state_error)?
+        .render(id, deadline)
+}
+
+fn read_height(engine: &dyn EngineOperations, seqno: u32, deadline: Instant) -> Result<String> {
     let head = engine
         .load_last_applied_mc_block_id()
         .map_err(|_| ApiError::InternalError)?
         .ok_or_else(|| refusal(envelope::UPSTREAM_UNAVAILABLE, "No applied masterchain head"))?;
-    if seqno.is_some_and(|requested| requested > head.seq_no()) {
+    if seqno > head.seq_no() {
         return Err(refusal(envelope::UPSTREAM_UNAVAILABLE, "The requested block is not applied"));
     }
     check_block_id(&head, head.seq_no())?;
     let snapshot = read_state(engine, &head, true)?;
     check_deadline(deadline)?;
     let fields = StateFields::read(snapshot.root(), &head).map_err(state_error)?;
-    let Some(seqno) = seqno.filter(|requested| *requested != head.seq_no()) else {
+    if seqno == head.seq_no() {
         return fields.production().map_err(state_error)?.render(&head, deadline);
-    };
+    }
 
     // The head is used only as an index for historical heights. Once fixed,
     // the target ID and its own state supply every result field.

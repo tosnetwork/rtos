@@ -110,10 +110,10 @@ has `client`, `commit`, `commit_date`, `rpc_api`, and `role`. The client is
 Build metadata is self-reported and cannot establish the integrity of a build.
 `rpc_api` is 1 when the listener registers `getBlockProduction` and null otherwise.
 
-`getBlockProduction` fixes the last applied masterchain block when `seqno`
-is absent. For a historical height it uses the previous-block index of that
-head snapshot to fix the full ID. It reads only the retained state for that
-ID, without fetching, rebuilding, retrying, or moving to a newer block.
+`getBlockProduction` fixes the block that `getMasterchainInfo` reports when
+`seqno` is absent; it can be behind the applied head. For a given height it
+uses the previous-block index of the last applied state to fix the full ID.
+It reads only the retained state for that ID, without fetching, rebuilding, retrying, or moving to a newer block.
 The local state index is the trust boundary. The result is the node's
 recorded counters for that block. It makes no claim about signing or
 missed blocks.
