@@ -5,6 +5,10 @@
 #![allow(dead_code)]
 mod fees;
 mod receive;
+mod rent;
+#[allow(unused_parens)]
+#[path = "../../rules/rent.rs"]
+mod rent_rules;
 #[allow(unused_parens)]
 #[path = "../../rules/receive.rs"]
 mod rules;

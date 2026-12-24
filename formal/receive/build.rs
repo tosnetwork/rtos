@@ -78,7 +78,9 @@ fn main() {
         "impl GasLimitsPrices {{\n{gas}}}\nimpl MsgPrices {{\n{forward}}}\n\
          impl MsgForwardPrices {{\n{sized}{share}}}\n"
     );
+    let rent = part(&prices, "pub fn accrued_storage_fee(", "const STORAGE_PRICES_TAG: u8");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("node.rs"), node).unwrap();
     fs::write(out.join("fees.rs"), fees).unwrap();
+    fs::write(out.join("rent.rs"), rent).unwrap();
 }
