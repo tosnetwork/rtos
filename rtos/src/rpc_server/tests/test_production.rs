@@ -6,7 +6,7 @@ use crate::{
     rpc_server::{wallets::WalletLibrary, RpcServer},
 };
 use rtos_block::{
-    base64_decode, AccountId, BuilderData, ConfigParam34, ConfigParamEnum, IBitstring,
+    base64_decode, AccountId, BuilderData, ConfigParam34, ConfigParamEnum, HashmapType, IBitstring,
     KeyExtBlkRef, KeyMaxLt, McStateExtra, MerkleProof, ShardIdent, SigPubKey, ValidatorDescr,
 };
 use serde::Deserialize;

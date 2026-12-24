@@ -5,8 +5,8 @@ use crate::{engine_traits::EngineOperations, shard_states_keeper::PinnedStateRoo
 use rtos_block::{
     base64_encode, BlockCreateStats, BlockError, BlockIdExt, Cell, ConfigParams, Counters,
     CreatorStats, CurrencyCollection, Deserializable, ExtBlkRef, HashmapAugType, HashmapE,
-    HashmapType, OldMcBlocksInfo, Result, Serializable, ShardHashes, ShardStateUnsplit, SliceData,
-    UInt256, ValidatorInfo, ValidatorSet, PQ_LAUNCH_MAX_TOTAL_VALIDATORS,
+    OldMcBlocksInfo, Result, Serializable, ShardHashes, ShardStateUnsplit, SliceData, UInt256,
+    ValidatorInfo, ValidatorSet, PQ_LAUNCH_MAX_TOTAL_VALIDATORS,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -158,17 +158,16 @@ fn read_production(
         .load_last_applied_mc_block_id()
         .map_err(|_| ApiError::InternalError)?
         .ok_or_else(|| refusal(envelope::UPSTREAM_UNAVAILABLE, "No applied masterchain head"))?;
-    let seqno = seqno.map_or(head.seq_no(), |requested| requested);
-    if seqno > head.seq_no() {
+    if seqno.is_some_and(|requested| requested > head.seq_no()) {
         return Err(refusal(envelope::UPSTREAM_UNAVAILABLE, "The requested block is not applied"));
     }
     check_block_id(&head, head.seq_no())?;
     let snapshot = read_state(engine, &head, true)?;
     check_deadline(deadline)?;
     let fields = StateFields::read(snapshot.root(), &head).map_err(state_error)?;
-    if seqno == head.seq_no() {
+    let Some(seqno) = seqno.filter(|requested| *requested != head.seq_no()) else {
         return fields.production().map_err(state_error)?.render(&head, deadline);
-    }
+    };
 
     // The head is used only as an index for historical heights. Once fixed,
     // the target ID and its own state supply every result field.
