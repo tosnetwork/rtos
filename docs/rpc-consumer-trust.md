@@ -113,7 +113,11 @@ Build metadata is self-reported and cannot establish the integrity of a build.
 `getBlockProduction` fixes the block that `getMasterchainInfo` reports when
 `seqno` is absent; it can be behind the applied head. For a given height it
 uses the previous-block index of the last applied state to fix the full ID.
-It reads only the retained state for that ID, without fetching, rebuilding, retrying, or moving to a newer block.
+It reads only the retained state for that ID, without fetching, retrying, or
+moving to a newer block. A given height never rebuilds a state. Without
+`seqno`, finding the served block can restore its state from local blocks, as
+`getMasterchainInfo` does. A state whose write is still queued is answered as
+not ready, which can be retried.
 The local state index is the trust boundary. The result is the node's
 recorded counters for that block. It makes no claim about signing or
 missed blocks.
