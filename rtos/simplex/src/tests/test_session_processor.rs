@@ -2423,6 +2423,44 @@ fn test_recovery_finalize_parent_chain_sets_base_for_current_frontier() {
 }
 
 #[test]
+fn test_recovery_base_is_the_finalized_one_of_many_candidates_of_a_slot() {
+    // A leader made many candidates for slot 2, and all of them are on disk. Only the
+    // finalized one can be the parent of slot 3.
+    let mut fixture = TestFixture::new(4);
+    let slot1 = make_candidate_id(1, 0x33);
+    let slot2 = make_candidate_id(2, 0x44);
+    let mut bootstrap = empty_bootstrap();
+    bootstrap.finalized_blocks = vec![crate::database::FinalizedBlockRecord {
+        candidate_id: slot2.clone(),
+        block_id: make_block_id(102),
+        parent: Some(slot1.clone()),
+        is_final: true,
+    }];
+    bootstrap.candidate_infos = (0x80..0xC0)
+        .map(|rival| CandidateInfoRecord {
+            candidate_id: make_candidate_id(2, rival),
+            leader_idx: 0,
+            candidate_hash_data: make_candidate_hash_data_with_parent(
+                make_block_id(102),
+                UInt256::from([rival; 32]),
+                Some(slot1.clone()),
+            ),
+            signature: vec![rival; 64].into(),
+        })
+        .collect();
+    run_apply_bootstrap(&mut fixture, bootstrap);
+
+    let parent = fixture
+        .processor
+        .simplex_state
+        .get_available_parent(fixture.processor.runtime.description(), SlotIndex::new(3));
+    assert_eq!(
+        parent,
+        Some(crate::block::CandidateParentInfo { slot: slot2.slot, hash: slot2.hash.clone() })
+    );
+}
+
+#[test]
 fn test_skip_certificate_syncs_progress_cursor_without_advancing_finalized_frontier() {
     let mut fixture = TestFixture::new(4);
     fixture.drain_receiver_actions();
