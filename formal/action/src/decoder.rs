@@ -1,10 +1,23 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! Execute decode_action itself over symbolic field readers and a recording builder.
 use kani::any;
+use std::cell::Cell;
+
+// Observe operations in the reader, before either constructor outcome.
+// The caller compares these with its original input, independently of
+// the tag, envelope and length passed through the adapter.
+thread_local! {
+    static CONSTRUCTED: Cell<Option<u8>> = const { Cell::new(None) };
+    static FEE_BYTES: Cell<u8> = const { Cell::new(0) };
+}
+
+pub(super) fn take_observations() -> (Option<u8>, u8) {
+    (CONSTRUCTED.take(), FEE_BYTES.take())
+}
 
 type Result<T> = std::result::Result<T, BlockError>;
 #[derive(Debug, PartialEq)]
-enum BlockError {
+pub(super) enum BlockError {
     Short,
     Tagged(u8),
 }
@@ -21,10 +34,18 @@ struct Message {
     flags: u128,
     fee: u128,
     suffix: u8,
+    reject_cell: bool,
+    expected_pos: u8,
 }
 impl Message {
     fn construct_from_cell(cell: SliceData) -> Result<Self> {
-        assert!(cell.pos == 3 || cell.pos == 14);
+        // External sends consume the original cell. Internal sends must
+        // finish reconstruction even when final construction will fail.
+        assert!(cell.pos == cell.msg.expected_pos);
+        assert!(CONSTRUCTED.replace(Some(cell.pos)).is_none());
+        if cell.msg.reject_cell {
+            return Err(BlockError::Short);
+        }
         Ok(cell.msg)
     }
 }
@@ -76,6 +97,9 @@ impl SliceData {
         assert!(self.left > 0);
         if self.available == 0 {
             return Err(BlockError::Short);
+        }
+        if self.pos == 10 {
+            FEE_BYTES.set(FEE_BYTES.get() + 1);
         }
         self.available -= 1;
         self.left -= 1;
@@ -197,6 +221,46 @@ impl Coins {
 
 include!(concat!(env!("OUT_DIR"), "/decoder.rs"));
 
+// Execute the same extracted decoder on the caller's symbolic send.
+// A complete zero-flags envelope can still fail final message construction
+// in this model. The structural check and the cell reader are separate inputs.
+pub(super) fn for_caller(
+    tag: u32,
+    mode: u8,
+    version: i32,
+    external: bool,
+    fee_len: u8,
+    reject_cell: bool,
+) -> Result<(u8, u8)> {
+    assert!(fee_len <= 15);
+    let mut slice = SliceData {
+        tag,
+        mode,
+        external,
+        msg: Message {
+            prefix: 41,
+            flags: 0,
+            fee: 0,
+            suffix: 42,
+            reject_cell,
+            expected_pos: if external { 3 } else { 14 },
+        },
+        flags_len: 0,
+        fee_len,
+        available: fee_len,
+        pos: 0,
+        left: 0,
+    };
+    match decode_action(&mut slice, version) {
+        Ok(OutAction::Send(sent, msg)) => {
+            assert!(msg.suffix == 42 && msg.flags == 0 && msg.fee == 0);
+            Ok((sent, msg.prefix))
+        }
+        Ok(OutAction::Standard) => panic!("unexpected fallback for an admitted send"),
+        Err(error) => Err(error),
+    }
+}
+
 #[kani::proof]
 #[kani::unwind(17)]
 fn send_decode() {
@@ -208,7 +272,14 @@ fn send_decode() {
     let available: u8 = any();
     let external = any();
     let tag = if any() { 0x0ec3c86d } else { any() };
-    let msg = Message { prefix: any(), suffix: any(), flags: any(), fee: any() };
+    let msg = Message {
+        prefix: any(),
+        suffix: any(),
+        reject_cell: false,
+        expected_pos: if external { 3 } else { 14 },
+        flags: any(),
+        fee: any(),
+    };
     let mut slice = SliceData {
         tag,
         mode,

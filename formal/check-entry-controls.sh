@@ -51,6 +51,31 @@ preprocessing = [
 ]
 
 
+decode_failure = [
+    ("if rest.get_next_bit()? {", "if !rest.get_next_bit()? {",
+     "cell.pos == cell.msg.expected_pos"),
+    ("                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
+     "                    RESULT_CODE_SKIPPED\n                }\n            };",
+     "p.result_code == expected"),
+    ("err_code = RESULT_CODE_UNKNOWN_OR_INVALID_ACTION;",
+     "err_code = RESULT_CODE_NOT_ENOUGH_COINS;",
+     "p.result_code == expected"),
+    ("                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
+     "                    bounce = true;\n                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
+     "bounce == !limits_ok"),
+    ("                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
+     "                    acc_balance.coins = 0;\n                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
+     "cash.coins == initial && msg.coins == incoming && acc.0 == delivered as u8"),
+]
+
+
+decode_adapter = [
+    ("slice.prefix.unwrap() == 3,", "false,",
+     "constructed == Some(if external { 3 } else { 14 })"),
+    ("slice.fee_len,", "0,", "bytes == fee_len"),
+]
+
+
 dispatch = [
     ("                        mode,\n                        &mut out_msg,",
      "                        mode & !2,\n                        &mut out_msg,",
@@ -120,6 +145,8 @@ for harness, mutations, count, target in [
     ("decoder::send_decode", decoder, 8, source),
     ("entry::validation_entry", changes, 6, source),
     ("outer::preprocessing", preprocessing, 7, source),
+    ("outer::decode_completion", decode_failure, 4, source),
+    ("outer::decode_completion", decode_adapter, 4, Path("src/outer.rs")),
     ("outer::action_tail", dispatch, 5, source),
     ("publish", traversal, 9, Path("../../executor/src/plain_send.rs")),
     ("publish", projection, 9, Path("src/handler.in")),
