@@ -187,7 +187,8 @@ fn preprocessing() {
                 0
             }
     );
-    assert!(p.result_arg == if accepted && !limits_ok { Some(0) } else { None });
+    // A skipped action leaves its index too when the state is above its limits.
+    assert!(p.result_arg == if !rejected && !limits_ok { Some(0) } else { None });
     assert!(bounce == if rejected { can_skip && mode & 16 != 0 } else { !limits_ok });
     assert!(tr.0 == 0 && p.action_fine == 0 && p.fees == 0);
     assert!(cash.coins == initial && msg.coins == incoming && acc.0 == committed as u8);
