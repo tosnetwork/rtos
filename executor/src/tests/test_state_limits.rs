@@ -2,8 +2,9 @@
 use crate::{BlockchainConfig, ExecuteParams, OrdinaryTransactionExecutor, TransactionExecutor};
 use rtos_block::{
     Account, BuilderData, Cell, ConfigParam31, ConfigParam8, ConfigParamEnum, CurrencyCollection,
-    GetRepresentationHash, HashUpdate, IBitstring, InternalMessageHeader, Message, MsgAddressInt,
-    OutAction, OutActions, Serializable, SliceData, StateInit,
+    GetRepresentationHash, HashUpdate, IBitstring, InternalMessageHeader, MerkleProof, Message,
+    MsgAddressInt, OutAction, OutActions, Serializable, SliceData, StateInit, TransactionDescr,
+    ACTION_SEND_MSG,
 };
 mod common;
 use common::create_config;
@@ -513,6 +514,78 @@ fn root_role_changes_are_checked() {
     let mut rows = Vec::new();
     root_role_cases(&code, &mut rows);
     assert_eq!(rows.len(), 4);
+    if let Some(path) = std::env::var_os("RTOS_STATE_LIMIT_EXPORT") {
+        std::fs::write(path, rows.join("\n") + "\n").unwrap();
+    }
+}
+
+/// Actions that are all skipped before any of them runs, under a state that fits
+/// or not. The index of the last of them stays when the state is refused.
+#[test]
+fn skipped_actions_keep_their_index() {
+    let code =
+        rtos_assembler::compile_code_to_cell("DROP LDREF LDREF ENDS POPROOT POPCTR c5").unwrap();
+    // Too deep in proofs for the state of an account.
+    let mut deep = Cell::default();
+    for _ in 0..3 {
+        deep = MerkleProof::create(&deep, |_| true).unwrap().serialize().unwrap();
+    }
+    let mut rows = Vec::new();
+    for count in 1..4 {
+        // A send of no message, to be skipped when it fails.
+        let skipped = (0..count).fold(Cell::default(), |previous, _| {
+            let mut action = BuilderData::new();
+            action.append_u32(ACTION_SEND_MSG).unwrap();
+            action.append_u8(2).unwrap();
+            action.checked_append_reference(previous).unwrap();
+            action.checked_append_reference(Cell::default()).unwrap();
+            action.into_cell().unwrap()
+        });
+        let mut last_runs = BuilderData::new();
+        last_runs.checked_append_reference(skipped.clone()).unwrap();
+        OutAction::new_reserve(0, CurrencyCollection::with_coins(5))
+            .write_to(&mut last_runs)
+            .unwrap();
+        for (kind, actions, index) in [
+            ("skipped", skipped, count - 1),
+            ("skipped-then-reserve", last_runs.into_cell().unwrap(), count),
+        ] {
+            for (state, data) in [("fits", Cell::default()), ("deep", deep.clone())] {
+                for bounce in [false, true] {
+                    let address = MsgAddressInt::with_standart(None, 0, [0x5b; 32].into()).unwrap();
+                    let cfg = config(17, false, &address);
+                    let mut init = StateInit::default();
+                    init.set_code(code.clone());
+                    init.set_data(Cell::default());
+                    let account = Account::active(
+                        address.clone(),
+                        CurrencyCollection::with_coins(10_000_000_000u64),
+                        0,
+                        100,
+                        init,
+                        cfg.size_limits_config().acc_state_cells_for_storage_dict,
+                    )
+                    .unwrap();
+                    let mut body = BuilderData::new();
+                    body.checked_append_reference(actions.clone()).unwrap();
+                    body.checked_append_reference(data.clone()).unwrap();
+                    let mut msg = message(address, bounce);
+                    msg.set_body(SliceData::load_builder(body).unwrap());
+                    let name = format!("{kind}-{count}-{state}-bounce{bounce}");
+                    let (tx, _) = run(&name, cfg, account, msg, false, &mut rows);
+                    let Ok(TransactionDescr::Ordinary(description)) = tx.read_description() else {
+                        panic!("{name}: an ordinary transaction");
+                    };
+                    let phase = description.action.unwrap();
+                    assert_eq!(phase.skipped_actions, count, "{name}");
+                    assert_eq!(phase.success, state == "fits", "{name}");
+                    let expected = (state == "deep" && index > 0).then_some(i32::from(index));
+                    assert_eq!(phase.result_arg, expected, "{name}");
+                }
+            }
+        }
+    }
+    assert_eq!(rows.len(), 24);
     if let Some(path) = std::env::var_os("RTOS_STATE_LIMIT_EXPORT") {
         std::fs::write(path, rows.join("\n") + "\n").unwrap();
     }
