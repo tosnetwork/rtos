@@ -2,7 +2,8 @@ name: Formal verification
 
 on:
   pull_request:
-    branches: ["main", "release/**"]
+    # Stacked proofs target the preceding formal branch before it lands on main.
+    branches: ["main", "release/**", "formal/**"]
     paths: &paths
       - formal/**
       - rtos/simplex/src/decision_rule.rs
