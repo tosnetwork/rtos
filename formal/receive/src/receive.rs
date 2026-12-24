@@ -135,6 +135,8 @@ enum AccountStatus {
 struct Account {
     active: bool,
     due: Option<Coins>,
+    /// Before this transaction, and what it sets.
+    paid_before: u32,
     paid_at: Option<u32>,
     normalized: bool,
     frozen: bool,
@@ -148,7 +150,7 @@ struct Account {
 }
 impl Account {
     fn last_paid(&self) -> u32 {
-        0
+        self.paid_before
     }
     fn set_last_paid(&mut self, time: u32) {
         self.paid_at = Some(time)
@@ -216,11 +218,12 @@ fn check_changed_state_limits(
 
 #[derive(Default)]
 struct Transaction {
+    now: u32,
     total_fees: CurrencyCollection,
 }
 impl Transaction {
     fn now(&self) -> u32 {
-        1
+        self.now
     }
     fn add_fee_coins(&mut self, fee: &Coins) -> Result<bool> {
         self.total_fees.coins.add(fee)
@@ -441,13 +444,14 @@ struct Config {
     accepted: bool,
     import_fee: Coins,
     special: bool,
+    now: u32,
 }
 impl Config {
     fn block_version(&self) -> i32 {
         VERSION
     }
-    fn calc_storage_fees(&self, _: &(), masterchain: bool, _: u32) -> Result<Coins> {
-        assert!(masterchain == self.masterchain && !self.special);
+    fn calc_storage_fees(&self, _: &(), masterchain: bool, now: u32) -> Result<Coins> {
+        assert!(masterchain == self.masterchain && !self.special && now == self.now);
         Ok(self.accrued)
     }
     fn get_gas_config(&self, masterchain: bool) -> &Limits {
@@ -504,9 +508,10 @@ impl Node {
         _: (),
         _: Option<()>,
         _: &(),
-        _: bool,
+        is_special: bool,
         had_state: bool,
     ) -> Result<ActionPhaseResult> {
+        assert!(is_special == self.config.special, "what the actions are told of the account");
         if matches!(self.config.outcome, Outcome::Outgrown | Outcome::Succeeded) {
             let before = msg_balance.clone();
             msg_balance.coins = Coins(any());
@@ -517,6 +522,7 @@ impl Node {
                 msg_balance,
                 before,
                 Some(()),
+                is_special,
                 had_state,
             );
         }
@@ -607,10 +613,16 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 3] {
             accepted: any(),
             import_fee: coins(),
             special,
+            now: any(),
         },
     };
+    // The limits on a state are not for a special account.
+    let outcome =
+        if special && outcome == Outcome::Outgrown { Outcome::Succeeded } else { outcome };
     let (active, extras) = (any(), any());
-    let mut account = Account { active, due, ..Default::default() };
+    let paid_before = any();
+    kani::assume(paid_before <= node.config.now);
+    let mut account = Account { active, due, paid_before, ..Default::default() };
 
     // The rules, in the order of `Transfer.Printed.receiving`.
     let rent = if special { owed_before } else { accrued.0 + owed_before };
@@ -695,7 +707,7 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 3] {
     // What a special account cannot pay stays as it was; the transaction tells the rest of it.
     let owes = if special && owed > 0 { owed_before } else { owed };
     assert!(account.due.map_or(0, |due| due.0) == owes, "what the account owes");
-    assert!(account.paid_at == Some(u32::from(!special)), "when it paid");
+    assert!(account.paid_at == Some(if special { 0 } else { node.config.now }), "when it paid");
     assert!(end.credit == (!external).then_some(value));
     assert!(end.funded.0 == funds);
     assert!(end.left_of_value.0 == if bounce { value.0 } else { rules::lesser(value.0, funds) });

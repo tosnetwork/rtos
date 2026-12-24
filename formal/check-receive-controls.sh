@@ -584,6 +584,30 @@ CONTROLS = [
         "the_root_and_its_actions_failed",
         "Piece::Amount(came_value)",
     ),
+    (
+        "a special account keeps the time it paid at",
+        ORDINARY,
+        "let last_paid = if !is_special { params.block_unixtime } else { 0 };",
+        "let last_paid = if !is_special { params.block_unixtime } else { account.last_paid() };",
+        "a_failure_at_a_special_account",
+        "when it paid",
+    ),
+    (
+        "the limits on a state are applied to a special account",
+        PHASES,
+        "        if !is_special\n            && !check_changed_state_limits(",
+        "        if !check_changed_state_limits(",
+        "a_state_too_large_at_a_special_account",
+        "phase.success == done",
+    ),
+    (
+        "the actions take a special account for a common one",
+        ORDINARY,
+        "                        &account_address,\n                        is_special,\n                        had_state,",
+        "                        &account_address,\n                        !is_special,\n                        had_state,",
+        "a_success_at_a_special_account",
+        "what the actions are told of the account",
+    ),
 ]
 for name, path, old, new, proof, assertion in CONTROLS:
     file = root / path

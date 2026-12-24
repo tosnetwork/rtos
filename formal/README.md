@@ -125,7 +125,7 @@ of its chain, with a contract or without one, and with extra currencies in its b
 Ten more proofs take an external message and a special account. The account pays for an external message before its rent; one
 that it cannot pay for, that it does not accept or that finds nothing to run makes no transaction. There is no
 credit and nothing goes back. A special account pays neither for the message nor new rent, is neither frozen nor
-deleted for its debt, and a debt that it cannot pay stays as it was. Not covered: the count of the message and its limits, that the compute
+deleted for its debt, and a debt that it cannot pay stays as it was. The limits on a state are not applied to it, so a state above them is a success there. Assumed: an external message has no value, and the gas of a special account is any amount, although the node charges it none. Not covered: the count of the message and its limits, that the compute
 phase refuses a message that is not accepted, and the value that is burned at one address.
 
 `fees.rs` proves the prices: `calc_fwd_fee`, with `compute_fwd_fees` under it, for all 64-bit prices, 32-bit sizes and fees below 2^64,
@@ -174,7 +174,7 @@ transaction of the block finds for an account frozen to its address.
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants sixty-nine errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants seventy-two errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
