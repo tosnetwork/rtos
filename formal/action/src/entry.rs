@@ -29,12 +29,13 @@ impl VarUInteger16 {
     }
 }
 
-enum ExtraCurrencyEncoding {
-    Strict,
-}
+use super::extras::{Amounts, ExtraCurrencyEncoding};
+
 #[derive(Clone, Copy, PartialEq, Eq, kani::Arbitrary)]
 struct Extras {
     nonempty: bool,
+    // None retains the unrestricted dictionary contract for larger inputs.
+    amounts: Option<Amounts>,
     valid: bool,
     count: Result<usize, ()>,
     normalized: Result<bool, ()>,
@@ -43,9 +44,13 @@ impl Extras {
     fn is_empty(&self) -> bool {
         !self.nonempty
     }
-    fn values_are_valid(&self, _: ExtraCurrencyEncoding, budget: usize) -> bool {
+    fn values_are_valid(&self, encoding: ExtraCurrencyEncoding, budget: usize) -> bool {
+        assert!(encoding == ExtraCurrencyEncoding::Strict);
         assert!(budget == 1024);
-        self.valid
+        match self.amounts {
+            Some(amounts) => amounts.validate(encoding, budget),
+            None => self.valid,
+        }
     }
     fn count(&self, limit: usize) -> Result<usize, ()> {
         self.count.map(|n| n.min(limit))
@@ -156,9 +161,17 @@ mod plain_send {
 include!(concat!(env!("OUT_DIR"), "/entry.rs"));
 
 #[kani::proof]
+#[kani::unwind(5)]
 fn validation_entry() {
     let mode: u8 = any();
-    let raw: Message = any();
+    let mut raw: Message = any();
+    if let Some(amounts) = raw.value.other.amounts {
+        raw.value.other.nonempty = amounts.nonempty();
+        // After a successful walk, assume counting and filtering implement
+        // their contracts. Keep all independent errors in the abstract branch.
+        raw.value.other.count = amounts.walk_len();
+        raw.value.other.normalized = Ok(amounts.nonempty());
+    }
     let owner: MsgAddressInt = any();
     let lookup = any();
     let max_msg_extra_currencies = any();
@@ -195,11 +208,12 @@ fn validation_entry() {
 
     let skip = |code| if mode & 2 != 0 { 1 } else { code };
     let extra = raw.value.other;
+    let valid = extra.amounts.map_or(extra.valid, |a| a.expected_count().is_some());
     let early = if mode & 0x0c != 0 || mode & 0xc0 == 0xc0 {
         Some(skip(-1))
     } else if raw.libraries != Ok(true) {
         Some(skip(34))
-    } else if !extra.valid {
+    } else if !valid {
         Some(-1)
     } else if raw.extra_flags.0 > 3 {
         Some(skip(45))
@@ -268,6 +282,37 @@ fn validation_entry() {
     );
     kani::cover!(error.is_none() && matches!(destination, Ok(AddrVar(_))), "variable retained");
     kani::cover!(error.is_none() && matches!(raw.dst, AddrStd(_)), "standard retained");
+    if let Some(amounts) = extra.amounts {
+        let count = amounts.expected_count();
+        kani::cover!(count == Some(0) && error.is_none() && response.is_some());
+        kani::cover!(count == Some(1) && error.is_none() && response.is_none());
+        kani::cover!(count == Some(2) && max_msg_extra_currencies == 2 && error.is_none());
+        kani::cover!(count == Some(2) && max_msg_extra_currencies == 1 && error == Some(44));
+        kani::cover!(
+            count == Some(2)
+                && max_msg_extra_currencies == 1
+                && checked
+                && destination.is_ok()
+                && skipped
+        );
+        kani::cover!(
+            amounts.bad_second() && mode == 2 && raw.libraries == Ok(true) && error == Some(-1)
+        );
+        kani::cover!(
+            amounts.nonminimal() && mode == 2 && raw.libraries == Ok(true) && error == Some(-1)
+        );
+        kani::cover!(!valid && mode == 2 && raw.libraries == Ok(false) && skipped);
+        kani::cover!(
+            !valid
+                && mode == 2
+                && raw.libraries == Ok(true)
+                && raw.extra_flags.0 > 3
+                && error == Some(-1)
+        );
+        kani::cover!(
+            count == Some(2) && mode == 0 && repacked && error.is_none() && response.is_none()
+        );
+    }
     if let Some(code) = error {
         assert!(phase.observed.is_none() && !phase.fallback && result == Err(code));
         return;
