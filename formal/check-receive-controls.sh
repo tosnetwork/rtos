@@ -111,7 +111,7 @@ CONTROLS = [
         ".is_some_and(|phase| deleted_for_debt(self.config.block_version(), phase));",
         ".is_some_and(|phase| !deleted_for_debt(self.config.block_version(), phase));",
         "no_contract_and_no_bounce",
-        "end.destroyed == deletes",
+        "end.destroyed == (deletes || gone)",
     ),
     (
         "an account is said to be deleted and stays",
@@ -119,7 +119,7 @@ CONTROLS = [
         "                acc.delete();\n                acc_balance.other",
         "                acc_balance.other",
         "no_contract_and_no_bounce",
-        "account.deleted == deletes",
+        "account.deleted == (deletes ||",
     ),
     (
         "what is reserved is lost",
