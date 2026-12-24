@@ -415,6 +415,14 @@ CONTROLS = [
         "the_whole_and_it_failed",
         "the steps",
     ),
+    (
+        "what is left is told as the value that came",
+        PHASES,
+        "                    value: int_header.value.clone(),\n",
+        "                    value: remaining_msg_balance.clone(),\n",
+        "the_root_and_its_actions_failed",
+        "Piece::Amount(came_value)",
+    ),
 ]
 for name, path, old, new, proof, assertion in CONTROLS:
     file = root / path
