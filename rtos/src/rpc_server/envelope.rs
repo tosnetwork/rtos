@@ -59,7 +59,11 @@ fn json_text(value: &Value) -> String {
 
 /// `{"jsonrpc":"2.0","id":<id>,"result":<result>}`.
 pub(crate) fn result_body(id: &Value, result: &Value) -> String {
-    format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}", json_text(id), json_text(result))
+    ordered_result_body(id, &json_text(result))
+}
+
+pub(super) fn ordered_result_body(id: &Value, result: &str) -> String {
+    format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}", json_text(id))
 }
 
 /// `{"jsonrpc":"2.0","id":<id>,"error":{"code","message","data":{...}}}`.
