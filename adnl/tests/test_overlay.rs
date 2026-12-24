@@ -509,6 +509,18 @@ struct LocalNode {
     rt: tokio::runtime::Runtime,
 }
 
+/// Stops its nodes also when a check has failed: a runtime with a node that
+/// still runs does not end, and the test would hang instead of failing.
+struct LocalNodes(Vec<LocalNode>);
+
+impl Drop for LocalNodes {
+    fn drop(&mut self) {
+        for node in &self.0 {
+            node.rt.block_on(node.adnl.stop());
+        }
+    }
+}
+
 fn init_local_node(ip: String, workers_pool: u8) -> LocalNode {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let zero_state_file_hash = base64_decode(ZERO_STATE).unwrap();
@@ -606,6 +618,9 @@ fn run_propagation(
     let nodes_len = nodes.len();
     let start = Arc::new(Instant::now());
     let ping = Arc::new(tokio::sync::Barrier::new(3 * nodes_len + 1));
+    // A node drops what comes before its first receive, so nothing is sent
+    // until all of them wait.
+    let ready = Arc::new(tokio::sync::Barrier::new(2 * nodes_len));
     let sync = Arc::new(AtomicU32::new(0));
     let bcast_totally = Arc::new(AtomicU32::new(0));
     let bcast_success = Arc::new(AtomicU32::new(0));
@@ -635,7 +650,9 @@ fn run_propagation(
         let protocol = protocol.clone();
         let start_global = start.clone();
         let neighbours_len = neighbours.len();
+        let ready_send = ready.clone();
         nodes[i].rt.spawn(async move {
+            ready_send.wait().await;
             let mut data = Vec::new();
             data.resize(data_size, 0u8);
             for j in 0..STEPS {
@@ -734,11 +751,16 @@ fn run_propagation(
 
         let pong = ping.clone();
         let start_global = start.clone();
+        let ready = ready.clone();
         nodes[i].rt.spawn(async move {
+            let mut ready = Some(ready);
             for j in 0..STEPS {
                 let mut mask = 1u64 << i;
                 for _ in 0..nodes_len - 1 {
+                    let first = ready.take();
                     tokio::select! {
+                        // In this order: the node receives before it is ready.
+                        biased;
                         recv = node.wait_for_broadcast(&overlay_id) => {
                             let recv = recv.unwrap().unwrap();
                             assert_eq!(recv.data.len(), data_size);
@@ -758,9 +780,12 @@ fn run_propagation(
                                 start_global.elapsed().as_millis(),
                             );
                         },
-                        _ = tokio::time::sleep(
-                            Duration::from_secs(TIMEOUT_BROADCAST_SEC)
-                        ) => {},
+                        _ = async {
+                            if let Some(ready) = first {
+                                ready.wait().await;
+                            }
+                            tokio::time::sleep(Duration::from_secs(TIMEOUT_BROADCAST_SEC)).await
+                        } => {},
                     }
                 }
                 sync.fetch_or(1 << i, Ordering::Relaxed);
@@ -792,7 +817,10 @@ fn run_propagation(
         */
     }
 
-    nodes[0].rt.block_on(ping.wait());
+    // A task that fails a check never comes here, so do not wait without end.
+    let longest = Duration::from_secs(TIMEOUT_BROADCAST_SEC * (nodes_len as u64 + 1));
+    let ended = nodes[0].rt.block_on(async { tokio::time::timeout(longest, ping.wait()).await });
+    assert!(ended.is_ok(), "a task of a node has failed or hangs");
     let elapsed = start.elapsed().as_millis() as u32;
     println!("==========\nBroadcast protocol {protocol:?}: elapsed {} ms\n", elapsed);
     let bcast_totally = bcast_totally.load(Ordering::Relaxed);
@@ -832,12 +860,13 @@ fn test_broadcast(
     };
 
     init_test();
-    let mut nodes = Vec::new();
+    let mut nodes = LocalNodes(Vec::new());
     for i in 0..n {
         let port = BROADCAST_TEST_BASE_PORT + i as u16;
         let ip = format!("127.0.0.1:{port}");
-        nodes.push(init_local_node(ip, 100 / n as u8));
+        nodes.0.push(init_local_node(ip, 100 / n as u8));
     }
+    let nodes = &nodes.0;
 
     let mut neighbours = Vec::new();
     for i in 0..n {
@@ -863,7 +892,7 @@ fn test_broadcast(
     let mut avg_average = 0;
     let mut avg_counted = 0;
     while avg_counted < 3 {
-        let res = test(&nodes, &neighbours, protocol.clone());
+        let res = test(nodes, &neighbours, protocol.clone());
         let elapsed = (res.elapsed as i32 - avg_elapsed) / (avg_counted + 1);
         let brcasts = (res.brcasts as i32 - avg_brcasts) / (avg_counted + 1);
         let queries = (res.queries as i32 - avg_queries) / (avg_counted + 1);
@@ -885,9 +914,6 @@ fn test_broadcast(
     #[cfg(feature = "telemetry")]
     for node in nodes.iter() {
         node.overlay.stats().unwrap();
-    }
-    for node in nodes.iter() {
-        node.rt.block_on(node.adnl.stop());
     }
 }
 
