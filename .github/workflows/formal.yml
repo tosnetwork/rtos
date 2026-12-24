@@ -73,7 +73,7 @@ jobs:
             else if ($0 ~ /[*][*] 9 of 9 cover properties satisfied$/) admitted++
             else if ($0 ~ /[*][*] 4 of 4 cover properties satisfied$/) completion++
             else if ($0 ~ /[*][*] 5 of 5 cover properties satisfied$/) outer++
-            else if ($0 ~ /[*][*] 6 of 6 cover properties satisfied$/) validated++
+            else if ($0 ~ /[*][*] 21 of 21 cover properties satisfied$/) validated++
             else if ($0 ~ /[*][*] 8 of 8 cover properties satisfied$/) decoded++
             else if ($0 ~ /[*][*] 7 of 7 cover properties satisfied$/) preprocessed++
             else if ($0 ~ /[*][*] 10 of 10 cover properties satisfied$/) paired++

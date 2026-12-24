@@ -725,8 +725,8 @@ The payload is an opaque equality token. Accessors, configuration
 loading, the empty default directory and the standard constructor follow
 their stated contracts. The variant constructor is unreachable. This
 proof does not cover payload decoding, routing or the full action loop.
-The validation-entry harness below still models this function by its
-outcome. Twenty witnesses cover lookup outcomes, rejection precedence,
+The entry harness below invokes the same production rewrite.
+Twenty witnesses cover lookup outcomes, rejection precedence,
 both ends of the signed range and length boundaries.
 
 ### Internal send validation up to dispatch
@@ -746,23 +746,33 @@ reply must be returned unchanged. Only an absent reply reaches the old
 handler. The stub observes the call without changing balances or messages.
 The separate publication harness covers the implementation of apply.
 
+The entry proof calls the production destination rewrite exactly once
+after successful validation of the source. An earlier refusal must bypass
+it. The caller translates all four destination errors to code 36 or a
+skip before counting extra currencies. Every successful handoff must
+carry the address selected by the independent destination specification,
+including conversion from variable to standard form before fallback.
+
 Address payloads are equality classes. Native accessors, library validity,
-destination rewriting and dictionary validation, counting and normalization
-are modeled by their results. These results can vary independently. The six
-coverage checks are witnesses in this model. They cover a hard rejection
+dictionary validation, counting and normalization still have independent
+modeled outcomes. The workchain directory follows the contract above.
+Fifteen address witnesses cover refusal order, both outcomes for each
+error class, retention and repacking. Six more cover a hard rejection
 despite mode bit 2, a skipped error, a hard dictionary error, mode bit 16
 at fallback, disappearance of extras at fallback and a successful reply.
 This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
+requires thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, fourteen validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
 the handler contract to fail at specific assertions. Destination edits change the allowed lengths,
 step alignment, workchain admission, anycast rejection, signed range,
-error category and payload preservation. Layout edits change capacity equality, slot reservation,
+error category and payload preservation. Validation edits also skip or
+duplicate the rewrite, drop its result or change the admission and
+normalization that the caller observes. Layout edits change capacity equality, slot reservation,
 flag order, tags, field publication and selector length. Storage edits alter root counting, the limit boundary, bit charging,
 maximum and cached depths, child order or load failure propagation.
 The original native test must pass after restoring the source. Cell edits change the level-mask union,
@@ -795,6 +805,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover twenty destination, nineteen layout, two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
+recover twenty destination, nineteen layout, two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, twenty-one validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.
