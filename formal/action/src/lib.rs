@@ -590,3 +590,4 @@ fn abstain() {
 mod decoder;
 mod entry;
 mod outer;
+mod wire;

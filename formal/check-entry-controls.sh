@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-inputs=(formal/action ':(glob)executor/src/*.rs' block/src/{lib,out_actions}.rs)
+inputs=(formal/action ':(glob)executor/src/*.rs' block/src/{lib,out_actions,types,cell/slice}.rs)
 git diff --quiet HEAD -- "${inputs[@]}"
 git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
 cd "$tmp/formal/action"
@@ -17,6 +17,21 @@ from pathlib import Path
 source = Path("../../executor/src/transaction_executor.rs")
 observed = "phase.observed =="
 rejected = "phase.observed.is_none() && !phase.fallback && result == Err(code)"
+wire = [
+    (".map(u32::from_be_bytes)", ".map(u32::from_le_bytes)",
+     "field(&input, start, 32, tag as u64)"),
+    ("self.data_window.start += 8;", "self.data_window.start += 7;",
+     "slice.data_window.start == start + consumed"),
+    ("let bit = self.get_bit(0)?;", "let bit = !self.get_bit(0)?;",
+     "field(&input, start, 1, bit as u64)"),
+    ("u16::from_be_bytes([data[q], data[q + 1]])", "u16::from_be_bytes([data[q], 0])",
+     "field(&input, start, 8, byte as u64)"),
+    ("if bits > self.remaining_bits() {", "if bits >= self.remaining_bits() {",
+     "mode.is_ok() == (left >= 40)"),
+    ("Ok(u64::from_be_bytes(buffer) >> (64 - bits))",
+     "Ok(u64::from_be_bytes(buffer) >> (64 - bits) ^ 1)",
+     "field(&input, start, width, number)"),
+]
 changes = [
     ("        mode,\n        msg,\n        acc_balance,",
      "        mode & !16,\n        msg,\n        acc_balance,", observed),
@@ -159,6 +174,7 @@ projection = [
 
 
 for harness, mutations, count, target in [
+    ("wire::send_fields", wire, 11, Path("../../block/src/cell/slice.rs")),
     ("decoder::send_decode", decoder, 8, source),
     ("entry::validation_entry", changes, 6, source),
     ("outer::preprocessing", preprocessing, 7, source),

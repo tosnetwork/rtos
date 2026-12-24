@@ -307,6 +307,34 @@ The proof assumes the same modeled accessors, packer and reader as
 publish. It does not connect the decoder, native message bytes or
 legacy fallback implementation to the caller.
 
+### Send field readers
+
+Run `cargo kani -Z stubbing --harness wire::send_fields` in
+`formal/action`. The build extracts the production bit, byte, integer
+and u32 readers from block/src/cell/slice.rs, including their bounds
+checks, buffer copying, bit masking and cursor updates. It also
+extracts bits_to_bytes and ACTION_SEND_MSG.
+
+Storage is a symbolic byte string of length 0 through 128. A valid
+window can start at any bit and end at or before both the backing
+length in bits and bit 1023 (exclusive end). Check a 32-bit action tag
+followed by an 8-bit mode, a single envelope bit, a payload byte or
+an unsigned field of any width representable by u8. For every returned
+bit, compare with the original input bit in big-endian order. Also
+check that higher bits are clear and that a zero-width read returns
+zero. Reject fields wider than 64 bits or longer than the remaining
+window. Check cursor movement on success and preservation on error.
+A short mode leaves a successfully read tag consumed. The proof reads
+a mode after every complete tag, covering the send-tag case without
+assuming that all other tags enter this path in the decoder.
+
+Eleven witnesses cover partial and exact headers, the final cell bit,
+aligned and unaligned fields, empty input, short buffers and the
+64-bit width boundary. The unwind bound is ten. The proof assumes the
+storage view and valid window, collapses error payloads to failure and
+does not parse references, addresses or the cell container. It checks
+the underlying read operations separately from the decoder model below.
+
 ### Send action decoding
 
 Run `cargo kani -Z stubbing --harness decoder::send_decode` in
@@ -436,10 +464,13 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires six decoder edits, seven validation edits, six preprocessing
+requires six field reader edits, six decoder edits, seven validation
+edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. Traversal edits
+the handler contract to fail at specific assertions. Reader edits change
+tag endianness, byte advancement, bit value, cross-byte assembly, exact
+length acceptance and integer value. Traversal edits
 retry after a refusal, exchange the two root flags one at a time, replace cells with bits or
 zero the observed depth. Decoder edits change
 the version boundary, leading-byte test, shift width, forwarding fee or
@@ -454,5 +485,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover eight decoder, six validation, seven preprocessing, four decode
+recover eleven reader, eight decoder, six validation, seven preprocessing,
+four decode
 completion, five caller, ten paired-send and nine publication witnesses.

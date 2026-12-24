@@ -100,4 +100,26 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("decoder.rs"), decoder).unwrap();
     fs::write(out.join("send_tag.rs"), action_tag).unwrap();
+
+    let slice_path = "../../block/src/cell/slice.rs";
+    let types_path = "../../block/src/types.rs";
+    println!("cargo:rerun-if-changed={slice_path}");
+    println!("cargo:rerun-if-changed={types_path}");
+    let slice = fs::read_to_string(slice_path).unwrap();
+    let types = fs::read_to_string(types_path).unwrap();
+    let bytes = part(&types, "pub fn bits_to_bytes(", "/// var_uint$_");
+    let mut wire = format!("{bytes}\nimpl SliceData {{\n");
+    for (start, stop) in [
+        ("pub const fn remaining_bits(", "pub fn remainig("),
+        ("fn check_remaining_bits(", "pub fn reference("),
+        ("pub fn get_bit_opt(", "/// Check whether all"),
+        ("pub fn get_bits(", "pub fn get_next_bits("),
+        ("pub fn get_next_bit(", "pub fn get_next_bit_int("),
+        ("pub fn get_next_byte(", "pub fn get_next_size("),
+        ("pub fn get_next_u32(", "pub fn get_next_i32("),
+    ] {
+        wire.push_str(part(&slice, start, stop));
+    }
+    wire.push('}');
+    fs::write(out.join("wire.rs"), wire).unwrap();
 }
