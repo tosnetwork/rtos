@@ -587,6 +587,7 @@ fn abstain() {
     assert!(phase == start && msg == original && balance == funds && held == reserve);
     kani::cover!(mode == 0 && !special && !extra && start.skipped_actions < 0, "negative counter");
 }
+mod copy;
 mod decoder;
 mod entry;
 mod outer;

@@ -364,6 +364,37 @@ The remaining_data model records the requested bit range. Byte copying,
 child contents, allocation, the cursor supplied by the parser and final
 serialization remain outside this proof.
 
+### Bit windows copied into the message builder
+
+Run `cargo kani -Z stubbing --harness copy::send_copy` in
+`formal/action`. The send decoder passes two cell-backed windows to
+`as_builder` when it rewrites flags and fees. For either window the
+harness checks the production `SliceData::remaining_data`, builder
+constructor, `with_raw` and bit-capacity accessor. The input has
+0 to 1023 bits and arbitrary contents, including the low bits outside
+the window. Its backing array has the minimum occupied byte length.
+Any ordered pair of bit cursors within the input is eligible.
+
+For aligned starts, the entire result goes through the raw constructor.
+For unaligned starts it handles the first partial byte. The append
+contract records the number of extra bits and the value at an arbitrary
+output position. It checks that the source provides enough bits and
+the destination has room. At most one append may occur. The observer
+uses the bytes from the real constructor before the cut and the recorded
+bit beyond it. Every in-range position must equal the corresponding
+input bit in network order. Padding in the initial builder must be
+zero even when the append length is zero. The contract supplies zero
+padding after an append.
+
+Thirteen cover properties include empty and maximal windows, a final
+single bit, an aligned offset, both sides of the first byte boundary,
+a zero-length append and padding. The unwind bound is four. A bounded
+byte array implements the small-vector operations. Thread-local storage
+holds the probe and the recorded append in a single invocation. The
+append loop itself, allocation, non-cell-backed slices, the caller's
+choice of cursors, the independent reference contract and final cell
+serialization are outside this proof.
+
 ### Send action decoding
 
 Run `cargo kani -Z stubbing --harness decoder::send_decode` in
@@ -493,11 +524,13 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires seven window edits, six field reader edits, six decoder edits, seven validation
+requires five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. Window edits
+the handler contract to fail at specific assertions. Copy edits change the offset, shift direction,
+tail source, tail length and short-window byte. The builder edit
+retains a nonzero padding bit. Window edits
 extend each prefix, reset the drain cursor, read the wrong child on
 drain or copy, reverse the copied children or lose the cell type.
 Reader edits change
@@ -517,6 +550,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
+recover thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.
