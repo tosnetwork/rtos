@@ -219,6 +219,11 @@ impl Coins {
     }
 }
 
+/// Assumed: the source is not an external address, so the cell stays as it is. What a send
+/// with such a source gives is compared with the reference node by whole transactions.
+fn without_external_source(cell: SliceData) -> Result<SliceData> {
+    Ok(cell)
+}
 include!(concat!(env!("OUT_DIR"), "/decoder.rs"));
 
 // Execute the same extracted decoder on the caller's symbolic send.

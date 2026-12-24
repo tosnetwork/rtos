@@ -590,3 +590,293 @@ fn skipped_actions_keep_their_index() {
         std::fs::write(path, rows.join("\n") + "\n").unwrap();
     }
 }
+
+/// How a list is read decides what the transaction tells of it: where the reading
+/// stops, and whether the actions before a refused one have run.
+#[test]
+fn action_lists_are_read_as_far_as_the_reference() {
+    let code = rtos_assembler::compile_code_to_cell("DROP LDREF ENDS POPCTR c5").unwrap();
+    let cell = |bits: &[(u64, usize)], refs: &[Cell]| {
+        let mut b = BuilderData::new();
+        for (value, len) in bits {
+            b.append_bits(*value as usize, *len).unwrap();
+        }
+        for r in refs {
+            b.checked_append_reference(r.clone()).unwrap();
+        }
+        b
+    };
+    let known = |action: OutAction| {
+        let mut b = BuilderData::new();
+        action.write_to(&mut b).unwrap();
+        b
+    };
+    // code, data, library and the rest of a state are all absent
+    let state = cell(&[(0, 5)], &[]).into_cell().unwrap();
+    let state_and_more = cell(&[(0, 6)], &[]).into_cell().unwrap();
+    let create = |tail: &[(u64, usize)], refs: &[Cell]| {
+        let mut bits = vec![(u64::from(rtos_block::ACTION_CREATE_ACCOUNT), 32), (0, 8)];
+        bits.extend([(0x77, 32); 8]);
+        bits.extend(tail);
+        cell(&bits, refs)
+    };
+    // An internal message of one coin with its state and body as given.
+    let send = |mode: u8, tail: &[(u64, usize)], refs: &[Cell]| {
+        let mut bits = vec![(0b0100, 4), (0, 2), (0b100, 3), (0, 8)];
+        bits.extend([(0x66, 32); 8]);
+        bits.extend([
+            (4, 4),
+            (1_000_000_000, 32),
+            (0, 1),
+            (0, 4),
+            (0, 4),
+            (0, 32),
+            (0, 32),
+            (0, 32),
+        ]);
+        bits.extend(tail);
+        cell(
+            &[(u64::from(ACTION_SEND_MSG), 32), (u64::from(mode), 8)],
+            &[cell(&bits, refs).into_cell().unwrap()],
+        )
+    };
+    let sound = create(&[(0, 4), (0, 1)], &[state.clone()]);
+    let reserve =
+        |coins: u64| known(OutAction::new_reserve(0, CurrencyCollection::with_coins(coins)));
+    let set_code = known(OutAction::new_set(Cell::default()));
+    let library = known(OutAction::new_change_library(2, Some(Cell::default()), None));
+    let unknown = cell(&[(0x1234_5678, 32)], &[]);
+    let too_much = {
+        let mut header = InternalMessageHeader::with_addresses(
+            MsgAddressInt::with_standart(None, 0, [0x5b; 32].into()).unwrap(),
+            MsgAddressInt::with_standart(None, 0, [0x66; 32].into()).unwrap(),
+            CurrencyCollection::with_coins(u64::MAX),
+        );
+        header.bounce = true;
+        known(OutAction::new_send(3, Message::with_int_header(header)))
+    };
+    let empty = Cell::default();
+    let no_reference = cell(&[(1, 8)], &[]).into_cell().unwrap();
+    let special = MerkleProof::create(&empty, |_| true).unwrap().serialize().unwrap();
+    let many = |n: usize| vec![reserve(1); n];
+    let cases: Vec<(&str, &Cell, Vec<BuilderData>)> = vec![
+        ("create", &empty, vec![sound.clone()]),
+        ("create-long-value", &empty, vec![create(&[(1, 4), (0, 8), (0, 1)], &[state.clone()])]),
+        (
+            "create-body",
+            &empty,
+            vec![create(&[(1, 4), (5, 8), (1, 1)], &[state.clone(), empty.clone()])],
+        ),
+        ("create-no-body", &empty, vec![create(&[(0, 4), (1, 1)], &[state.clone()])]),
+        ("create-no-state", &empty, vec![create(&[(0, 4), (0, 1)], &[])]),
+        ("create-bad-state", &empty, vec![create(&[(0, 4), (0, 1)], &[state_and_more.clone()])]),
+        ("create-special-state", &empty, vec![create(&[(0, 4), (0, 1)], &[special.clone()])]),
+        ("create-and-more", &empty, vec![create(&[(0, 4), (0, 2)], &[state.clone()])]),
+        ("reserve-create", &empty, vec![reserve(5), sound.clone()]),
+        ("reserve-too-much-create", &empty, vec![reserve(u64::MAX), sound.clone()]),
+        ("library-create", &empty, vec![library, sound.clone()]),
+        ("code-create", &empty, vec![set_code, sound.clone()]),
+        ("skipped-create", &empty, vec![too_much, sound.clone()]),
+        ("send-create", &empty, vec![send(0, &[(0, 1), (0, 1)], &[]), sound.clone()]),
+        ("create-unknown", &empty, vec![sound, unknown]),
+        ("send-state", &empty, vec![send(0, &[(3, 2), (0, 1)], &[state])]),
+        ("send-bad-state", &empty, vec![send(0, &[(3, 2), (0, 1)], &[state_and_more.clone()])]),
+        (
+            "send-bad-state-skip",
+            &empty,
+            vec![send(2, &[(3, 2), (0, 1)], &[state_and_more.clone()])],
+        ),
+        ("send-bad-state-bounce", &empty, vec![send(16, &[(3, 2), (0, 1)], &[state_and_more])]),
+        ("send-body-and-more", &empty, vec![send(0, &[(0, 1), (1, 1), (0, 1)], &[empty.clone()])]),
+        ("send-special-body", &empty, vec![send(0, &[(0, 1), (1, 1)], &[special.clone()])]),
+        ("last-255", &empty, many(255)),
+        ("last-256", &empty, many(256)),
+        ("no-reference-254", &no_reference, many(254)),
+        ("no-reference-255", &no_reference, many(255)),
+        ("no-reference-256", &no_reference, many(256)),
+        ("no-reference-300", &no_reference, many(300)),
+        ("special-255", &special, many(255)),
+        ("special-256", &special, many(256)),
+        ("special-300", &special, many(300)),
+    ];
+    // Every kind of address as the source and as the destination, internal and out.
+    let addresses: [(&str, Vec<(u64, usize)>); 14] = [
+        ("none", vec![(0, 2)]),
+        ("ext0", vec![(1, 2), (0, 9)]),
+        ("ext8", vec![(1, 2), (8, 9), (7, 8)]),
+        ("std", vec![(0b100, 3), (0, 8), (0, 256)]),
+        ("own", vec![(0b100, 3), (0, 8), (0x5b, 256)]),
+        ("std-any0", vec![(0b101, 3), (0, 5), (0, 8), (0, 256)]),
+        ("std-any1", vec![(0b101, 3), (1, 5), (1, 1), (0, 8), (0, 256)]),
+        ("std-any30", vec![(0b101, 3), (30, 5), (1, 30), (0, 8), (0, 256)]),
+        ("std-any31", vec![(0b101, 3), (31, 5), (1, 31), (0, 8), (0, 256)]),
+        ("var0", vec![(0b110, 3), (0, 9), (0, 32)]),
+        ("var8", vec![(0b110, 3), (8, 9), (0, 32), (5, 8)]),
+        ("var256", vec![(0b110, 3), (256, 9), (0, 32), (0, 256)]),
+        ("var-any0", vec![(0b111, 3), (0, 5), (256, 9), (0, 32), (0, 256)]),
+        ("var-any9", vec![(0b111, 3), (9, 5), (1, 9), (8, 9), (0, 32), (0, 8)]),
+    ];
+    let mut cases = cases;
+    let mut names = Vec::new();
+    for (name, address) in &addresses {
+        for (slot, internal) in [("src", true), ("dst", true), ("src", false), ("dst", false)] {
+            for mode in [0u64, 2] {
+                let mut bits = if internal { vec![(0b0100, 4)] } else { vec![(3, 2)] };
+                let usual = match (slot, internal) {
+                    ("dst", _) => vec![(0, 2)],
+                    (_, true) => vec![(0b100, 3), (0, 8), (0, 256)],
+                    _ => vec![(1, 2), (8, 9), (7, 8)],
+                };
+                let (src, dst) = if slot == "src" { (address, &usual) } else { (&usual, address) };
+                bits.extend(src);
+                bits.extend(dst);
+                if internal {
+                    bits.extend([(4, 4), (1_000_000_000, 32), (0, 1), (0, 4), (0, 4)]);
+                }
+                bits.extend([(0, 32), (0, 32), (0, 32), (0, 2)]);
+                let mut message = BuilderData::new();
+                for (value, len) in bits {
+                    if len == 256 {
+                        message.append_raw(&[value as u8; 32], 256).unwrap();
+                    } else {
+                        message.append_bits(value as usize, len).unwrap();
+                    }
+                }
+                let action = cell(
+                    &[(u64::from(ACTION_SEND_MSG), 32), (mode, 8)],
+                    &[message.into_cell().unwrap()],
+                );
+                let to = if internal { "" } else { "out-" };
+                names.push((format!("{to}{slot}-{name}-mode{mode}"), action));
+            }
+        }
+    }
+    // The check of an action visits no more than 1024 cells: with 511 currencies there is
+    // room for a state or a body in a cell of its own, but not for both.
+    let mut extra = rtos_block::ExtraCurrencyCollection::default();
+    let mut lists = Vec::new();
+    for id in 1..=512u32 {
+        extra.set(&id, &1u32.into()).unwrap();
+        if id >= 511 {
+            lists.push((id, extra.serialize().unwrap()));
+        }
+    }
+    let state_cell = cell(&[(0, 5)], &[]).into_cell().unwrap();
+    for (id, dictionary) in lists {
+        for (form, tail, more) in [
+            ("plain", vec![(0, 1), (0, 1)], vec![]),
+            ("body", vec![(0, 1), (1, 1)], vec![empty.clone()]),
+            ("state", vec![(3, 2), (0, 1)], vec![state_cell.clone()]),
+            ("both", vec![(3, 2), (1, 1)], vec![state_cell.clone(), empty.clone()]),
+        ] {
+            let mut bits = vec![(0b0100, 4), (0, 2), (0b100, 3), (0, 8), (0, 256)];
+            bits.extend([(0, 4)]);
+            let mut message = cell(&[], &[]);
+            for (value, len) in bits {
+                if len == 256 {
+                    message.append_raw(&[0; 32], 256).unwrap();
+                } else {
+                    message.append_bits(value, len).unwrap();
+                }
+            }
+            message.append_builder(&BuilderData::from_cell(&dictionary).unwrap()).unwrap();
+            message.append_raw(&[0; 13], 104).unwrap();
+            message.append_builder(&cell(&tail, &more)).unwrap();
+            let action =
+                cell(&[(u64::from(ACTION_SEND_MSG), 32), (0, 8)], &[message.into_cell().unwrap()]);
+            names.push((format!("currencies{id}-{form}"), action));
+        }
+    }
+    // A refused source next to what is refused before or after it.
+    let external = |mode: u64,
+                    internal: bool,
+                    coins: Vec<(u64, usize)>,
+                    tail: Vec<(u64, usize)>,
+                    more: Vec<Cell>| {
+        let mut bits: Vec<(u64, usize)> = if internal { vec![(0b0100, 4)] } else { vec![(3, 2)] };
+        bits.extend([(1, 2), (511, 9)]);
+        bits.extend([(0, 32); 15]);
+        bits.push((0, 31));
+        if internal {
+            bits.extend([(0b100, 3), (0, 8)]);
+            bits.extend([(0, 32); 8]);
+        } else {
+            bits.push((0, 2));
+        }
+        bits.extend(coins);
+        bits.extend([(0, 32); 3]);
+        bits.extend(tail);
+        cell(
+            &[(u64::from(ACTION_SEND_MSG), 32), (mode, 8)],
+            &[cell(&bits, &more).into_cell().unwrap()],
+        )
+    };
+    let plain = || vec![(0u64, 4), (0, 1), (0, 4), (0, 4)];
+    let no_tail = || vec![(0u64, 1), (0, 1)];
+    for mode in [0, 1, 2, 16, 18, 64, 192, 4] {
+        names.push((
+            format!("external-mode{mode}"),
+            external(mode, true, plain(), no_tail(), vec![]),
+        ));
+        names.push((
+            format!("external-out-mode{mode}"),
+            external(mode, false, vec![], no_tail(), vec![]),
+        ));
+    }
+    let flags = vec![(0, 4), (0, 1), (1, 4), (7, 8), (0, 4)];
+    names.push(("external-flags".into(), external(0, true, flags.clone(), no_tail(), vec![])));
+    names.push(("external-flags-skip".into(), external(2, true, flags, no_tail(), vec![])));
+    names.push(("external-body".into(), external(0, true, plain(), vec![(0, 1), (0, 32)], vec![])));
+    names.push((
+        "external-body-cell".into(),
+        external(0, true, plain(), vec![(0, 1), (1, 1)], vec![empty.clone()]),
+    ));
+    let library = vec![(2, 2), (0b0000_1, 5), (0, 1)];
+    names.push((
+        "external-library".into(),
+        external(0, true, plain(), library, vec![empty.clone()]),
+    ));
+    names.push((
+        "external-state".into(),
+        external(0, true, plain(), vec![(3, 2), (0, 1)], vec![state_cell]),
+    ));
+    cases.extend(names.iter().map(|(name, action)| (name.as_str(), &empty, vec![action.clone()])));
+    let count = cases.len();
+    let mut rows = Vec::new();
+    for (kind, bottom, actions) in cases {
+        let list = actions.into_iter().fold(bottom.clone(), |previous, action| {
+            let mut entry = BuilderData::new();
+            entry.checked_append_reference(previous).unwrap();
+            entry.append_builder(&action).unwrap();
+            entry.into_cell().unwrap()
+        });
+        for version in [10, 14, 17] {
+            for bounce in [false, true] {
+                let address = MsgAddressInt::with_standart(None, 0, [0x5b; 32].into()).unwrap();
+                let cfg = config(version, false, &address);
+                let mut init = StateInit::default();
+                init.set_code(code.clone());
+                init.set_data(Cell::default());
+                let account = Account::active(
+                    address.clone(),
+                    CurrencyCollection::with_coins(10_000_000_000u64),
+                    0,
+                    100,
+                    init,
+                    cfg.size_limits_config().acc_state_cells_for_storage_dict,
+                )
+                .unwrap();
+                let mut body = BuilderData::new();
+                body.checked_append_reference(list.clone()).unwrap();
+                let mut msg = message(address, bounce);
+                msg.set_body(SliceData::load_builder(body).unwrap());
+                let name = format!("list-{kind}-v{version}-bounce{bounce}");
+                run(&name, cfg, account, msg, false, &mut rows);
+            }
+        }
+    }
+    assert_eq!(rows.len(), count * 6);
+    if let Some(path) = std::env::var_os("RTOS_STATE_LIMIT_EXPORT") {
+        std::fs::write(path, rows.join("\n") + "\n").unwrap();
+    }
+}

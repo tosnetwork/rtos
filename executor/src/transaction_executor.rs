@@ -16,8 +16,8 @@
 use crate::{blockchain_config::BlockchainConfig, error::ExecutorError};
 use rtos_block::{
     error, fail, time_checker, unpack_out_action_slices, AccStatusChange, Account, AccountId,
-    AccountStatus, AddSub, BlockError, BouncedByPhase, Cell, ChildCell, Coins, ComputeSkipReason,
-    CurrencyCollection, Deserializable, ExceptionCode, ExtraCurrencyCollection,
+    AccountStatus, AddSub, BlockError, BouncedByPhase, BuilderData, Cell, ChildCell, Coins,
+    ComputeSkipReason, CurrencyCollection, Deserializable, ExceptionCode, ExtraCurrencyCollection,
     ExtraCurrencyEncoding, GasLimitsPrices, GetRepresentationHash, GlobalCapabilities, HashmapE,
     HashmapFilterResult, IBitstring, Mask, Message, MsgAddressInt, NewBounceBody,
     NewBounceComputePhaseInfo, NewBounceOriginalInfo, OutAction, Result, Serializable, SimpleLib,
@@ -73,6 +73,57 @@ const RESULT_CODE_LIB_BAD_ACCOUNT_STATE: i32 = 42;
 const RESULT_CODE_LIB_EXCEEDED_LIMITS: i32 = 43;
 const RESULT_CODE_LIB_FORBIDDEN: i32 = 46;
 
+/// A message to send may name an external address as its source. It is refused when it
+/// runs, after its mode, state, value and flags, and `Message` cannot hold it. This puts
+/// an address in its place that is refused at the same point: a variable one of no bits.
+/// What is not looked at before that point is left out, so that the result fits a cell.
+fn without_external_source(cell: Cell) -> Result<Cell> {
+    let mut rest = SliceData::load_cell(cell.clone())?;
+    let internal = !rest.get_next_bit()?;
+    let kind = rest.get_next_int(if internal { 3 } else { 1 })?;
+    if rest.get_int(2)? != 1 {
+        return Ok(cell);
+    }
+    rtos_block::skip_source_address(&mut rest)?;
+    let mut short = BuilderData::new();
+    let refused = |builder: &mut BuilderData| -> Result<()> {
+        // addr_var$11 without anycast, of length 0 in workchain 0
+        builder.append_bits(0b110, 3)?.append_bits(0, 9)?.append_bits(0, 32)?;
+        Ok(())
+    };
+    if internal {
+        short.append_bits(kind as usize, 4)?;
+        refused(&mut short)?;
+        MsgAddressInt::skip(&mut rest)?;
+        refused(&mut short)?;
+    } else {
+        short.append_bits(0b11, 2)?;
+        refused(&mut short)?;
+        rtos_block::skip_source_address(&mut rest)?;
+        short.append_bits(0, 2)?;
+    }
+    let mut middle = rest.clone();
+    if internal {
+        CurrencyCollection::skip(&mut rest)?;
+        for _ in 0..2 {
+            let len = rest.get_next_int(4)? as usize;
+            rest.move_by(len * 8)?;
+        }
+    }
+    rest.move_by(64 + 32)?;
+    if rest.get_next_bit()? {
+        if rest.get_next_bit()? {
+            rest.checked_drain_reference()?;
+        } else {
+            StateInit::skip(&mut rest)?;
+        }
+    }
+    middle.shrink_by_remainder(&rest);
+    short.append_builder(&middle.as_builder()?)?;
+    short.append_bit_zero()?;
+    short.into_cell()
+}
+
 // Action validation uses structural currency encodings, while execution ignores
 // user forwarding fees from version 8 onward. Keep this normalization local:
 // shared message codecs and transaction ingress still require canonical values.
@@ -83,7 +134,7 @@ fn decode_action(slice: &mut SliceData, version: i32) -> Result<OutAction> {
     }
     let mode = header.get_next_byte()?;
     let mut decode = || -> Result<Message> {
-        let cell = header.checked_drain_reference()?;
+        let cell = without_external_source(header.checked_drain_reference()?)?;
         let original = SliceData::load_cell(cell.clone())?;
         let mut rest = original.clone();
         if rest.get_next_bit()? {
@@ -213,9 +264,9 @@ pub(crate) fn check_account_extra_currencies(account: &Account) -> Result<()> {
 
 /// The value of a send-message action or the currency of a reserve action,
 /// read only to check its extra currencies, with the cells the action schema
-/// check visits before its dictionary (the action cell, and for a send the
-/// message cell; a StateInit in its own cell is visited later and is not
-/// counted). None for other actions and for external outbound messages.
+/// check visits besides its dictionary (the action cell, and for a send those of
+/// the message and of a state or body in its own cell). None for other actions
+/// and for external outbound messages.
 fn action_currency(slice: &SliceData) -> Result<Option<(ExtraCurrencyCollection, usize)>> {
     // The coins are any VarUInteger 16 encoding here (the action schema).
     fn extras_after_coins(slice: &mut SliceData) -> Result<ExtraCurrencyCollection> {
@@ -227,14 +278,16 @@ fn action_currency(slice: &SliceData) -> Result<Option<(ExtraCurrencyCollection,
     match action.get_next_u32()? {
         rtos_block::ACTION_SEND_MSG => {
             action.get_next_byte()?;
-            let mut message = SliceData::load_cell(action.checked_drain_reference()?)?;
+            let cell = action.checked_drain_reference()?;
+            let mut message = SliceData::load_cell(cell.clone())?;
             if message.get_next_bit()? {
                 return Ok(None);
             }
             message.get_next_int(3)?;
-            rtos_block::MsgAddressIntOrNone::skip(&mut message)?;
+            rtos_block::skip_source_address(&mut message)?;
             MsgAddressInt::skip(&mut message)?;
-            Ok(Some((extras_after_coins(&mut message)?, 2)))
+            let visited = 1 + rtos_block::check_message_to_send(cell)?;
+            Ok(Some((extras_after_coins(&mut message)?, visited)))
         }
         rtos_block::ACTION_RESERVE => {
             action.get_next_byte()?;
@@ -841,7 +894,7 @@ pub trait TransactionExecutor {
         let msg_balance_before_actions = msg_remaining_balance.clone();
         let mut bounce = false;
         phase.action_list_hash = actions_cell.repr_hash().clone();
-        let action_slices = match unpack_out_action_slices(actions_cell) {
+        let action_slices = match unpack_out_action_slices(actions_cell, MAX_ACTIONS) {
             Ok(actions) => actions,
             Err((position, err)) => {
                 log::debug!(
