@@ -49,14 +49,14 @@ use rtos_block::{
     BlockInfo, BlockLimits, Cell, CellType, Coins, ConfigParamEnum, ConfigParams,
     ConsensusExtraData, Counters, CreatorStats, CurrencyCollection, DepthBalanceInfo,
     Deserializable, EnqueuedMsg, ExceptionCode, ExtraCurrencyEncoding, FundamentalSmcAddresses,
-    GlobalCapabilities, HashmapAugType, HashmapType, InMsg, InMsgDescr, InternalMessageHeader,
-    KeyExtBlkRef, KeyMaxLt, LibDescr, Libraries, McBlockExtra, McShardRecord, McStateExtra,
-    MerkleProof, MerkleUpdate, Message, MsgAddressInt, MsgEnvelope, MsgMetadata, OutMsg,
-    OutMsgDescr, OutMsgQueueKey, Result, Serializable, ShardAccount, ShardAccountBlocks,
-    ShardAccounts, ShardFeeCreated, ShardHashes, ShardIdent, ShardStateUnsplit, SizeLimitsConfig,
-    SliceData, StateInitLib, TopBlockDescrSet, TrComputePhase, Transaction, TransactionDescr,
-    UInt15, UInt256, ValidatorSet, ValueFlow, WcSplitMergeTimings, WorkchainDescr,
-    INVALID_WORKCHAIN_ID, MASTERCHAIN_ID, MAX_SPLIT_DEPTH,
+    GasLimitsPrices, GlobalCapabilities, HashmapAugType, HashmapType, InMsg, InMsgDescr,
+    InternalMessageHeader, KeyExtBlkRef, KeyMaxLt, LibDescr, Libraries, McBlockExtra,
+    McShardRecord, McStateExtra, MerkleProof, MerkleUpdate, Message, MsgAddressInt, MsgEnvelope,
+    MsgMetadata, OutMsg, OutMsgDescr, OutMsgQueueKey, Result, Serializable, ShardAccount,
+    ShardAccountBlocks, ShardAccounts, ShardFeeCreated, ShardHashes, ShardIdent, ShardStateUnsplit,
+    SizeLimitsConfig, SliceData, StateInitLib, TopBlockDescrSet, TrComputePhase, Transaction,
+    TransactionDescr, UInt15, UInt256, ValidatorSet, ValueFlow, WcSplitMergeTimings,
+    WorkchainDescr, INVALID_WORKCHAIN_ID, MASTERCHAIN_ID, MAX_SPLIT_DEPTH,
 };
 #[cfg(feature = "xp25")]
 use rtos_block::{ShardDescr, SHARD_FULL};
@@ -243,6 +243,51 @@ struct ValidateResult {
     accounts_with_dispatch_queue_diff: lockfree::set::Set<AccountId>,
     account_expected_defer_all_messages: lockfree::set::Set<AccountId>,
     blackhole_burned: Mutex<Coins>,
+    gas_totals: GasTotals,
+}
+
+/// The gas of the ordinary transactions of a block, apart for the special accounts.
+/// Ticks, tocks and the recover and mint transactions do not count.
+#[derive(Default)]
+struct GasTotals {
+    ordinary: AtomicU64,
+    special: AtomicU64,
+}
+
+impl GasTotals {
+    /// Counts one more transaction. Says why the block must be refused when a sum is above
+    /// the hard limit of the block by more than one transaction of its kind can use: a
+    /// collator stops at the limit, but only after the transaction that reaches it.
+    ///
+    /// The reference leaves out accounts whose gas limit it overrides; the last such
+    /// override ended in March 2025.
+    fn add(
+        &self,
+        special: bool,
+        gas_used: u64,
+        hard_limit: u32,
+        prices: &GasLimitsPrices,
+    ) -> Option<String> {
+        let (total, name, one) = if special {
+            (&self.special, "total_special_gas_used", prices.special_gas_limit)
+        } else {
+            (&self.ordinary, "total_gas_used", prices.gas_limit)
+        };
+        let total = total.fetch_add(gas_used, Ordering::Relaxed).saturating_add(gas_used);
+        // wraps for an enormous transaction limit, as in the reference
+        (total > one.wrapping_add(u64::from(hard_limit))).then(|| {
+            format!(
+                "gas block limits are exceeded: {name} = {total}, block hard limit = \
+                {hard_limit}, transaction limit = {one}"
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Lets a test validate a shard block on the states that its collated data proves.
+    pub static PROOFS_ARE_USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Default for ValidateResult {
@@ -265,6 +310,7 @@ impl Default for ValidateResult {
             accounts_with_dispatch_queue_diff: lockfree::set::Set::new(),
             account_expected_defer_all_messages: lockfree::set::Set::new(),
             blackhole_burned: Mutex::new(Coins::default()),
+            gas_totals: GasTotals::default(),
         }
     }
 }
@@ -301,7 +347,7 @@ struct ValidateBase {
     governing_states: HashMap<BlockIdExt, Arc<ShardStateStuff>>,
     virt_states: HashMap<UInt256, ShardStateUnsplit>, // prev state and neighbour out msg queues proofs by block root hash
     storage_dict_proofs: HashMap<UInt256, Cell>,
-    // Never set: the reference validator keeps its full-collated-data mode
+    // Set in tests only: the reference validator keeps its full-collated-data mode
     // off whatever the collated data holds, and reads every state it needs
     // from its own storage.
     full_collated_data: bool,
@@ -361,9 +407,15 @@ impl ValidateBase {
     fn max_shard_lt(&self) -> u64 {
         self.result.max_shard_lt.load(Ordering::Relaxed)
     }
+    /// Whether the account is special in this block: it is the configuration contract or
+    /// a listed one, and the state before the block has an entry for it.
     fn is_special_smartcontract(&self, addr: &AccountId) -> Result<bool> {
-        Ok(*addr == self.config_params.config_addr
-            || self.special_smartcontracts.get_raw(addr.clone())?.is_some())
+        let listed = *addr == self.config_params.config_addr
+            || self.special_smartcontracts.get_raw(addr.clone())?.is_some();
+        Ok(listed && !self.is_new_in_block(addr)?)
+    }
+    fn is_new_in_block(&self, addr: &AccountId) -> Result<bool> {
+        Ok(self.prev_state_accounts.get(addr)?.is_none())
     }
     fn have_unprocessed_account_dispatch_queue(&self) -> bool {
         self.result.have_unprocessed_account_dispatch_queue.load(Ordering::Relaxed)
@@ -475,6 +527,44 @@ enum MsgProcessedStatus {
     NotProcessed,
     ProcessedInThisBlock,
     ProcessedInPreviousBlock,
+}
+
+/// Where a tick or a tock stands in a masterchain block, and what its account was then.
+struct TickTockPlace {
+    is_special: bool,
+    flags: rtos_block::TickTock,
+    is_first: bool,
+    is_last: bool,
+    /// the logical time is the first one of the block
+    starts_block: bool,
+}
+
+impl TickTockPlace {
+    /// Why a tick (or a tock) must not be there, asked in the order of the reference.
+    fn refusal(&self, tock: bool) -> Option<&'static str> {
+        if !self.is_special {
+            return Some("this account is not listed as special");
+        }
+        if tock {
+            if !self.is_last {
+                return Some("this is not the last transaction of this account");
+            }
+            if !self.flags.tock {
+                return Some("this account has not enabled tock transactions");
+            }
+        } else {
+            if !self.is_first {
+                return Some("this is not the first transaction of this account");
+            }
+            if !self.starts_block {
+                return Some("it does not start right after the start of the block");
+            }
+            if !self.flags.tick {
+                return Some("this account has not enabled tick transactions");
+            }
+        }
+        None
+    }
 }
 
 impl ValidateQuery {
@@ -1046,6 +1136,10 @@ impl ValidateQuery {
             };
             // 9. extract/classify collated data
             Self::extract_collated_data_from_roots(base, collated_roots)?;
+            #[cfg(test)]
+            if PROOFS_ARE_USED.get() && !base.shard().is_masterchain() {
+                base.full_collated_data = true;
+            }
         }
         Ok(())
     }
@@ -5690,6 +5784,8 @@ impl ValidateQuery {
         let in_msg_cell = trans.in_msg_cell();
         let mut msg_metadata = None;
         let mut simple_msg_metadata = true;
+        // recover or mint
+        let mut is_special_tx = false;
         if let Some(msg) = &in_msg_opt {
             let in_msg_hash = trans.in_msg.hash();
             let in_msg = match base.in_msg_descr.get(&in_msg_hash)? {
@@ -5724,6 +5820,7 @@ impl ValidateQuery {
                     let mut emitted_lt = header.created_lt;
                     let is_special = base.is_special_in_msg(&in_msg);
                     simple_msg_metadata = is_special;
+                    is_special_tx = is_special;
                     let Some(env) = in_msg.read_in_msg_envelope()? else {
                         reject_query!(
                             "InMsg record for inbound message with hash {in_msg_hash:x} of \
@@ -5962,57 +6059,21 @@ impl ValidateQuery {
                     account_addr
                 )
             }
-            if let Some(acc_tick_tock) = account.get_tick_tock() {
-                if !info.tt.is_tock() {
-                    if !is_first {
-                        reject_query!(
-                            "transaction {} of account {:x} is a tick transaction, \
-                            but this is not the first transaction of this account",
-                            lt,
-                            account_addr
-                        )
-                    }
-                    if lt != base.info.start_lt() + 1 {
-                        reject_query!(
-                            "transaction {} of account {:x} is a tick transaction, but its logical \
-                            start time differs from block's start time {} by more than one",
-                            lt,
-                            account_addr,
-                            base.info.start_lt()
-                        )
-                    }
-                    if !acc_tick_tock.tick {
-                        reject_query!(
-                            "transaction {} of account {:x} is a tick transaction, \
-                            but this account has not enabled tick transactions",
-                            lt,
-                            account_addr
-                        )
-                    }
-                } else {
-                    if !is_last {
-                        reject_query!(
-                            "transaction {} of account {:x} is a tock transaction, \
-                            but this is not the last transaction of this account",
-                            lt,
-                            account_addr
-                        )
-                    }
-                    if !acc_tick_tock.tock {
-                        reject_query!(
-                            "transaction {} of account {:x} is a tock transaction, \
-                            but this account has not enabled tock transactions",
-                            lt,
-                            account_addr
-                        )
-                    }
-                }
-            } else {
+            let refusal = TickTockPlace {
+                is_special: base.is_special_smartcontract(account_addr)?,
+                flags: account.get_tick_tock().cloned().unwrap_or_default(),
+                is_first,
+                is_last,
+                starts_block: lt == base.info.start_lt() + 1,
+            }
+            .refusal(info.tt.is_tock());
+            if let Some(reason) = refusal {
                 reject_query!(
-                    "transaction {} of account {:x} is a tick-tock transaction, \
-                    but this account is not listed as special",
+                    "transaction {} of account {:x} is a {} transaction, but {}",
                     lt,
-                    account_addr
+                    account_addr,
+                    if info.tt.is_tock() { "tock" } else { "tick" },
+                    reason
                 )
             }
         }
@@ -6081,6 +6142,17 @@ impl ValidateQuery {
         }
         let block_version = config.block_version();
         let dict_hash_min_cells = config.size_limits_config().acc_state_cells_for_storage_dict;
+        if !is_special_tx && matches!(descr, TransactionDescr::Ordinary(_)) {
+            let is_masterchain = base.shard().is_masterchain();
+            if let Some(reason) = base.result.gas_totals.add(
+                is_masterchain && base.is_special_smartcontract(account_addr)?,
+                trans.gas_used().unwrap_or_default(),
+                base.block_limits.gas().hard_limit(),
+                config.get_gas_config(is_masterchain),
+            ) {
+                reject_query!("{reason}")
+            }
+        }
         let params = ExecuteParams {
             state_libs: libraries.inner(),
             block_unixtime: base.now(),
@@ -6089,6 +6161,8 @@ impl ValidateQuery {
             seed_block: base.extra.rand_seed().clone(),
             debug: false,
             prev_blocks_info: base.prev_blocks_info.clone(),
+            // only a masterchain account can be special
+            new_in_block: base.shard().is_masterchain() && base.is_new_in_block(account_addr)?,
             ..ExecuteParams::default()
         };
         let executor: Box<dyn TransactionExecutor> = match descr {

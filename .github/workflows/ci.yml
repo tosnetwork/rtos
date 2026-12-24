@@ -165,6 +165,8 @@ jobs:
       CARGO_BUILD_JOBS: "2"
       RUST_TEST_THREADS: "1"
       TOKIO_WORKER_THREADS: "4"
+      # No test may pass only because a number wraps around.
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
     defaults:
       run:
         working-directory: ${{ env.WORKING_DIR }}
