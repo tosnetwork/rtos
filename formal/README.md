@@ -22,6 +22,12 @@ directory ties this node to it.
   of the reference node. `executor/examples/txn_execute.rs` runs every case on this node, each step
   on its own earlier output, and must arrive at the same transactions and accounts. The field by
   field comparison of the rules and both nodes is `formal/transfer/replay.py` there.
+- `rules/receive.rs` is what a message does to the account it reaches: rent, debt, gas, the fine of a
+  failed action phase, and what goes back. `executor/src/tests/test_receive_rules.rs` draws accounts,
+  messages and prices at random, runs whole ordinary transactions of messages that fail, and compares
+  every balance, fee, debt and returned value with those rules, also one unit to either side of the
+  points where the rent and the bounce are just paid. This node puts the old balance back after a bounce where the reference takes each amount
+  off in turn; the rules prove that both are the same number. `RECEIVE_CASES` sets the size of the sample.
 
 `SOURCE` names the commit of the reference repository that `vectors/`, `rules/` and `transfer/` are copied from;
 CI compares them.
@@ -72,7 +78,11 @@ modules. Both expected assertions must fail. A compilation error fails the job.
   order "durable intent, sign, durable signature, release" is proved; here the signing coordinator's
   tests fail a write or cut the process at each boundary, and two of them were seen to fail with a
   release planted before the second write.
-- Transactions other than the 43 transfers; signatures, the virtual machine, storage and
+- Transactions other than the 43 transfers and the random failing messages of the receiving test. That
+  test takes the gas used, the fine and the size of the returned message from the node, does not
+  see how much of a value is left to buy gas after rent has eaten into it, and leaves out
+  extra currencies, special accounts, and accounts frozen or deleted for debt. It is not a proof about
+  the source of these phases. Nor are covered: signatures, the virtual machine, storage and
   networking.
 
 ### Dispatch of a single internal send

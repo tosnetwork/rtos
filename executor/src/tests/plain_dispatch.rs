@@ -355,6 +355,7 @@ fn check_outer_loop_and_rollback() {
                     Some(data),
                     &src,
                     false,
+                    true,
                 )
                 .unwrap();
             plain_send::STOP.set(None);

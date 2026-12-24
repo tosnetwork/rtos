@@ -525,6 +525,7 @@ fn call_action_phase(
             None,
             &my_addr,
             false,
+            true,
         )
         .unwrap();
     let phase = result.phase;
@@ -626,6 +627,7 @@ fn run_action_phase_with_cell(actions_cell: Cell) -> TrActionPhase {
             None,
             &my_addr,
             false,
+            true,
         )
         .unwrap()
         .phase
