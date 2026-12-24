@@ -201,7 +201,7 @@ mod periods {
             };
             let made = unsafe { MADE[asked] };
             let (BigInt::Rate(a, b, c, d), held) = made else { panic!("not a rate") };
-            assert!([a, b, c, d] == [cells, cell, bits, bit].map(|n| n as i64));
+            assert!((a, b, c, d) == (cells as i64, cell as i64, bits as i64, bit as i64));
             assert!(asked < unsafe { COUNT } && held == seconds as i128);
             total += unsafe { AMOUNT[asked] } as u128;
             asked += 1;
