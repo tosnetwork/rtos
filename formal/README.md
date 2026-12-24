@@ -178,7 +178,7 @@ covers the initial layout and all four retries, with unwinding assertions on.
   signed counters, extras, prior charges, out-of-range prices and all modes.
 * `publish` starts with one admitted action and an empty phase. It checks
   the selected schedule, request, limits and budget handoff, retry order
-  at encoding, and the result, message, balance, reserve, fees and size
+  both before reading and at encoding, and the result, message, balance, reserve, fees and size
   against independent arithmetic over the observed last reading. Each
   reading can fail, refuse with 37 or 40, or propose arbitrary u128
   amounts. Packing can fail on every attempt. A total-size refusal is 47.
@@ -190,6 +190,18 @@ covers the initial layout and all four retries, with unwinding assertions on.
   initial balance, a hard 37 with a fine and a skipped 40 with a fine.
   The reserve witness uses an arbitrary reader proposal. It makes no
   claim about reachability under the real fee calculation.
+
+The symbolic storage reader records the init and body separately even
+when both have the same reference count. Each new attempt must start
+a fresh traversal with the allowed budget. It must append each present
+part once, init first, using the correct root flag for the layout. The
+reader checks the original field values and flags before choosing its
+outcome. This includes refusals and fallback before encoding. The count
+inputs must preserve the symbolic cell count, bit count and Merkle depth
+for this traversal. Before a retry, the previous read must have requested
+packing and the encoder must have run exactly once without producing a
+root. A refusal or fallback ends the loop. Two additional witnesses require a mixed retry
+refusing before packing and a successful fifth attempt with both parts.
 
 The proof starts at `plain_send::apply` after validation. It models native
 accessors, numeric fee totals (absent and zero coincide), 120-bit Coins,
@@ -319,11 +331,13 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires six decoder edits, seven validation edits, six caller edits and three edits to
-the handler contract to fail at specific assertions. Decoder edits change
+requires six decoder edits, seven validation edits, six caller edits, five traversal edits and three edits to
+the handler contract to fail at specific assertions. Traversal edits
+retry after a refusal, exchange the two root flags one at a time, replace cells with bits or
+zero the observed depth. Decoder edits change
 the version boundary, leading-byte test, shift width, forwarding fee or
 mode on the success and error paths. Caller edits drop mode bit 2, exchange the balances, invert the
 special flag, publish the old message, count a skip twice or lose the
 deferred fine. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover eight decoder, six validation, five caller and seven publication witnesses.
+recover eight decoder, six validation, five caller and nine publication witnesses.

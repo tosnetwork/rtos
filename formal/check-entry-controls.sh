@@ -72,6 +72,23 @@ decoder = [
 ]
 
 
+traversal = [
+    ("Reading::Refused { why, fine } => End::Refused { why, fine },",
+     "Reading::Refused { why, fine } => { if index == 0 { continue; } End::Refused { why, fine } },",
+     "matches!(LAST.get(), Some(Reading::ToPack(_)))"),
+    ("append_cell(cell, init_ref)", "append_cell(cell, body_ref)",
+     "obs.init == init.map(|part| (part, i))"),
+    ("append_cell(cell, body_ref)", "append_cell(cell, init_ref)",
+     "obs.body == body.map(|part| (part, b))"),
+    ("let seen = plain_fields::counts(&stat);",
+     "let mut seen = plain_fields::counts(&stat); seen.cells = seen.bits;",
+     "seen.cells == obs.raw.cells"),
+    ("let seen = plain_fields::counts(&stat);",
+     "let mut seen = plain_fields::counts(&stat); seen.depth = 0;",
+     "seen.depth == obs.raw.depth"),
+]
+
+
 projection = [
     ("*fail_action_fine = next.reserve;", "*fail_action_fine = 0;", "reserve == held.0"),
     ("phase.fees = next.collected;", "phase.fees = 0;", "phase.fees == published.action.0"),
@@ -83,7 +100,8 @@ for harness, mutations, count, target in [
     ("decoder::send_decode", decoder, 8, source),
     ("entry::validation_entry", changes, 6, source),
     ("outer::action_tail", dispatch, 5, source),
-    ("publish", projection, 7, Path("src/handler.in")),
+    ("publish", traversal, 9, Path("../../executor/src/plain_send.rs")),
+    ("publish", projection, 9, Path("src/handler.in")),
 ]:
     original = target.read_text()
     for before, after, expected in mutations:
