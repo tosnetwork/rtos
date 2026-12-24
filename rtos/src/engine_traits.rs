@@ -1063,6 +1063,13 @@ pub trait EngineOperations: Sync + Send {
         state.verify_zerostate(id)?;
         Ok(state)
     }
+    /// Blocking, local-only storage read for the operator RPC worker.
+    fn pin_operator_state(
+        &self,
+        _id: &BlockIdExt,
+    ) -> Result<crate::shard_states_keeper::PinnedStateRoot> {
+        Err(error!("Local operator state reader unavailable"))
+    }
     async fn load_state(&self, block_id: &BlockIdExt) -> Result<Arc<ShardStateStuff>> {
         unimplemented!()
     }

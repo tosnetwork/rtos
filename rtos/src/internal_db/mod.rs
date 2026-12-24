@@ -1842,6 +1842,17 @@ impl InternalDb {
         Ok((state, lease))
     }
 
+    pub(crate) fn load_pinned_state_root<T>(
+        &self,
+        id: &BlockIdExt,
+        pin: impl FnOnce(u64) -> Result<T>,
+    ) -> Result<(Cell, T)> {
+        match &self.state_db {
+            StateDb::Dynamic(db) => db.get_pinned_local(id, pin),
+            StateDb::Archive(db) => db.get_pinned_local(id, pin),
+        }
+    }
+
     pub(crate) fn load_shard_state_for_gc_floor<T>(
         &self,
         id: &BlockIdExt,

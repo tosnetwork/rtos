@@ -26,6 +26,7 @@ use warp::{Filter, Reply};
 
 mod envelope;
 mod handlers;
+mod production;
 mod serializers;
 mod token;
 mod version;
@@ -154,6 +155,7 @@ struct Ctx {
     /// wall-clock second at which this server first saw it.
     consensus_clock: Arc<std::sync::Mutex<ConsensusClock>>,
     block_production_served: bool,
+    readiness: Arc<tokio::sync::Mutex<Option<(tokio::time::Instant, HttpAnswer)>>>,
 }
 
 #[derive(Default)]
@@ -182,6 +184,7 @@ impl Ctx {
             wallet_library,
             consensus_clock: Default::default(),
             block_production_served: false,
+            readiness: Default::default(),
         }
     }
 
@@ -319,6 +322,7 @@ impl RpcRegistry {
         let mut builder = RpcRegistryBuilder { json: HashMap::new(), order: Vec::new() };
         handlers::register(&mut builder);
         builder.add_ordered("getVersion", version::get);
+        builder.add_ordered("getBlockProduction", production::get);
         ctx.block_production_served = builder.json.contains_key("getBlockProduction");
         Self { json: Arc::new(builder.json), order: Arc::new(builder.order), ctx }
     }
@@ -406,6 +410,7 @@ fn error_kind(error: rtos_block::Error) -> (envelope::ErrorKind, String) {
 }
 
 /// One HTTP answer: status, content type and body. A 204 has no body.
+#[derive(Clone)]
 struct HttpAnswer {
     status: warp::http::StatusCode,
     content_type: &'static str,
@@ -494,6 +499,19 @@ const READYZ_THRESHOLD_SECS: u32 = 60;
 /// `GET /readyz`: ready while the last applied masterchain block is less
 /// than [`READYZ_THRESHOLD_SECS`] old; 503 otherwise or when it is unknown.
 async fn readyz(ctx: &Ctx) -> HttpAnswer {
+    let mut cache = ctx.readiness.lock().await;
+    if let Some((expires, answer)) = &*cache {
+        if tokio::time::Instant::now() < *expires {
+            return answer.clone();
+        }
+    }
+    let answer = read_readiness(ctx).await;
+    *cache =
+        Some((tokio::time::Instant::now() + std::time::Duration::from_secs(1), answer.clone()));
+    answer
+}
+
+async fn read_readiness(ctx: &Ctx) -> HttpAnswer {
     let not_ready = |error: String| {
         HttpAnswer::status_json(
             warp::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -561,7 +579,7 @@ where
     use warp::http::{Method, StatusCode};
     let exact = |name: &str| query.is_empty() && (path == name || path == format!("{name}/"));
     if method == Method::GET {
-        if exact("/healthcheck") {
+        if exact("/healthcheck") || exact("/livez") {
             return HttpAnswer {
                 status: StatusCode::OK,
                 content_type: "text/plain",
@@ -977,6 +995,8 @@ pub(crate) enum ApiError {
     /// invalid request.
     #[error("{0}")]
     RequestRefused(String),
+    #[error("{1}")]
+    Operator(envelope::ErrorKind, String),
 }
 
 /// The reference's error codes for a query that is not ready yet, timed
@@ -1008,6 +1028,7 @@ impl ApiError {
             ApiError::ContractKindUnsupported(_) => envelope::CONTRACT_KIND_UNSUPPORTED,
             ApiError::ConfigParamAbsent(_) => envelope::CONFIG_PARAM_ABSENT,
             ApiError::RequestRefused(_) => envelope::INVALID_REQUEST,
+            ApiError::Operator(kind, _) => *kind,
             ApiError::Upstream { code, .. } => match *code {
                 LITE_NOT_READY | LITE_TIMEOUT | LITE_CANCELLED => envelope::UPSTREAM_UNAVAILABLE,
                 _ => envelope::INTERNAL_ERROR,
