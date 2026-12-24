@@ -157,4 +157,23 @@ fn main() {
     copy.push_str(part(&slice, "fn remaining_data(", "pub fn shrink_by_remainder("));
     copy.push('}');
     fs::write(out.join("copy.rs"), copy).unwrap();
+
+    let mut append = format!("{bytes}\n");
+    append.push_str(part(&cell, "pub const MAX_DATA_BITS:", "pub const MAX_DATA_BYTES:"));
+    append.push_str(part(&builder, "const EXACT_CAPACITY:", "pub type SmallData"));
+    append.push_str(part(
+        builder.split_once("pub struct BuilderData").unwrap().0,
+        "trait AppendBits",
+        "#[derive(",
+    ));
+    append.push_str(part(&builder, "impl AppendBits for BuilderData", "#[derive("));
+    append.push_str("impl BuilderData {\n");
+    append.push_str(part(&operations, "pub fn bits_capacity(", "/// used number of bits"));
+    append.push_str(part(
+        &builder,
+        "pub fn append_raw(&mut self, slice: &[u8], bits: usize) -> Result<&mut Self>",
+        "pub fn checked_append_reference(",
+    ));
+    append.push('}');
+    fs::write(out.join("append.rs"), append).unwrap();
 }

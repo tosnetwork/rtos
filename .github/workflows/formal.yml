@@ -27,8 +27,8 @@ concurrency:
 jobs:
   bounded-proofs:
     runs-on: ubuntu-latest
-    # Each publication mutation must fail, and both groups must restore the proof.
-    timeout-minutes: 105
+    # Include the serial mutation runs and restored proofs after the full action suite.
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v5
 
@@ -59,9 +59,11 @@ jobs:
         run: |
           set -euo pipefail
           cargo kani -j 2 -Z stubbing --output-format=terse 2>&1 | tee "$RUNNER_TEMP/action.log"
-          grep -Fxq "Complete - 11 successfully verified harnesses, 0 failures, 11 total." "$RUNNER_TEMP/action.log"
+          grep -Fxq "Complete - 13 successfully verified harnesses, 0 failures, 13 total." "$RUNNER_TEMP/action.log"
           awk '/cover properties/ {
             if ($0 ~ /[*][*] 1 of 1 cover properties satisfied$/) excluded++
+            else if ($0 ~ /[*][*] 2 of 2 cover properties satisfied$/) short_append++
+            else if ($0 ~ /[*][*] 3 of 3 cover properties satisfied$/) append++
             else if ($0 ~ /[*][*] 9 of 9 cover properties satisfied$/) admitted++
             else if ($0 ~ /[*][*] 4 of 4 cover properties satisfied$/) completion++
             else if ($0 ~ /[*][*] 5 of 5 cover properties satisfied$/) outer++
@@ -73,7 +75,7 @@ jobs:
             else if ($0 ~ /[*][*] 12 of 12 cover properties satisfied$/) windows++
             else if ($0 ~ /[*][*] 13 of 13 cover properties satisfied$/) copies++
             else bad = 1
-          } END { exit (bad || copies != 1 || windows != 1 || wire != 1 || excluded != 1 || admitted != 1 || outer != 1 || validated != 1 || decoded != 1 || preprocessed != 1 || completion != 1 || paired != 1) }' "$RUNNER_TEMP/action.log"
+          } END { exit (bad || append != 1 || short_append != 1 || copies != 1 || windows != 1 || wire != 1 || excluded != 1 || admitted != 1 || outer != 1 || validated != 1 || decoded != 1 || preprocessed != 1 || completion != 1 || paired != 1) }' "$RUNNER_TEMP/action.log"
 
       - name: Reject incorrect validation and handoff behavior
         run: bash formal/check-entry-controls.sh

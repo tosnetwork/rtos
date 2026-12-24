@@ -17,6 +17,17 @@ from pathlib import Path
 source = Path("../../executor/src/transaction_executor.rs")
 observed = "phase.observed =="
 rejected = "phase.observed.is_none() && !phase.fallback && result == Err(code)"
+append = [
+    ("let mut x = (dst[0] as u16) >> (8 - shift);", "let mut x = 0u16;",
+     "actual == expected"),
+    ("x = (x << 8) | (dst[i + 1] as u16);", "x = (x << 7) | (dst[i + 1] as u16);",
+     "actual == expected"),
+    ("dst[i] = (x >> shift) as u8;", "dst[i] = x as u8;", "actual == expected"),
+    ("dst[full_bytes] &= mask\n                    }", "dst[full_bytes] |= 1\n                    }", "actual == expected"),
+    ("self.push(&[x as u8], bits);", "self.push(&[0u8], bits);", "actual == expected"),
+    ("self.push(&slice[..full_bytes], full_bytes * 8 + bits)",
+     "self.push(&slice[..full_bytes], full_bytes * 8)", "b.length_in_bits == size"),
+]
 copy_slice = [
     ("smallvec::SmallVec::from_slice(&cell.data()[start..]),",
      "smallvec::SmallVec::from_slice(cell.data()),", "bit == expected"),
@@ -204,6 +215,7 @@ projection = [
 
 
 for harness, mutations, count, target in [
+    ("append::short_append", append, 2, Path("../../block/src/cell/builder.rs")),
     ("copy::send_copy", copy_slice, 13, Path("../../block/src/cell/slice.rs")),
     ("copy::send_copy", copy_builder, 13, Path("../../block/src/cell/builder.rs")),
     ("windows::send_windows", windows, 12, Path("../../block/src/cell/slice.rs")),
