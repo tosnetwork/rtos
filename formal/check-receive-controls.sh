@@ -137,6 +137,14 @@ CONTROLS = [
         "        let fee = phase.total_action_fees();\n"
         "        log::debug!(target: \"executor\", \"Total action fees",
         "a_success_that_could_not",
+        "phase.fees.0 ==",
+    ),
+    (
+        "the fees of the actions are not collected",
+        PHASES,
+        "        tr.add_fee_coins(&fee)?;\n\n        // Reset result_arg",
+        "        // Reset result_arg",
+        "a_success_that_could_not",
         "end.fees",
     ),
     (
@@ -177,7 +185,7 @@ CONTROLS = [
         "            phase.action_fine += fail_action_fine;\n            if self",
         "            if self",
         "a_state_too_large_and_no_bounce",
-        "end.",
+        "phase.action_fine.0 ==",
     ),
     (
         "an account that asks for its deletion stays",
