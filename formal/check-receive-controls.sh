@@ -467,8 +467,8 @@ CONTROLS = [
     (
         "a prefix of nothing is frozen with the state",
         PHASES,
-        "if state.fixed_prefix_length().is_some_and(|n| n.as_u32() == 0)",
-        "if state.fixed_prefix_length().is_some_and(|n| n.as_u32() == 1)",
+        "pub(crate) fn normalize_account_state_options(account: &mut Account) {\n    if let Some(state) = account.state_init_mut() {\n        if state.fixed_prefix_length().is_some_and(|n| n.as_u32() == 0)",
+        "pub(crate) fn normalize_account_state_options(account: &mut Account) {\n    if let Some(state) = account.state_init_mut() {\n        if state.fixed_prefix_length().is_some_and(|n| n.as_u32() == 1)",
         "an_account_that_froze",
         "whether it has a prefix",
     ),
