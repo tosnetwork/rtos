@@ -138,7 +138,7 @@ turns the result into an amount, is read and not proved.
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants fifteen errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants sixteen errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and

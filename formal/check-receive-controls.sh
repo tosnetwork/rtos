@@ -103,7 +103,7 @@ CONTROLS = [
         "Some(next) => now.min(next.utime_since),",
         "Some(_) => now,",
         "every_second_is_charged_at_the_price_in_force",
-        "MADE[asked] == (rate, seconds as i128)",
+        "held == seconds as i128",
     ),
     (
         "a period is free when the next one has its price",
@@ -113,7 +113,16 @@ CONTROLS = [
         "            && n.cell_price_ps == period.cell_price_ps);\n"
         "        if upto < valid_until && !same {",
         "every_second_is_charged_at_the_price_in_force",
-        "MADE[asked] == (rate, seconds as i128)",
+        "held == seconds as i128",
+    ),
+    (
+        "a later period is free when its cells cost nothing",
+        PRICES,
+        "        if upto < valid_until {",
+        "        let of_cells = BigInt::from(cells as i64) * BigInt::from(period.cell_price_ps as i64);\n"
+        "        if upto < valid_until && !(index > 0 && of_cells == BigInt::default()) {",
+        "every_second_is_charged_at_the_price_in_force",
+        "a product is used as a number",
     ),
     (
         "an account that never paid owes from the start",
@@ -121,7 +130,7 @@ CONTROLS = [
         "now <= last_paid || last_paid == 0 || is_special",
         "now <= last_paid || is_special",
         "every_second_is_charged_at_the_price_in_force",
-        "MADE[asked] == (rate, seconds as i128)",
+        "asked == unsafe { COUNT }",
     ),
     (
         "two prices with one start are taken",

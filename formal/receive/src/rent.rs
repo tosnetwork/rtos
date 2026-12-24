@@ -51,7 +51,8 @@ mod periods {
     use std::ops::{Add, AddAssign, Mul, Shr};
 
     /// A number that remembers how it was made, up to what one price comes to.
-    #[derive(Clone, Copy, PartialEq)]
+    /// Whatever asks for the value of a product fails.
+    #[derive(Clone, Copy)]
     enum BigInt {
         Number(i128),
         Product(i64, i64),
@@ -60,7 +61,7 @@ mod periods {
     }
     /// The products in the order in which the node asks for them: of what each
     /// is made, and what it comes to.
-    static mut MADE: [(BigInt, i128); PRICES] = [(BigInt::Number(0), 0); PRICES];
+    static mut MADE: [(BigInt, i128); PRICES] = [(BigInt::Rate(0, 0, 0, 0), 0); PRICES];
     static mut AMOUNT: [i128; PRICES] = [0; PRICES];
     static mut COUNT: usize = 0;
 
@@ -70,6 +71,11 @@ mod periods {
                 Self::Number(n) => n,
                 _ => panic!("a product is used as a number"),
             }
+        }
+    }
+    impl PartialEq for BigInt {
+        fn eq(&self, to: &Self) -> bool {
+            self.number() == to.number()
         }
     }
     impl Default for BigInt {
@@ -193,11 +199,11 @@ mod periods {
             } else {
                 (price.bit_price_ps, price.cell_price_ps)
             };
-            let rate = BigInt::Rate(cells as i64, cell as i64, bits as i64, bit as i64);
-            unsafe {
-                assert!(asked < COUNT && MADE[asked] == (rate, seconds as i128));
-                total += AMOUNT[asked] as u128;
-            }
+            let made = unsafe { MADE[asked] };
+            let (BigInt::Rate(a, b, c, d), held) = made else { panic!("not a rate") };
+            assert!([a, b, c, d] == [cells, cell, bits, bit].map(|n| n as i64));
+            assert!(asked < unsafe { COUNT } && held == seconds as i128);
+            total += unsafe { AMOUNT[asked] } as u128;
             asked += 1;
         }
         assert!(asked == unsafe { COUNT });
