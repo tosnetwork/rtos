@@ -2078,17 +2078,13 @@ impl SessionStartupRecoveryProcessor {
             return;
         };
 
-        // Determine the parent/base candidate for `first_non_finalized`.
-        //
-        // On masterchain, empty candidates are not persisted as finalizedBlock records, so the
-        // immediately preceding slot may be missing from `received_candidates` after bootstrap.
-        // Fall back to the latest notarized candidate <= parent_slot from simplex_state.
-        let from_book = backend
-            .candidate_book()
-            .iter_received()
-            .find(|(id, _)| id.slot == parent_slot)
-            .map(|(id, _)| CandidateParentInfo { slot: id.slot, hash: id.hash.clone() });
-        let parent_info = from_book
+        // The parent is the finalized candidate of that slot. The candidates on disk do
+        // not tell which one it is: a leader can make many for one slot.
+        // Without it, fall back to the latest notarized candidate <= parent_slot.
+        let parent_info = backend
+            .simplex_state()
+            .get_last_finalized_candidate()
+            .filter(|last| last.slot == parent_slot)
             .or_else(|| backend.simplex_state().get_latest_notarized_candidate_up_to(parent_slot));
 
         match parent_info {

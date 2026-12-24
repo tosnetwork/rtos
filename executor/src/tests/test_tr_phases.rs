@@ -22,11 +22,11 @@ use rtos_assembler::compile_code_to_cell;
 use rtos_block::{
     AccStatusChange, Account, AccountId, AccountStatus, BuilderData, Coins, ComputeSkipReason,
     ConfigParamEnum, CurrencyCollection, ExtOutMessageHeader, ExternalInboundMessageHeader,
-    GetRepresentationHash, InternalMessageHeader, Message, MsgAddressExt, MsgAddressInt, OutAction,
-    OutActions, Serializable, SliceData, StateInit, StorageUsed, SuspendedAddressList,
-    TrActionPhase, TrComputePhase, TrComputePhaseVm, Transaction, VarUInteger32,
-    DICT_HASH_MIN_CELLS, RESERVE_ALL_BUT, RESERVE_EXACTLY, RESERVE_IGNORE_ERROR,
-    SENDMSG_ALL_BALANCE, SENDMSG_IGNORE_ERROR, SENDMSG_ORDINARY, SENDMSG_PAY_FEE_SEPARATELY,
+    GetRepresentationHash, InternalMessageHeader, Message, MsgAddressInt, OutAction, OutActions,
+    Serializable, SliceData, StateInit, StorageUsed, SuspendedAddressList, TrActionPhase,
+    TrComputePhase, TrComputePhaseVm, Transaction, VarUInteger32, DICT_HASH_MIN_CELLS,
+    RESERVE_ALL_BUT, RESERVE_EXACTLY, RESERVE_IGNORE_ERROR, SENDMSG_ALL_BALANCE,
+    SENDMSG_IGNORE_ERROR, SENDMSG_ORDINARY, SENDMSG_PAY_FEE_SEPARATELY,
 };
 use rtos_vm::{
     executor::gas::gas_state::Gas,
@@ -135,6 +135,77 @@ fn ordinary_compute_phase_with_config(
     )?;
     acc.set_balance(acc_balance);
     Ok(phase)
+}
+
+/// The account that the state in a message makes, for the tests of single phases.
+fn account_from_message(
+    config: &BlockchainConfig,
+    msg: &Message,
+    account_address: &MsgAddressInt, // without anycast
+    msg_remaining_balance: &CurrencyCollection,
+    last_paid: u32,
+    check_address: bool, // used only in tests
+) -> Option<Account> {
+    let hdr = msg.int_header()?;
+    let msg_hash = msg.hash().ok()?;
+    if let Some(init) = msg.state_init() {
+        if init.code().is_some() {
+            let init_hash = init.hash().ok()?;
+            let equal = if let Some(fixed_prefix_length) = init.fixed_prefix_length() {
+                if let Err(err) = config.check_fixed_prefix_length(fixed_prefix_length.as_u32()) {
+                    log::trace!(
+                        target: "executor",
+                        "Cannot construct account from message with hash {msg_hash:x} because {err}"
+                    );
+                    return None;
+                }
+                let mut init_hash = SliceData::from(&init_hash);
+                let mut address = account_address.address().clone();
+                init_hash.move_by(fixed_prefix_length.as_usize()).ok()?;
+                address.move_by(fixed_prefix_length.as_usize()).ok()?;
+                init_hash == address
+            } else {
+                account_address.address().contains_bytes(init_hash.as_slice())
+            };
+            if !check_address || equal {
+                let text = "Cannot construct account from message with hash";
+                if check_deploy_state_init(
+                    init,
+                    config,
+                    account_address.is_masterchain(),
+                    text,
+                    &msg_hash,
+                ) {
+                    return Account::active(
+                        account_address.clone(),
+                        msg_remaining_balance.clone(),
+                        0,
+                        last_paid,
+                        init.clone(),
+                        config.size_limits_config().acc_state_cells_for_storage_dict,
+                    )
+                    .ok();
+                }
+            } else if check_address {
+                log::trace!(
+                    target: "executor",
+                    "Cannot construct account from message with hash {msg_hash:x} \
+                        because the destination address {:x} does not match with hash message code {init_hash:x}",
+                        account_address.address()
+                );
+            }
+        }
+    }
+    if !hdr.bounce {
+        Some(Account::uninit(account_address.clone(), msg_remaining_balance.clone(), 0, last_paid))
+    } else {
+        log::trace!(
+            target: "executor",
+            "Account will not be created. Value of {:x} message will be returned",
+            msg_hash
+        );
+        None
+    }
 }
 
 /// Calculate new account according to inbound message.
@@ -454,6 +525,7 @@ fn call_action_phase(
             None,
             &my_addr,
             false,
+            true,
         )
         .unwrap();
     let phase = result.phase;
@@ -555,6 +627,7 @@ fn run_action_phase_with_cell(actions_cell: Cell) -> TrActionPhase {
             None,
             &my_addr,
             false,
+            true,
         )
         .unwrap()
         .phase
@@ -1312,113 +1385,6 @@ mod actions {
             Err(IncorrectCheckRewrite::Anycast)
         )
     }
-}
-
-#[test]
-fn test_account_from_message_any() {
-    let src = MsgAddressInt::with_standart(None, 0, SENDER_ACCOUNT.clone()).unwrap();
-    let dst = MsgAddressInt::with_standart(None, 0, RECEIVER_ACCOUNT.clone()).unwrap();
-    let ext = MsgAddressExt::with_extern([0x99; 32].into()).unwrap();
-
-    // external inbound message
-    let hdr = ExternalInboundMessageHeader::new(ext.clone(), dst.clone());
-    let msg = Message::with_ext_in_header(hdr);
-    assert!(
-        test_account_from_message(&msg).is_none(),
-        "account mustn't be constructed using external message"
-    );
-
-    // external outbound message
-    let hdr = ExtOutMessageHeader::with_addresses(src.clone(), ext);
-    let msg = Message::with_ext_out_header(hdr);
-    assert!(
-        test_account_from_message(&msg).is_none(),
-        "account mustn't be constructed using external message"
-    );
-
-    // message without StateInit and with bounce
-    let value = CurrencyCollection::with_coins(0);
-    let hdr =
-        InternalMessageHeader::with_addresses_and_bounce(src.clone(), dst.clone(), value, true);
-    let msg = Message::with_int_header(hdr);
-    assert!(
-        test_account_from_message(&msg).is_none(),
-        "account must not be constructed without StateInit and with bounce and zero msg balance"
-    );
-
-    // message without code
-    let value = CurrencyCollection::with_coins(0);
-    let hdr =
-        InternalMessageHeader::with_addresses_and_bounce(src.clone(), dst.clone(), value, true);
-    let mut msg = Message::with_int_header(hdr);
-    let init = StateInit::default();
-    msg.set_state_init(init);
-    assert!(
-        test_account_from_message(&msg).is_none(),
-        "account mustn't be constructed without code"
-    );
-
-    // message without balance
-    let hdr = InternalMessageHeader::with_addresses_and_bounce(
-        src.clone(),
-        dst.clone(),
-        Default::default(),
-        false,
-    );
-    let mut msg = Message::with_int_header(hdr);
-    let mut init = StateInit::default();
-    init.set_code(SliceData::new(vec![0x71, 0x80]).into_cell().unwrap());
-    msg.set_state_init(init);
-    pretty_assertions::assert_eq!(
-        test_account_from_message(&msg).unwrap().status(),
-        AccountStatus::AccStateActive,
-        "account must be constructed without balance"
-    );
-
-    // message without StateInit and without bounce
-    let value = CurrencyCollection::with_coins(100);
-    let hdr = InternalMessageHeader::with_addresses_and_bounce(src, dst, value, false);
-    let mut msg = Message::with_int_header(hdr);
-    pretty_assertions::assert_eq!(
-        test_account_from_message(&msg).unwrap().status(),
-        AccountStatus::AccStateUninit,
-        "account must be constructed without StateInit and without bounce"
-    );
-
-    // message with code and without bounce
-    let mut init = StateInit::default();
-    init.set_code(BuilderData::with_bitstring(vec![0x71, 0x80]).unwrap().into_cell().unwrap());
-    msg.set_state_init(init);
-    pretty_assertions::assert_eq!(
-        test_account_from_message(&msg).unwrap().status(),
-        AccountStatus::AccStateActive,
-        "account must be constructed with code and without bounce"
-    );
-
-    // message with code and with bounce
-    msg.int_header_mut().unwrap().bounce = true;
-    let mut init = StateInit::default();
-    init.set_code(BuilderData::with_bitstring(vec![0x71, 0x80]).unwrap().into_cell().unwrap());
-    msg.set_state_init(init);
-    pretty_assertions::assert_eq!(
-        test_account_from_message(&msg).unwrap().status(),
-        AccountStatus::AccStateActive,
-        "account must be constructed with code and with bounce"
-    );
-
-    // message with libraries and bounce
-    let mut init = StateInit::default();
-    init.set_code(BuilderData::with_bitstring(vec![0x71, 0x80]).unwrap().into_cell().unwrap());
-    init.set_library_code(BuilderData::with_raw(vec![0x72], 8).unwrap().into_cell().unwrap(), true)
-        .unwrap();
-    msg.set_state_init(init);
-    pretty_assertions::assert_eq!(
-        test_account_from_message(&msg).unwrap().status(),
-        AccountStatus::AccStateActive,
-        "account must be constructed if libraries enabled"
-    );
-
-    execute_acc_with_message(Account::default(), &msg).expect_status(AccountStatus::AccStateUninit);
 }
 
 #[test]

@@ -524,6 +524,51 @@ impl CollatorTestBundle {
         })
     }
 
+    /// Goes on to the first block of `shard`, whose zerostate this bundle has, after the
+    /// masterchain block `last_mc`, with these external messages.
+    #[cfg(test)]
+    pub(crate) fn go_on_to_shard(
+        &mut self,
+        shard: &ShardIdent,
+        last_mc: BlockIdExt,
+        mc_state: ShardStateUnsplit,
+        external_messages: Vec<Message>,
+    ) -> Result<()> {
+        let zerostate = self
+            .states
+            .keys()
+            .find(|id| id.shard() == shard)
+            .cloned()
+            .ok_or_else(|| error!("no zerostate of {shard}"))?;
+        self.index.now = mc_state.gen_time() + 1;
+        let mc_state = ShardStateStuff::from_state(
+            last_mc.clone(),
+            mc_state,
+            #[cfg(feature = "telemetry")]
+            &self.telemetry,
+            &self.allocated,
+        )?;
+        self.states.insert(last_mc.clone(), mc_state);
+        self.index.mc_states.push(last_mc.clone());
+        self.index.last_mc_state = last_mc;
+        self.index.id = zerostate.clone();
+        self.index.id.seq_no += 1;
+        self.index.prev_blocks = vec![zerostate];
+        self.external_messages = external_messages
+            .into_iter()
+            .map(|message| {
+                let id = message.serialize()?.repr_hash().clone();
+                Ok((Arc::new(message), id))
+            })
+            .collect::<Result<_>>()?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn set_max_collate_threads(&mut self, threads: u32) {
+        self.collator_config.max_collate_threads = threads;
+    }
+
     // returns ethalon block or desrialize it from candidate if present
     pub fn ethalon_block(&self) -> Result<Option<BlockStuff>> {
         if self.index.contains_ethalon {

@@ -37,7 +37,8 @@ fn cell(tag: Option<u32>, bits: &[(u64, usize)], refs: &[Cell]) -> Cell {
     }
     for &(value, width) in bits {
         for bit in (0..width).rev() {
-            b.append_bit_bool((value >> bit) & 1 == 1).unwrap();
+            // A field of more than 64 bits repeats the number, as in the recorded cases.
+            b.append_bit_bool(value.wrapping_shr(bit as u32) & 1 == 1).unwrap();
         }
     }
     for r in refs {
