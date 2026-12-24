@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-inputs=(formal/action ':(glob)executor/src/*.rs' block/src/{lib,out_actions,types,cell/slice,cell/builder,cell/builder_operations,cell/mod}.rs)
+inputs=(formal/action ':(glob)executor/src/*.rs' block/src/{lib,messages,out_actions,types,cell/slice,cell/builder,cell/builder_operations,cell/mod}.rs)
 git diff --quiet HEAD -- "${inputs[@]}"
 git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
 cd "$tmp/formal/action"
@@ -53,6 +53,36 @@ if result.returncode or "test storage::concrete_storage ... ok" not in result.st
     raise RuntimeError(result.stdout)
 print("Restored storage", flush=True)
 
+
+layout = [
+    ("header_bits + state_bits + body_bits <= MAX_DATA_BITS",
+     "header_bits + state_bits + body_bits < MAX_DATA_BITS",
+     "(x, y) == (br, ir)"),
+    ("header_refs + state_refs + body_refs <= MAX_REFERENCES_COUNT",
+     "header_refs + state_refs + body_refs < MAX_REFERENCES_COUNT",
+     "(x, y) == (br, ir)"),
+    ("header_refs + body_refs < MAX_REFERENCES_COUNT",
+     "header_refs + body_refs <= MAX_REFERENCES_COUNT",
+     "got.is_ok() == success"),
+    ("header_refs + state_refs < MAX_REFERENCES_COUNT",
+     "header_refs + state_refs <= MAX_REFERENCES_COUNT",
+     "got.is_ok() == success"),
+    ("(body_to_ref, init_to_ref)\n            } else if header_bits",
+     "(init_to_ref, body_to_ref)\n            } else if header_bits",
+     "(x, y) == (br, ir)"),
+    ("append_bit_zero()?; //either bit  x:X", "append_bit_one()?; //either bit  x:X",
+     "out.trace == trace"),
+    ("if !init_to_ref {", "if init_to_ref {",
+     "out.trace == trace"),
+    ("builder.append_builder(&init_builder)?;", "let _ = init_builder;",
+     "out.trace == trace"),
+    ("builder.checked_append_reference(body.clone().into_cell()?)?;", "let _ = body;",
+     "out.part.bits == bits && out.part.refs == refs"),
+    ("Ok((builder, body_to_ref, init_to_ref))", "Ok((builder, init_to_ref, body_to_ref))",
+     "(x, y) == (br, ir)"),
+    ("header_bits += 1;", "header_bits += 0;",
+     "got.is_ok() == success"),
+]
 
 image = [
     ("self.0 |= rhs.0;", "self.0 = rhs.0;", "buf[0] as usize == 32 * mask as usize + count"),
@@ -301,6 +331,7 @@ projection = [
 
 
 for harness, mutations, count, target in [
+    ("layout::send_layout", layout, 19, Path("../../block/src/messages.rs")),
     ("image::short_image", image, 2, Path("../../block/src/cell/mod.rs")),
     ("image::short_image", finalize, 2, Path("../../block/src/cell/builder.rs")),
     ("rebuild::send_rebuild", rebuild, 14, source),
@@ -323,10 +354,15 @@ for harness, mutations, count, target in [
     ("publish", projection, 9, Path("src/handler.in")),
 ]:
     original = target.read_text()
+    start, stop = 0, len(original)
+    if harness == "layout::send_layout":
+        start = original.index("pub fn serialize_with_params(")
+        stop = original.index("pub fn normalize_external_inbound(", start)
+    section = original[start:stop]
     for before, after, expected in mutations:
-        if original.count(before) != 1:
+        if section.count(before) != 1:
             raise ValueError(before)
-        target.write_text(original.replace(before, after))
+        target.write_text(original[:start] + section.replace(before, after) + original[stop:])
         run = verify(harness)
         lines = run.stdout.splitlines()
         if (run.returncode != 1

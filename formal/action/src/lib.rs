@@ -593,6 +593,7 @@ mod copy;
 mod decoder;
 mod entry;
 mod image;
+mod layout;
 mod outer;
 mod rebuild;
 mod storage;
