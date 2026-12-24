@@ -595,5 +595,6 @@ mod entry;
 mod image;
 mod outer;
 mod rebuild;
+mod storage;
 mod windows;
 mod wire;
