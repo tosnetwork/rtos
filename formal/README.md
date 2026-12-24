@@ -114,7 +114,8 @@ proofs run this text for every balance, value, accrued rent, debt, gas charge an
 long as balance and value together, and rent and debt together, stay within 120 bits, for every price
 of the bounce of 64 bits and every first part up to it. There is one proof for each way a message can
 fail (there is nothing to run, the contract fails, its action phase fails and returns the message or
-keeps it), each with and without the bounce flag. They hold the rent collected and owed, the credit,
+keeps it, its state is above the limits after its actions) and one for success, each with and without the
+bounce flag. The end of `action_phase`, from where no action is left, is the text of the node too. They hold the rent collected and owed, the credit,
 the funds and the value the contract sees, the final balance, all fees and the returned message to
 the printed rules, and also whether the account is frozen or deleted for its debt, for every limit
 of its chain, with a contract or without one, and with extra currencies in its balance or none. That these conserve money is a theorem of the reference repository.
@@ -139,13 +140,14 @@ turns the result into an amount, is read and not proved.
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants twenty-two errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants thirty-two errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
 the action phase up to where it books its fine. The amount type has to refuse what the one in
-`block/src/types.rs` refuses. Not covered: a message whose contract succeeds, extra currencies
-in a message, special accounts, external messages, an account that does not exist yet, how the limits are read from the configuration, what is written back of an account that was frozen or deleted, protocol versions other than 17,
+`block/src/types.rs` refuses. Assumed of a success: its actions took from the balance what they sent and paid, and only a send of
+all that there is asks for a deletion. Whether a state is above its limits is an input. Not covered: what each action does, the index of an action that is told with a failure, extra currencies
+in a message, special accounts, external messages, an account that does not exist yet, how the limits are read from the configuration, what is written back of an account that was frozen or deleted, which options `normalize_account_state_options` leaves out before a freeze (only that it runs first), what the compute phase does with the flag of a changed account (only that a flag of that name is given to it), which code and data are set (only that the new ones are, or are not when the state is too large), the list of changed cells that is kept for the update of the account, protocol versions other than 17,
 that the value is put back to what it was before the actions when one of them fails, and the size and
 body of the returned message, so also that `bounce_phase` asks for the price of that size.
 
@@ -174,7 +176,7 @@ and their receivers are correct. The tests exercise writeback, retries
 and fallback before commit. They do not prove these for arbitrary cells.
 
 The additional StateInit cases share a cell between code, data and body
-references. They reach the fourth and fifth layouts under all four modes
+references. They reach the second and third layouts under all four modes
 and force the trial encoder to refuse every layout before fallback. The
 latter is an injected condition, without claiming that every layout can
 fail for a well-formed message.
@@ -184,7 +186,9 @@ fail for a well-formed message.
 Run `cd formal/action && cargo kani -j 2 -Z stubbing --output-format=terse`
 with Kani 0.68.0. The isolated crate imports the production `plain_send`,
 `plain_fields`, `send_adapter` and `settlement` modules by path. Unwind 7
-covers the initial layout and all four retries, with unwinding assertions on.
+covers the initial layout and both retries, with unwinding assertions on. The order of
+the layouts is stated as in the reference node: a state of two references or more moves
+first, then the body, and nothing else.
 
 * `abstain` checks that an excluded v17 internal send returns None before
   asking for a budget, with every modeled field unchanged. Inputs include
@@ -196,7 +200,7 @@ covers the initial layout and all four retries, with unwinding assertions on.
   reading can fail, refuse with 37 or 40, or propose arbitrary u128
   amounts. Packing can fail on every attempt. A total-size refusal is 47.
   A skipped refusal returns 1 with its fine. None preserves all fields.
-  CI requires witnesses for fifth-attempt success, exhaustion, skip,
+  CI requires witnesses for third-attempt success, exhaustion, skip,
   total-size refusal and an excluded send with a negative counter.
   Three additional witnesses exercise the caller contract. They require
   a sent message with positive debit and fee and a reserve above the
@@ -213,8 +217,8 @@ outcome. This includes refusals and fallback before encoding. The count
 inputs must preserve the symbolic cell count, bit count and Merkle depth
 for this traversal. Before a retry, the previous read must have requested
 packing and the encoder must have run exactly once without producing a
-root. A refusal or fallback ends the loop. Two additional witnesses require a mixed retry
-refusing before packing and a successful fifth attempt with both parts.
+root. A refusal or fallback ends the loop. Two additional witnesses require a retry
+with the state moved refusing before packing and a successful third attempt with both parts.
 
 The proof starts at `plain_send::apply` after validation. It models native
 accessors, numeric fee totals (absent and zero coincide), 120-bit Coins,
@@ -589,6 +593,9 @@ the tag, mode, message reference, address and currency reads and length
 nibbles are available. Its byte budget models truncation within the two
 payloads. The builder records field order and tokens. The standard decoder,
 cell operations, serialization and parsing of other fields remain trusted.
+`with_refusals_that_decode` is the identity here: the model has no kind of source and no width
+of an amount, so an external source and an amount with leading zeros are assumed away.
+Transactions fixed against the reference node cover both.
 The caller uses the same extracted decoder over a subset of these
 inputs. The independent send_decode harness assumes that final message
 construction succeeds when the fields are complete.
@@ -804,7 +811,7 @@ messages and the implementation of the fallback path.
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
 requires eleven extra currency edits, thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seventeen validation
 edits, six preprocessing
-edits, five decode failure edits, two decoder adapter edits, six caller edits,
+edits, six decode failure edits, three edits to the order of layouts, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
 the handler contract to fail at specific assertions. The extra currency edits change root handling, visit arithmetic, leaf aggregation, strict encoding or exact consumption. Destination edits change the allowed lengths,
 step alignment, workchain admission, anycast rejection, signed range,
@@ -835,7 +842,8 @@ the version boundary, leading-byte test, shift width, forwarding fee or
 mode on the success and error paths. Preprocessing edits change the inbound prefix, trailing data,
 visit budget, version gate, bounce decision and required mode bits. Decode failure edits swap envelope paths, skip the error,
 misclassify it as insufficient funds,
-force bounce or clear the account balance. Adapter edits force an
+force or drop the bounce that was asked for, or clear the account balance. Layout order
+edits move the state too early, try the wrong layout or keep a large state inside. Adapter edits force an
 internal envelope or a zero fee length. Caller edits drop mode bit 2,
 exchange the balances, invert the
 special flag, publish the old message, count a skip twice or lose the

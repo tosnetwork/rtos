@@ -10,7 +10,15 @@ mod plain_send;
 mod send_adapter;
 #[path = "../../../executor/src/settlement.rs"]
 mod settlement;
+mod layouts {
+    use super::{Message, Part as Cell};
+    include!(concat!(env!("OUT_DIR"), "/layouts.rs"));
+    pub(super) fn of(msg: &Message, init: Option<&Cell>) -> Vec<(bool, bool)> {
+        message_layouts(msg, init)
+    }
+}
 use kani::any;
+use layouts::of as message_layouts;
 use settlement::{Amounts, Limits, Prices, Reading, Reason, Request, Seen};
 use std::cell::Cell;
 
@@ -194,17 +202,9 @@ impl Message {
         b: Option<bool>,
         i: Option<bool>,
     ) -> Result<(Root, (), ()), ()> {
-        // Rank the retry layouts by the independent Cartesian product of
-        // allowed body and init choices. Body changes first.
-        let (body, init, initial) = LAYOUTS.get().unwrap();
         let k = TRIES.get();
-        if k == 1 {
-            assert!(b == Some(initial.0.unwrap_or(false)) && i == Some(initial.1.unwrap_or(false)));
-        } else {
-            let j = k - 2;
-            assert!(b == Some(!body || j % 2 == 1));
-            assert!(i == Some(!init || j >= 1 + u8::from(body)));
-        }
+        let (body, init) = reference_layout(k - 1).unwrap();
+        assert!(b == Some(body) && i == Some(init));
         let Some(Reading::ToPack(amounts)) = LAST.get() else { panic!("unexpected pack") };
         assert!(self.header.value.coins.0 == amounts.net && self.header.fwd_fee.0 == amounts.rest);
         assert!(ENCODED.get() < k);
@@ -264,7 +264,7 @@ type Layout = (Option<bool>, Option<bool>);
 thread_local! {
     static PARTS: Cell<(Option<Part>, Option<Part>)> = const { Cell::new((None, None)) };
     static OBSERVED: Cell<Option<Observation>> = const { Cell::new(None) };
-    static LAYOUTS: Cell<Option<(bool, bool, Layout)>> = const { Cell::new(None) };
+    static PARAMS: Cell<Option<Layout>> = const { Cell::new(None) };
     static ENCODED: Cell<u8> = const { Cell::new(0) };
     static BUDGET: Cell<Option<u64>> = const { Cell::new(None) };
     static QUOTE: Cell<Option<(Prices, Request)>> = const { Cell::new(None) };
@@ -280,11 +280,29 @@ fn budget(p: &Prices, r: &Request) -> u64 {
     BUDGET.set(Some(count));
     count
 }
+/// Whether the state is in the cell of the message and has two references or more.
+fn large_init() -> bool {
+    let inline = !PARAMS.get().unwrap().1.unwrap_or(false);
+    inline && PARTS.get().0.is_some_and(|cell| cell.0 >= 2)
+}
+/// Whether body and state have cells of their own in each attempt of the reference node:
+/// as given; then with a large state moved, if there is one; then with any body moved too.
+fn reference_layout(attempt: u8) -> Option<(bool, bool)> {
+    let (_, body) = PARTS.get();
+    let params = PARAMS.get().unwrap();
+    let (b, i) = (params.0.unwrap_or(false), params.1.unwrap_or(false));
+    match (attempt, large_init()) {
+        (0, _) => Some((b, i)),
+        (1, true) => Some((b, true)),
+        (1, false) => Some((b || body.is_some(), i)),
+        (2, true) => Some((b || body.is_some(), true)),
+        _ => None,
+    }
+}
 // Rank every read, including attempts that stop before encoding.
 fn check_traversal(seen: &Seen) {
     let obs = OBSERVED.take().unwrap();
     let (init, body) = PARTS.get();
-    let (_, _, params) = LAYOUTS.get().unwrap();
     let rank = TRIES.get();
     // Only a failed encode can advance to the next admissible layout.
     // Check the previous read before replacing LAST.
@@ -293,17 +311,7 @@ fn check_traversal(seen: &Seen) {
         assert!(ENCODED.get() == rank);
         assert!(ROOT.get().is_none());
     }
-    let (b, i) = if rank == 0 {
-        (params.0.unwrap_or(false), params.1.unwrap_or(false))
-    } else {
-        let inline_body = body.is_none_or(|cell| cell.0 < 2);
-        let inline_init = init.is_none_or(|cell| cell.0 < 2);
-        let index = rank - 1;
-        let width = if inline_body { 2 } else { 1 };
-        let height = if inline_init { 2 } else { 1 };
-        assert!(index < width * height);
-        (!inline_body || index % width != 0, !inline_init || index / width != 0)
-    };
+    let (b, i) = reference_layout(rank).unwrap();
     assert!(obs.init == init.map(|part| (part, i)));
     assert!(obs.body == body.map(|part| (part, b)));
     assert!(seen.cells == obs.raw.cells);
@@ -392,11 +400,9 @@ fn publish() {
             && cfg.max_msg_cells <= 8192
             && cfg.max_msg_bits <= 1 << 21,
     );
-    let body = original.body.is_none_or(|x| x.0 < 2);
-    let init = original.init.is_none_or(|x| x.0 < 2);
     PARTS.set((original.init, original.body));
-    LAYOUTS.set(Some((body, init, original.params)));
-    let count = 1 + (1 + u8::from(body)) * (1 + u8::from(init));
+    PARAMS.set(Some(original.params));
+    let count = 2 + u8::from(large_init());
     let funds = CurrencyCollection::from_coins(coin());
     let start = TrActionPhase { tot_actions: 1, ..Default::default() };
     let (mut phase, mut msg, mut balance, mut held) = (start, original, funds, Coins(0));
@@ -497,23 +503,25 @@ fn publish() {
     assert!(balance == remaining);
     kani::cover!(
         tries == 2
-            && !body
-            && init
-            && original.init.is_some()
+            && large_init()
+            && original.body.is_some()
             && matches!(LAST.get(), Some(Reading::Refused { .. })),
-        "mixed retry refuses before packing"
+        "a retry with the state moved refuses before packing"
     );
     kani::cover!(
-        tries == 5
+        tries == 3
             && original.init.is_some()
             && original.body.is_some()
             && matches!(result, Some(Ok(_))),
         "both parts on final retry"
     );
-    kani::cover!(tries == 5 && matches!(result, Some(Ok(_))), "last layout sent");
+    kani::cover!(
+        count == 2 && tries == 2 && original.init.is_some() && matches!(result, Some(Ok(_))),
+        "a small state stays"
+    );
     kani::cover!(matches!(result, Some(Err(1))), "skip");
     kani::cover!(matches!(result, Some(Err(47))), "total exceeded");
-    kani::cover!(ENCODED.get() == 5 && ROOT.get().is_none() && result.is_none(), "fallback");
+    kani::cover!(ENCODED.get() == 3 && ROOT.get().is_none() && result.is_none(), "fallback");
 }
 
 fn unexpected_budget(_: &Prices, _: &Request) -> u64 {
