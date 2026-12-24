@@ -701,6 +701,34 @@ Fourteen edits of the validator, skip rule and length reader must break
 the named native tests. Restoring the three source files must make
 both tests pass.
 
+### Destination workchain and address normalization
+
+Run `cargo kani -Z stubbing --harness destination::send_destination`
+in `formal/action`. The production length check and destination rewrite
+are compiled together with their actual error enum and masterchain id.
+For standard addresses and variable addresses with a nine-bit length,
+the proof compares the lookup key, first error and returned address
+against a decision table. It checks the signed workchain boundary by
+fallible conversion. A variable address becomes standard only for a
+256-bit payload and a workchain that fits in a signed byte.
+
+The masterchain bypasses the workchain directory and requires 256 bits.
+Other destinations require a successful lookup and an accepting chain.
+A basic chain admits 256 bits. For extended chains either endpoint of
+an ordered interval is valid even with zero step. An interior length
+must be aligned to a nonzero step relative to the lower bound. These
+checks precede anycast rejection. The model allows arbitrary 16-bit
+bounds and steps, including combinations a configuration parser may
+never produce.
+
+The payload is an opaque equality token. Accessors, configuration
+loading, the empty default directory and the standard constructor follow
+their stated contracts. The variant constructor is unreachable. This
+proof does not cover payload decoding, routing or the full action loop.
+The validation-entry harness below still models this function by its
+outcome. Twenty witnesses cover lookup outcomes, rejection precedence,
+both ends of the signed range and length boundaries.
+
 ### Internal send validation up to dispatch
 
 Run `cargo kani -Z stubbing --harness validation_entry` in formal/action.
@@ -728,11 +756,13 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
+requires thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. Layout edits change capacity equality, slot reservation,
+the handler contract to fail at specific assertions. Destination edits change the allowed lengths,
+step alignment, workchain admission, anycast rejection, signed range,
+error category and payload preservation. Layout edits change capacity equality, slot reservation,
 flag order, tags, field publication and selector length. Storage edits alter root counting, the limit boundary, bit charging,
 maximum and cached depths, child order or load failure propagation.
 The original native test must pass after restoring the source. Cell edits change the level-mask union,
@@ -765,6 +795,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover nineteen layout, two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
+recover twenty destination, nineteen layout, two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.

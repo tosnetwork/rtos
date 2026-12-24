@@ -591,6 +591,7 @@ type Error = ();
 mod append;
 mod copy;
 mod decoder;
+mod destination;
 mod entry;
 mod image;
 mod layout;

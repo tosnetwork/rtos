@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-inputs=(formal/action ':(glob)executor/src/*.rs' block/src/{lib,dictionary/mod,messages,out_actions,types,cell/slice,cell/builder,cell/builder_operations,cell/mod}.rs)
+inputs=(formal/action ':(glob)executor/src/*.rs' block/src/{lib,shard,dictionary/mod,messages,out_actions,types,cell/slice,cell/builder,cell/builder_operations,cell/mod}.rs)
 git diff --quiet HEAD -- "${inputs[@]}"
 git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
 cd "$tmp/formal/action"
@@ -108,6 +108,22 @@ if result.returncode or "test storage::concrete_storage ... ok" not in result.st
     raise RuntimeError(result.stdout)
 print("Restored storage", flush=True)
 
+
+destination = [
+    ("addr_len >= min_addr_len", "addr_len > min_addr_len", "actual == expected"),
+    ("addr_len <= max_addr_len", "addr_len < max_addr_len", "actual == expected"),
+    ("|| (addr_len == max_addr_len)", "|| false", "actual == expected"),
+    ("addr_len_step != 0", "addr_len_step > 1", "actual == expected"),
+    ("(addr_len - min_addr_len).is_multiple_of", "addr_len.is_multiple_of", "actual == expected"),
+    ("dst.workchain_id >= -128", "dst.workchain_id > -128", "actual == expected"),
+    ("dst.workchain_id < 128", "dst.workchain_id < 127", "actual == expected"),
+    ("if !wc.accept_msgs", "if wc.accept_msgs", "actual == expected"),
+    ("(256, 256, 0)", "(255, 256, 0)", "actual == expected"),
+    ("IncorrectCheckRewrite::WrongWorkchain", "IncorrectCheckRewrite::Other", "actual == expected"),
+    ("} else if addr_len != 256", "} else if addr_len < 256", "actual == expected"),
+    ("if anycast_opt.is_some()", "if anycast_opt.is_none()", "actual == expected"),
+    ("workchain_id as i8, address.clone()", "workchain_id as i8, 0", "actual == expected"),
+]
 
 layout = [
     ("header_bits + state_bits + body_bits <= MAX_DATA_BITS",
@@ -386,6 +402,7 @@ projection = [
 
 
 for harness, mutations, count, target in [
+    ("destination::send_destination", destination, 20, source),
     ("layout::send_layout", layout, 19, Path("../../block/src/messages.rs")),
     ("image::short_image", image, 2, Path("../../block/src/cell/mod.rs")),
     ("image::short_image", finalize, 2, Path("../../block/src/cell/builder.rs")),
@@ -410,6 +427,10 @@ for harness, mutations, count, target in [
 ]:
     original = target.read_text()
     start, stop = 0, len(original)
+    if harness == "destination::send_destination":
+        start = original.index("fn is_valid_addr_len(")
+        storage_start = original.index("struct ActionMessageStorage {", start)
+        stop = original.rindex("\n}\n", start, storage_start) + 3
     if harness == "layout::send_layout":
         start = original.index("pub fn serialize_with_params(")
         stop = original.index("pub fn normalize_external_inbound(", start)

@@ -98,6 +98,22 @@ fn main() {
     );
     let action_tag = part(&fs_actions, "pub const ACTION_SEND_MSG:", "pub const ACTION_SET_CODE:");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let shard_path = "../../block/src/shard.rs";
+    println!("cargo:rerun-if-changed={shard_path}");
+    let shards = fs::read_to_string(shard_path).unwrap();
+    let master = part(&shards, "pub const MASTERCHAIN_ID:", "pub const BASE_WORKCHAIN_ID:");
+    let errors =
+        part(&s, "pub enum IncorrectCheckRewrite {", "#[path = \"tests/plain_dispatch.rs\"]");
+    let errors = errors.strip_suffix("#[cfg(test)]\n").unwrap();
+    let dest = part(&s, "fn is_valid_addr_len(", "struct ActionMessageStorage {");
+    // Exclude the storage documentation and any visibility qualifier.
+    let dest = &dest[..dest.rfind("\n}\n").unwrap() + 3];
+    fs::write(
+        out.join("destination.rs"),
+        format!("{master}#[derive(Debug, PartialEq)]\n{errors}{dest}"),
+    )
+    .unwrap();
+
     let storage = part(&s, "struct ActionMessageStorage {", "// Validate StateInitWithLibs");
     fs::write(out.join("storage.rs"), storage).unwrap();
     fs::write(out.join("decoder.rs"), decoder).unwrap();
