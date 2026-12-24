@@ -153,14 +153,16 @@ is not covered. Which address the sender is rewritten to, which chain sets the p
 why a contract did not run, and whether 256 bits of the body come back are inputs. The flags are the four that an
 inbound message may have, and `add_messages` has the one message to add. Whether a cell is an ordinary one is not looked at.
 
-`kept.rs` proves what is left of the account, against `rules/kept.rs`. The end of `execute_with_params`, from where
-the phases are over, is the text of the node, and so are `settle_end_status`, `normalize_account_state_options`, the
+`kept.rs` proves what is left of the account, against `rules/kept.rs`. The end of `execute_with_params` of an ordinary
+transaction, from where the phases are over, is the text of the node, and so are `settle_end_status`, `normalize_account_state_options`, the
 methods of `Account` that this uses, and the code that writes an account. There is one proof for each thing the phases can
 leave: a deleted account, one without a state, one that froze just now or before, and an active one. They
 hold the status that is told, every field that is written and its order, the state that a frozen hash is made of, and the
-debt, which stays with an account that was deleted, for amounts below 2^120 and versions 12 to 17. The size of the account and the
-hash of its dictionary are any, and only an active account is taken to have such a hash. Assumed: a debt is never zero, and the address is
-not rewritten. Not covered: that the phases leave one of the five, `finalize_storage_stat`, and at version 12 the status that the next
+debt, which stays with an account that was deleted for the rest of the block, for amounts below 2^120 and versions 12 to 17. The size of the account and the
+hash of its dictionary are any, and only an active account is taken to have such a hash. Cells are models as above, an address is 267 bits, and extra currencies are one bit
+and one cell. Assumed: a debt is never zero, and the address is
+not rewritten. Not covered: that the phases leave one of the five, the end of a tick or tock transaction, which is a text of its own,
+`finalize_storage_stat` and the count that a new account takes over from a deleted one, and at version 12 the status that the next
 transaction of the block finds for an account frozen to its address.
 
     (cd formal/receive && cargo kani -j 4)

@@ -378,7 +378,7 @@ fn leaves(ended: Ended) {
     let before = UInt256(any());
     unsafe { MADE = UInt256(any()) };
     let state = StateInit {
-        fixed_prefix_length: any::<bool>().then(|| Number5(any::<u32>() % 31)),
+        fixed_prefix_length: any::<bool>().then(|| Number5(any::<u32>() % 32)),
         special: any::<bool>().then(|| TickTock { tick: any(), tock: any() }),
         code: any::<bool>().then_some(Cell(11)),
         data: any::<bool>().then_some(Cell(12)),
