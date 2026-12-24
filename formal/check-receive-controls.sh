@@ -156,6 +156,14 @@ CONTROLS = [
         "phase.fees.0 ==",
     ),
     (
+        "a success is told as an invalid list of actions",
+        PHASES,
+        "        phase.valid = true;\n\n        if let Some(new_code) = pending_code {",
+        "        if let Some(new_code) = pending_code {",
+        "a_success_that_could_not",
+        "|| phase.valid",
+    ),
+    (
         "the new code is lost",
         PHASES,
         "            acc_copy.set_code(new_code);\n",

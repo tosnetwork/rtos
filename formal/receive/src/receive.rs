@@ -585,6 +585,7 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
         None => assert!(matches!(outcome, Outcome::Skipped | Outcome::Failed)),
         Some(phase) => {
             assert!(phase.success == done);
+            assert!(!(done || outcome == Outcome::Outgrown) || phase.valid);
             let fined = if done { node.config.fine.0 } else { fine };
             assert!(phase.action_fine.0 == fined);
             assert!(phase.fees.0 == if done { action_fees } else { fine });
