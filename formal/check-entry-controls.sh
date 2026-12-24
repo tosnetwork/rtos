@@ -11,8 +11,8 @@ git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
 cd "$tmp/formal/action"
 export CARGO_TARGET_DIR="$tmp/target"
 python3 - <<'PY'
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 source = Path("../../executor/src/transaction_executor.rs")
 original = source.read_text()
@@ -32,30 +32,57 @@ changes = [
 ]
 
 
-def verify():
+dispatch = [
+    ("                        mode,\n                        &mut out_msg,",
+     "                        mode & !2,\n                        &mut out_msg,",
+     "mode == config.mode"),
+    ("                        &mut acc_remaining_balance,\n                        msg_remaining_balance,",
+     "                        msg_remaining_balance,\n                        &mut acc_remaining_balance,",
+     "acc_balance.coins == config.initial && msg_balance.coins == config.incoming"),
+    ("                        self.config(),\n                        is_special,\n                        my_addr,",
+     "                        self.config(),\n                        !is_special,\n                        my_addr,",
+     "*msg == 41 && !is_special && !*account_deleted"),
+    ("out_msgs.push(out_msg);", "out_msgs.push(41);",
+     "m.len() == delivered as usize && (!delivered || m[0] == 42)"),
+    ("phase.skipped_actions += 1;\n                }\n            } else if err_code != 0",
+     "phase.skipped_actions += 2;\n                }\n            } else if err_code != 0",
+     "p.msgs_created == sent as i16 && p.skipped_actions == skipped as i16"),
+    ("&mut fail_action_fine,\n                    );\n                    match result",
+     "&mut 0,\n                    );\n                    match result",
+     "p.action_fine == if delivered { 0 } else { fine }"),
+]
+
+
+def verify(harness):
     return subprocess.run(
-        ["cargo", "kani", "-Z", "stubbing", "--harness", "validation_entry",
+        ["cargo", "kani", "-Z", "stubbing", "--harness", harness,
          "--output-format=terse"],
-        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
 
 
-for before, after, expected in changes:
-    if original.count(before) != 1:
-        raise ValueError(before)
-    source.write_text(original.replace(before, after))
-    run = verify()
-    lines = run.stdout.splitlines()
-    if (run.returncode != 1
-            or "Failed Checks: assertion failed: " + expected not in lines
-            or "Verification failed for - entry::validation_entry" not in lines
-            or "Complete - 0 successfully verified harnesses, 1 failures, 1 total." not in lines):
-        raise RuntimeError(run.stdout)
-    print("Rejected", repr(after), flush=True)
-source.write_text(original)
-restored = verify()
-if (restored.returncode or "6 of 6 cover properties satisfied" not in restored.stdout
-        or "Complete - 1 successfully verified harnesses, 0 failures, 1 total." not in restored.stdout):
-    raise RuntimeError(restored.stdout)
-print("PASS validation entry restored")
+for harness, mutations, count in [
+    ("entry::validation_entry", changes, 6),
+    ("outer::action_tail", dispatch, 5),
+]:
+    for before, after, expected in mutations:
+        if original.count(before) != 1:
+            raise ValueError(before)
+        source.write_text(original.replace(before, after))
+        run = verify(harness)
+        lines = run.stdout.splitlines()
+        if (run.returncode != 1
+                or "Failed Checks: assertion failed: " + expected not in lines
+                or "Verification failed for - " + harness not in lines
+                or "Complete - 0 successfully verified harnesses, 1 failures, 1 total." not in lines):
+            raise RuntimeError(run.stdout)
+        print("Rejected", harness, repr(after), flush=True)
+    source.write_text(original)
+    restored = verify(harness)
+    lines = restored.stdout.splitlines()
+    if (restored.returncode
+            or f" ** {count} of {count} cover properties satisfied" not in lines
+            or "Complete - 1 successfully verified harnesses, 0 failures, 1 total." not in lines):
+        raise RuntimeError(restored.stdout)
+    print("PASS", harness, "restored", flush=True)
 PY

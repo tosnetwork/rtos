@@ -199,22 +199,26 @@ no-funds state and rollback. The native tests above exercise that boundary.
 
 ### Isolated send through action-phase completion
 
-In formal/action, `cargo kani --harness action_tail` checks the v17 single
-internal send after validation and settlement, with modes 0–3 and no extra
-currencies. The build script extracts the SendMsg result match, the loop
-tail starting at the balance delta, the rest of action completion and
-`finish_action_phase_with_fine` from transaction_executor.rs. Missing
-or ambiguous delimiters fail the build. The extraction and the handoff
-from `publish` remain trusted. The generated code uses a single block
-in place of the action loop and omits decoding and unrelated action arms.
+In formal/action, `cargo kani -Z stubbing --harness action_tail` checks
+the v17 single internal send with modes 0–3 and no extra currencies.
+The build script extracts the production loop from its validity flag
+through the SendMsg arm, including the call to outmsg_action_handler.
+It resumes at the balance delta and retains the rest of action completion
+and finish_action_phase_with_fine. Missing or ambiguous delimiters fail
+the build. The model supplies a singleton list, a successful decoder and
+initial fields for a fresh phase. It omits unrelated action arms.
 
-The harness runs the actual `finish` and `answer` with a symbolic send
-or refusal (37, 40 or 47). It projects the provisional balance, fees,
-fine and reserve into an otherwise empty phase. Net, remaining forwarding
-fee and size are immaterial to these fields and fixed to zero here.
-The debit and any refusal fine must fit the balance. A reserved fine
-can exceed it and must be capped on rollback. Amounts are below 2^120.
-The incoming remainder and the state-limit decision vary independently.
+The handler contract uses the extracted production signature. It checks
+one call with the decoded mode and message, both balances, fee, owner,
+special flag, action index and initial counters. For a validated and
+admitted send it runs the actual finish and answer on a symbolic send
+or refusal (37, 40 or 47), then writes the projected effects through
+the caller's references. Distinct message tokens detect stale publication.
+Net, remaining forwarding fee and size are immaterial to these fields
+and fixed to zero here. The debit and any refusal fine must fit the
+balance. A reserved fine can exceed it and must be capped on rollback.
+Balances, charges and fines are below 2^120. The incoming remainder
+and the state-limit decision vary independently.
 
 Checks cover the skip and created counters, no-funds flag, result argument,
 code, bounce, final balance, charged fees, incoming remainder and whether
@@ -226,13 +230,15 @@ CI requires witnesses for a paid send, a rolled-back send with a short
 inbound remainder, a skipped refusal with a short remainder, a 37 followed
 by a state-limit failure, and a 47 without a state-limit failure.
 
-The proof models coin operations, fee accessors, one message token and
+The proof models coin operations, fee accessors, two message tokens and
 one trial account token. It assumes successful transaction fee addition,
 no library mutation, code change, deletion or reserved currency, and a
 successful state-limit query returning a symbolic boolean. It does not
 cover storage roots, logs, allocation failure, action decoding, entry
 validation, message serialization or transaction execution after the
-action phase. These obligations remain separate from the three harnesses.
+action phase. Source extraction and the projection from the
+separately checked handler to its contract remain
+trusted. This harness does not inline validation or plain_send::apply.
 
 ### Internal send validation up to dispatch
 
@@ -261,5 +267,8 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires seven edits to fail at the intended assertions, followed by the
-unchanged proof with all six witnesses.
+requires seven validation edits and six caller edits to fail at specific
+assertions. Caller edits drop mode bit 2, exchange the balances, invert the
+special flag, publish the old message, count a skip twice or lose the
+deferred fine. The restored proofs must recover all six validation and
+five action witnesses respectively.
