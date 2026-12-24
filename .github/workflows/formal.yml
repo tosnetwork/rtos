@@ -62,8 +62,8 @@ jobs:
           grep -Fxq "Complete - 14 successfully verified harnesses, 0 failures, 14 total." "$RUNNER_TEMP/action.log"
           awk '/cover properties/ {
             if ($0 ~ /[*][*] 1 of 1 cover properties satisfied$/) excluded++
-            else if ($0 ~ /[*][*] 2 of 2 cover properties satisfied$/) short_append++
-            else if ($0 ~ /[*][*] 3 of 3 cover properties satisfied$/) append++
+            else if ($0 ~ /[*][*] 3 of 3 cover properties satisfied$/) short_append++
+            else if ($0 ~ /[*][*] 18 of 18 cover properties satisfied$/) append++
             else if ($0 ~ /[*][*] 9 of 9 cover properties satisfied$/) admitted++
             else if ($0 ~ /[*][*] 4 of 4 cover properties satisfied$/) completion++
             else if ($0 ~ /[*][*] 5 of 5 cover properties satisfied$/) outer++

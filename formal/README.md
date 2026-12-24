@@ -409,36 +409,38 @@ append loop itself, allocation, non-cell-backed slices, the caller's
 choice of cursors, the independent reference contract and final cell
 serialization are outside this proof.
 
-### Appending a suffix to a partial byte
+### Appending at any cell bit offset
 
 Run `cargo kani -Z stubbing --harness append::send_append` in
-`formal/action`. The separate proof checks the contract above against
-the production `BuilderData::append_raw`, `AppendBits` trait including
-its default methods, and the builder implementation. The prefix can
-contain any one to seven bits, with all unused bits clear. The source
-has zero to 128 arbitrary bytes. The suffix may have any length within
-the source that fits the remaining cell capacity. This includes appends
-of zero bits and the maximum 1,022-bit suffix.
+`formal/action`. The proof extracts the production
+`BuilderData::append_raw`, the `AppendBits` trait with its default
+methods and the builder implementation. It starts with 0 to 1,023
+arbitrary bits and clear padding. The source contains 0 to 128
+arbitrary bytes. The requested bit count ranges over all u16 values.
 
-The proof requires success and the exact bit and byte lengths. At any
-position in the occupied bytes the result must contain the original
-prefix, the requested source bit in network order or zero padding.
-The unwind bound of 130 covers the loop of up to 127 full bytes. Three
-witnesses reach the empty append, the last bit of the longest suffix
-and the padding of a full cell.
+A call must succeed exactly when the source is long enough and the
+result fits in 1,023 bits. On success the occupied bytes must hold
+the original prefix followed by the requested bits in network order
+and zero padding. On rejection the entire visible prefix and its
+padding must be unchanged. Both paths check bit and byte lengths and
+an arbitrary bit position. Unwind 130 covers up to 127 full loop
+iterations. Eighteen witnesses include the empty call, exact capacity,
+a source shorter than requested, overflow, byte boundaries and a
+four-bit field at the end of the cell.
 
-A fixed array models small-vector storage. Its initially inaccessible
-tail contains the first 127 source bytes. The first extension checks
-the original source pointer and the one-byte destination offset before
-exposing exactly the requested bytes. A further extension must append
-one byte and explicitly writes it. Each extension checks capacity.
-This proof excludes allocation, aligned initial lengths, invalid calls
-and other implementations of the trait.
+A fixed array models small-vector storage. The visible bytes end at
+offset 128 before extension. The initially hidden tail contains the
+source. On the first extension the proof checks the source pointer
+and destination offset before exposing the requested bytes. A second
+extension must write exactly one byte. Each extension checks capacity.
+The model excludes allocation, error payloads, counts above 65,535,
+other trait implementations and repeated calls on the same backing
+array.
 
 The same assertions run in `append::short_append` for 16 to 23 bits
 with an unwind bound of four. The negative tests use this second
-harness to exercise two loop iterations, masking and a spill. CI also
-requires the unrestricted append proof.
+harness to exercise two loop iterations, masking, a spill and rejection.
+CI also requires the full append proof.
 
 ### Writing the replacement send fields
 
@@ -462,8 +464,9 @@ across writes. It prevents reading a stale backing array after writing.
 The reference recorder holds four entries. The proof assumes these
 contracts and excludes allocation, actual child contents, the choice of
 the input windows, error payloads, final cell construction and parsing.
-The separate append loop proof covers only starts within the first byte.
-It does not discharge the raw append contract for arbitrary builder lengths.
+The separate append proof checks one raw append at any valid builder
+length under the source and padding assumptions above. The caller still
+uses the contract for successive writes.
 
 The unwind bound is 16. Fourteen witnesses cover out-of-range flags,
 lack of space at each write, too many references, prefix and suffix bits,
@@ -599,7 +602,7 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires nine rebuild edits, six append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
+requires nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
@@ -607,7 +610,9 @@ the handler contract to fail at specific assertions. Rebuild edits change the fl
 suffix source, length nibble, byte order, suffix width, reference index
 or either exact capacity comparison. Append edits drop the initial prefix,
 change the carry shift or the emitted byte, force a padding bit,
-zero the spill byte or omit the partial bit count. Copy edits change the offset, shift direction,
+zero the spill byte, omit the partial bit count, reject exact fits,
+alter the length on rejection, corrupt aligned padding or move the write
+offset. Copy edits change the offset, shift direction,
 tail source, tail length and short-window byte. The builder edit
 retains a nonzero padding bit. Window edits
 extend each prefix, reset the drain cursor, read the wrong child on
@@ -629,6 +634,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover fourteen rebuild, two short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
+recover fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.
