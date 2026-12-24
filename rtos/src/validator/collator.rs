@@ -65,7 +65,7 @@ use rtos_vm::{
 };
 use std::{
     cmp::{max, min},
-    collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
+    collections::{hash_map::Entry, BTreeMap, BinaryHeap, HashMap, HashSet},
     mem,
     ops::Deref,
     sync::{
@@ -872,6 +872,8 @@ struct ExecutionManager {
     >,
     wait_tr: Arc<Wait<(Arc<AsyncMessage>, Option<MsgMetadata>, Result<Transaction>)>>,
     max_collate_threads: usize,
+    /// the most gas that one transaction can use
+    max_transaction_gas: u64,
     libraries: Libraries,
     gen_utime: u32,
 
@@ -923,6 +925,13 @@ pub(crate) fn config_data_valid(config: &ConfigParams) -> Result<bool> {
     Ok(valid)
 }
 
+/// Whether the account, as it is now, gets a tick (or a tock): it is a contract that
+/// asks for one.
+fn owes_ticktock(account: &Account, tock: bool) -> bool {
+    account.is_active()
+        && account.get_tick_tock().is_some_and(|flags| if tock { flags.tock } else { flags.tick })
+}
+
 impl ExecutionManager {
     pub fn new(
         engine: Arc<dyn EngineOperations>,
@@ -933,6 +942,7 @@ impl ExecutionManager {
         prev_blocks_info: PrevBlocksInfo,
         config: BlockchainConfig,
         max_collate_threads: usize,
+        max_transaction_gas: u64,
         collated_block_descr: Arc<String>,
         stop_flag: tokio_util::sync::CancellationToken,
         cancel_ext: tokio_util::sync::CancellationToken,
@@ -948,6 +958,7 @@ impl ExecutionManager {
             receive_tr,
             wait_tr,
             max_collate_threads,
+            max_transaction_gas,
             libraries: mc_data.libraries()?.clone(),
             config,
             start_lt,
@@ -977,6 +988,16 @@ impl ExecutionManager {
         if self.wait_tr.count() >= self.max_collate_threads {
             self.wait_transaction(collator_data).await?;
         }
+        // Validators refuse a block whose gas is above the hard limit by more than one
+        // transaction can use. What still runs may use all it can, so the next message is
+        // taken only when all that together stays within the hard limit, or alone.
+        while self.wait_tr.count() > 0
+            && !collator_data
+                .block_limit_status
+                .has_room_for_gas(self.wait_tr.count(), self.max_transaction_gas)
+        {
+            self.wait_transaction(collator_data).await?;
+        }
         Ok(())
     }
 
@@ -993,7 +1014,9 @@ impl ExecutionManager {
             self.wait_tr.request();
             sender.send((Arc::new(msg), msg_metadata))?;
         } else {
-            let shard_acc = if let Some(shard_acc) = prev_data.accounts().account(&account_id)? {
+            let old_acc = prev_data.accounts().account(&account_id)?;
+            let new_in_block = old_acc.is_none();
+            let shard_acc = if let Some(shard_acc) = old_acc {
                 shard_acc
             } else if let AsyncMessage::Ext(_, _, msg_id) = msg {
                 log::trace!(
@@ -1009,7 +1032,7 @@ impl ExecutionManager {
                 ShardAccount::default()
             };
             let (sender, handle) =
-                self.spawn_account_job(account_id.clone(), shard_acc, collator_data)?;
+                self.spawn_account_job(account_id.clone(), shard_acc, new_in_block, collator_data)?;
             self.wait_tr.request();
             sender.send((Arc::new(msg), msg_metadata))?;
             self.changed_accounts.insert(account_id, (sender, handle));
@@ -1036,6 +1059,7 @@ impl ExecutionManager {
         &self,
         account_id: AccountId,
         shard_acc: ShardAccount,
+        new_in_block: bool,
         collator_data: &CollatorData,
     ) -> Result<(MessageSender, tokio::task::JoinHandle<Result<Option<ShardAccountStuff>>>)> {
         log::trace!("{}: start_account_job: {:x}", self.collated_block_descr, account_id);
@@ -1161,6 +1185,14 @@ impl ExecutionManager {
                     shard_acc.account_id()
                 );
 
+                if let AsyncMessage::TickTock(tt) = &*new_msg {
+                    // The account may have ended, or begun, in this block.
+                    if !owes_ticktock(shard_acc.account(), tt.is_tock()) {
+                        wait_tr.respond(None);
+                        continue;
+                    }
+                }
+
                 let config = config.clone(); // TODO: use Arc
 
                 let mut min_lt = min_lt.load(Ordering::Relaxed);
@@ -1179,6 +1211,7 @@ impl ExecutionManager {
                     debug,
                     prev_blocks_info: prev_blocks_info.clone(),
                     unpacked_config: Some(unpacked_config.clone()),
+                    new_in_block,
                     ..ExecuteParams::default()
                 };
                 let (mut transaction_res, account, duration) =
@@ -1443,7 +1476,7 @@ impl ExecutionManager {
         // );
         collator_data.execute_count += 1;
         let gas_used = transaction.gas_used().unwrap_or(0);
-        collator_data.block_limit_status.add_gas_used(gas_used as u32);
+        collator_data.block_limit_status.add_gas_used(gas_used.try_into().unwrap_or(u32::MAX));
         collator_data
             .block_limit_status
             .add_transaction(transaction.logical_time() == collator_data.start_lt()? + 1);
@@ -2096,6 +2129,12 @@ impl Collator {
             );
             self.engine.collator_config().max_collate_threads as usize
         };
+        let gas_config = collator_data.config.get_gas_config(self.shard.is_masterchain());
+        let max_transaction_gas = if self.shard.is_masterchain() {
+            gas_config.gas_limit.max(gas_config.special_gas_limit)
+        } else {
+            gas_config.gas_limit
+        };
         let mut exec_manager = ExecutionManager::new(
             self.engine.clone(),
             collator_data.gen_utime(),
@@ -2105,6 +2144,7 @@ impl Collator {
             prev_blocks_info.join().await?,
             collator_data.config.clone(),
             max_collate_threads,
+            max_transaction_gas,
             self.collated_block_descr.clone(),
             self.stop_flag.clone(),
             self.cancel_ext.clone(),
@@ -3676,8 +3716,11 @@ impl Collator {
     ) -> Result<()> {
         log::trace!("{}: create_ticktock_transactions", self.collated_block_descr);
         let fundamental_dict = collator_data.config.raw_config().fundamental_smc_addr()?;
+        let config_id = collator_data.config.raw_config().config_addr.clone();
+        let mut config_listed = false;
         for res in &fundamental_dict {
             let account_id = SliceData::load_bitstring(res?.0)?;
+            config_listed |= account_id == config_id;
             self.create_ticktock_transaction(
                 account_id,
                 tock,
@@ -3688,9 +3731,17 @@ impl Collator {
             .await?;
             self.check_stop_flag()?;
         }
-        let account_id = collator_data.config.raw_config().config_addr.clone();
-        self.create_ticktock_transaction(account_id, tock, prev_data, collator_data, exec_manager)
+        // The configuration contract is special, listed or not, and has its turn once.
+        if !config_listed {
+            self.create_ticktock_transaction(
+                config_id,
+                tock,
+                prev_data,
+                collator_data,
+                exec_manager,
+            )
             .await?;
+        }
         exec_manager.wait_transactions(collator_data).await?;
         Ok(())
     }
@@ -3710,13 +3761,16 @@ impl Collator {
         );
         CHECK!(self.shard.is_masterchain());
 
-        let account = prev_data
-            .account(&account_id)?
-            .ok_or_else(|| error!("Can't find account {:x}", account_id))?
-            .read_account()?;
-        let tick_tock = account.get_tick_tock().cloned().unwrap_or_default();
-
-        if (tick_tock.tock && tock) || (tick_tock.tick && !tock) {
+        // An address of the list may have no account. One that this block makes is not
+        // special before the next block, and a tock for it would not pass validation.
+        let Some(account) = prev_data.account(&account_id)? else {
+            return Ok(());
+        };
+        // An account that this block has touched is judged by what it is when its turn
+        // comes, in its own job; any other one by the state before the block.
+        let has_turn = exec_manager.changed_accounts.contains_key(&account_id)
+            || owes_ticktock(&account.read_account()?, tock);
+        if has_turn {
             let tt = TransactionTickTock::new(tock);
             // different accounts can produce messages with same LT which cause order violation
             let initiator_addr = MsgAddressInt::with_params(-1, account_id.clone())?;
@@ -5560,17 +5614,37 @@ impl Collator {
                     stat.set_loaded_hash(hash);
                 }
             }
+            // Accounts with the same code, data and libraries have the same dictionary, which
+            // can be proven only once: that proof has what was read for any of them.
+            let mut shared: HashMap<UInt256, (UsageTree, Vec<Cell>)> = HashMap::new();
+            for account_stuff in accounts.clone() {
+                let Some(usage) = account_stuff.storage_dict_usage() else { continue };
+                let updates = account_stuff.account_updates();
+                match shared.entry(usage.original_root().repr_hash().clone()) {
+                    Entry::Vacant(entry) => {
+                        entry.insert((usage.clone(), updates.to_vec()));
+                    }
+                    Entry::Occupied(mut entry) => {
+                        let (all_usage, all_updates) = entry.get_mut();
+                        all_usage.add_visited(usage);
+                        all_updates.extend_from_slice(updates);
+                    }
+                }
+            }
             for account_stuff in accounts {
                 if let Some(dict_usage) = account_stuff.storage_dict_usage() {
+                    // Decided once, at the first account that has it, from what all of them
+                    // read and changed.
+                    let hash = dict_usage.original_root().repr_hash().clone();
+                    let Some((dict_usage, updates)) = shared.remove(&hash) else { continue };
                     let dict_proof_size = dict_usage.estimate_proof_serialized_size()?;
                     let dict = StorageStatDict::with_hashmap(Some(dict_usage.original_root()))
                         .export_keys::<UInt256>()?;
-                    let updates = account_stuff.account_updates();
                     // Single walk with early-exit: if keeping the account's cells in the state
                     // proof is no larger than the dict proof, it commits them and returns true;
                     // otherwise it bails out as soon as that's known and we emit the dict proof.
                     if !stat.try_load_branches(
-                        updates,
+                        &updates,
                         &|hash| dict.contains(hash),
                         dict_proof_size,
                     )? {
@@ -5579,7 +5653,7 @@ impl Collator {
                         stat.add_loaded_cells(&dict_usage.build_proof_stat()?);
                         let proof = MerkleProof::create_by_usage_tree(
                             &dict_usage.original_root(),
-                            dict_usage,
+                            &dict_usage,
                         )?;
                         roots.push(
                             AccountStorageDictProof { proof: proof.serialize()? }.serialize()?,

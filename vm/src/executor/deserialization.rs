@@ -427,6 +427,11 @@ fn sdcut(engine: &mut Engine, bits: u8, refs: u8) -> Status {
         fail!(ExceptionCode::CellUnderflow);
     }
     match refs {
+        // SDCUTLAST takes the last zero references, so its empty window
+        // starts at the end of the input window, even for a subslice.
+        DROP if bits == LAST => {
+            slice.shrink_references(refs_count..)?;
+        }
         DROP | UPTO => {
             slice.shrink_references(..r0)?;
         }

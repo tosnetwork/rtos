@@ -1203,6 +1203,46 @@ fn test_pruned_branch_level1() {
     assert_ne!(pruned.hash(1).as_slice(), &hash);
 }
 
+/// A Merkle cell states the hash and the depth its children have at level zero. A pruned
+/// branch has others for its own representation, and those are refused.
+#[test]
+fn test_builder_checks_a_merkle_child_at_level_zero() {
+    let pruned = build_pruned_branch(1, &[[0xAB; 32]], &[5]);
+    let plain = create_cell(&[], &[0x42, 0x80]).unwrap();
+    assert_eq!((pruned.depth(0), pruned.repr_depth()), (5, 0));
+    assert_ne!(pruned.hash(0), pruned.repr_hash());
+
+    let build = |cell_type: CellType, children: &[(&Cell, &UInt256, u16)]| {
+        let mut data = vec![u8::from(cell_type)];
+        children.iter().for_each(|(_, hash, _)| data.extend_from_slice(hash.as_slice()));
+        children.iter().for_each(|(_, _, depth)| data.extend_from_slice(&depth.to_be_bytes()));
+        let bits = data.len() * 8;
+        let refs = children.iter().map(|(child, _, _)| (*child).clone());
+        let mut builder = BuilderData::with_raw_and_refs(data, bits, refs).unwrap();
+        builder.set_type(cell_type);
+        builder.into_cell()
+    };
+    let other = (&plain, plain.repr_hash(), plain.repr_depth());
+    let check = |hash: &UInt256, depth: u16, accepted: bool| {
+        let child = (&pruned, hash, depth);
+        for (cell_type, children) in [
+            (CellType::MerkleProof, vec![child]),
+            (CellType::MerkleUpdate, vec![child, other]),
+            (CellType::MerkleUpdate, vec![other, child]),
+        ] {
+            let built = build(cell_type, &children);
+            assert_eq!(built.is_ok(), accepted, "{cell_type}, hash {hash:x}, depth {depth}");
+            if let Ok(cell) = built {
+                assert_eq!((cell.cell_type(), cell.level()), (cell_type, 0));
+            }
+        }
+    };
+    check(pruned.hash(0), pruned.depth(0), true);
+    check(pruned.hash(0), pruned.repr_depth(), false);
+    check(pruned.repr_hash(), pruned.depth(0), false);
+    check(pruned.repr_hash(), pruned.repr_depth(), false);
+}
+
 #[test]
 fn test_pruned_branch_level2() {
     let h1 = [0x11; 32];

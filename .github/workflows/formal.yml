@@ -2,7 +2,8 @@ name: Formal verification
 
 on:
   pull_request:
-    branches: ["main", "release/**"]
+    # Stacked proofs target the preceding formal branch before it lands on main.
+    branches: ["main", "release/**", "formal/**"]
     paths: &paths
       - formal/**
       - rtos/simplex/src/decision_rule.rs
@@ -26,8 +27,8 @@ concurrency:
 jobs:
   bounded-proofs:
     runs-on: ubuntu-latest
-    # Each publication mutation must fail, and both groups must restore the proof.
-    timeout-minutes: 105
+    # Include the serial mutation runs and restored proofs after the full action suite.
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v5
 
@@ -37,6 +38,9 @@ jobs:
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/kani.tar.gz" https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz
           echo "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3  $RUNNER_TEMP/kani.tar.gz" | sha256sum --check --strict
           cargo kani setup --use-local-bundle "$RUNNER_TEMP/kani.tar.gz"
+
+      - name: Require both settlement controls to reach the expected assertions
+        run: bash formal/check-settlement-controls.sh
 
       - name: Check the consensus rules and the settlement of a send
         working-directory: formal/kani
@@ -81,6 +85,35 @@ jobs:
       - name: Reject incorrect validation and handoff behavior
         run: bash formal/check-entry-controls.sh
 
+  receiving:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the pinned verifier
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/kani.tar.gz" https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz
+          echo "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3  $RUNNER_TEMP/kani.tar.gz" | sha256sum --check --strict
+          cargo kani setup --use-local-bundle "$RUNNER_TEMP/kani.tar.gz"
+
+      - name: Check the receiving side over the production source
+        working-directory: formal/receive
+        run: |
+          set -o pipefail
+          cargo kani -j 4 --output-format=terse 2>&1 | tee "$RUNNER_TEMP/receive.log"
+          grep -Fxq "Complete - 13 successfully verified harnesses, 0 failures, 13 total." "$RUNNER_TEMP/receive.log"
+          awk '/cover properties/ {
+            if ($0 !~ /[*][*] 1 of 1 cover properties satisfied$/) bad = 1
+            count++
+          } END { exit (bad || count != 10) }' "$RUNNER_TEMP/receive.log"
+
+      - name: Require every planted error to be caught
+        run: |
+          mkdir "$RUNNER_TEMP/receive-controls"
+          bash formal/check-receive-controls.sh "$RUNNER_TEMP/receive-controls"
+
   transfers:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -96,7 +129,7 @@ jobs:
         run: |
           commit="$(cat formal/SOURCE)"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          for file in vectors/{decision-log,quorum,fees,settlement,attempts}.txt rules/settlement.rs transfer/{cases,results}.json; do
+          for file in vectors/{decision-log,quorum,fees,settlement,attempts}.txt rules/{settlement,receive,rent}.rs transfer/{cases,results}.json; do
             curl -fsSL --retry 5 "https://raw.githubusercontent.com/tosnetwork/tos/$commit/formal/$file" | cmp - "formal/$file"
           done
 

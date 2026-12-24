@@ -413,3 +413,14 @@ fn dest_account_address_reads_variable_length_destinations() {
     ));
     assert_eq!(standard.dest_account_address(), Some(AccountId::from([3; 32])));
 }
+
+/// A standard address has eight signed bits for the workchain. One above them
+/// must not come round to the masterchain.
+#[test]
+fn an_address_keeps_its_workchain() {
+    for workchain in [-1, 0, 127, 128, 254, 255, 256, i32::MAX] {
+        let address = MsgAddressInt::with_params(workchain, UInt256::from([1; 32])).unwrap();
+        assert_eq!(address.workchain_id(), workchain);
+        assert_eq!(matches!(address, MsgAddressInt::AddrStd(_)), workchain < 128);
+    }
+}

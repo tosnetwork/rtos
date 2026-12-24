@@ -11,7 +11,8 @@
 use crate::{
     bits_to_bytes,
     cell::{
-        append_tag, find_tag, Cell, CellType, LevelMask, SliceData, MAX_DATA_BITS, MAX_SAFE_DEPTH,
+        append_tag, find_tag, Cell, CellType, LevelMask, SliceData, DEPTH_SIZE, MAX_DATA_BITS,
+        MAX_SAFE_DEPTH, SHA256_SIZE,
     },
     fail, ExceptionCode, Result,
 };
@@ -208,6 +209,42 @@ impl BuilderData {
         SliceData::with_bitstring(self.data, self.length_in_bits)
     }
 
+    /// A Merkle cell is its tag, then the hashes of its children, then their depths, all
+    /// at level zero, and nothing more.
+    fn check_merkle_children(&self) -> Result<()> {
+        let (name, count) =
+            if self.cell_type == CellType::MerkleProof { ("proof", 1) } else { ("update", 2) };
+        if self.references.len() != count {
+            fail!(
+                "Merkle {name} cell must have exactly {count} references, but got {}",
+                self.references.len()
+            );
+        }
+        let depths_start = 1 + count * SHA256_SIZE;
+        if self.length_in_bits != (depths_start + count * DEPTH_SIZE) * 8 {
+            fail!("Merkle {name} cell has {} bits of data", self.length_in_bits);
+        }
+        let (hashes, depths) = self.data[1..].split_at(depths_start - 1);
+        let fields = hashes.chunks_exact(SHA256_SIZE).zip(depths.chunks_exact(DEPTH_SIZE));
+        for (i, (child, (hash, depth))) in self.references.iter().zip(fields).enumerate() {
+            if child.hash(0).as_slice() != hash {
+                fail!(
+                    "Merkle {name} cell has hash {} for child {i} with hash {:x}",
+                    hex::encode(hash),
+                    child.hash(0)
+                );
+            }
+            if child.depth(0).to_be_bytes() != depth {
+                fail!(
+                    "Merkle {name} cell has depth {} for child {i} with depth {}",
+                    hex::encode(depth),
+                    child.depth(0)
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// use max_depth to limit depth
     pub fn finalize(mut self, max_depth: u16) -> Result<Cell> {
         let mut children_level_mask = LevelMask::with_level(0);
@@ -225,51 +262,8 @@ impl BuilderData {
                 LevelMask::with_mask(self.data[1])
             }
             CellType::LibraryReference => LevelMask::with_level(0),
-            CellType::MerkleProof => {
-                if self.references.len() != 1 {
-                    fail!(
-                        "Merkle proof cell must have exactly one reference, but got {}",
-                        self.references.len()
-                    );
-                }
-                if self.data.len() < 33 {
-                    fail!("Merkle proof cell data too short");
-                }
-                let hash = self.references()[0].hash(0);
-                if hash.as_slice() != &self.data[1..33] {
-                    fail!("Merkle proof cell reference hash does not match the hash in the data {:x} != {}",
-                        hash, hex::encode(&self.data[1..33]));
-                }
-                children_level_mask.virtualize(1)
-            }
-            CellType::MerkleUpdate => {
-                if self.references.len() != 2 {
-                    fail!(
-                        "Merkle update cell must have exactly two references, but got {}",
-                        self.references.len()
-                    );
-                }
-                if self.data.len() < 65 {
-                    fail!("Merkle update cell data too short");
-                }
-                let hash = self.references()[0].hash(0);
-                if hash.as_slice() != &self.data[1..33] {
-                    fail!(
-                        "Merkle update cell first reference hash does not match \
-                        the first hash in the data {:x} != {}",
-                        hash,
-                        hex::encode(&self.data[1..33])
-                    );
-                }
-                let hash = self.references()[1].hash(0);
-                if hash.as_slice() != &self.data[33..65] {
-                    fail!(
-                        "Merkle update cell second reference hash does not match \
-                        the second hash in the data {:x} != {}",
-                        hash,
-                        hex::encode(&self.data[33..65])
-                    );
-                }
+            CellType::MerkleProof | CellType::MerkleUpdate => {
+                self.check_merkle_children()?;
                 children_level_mask.virtualize(1)
             }
         };

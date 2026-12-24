@@ -49,6 +49,20 @@ Enforcing tests: `block/src/tests/test_boc.rs`
 and the native-verdict codec fixture family `boc-depth-limit`
 (`ci/conformance/boc_depth_limit_reference.py`).
 
+## Merkle children in serialized bags
+
+Before a decoded proof or update reaches a callback or storage, each BOC
+reader compares the embedded hash and depth of each child with its values
+at level zero. The check covers at most two references and 68 payload
+bytes per cell. For a leveled child the reader uses the resolved cell.
+For all-level-zero storage input it reuses the hashes and depths already
+read, so this check requires no further loads. A disagreement is a BOC
+format error. Authentication of the root remains a consumer responsibility.
+
+The tests `readers_match_merkle_commitments_to_level_zero` and
+`storage_and_memory_readers_keep_merkle_child_order` exercise all four
+readers over pruned and ordinary children.
+
 ## External message limits
 
 External messages follow the reference node: their size and depth limits

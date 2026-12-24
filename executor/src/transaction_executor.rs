@@ -143,6 +143,50 @@ pub(crate) fn normalize_account_state_options(account: &mut Account) {
     }
 }
 
+/// Whether the storage phase deleted the account, as the description tells it.
+pub(crate) fn deleted_for_debt(version: i32, storage: &TrStoragePhase) -> bool {
+    version >= 13 && storage.status_change == AccStatusChange::Deleted
+}
+
+/// Carries out the deletion that a successful action phase asked for, and says
+/// whether there was one.
+pub(crate) fn delete_on_request(
+    account: &mut Account,
+    balance: &CurrencyCollection,
+    phase: &TrActionPhase,
+) -> Result<bool> {
+    if phase.status_change != AccStatusChange::Deleted {
+        return Ok(false);
+    }
+    if balance.is_zero()? || account.is_none() {
+        account.delete();
+    } else {
+        // Extra currencies are not sent by mode 128, so a deletion
+        // request leaves the account uninitialized. It keeps its
+        // storage debt and storage statistics, which are then
+        // finalized from the original account like any other state.
+        account.uninit_account();
+    }
+    Ok(true)
+}
+
+/// The status a transaction leaves. An account frozen to the hash that is its own
+/// address is stored without a state; before version 13 it is still told as frozen.
+pub(crate) fn settle_end_status(
+    version: i32,
+    account: &mut Account,
+    account_id: &SliceData,
+) -> AccountStatus {
+    let status = account.status();
+    if account.frozen_hash().is_some_and(|hash| account_id.contains_bytes(hash.as_slice())) {
+        account.uninit_account();
+        if version >= 13 {
+            return account.status();
+        }
+    }
+    status
+}
+
 pub(crate) const MAX_ACTIONS: usize = 255;
 
 /// Cell visits of a reference validation of one currency value or action.
@@ -248,6 +292,10 @@ pub struct ExecuteParams {
     /// c7 parameter 14 built once for the block by
     /// `SmartContractInfo::unpacked_config`; built per transaction when absent.
     pub unpacked_config: Option<StackItem>,
+    /// The state before the block has no entry for the account. Such an account is an
+    /// ordinary one until the end of the block, even if the configuration lists it as
+    /// special, as in the reference.
+    pub new_in_block: bool,
 }
 
 pub struct ActionPhaseResult {
@@ -329,13 +377,15 @@ pub trait TransactionExecutor {
             }
             let need_freeze = acc.is_active()
                 && fee > self.config().get_gas_config(is_masterchain).freeze_due_limit;
-            let need_delete = (acc.is_uninit() || acc.is_frozen())
+            // An account that is not there counts as one without a state.
+            let need_delete = !acc.is_active()
                 && acc_balance.other.is_empty()
                 && fee > self.config().get_gas_config(is_masterchain).delete_due_limit;
             if need_delete {
                 log::debug!(target: "executor", "due payment {} have to delete", fee);
                 tr.total_fees_mut().add(acc_balance)?;
-                *acc = Account::default();
+                acc.set_due_payment(Some(fee));
+                acc.delete();
                 acc_balance.other = Default::default();
                 Ok(TrStoragePhase::with_params(
                     storage_fees_collected,
@@ -423,15 +473,6 @@ pub trait TransactionExecutor {
         let is_external = if let Some(msg) = msg {
             if let Some(int_header) = msg.int_header() {
                 log::debug!(target: "executor", "msg internal, bounce: {}", int_header.bounce);
-                if acc.is_none() && was_deleted_or_frozen {
-                    log::debug!(target: "executor", "account was deleted, skip computing phase");
-                    let reason = if msg.state_init().is_none() {
-                        ComputeSkipReason::NoState
-                    } else {
-                        ComputeSkipReason::BadState
-                    };
-                    return Ok((TrComputePhase::skipped(reason), None, None));
-                }
                 false
             } else {
                 log::debug!(target: "executor", "msg external");
@@ -473,6 +514,17 @@ pub trait TransactionExecutor {
         if gas.get_gas_limit() == 0 && gas.get_gas_credit() == 0 {
             log::debug!(target: "executor", "skip computing phase no gas");
             return Ok((TrComputePhase::skipped(ComputeSkipReason::NoGas), None, None));
+        }
+        if acc.is_none() && was_deleted_or_frozen {
+            if let Some(msg) = msg.filter(|_| !is_external) {
+                log::debug!(target: "executor", "account was deleted, skip computing phase");
+                let reason = if msg.state_init().is_none() {
+                    ComputeSkipReason::NoState
+                } else {
+                    ComputeSkipReason::BadState
+                };
+                return Ok((TrComputePhase::skipped(reason), None, None));
+            }
         }
 
         let use_msg_state = !acc.is_active();
@@ -748,7 +800,7 @@ pub trait TransactionExecutor {
         let visited_cells = vm.take_visited_cells();
         let (new_data, out_actions) = vm.get_committed_state().unzip();
         *acc = result_acc;
-        acc.add_storage_stat_hint(&visited_cells);
+        acc.add_storage_stat_hint(visited_cells);
         Ok((TrComputePhase::Vm(vm_phase), out_actions, new_data))
     }
 
@@ -772,9 +824,14 @@ pub trait TransactionExecutor {
         new_data: Option<Cell>,
         my_addr: &MsgAddressInt,
         is_special: bool,
+        had_state: bool,
     ) -> Result<ActionPhaseResult> {
         let mut out_msgs = vec![];
         let mut acc_copy = acc.clone();
+        // The limits compare with the state before the transaction. One that the
+        // message has just given is new here as well and is counted now, on what the
+        // account holds of this block.
+        let without_state = Account::default();
         let mut pending_code = None;
         let mut acc_remaining_balance = acc_balance.clone();
         let mut phase = TrActionPhase::default();
@@ -1042,7 +1099,7 @@ pub trait TransactionExecutor {
                     || check_changed_state_limits(
                         limits,
                         &mut acc_copy,
-                        acc,
+                        if had_state { acc } else { &without_state },
                         self.config().block_version(),
                     )?
                 {
@@ -1108,7 +1165,7 @@ pub trait TransactionExecutor {
             && !check_changed_state_limits(
                 limits,
                 &mut acc_copy,
-                acc,
+                if had_state { acc } else { &without_state },
                 self.config().block_version(),
             )?
         {
@@ -1166,6 +1223,7 @@ pub trait TransactionExecutor {
     fn bounce_phase(
         &self,
         mut remaining_msg_balance: CurrencyCollection,
+        fine_above_value: bool,
         acc_balance: &mut CurrencyCollection,
         compute_phase: &TrComputePhase,
         action_phase: Option<&TrActionPhase>,
@@ -1276,7 +1334,9 @@ pub trait TransactionExecutor {
         let fwd_fees = fwd_full_fees - fwd_mine_fees;
 
         let compute_phase_fees = compute_phase.gas_fees();
-        if remaining_msg_balance.coins < fwd_full_fees + compute_phase_fees {
+        // A value that did not cover the fine pays for no bounce, not even for a
+        // free one: putting the old balance back would undo a fine already collected.
+        if fine_above_value || remaining_msg_balance.coins < fwd_full_fees + compute_phase_fees {
             log::debug!(
                 target: "executor",
                 "bounce phase - not enough value {} to get compute fee \
@@ -1395,7 +1455,7 @@ fn compute_new_state(
                         Ok(Some(ComputeSkipReason::BadState))
                     }
                     Ok(_) => {
-                        if check_changed_state_limits(
+                        if message_state_fits(
                             config.size_limits_config(),
                             acc,
                             &original_state,
@@ -1448,7 +1508,7 @@ fn compute_new_state(
                     Ok(Some(ComputeSkipReason::BadState))
                 } else {
                     log::debug!(target: "executor", "message for frozen: activated");
-                    if check_changed_state_limits(
+                    if message_state_fits(
                         config.size_limits_config(),
                         acc,
                         &original_state,
@@ -1578,10 +1638,11 @@ fn check_rewrite_dest_addr(
     }
 }
 
-// Action-message size accounting is bounded by cells, but must retain the
-// first over-limit cell and count exotic payload bytes without resolving them.
+// Size accounting of outbound and inbound external messages is bounded by cells,
+// but must retain the first over-limit cell and count exotic payload bytes
+// without resolving them.
 // This is distinct from account-state statistics and VM SENDMSG load charging.
-struct ActionMessageStorage {
+pub(crate) struct ActionMessageStorage {
     cells: u64,
     bits: u64,
     limit: u64,
@@ -1589,19 +1650,19 @@ struct ActionMessageStorage {
     seen: std::collections::HashMap<rtos_block::UInt256, u32>,
 }
 impl ActionMessageStorage {
-    fn new(limit: u64) -> Self {
+    pub(crate) fn new(limit: u64) -> Self {
         Self { cells: 0, bits: 0, limit, max_merkle_depth: 0, seen: Default::default() }
     }
-    fn cells(&self) -> u64 {
+    pub(crate) fn cells(&self) -> u64 {
         self.cells
     }
-    fn bits(&self) -> u64 {
+    pub(crate) fn bits(&self) -> u64 {
         self.bits
     }
-    fn max_merkle_depth(&self) -> u32 {
+    pub(crate) fn max_merkle_depth(&self) -> u32 {
         self.max_merkle_depth
     }
-    fn append_cell(&mut self, cell: &Cell, count_root: bool) -> Result<()> {
+    pub(crate) fn append_cell(&mut self, cell: &Cell, count_root: bool) -> Result<()> {
         if let Some(depth) = self.visit(cell, count_root)? {
             self.max_merkle_depth = self.max_merkle_depth.max(depth);
         }
@@ -2272,8 +2333,10 @@ fn change_library_action_handler(
         return Ok(RESULT_CODE_LIB_BAD_CELL);
     }
     let mut sstat = StorageUsageCalc::with_limits(0, 0);
-    let max_merkle_depth = sstat.append_cell(&code, true, &mut 0)? as u8;
-    if sstat.cells() > limits.max_library_cells as u64 || max_merkle_depth > MAX_MERKLE_DEPTH {
+    let max_merkle_depth = sstat.append_cell(&code, true, &mut 0)?;
+    if sstat.cells() > limits.max_library_cells as u64
+        || max_merkle_depth > u32::from(MAX_MERKLE_DEPTH)
+    {
         return Ok(RESULT_CODE_LIB_EXCEEDED_LIMITS);
     }
     let key = hash.write_to_bitstring()?;
@@ -2404,79 +2467,6 @@ fn check_state_init(
     }
 }
 
-/// Calculate new account according to inbound message.
-/// If message has no value, account will not created.
-/// If hash of state_init is equal to account address (or flag check address is false), account will be active.
-/// Otherwise, account will be nonexist or uninit according bounce flag: if bounce, account will be uninit that save money.
-pub(super) fn account_from_message(
-    config: &BlockchainConfig,
-    msg: &Message,
-    account_address: &MsgAddressInt, // without anycast
-    msg_remaining_balance: &CurrencyCollection,
-    last_paid: u32,
-    check_address: bool, // used only in tests
-) -> Option<Account> {
-    let hdr = msg.int_header()?;
-    let msg_hash = msg.hash().ok()?;
-    if let Some(init) = msg.state_init() {
-        if init.code().is_some() {
-            let init_hash = init.hash().ok()?;
-            let equal = if let Some(fixed_prefix_length) = init.fixed_prefix_length() {
-                if let Err(err) = config.check_fixed_prefix_length(fixed_prefix_length.as_u32()) {
-                    log::trace!(
-                        target: "executor",
-                        "Cannot construct account from message with hash {msg_hash:x} because {err}"
-                    );
-                    return None;
-                }
-                let mut init_hash = SliceData::from(&init_hash);
-                let mut address = account_address.address().clone();
-                init_hash.move_by(fixed_prefix_length.as_usize()).ok()?;
-                address.move_by(fixed_prefix_length.as_usize()).ok()?;
-                init_hash == address
-            } else {
-                account_address.address().contains_bytes(init_hash.as_slice())
-            };
-            if !check_address || equal {
-                let text = "Cannot construct account from message with hash";
-                if check_deploy_state_init(
-                    init,
-                    config,
-                    account_address.is_masterchain(),
-                    text,
-                    &msg_hash,
-                ) {
-                    return Account::active(
-                        account_address.clone(),
-                        msg_remaining_balance.clone(),
-                        0,
-                        last_paid,
-                        init.clone(),
-                        config.size_limits_config().acc_state_cells_for_storage_dict,
-                    )
-                    .ok();
-                }
-            } else if check_address {
-                log::trace!(
-                    target: "executor",
-                    "Cannot construct account from message with hash {msg_hash:x} \
-                        because the destination address {:x} does not match with hash message code {init_hash:x}",
-                        account_address.address()
-                );
-            }
-        }
-    }
-    if !hdr.bounce {
-        Some(Account::uninit(account_address.clone(), msg_remaining_balance.clone(), 0, last_paid))
-    } else {
-        log::trace!(
-            target: "executor",
-            "Account will not be created. Value of {:x} message will be returned",
-            msg_hash
-        );
-        None
-    }
-}
 /// The coins of a balance in debug logs. Formatting is deferred to the
 /// logger, so a filtered-out record costs nothing.
 struct BalanceDisplay<'a>(Option<&'a CurrencyCollection>);
@@ -2552,6 +2542,21 @@ fn check_vm_init_params(ctrls: &SaveList, stack: &Stack) {
     debug_assert_eq!(balance_in_smc, balance_in_stack);
 }
 
+/// Whether a state brought by a message keeps the limits. As in the reference it is
+/// counted from nothing: the account may still hold the count of the state it had
+/// before in this block, and the proof of the block lacks what only this count
+/// would look up there.
+fn message_state_fits(
+    cfg: &SizeLimitsConfig,
+    acc: &Account,
+    original: &Account,
+    version: i32,
+) -> Result<bool> {
+    let mut counted = acc.clone();
+    counted.forget_storage_stat();
+    check_changed_state_limits(cfg, &mut counted, original, version)
+}
+
 fn check_changed_state_limits(
     cfg: &SizeLimitsConfig,
     acc: &mut Account,
@@ -2595,19 +2600,13 @@ pub(super) fn check_account_size_limits(
     let _tc = time_checker!(|| format!("account {:x} precalc_storage_stat", acc_id), 100);
     // State-size limits exclude currency dictionaries even before version10.
     acc.configure_storage_stat_version(10);
-    let Some(stat) = acc.precalc_storage_stat()? else {
-        return Ok(true);
-    };
-    if stat.total_cells() > max_acc_state_cells {
-        log::debug!(target: "executor", "account has too many cells {} (max cells = {})", stat.total_cells(), max_acc_state_cells);
+    let Some(cells) = acc.storage_cells_within(MAX_MERKLE_DEPTH)? else {
+        log::debug!(target: "executor", "account has too big merkle depth");
         return Ok(false);
-    }
-    if stat.is_changed() {
-        let max_merkle_depth = stat.max_merkle_depth()?;
-        if max_merkle_depth > MAX_MERKLE_DEPTH {
-            log::debug!(target: "executor", "account has too big merkle depth {max_merkle_depth}");
-            return Ok(false);
-        }
+    };
+    if cells > max_acc_state_cells {
+        log::debug!(target: "executor", "account has too many cells {cells} (max cells = {max_acc_state_cells})");
+        return Ok(false);
     }
     Ok(true)
 }
