@@ -174,7 +174,7 @@ and their receivers are correct. The tests exercise writeback, retries
 and fallback before commit. They do not prove these for arbitrary cells.
 
 The additional StateInit cases share a cell between code, data and body
-references. They reach the fourth and fifth layouts under all four modes
+references. They reach the second and third layouts under all four modes
 and force the trial encoder to refuse every layout before fallback. The
 latter is an injected condition, without claiming that every layout can
 fail for a well-formed message.
@@ -184,7 +184,9 @@ fail for a well-formed message.
 Run `cd formal/action && cargo kani -j 2 -Z stubbing --output-format=terse`
 with Kani 0.68.0. The isolated crate imports the production `plain_send`,
 `plain_fields`, `send_adapter` and `settlement` modules by path. Unwind 7
-covers the initial layout and all four retries, with unwinding assertions on.
+covers the initial layout and both retries, with unwinding assertions on. The order of
+the layouts is stated as in the reference node: a state of two references or more moves
+first, then the body, and nothing else.
 
 * `abstain` checks that an excluded v17 internal send returns None before
   asking for a budget, with every modeled field unchanged. Inputs include
@@ -196,7 +198,7 @@ covers the initial layout and all four retries, with unwinding assertions on.
   reading can fail, refuse with 37 or 40, or propose arbitrary u128
   amounts. Packing can fail on every attempt. A total-size refusal is 47.
   A skipped refusal returns 1 with its fine. None preserves all fields.
-  CI requires witnesses for fifth-attempt success, exhaustion, skip,
+  CI requires witnesses for third-attempt success, exhaustion, skip,
   total-size refusal and an excluded send with a negative counter.
   Three additional witnesses exercise the caller contract. They require
   a sent message with positive debit and fee and a reserve above the
@@ -213,8 +215,8 @@ outcome. This includes refusals and fallback before encoding. The count
 inputs must preserve the symbolic cell count, bit count and Merkle depth
 for this traversal. Before a retry, the previous read must have requested
 packing and the encoder must have run exactly once without producing a
-root. A refusal or fallback ends the loop. Two additional witnesses require a mixed retry
-refusing before packing and a successful fifth attempt with both parts.
+root. A refusal or fallback ends the loop. Two additional witnesses require a retry
+with the state moved refusing before packing and a successful third attempt with both parts.
 
 The proof starts at `plain_send::apply` after validation. It models native
 accessors, numeric fee totals (absent and zero coincide), 120-bit Coins,

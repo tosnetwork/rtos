@@ -92,13 +92,8 @@ fn candidate(s: &mut State, mode: u8, cfg: &BlockchainConfig) -> Option<(usize, 
     let initial = s.msg.clone();
     let body = initial.body().map(|b| b.clone().into_cell().unwrap());
     let (b, i) = initial.serialization_params();
-    let layouts = [
-        (b.unwrap_or(false), i.unwrap_or(false)),
-        (false, false),
-        (true, false),
-        (false, true),
-        (true, true),
-    ];
+    // There is no state here: only the body can move.
+    let layouts = [(b.unwrap_or(false), i.unwrap_or(false)), (true, i.unwrap_or(false))];
     for (index, (body_ref, init_ref)) in layouts.into_iter().enumerate() {
         let mut stat = ActionMessageStorage::new(allowed);
         if let Some(cell) = &body {
@@ -167,10 +162,10 @@ fn check_isolated_sends() {
                 for mode in 0..4 {
                     for (value, balance, body, cells, total, layout, reason) in [
                         (100_000_000, 300_000_000, 0, 8192, 8192, 0, 0),
-                        (100_000_000, 300_000_000, 580, 8192, 8192, 2, 0),
-                        (100_000_000, 300_000_000, 580, 8192, 1, 2, 47),
+                        (100_000_000, 300_000_000, 580, 8192, 8192, 1, 0),
+                        (100_000_000, 300_000_000, 580, 8192, 1, 1, 47),
                         (100_000_000, 1, 0, 8192, 8192, 0, 37),
-                        (100_000_000, 300_000_000, 580, 0, 8192, 2, 40),
+                        (100_000_000, 300_000_000, 580, 0, 8192, 1, 40),
                         // Already referenced. Too large and unpaid. Size must win.
                         (100_000_000, 1, 580, 0, 8192, 0, 40),
                     ] {
@@ -391,7 +386,7 @@ fn state_init_and_shared_body_retries() {
     let dst = MsgAddressInt::with_standart(None, 0, [1; 32].into()).unwrap();
     let mut cfg = common::custom_config(Some(17), None);
     cfg.send_fixture(8192, 1 << 21, 8192, 6553600000);
-    for (bits, refs, expected) in [(316, 0, 3), (580, 3, 4)] {
+    for (bits, refs, expected) in [(316, 0, 1), (580, 3, 2)] {
         let mut header = InternalMessageHeader::with_addresses(
             src.clone(),
             dst.clone(),
