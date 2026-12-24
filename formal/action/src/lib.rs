@@ -592,6 +592,8 @@ mod append;
 mod copy;
 mod decoder;
 mod destination;
+mod extras;
+use extras as config_params;
 mod entry;
 mod image;
 mod layout;
