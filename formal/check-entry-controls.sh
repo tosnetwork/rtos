@@ -31,6 +31,26 @@ changes = [
 ]
 
 
+preprocessing = [
+    ("if message.get_next_int(2)? == 2 {", "if message.get_next_int(2)? == 3 {",
+     "context.called.get() == accepted"),
+    ("if !remainder.is_empty_cell() {", "if remainder.is_empty_cell() {",
+     "context.called.get() == accepted"),
+    ("CURRENCY_VALIDATION_BUDGET.saturating_sub(visited)",
+     "CURRENCY_VALIDATION_BUDGET.saturating_sub(visited).saturating_sub(1)",
+     "budget == if self.visited > 1024 { 0 } else { 1024 - self.visited }"),
+    ("if self.config().block_version() >= 8\n                    && header.get_next_u32()",
+     "if self.config().block_version() > 8\n                    && header.get_next_u32()",
+     "p.valid == !rejected && p.success == committed && !p.no_funds"),
+    ("} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL) {\n                            bounce = true;",
+     "} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL) {\n                            bounce = false;",
+     "bounce == if rejected { can_skip && mode & 16 != 0 } else { !limits_ok }"),
+    ("} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL) {\n                            bounce = true;",
+     "} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL | SENDMSG_IGNORE_ERROR) {\n                            bounce = true;",
+     "bounce == if rejected { can_skip && mode & 16 != 0 } else { !limits_ok }"),
+]
+
+
 dispatch = [
     ("                        mode,\n                        &mut out_msg,",
      "                        mode & !2,\n                        &mut out_msg,",
@@ -99,6 +119,7 @@ projection = [
 for harness, mutations, count, target in [
     ("decoder::send_decode", decoder, 8, source),
     ("entry::validation_entry", changes, 6, source),
+    ("outer::preprocessing", preprocessing, 7, source),
     ("outer::action_tail", dispatch, 5, source),
     ("publish", traversal, 9, Path("../../executor/src/plain_send.rs")),
     ("publish", projection, 9, Path("src/handler.in")),
