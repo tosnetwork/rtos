@@ -17,6 +17,21 @@ from pathlib import Path
 source = Path("../../executor/src/transaction_executor.rs")
 observed = "phase.observed =="
 rejected = "phase.observed.is_none() && !phase.fallback && result == Err(code)"
+image = [
+    ("self.0 |= rhs.0;", "self.0 = rhs.0;", "buf[0] as usize == 32 * mask as usize + count"),
+    ("data.push(0x80);", "data.push(0x40);", "buf.len() == len + 2"),
+    ("last_byte |= 1;", "last_byte |= 3;", "actual == expected"),
+    ("buf.push(d1);", "buf.push(d1 ^ 32);", "buf[0] as usize == 32 * mask as usize + count"),
+    ("d2: raw[1], data: cell_data(raw)", "d2: raw[1] ^ 1, data: cell_data(raw)",
+     "info.d1 == buf[0] && info.d2 == buf[1]"),
+    ("bit_len: bits_len }", "bit_len: bits_len + 1 }", "info.bit_len == bit_len(buf)"),
+]
+finalize = [
+    ("self.references.as_slice(), Some(max_depth)", "&[], Some(max_depth)",
+     "refs_count(buf) == refs.len()"),
+    ("self.finalize(MAX_SAFE_DEPTH)", "self.finalize(MAX_SAFE_DEPTH - 1)",
+     "!unbounded && bound == Some(1024) && extra.is_none()"),
+]
 rebuild = [
     ("VarUInteger16::try_from(flags)?", "VarUInteger16::try_from(flags ^ 1)?",
      "out.observed == want"),
@@ -249,6 +264,8 @@ projection = [
 
 
 for harness, mutations, count, target in [
+    ("image::short_image", image, 2, Path("../../block/src/cell/mod.rs")),
+    ("image::short_image", finalize, 2, Path("../../block/src/cell/builder.rs")),
     ("rebuild::send_rebuild", rebuild, 14, source),
     ("rebuild::send_rebuild", coin, 14, Path("../../block/src/types.rs")),
     ("rebuild::send_rebuild", join, 14, Path("../../block/src/cell/builder_operations.rs")),

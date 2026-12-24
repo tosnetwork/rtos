@@ -222,4 +222,28 @@ fn main() {
     ));
     rebuild.push_str("Ok(rebuilt)\n}");
     fs::write(out.join("rebuild.rs"), rebuild).unwrap();
+
+    // Retain the ordinary builder path up to the cell constructor.
+    let mut image = String::new();
+    for (start, stop) in [
+        ("pub const SHA256_SIZE:", "pub const MAX_LEVEL:"),
+        ("pub const MAX_SAFE_DEPTH:", "#[derive(\n    Debug,\n    Default,"),
+        ("pub struct CellRawInfo<", "// Variant view structs."),
+        (
+            "#[derive(Debug, Default, Eq, PartialEq, Clone, Copy, Hash)]\npub struct LevelMask(",
+            "impl Display for LevelMask",
+        ),
+        ("pub fn find_tag(", "#[inline(always)]\npub fn cell_type(buf:"),
+        ("pub fn refs_count(buf:", "#[inline(always)]\npub fn hashes_len("),
+    ] {
+        image.push_str(part(&cell, start, stop));
+    }
+    image.push_str("impl Cell {\n");
+    image.push_str(part(&cell, "pub fn check_data<", "// Max raw data:"));
+    image.push_str(part(&cell, "const BUILD_DATA_MAX:", "/// Write serialized cell data"));
+    image.push_str("}\nimpl BuilderData {\n");
+    image.push_str(part(&builder, "pub fn into_cell(", "/// loads builder as bitstring"));
+    image.push_str(part(&builder, "pub fn finalize(", "pub fn references(&self)"));
+    image.push('}');
+    fs::write(out.join("image.rs"), image).unwrap();
 }
