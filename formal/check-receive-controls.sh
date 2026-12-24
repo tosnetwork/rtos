@@ -7,7 +7,7 @@ set -euo pipefail
 tmp=$(realpath "${1:?an empty directory for the copy}")
 test -z "$(ls -A "$tmp")"
 cd "$(dirname "$0")/.."
-inputs=(formal/receive formal/rules block/src/config_params.rs
+inputs=(formal/receive formal/rules block/src/{config_params,lib,messages}.rs
         executor/src/{transaction_executor,ordinary_transaction}.rs)
 git diff --quiet HEAD -- "${inputs[@]}"
 git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
@@ -22,6 +22,7 @@ root = Path(sys.argv[1])
 PHASES = "executor/src/transaction_executor.rs"
 ORDINARY = "executor/src/ordinary_transaction.rs"
 PRICES = "block/src/config_params.rs"
+MESSAGES = "block/src/messages.rs"
 # What is planted, where, the proof that must fail and on what.
 CONTROLS = [
     (
@@ -285,6 +286,142 @@ CONTROLS = [
         "(period.bit_price_ps, period.mc_cell_price_ps)",
         "a_price_comes_to_what_the_rule_says",
         "fee == rules::round_up(total)",
+    ),
+    (
+        "the second flag alone asks for the new form",
+        PHASES,
+        "extra_flags.bit(EXTRA_FLAG_NEW_BOUNCE_FORMAT)",
+        "extra_flags.bit(EXTRA_FLAG_FULL_BODY_BOUNCE)",
+        "the_second_flag_alone_changes_nothing",
+        "the cells below are paid for",
+    ),
+    (
+        "the root of the body comes back as all of it",
+        PHASES,
+        "if extra_flags.bit(EXTRA_FLAG_FULL_BODY_BOUNCE) {",
+        "if !extra_flags.bit(EXTRA_FLAG_FULL_BODY_BOUNCE) {",
+        "the_root_and_it_did_not_run",
+        "the body that came",
+    ),
+    (
+        "the reason of a contract that did not run loses its sign",
+        PHASES,
+        "-(skipped.reason as i32)",
+        "skipped.reason as i32",
+        "the_root_and_it_did_not_run",
+        "the code",
+    ),
+    (
+        "failed actions are told with the code of the contract",
+        PHASES,
+        "action.result_code, Some(compute)",
+        "phase.exit_code, Some(compute)",
+        "the_whole_and_its_actions_failed",
+        "the code",
+    ),
+    (
+        "the start of the body is one bit short",
+        PHASES,
+        "body_copy.shrink_data(0..256)",
+        "body_copy.shrink_data(0..255)",
+        "the_start_and_it_did_not_run",
+        "the size of the body",
+    ),
+    (
+        "a returned message names its sender as the account it is from",
+        PHASES,
+        "        int_header.set_src(my_addr.clone());\n",
+        "",
+        "nothing_and_it_did_not_run",
+        "it is from the account",
+    ),
+    (
+        "the extra currencies are paid for one version longer",
+        PHASES,
+        "!extra_currency_v2 || version < 13",
+        "!extra_currency_v2 || version < 14",
+        "nothing_and_it_did_not_run",
+        "the cells below are paid for",
+    ),
+    (
+        "a cell below the body is not paid for",
+        PHASES,
+        "for cell in body.references() {",
+        "for cell in body.references().iter().skip(1) {",
+        "the_root_and_it_did_not_run",
+        "the cells below are paid for",
+    ),
+    (
+        "the whole price goes with the message",
+        PHASES,
+        "int_header.fwd_fee = fwd_fees;",
+        "int_header.fwd_fee = fwd_full_fees;",
+        "nothing_and_it_did_not_run",
+        "the fee that goes with it",
+    ),
+    (
+        "a value that just pays is not sent back",
+        PHASES,
+        "remaining_msg_balance.coins < fwd_full_fees",
+        "remaining_msg_balance.coins <= fwd_full_fees",
+        "nothing_and_it_did_not_run",
+        "it is not sent for want of funds",
+    ),
+    (
+        "the price of the other chain is taken",
+        PHASES,
+        "let is_masterchain = msg.is_masterchain();\n        let fwd_prices",
+        "let is_masterchain = false;\n        let fwd_prices",
+        "nothing_and_it_did_not_run",
+        "master == self.master",
+    ),
+    (
+        "a message has the time of its transaction",
+        PHASES,
+        "msg.set_at_and_lt(tr.now(), lt);",
+        "msg.set_at_and_lt(tr.now(), lt - 1);",
+        "nothing_and_it_did_not_run",
+        "the logical time",
+    ),
+    (
+        "a body that does not fit stays in the root",
+        MESSAGES,
+        "            } else if header_bits + state_bits + body_bits <= MAX_DATA_BITS\n                &&",
+        "            } else if header_bits + state_bits <= MAX_DATA_BITS\n                &&",
+        "the_start_and_it_did_not_run",
+        "BITS[at] + bits <= MAX_DATA_BITS",
+    ),
+    (
+        "the code is written before how far it got",
+        MESSAGES,
+        "        (self.bounced_by_phase as u8).write_to(cell)?;\n        self.exit_code.write_to(cell)?;\n",
+        "        self.exit_code.write_to(cell)?;\n        (self.bounced_by_phase as u8).write_to(cell)?;\n",
+        "the_root_and_it_did_not_run",
+        "how far it got",
+    ),
+    (
+        "the time that came is written before the logical time",
+        MESSAGES,
+        "        self.value.write_to(cell)?;\n        self.created_lt.write_to(cell)?;\n        self.created_at.write_to(cell)?;\n        Ok(())",
+        "        self.value.write_to(cell)?;\n        self.created_at.write_to(cell)?;\n        self.created_lt.write_to(cell)?;\n        Ok(())",
+        "the_root_and_it_did_not_run",
+        "the logical time that came",
+    ),
+    (
+        "the gas is told in place of the steps",
+        MESSAGES,
+        "        self.gas_used.write_to(cell)?;\n        self.vm_steps.write_to(cell)?;\n",
+        "        self.gas_used.write_to(cell)?;\n        self.gas_used.write_to(cell)?;\n",
+        "the_whole_and_it_failed",
+        "the steps",
+    ),
+    (
+        "what is left is told as the value that came",
+        PHASES,
+        "                    value: int_header.value.clone(),\n",
+        "                    value: remaining_msg_balance.clone(),\n",
+        "the_root_and_its_actions_failed",
+        "Piece::Amount(came_value)",
     ),
 ]
 for name, path, old, new, proof, assertion in CONTROLS:
