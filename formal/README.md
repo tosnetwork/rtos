@@ -264,6 +264,34 @@ The proof assumes the same modeled accessors, packer and reader as
 publish. It does not connect the decoder, native message bytes or
 legacy fallback implementation to the caller.
 
+### Send action decoding
+
+Run `cargo kani -Z stubbing --harness decoder::send_decode` in
+`formal/action`. The build extracts the complete production `decode_action`
+and the send tag. The harness selects a symbolic version, action tag,
+mode, envelope kind, two 4-bit lengths, two data words and a budget of
+available payload bytes. Each length permits 0 through 15 bytes. Both
+loops have unwind bound 17 with unwinding assertions enabled.
+
+Versions below 8 and other tags must use the standard decoder. The
+external arm passes its original message to construction. For internal
+sends, the reference masks the low bytes of the flags word and checks
+the minimum value for that length. Before version 12 flags become
+zero. Starting at version 12 a redundant leading zero selects the
+unsupported sentinel 4. Canonical flags survive. The forwarding fee
+is cleared, the prefix and suffix tokens survive, and the mode travels
+unchanged on success and on a short payload error.
+
+Eight witnesses cover delegation, external construction, truncation
+of the second field, the version 11 and 12 boundary, two maximum lengths,
+two zero lengths and a mode 2 send with flags 3. The field reader assumes
+the tag, mode, message reference, address and currency reads and length
+nibbles are available. Its byte budget models truncation within the two
+payloads. The builder records field order and tokens. The standard decoder,
+cell operations, serialization and parsing of other fields remain trusted.
+The caller proof still takes a decoded token as input. These checks do not
+establish a byte-level decoder or a composed proof through the caller.
+
 ### Internal send validation up to dispatch
 
 Run `cargo kani -Z stubbing --harness validation_entry` in formal/action.
@@ -291,9 +319,11 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires seven validation edits, six caller edits and three edits to
-the handler contract to fail at specific assertions. Caller edits drop mode bit 2, exchange the balances, invert the
+requires six decoder edits, seven validation edits, six caller edits and three edits to
+the handler contract to fail at specific assertions. Decoder edits change
+the version boundary, leading-byte test, shift width, forwarding fee or
+mode on the success and error paths. Caller edits drop mode bit 2, exchange the balances, invert the
 special flag, publish the old message, count a skip twice or lose the
 deferred fine. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover six validation, five caller and seven publication witnesses.
+recover eight decoder, six validation, five caller and seven publication witnesses.

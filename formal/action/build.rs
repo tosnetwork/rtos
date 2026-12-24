@@ -54,8 +54,8 @@ fn main() {
     println!("cargo:rerun-if-changed={block}");
     let mask = fs::read_to_string(block).unwrap();
     let mask = part(&mask, "pub trait Mask:", "pub trait GasConsumer");
-    let flags = fs::read_to_string(actions).unwrap();
-    let flags = part(&flags, "pub const SENDMSG_ORDINARY:", "/// variants of reserve action");
+    let fs_actions = fs::read_to_string(actions).unwrap();
+    let flags = part(&fs_actions, "pub const SENDMSG_ORDINARY:", "/// variants of reserve action");
     let codes = part(&s, "pub const RESULT_CODE_SKIPPED:", "const RESULT_CODE_LIB_BAD_CELL:");
     let budget =
         part(&s, "const CURRENCY_VALIDATION_BUDGET:", "/// Whether the extra currencies of");
@@ -69,4 +69,13 @@ fn main() {
         "{mask}\n{flags}\n{codes}\n{budget}\n{source}\n{handler}\n    phase.fallback = true; Err(0)\n}}"
     );
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("entry.rs"), entry).unwrap();
+    let decoder = part(
+        &s,
+        "fn decode_action(",
+        "// Committed and frozen account states omit explicit zero-valued options.",
+    );
+    let action_tag = part(&fs_actions, "pub const ACTION_SEND_MSG:", "pub const ACTION_SET_CODE:");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("decoder.rs"), decoder).unwrap();
+    fs::write(out.join("send_tag.rs"), action_tag).unwrap();
 }

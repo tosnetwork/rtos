@@ -60,6 +60,18 @@ def verify(harness):
     )
 
 
+decoder = [
+    ("let flags = if version < 12", "let flags = if version <= 12", "out.flags == expected"),
+    ("i == 0 && byte == 0", "i == 0 && byte == 1", "out.flags == expected"),
+    ("value = (value << 8)", "value = (value << 7)", "out.flags == expected"),
+    ("Coins::zero().write_to(&mut rebuilt)", "Coins(1).write_to(&mut rebuilt)", "out.fee == 0"),
+    ("OutAction::new_send(mode, message)", "OutAction::new_send(mode & !2, message)",
+     "sent == mode"),
+    ("BlockError::OutActionError(err, mode)", "BlockError::OutActionError(err, mode & !2)",
+     "actual == Err(BlockError::Tagged(mode))"),
+]
+
+
 projection = [
     ("*fail_action_fine = next.reserve;", "*fail_action_fine = 0;", "reserve == held.0"),
     ("phase.fees = next.collected;", "phase.fees = 0;", "phase.fees == published.action.0"),
@@ -68,6 +80,7 @@ projection = [
 
 
 for harness, mutations, count, target in [
+    ("decoder::send_decode", decoder, 8, source),
     ("entry::validation_entry", changes, 6, source),
     ("outer::action_tail", dispatch, 5, source),
     ("publish", projection, 7, Path("src/handler.in")),
