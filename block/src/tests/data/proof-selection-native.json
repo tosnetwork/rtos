@@ -1,6 +1,6 @@
 {
   "reference_commit": "ae2f4f74cfd86293900e36b982a892ad5f9debe4",
-  "capture_rtos_commit": "5bafb39c67f1b20e833284b294d9677372ed2255",
+  "capture_rtos_commit": "a5c4f70c248407129ad3bd7c37f2ebea5baf080a",
   "bundle": "0.8000000000000000_56703839_5b25cdef_collator_test_bundle",
   "source_state": "rtos/src/tests/static/0.8000000000000000_56703839_5b25cdef_collator_test_bundle/states/328c6fcd9852f853ec845e6b6b6572cbdf24e3cfa3ef69ca4ec602dc970bc9ce",
   "source_state_hash": "b8205a34f8d89471df04ed15aa944a038194a15401b733536a48757b222cde73",
@@ -940,24 +940,14 @@
     {
       "account": "823bbb10a70167f040e719e99596ec93036ce7bfa3c5c04be2e0d75834749b8b",
       "dict_hash": "b2ce86a0f63be611c518cb559e6c957d7e47eaf9e5c43c75cfb027e167b6cb7f",
-      "budget": 415,
+      "budget": 94,
       "roots": [
         "11acad7955844090f283bf238bc1449871f783e7cc0979408d3f4859483e8525",
         "2ad2c298c4665ad061abff46edfa4a474653dfd7609b750c95122053ecccc563"
       ],
-      "roots_boc": "te6ccgECGgIAA+MBAAlGAyrSwpjEZlrQYav/Ru36SkdGU9/XYJt1DJUSIFPszMVjAAQCCUYDEayteVWEQJDyg78ji8FEmHH3g+fMCXlAjT9IWUg+hSUABgohXi+n72eSP7m/xko2HzxlO9t5ZBzR1unScTM3P3NbkorwAAAQrUAAAAAaLqZKwAKUAyIEqT4EBQEBagYiASAHCAD/AAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAVgJKEgBAbH78fJbtB8Y3czsYSqtoSCLG4uNdQppGkCs9O8kw5yjAAEA/wAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABART/APSkE/S88sgLCwIBIAwNAgFIDg8B9vLUgwjXGNEh+QDtRNDT/9Mf9AT0BNM/0xXR+CMhoVIguY4SM234IySqAKESuZJtMt5Y+CMB3lQWdfkQ8qEG0NMf1NMH0wzTCdM/0xXRUWi68qJRWrrypvgjKqFSULzyowT4I7vyo1MEgA30D2+hmdAk1yHXCgDyZJEw4hgAeNAg10vAAQHAYLCRW+EB0NMDAXGwkVvg+kAw+CjHBbORMODTHwGCEK5C5aS6nYBA1yHXTPgqAe1V+wTgMAIBIBARAgJzEhMCASAWFwARrc52omhrhf/AAgEgFBUAGqu27UTQgQEi1yHXCz8AGKo77UTQgwfXIdcLHwAbuabu1E0IEBYtch1wsVgA5bi/Ltou37IasJAoQJsO1E0IEBINch9AT0BNM/0xXRBY4b+CMloVIQuZ8ybfgjBaoAFaESuZIwbd6SMDPikjAz4lIwgA30D2+hntAh1yHXCgCVXwN/2zHgkTDiWYAN9A9voZzQAdch1woAk3/bMeCRW+JwgB/lMJgA30D2+hjhPQUATXGNIAAfJkyFjPFs+DAc8WjhAwyCTPQM+DhAlQBaGlFM9A4vgAyUA5gA30FwTIy/8Tyx/0ABL0ABLLPxLLFcntVPgPIdDTAAHyZdMCAXGwkl8D4PpAAdcLAcAA8qX6QDH6ADH0AfoAMfoAMYBg1yHTAAEZACDyZdIAAZPUMdGRMOJysfsA",
-      "dict_proof_boc": "te6ccgECEAEAAXwACUYDss6GoPY75hHFGMtVnmyVfX5H6vnlxDx1z7An4We2y38ABgEiASACAyIBIAQFKEgBAXqjzpH0Wm5q5p+C9TpYuQ6QrNVDaNh6SGNF4N9I/VEOAAUiASAGByhIAQHLMMGey5Qu7x6EzJPn0zHKxWs0U67Ezos1skx2symlrAADIgEgCAkiASAMDShIAQFRLBC6CkBI8WhZ087wALoOjoISg7cF2AOWA5JlU0zk1wABIgFiCgsASb51la8qsIgSHlB35HF4KJMOPvB8+YEvKBGn6QspB9CkoAAAACQoSAEB/Sy1ckahNFLZNBO3NjxmX9rvIPafR31NoiDB6VPigPkAACIDfq4ODyhIAQEZtowXdEHtpF+KFl0NPx27ZA2hFdKFprlajJ9o1hp1cwABAEm9ZYUxiMy1oMNX/o3b9JSOjKe/rsE26hkqJECn2ZmKxgAAAAJAKEgBAQcFyF0kkjUCtrtd8nGX/dsC81r5qIMYUI0AIh0kpGB3AAA=",
+      "roots_boc": "te6ccgECEgIAAeABAAlGAyrSwpjEZlrQYav/Ru36SkdGU9/XYJt1DJUSIFPszMVjAAQCCUYDEayteVWEQJDyg78ji8FEmHH3g+fMCXlAjT9IWUg+hSUABgQhXi+n72eSP7m/xko2HzxlO9t5ZBzR1unScTM3P3NbkorwAAAQrUAAAAAaLqZKwAKUAyhIAQF7G3r92uSPSraEmF5TnA8KgyTt5tJtenfIzNbTBLH3iQADIRT/APSkE/S88sgLBSIBIAYHAgFICAkoSAEBsuRtLo/5O1ZzWo1Y4/P7VY52SVU1tov0TnjpRQf1268AAgB40CDXS8ABAcBgsJFb4QHQ0wMBcbCRW+D6QDD4KMcFs5Ew4NMfAYIQrkLlpLqdgEDXIddM+CoB7VX7BOAwAgEgCgsCAnMMDQIBIBARABGtznaiaGuF/8ACASAODwAaq7btRNCBASLXIdcLPwAYqjvtRNCDB9ch1wsfABu5pu7UTQgQFi1yHXCxWADluL8u2i7fshqwkChAmw7UTQgQEg1yH0BPQE0z/TFdEFjhv4IyWhUhC5nzJt+CMFqgAVoRK5kjBt3pIwM+KSMDPiUjCADfQPb6Ge0CHXIdcKAJVfA3/bMeCRMOJZgA30D2+hnNAB1yHXCgCTf9sx4JFb4nCA==",
+      "dict_proof_boc": "te6ccgEBBAEAdwAJRgOyzoag9jvmEcUYy1WebJV9fkfq+eXEPHXPsCfhZ7bLfwAGASIBIAIDKEgBAeeOKMJG5nfXifDmx1/hRrUHWww0lLVLq0cgLSASl3mjAAQoSAEBeqPOkfRabmrmn4L1Oli5DpCs1UNo2HpIY0Xg30j9UQ4ABQ==",
       "frozen": [
-        {
-          "hash": "04dbd4e6d282d79b5c13796ae05144c490375f7b25c96c086afd066948398d9e",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "0fb97fc865af0cd4b827942f89632ca8073bde3decc16c3cd5b8c87c354b43d4",
-          "status": 0,
-          "included": true
-        },
         {
           "hash": "11acad7955844090f283bf238bc1449871f783e7cc0979408d3f4859483e8525",
           "status": 2,
@@ -969,23 +959,8 @@
           "included": true
         },
         {
-          "hash": "2ad2c298c4665ad061abff46edfa4a474653dfd7609b750c95122053ecccc563",
-          "status": 2,
-          "included": true
-        },
-        {
           "hash": "2ae4459befcfffdf07d2d0aab0495c7f402be19a8445763f030f1b6765c3b19e",
           "status": 0,
-          "included": true
-        },
-        {
-          "hash": "3982d511381942077fa0cb75859a0f568186be4b68b0f7a739cebc73ae56832b",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "5d1f200032027d0c839cc3dd410695edf7af2b59e39d2c09dd4612f74796136d",
-          "status": 2,
           "included": true
         },
         {
@@ -995,16 +970,6 @@
         },
         {
           "hash": "6d53060f766b8b4602b4c5478b56c86d80c73e1ab14d3d4a2ec93fdc4a5249e5",
-          "status": 2,
-          "included": true
-        },
-        {
-          "hash": "7b1b7afddae48f4ab684985e539c0f0a8324ede6d26d7a77c8ccd6d304b1f789",
-          "status": 1,
-          "included": true
-        },
-        {
-          "hash": "839baeb3b690c9c8e611e9f8d7a2dfa0d196ac25b78bd549e407bbe99621dee9",
           "status": 2,
           "included": true
         },
@@ -1019,11 +984,6 @@
           "included": true
         },
         {
-          "hash": "9a57b9905310eebfe95b857b85fd0395f830292a5bce03adaeba0625f9dbbaeb",
-          "status": 0,
-          "included": true
-        },
-        {
           "hash": "a34001c988f67ea311a58aa32e21facdd629bfc96ec8c8b1e3b7dfad4b936b1c",
           "status": 0,
           "included": true
@@ -1031,11 +991,6 @@
         {
           "hash": "b1c464a4e5228a7cf52848a299a4ed97a462ea8b6a24eb39a7ccecbe2d02abf8",
           "status": 0,
-          "included": true
-        },
-        {
-          "hash": "b2e46d2e8ff93b56735a8d58e3f3fb558e76495535b68bf44e78e94507f5dbaf",
-          "status": 2,
           "included": true
         },
         {
@@ -1057,30 +1012,25 @@
           "hash": "f9f69f686a401d97655610a35f01c236b53c4665a57bc953cb7bc56188a24126",
           "status": 1,
           "included": true
-        },
-        {
-          "hash": "ff15093e69bbbd6f795038b278b43ba41242d91a35c502b5f0f44e57e490767c",
-          "status": 0,
-          "included": true
         }
       ],
       "expected": {
         "fits": false,
-        "stopping_delta": 463,
-        "visited_cells": 23
+        "stopping_delta": 195,
+        "visited_cells": 13
       },
-      "capture_trace_sha256": "0715e921978dc392c2d7597c6056f0b2dde68d7d8aa87bf5b5e68875c23dc994"
+      "capture_trace_sha256": "1b4829fcc339f02341c8b514a29c51a2484adaf719bef436eb7eb171ae1b5645"
     },
     {
       "account": "8c2d61dc1b3e0090d4e73fa093306d06ba8ebcfc34d9e4373e0061eab4df2578",
       "dict_hash": "1beac00955e99d780f795c5734c96b29d7a95fc7ad787532d143b2eed75956d6",
-      "budget": 573,
+      "budget": 94,
       "roots": [
         "a30f0486b813dfe55f549fa986272349a96335e1e44e7276d4878c870083306f",
         "fb6ba90e07090a48f2c438c0f5f8a6245d4a672c9a8e41e51a2475b87e9cc8e3"
       ],
-      "roots_boc": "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",
-      "dict_proof_boc": "te6ccgECFgEAAfwACUYDG+rACVXpnXgPeVxXNMlrKdepX8eteHUy0UOy7tdZVtYACAEiASACAyhIAQHAWnPOtSZhfUAc1Kp8DXbKlOXsr0Ih5gAUshFmfkZURAAHIgEgBAUiASAGByIBIA4PKEgBAYSLnBCTZGiV/ovgea1tuQh1hJs/V+tUtRJwUXLxcB3QAAQiASAICSIBIAoLKEgBARtjbJLsMSp8U6YEr/2IHkY2zDsmZtxoBjJLAaKrrTG+AAIiASAMDShIAQHUuJGEl/QMcG1qeNh2E0tzAuzsGLRzXDM9bQQabo6K3gAAAEm+sPBIa4E9/lX1SfqYYnI0mpYzXh5E5ydtSHjIcAgzBvAAAAASKEgBAc6CxlklkBS3uRJIKL8KoLXIA47t/ezm+wB5LPC8XU0cAAEoSAEBHZ+Uq0gVoZcJ4LrY9+kVrtrPIrZSIMda4WKAh+UhEisABSIBIBARKEgBAdKkSvfNlakMoYZ8G+LdhhWdH41frluDa9TqlFPPj4GAAAQiASASEyhIAQGp2p/a2l6QiLh1s6VxY3akBnUboAXsQD8dy3982PeT1wADIgEgFBUASb62upDgcJCkjyxDjA9fimJF1KZyyajkHlGiR1uH6cyOMAAAABIoSAEB2/QVq+my0GbWkMpQbsT7WLTfweblV475uvgdH7w1TYEAAA==",
+      "roots_boc": "te6ccgECFwIABGIBAAlGA/trqQ4HCQpI8sQ4wPX4piRdSmcsmo5B5Rokdbh+nMjjAAMCCUYDow8EhrgT3+VfVJ+phicjSaljNeHkTnJ21IeMhwCDMG8ADQUiicAFNzK1mN1nAUuPpM7sJ4a+fhoyape9tf6c4OIClt3TXWgBhueJnM4TiVmwlzFGtcYFcLL/ae1fhE+47kM8kQOoRu4ABwMEKEgBAfSiOY27nxnddpf3hO9yvG9vEr2q1t/CBpStoHAc2BfIAAAoSAEBsMe41TI8ybqQ/vmPkiD9hr7pOCqJELhPKSbEycmG668AAiEU/wD0pBP0vPLICwYiAWIHCCIBIAkKKEgBAQKc8iRDF7L0RYGR2JaDuc/SFvtmgwkTUJ8fTun7HMQPAAQiAc8LDChIAQHYT2SXDn+US3QTlxaOEMXnftT/f/0JMhd0XNyKmWTQYQACAvHcB0NMD+kD6QDH6ADFx1yH6ADH6ADACAfhhcbCUMDHwheAh1wsfIIIQc2LQnLqXMFnxgIraQOAxIIIQrU629bqOgzDbPOAgghBrC3h/upMw8IvgIIIQ6TQFubqTMPCO4DIhgQG8upMx8IbgIYIQJsY6t7qTMfCH4CGDQ4iAc4SEwL27UTQ1CHQ+kDTBwEBMY4l7aLt+yDXCwMgwACUMNYDAY4SwAGYgQEM1xgB2zHgMPLBBW1t4tj4ZdEC+GjUWW8C+GLSAAH4ZPpAAfhm+kAB+GfTDwH4Y9GAINch0z8BAdT6APpA9ATRA9s8MPgsgSRJcPg2oBWhIIIK+vCADxAAOIIQ0XNUALqTMfCI4DCCEJ1lSCu6kvCN4IQP8vAB9vhCbxEhdsjLBBLMzMlwAfkAdMjLAhLKB8v/ydAB0PpA0wcBAdMAjiXtou37INcLAyDAAJQw1gMBjhLAAZiBAQzXGAHbMeAw8sEFbW3i2AGOJe2i7fsg1wsDIMAAlDDWAwGOEsABmIEBDNcYAdsx4DDywQVtbeLYQzBvAxEA7KFwtgkjbo4qI/kAgvCbIeiP55PJe32FnKnwiCURGOgI6xlKEXL4EiEpJVX1SbqSMHDe3xA0cCYDR3ZwyIIQD4p+pQHLH1AHAcs/UAX6AlADzxYBzxYTywBY+gL0AMn4RxKAGMjLBQHPFgH6AoBqz0D0AMkB+wAAMgHR+EFQBMcF+EJvEFADxwUSsAHAArDy4QkiAVgUFShIAQEUwtLNG4C404Qi9zv/HMP8PnxA3z5itXeRQGhLHlJ50gAIId1YAg1yHTHwExghAsdrlzvdztRNDUIdD6QNMHAQExjiXtou37INcLAyDAAJQw1gMBjhLAAZiBAQzXGAHbMeAw8sEFbW3i2Phl0QL4aNRZbwL4YtIAAfhk+kAB+Gb6QAH4Z9MPAfhj0YEAonD4Qm8QgWKEgBAb6fB40d6fu68cuLSSzH4aLAVEmltGXUV3IIXDTDC0a/AAIoSAEBHwEaiToH2AMjTeHBdb2u6S7aJg0pYHvkw/rD1J5iyb4AAA==",
+      "dict_proof_boc": "te6ccgEBBAEAdwAJRgMb6sAJVemdeA95XFc0yWsp16lfx614dTLRQ7Lu11lW1gAIASIBIAIDKEgBAcBac861JmF9QBzUqnwNdsqU5eyvQiHmABSyEWZ+RlREAAcoSAEBIWB06yRPxecov/MxXUoVYM8zZshR8VEDUAzdms1Xt+AABw==",
       "frozen": [
         {
           "hash": "0b42f1102bdf3ae1b0022755281d0509e8e3dfeb0517f9601f00c1512dcdd5fd",
@@ -1093,33 +1043,8 @@
           "included": true
         },
         {
-          "hash": "14c2d2cd1b80b8d38422f73bff1cc3fc3e7c40df3e62b5779140684b1e5279d2",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "1acabe33bdc67e14516a8878351b28bfb92cd6be53611af451b011ada9c6e691",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "1f011a893a07d803234de1c175bdaee92eda260d29607be4c3fac3d49e62c9be",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "273cfb94beadeef9c7f499a75f6501b049f36ad8faa9b3047d3675792a2ea858",
-          "status": 0,
-          "included": true
-        },
-        {
           "hash": "317e4e7108e45478149c52a18b2045466ec38eb0f8cbf0d19d2c7e7e2b6bb6a8",
           "status": 2,
-          "included": true
-        },
-        {
-          "hash": "3bb978e9bf6c489f8fbd66c402dbc7867da23340b58cd7542359399758ea1517",
-          "status": 0,
           "included": true
         },
         {
@@ -1148,18 +1073,8 @@
           "included": true
         },
         {
-          "hash": "be9f078d1de9fbbaf1cb8b492cc7e1a2c05449a5b465d45772085c34c30b46bf",
-          "status": 0,
-          "included": true
-        },
-        {
           "hash": "ca56e278202b9692d951f7bcad33dc6e6a59730428ee1060d972b74fe4f86df1",
           "status": 2,
-          "included": true
-        },
-        {
-          "hash": "d13b60b09a4c4147a703391e8e16c3759c8b20ad71ce9c0d354fff9a85eb0c8d",
-          "status": 0,
           "included": true
         },
         {
@@ -1168,23 +1083,8 @@
           "included": true
         },
         {
-          "hash": "dc8ca3ff6aa7eeb3744e5e0b9ff46c5c0011062ccfe185781ef470c6a3ac20fa",
-          "status": 0,
-          "included": true
-        },
-        {
           "hash": "dd34d4aa1db81b19747865ba0803d1dcc074b702719828c1596dcf3a6ad4f710",
           "status": 1,
-          "included": true
-        },
-        {
-          "hash": "e87d2eccbab23eb4754e0ba897b1ab6899f5c4b74072f6d796d5c868835dd2a5",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "e9a9ec69b3aa0f8af4b73efa72eb1ffa42d2f818726b402c9445eac5897c9258",
-          "status": 0,
           "included": true
         },
         {
@@ -1200,10 +1100,10 @@
       ],
       "expected": {
         "fits": false,
-        "stopping_delta": 647,
-        "visited_cells": 23
+        "stopping_delta": 102,
+        "visited_cells": 13
       },
-      "capture_trace_sha256": "e99a00cd258421f00b7f89acff5548c677eb44c6c96e9ea57b3266b429fb3bbb"
+      "capture_trace_sha256": "e666fb19e9eaa6df027ed6aa8708384cba8e03e41ad07d651aa7c4b2d25ef3ea"
     },
     {
       "account": "bfd127079dbedb568c889d72e46761b85d11e0f7b4bd5eb3ca0940da3b5651c8",
@@ -3842,13 +3742,13 @@
     {
       "account": "c8cd6033c933621ee0927c1fe919a15bb0d7c6846893d4c9f64d07e26b21dab6",
       "dict_hash": "6a47a8d0ca22f12cbeb48757cab4a01fd1978be5b39d112e564f9672f11cd805",
-      "budget": 732,
+      "budget": 94,
       "roots": [
         "24c6a964a45d126aaaade91086d7dee3ec3bd0d5632f32df52bdf3db7ea945c1",
         "bf82d16ac3184ff60eb1d500ae459da164dd8a785a8c127adaf8fb62e5bbfb37"
       ],
-      "roots_boc": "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",
-      "dict_proof_boc": "te6ccgECHAEAAn0ACUYDakeo0Moi8Sy+tIdXyrSgH9GXi+WznREuVk+WcvEc2AUACAEiASACAyIBIAQFIgEgDg8iASAGByhIAQFQoJemOwmMOkFXUoK48vYbkUQl36VcDqvOlmifd6Vj2QAGKEgBATiqDLJpYWh2Awen6aQIKsUy6sirxobahVs/fLwQN2gMAAIiASAICSIBIAoLKEgBAVIUqNf3M7MktkmvKhqC0B03rI4jc5WJsXXjcgSjFjIdAAIiASAMDShIAQGN1+nU3h1SvcK3WjKKgvWRVPUFyoHhVkHyK7MY8mRcFgABKEgBAe6kq3GdVnDVoc9p2Y2Y5kgmFQOqvQ8Lo0LjCm7n9468AAAASb6MapZKRdEmqqrekQhtfe4+w70NVjLzLfUr3z236pRcEAAAACIiASAQEShIAQFiQju/lnzol1fXJLg33GN80oAU1gCYo99WtnEyLZYj5gAGKEgBAZEZclpAbfPQkH4vtHeD/EFVpnmjvmMBrFGYjSmhKBEUAAIiASASEyhIAQHAqigCiUaq77XRpNSMnSPMrlwpS6vU5auJGrClUiC5LAABIgEgFBUoSAEBLXVnW9Z2WQ9q9Cdf3LAz5KIS4Q5UkKFCeKuZxXRNpJMAASIBIBYXKEgBAdu3EbyMJNq9NSmCPLeKFNx651Aw6PJrYv9VJwIS7KYdAAAiASAYGShIAQERzc2gphFM75AOHKquxN4P8vMtJiwH16gtjtEnbHZbSAABIgEgGhsoSAEBJWga3sqE0Xwxp2FKsssOsx37AglSkjbxHsJZX7bPfW0AAABJviC0WrDGE/2DrHVAK5FnaFk3Yp4WowSetr4+2Llu/s3AAAAASA==",
+      "roots_boc": "te6ccgECHQIABe4BAAlGA7+C0WrDGE/2DrHVAK5FnaFk3Yp4WowSetr4+2Llu/s3AA0CCUYDJMapZKRdEmqqrekQhtfe4+w70NVjLzLfUr3z236pRcEACgUix4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAlRmLHaPYARlZf+rVRhq0zRJEIol04MCMmSIIgYA7+rkBd9C5fNQ7ADkr7XMNdxCrtbYzd0kZmnKOiF9XSL02IL0wJe0Ed5TLEADBChIAQG9wuOBz9CzXeXeEx2WGXtM/YMS0+JdzH/FU+bIedF5CAAMKEgBAb3GhLr+selnTz71c1DAyLpFa0jq0wpSLqW11VQYS0QNAAAhFP8A9KQT9LzyyAsGIgFiBwgjftAB0NMDAXGwowH6QAEg10mBAQu68uCIINcLCiCBBP+68tCJgwm68uCIVFBTA28E+GEC+GLbPFUW2zzy4ILbPAkKCyhIAQF3YCVzFcjQJTm/uR3A/wpZT8hm+IilN3e6Z88pG8dS1QAIAvbtRNDUAfhj0gAB4wL4KNcLCoMJuvLgifpAASDXSYEBC7ry4Igg1wsKIIEE/7ry0ImDCbry4IgB+kABINdJgQELuvLgiCDXCwoggQT/uvLQiYMJuvLgiAH6QAEg10mBAQu68uCIINcLCiCBBP+68tCJgwm68uCIQzAD0VgMDSLuAY5bgCDXIXAh10nCH5UwINcLH94gghAXjUUZuo4aMNMfAYIQF41FGbry4IHTP/oAWWwSMRegBn/gghB73Zfeuo4Z0x8BghB73ZfeuvLggdM/+gBZbBIxF6AGf+Awf+BwIddJwh+VMCDXCx/eIIIQR1MQibrjAiAPEChIAQE8raiei1ValwlEgNf3gCtaoT2H7ZLV9j9ygYPwTLBN4AABAPKBAQHXAPpAASDXSYEBC7ry4Igg1wsKIIEE/7ry0ImDCbry4IgB+kABINdJgQELuvLgiCDXCwoggQT/uvLQiYMJuvLgiAHSANQB0PpAASDXSYEBC7ry4Igg1wsKIIEE/7ry0ImDCbry4IgB0gDTHzAQNxA2EDUQNGwXAQTbPA4ADnBwBHBa+CMATDDTHwGCEEdTEIm68uCB0gABMTT4QW8kECNfAyOCAKbqAscF8vR/JEaCEA+KfqW6jwgw2zxsF9s8f+AgghAXjUUZuuMCghBZXwe8uhESExQAxtMfAYIQD4p+pbry4IHTP/oA+kABINdJgQELuvLgiCDXCwoggQT/uvLQiYMJuvLgiAH6QAEg10mBAQu68uCIINcLCiCBBP+68tCJgwm68uCIAdIAAZHUkm0B4voAUWYWFRRDMCS6MvhBbySBEU1WECTHBfL0BhEQBhBfEE4QPUy62zyXggDTziTy9N5Ufcst2zxO0FLM2zwZoIIKrqVAAaCBED8BggiYloC2CBq8GfL0USShggD1/CHC//L0+ENUIDUoFRYWFyhIAQH/0LN3qlSCQcKI80JDiwlvG0rgmMZiSFU4AHESMcyFvAAFKEgBAYTUdoNUroiCjSJ1ut8CGuce5lMTO5A+d1oKChOWNhKMAAQBHlR2VFR2VCZVZts8bHHCPBgAZGwx+kABINdJgQELuvLgiCDXCwoggQT/uvLQiYMJuvLgiDD6ADFx1yH6ADH6ADCnA6sAI97bPFxwWchwAcsBcwHLAXABywASzMzJ+QDIcgHLAXABywASygfL/8nQINdJgQELuvLgiCDXCwoggQT/uvLQiYMJuvLgiFB2cIBAcCYDAhESAgEREAEREchVUNs8yRBWEFwQTRA7QBwQNhA1EDTbPFoZGhsACPgjIaEhXgPQ9AQwbQGCAImgAYAQ9A9vofLghwGCAImgIgKAEPQXyAHI9ADJAcxwAcoAVSAEHChIAQHSFDd5foFePjpIX0sZZ9/Z1gbkT1MMYoZTPlWt9xxpiAAAKEgBAbk7mGLNoXg8SzRQqyT8N1Lkw0yRfx7N1v1z4TutUxnoAAEoSAEBTyrTmpIY7QwgtDVLYQnHKJgJHOXheRM0ks+P/+5xxH4AAA==",
+      "dict_proof_boc": "te6ccgEBBAEAdwAJRgNqR6jQyiLxLL60h1fKtKAf0ZeL5bOdES5WT5Zy8RzYBQAIASIBIAIDKEgBAW3bRZwEjMi+nXSPn4xacby9UDCmPVU9iLteWHsf6cCcAAcoSAEBIDMlZH73rA/fVyy/RVKMrHQ2jVzWieHSrfLnbBXRXW0ABw==",
       "frozen": [
         {
           "hash": "1648c4576dcadd305a81e3e46c15971db5785eb3675430f89246fb6cdab7151f",
@@ -3881,32 +3781,12 @@
           "included": true
         },
         {
-          "hash": "403337de1d8cb007b92a68593bae8f2d6ba6542bce3a6979bc9b6d3c67ceba30",
-          "status": 1,
-          "included": true
-        },
-        {
-          "hash": "47ee4f444f9951eb5ce5e722fe0a93428fd57625b1c49d2b13fc84bb87b990d9",
-          "status": 0,
-          "included": true
-        },
-        {
           "hash": "4c94e748322e6d8fa6c4af4ced2fec40cbe3f82dae0cbc56d4ceab44e3fb3c24",
           "status": 2,
           "included": true
         },
         {
           "hash": "4d84a45f441dff5ba4d455834261c8a3543740e9286bb1786d977fa27ec24670",
-          "status": 2,
-          "included": true
-        },
-        {
-          "hash": "4f2ad39a9218ed0c20b4354b6109c72898091ce5e179133492cf8fffee71c47e",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "55744aad5feab80c232291c689facc0b23f33639e6c6221dc6b53ab64d91bd34",
           "status": 2,
           "included": true
         },
@@ -3921,21 +3801,6 @@
           "included": true
         },
         {
-          "hash": "7ca0f64dc3ec6b31a8c13a5b513b2010eafaa790d32b96b0ab5fa32cf442102d",
-          "status": 1,
-          "included": true
-        },
-        {
-          "hash": "7ee90de785ea0eda8d13dbbedd356009b1c70eb3be8171ceefbf2068f6827654",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "84d4768354ae88828d2275badf021ae71ee653133b903e775a0a0a139636128c",
-          "status": 2,
-          "included": true
-        },
-        {
           "hash": "99aa29fd5fc90d79d6c353f13cc3dbfed45ef14f873b28f59c5e24d7ba09ae3d",
           "status": 1,
           "included": true
@@ -3946,28 +3811,8 @@
           "included": true
         },
         {
-          "hash": "b93b9862cda1783c4b3450ab24fc3752e4c34c917f1ecdd6fd73e13bad5319e8",
-          "status": 2,
-          "included": true
-        },
-        {
           "hash": "d1feb1dd081b60398381dd7c0bfc839ef9c8a5dd0f1c4f11f227e09097935bb4",
           "status": 0,
-          "included": true
-        },
-        {
-          "hash": "d21437797e815e3e3a485f4b1967dfd9d606e44f530c6286533e55adf71c6988",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "dc03423f93e392e3fad7000b99751a396870f5779f2e27b5f032b2ef629c30bc",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "e909b9b42570c1eebb7e9167100f66fe54558ba322e5e91af627f84037d04f7b",
-          "status": 1,
           "included": true
         },
         {
@@ -3989,30 +3834,25 @@
           "hash": "f691f67aa2f847fe425a243abcb02a3d1b69acb27285a775039736bf2e3083ec",
           "status": 2,
           "included": true
-        },
-        {
-          "hash": "ffd0b377aa548241c288f342438b096f1b4ae098c66248553800711231cc85bc",
-          "status": 2,
-          "included": true
         }
       ],
       "expected": {
         "fits": false,
-        "stopping_delta": 735,
-        "visited_cells": 29
+        "stopping_delta": 120,
+        "visited_cells": 17
       },
-      "capture_trace_sha256": "550ffc2278bc17c13ba8fb1482588fe2048216f8be146ea63e3d8251adb943bf"
+      "capture_trace_sha256": "5ab63d0e050914b4c9d64fb6c19d8edaa2c09c37a5a29b48f8bb8efa61ac0fe8"
     },
     {
       "account": "dae153a74d894bbc32748198cd626e4f5df4a69ad2fa56ce80fc2644b5708d20",
       "dict_hash": "14ec0fba114b868e79be8c9a47fce30c6ed554262b1e7e8d2d790aa429039763",
-      "budget": 573,
+      "budget": 94,
       "roots": [
         "3b4fbadae83b06cb9dc2660a78104a32e0df54a8771d7fd72bea211fbabbfd8d",
         "8ec7bd3d8c8805ccc06453f7fbc03a24dd68bf0811b1f84708ee72dbde21e002"
       ],
-      "roots_boc": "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",
-      "dict_proof_boc": "te6ccgECFgEAAfwACUYDFOwPuhFLho55voyaR/zjDG7VVCYrHn6NLXkKpCkDl2MABwEiASACAyIBIAQFIgEgDg8iASAGByhIAQHc4rXq4Pat+1g7nI3fmQ2wnlzVRHRkbU2ZlEGLkHJ8FgAFKEgBAU0jCY/nve/2FyHa0sFdIbiEO+cma7j6RQcD8hniYhEoAAMiASAICShIAQGiOi4G8oRqIiG3Qjnqf3WH3hxQut++0bSVR9vWaMiMhQABIgEgCgsoSAEB/+kzt6H0IzHMb9ytYbSudS7cvXnsp7Spc1nSMfCjRdoAACIBIAwNAEm+tPutroOwbLncJmCngQSjLg31Sodx1/1yvqIR+6u/2NAAAAASKEgBAUwxHDWM4j1dmI+Oz6XCcHNyPWjZGG+DUwXYNBO6KvfbAAEiASAQEShIAQHDYb0Axf+SUhjaShSK0wJeuXGAdXaZUtvMTrNUcTUBqgAEIgEgEhMoSAEBLECnp5hG96OeiRyz1DgLyLNHVPhXeZPNGd9pOdJT9bwAAyIBIBQVKEgBAZLEQvyVwfdxZIT0pFIcwnA0AnV1lYtiAVqJnA5/+aFzAAAoSAEBIY5Js/3IZ7CjMlDwLfrWnNWte9AynKdPsj8NKEM7HG8AAABJvvY96exkQC5mAyKfv94B0SbrRfhAjY/COEdzlt7xDwAQAAAACQ==",
+      "roots_boc": "te6ccgECGQIABIwBAAlGA47HvT2MiAXMwGRT9/vAOiTdaL8IEbH4RwjuctveIeACAAMCCUYDO0+62ug7BsudwmYKeBBKMuDfVKh3HX/XK+ohH7q7/Y0ACgUiR4AL4Kyfa+wI8Htq4GOcOezRURqamttNvJtkRWlyQa37AAAAcAMEKEgBAU1Z9AEl6t2aVF4RDel8JAS2H4bJsO+eYbrSrLayIvKIAAAoSAEBsMe41TI8ybqQ/vmPkiD9hr7pOCqJELhPKSbEycmG668AAiEU/wD0pBP0vPLICwYiAWIHCCIBIAkKKEgBAWbj0hkAtr6QmWHeAN5PFA5zuMytFG6SegfJM+lpSWURAAMiAc8LDChIAQFGR3YGjmHPAcNfprGelTCnqwzQkbUOat4h3g2iWL2gZQABAgEgDQ4iAdIUFQLt2AdDTA/pA+kAx+gAxcdch+gAx+gAwAgH4YXGw8kAh1wsfIIIQ6gYYXbqOhDBZ2zzgIIIQrU629bqOg1vbPOAgghDVXkaGupQwWfCA4DEgghBrC3h/upMw8IHgIIIQ6TQFubqTMPCE4GwSgQG8upLwf+AwhA/y8IPEADx+7UTQ1AH4ZPpA1FlvAvhi0w8B+GPR+EH4Qm8QxwXy4QOAINch0z8BAdMPAQHU0TL4QyG+kVvg+GP4Qm8R+ETIzPhCbxDPFsz4QwHLD8ntVCD7BNDtHu1TggCoVO1D2IBAcPhCbxCAEMjLBQHPFgH6AoBrz0DJAfsAgH27UTQ1AH4ZPpA1FlvAvhi0w8B+GPRgCDXIdM/AQH6APpA0wD6APQEVSAQNATU0RA0QTAh12WkUZmCCJiWgIET+3D4NqAicPg6qgCgWYFtYHD4NlIgoCJw+DqgAagBgSRJcPg2oIIK+vCAoKCgUmCgUoC+8uEHCMEF8uEWEQHC7UTQ1AH4ZPpA1FlvAvhi0w8B+GPRgCDXIdM/AQHU+gD6QPQE0QPbPDD4LIEbpnD4NqAVoQGgAnACyIIQR0+GzwHLH1gByz/0AEADgBDIywUBzxYB+gKAa89AAc8XyQH7ABIArvgsgRP7cPg2oCWgF6Fw+ET4QRB4FhBYBBA4QJrIghBh7lQtAcsfUAgByz8WzFAE+gJYzxZQI1AjywAB+gL0AMwCgBjIywUBzxYB+gKAa89AAc8XyQH7AAH2+EJvESF2yMsEEszMyXAB+QB0yMsCEsoHy//J0AHQ+kDTBwEB0wCOJe2i7fsg1wsDIMAAlDDWAwGOEsABmIEBDNcYAdsx4DDywQVtbeLYAY4l7aLt+yDXCwMgwACUMNYDAY4SwAGYgQEM1xgB2zHgMPLBBW1t4thDMG8DEwAyAdH4QVAExwX4Qm8QUAPHBRKwAcACsPLhCSIBSBYXKEgBAQVrcPHUbfByLx5gR/WBHYXFFDZ7ylg49yNmwEEV4cmzAAAhKztRNDUAfhk+kDUWW8C+GLTDwH4Y9GAYKEgBAf76SEACaYu76R0USKO0H8s6H3xmg333VtfBEau99QgFAAIoSAEBPBG6i3ISg1asP0Hvcc7WrLnsyyFkiNsINwlbh+jYSXIAAw==",
+      "dict_proof_boc": "te6ccgEBBAEAdwAJRgMU7A+6EUuGjnm+jJpH/OMMbtVUJisefo0teQqkKQOXYwAHASIBIAIDKEgBAepTss4guqGdEMe68x9tsScuMuj240/tkVwa6BreI8cXAAYoSAEBtN2E3h9R6/WvP+kwcPfUaC6lzgTbPKVEZMtV5C3PGo8ABQ==",
       "frozen": [
         {
           "hash": "02470bc9df1dd7ad050758f95b2d5d9b9b463309279acfc5720b01f38940b64f",
@@ -4035,22 +3875,12 @@
           "included": true
         },
         {
-          "hash": "3c11ba8b72128356ac3f41ef71ced6acb9eccb216488db0837095b87e8d84972",
-          "status": 0,
-          "included": true
-        },
-        {
           "hash": "3f959efd6732b4f62afaa9a5f9e7cb802c6c833353fcf51c8d19e2cfb704cbb2",
           "status": 1,
           "included": true
         },
         {
           "hash": "4c34a0e66dfb3ce83cba1e0b17a1a3903dea924aafd6efb259e100f3bac5de58",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "5331fed036518120c7f345726537745c5929b8ea1fa37b99b2bb58f702671541",
           "status": 0,
           "included": true
         },
@@ -4065,11 +3895,6 @@
           "included": true
         },
         {
-          "hash": "5b353908021cad417aae55dfb3c207a20eb46fa56b2f7ec4f74eb0986d6b0e96",
-          "status": 0,
-          "included": true
-        },
-        {
           "hash": "60db141dcb62cc79cb59bafced5c054ed12211d8053c9c9f3697130b87fb2846",
           "status": 2,
           "included": true
@@ -4077,16 +3902,6 @@
         {
           "hash": "740fb9ce4d14ea4e474da52a244c5ef50ef0e03bc555d96718bb261095cc9f8c",
           "status": 2,
-          "included": true
-        },
-        {
-          "hash": "7b5d74d6e917065f113b66ea54fc4e78184d0c1bb108fc7943b033104ea0c8fc",
-          "status": 0,
-          "included": true
-        },
-        {
-          "hash": "a11217ee6414ff71ea1922fcb3b11fd860d4a413fd7aa94b3f7834a5eda172cd",
-          "status": 0,
           "included": true
         },
         {
@@ -4113,35 +3928,30 @@
           "hash": "fd0cf75de93b5437a8c4d9e6fbbb85bf7aa27d00c132afefa7e1beaf9259b603",
           "status": 2,
           "included": true
-        },
-        {
-          "hash": "fefa484002698bbbe91d1448a3b41fcb3a1f7c66837df756d7c111abbdf50805",
-          "status": 0,
-          "included": true
         }
       ],
       "expected": {
         "fits": false,
-        "stopping_delta": 618,
-        "visited_cells": 21
+        "stopping_delta": 98,
+        "visited_cells": 15
       },
-      "capture_trace_sha256": "7e13b0800dc79f5808d688f551218a3cdac6ca903040fb737ca55b796951fb83"
+      "capture_trace_sha256": "a7a1dc0a2bb4faa2965105ff66b1184de6078f8888bef721bba12a8e24bed0b0"
     }
   ],
   "source_state_sha256": "38d4ab1e3256f41a9a86fb900d1ebf1444dcd807751efe883e13380e8a55f893",
   "capture_block_sha256": "9736c7bccd4f196d4c9d0d2b631963e248c141ab31975a78f88bfb83f8904ede",
   "capture_collated_root_hashes": [
-    "7bf4fa3ef7a233d2877ce93c4fc1e6a716c91460955989059d87de82e7f10e33",
+    "06a008b151c2d2bdf56e10bf4123b3ebde9720f5fe6327165fa1603fed80f12f",
+    "33855ba042f1dae682a2cd37c84986167f4633cf4bf67a45e84d8d00fde4ef5d",
+    "82e940c978cc1bc10f3b280cc7197b9b6427c3d94a4c00792e45436d6363e61e",
     "95c306c17c4e6d3063590d9c3350092062a660ea46d71f18d7537721d61b6c17",
-    "98348677cbf3fe9f35c8001a6f17ab9e0a4b38d68073996f3367eb965ea94f5d",
     "9d177a661eaf090dcd22c1fa44ee7eeebfbc38b6720135f4dc708831f4c58aa5",
     "9f34202096c45f197f3f1b1a531b4ce2be529e9bfd0d74253ad589d0e58b800e",
-    "b680389187387b16e6abceb58762d864af315d98a8796d0e635bdb5f302238ff",
     "bd57ab3c95dfa6a1135253a0869decedd9b9d31f06082621ae9770e5d3ae0711",
     "caf5a6b0f2c2350dd2aee5b6162643b66c495d2a8a42862b04df1a01f40a96c2",
+    "d333d4408fce1c1f8bbd0cd031ec69c6ed5e5d0d70833018eba6b67289fa344e",
     "d3ea448df742a2942c39318f8f32041580f0b51471d4d42936a902ad82c7b851",
     "def599b6ea9e2fd779ed8acc0674f003a4fa9c83a5034854ac3112b6e24ced74",
-    "ebe2756324124ff5bfaeceed494e055c903eb72b16653b2c7ef44cae28b06399",
     "f81badafe93520232b2bb927db8fc707723d98d49e75e3ba2d7d7327098f64a2"
   ]
 }

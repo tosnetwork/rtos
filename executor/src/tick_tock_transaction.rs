@@ -11,8 +11,10 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::{
-    blockchain_config::BlockchainConfig, error::ExecutorError, ActionPhaseResult, ExecuteParams,
-    TransactionExecutor,
+    blockchain_config::BlockchainConfig,
+    error::ExecutorError,
+    transaction_executor::{delete_on_request, deleted_for_debt, settle_end_status},
+    ActionPhaseResult, ExecuteParams, TransactionExecutor,
 };
 use rtos_block::{
     error, fail, Account, Cell, Coins, CurrencyCollection, Message, Result, Serializable,
@@ -64,7 +66,8 @@ impl TransactionExecutor for TickTockTransactionExecutor {
         let mut acc_balance = account.balance().cloned().unwrap_or_default();
 
         let is_masterchain = account_address.is_masterchain();
-        let is_special = self.config.is_special_account(is_masterchain, &account_id)?;
+        let is_special =
+            !params.new_in_block && self.config.is_special_account(is_masterchain, &account_id)?;
         let lt = std::cmp::max(account.last_tr_time().unwrap_or_default(), params.last_tr_lt);
         let mut tr = self.create_transaction(account_id.clone());
         tr.orig_status = account.status();
@@ -86,6 +89,8 @@ impl TransactionExecutor for TickTockTransactionExecutor {
             storage,
             ..TransactionDescrTickTock::default()
         };
+
+        description.destroyed = deleted_for_debt(self.config.block_version(), &description.storage);
 
         let old_account = account.clone();
         let original_acc_balance = acc_balance.clone();
@@ -158,6 +163,7 @@ impl TransactionExecutor for TickTockTransactionExecutor {
                         new_data,
                         &account_address,
                         is_special,
+                        true,
                     ) {
                         Ok(ActionPhaseResult { phase, messages, .. }) => {
                             out_msgs = messages;
@@ -185,6 +191,9 @@ impl TransactionExecutor for TickTockTransactionExecutor {
             Some(phase) => {
                 log::debug!(target: "executor", 
                     "action_phase: present: success={}, err_code={}", phase.success, phase.result_code);
+                if delete_on_request(account, &acc_balance, phase)? {
+                    description.destroyed = true;
+                }
                 !phase.success
             }
             None => {
@@ -201,10 +210,10 @@ impl TransactionExecutor for TickTockTransactionExecutor {
             }
         }
         if account.is_uninit() && acc_balance.is_zero()? {
-            *account = Account::default();
+            account.delete();
         }
+        tr.set_end_status(settle_end_status(self.config.block_version(), account, &account_id));
         account.set_balance(acc_balance);
-        tr.set_end_status(account.status());
         crate::transaction_executor::normalize_account_state_options(account);
         let lt = self.add_messages(&mut tr, out_msgs, lt)?;
         account.set_last_tr_time(lt);
