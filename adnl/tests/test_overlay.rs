@@ -817,7 +817,10 @@ fn run_propagation(
         */
     }
 
-    nodes[0].rt.block_on(ping.wait());
+    // A task that fails a check never comes here, so do not wait without end.
+    let longest = Duration::from_secs(TIMEOUT_BROADCAST_SEC * (nodes_len as u64 + 1));
+    let ended = nodes[0].rt.block_on(async { tokio::time::timeout(longest, ping.wait()).await });
+    assert!(ended.is_ok(), "a task of a node has failed or hangs");
     let elapsed = start.elapsed().as_millis() as u32;
     println!("==========\nBroadcast protocol {protocol:?}: elapsed {} ms\n", elapsed);
     let bcast_totally = bcast_totally.load(Ordering::Relaxed);
@@ -857,13 +860,12 @@ fn test_broadcast(
     };
 
     init_test();
-    let mut nodes = Vec::new();
+    let mut nodes = LocalNodes(Vec::new());
     for i in 0..n {
         let port = BROADCAST_TEST_BASE_PORT + i as u16;
         let ip = format!("127.0.0.1:{port}");
-        nodes.push(init_local_node(ip, 100 / n as u8));
+        nodes.0.push(init_local_node(ip, 100 / n as u8));
     }
-    let nodes = LocalNodes(nodes);
     let nodes = &nodes.0;
 
     let mut neighbours = Vec::new();
