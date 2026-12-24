@@ -97,7 +97,10 @@ preprocessing = [
 
 
 decode_failure = [
-    ("if rest.get_next_bit()? {", "if !rest.get_next_bit()? {",
+    ("bounce = true;\n                            }\n                            err.to_string()",
+     "bounce = false;\n                            }\n                            err.to_string()",
+     "bounce == (!limits_ok || (reject_cell && mode & 16 != 0))"),
+    ("if rest.get_next_bit()? {\n            return", "if !rest.get_next_bit()? {\n            return",
      "cell.pos == cell.msg.expected_pos"),
     ("                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
      "                    RESULT_CODE_SKIPPED\n                }\n            };",
@@ -157,7 +160,7 @@ decoder = [
     ("Coins::zero().write_to(&mut rebuilt)", "Coins(1).write_to(&mut rebuilt)", "out.fee == 0"),
     ("OutAction::new_send(mode, message)", "OutAction::new_send(mode & !2, message)",
      "sent == mode"),
-    ("BlockError::OutActionError(err, mode)", "BlockError::OutActionError(err, mode & !2)",
+    ("fail!(BlockError::OutActionError(err, mode))", "fail!(BlockError::OutActionError(err, mode & !2))",
      "actual == Err(BlockError::Tagged(mode))"),
 ]
 
