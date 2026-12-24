@@ -103,7 +103,17 @@ CONTROLS = [
         "Some(next) => now.min(next.utime_since),",
         "Some(_) => now,",
         "every_second_is_charged_at_the_price_in_force",
-        "asked.map_or(0, u128::from)",
+        "MADE[asked] == (rate, seconds as i128)",
+    ),
+    (
+        "a period is free when the next one has its price",
+        PRICES,
+        "        if upto < valid_until {",
+        "        let same = next.is_some_and(|n| n.bit_price_ps == period.bit_price_ps\n"
+        "            && n.cell_price_ps == period.cell_price_ps);\n"
+        "        if upto < valid_until && !same {",
+        "every_second_is_charged_at_the_price_in_force",
+        "MADE[asked] == (rate, seconds as i128)",
     ),
     (
         "an account that never paid owes from the start",
@@ -111,7 +121,7 @@ CONTROLS = [
         "now <= last_paid || last_paid == 0 || is_special",
         "now <= last_paid || is_special",
         "every_second_is_charged_at_the_price_in_force",
-        "asked.map_or(0, u128::from)",
+        "MADE[asked] == (rate, seconds as i128)",
     ),
     (
         "two prices with one start are taken",

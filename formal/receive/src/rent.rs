@@ -4,7 +4,9 @@
 //! A solver does not take the products and the times at once. `periods` leaves
 //! the products alone: it proves of what they are made, for any numbers, and
 //! that whatever they come to is added up and rounded once. `amounts` computes
-//! them, for numbers of a form that the solver takes.
+//! them, for numbers of a form that the solver takes. That a price then comes to
+//! what the rule says for all numbers follows by reading: both sides are cells
+//! times their price plus bits times theirs, times the seconds.
 use crate::rent_rules as rules;
 use kani::any;
 
@@ -56,12 +58,11 @@ mod periods {
         /// cells, price of a cell, bits, price of a bit
         Rate(i64, i64, i64, i64),
     }
-    /// What each price comes to, and the seconds for which it was asked.
+    /// The products in the order in which the node asks for them: of what each
+    /// is made, and what it comes to.
+    static mut MADE: [(BigInt, i128); PRICES] = [(BigInt::Number(0), 0); PRICES];
     static mut AMOUNT: [i128; PRICES] = [0; PRICES];
-    static mut SECONDS: [Option<u32>; PRICES] = [None; PRICES];
-    static mut RATES: [(i64, i64, i64, i64); PRICES] = [(0, 0, 0, 0); PRICES];
-    /// The price that the node has come to.
-    static mut NEXT: usize = 0;
+    static mut COUNT: usize = 0;
 
     impl BigInt {
         fn number(self) -> i128 {
@@ -91,21 +92,12 @@ mod periods {
         fn mul(self, by: Self) -> Self {
             match self {
                 Self::Number(n) => Self::Product(n as i64, by.number() as i64),
-                Self::Rate(a, b, c, d) => {
-                    // The price is the next one with these numbers; the
-                    // harness gives every price numbers of its own.
-                    let seconds = by.number();
-                    assert!(seconds > 0 && seconds <= u32::MAX.into());
-                    unsafe {
-                        while NEXT < PRICES && RATES[NEXT] != (a, b, c, d) {
-                            NEXT += 1;
-                        }
-                        assert!(NEXT < PRICES, "a rate of no price");
-                        assert!(SECONDS[NEXT].is_none());
-                        SECONDS[NEXT] = Some(seconds as u32);
-                        Self::Number(AMOUNT[NEXT])
-                    }
-                }
+                Self::Rate(..) => unsafe {
+                    assert!(COUNT < PRICES, "more products than prices");
+                    MADE[COUNT] = (self, by.number());
+                    COUNT += 1;
+                    Self::Number(AMOUNT[COUNT - 1])
+                },
                 Self::Product(..) => panic!("a product of three"),
             }
         }
@@ -163,26 +155,16 @@ mod periods {
         let (cells, bits, masterchain, special): (_, _, bool, bool) =
             (signed(), signed(), any(), any());
         let (paid, now): (u32, u32) = (any(), any());
-        for (i, price) in prices.iter_mut().enumerate() {
+        for price in prices.iter_mut() {
             price.bit_price_ps = signed();
             price.cell_price_ps = signed();
             price.mc_bit_price_ps = signed();
             price.mc_cell_price_ps = signed();
-            let (bit, cell) = if masterchain {
-                (price.mc_bit_price_ps, price.mc_cell_price_ps)
-            } else {
-                (price.bit_price_ps, price.cell_price_ps)
-            };
-            // What a price comes to depends on nothing but its numbers and the
-            // seconds: two prices with the same numbers would be one.
-            unsafe {
-                RATES[i] = (cells as i64, cell as i64, bits as i64, bit as i64);
-                for earlier in 0..i {
-                    kani::assume(RATES[earlier] != RATES[i]);
-                }
-                AMOUNT[i] = any();
-                kani::assume(AMOUNT[i] >= 0 && AMOUNT[i] < 1 << 121);
-            }
+        }
+        for i in 0..PRICES {
+            let amount = any();
+            kani::assume(amount >= 0 && amount < 1 << 121);
+            unsafe { AMOUNT[i] = amount };
         }
         let prices = &prices[..count];
         let ordered = prices.windows(2).all(|two| two[0].utime_since < two[1].utime_since);
@@ -191,21 +173,34 @@ mod periods {
         assert!(fee.is_ok() == ordered);
         let Ok(fee) = fee else { return };
 
+        // An account that has never paid, as a new one, starts to owe with this
+        // transaction.
         let owes = paid != 0 && !special;
         let mut total = 0;
+        let mut asked = 0;
         for (i, price) in prices.iter().enumerate() {
             let till = prices.get(i + 1).map_or(now, |next| next.utime_since);
             let seconds = rules::between(
                 rules::later(paid.into(), price.utime_since.into()),
                 rules::earlier(now.into(), till.into()),
             );
-            let asked = unsafe { SECONDS[i] };
-            assert!(asked.map_or(0, u128::from) == if owes { seconds } else { 0 });
             // No seconds cost nothing: `rent_for` multiplies by them.
-            if asked.is_some() {
-                total += unsafe { AMOUNT[i] } as u128;
+            if !owes || seconds == 0 {
+                continue;
             }
+            let (bit, cell) = if masterchain {
+                (price.mc_bit_price_ps, price.mc_cell_price_ps)
+            } else {
+                (price.bit_price_ps, price.cell_price_ps)
+            };
+            let rate = BigInt::Rate(cells as i64, cell as i64, bits as i64, bit as i64);
+            unsafe {
+                assert!(asked < COUNT && MADE[asked] == (rate, seconds as i128));
+                total += AMOUNT[asked] as u128;
+            }
+            asked += 1;
         }
+        assert!(asked == unsafe { COUNT });
         kani::cover!(
             count == PRICES
                 && paid > prices[0].utime_since
