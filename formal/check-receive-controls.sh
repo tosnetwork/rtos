@@ -30,7 +30,7 @@ CONTROLS = [
         "if fine_above_value || remaining_msg_balance",
         "if remaining_msg_balance",
         "a_fine_and_a_bounce",
-        "end.sent.count == 0",
+        "end.sent.count == sent",
     ),
     (
         "gas is not taken from the returned value",

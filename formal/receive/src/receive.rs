@@ -598,7 +598,8 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
             balance_after = rules::left(balance_after, taken);
             fees += action_fees;
         }
-        assert!(end.sent.count == if done { node.config.out_msgs } else { 0 });
+        let sent = if done { node.config.out_msgs } else { 0 };
+        assert!(end.sent.count == sent);
         match end.bounce {
             None => assert!(!(bounce && returned)),
             Some(TrBouncePhase::Nofunds(fee)) => assert!(bounce && returned && fee == price),
