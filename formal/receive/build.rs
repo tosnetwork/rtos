@@ -45,10 +45,16 @@ fn main() {
         "fn finish_action_phase_with_fine(",
         "#[cfg(debug_assertions)]\nfn check_vm_init_params",
     );
+    // From where no action is left.
+    let done = part(
+        &phases,
+        "        //calc new account balance\n",
+        "    /// Implementation of transaction's bounce phase.",
+    );
     let destroyed = part(
         &phases,
         "pub(crate) fn deleted_for_debt(",
-        "/// Carries out the deletion that a successful action phase asked for",
+        "/// The status a transaction leaves. An account frozen",
     );
     // The bounce from where the price of the message is known.
     let bounce = part(
@@ -66,13 +72,17 @@ fn main() {
         "        let mut out_msgs = vec![];",
         "        if account.is_uninit() && acc_balance.is_zero()? {",
     );
+    // The proofs hold the flag to the rules; here it has to be what the compute phase is told.
+    let told = "            is_special,\n            was_deleted_or_frozen,\n            &params,\n        ) {\n            Ok((compute_ph, ";
+    assert_eq!(ordinary.matches(told).count(), 1, "the compute phase is told something else");
     let environment = read("src/ordinary.in");
     let (before, rest) = environment.split_once("// FIRST\n").unwrap();
     let (compute, after) = rest.split_once("// SECOND\n").unwrap();
-    let (after, bounce_head) = after.split_once("// BOUNCE\n").unwrap();
+    let (after, heads) = after.split_once("// ACTIONS\n").unwrap();
+    let (done_head, bounce_head) = heads.split_once("// BOUNCE\n").unwrap();
     let node = format!(
         "{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}{first}{compute}{second}{after}\
-         {bounce_head}{bounce}}}\n"
+         {done_head}{done}{bounce_head}{bounce}}}\n"
     );
 
     let gas = method(&prices, "\nimpl GasLimitsPrices {", "    pub fn compute_gas_price(");
