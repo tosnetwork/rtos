@@ -22,14 +22,15 @@ use crate::{
         compare_blocks, fixture_clock, fixture_clock_bounded, init_test_log, test_async, TestEngine,
     },
     types::messages::{count_matching_bits, MsgEnvelopeStuff},
+    validator::validate_query::PROOFS_ARE_USED,
 };
 #[cfg(feature = "telemetry")]
 use crate::{collator_test_bundle::create_engine_telemetry, engine_traits::EngineTelemetry};
 use consensus_common::{CandidateObservedFlags, ConsensusCommonFactory};
 use pretty_assertions::assert_eq;
 use rtos_block::{
-    read_boc, AccountIdPrefixFull, AccountStorageDictProof, BinTreeType, InRefValue, MerkleProof,
-    Result,
+    read_boc, AccountIdPrefixFull, AccountStatus, AccountStorageDictProof, BinTreeType, InRefValue,
+    MerkleProof, Result, TransactionDescr,
 };
 use std::{
     fs::{create_dir_all, remove_dir_all},
@@ -1614,4 +1615,413 @@ async fn test_collated_data_reference_subsets() {
         }
     }
     assert_eq!(rows, include_str!("../../tests/static/collated-validator-subsets.tsv"));
+}
+
+/// A state that ticks and tocks, with `code` and `data`.
+fn ticking_state(code: &str, data: Cell) -> Result<rtos_block::StateInit> {
+    let mut init = rtos_block::StateInit::default();
+    init.set_special(rtos_block::TickTock::with_values(true, true));
+    init.set_code(rtos_block::read_single_root_boc(hex::decode(code)?)?);
+    init.set_data(data);
+    Ok(init)
+}
+
+/// What the first masterchain block has for the contract `LISTED`, which is of the
+/// fundamental list, ticks and tocks and runs `code`, its data being the address `heir`.
+async fn turns_of_a_listed_contract(
+    code: &str,
+    heir: [u8; 32],
+) -> Result<Vec<(&'static str, AccountStatus)>> {
+    let heir = MsgAddressInt::with_params(-1, AccountId::from(heir))?;
+    let init = ticking_state(code, heir.serialize()?)?;
+    let transactions = first_block_with(init, &AccountId::from(LISTED)).await?;
+    transactions.iter().map(|t| Ok((kind_of(t)?, t.end_status.clone()))).collect()
+}
+
+fn kind_of(transaction: &Transaction) -> Result<&'static str> {
+    Ok(match transaction.read_description()? {
+        TransactionDescr::TickTock(info) if info.tt.is_tock() => "tock",
+        TransactionDescr::TickTock(_) => "tick",
+        _ => "message",
+    })
+}
+
+/// The transactions of the account `watched` in a first masterchain block where the
+/// contract `LISTED` has the state `init`. The validator has taken the block. The
+/// fundamental list also has the configuration contract, `watched` and an address
+/// without an account.
+async fn first_block_with(
+    init: rtos_block::StateInit,
+    watched: &AccountId,
+) -> Result<Vec<Transaction>> {
+    first_block_by(1, init, watched).await
+}
+
+/// The same where the collator may run so many transactions at once.
+async fn first_block_by(
+    threads: u32,
+    init: rtos_block::StateInit,
+    watched: &AccountId,
+) -> Result<Vec<Transaction>> {
+    let mut state = ShardStateUnsplit::construct_from_file("src/tests/static/zerostate.boc")?;
+    let mut custom = state.read_custom()?.unwrap();
+    let mut list = custom.config.fundamental_smc_addr()?;
+    let listed = AccountId::from(LISTED);
+    for id in [&listed, watched, &AccountId::from([6; 32]), &custom.config.config_addr] {
+        list.add_key(id)?;
+    }
+    custom.config.set_config(ConfigParamEnum::ConfigParam31(rtos_block::ConfigParam31 {
+        fundamental_smc_addr: list,
+    }))?;
+    state.write_custom(Some(&custom))?;
+    state.update_config_smc()?;
+    let address = MsgAddressInt::with_params(-1, listed.clone())?;
+    let balance = CurrencyCollection::with_coins(1_000_000_000_000);
+    let contract = Account::active(address, balance, 0, state.gen_time(), init, 26)?;
+    let contract = ShardAccount::with_params(&contract, UInt256::default(), 0)?;
+    state.insert_account(&listed, &contract)?;
+    let total = state.read_accounts()?.full_balance().clone();
+    state.set_total_balance(total);
+    let file = tempfile::NamedTempFile::new()?;
+    std::fs::write(file.path(), rtos_block::write_boc(&state.serialize()?)?)?;
+    let mut bundle = CollatorTestBundle::build_with_zero_state(
+        file.path().to_str().unwrap(),
+        &["src/tests/static/basestate0.boc", "src/tests/static/basestate0.boc"],
+    )
+    .await?;
+    bundle.set_max_collate_threads(threads);
+    let candidate = try_collate_by_bundle(Arc::new(bundle), false).await?;
+    let extra = Block::construct_from_bytes(&candidate.data)?.read_extra()?;
+    let mut found = vec![];
+    if let Some(block) = extra.read_account_blocks()?.get(watched)? {
+        block.transactions().iterate_objects(|InRefValue(transaction)| {
+            found.push(transaction);
+            Ok(true)
+        })?;
+    }
+    Ok(found)
+}
+
+const LISTED: [u8; 32] = [7; 32];
+
+/// ACCEPT; then sends all that the contract has to the address in its data and asks for
+/// its deletion, in a message that does not come back:
+/// `16 NEWC 6 STU c4 CTOS STSLICER 0 STGRAMS 0 107 STU ENDC 160 SENDRAWMSG`.
+const ENDS_ITSELF: &str =
+    "b5ee9c7201010101001b000032f8008010c8cb05ed44d0cf1670fa027001cb6ac98100a0fb00";
+
+/// Whether a contract gets a tock depends on what it is by then, not on what it was
+/// before the block, as in the reference.
+#[tokio::test(start_paused = true)]
+async fn a_contract_gets_a_tock_only_while_it_is_one() {
+    use AccountStatus::{AccStateActive, AccStateNonexist, AccStateUninit};
+    // ACCEPT alone.
+    let lives =
+        fixture_clock(turns_of_a_listed_contract("b5ee9c72010101010004000004f800", [5; 32]))
+            .await
+            .unwrap();
+    assert_eq!(lives, [("tick", AccStateActive), ("tock", AccStateActive)]);
+    // It is gone.
+    let gone = fixture_clock(turns_of_a_listed_contract(ENDS_ITSELF, [5; 32])).await.unwrap();
+    assert_eq!(gone, [("tick", AccStateNonexist)]);
+    // Its money comes back to the empty place, which is no contract any more.
+    let back = fixture_clock(turns_of_a_listed_contract(ENDS_ITSELF, LISTED)).await.unwrap();
+    assert_eq!(back, [("tick", AccStateNonexist), ("message", AccStateUninit)]);
+}
+
+/// ACCEPT; then twice `c4 PUSHCTR 1 PUSHINT SENDRAWMSG`: sends the message in its data.
+const SENDS_ITS_DATA_TWICE: &str = "b5ee9c7201010101000e000018f800ed4471fb00ed4471fb00";
+
+/// The address of a contract with this state, and a message from `LISTED` that makes it.
+fn message_with_state(init: rtos_block::StateInit, value: u64) -> (AccountId, Message) {
+    let id = AccountId::from(init.serialize().unwrap().repr_hash().clone());
+    let mut header = rtos_block::InternalMessageHeader::with_addresses(
+        MsgAddressInt::with_params(-1, AccountId::from(LISTED)).unwrap(),
+        MsgAddressInt::with_params(-1, id.clone()).unwrap(),
+        CurrencyCollection::with_coins(value),
+    );
+    header.ihr_disabled = true;
+    let mut message = Message::with_int_header(header);
+    message.set_state_init(init);
+    (id, message)
+}
+
+/// A listed address that gets its contract in this very block is an ordinary account to
+/// the end of it, as in the reference: it pays for gas and storage and has no tock.
+#[tokio::test(start_paused = true)]
+async fn a_listed_address_is_ordinary_in_the_block_that_makes_it() {
+    let init = ticking_state("b5ee9c72010101010004000004f800", Cell::default()).unwrap();
+    let (id, message) = message_with_state(init, 100_000_000_000);
+    let sender = ticking_state(SENDS_ITS_DATA_TWICE, message.serialize().unwrap()).unwrap();
+    let made = fixture_clock(first_block_with(sender, &id)).await.unwrap();
+    let turns: Vec<_> = made.iter().map(|t| (kind_of(t).unwrap(), t.end_status.clone())).collect();
+    let active = || ("message", AccountStatus::AccStateActive);
+    assert_eq!(turns, [active(), active()]);
+    assert!(!made[0].total_fees().coins.is_zero(), "a special account pays nothing");
+}
+
+/// ACCEPT; then runs until its gas is gone: `ACCEPT <{ NOP }> PUSHCONT AGAIN`.
+const BURNS_ALL_GAS: &str = "b5ee9c7201010101000700000af8009100ea";
+
+/// The gas of each transaction of a contract that burns all it gets, when eight messages
+/// come to it at once; with the hard limit of the block and the limit of a transaction.
+async fn eight_burns_at_once() -> Result<(Vec<u64>, u64, u64)> {
+    let state = ShardStateUnsplit::construct_from_file("src/tests/static/zerostate.boc")?;
+    let config = state.read_custom()?.unwrap().config;
+    let hard = u64::from(config.block_limits(true)?.gas().hard_limit());
+    let one = config.gas_prices(true)?.gas_limit;
+    assert!(8 * one > hard + one, "eight transactions must be too many: {hard} {one}");
+
+    let init = ticking_state(BURNS_ALL_GAS, Cell::default())?;
+    let (id, message) = message_with_state(init, 50_000_000_000);
+    // ACCEPT; then eight times `c4 PUSHCTR 1 PUSHINT SENDRAWMSG`.
+    let sends = format!("b5ee9c7201010101002c000054f800{}", "ed4471fb00".repeat(8));
+    let sender = ticking_state(&sends, message.serialize()?)?;
+    let made = first_block_by(10, sender, &id).await?;
+    Ok((made.iter().map(|t| t.gas_used().unwrap()).collect(), hard, one))
+}
+
+/// Transactions that run at the same time do not carry the block past what a validator
+/// takes: the hard gas limit and one transaction more.
+#[tokio::test(start_paused = true)]
+async fn parallel_transactions_keep_to_the_gas_of_a_block() {
+    let (gas, hard, one) = fixture_clock(eight_burns_at_once()).await.unwrap();
+    assert!(gas.iter().all(|used| *used >= one), "{gas:?}");
+    assert!(gas.len() > 1 && gas.iter().sum::<u64>() <= hard + one, "{gas:?} {hard}");
+}
+
+/// The validator refuses the block of a collator that does not keep to it.
+#[tokio::test(start_paused = true)]
+async fn a_block_with_too_much_gas_is_refused() {
+    use crate::types::limits::GAS_ROOM_UNCHECKED;
+    GAS_ROOM_UNCHECKED.set(true);
+    let made = fixture_clock(eight_burns_at_once()).await;
+    GAS_ROOM_UNCHECKED.set(false);
+    let error = made.unwrap_err().to_string();
+    assert!(error.contains("gas block limits are exceeded: total_gas_used"), "{error}");
+}
+
+/// What still runs is counted at its worst: a basechain block takes the next message only
+/// while all of it fits in the hard limit.
+#[test]
+fn the_gas_that_may_still_be_used_is_reserved() {
+    let limits = rtos_block::BlockLimits::with_limits(
+        rtos_block::ParamLimits::with_limits(1, 2, 3).unwrap(),
+        rtos_block::ParamLimits::with_limits(2_000_000, 10_000_000, 20_000_000).unwrap(),
+        rtos_block::ParamLimits::with_limits(1, 2, 3).unwrap(),
+        None,
+        None,
+    );
+    let mut status = BlockLimitStatus::with_limits(Arc::new(limits));
+    assert!(status.has_room_for_gas(10, 2_000_000));
+    assert!(!status.has_room_for_gas(11, 2_000_000));
+    status.add_gas_used(10_000_000);
+    assert!(status.has_room_for_gas(5, 2_000_000));
+    assert!(!status.has_room_for_gas(5, 2_000_001));
+    assert!(!status.has_room_for_gas(2, u64::MAX));
+}
+
+/// The first basechain block where each of `accounts`, an address and its state, gets an
+/// external message with a number. The validator has taken the block: on its own states,
+/// as nodes do today, unless the test has set `PROOFS_ARE_USED`.
+async fn basechain_block(
+    accounts: &[([u8; 32], rtos_block::StateInit, u32)],
+    threads: u32,
+) -> Result<BlockCandidate> {
+    let mut base = ShardStateUnsplit::construct_from_file("src/tests/static/basestate0.boc")?;
+    let shard = base.shard().clone();
+    let mut external = vec![];
+    for (id, init, number) in accounts {
+        let id = AccountId::from(*id);
+        let address = MsgAddressInt::with_params(0, id.clone())?;
+        let balance = CurrencyCollection::with_coins(1_000_000_000_000);
+        let account =
+            Account::active(address.clone(), balance, 0, base.gen_time(), init.clone(), 26)?;
+        base.insert_account(&id, &ShardAccount::with_params(&account, UInt256::default(), 0)?)?;
+        let source = Default::default();
+        let header = rtos_block::ExternalInboundMessageHeader::new(source, address);
+        let mut message = Message::with_ext_in_header(header);
+        message.set_body(SliceData::from_raw(number.to_be_bytes().to_vec(), 32));
+        external.push(message);
+    }
+    let total = base.read_accounts()?.full_balance().clone();
+    base.set_total_balance(total);
+    let base_file = tempfile::NamedTempFile::new()?;
+    let base_root = base.serialize()?;
+    let base_boc = rtos_block::write_boc(&base_root)?;
+    std::fs::write(base_file.path(), &base_boc)?;
+
+    let mut master = ShardStateUnsplit::construct_from_file("src/tests/static/zerostate.boc")?;
+    let mut custom = master.read_custom()?.unwrap();
+    let mut workchains = custom.config.workchains()?;
+    let mut descr = workchains.get(&0)?.unwrap();
+    descr.zerostate_root_hash = base_root.repr_hash().clone();
+    descr.zerostate_file_hash = UInt256::calc_file_hash(&base_boc);
+    workchains.set(&0, &descr)?;
+    custom
+        .config
+        .set_config(ConfigParamEnum::ConfigParam12(rtos_block::ConfigParam12 { workchains }))?;
+    master.write_custom(Some(&custom))?;
+    master.update_config_smc()?;
+    let master_file = tempfile::NamedTempFile::new()?;
+    std::fs::write(master_file.path(), rtos_block::write_boc(&master.serialize()?)?)?;
+
+    let mut bundle = CollatorTestBundle::build_with_zero_state(
+        master_file.path().to_str().unwrap(),
+        &[base_file.path().to_str().unwrap()],
+    )
+    .await?;
+    let first = Arc::new(bundle);
+    let engine = first.clone() as Arc<dyn EngineOperations>;
+    let result = crate::collator_test_bundle::try_collate(
+        engine,
+        &first.load_last_applied_mc_block_id()?.unwrap(),
+        first.block_id().shard().clone(),
+        first.prev_blocks_ids().clone(),
+        None,
+        Some(first.created_by().clone()),
+        None,
+        true,
+        true,
+        false,
+    )
+    .await?;
+    let CollateResult::Ok { candidate, mut new_state, .. } = result else {
+        fail!("no masterchain block");
+    };
+    // The fixture is of an old version, where accounts have no storage dictionary yet.
+    let mut custom = new_state.read_custom()?.unwrap();
+    let capabilities =
+        custom.config.capabilities() | GlobalCapabilities::CapFullCollatedData as u64;
+    custom.config.set_config(ConfigParamEnum::ConfigParam8(rtos_block::ConfigParam8 {
+        global_version: rtos_block::GlobalVersion { version: 16, capabilities },
+    }))?;
+    new_state.write_custom(Some(&custom))?;
+    bundle = Arc::into_inner(first).ok_or_else(|| error!("the bundle is still used"))?;
+    bundle.go_on_to_shard(&shard, candidate.block_id, new_state, external)?;
+    bundle.set_max_collate_threads(threads);
+    try_collate_by_bundle(Arc::new(bundle), false).await
+}
+
+/// Puts next to its data the child of it that the message names, 0 to 3:
+/// `ACCEPT DROP 32 LDU DROP c4 PUSHCTR DUP CTOS ROT PLDREFVAR NEWC STREF STREF ENDC
+/// c4 POPCTR`. With another number it fails.
+const ADDS_A_CHILD: &str = "b5ee9c72010101010015000026f80030d31f30ed4420d058d748c8ccccc9ed54";
+
+/// Keeps only that child of its data: `ACCEPT DROP 32 LDU DROP c4 PUSHCTR CTOS SWAP
+/// PLDREFVAR c4 POPCTR`.
+const KEEPS_A_CHILD: &str = "b5ee9c7201010101001000001cf80030d31f30ed44d001d748ed54";
+
+/// A contract with this code and a big tree in its data.
+fn state_with_a_tree(code: &str) -> Result<rtos_block::StateInit> {
+    let mut tree = vec![];
+    for number in 0..256u32 {
+        let mut leaf = rtos_block::BuilderData::new();
+        leaf.append_raw(&[number.to_be_bytes().to_vec(), vec![1; 96]].concat(), 800)?;
+        tree.push(leaf.into_cell()?);
+    }
+    while tree.len() > 1 {
+        tree = tree
+            .chunks(4)
+            .map(|children| {
+                let mut node = rtos_block::BuilderData::new();
+                for child in children {
+                    node.checked_append_reference(child.clone())?;
+                }
+                node.into_cell()
+            })
+            .collect::<Result<_>>()?;
+    }
+    let mut init = rtos_block::StateInit::default();
+    init.set_code(rtos_block::read_single_root_boc(hex::decode(code)?)?);
+    init.set_data(tree.remove(0));
+    Ok(init)
+}
+
+/// The number of dictionary proofs in a block where accounts with these states get these
+/// numbers. The validator has taken it on nothing but what the block proves.
+async fn dictionary_proofs(accounts: &[(&rtos_block::StateInit, u32)]) -> Result<usize> {
+    let accounts: Vec<_> = (1..)
+        .zip(accounts)
+        .map(|(id, (init, number))| ([id; 32], (*init).clone(), *number))
+        .collect();
+    PROOFS_ARE_USED.set(true);
+    let made = basechain_block(&accounts, 1).await;
+    PROOFS_ARE_USED.set(false);
+    let roots = read_boc(&made?.collated_data)?.roots;
+    Ok(roots.into_iter().filter(|root| read_dict_proof(root.clone()).is_ok()).count())
+}
+
+/// Accounts with the same code and data have the same dictionary of its cells. The block
+/// has one proof of it, as with the reference, since every validator refuses a second one.
+/// The proof has what any of the accounts needs: here they look up different cells.
+#[tokio::test(start_paused = true)]
+async fn accounts_with_the_same_state_share_one_dictionary_proof() {
+    let one = state_with_a_tree(ADDS_A_CHILD).unwrap();
+    let fails = 9;
+    for (accounts, expected) in [
+        (vec![(&one, 0), (&one, 3)], 1),
+        (vec![(&one, 0), (&one, 1), (&one, 2), (&one, 3)], 1),
+        (vec![(&one, fails), (&one, 3)], 1),
+        (vec![(&one, 0), (&one, fails)], 1),
+    ] {
+        let numbers: Vec<_> = accounts.iter().map(|(_, number)| *number).collect();
+        let proofs = fixture_clock(dictionary_proofs(&accounts)).await;
+        assert_eq!(proofs.unwrap_or_else(|err| panic!("{numbers:?}: {err}")), expected);
+    }
+}
+
+/// Where the cells that stay in the states take less room than the proof of the
+/// dictionary, the block has them instead.
+#[tokio::test(start_paused = true)]
+async fn accounts_with_the_same_state_prove_the_cells_they_keep() {
+    let state = state_with_a_tree(KEEPS_A_CHILD).unwrap();
+    for numbers in [vec![0], vec![2, 2], vec![0, 3]] {
+        let accounts: Vec<_> = numbers.iter().map(|number| (&state, *number)).collect();
+        let proofs = fixture_clock(dictionary_proofs(&accounts)).await;
+        assert_eq!(proofs.unwrap_or_else(|err| panic!("{numbers:?}: {err}")), 0);
+    }
+}
+
+/// The gas of a basechain block where many accounts burn all they get at the same time,
+/// with the hard limit of the block and the limit of a transaction.
+async fn basechain_burns_at_once() -> Result<(u64, u64, u64)> {
+    let state = ShardStateUnsplit::construct_from_file("src/tests/static/zerostate.boc")?;
+    let config = state.read_custom()?.unwrap().config;
+    let hard = u64::from(config.block_limits(false)?.gas().hard_limit());
+    let one = config.gas_prices(false)?.gas_limit;
+    let count = u8::try_from(hard / one + 5)?;
+    let mut init = rtos_block::StateInit::default();
+    init.set_code(rtos_block::read_single_root_boc(hex::decode(BURNS_ALL_GAS)?)?);
+    init.set_data(Cell::default());
+    let accounts: Vec<_> = (1..=count).map(|id| ([id; 32], init.clone(), 0)).collect();
+    let candidate = basechain_block(&accounts, u32::from(count)).await?;
+    let extra = Block::construct_from_bytes(&candidate.data)?.read_extra()?;
+    let mut gas = 0;
+    extra.read_account_blocks()?.iterate_objects(|block| {
+        block.transactions().iterate_objects(|InRefValue(transaction)| {
+            gas += transaction.gas_used().unwrap_or(0);
+            Ok(true)
+        })
+    })?;
+    Ok((gas, hard, one))
+}
+
+/// Different accounts that run at the same time do not carry a basechain block past the
+/// hard gas limit and one transaction more, which is what a validator takes.
+#[tokio::test(start_paused = true)]
+async fn parallel_accounts_keep_to_the_gas_of_a_basechain_block() {
+    let (gas, hard, one) = fixture_clock(basechain_burns_at_once()).await.unwrap();
+    assert!(gas > hard - one && gas <= hard + one, "{gas} {hard} {one}");
+}
+
+/// The validator refuses the basechain block of a collator that does not keep to it.
+#[tokio::test(start_paused = true)]
+async fn a_basechain_block_with_too_much_gas_is_refused() {
+    use crate::types::limits::GAS_ROOM_UNCHECKED;
+    GAS_ROOM_UNCHECKED.set(true);
+    let made = fixture_clock(basechain_burns_at_once()).await;
+    GAS_ROOM_UNCHECKED.set(false);
+    let error = made.unwrap_err().to_string();
+    assert!(error.contains("gas block limits are exceeded: total_gas_used"), "{error}");
 }

@@ -1976,3 +1976,26 @@ fn test_pq_launch_resource_config_table() {
         .to_string()
         .contains("ConfigParam36"));
 }
+
+/// Gas prices without a limit for special accounts give them the common one, as in the
+/// reference, with the prefix of the flat price or without it.
+#[test]
+fn plain_gas_prices_give_special_accounts_the_common_limit() {
+    for flat in [false, true] {
+        let mut cell = BuilderData::new();
+        if flat {
+            cell.append_u8(0xD1).unwrap();
+            100u64.write_to(&mut cell).unwrap();
+            200u64.write_to(&mut cell).unwrap();
+        }
+        cell.append_u8(0xDD).unwrap();
+        // price, limit, credit, block limit, freeze and delete limits
+        for value in [65536u64, 1_000_000, 10_000, 2_500_000, 3, 4] {
+            value.write_to(&mut cell).unwrap();
+        }
+        let prices = GasLimitsPrices::construct_from_cell(cell.into_cell().unwrap()).unwrap();
+        assert_eq!((prices.gas_limit, prices.special_gas_limit), (1_000_000, 1_000_000));
+        assert_eq!((prices.gas_credit, prices.delete_due_limit), (10_000, 4));
+        assert_eq!(prices.flat_gas_limit, if flat { 100 } else { 0 });
+    }
+}

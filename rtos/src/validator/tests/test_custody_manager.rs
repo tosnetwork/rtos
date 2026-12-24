@@ -274,7 +274,14 @@ async fn custody_member_of_protocols_0_and_1_gets_a_refused_idle_group_with_its_
                 group.unsupported_protocol().map(|p| p.version()) == Some(u32::from(protocol)),
                 "protocol {protocol}: the group is not refused"
             );
-            anyhow::ensure!(group.protocol_refusal_reported.load(Ordering::Acquire));
+            // A future group is refused by a task that the pass leaves running.
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while !group.protocol_refusal_reported.load(Ordering::Acquire) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .map_err(|_| error!("protocol {protocol}: the refusal is not reported"))?;
             anyhow::ensure!(!group.try_prepare_start().await?, "protocol {protocol}: start");
             anyhow::ensure!(!group.is_start_pending().await, "protocol {protocol}: pending");
             anyhow::ensure!(!group.needs_materialization_retry().await, "protocol {protocol}");
