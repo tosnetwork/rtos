@@ -406,8 +406,11 @@ fn leaves(ended: Ended) {
         },
         storage_stat: AccountStorageStat,
     });
-    // As the storage phase does it.
-    account.set_due_payment(debt);
+    // As the storage phase does it, which may find an account that is deleted already.
+    let gone_before = ended == Ended::Deleted && any();
+    if !gone_before {
+        account.set_due_payment(debt);
+    }
     match ended {
         Ended::Deleted => account.delete(),
         Ended::Froze => {
@@ -415,6 +418,9 @@ fn leaves(ended: Ended) {
             account.try_freeze().unwrap();
         }
         _ => {}
+    }
+    if gone_before {
+        account.set_due_payment(debt);
     }
 
     let node = Node { config: Config(any()) };
