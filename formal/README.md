@@ -189,13 +189,30 @@ covers the initial layout and all four retries, with unwinding assertions on.
   signed counters, extras, prior charges, out-of-range prices and all modes.
 * `publish` starts with one admitted action and an empty phase. It checks
   the selected schedule, request, limits and budget handoff, retry order
-  at encoding, and the result, message, balance, reserve, fees and size
+  both before reading and at encoding, and the result, message, balance, reserve, fees and size
   against independent arithmetic over the observed last reading. Each
   reading can fail, refuse with 37 or 40, or propose arbitrary u128
   amounts. Packing can fail on every attempt. A total-size refusal is 47.
   A skipped refusal returns 1 with its fine. None preserves all fields.
   CI requires witnesses for fifth-attempt success, exhaustion, skip,
   total-size refusal and an excluded send with a negative counter.
+  Three additional witnesses exercise the caller contract. They require
+  a sent message with positive debit and fee and a reserve above the
+  initial balance, a hard 37 with a fine and a skipped 40 with a fine.
+  The reserve witness uses an arbitrary reader proposal. It makes no
+  claim about reachability under the real fee calculation.
+
+The symbolic storage reader records the init and body separately even
+when both have the same reference count. Each new attempt must start
+a fresh traversal with the allowed budget. It must append each present
+part once, init first, using the correct root flag for the layout. The
+reader checks the original field values and flags before choosing its
+outcome. This includes refusals and fallback before encoding. The count
+inputs must preserve the symbolic cell count, bit count and Merkle depth
+for this traversal. Before a retry, the previous read must have requested
+packing and the encoder must have run exactly once without producing a
+root. A refusal or fallback ends the loop. Two additional witnesses require a mixed retry
+refusing before packing and a successful fifth attempt with both parts.
 
 The proof starts at `plain_send::apply` after validation. It models native
 accessors, numeric fee totals (absent and zero coincide), 120-bit Coins,
@@ -208,24 +225,56 @@ codec behavior. It does not establish bitwise BOC identity, handling of
 errors inside those dependencies, or the outer transaction's counters,
 no-funds state and rollback. The native tests above exercise that boundary.
 
+### Single-action preprocessing
+
+In formal/action run `cargo kani -Z stubbing --harness preprocessing`.
+The same production loop used by action_tail now starts at allocation of
+the parsed action list. A separate harness checks the structural gate,
+including the inbound external prefix, trailing data, and the remaining
+budget for visiting extra-currency values. It compares the handler call,
+status, counters, bounce decision, spend, rollback and publication with
+an independent case split.
+
+For rejected actions, versions 7, 8 and 17 include every mode, a missing
+tag or mode, unreadable message reference and non-send tags. Ignoring
+errors takes precedence over bounce only for a readable send header at
+version 8 or later. The loop uses the production Mask implementation
+extracted for the entry proof. A skipped action still goes through the state-limit
+check. A preprocessing failure sets code 34 without a result index for
+the first action. Accepted inputs here are ordinary v17 internal sends
+with modes 0–3 and a zero-debit handler result. The other caller harness
+varies the debit, fees and refusal. Both use a single action.
+
+Seven witnesses exercise a successful send with extra-currency validation,
+the version boundary with both mode bits, a state-limit rollback after
+a skip, rejection of the inbound external prefix, and missing tag and
+mode. Schema skipping, header and cell reads, and the outcome and cost
+of a dictionary walk are modeled inputs. The proof checks how these
+results are used. It does not prove the parser or connect the low-level
+decoder to the caller.
+
 ### Isolated send through action-phase completion
 
-In formal/action, `cargo kani --harness action_tail` checks the v17 single
-internal send after validation and settlement, with modes 0–3 and no extra
-currencies. The build script extracts the SendMsg result match, the loop
-tail starting at the balance delta, the rest of action completion and
-`finish_action_phase_with_fine` from transaction_executor.rs. Missing
-or ambiguous delimiters fail the build. The extraction and the handoff
-from `publish` remain trusted. The generated code uses a single block
-in place of the action loop and omits decoding and unrelated action arms.
+In formal/action, `cargo kani -Z stubbing --harness action_tail` checks
+the v17 single internal send with modes 0–3 and no extra currencies.
+The build script extracts the production loop from preprocessing
+through the SendMsg arm, including the call to outmsg_action_handler.
+It resumes at the balance delta and retains the rest of action completion
+and finish_action_phase_with_fine. Missing or ambiguous delimiters fail
+the build. The model supplies a well-formed singleton list, a successful decoder and
+initial fields for a fresh phase. It omits unrelated action arms.
 
-The harness runs the actual `finish` and `answer` with a symbolic send
-or refusal (37, 40 or 47). It projects the provisional balance, fees,
-fine and reserve into an otherwise empty phase. Net, remaining forwarding
-fee and size are immaterial to these fields and fixed to zero here.
-The debit and any refusal fine must fit the balance. A reserved fine
-can exceed it and must be capped on rollback. Amounts are below 2^120.
-The incoming remainder and the state-limit decision vary independently.
+The handler contract uses the extracted production signature. It checks
+one call with the decoded mode and message, both balances, fee, owner,
+special flag, action index and initial counters. For a validated and
+admitted send it runs the actual finish and answer on a symbolic send
+or refusal (37, 40 or 47), then writes the projected effects through
+the caller's references. Distinct message tokens detect stale publication.
+Net, remaining forwarding fee and size are immaterial to these fields
+and fixed to zero here. The debit and any refusal fine must fit the
+balance. A reserved fine can exceed it and must be capped on rollback.
+Balances, charges and fines are below 2^120. The incoming remainder
+and the state-limit decision vary independently.
 
 Checks cover the skip and created counters, no-funds flag, result argument,
 code, bounce, final balance, charged fees, incoming remainder and whether
@@ -237,13 +286,62 @@ CI requires witnesses for a paid send, a rolled-back send with a short
 inbound remainder, a skipped refusal with a short remainder, a 37 followed
 by a state-limit failure, and a 47 without a state-limit failure.
 
-The proof models coin operations, fee accessors, one message token and
+The proof models coin operations, fee accessors, two message tokens and
 one trial account token. It assumes successful transaction fee addition,
 no library mutation, code change, deletion or reserved currency, and a
 successful state-limit query returning a symbolic boolean. It does not
 cover storage roots, logs, allocation failure, action decoding, entry
 validation, message serialization or transaction execution after the
-action phase. These obligations remain separate from the three harnesses.
+action phase. Source extraction remains trusted. This harness does
+not inline validation or plain_send::apply.
+
+### Checking the caller contract against publication
+
+Run `cargo kani -Z stubbing --harness publish` in formal/action. For
+every handled result, the publication proof constructs the corresponding
+send or refusal from its final reader observation and packing outcome.
+It checks the input bounds assumed by action_tail, then calls the same
+handler contract as action_tail. It compares the returned debit or
+error, account balance, deferred reserve, fine, collected fee and
+skip count with the values produced by plain_send::apply. It also
+checks the contract's publication token, unchanged incoming balance,
+zero created count and absence of deletion before caller processing.
+A fallback must have no projected outcome.
+
+The token records a publication decision. Message fields, forwarding
+fees and size are checked separately in publish. The caller model
+discards the net value, remaining fee, bit count and cell count.
+The proof assumes the same modeled accessors, packer and reader as
+publish. It does not connect the decoder, native message bytes or
+legacy fallback implementation to the caller.
+
+### Send action decoding
+
+Run `cargo kani -Z stubbing --harness decoder::send_decode` in
+`formal/action`. The build extracts the complete production `decode_action`
+and the send tag. The harness selects a symbolic version, action tag,
+mode, envelope kind, two 4-bit lengths, two data words and a budget of
+available payload bytes. Each length permits 0 through 15 bytes. Both
+loops have unwind bound 17 with unwinding assertions enabled.
+
+Versions below 8 and other tags must use the standard decoder. The
+external arm passes its original message to construction. For internal
+sends, the reference masks the low bytes of the flags word and checks
+the minimum value for that length. Before version 12 flags become
+zero. Starting at version 12 a redundant leading zero selects the
+unsupported sentinel 4. Canonical flags survive. The forwarding fee
+is cleared, the prefix and suffix tokens survive, and the mode travels
+unchanged on success and on a short payload error.
+
+Eight witnesses cover delegation, external construction, truncation
+of the second field, the version 11 and 12 boundary, two maximum lengths,
+two zero lengths and a mode 2 send with flags 3. The field reader assumes
+the tag, mode, message reference, address and currency reads and length
+nibbles are available. Its byte budget models truncation within the two
+payloads. The builder records field order and tokens. The standard decoder,
+cell operations, serialization and parsing of other fields remain trusted.
+The caller proof still takes a decoded token as input. These checks do not
+establish a byte-level decoder or a composed proof through the caller.
 
 ### Internal send validation up to dispatch
 
@@ -272,5 +370,17 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires seven edits to fail at the intended assertions, followed by the
-unchanged proof with all six witnesses.
+requires six decoder edits, seven validation edits, six preprocessing
+edits, six caller edits, five traversal edits and three edits to
+the handler contract to fail at specific assertions. Traversal edits
+retry after a refusal, exchange the two root flags one at a time, replace cells with bits or
+zero the observed depth. Decoder edits change
+the version boundary, leading-byte test, shift width, forwarding fee or
+mode on the success and error paths. Preprocessing edits change the inbound prefix, trailing data,
+visit budget, version gate, bounce decision and required mode bits. Caller edits drop mode bit 2,
+exchange the balances, invert the
+special flag, publish the old message, count a skip twice or lose the
+deferred fine. Contract edits lose the rollback reserve, drop the
+collected fee or retain the old message token. The restored proofs must
+recover eight decoder, six validation, seven preprocessing, five caller
+and nine publication witnesses.

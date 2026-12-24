@@ -27,10 +27,18 @@ fn main() {
         1
     );
 
-    let answer = part(
+    assert_eq!(
+        fs::read_to_string(actions)
+            .unwrap()
+            .matches("pub const SENDMSG_IGNORE_ERROR: u8 = 2;")
+            .count(),
+        1
+    );
+    assert_eq!(s.matches("const CURRENCY_VALIDATION_BUDGET: usize = 1024;").count(), 1);
+    let dispatch = part(
         &s,
-        "                    match result {",
-        "\n                }\n                Ok(OutAction::ReserveCurrency",
+        "        let mut parsed_actions = Vec::with_capacity(action_slices.len());",
+        "\n                Ok(OutAction::ReserveCurrency",
     );
     let tail = part(
         &s,
@@ -42,8 +50,11 @@ fn main() {
         "fn finish_action_phase_with_fine(",
         "#[cfg(debug_assertions)]\nfn check_vm_init_params",
     );
+    let signature = part(&s, "fn outmsg_action_handler(", "    let had_extra = msg.int_header()");
+    println!("cargo:rerun-if-changed=src/handler.in");
+    let contract = fs::read_to_string("src/handler.in").unwrap();
     let prefix = fs::read_to_string("src/outer.in").unwrap();
-    let output = format!("{constants}\n{fine}\n{prefix}\n{answer};\n{tail}\n}}");
+    let output = format!("{constants}\n{fine}\n#[allow(unused_mut)]\n{signature}{contract}\n{prefix}\n{dispatch}\n                Err(()) => unreachable!(),\n            }};\n{tail}\n}}");
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("outer.rs"), output).unwrap();
 
     // Verify the uninterrupted validation prefix through the actual handoff.
@@ -51,8 +62,8 @@ fn main() {
     println!("cargo:rerun-if-changed={block}");
     let mask = fs::read_to_string(block).unwrap();
     let mask = part(&mask, "pub trait Mask:", "pub trait GasConsumer");
-    let flags = fs::read_to_string(actions).unwrap();
-    let flags = part(&flags, "pub const SENDMSG_ORDINARY:", "/// variants of reserve action");
+    let fs_actions = fs::read_to_string(actions).unwrap();
+    let flags = part(&fs_actions, "pub const SENDMSG_ORDINARY:", "/// variants of reserve action");
     let codes = part(&s, "pub const RESULT_CODE_SKIPPED:", "const RESULT_CODE_LIB_BAD_CELL:");
     let budget =
         part(&s, "const CURRENCY_VALIDATION_BUDGET:", "/// Whether the extra currencies of");
@@ -66,4 +77,13 @@ fn main() {
         "{mask}\n{flags}\n{codes}\n{budget}\n{source}\n{handler}\n    phase.fallback = true; Err(0)\n}}"
     );
     fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("entry.rs"), entry).unwrap();
+    let decoder = part(
+        &s,
+        "fn decode_action(",
+        "// Committed and frozen account states omit explicit zero-valued options.",
+    );
+    let action_tag = part(&fs_actions, "pub const ACTION_SEND_MSG:", "pub const ACTION_SET_CODE:");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("decoder.rs"), decoder).unwrap();
+    fs::write(out.join("send_tag.rs"), action_tag).unwrap();
 }
