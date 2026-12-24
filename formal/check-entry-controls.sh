@@ -15,7 +15,6 @@ import subprocess
 from pathlib import Path
 
 source = Path("../../executor/src/transaction_executor.rs")
-original = source.read_text()
 observed = "phase.observed =="
 rejected = "phase.observed.is_none() && !phase.fallback && result == Err(code)"
 changes = [
@@ -61,14 +60,23 @@ def verify(harness):
     )
 
 
-for harness, mutations, count in [
-    ("entry::validation_entry", changes, 6),
-    ("outer::action_tail", dispatch, 5),
+projection = [
+    ("*fail_action_fine = next.reserve;", "*fail_action_fine = 0;", "reserve == held.0"),
+    ("phase.fees = next.collected;", "phase.fees = 0;", "phase.fees == published.action.0"),
+    ("*msg = 42;", "*msg = 41;", "token == if reply.is_ok() { 42 } else { 41 }"),
+]
+
+
+for harness, mutations, count, target in [
+    ("entry::validation_entry", changes, 6, source),
+    ("outer::action_tail", dispatch, 5, source),
+    ("publish", projection, 7, Path("src/handler.in")),
 ]:
+    original = target.read_text()
     for before, after, expected in mutations:
         if original.count(before) != 1:
             raise ValueError(before)
-        source.write_text(original.replace(before, after))
+        target.write_text(original.replace(before, after))
         run = verify(harness)
         lines = run.stdout.splitlines()
         if (run.returncode != 1
@@ -77,7 +85,7 @@ for harness, mutations, count in [
                 or "Complete - 0 successfully verified harnesses, 1 failures, 1 total." not in lines):
             raise RuntimeError(run.stdout)
         print("Rejected", harness, repr(after), flush=True)
-    source.write_text(original)
+    target.write_text(original)
     restored = verify(harness)
     lines = restored.stdout.splitlines()
     if (restored.returncode

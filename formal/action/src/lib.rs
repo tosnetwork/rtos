@@ -373,6 +373,7 @@ fn publish() {
     let limit = 1u128 << 120;
     // Compute the expected public fields independently from the final
     // reader observation. Nothing changes until all conversions succeed.
+    let mut projected = None;
     let outcome = (|| {
         let (why, fine) = match LAST.get()? {
             Reading::Refused { why, fine } => (why, fine),
@@ -403,6 +404,17 @@ fn publish() {
                     }
                     reserve = Coins(a.reserve);
                     remaining.coins.0 -= a.debit;
+                    // action_tail quantifies the debit, collected fee and rollback
+                    // reserve. Erase fields unused by this single-action caller.
+                    projected = Some(settlement::End::Sent(Amounts {
+                        debit: a.debit,
+                        mine: a.mine,
+                        reserve: a.reserve,
+                        net: 0,
+                        rest: 0,
+                        bits: 0,
+                        cells: 0,
+                    }));
                     return Some(Ok(CurrencyCollection::from_coins(Coins(a.debit))));
                 }
                 (Reason::TooMuch, a.reserve)
@@ -411,11 +423,16 @@ fn publish() {
         if fine > funds.coins.0 {
             return None;
         }
+        projected = Some(settlement::End::Refused { why, fine });
         expected.action_fine = Coins(fine);
         remaining.coins.0 -= fine;
         Some(Err(if mode >= 2 { 1 } else { why as i32 }))
     })();
     assert!(result == outcome);
+    assert!(projected.is_some() == result.is_some());
+    if let Some(end) = projected {
+        outer::check_projection(mode, funds.coins.0, end, result.unwrap(), phase, balance, held);
+    }
     assert!(phase == expected);
     assert!(msg == sent);
     assert!(held == reserve);
