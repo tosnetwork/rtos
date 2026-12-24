@@ -840,6 +840,76 @@ fn action_lists_are_read_as_far_as_the_reference() {
         "external-state".into(),
         external(0, true, plain(), vec![(3, 2), (0, 1)], vec![state_cell]),
     ));
+    // What is refused when it runs, in the order of the reference: coins of more bytes than
+    // they need come after the mode and the state. And how a message that does not fit a
+    // cell is laid out: a small state in a cell of its own stays there.
+    let least = vec![(4u64, 4usize), (1_000_000_000, 32)];
+    let long = vec![(5u64, 4usize), (0, 8), (1_000_000_000, 32)];
+    let internal = |mode: u64,
+                    external: bool,
+                    coins: &[(u64, usize)],
+                    currency: Option<Cell>,
+                    tail: &[(u64, usize)],
+                    more: &[Cell]| {
+        let mut bits: Vec<(u64, usize)> = vec![(0b0100, 4)];
+        bits.extend(if external { vec![(1, 2), (0, 9)] } else { vec![(0, 2)] });
+        bits.extend([(0b100, 3), (0, 8)]);
+        bits.extend([(0x66, 32); 8]);
+        bits.extend(coins);
+        bits.push((u64::from(currency.is_some()), 1));
+        bits.extend([(0, 8), (0, 32), (0, 32), (0, 32)]);
+        for (value, len) in tail {
+            bits.push((*value, *len % 32));
+            bits.extend(vec![(0, 32); *len / 32]);
+        }
+        let refs: Vec<Cell> = currency.into_iter().chain(more.iter().cloned()).collect();
+        cell(
+            &[(u64::from(ACTION_SEND_MSG), 32), (mode, 8)],
+            &[cell(&bits, &refs).into_cell().unwrap()],
+        )
+    };
+    let small = cell(&[(0, 5)], &[]).into_cell().unwrap();
+    let no_library = cell(&[(1, 1)], &[]).into_cell().unwrap();
+    // currency 9: 1
+    let currency = cell(&[(2, 2), (32, 6), (9, 32), (1, 5), (1, 8)], &[]).into_cell().unwrap();
+    for (source, external) in [("own", false), ("external", true)] {
+        for (size, coins) in [("least", &least), ("long", &long)] {
+            for mode in [0, 2, 6, 16, 18, 194] {
+                let action = internal(mode, external, coins, None, &[(0, 2)], &[]);
+                names.push((format!("coins-{source}-{size}-mode{mode}"), action));
+            }
+            let bad = internal(
+                2,
+                external,
+                coins,
+                None,
+                &[(2, 2), (1, 5), (0, 1)],
+                &[no_library.clone()],
+            );
+            names.push((format!("coins-{source}-{size}-library"), bad));
+        }
+    }
+    for body in [360, 370, 380, 600] {
+        for mode in [0, 1, 2] {
+            let tail = [(3, 2), (0, 1), (0, body)];
+            let action = internal(mode, false, &least, None, &tail, &[small.clone()]);
+            names.push((format!("layout-state-cell-{body}-mode{mode}"), action));
+            let tail = [(2, 2), (0b00110, 5), (0, 1), (0, body)];
+            let action =
+                internal(mode, false, &least, None, &tail, &[empty.clone(), empty.clone()]);
+            names.push((format!("layout-state-large-{body}-mode{mode}"), action));
+            let tail = [(2, 2), (0b00100, 5), (0, 1), (0, body)];
+            let action = internal(mode, false, &least, None, &tail, &[empty.clone()]);
+            names.push((format!("layout-state-small-{body}-mode{mode}"), action));
+            let action =
+                internal(mode, false, &least, Some(currency.clone()), &[(0, 2), (0, body)], &[]);
+            names.push((format!("layout-shortage-{body}-mode{mode}"), action));
+        }
+    }
+    for mode in [0, 2, 16, 18] {
+        let action = cell(&[(0x36e6_b809, 32), (mode, 8), (5, 4), (0, 8), (1, 32), (0, 1)], &[]);
+        names.push((format!("coins-reserve-long-mode{mode}"), action));
+    }
     cases.extend(names.iter().map(|(name, action)| (name.as_str(), &empty, vec![action.clone()])));
     let count = cases.len();
     let mut rows = Vec::new();

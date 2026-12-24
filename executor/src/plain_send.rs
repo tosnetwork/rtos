@@ -8,7 +8,7 @@ use crate::{
 
 #[cfg(test)]
 thread_local! {
-    // 0..=4 stop at a layout, 5 before finish, 6 force legacy,
+    // 0..=2 stop at a layout, 5 before finish, 6 force legacy,
     // 7 simulate an encoder rejecting every proposed layout.
     pub(super) static STOP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub(super) static LAYOUT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -84,21 +84,8 @@ pub(super) fn apply(
         Some(i) => Some(i.serialize().ok()?),
         None => None,
     };
-    let (b, i) = initial.serialization_params();
-    let layouts = [
-        (b.unwrap_or(false), i.unwrap_or(false)),
-        (false, false),
-        (true, false),
-        (false, true),
-        (true, true),
-    ];
+    let layouts = message_layouts(&initial, init.as_ref());
     for (index, (body_ref, init_ref)) in layouts.into_iter().enumerate() {
-        if index != 0
-            && ((!body_ref && body.as_ref().is_some_and(|c| c.references_count() >= 2))
-                || (!init_ref && init.as_ref().is_some_and(|c| c.references_count() >= 2)))
-        {
-            continue;
-        }
         #[cfg(test)]
         if STOP.get() == Some(index) {
             return None;
