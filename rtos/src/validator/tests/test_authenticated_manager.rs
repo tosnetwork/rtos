@@ -320,6 +320,45 @@ async fn update_with_history_retry(
     .map_err(|error| error!("fixture typed history retry deadline: {error}"))?
 }
 
+/// Waits until every live group has its session. A group whose preparation found
+/// the history writer busy is started again by the manager, so the manager has to
+/// run meanwhile, as it does in the node.
+async fn wait_for_sessions(
+    manager: &mut ValidatorManagerImpl,
+    state: &Arc<ShardStateStuff>,
+) -> Result<()> {
+    async fn ready(groups: &[Arc<ValidatorGroup>]) -> bool {
+        for group in groups {
+            if !group.snapshot().await.has_engine {
+                return false;
+            }
+        }
+        true
+    }
+    let handle = manager
+        .engine
+        .load_block_handle(state.block_id())?
+        .ok_or_else(|| error!("fixture MC handle absent"))?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let groups = live_groups(manager);
+            let generation = manager.engine.finality_recovery_generation();
+            tokio::select! {
+                _ = async {
+                    while !ready(&groups).await {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                } => return Ok(()),
+                next = manager.wait_next_mc_or_materialization_retry(&handle, generation) => {
+                    next?.ok_or_else(|| error!("fixture manager stopped"))?;
+                }
+            }
+            update_with_history_retry(manager, state.clone()).await?;
+        }
+    })
+    .await?
+}
+
 /// Every live group of the manager: its current, future and observer groups.
 fn live_groups(manager: &ValidatorManagerImpl) -> Vec<Arc<ValidatorGroup>> {
     manager
@@ -701,16 +740,7 @@ async fn run_authenticated_manager_observer_lifecycle(
             anyhow::ensure!(&recovery.coordinates.shard == runtime.shard());
             anyhow::ensure!(recovery.coordinates.catchain_seqno == runtime.catchain_seqno());
         }
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let mut ready = true;
-                for group in live_groups(&manager) {
-                    ready &= group.snapshot().await.has_engine;
-                }
-                if ready { break; }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }).await.map_err(|e| error!("groups never created real sessions: {e}"))?;
+        wait_for_sessions(&mut manager, &state).await.map_err(|e| error!("groups never created real sessions: {e}"))?;
         if role == FixtureRole::Observer {
             anyhow::ensure!(engine.validation_status() == ValidationStatus::Disabled);
         }
@@ -728,16 +758,7 @@ async fn run_authenticated_manager_observer_lifecycle(
         let next = sign_manager_successor(engine.as_ref(), &bootstrap, &state, &fixture.committee)?;
         engine.install_masterchain_state(next.clone(), Some(state.block_id().clone()))?;
         update_with_history_retry(&mut manager, next.clone()).await?;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let mut ready = true;
-                for group in live_groups(&manager) {
-                    ready &= group.snapshot().await.has_engine;
-                }
-                if ready { break; }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }).await.map_err(|e| error!("replacement groups never created real sessions: {e}"))?;
+        wait_for_sessions(&mut manager, &next).await.map_err(|e| error!("replacement groups never created real sessions: {e}"))?;
         let replaced = current_groups(&manager, role);
         for (id, old) in first {
             let replacement = replaced.get(&id).ok_or_else(|| error!("same-session replacement missing"))?;

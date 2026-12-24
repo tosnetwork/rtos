@@ -18,11 +18,11 @@ use crate::{
     shard::{ShardIdent, ShardStateUnsplit},
     shard_accounts::DepthBalanceInfo,
     types::{AddSub, ChildCell, Coins, CurrencyCollection, Number5, VarUInteger7},
-    AccountId, AccountStorageStat, BuilderData, Cell, ConfigParams, Deserializable, GasConsumer,
-    GetRepresentationHash, HashmapType, IBitstring, Serializable, SliceData, StorageRoots, UInt256,
-    UsageTree, DICT_HASH_MIN_CELLS,
+    AccountId, AccountStorageStat, BuilderData, Cell, CellHashSet, ConfigParams, Deserializable,
+    GasConsumer, GetRepresentationHash, HashmapType, IBitstring, Serializable, SliceData,
+    StorageRoots, UInt256, UsageTree, DICT_HASH_MIN_CELLS,
 };
-use std::{collections::HashSet, fmt};
+use std::{collections::HashMap, fmt};
 
 #[cfg(test)]
 #[path = "tests/test_accounts.rs"]
@@ -127,7 +127,8 @@ pub struct StorageUsageCalc {
     max_merkle_depth: u32,
     limit_bits: u64,
     limit_cells: u64,
-    hashes: HashSet<UInt256>,
+    /// The cells counted so far, with the Merkle depth found below each.
+    hashes: HashMap<UInt256, u32>,
 }
 
 impl StorageUsageCalc {
@@ -148,7 +149,7 @@ impl StorageUsageCalc {
             max_merkle_depth: 0,
             limit_bits,
             limit_cells,
-            hashes: HashSet::new(),
+            hashes: HashMap::new(),
         }
     }
 
@@ -175,11 +176,15 @@ impl StorageUsageCalc {
         add_root: bool,
         gas_consumer: &mut impl GasConsumer,
     ) -> Result<u32> {
-        if add_root
-            && (!self.hashes.insert(cell.repr_hash().clone())
-                || !self.add_checked(1, cell.bit_length() as u64))
-        {
-            return Ok(0);
+        if add_root {
+            // A cell met again is not counted again, but nests as deep.
+            if let Some(depth) = self.hashes.get(cell.repr_hash()) {
+                return Ok(*depth);
+            }
+            self.hashes.insert(cell.repr_hash().clone(), 0);
+            if !self.add_checked(1, cell.bit_length() as u64) {
+                return Ok(0);
+            }
         }
         if cell.is_pruned() {
             return Ok(0);
@@ -196,6 +201,9 @@ impl StorageUsageCalc {
         }
         if cell.is_merkle() {
             max_merkle_depth += 1;
+        }
+        if add_root {
+            self.hashes.insert(cell.repr_hash().clone(), max_merkle_depth);
         }
         self.max_merkle_depth = self.max_merkle_depth.max(max_merkle_depth);
         Ok(max_merkle_depth)
@@ -214,13 +222,19 @@ impl StorageUsageCalc {
         add_root: bool,
         gas_consumer: &mut impl GasConsumer,
     ) -> Result<u32> {
-        if add_root
-            && (!self.hashes.insert(cell.repr_hash().clone())
-                || !self.add_checked(1, cell.bit_length() as u64))
-        {
+        if !add_root {
+            return self.append_cell(cell, false, gas_consumer);
+        }
+        if let Some(depth) = self.hashes.get(cell.repr_hash()) {
+            return Ok(*depth);
+        }
+        self.hashes.insert(cell.repr_hash().clone(), 0);
+        if !self.add_checked(1, cell.bit_length() as u64) {
             return Ok(0);
         }
-        self.append_cell(cell, false, gas_consumer)
+        let depth = self.append_cell(cell, false, gas_consumer)?;
+        self.hashes.insert(cell.repr_hash().clone(), depth);
+        Ok(depth)
     }
 
     pub fn storage_used(&self) -> Result<StorageUsed> {
@@ -675,6 +689,13 @@ impl AccountStuff {
         Ok(())
     }
 
+    fn precalc_storage_stat_within(&mut self, most: u8) -> Result<Option<&AccountStorageStat>> {
+        if !self.storage_stat.nests_within(&self.storage, most)? {
+            return Ok(None);
+        }
+        self.precalc_storage_stat().map(Some)
+    }
+
     fn precalc_storage_stat(&mut self) -> Result<&AccountStorageStat> {
         self.storage_info.used = self.storage_stat.calc_stat(&self.storage)?;
         Ok(&self.storage_stat)
@@ -693,6 +714,13 @@ impl Serializable for AccountStuff {
 #[derive(Debug, Default, Clone)]
 pub struct Account {
     stuff: Option<AccountStuff>,
+    /// What was counted of the state of an account that is deleted. An account made
+    /// in its place in the same block is counted from there, as the reference does:
+    /// what is read of the old state decides what the proof of the block holds.
+    former: Option<Box<AccountStorageStat>>,
+    /// The storage debt while there is no account. The reference keeps it for the
+    /// rest of the block and collects it when value comes in.
+    debt: Option<Coins>,
 }
 
 impl PartialEq for Account {
@@ -713,10 +741,10 @@ impl Eq for Account {}
 
 impl Account {
     pub const fn new() -> Self {
-        Account { stuff: None }
+        Account { stuff: None, former: None, debt: None }
     }
     const fn with_stuff(stuff: AccountStuff) -> Self {
-        Self { stuff: Some(stuff) }
+        Self { stuff: Some(stuff), former: None, debt: None }
     }
 
     pub fn active(
@@ -1016,11 +1044,47 @@ impl Account {
         }
     }
 
+    /// Deletes the account and keeps the count of its state and its storage debt
+    /// for the rest of the block.
+    pub fn delete(&mut self) {
+        if let Some(stuff) = self.stuff.take() {
+            self.debt = stuff.storage_info.due_payment;
+            self.former = Some(Box::new(stuff.storage_stat));
+        }
+    }
+
+    /// Puts a new account in the place of one that does not exist, or no longer.
+    pub fn create(&mut self, mut made: Account) {
+        if let Some(stuff) = made.stuff_mut() {
+            if let Some(former) = self.former.take() {
+                stuff.storage_stat = former.inherited();
+            }
+            if self.stuff.is_none() {
+                stuff.storage_info.due_payment = self.debt.take();
+            }
+        }
+        *self = made;
+    }
+
+    /// Forgets what was counted of this state, so that all of it is new again.
+    pub fn forget_storage_stat(&mut self) {
+        if let Some(stuff) = self.stuff_mut() {
+            stuff.storage_stat.recount();
+        }
+    }
+
+    /// The cells of this state, or `None` when a part of it that is new nests its
+    /// proofs deeper than `most`. The account is then not to be used any more.
+    /// There is nothing to count without an account.
+    pub fn storage_cells_within(&mut self, most: u8) -> Result<Option<u64>> {
+        match self.stuff_mut() {
+            Some(stuff) => Ok(stuff.precalc_storage_stat_within(most)?.map(|s| s.total_cells())),
+            None => Ok(Some(0)),
+        }
+    }
+
     /// Seed the storage-stat hint from VM-loaded cells.
-    pub fn add_storage_stat_hint<S: std::hash::BuildHasher>(
-        &mut self,
-        loaded: &std::collections::HashSet<UInt256, S>,
-    ) {
+    pub fn add_storage_stat_hint(&mut self, loaded: CellHashSet) {
         if let Some(stuff) = self.stuff_mut() {
             stuff.storage_stat.add_hint(loaded);
         }
@@ -1209,9 +1273,12 @@ impl Account {
         }
     }
 
-    /// getting due payment
+    /// The storage debt, also of an account that was deleted in this block.
     pub fn due_payment(&self) -> Option<&Coins> {
-        self.stuff().and_then(|s| s.storage_info.due_payment.as_ref())
+        match self.stuff() {
+            Some(stuff) => stuff.storage_info.due_payment.as_ref(),
+            None => self.debt.as_ref(),
+        }
     }
 
     /// setting due payment
@@ -1219,7 +1286,7 @@ impl Account {
         if let Some(stuff) = self.stuff_mut() {
             stuff.storage_info.due_payment = due_payment
         } else {
-            debug_assert!(due_payment.is_none(), "Account is None, but due payment is not None");
+            self.debt = due_payment
         }
     }
 

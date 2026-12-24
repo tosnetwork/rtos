@@ -499,6 +499,10 @@ impl BlockchainConfig {
 mod storage_fee_tests;
 
 #[cfg(test)]
+#[path = "tests/test_receive_rules.rs"]
+mod receive_rules_tests;
+
+#[cfg(test)]
 impl BlockchainConfig {
     pub(crate) fn force_state_rollback(&mut self) {
         self.limits.max_mc_acc_state_cells = 0;

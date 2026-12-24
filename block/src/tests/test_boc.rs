@@ -592,18 +592,19 @@ fn is_depth_limit(result: Result<Cell>) -> bool {
     }
 }
 
+struct Unlimited;
+impl crate::config_read_budget::ConfigReadBudget for Unlimited {
+    fn step(&self) -> Result<()> {
+        Ok(())
+    }
+    fn workspace(&self, _bytes: usize) -> Result<()> {
+        Ok(())
+    }
+}
+
 /// Every bag decoding entry point, each with the widest caller limit, so a
 /// caller-supplied limit can never widen the consensus cell depth limit.
 fn decode_every_way(bag: &[u8]) -> Vec<(&'static str, Result<Cell>)> {
-    struct Unlimited;
-    impl crate::config_read_budget::ConfigReadBudget for Unlimited {
-        fn step(&self) -> Result<()> {
-            Ok(())
-        }
-        fn workspace(&self, _bytes: usize) -> Result<()> {
-            Ok(())
-        }
-    }
     vec![
         ("read_single_root_boc", read_single_root_boc(bag)),
         ("read", BocReader::new().read(bag).and_then(|r| r.withdraw_single_root())),
@@ -1635,6 +1636,32 @@ fn stream_reader_ignores_the_reserved_header_flags() -> Result<()> {
 }
 
 #[test]
+fn legacy_indexed_headers_use_only_three_width_bits() -> Result<()> {
+    for tag in [BOC_INDEXED_TAG, BOC_INDEXED_CRC32_TAG] {
+        for high in 0u8..32 {
+            for width in [0, 1, 5, 6, 7] {
+                let mut bytes = tag.to_be_bytes().to_vec();
+                // One empty cell, implicit root, index ends at offset two.
+                bytes.extend_from_slice(&[(high << 3) | width, 1, 1, 1, 0, 2, 2, 0, 0]);
+                if tag == BOC_INDEXED_CRC32_TAG {
+                    bytes.extend_from_slice(&crc32_digest(&bytes).to_le_bytes());
+                }
+                if width == 1 {
+                    assert_eq!(stream_read(&bytes)?.roots, vec![Cell::default()]);
+                    if tag == BOC_INDEXED_CRC32_TAG {
+                        bytes[4] ^= 8;
+                        assert!(stream_read(&bytes).is_err());
+                    }
+                } else {
+                    assert!(stream_read(&bytes).is_err());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn stream_reader_requires_each_index_entry_to_end_its_cell() -> Result<()> {
     const INDEX: u8 = 0b1000_0000;
     stream_read(&three_cell_boc(1 | INDEX, 0, &[6, 9, 12], &THREE_CELLS))?;
@@ -1785,4 +1812,121 @@ fn readers_refuse_a_zero_level_mask_over_children_with_a_level() -> Result<()> {
         assert!(error.contains("level mask mismatch"), "reader {reader}: {verdict:?}");
     }
     Ok(())
+}
+
+#[test]
+fn readers_match_merkle_commitments_to_level_zero() -> Result<()> {
+    let proof = merkle_proof_over_pruned(0);
+    let mut update = vec![10, 138, 4];
+    update.extend_from_slice(&PRUNED_HASH);
+    update.extend_from_slice(&PRUNED_HASH);
+    update.extend_from_slice(&[0, 7, 0, 7, 1, 1]);
+    for (record, count) in [(proof, 1), (update, 2)] {
+        one_root_hash(&bag_over_pruned_branch(&[&record]))?;
+        for i in 3..record.len() - count {
+            let mut changed = record.clone();
+            changed[i] ^= 1;
+            for (reader, verdict) in
+                every_reader(&bag_over_pruned_branch(&[&changed])).iter().enumerate()
+            {
+                assert!(verdict.is_err(), "reader {reader} accepted changed byte {i}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn storage_and_memory_readers_keep_merkle_child_order() -> Result<()> {
+    // This graph stays on the lazy storage path. Its loader cannot resolve
+    // children, so validation must use the available hashes and depths.
+    let leaf = Cell::default();
+    let parent = BuilderData::with_ref(leaf.clone()).into_cell()?;
+    for count in 1..=2usize {
+        let mut body = vec![(8 + count) as u8, (2 + 68 * count) as u8, (2 + count) as u8];
+        let children = [&parent, &leaf];
+        for child in &children[..count] {
+            body.extend_from_slice(child.hash(0).as_slice());
+        }
+        for child in &children[..count] {
+            body.extend_from_slice(&child.depth(0).to_be_bytes());
+        }
+        body.extend_from_slice(&[1, 2][..count]);
+        body.extend_from_slice(&[1, 0, 2, 0, 0]);
+        let mut bag = BOC_GENERIC_TAG.to_be_bytes().to_vec();
+        bag.extend_from_slice(&[1, 1, 3, 1, 0, body.len() as u8, 0]);
+        let start = bag.len() + 3;
+        bag.extend_from_slice(&body);
+        one_root_hash(&bag)?;
+        for i in start..start + count * (SHA256_SIZE + DEPTH_SIZE) {
+            bag[i] ^= 1;
+            for (reader, verdict) in every_reader(&bag).iter().enumerate() {
+                let error = verdict.as_ref().unwrap_err().to_string();
+                assert!(error.contains("Merkle child"), "reader {reader}: {error}");
+            }
+            bag[i] ^= 1;
+        }
+    }
+    Ok(())
+}
+
+/// Small bags with the answer of the reference's reader: the first 16 digits of
+/// every root hash, or `-` where it refuses the bag. `T` marks bytes after the
+/// bag. They cover stored hashes on pruned branches, gaps between cells, wrong
+/// index entries and cache flags, several roots, and flipped bits.
+#[test]
+fn test_readers_take_what_the_reference_takes() {
+    let answer = |result: Result<BocReaderResult>| match result {
+        Ok(result) => {
+            let digits = |cell: &Cell| hex::encode_upper(&cell.repr_hash().as_slice()[..8]);
+            result.roots.iter().map(|cell| digits(cell) + ",").collect()
+        }
+        Err(_) => "-".to_string(),
+    };
+    let mut accepted = 0;
+    let mut refused = 0;
+    let mut file_accepted = 0;
+    let mut file_refused = 0;
+    for line in include_str!("data/packet_reader.txt").lines() {
+        let (hex, expected) = line.split_once(' ').unwrap();
+        let data = hex::decode(hex).unwrap();
+        let (roots, trailing) = match expected.strip_prefix('T') {
+            Some(roots) => (roots, true),
+            None => (expected, false),
+        };
+        if roots == "-" {
+            refused += 1;
+        } else {
+            accepted += 1;
+        }
+        let reader = || BocReader::new().set_max_roots(1 << 14);
+        assert_eq!(answer(reader().read(&data)), roots, "read {hex}");
+        assert_eq!(answer(reader().read_bounded(&data, &Unlimited)), roots, "bounded {hex}");
+        // This one takes a single root and no bytes after the bag.
+        if roots.matches(',').count() == 1 && !trailing {
+            assert!(reader().read_root(&data).is_ok(), "root {hex}");
+        }
+        // The reader of state files wants every cell reachable and, like that
+        // of the reference, passes over cache flags.
+        let mut storage = CellsHMStorage::new();
+        let file =
+            answer(reader().read_to_storage_from_reader(&mut Cursor::new(&data), &mut storage));
+        if file == "-" {
+            file_refused += usize::from(roots != "-" && !trailing);
+        } else if roots == "-" {
+            assert!(data[..4] == [0xb5, 0xee, 0x9c, 0x72] && data[4] & 0x20 != 0, "file {hex}");
+        } else {
+            assert_eq!(file, roots, "file {hex}");
+            file_accepted += 1;
+        }
+        // The other two end with the bag. Where bytes follow, one refuses them
+        // and one looks for the checksum before them, unlike the reference.
+        if !trailing {
+            assert_eq!(answer(reader().stream_read(&mut Cursor::new(&data))), roots, "{hex}");
+            let mut storage = CellsHMStorage::new();
+            assert_eq!(answer(reader().read_to_storage(&data, &mut storage)), roots, "{hex}");
+        }
+    }
+    assert!(accepted > 50 && refused > 50, "{accepted} accepted, {refused} refused");
+    assert!(file_accepted > 50, "{file_accepted} accepted from a file, {file_refused} refused");
 }

@@ -147,10 +147,15 @@ fn any_fee(p: &Prices, cells: u64, bits: u64) -> Option<u64> {
     Some(fee)
 }
 
-/// Stands for `first_part`: some part of the fee that depends on it alone.
+static PART: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Stands for `first_part`: every amount within the fee, including both endpoints.
 fn some_part(p: &Prices, fee: u64) -> Option<u128> {
     note(&PART_PRICES, price_words(p));
-    Some(u128::from(fee >> 1))
+    let mine: u64 = kani::any();
+    kani::assume(mine <= fee);
+    note(&PART, [fee, mine]);
+    Some(u128::from(mine))
 }
 
 /// A trial is made of the pieces above: a stopped reader pays for its
@@ -178,7 +183,9 @@ fn settle_joins_the_pieces() {
     } else {
         assert!(asked_cells == cells && asked_bits == bits);
         assert!(noted(&FEE_PRICES, price_words(&p)) && noted(&PART_PRICES, price_words(&p)));
-        assert!(got == settle_fee(&r, u128::from(fee), u128::from(fee >> 1), fine));
+        let [asked_fee, mine] = [0, 1].map(|i| PART[i].load(Relaxed));
+        assert!(asked_fee == fee);
+        assert!(got == settle_fee(&r, u128::from(fee), u128::from(mine), fine));
     }
 }
 
@@ -194,13 +201,13 @@ fn limits() -> Limits {
 }
 
 /// What the last trial was asked for, and what it answered.
-static TRIAL: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+static TRIAL: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
 
 /// Amounts that do not depend on one another, in both halves of their width.
 fn trial_made() -> Trial {
     let x = |i: usize| u128::from(TRIAL[i].load(Relaxed));
-    let [debit, net, mine, rest, fine] = [3, 4, 5, 6, 7].map(|i| x(i) << 64 | (x(i) ^ 1));
-    if x(8) & 1 == 0 {
+    let [debit, net, mine, rest, fine] = [3, 5, 7, 9, 11].map(|i| x(i) << 64 | x(i + 1));
+    if x(13) & 1 == 0 {
         Trial::Sent { debit, net, mine, rest, reserve: fine }
     } else {
         Trial::Refused { why: Refusal::Unpaid, fine }
@@ -223,7 +230,7 @@ fn any_trial(p: &Prices, r: &Request, allowed: u64, cells: u64, bits: u64) -> Op
 /// was counted.
 #[kani::proof]
 #[kani::stub(crate::settlement::settle, any_trial)]
-#[kani::unwind(10)]
+#[kani::unwind(15)]
 fn reading_ends_by_the_rule() {
     let (p, r) = in_range_inputs();
     let l = limits();
@@ -231,8 +238,14 @@ fn reading_ends_by_the_rule() {
     let allowed: u64 = kani::any();
     kani::assume(allowed <= r.limit);
     let (cells, bits) = (seen.cells.into(), seen.bits.into());
-    let big =
-        rules::too_big(allowed.into(), cells, l.bits.into(), bits, l.depth.into(), seen.depth.into());
+    let big = rules::too_big(
+        allowed.into(),
+        cells,
+        l.bits.into(),
+        bits,
+        l.depth.into(),
+        seen.depth.into(),
+    );
     let got = end_reading(&p, &r, &l, allowed, &seen);
     let rule = if big == 1 {
         let fine = rules::fine(look_price(&p).into(), allowed.into(), cells);

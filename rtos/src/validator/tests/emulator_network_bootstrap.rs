@@ -956,6 +956,27 @@ impl EngineOperations for BootstrapTestEngine {
     fn collator_config_mc(&self) -> &crate::config::CollatorConfig {
         self.collator_config()
     }
+    fn get_external_messages_iterator(
+        &self,
+        _shard: ShardIdent,
+        _finish_time_ms: u64,
+    ) -> Box<dyn Iterator<Item = (Arc<rtos_block::Message>, UInt256)> + Send + Sync> {
+        Box::new(std::iter::empty())
+    }
+    fn complete_external_messages(
+        &self,
+        _to_delay: &[UInt256],
+        _to_delete: &[UInt256],
+    ) -> rtos_block::Result<()> {
+        Ok(())
+    }
+    // These tests follow sessions, not blocks: a collated block goes nowhere.
+    async fn store_block(
+        &self,
+        _block: &crate::block::BlockStuff,
+    ) -> rtos_block::Result<crate::internal_db::BlockResult> {
+        Err(crate::error::UnsupportedEngineOperation("store_block").into())
+    }
     fn test_bundles_config(&self) -> &crate::config::CollatorTestBundlesGeneralConfig {
         static CONFIG: std::sync::OnceLock<crate::config::CollatorTestBundlesGeneralConfig> =
             std::sync::OnceLock::new();

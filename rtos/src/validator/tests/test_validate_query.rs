@@ -736,3 +736,39 @@ fn d8_workchain_cannot_split_so_a_split_with_a_rotation_fails_closed() {
     ValidateQuery::check_shard_forecast(now, &announced, None, Some(&idle), Some(&splittable))
         .unwrap();
 }
+
+/// The gas of a block may pass the hard limit by one transaction, for each kind of account.
+#[test]
+fn a_block_has_its_gas_and_one_transaction_more_at_most() {
+    let prices = GasLimitsPrices { gas_limit: 10, special_gas_limit: 70, ..Default::default() };
+    let totals = GasTotals::default();
+    let mut add = |special, gas| totals.add(special, gas, 100, &prices).is_none();
+    // the two kinds of accounts do not share a sum
+    assert!(add(false, 100));
+    assert!(add(true, 170));
+    assert!(add(false, 10));
+    assert!(!add(false, 1));
+    assert!(!add(true, 1));
+    // one transaction that uses no gas does not heal a block
+    assert!(!add(false, 0));
+}
+
+/// A tick or a tock is taken only of a special account that asks for it, the tick as the
+/// first transaction of the account and of the block, the tock as its last one.
+#[test]
+fn a_tick_or_a_tock_has_one_place() {
+    for case in 0..64u32 {
+        let bit = |n: u32| case >> n & 1 == 1;
+        let place = TickTockPlace {
+            is_special: bit(0),
+            flags: rtos_block::TickTock::with_values(bit(1), bit(2)),
+            is_first: bit(3),
+            is_last: bit(4),
+            starts_block: bit(5),
+        };
+        let tick = bit(0) && bit(1) && bit(3) && bit(5);
+        let tock = bit(0) && bit(2) && bit(4);
+        assert_eq!(place.refusal(false).is_none(), tick, "case {case}");
+        assert_eq!(place.refusal(true).is_none(), tock, "case {case}");
+    }
+}
