@@ -2531,7 +2531,8 @@ pub struct EmulatorParams {
     /// Cadence between successive slot ticks. Each slot's leader is picked
     /// according to [`EmulatorOptions::leader_rotation`]. The next slot's tick
     /// is enqueued before the current slot's downstream callbacks fire, so
-    /// listener latency does not slip cadence.
+    /// only an unanswered local `on_generate_slot` slips cadence: the next
+    /// slot waits for its candidate, which it has to extend.
     pub slot_interval: EmulatorDelaySpec,
 
     /// Remote-leader slots only: delay between synthesizing the candidate
@@ -2668,7 +2669,8 @@ pub struct EmulatorOptions {
     /// `on_generate_slot` is invoked, the emulator schedules a deadline at
     /// `now + local_collation_timeout`. If no candidate has been registered
     /// by then, the request's [`AsyncRequest`] is marked cancelled and the
-    /// slot is dropped silently. `None` disables the safety net.
+    /// slot is dropped silently. `None` disables the safety net: a listener
+    /// that never answers then stops all later slots, which wait for it.
     pub local_collation_timeout: Option<Duration>,
 
     /// Number of consecutive slots owned by one leader before rotating to the

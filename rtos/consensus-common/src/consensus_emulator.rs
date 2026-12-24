@@ -144,6 +144,9 @@ const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// beyond any expected [`EmulatorOptions::slots_per_leader_window`].
 const CANDIDATE_RETENTION_SLOTS: u32 = 256;
 
+/// How often a slot that waits for a local collation looks again.
+const COLLATION_POLL_INTERVAL: Duration = Duration::from_millis(1);
+
 /*
     Task types
 */
@@ -687,6 +690,11 @@ struct EmulatorCore {
     /// in-flight work indefinitely.
     inflight: Vec<Weak<EmulatorAsyncRequest>>,
 
+    /// The local collation that has not answered yet, if any: a token that
+    /// lives as long as its callback, and its request. The next slot waits
+    /// for it, see [`Self::is_collating`].
+    local_collation: Option<(Weak<()>, Weak<EmulatorAsyncRequest>)>,
+
     /// `BlockIdExt` of the last finalized block. Currently informational;
     /// kept for downstream consumers that may want a stable cursor over
     /// the emulator's progress.
@@ -963,12 +971,22 @@ impl EmulatorCore {
         self.schedule_delayed(params.slot_interval, work);
     }
 
+    /// Whether the local listener still owes a candidate. A cancelled request
+    /// owes nothing, nor does a callback that was dropped without an answer.
+    fn is_collating(&self) -> bool {
+        self.local_collation.as_ref().is_some_and(|(callback, request)| {
+            callback.strong_count() > 0 && request.upgrade().is_some_and(|r| !r.is_cancelled())
+        })
+    }
+
     /// Handles a slot tick popped off the delayed heap.
     ///
-    /// Resolves the leader for `slot`, schedules the *next* slot tick first
-    /// so cadence is independent of listener latency, then dispatches into
-    /// either the collation path (when the local node is leader) or the
-    /// validation path (when a peer is leader).
+    /// While the local listener still collates an earlier slot, `slot` is put
+    /// off: started now, it would extend that slot's parent again, and both
+    /// blocks would be finalized. Otherwise resolves the leader for `slot`,
+    /// schedules the *next* slot tick, then dispatches into either the
+    /// collation path (when the local node is leader) or the validation path
+    /// (when a peer is leader).
     ///
     /// During shutdown (`stop_flag` set) this is a no-op: no rescheduling,
     /// no listener post. In-flight slots' downstream callbacks continue to
@@ -978,6 +996,11 @@ impl EmulatorCore {
             return;
         }
         let params = core.read_params();
+        if core.is_collating() {
+            let work: MainTaskFn = Box::new(move |core| Self::process_slot_tick(core, slot));
+            core.schedule_at(Instant::now() + COLLATION_POLL_INTERVAL, work);
+            return;
+        }
         core.schedule_slot_tick(slot.wrapping_add(1), &params);
 
         // Per-slot cache trim. Bounds the size of `candidates` /
@@ -1079,11 +1102,15 @@ impl EmulatorCore {
         let local_idx = self.local_idx;
         let main_for_cb = self.main_queue.clone();
         let request_for_cb = request.clone();
+        let unanswered = Arc::new(());
+        self.local_collation = Some((Arc::downgrade(&unanswered), Arc::downgrade(&request)));
         let cb: ValidatorBlockCandidateCallback = Box::new(move |res| {
             // Listener-reentry: bounce back to the main thread for
             // single-threaded state mutation. See the threading invariant
             // in the module doc-comment.
             let work: MainTaskFn = Box::new(move |core| {
+                // Held until the candidate is registered as the next parent.
+                let _unanswered = unanswered;
                 if request_for_cb.is_cancelled() || core.stop_flag.load(Ordering::Relaxed) {
                     log::debug!(
                         "ConsensusEmulator/{}: slot {slot} local candidate arrived after \
@@ -1717,6 +1744,7 @@ impl ConsensusEmulatorImpl {
             candidates: HashMap::new(),
             accepted_parents: BTreeMap::new(),
             inflight: Vec::new(),
+            local_collation: None,
             last_finalized_id: None,
             started: false,
             params,

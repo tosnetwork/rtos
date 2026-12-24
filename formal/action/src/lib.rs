@@ -587,9 +587,19 @@ fn abstain() {
     assert!(phase == start && msg == original && balance == funds && held == reserve);
     kani::cover!(mode == 0 && !special && !extra && start.skipped_actions < 0, "negative counter");
 }
+type Error = ();
+mod append;
 mod copy;
 mod decoder;
+mod destination;
+mod extras;
+use extras as config_params;
 mod entry;
+mod image;
+mod layout;
+mod libraries;
 mod outer;
+mod rebuild;
+mod storage;
 mod windows;
 mod wire;

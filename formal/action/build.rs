@@ -98,6 +98,24 @@ fn main() {
     );
     let action_tag = part(&fs_actions, "pub const ACTION_SEND_MSG:", "pub const ACTION_SET_CODE:");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let shard_path = "../../block/src/shard.rs";
+    println!("cargo:rerun-if-changed={shard_path}");
+    let shards = fs::read_to_string(shard_path).unwrap();
+    let master = part(&shards, "pub const MASTERCHAIN_ID:", "pub const BASE_WORKCHAIN_ID:");
+    let errors =
+        part(&s, "pub enum IncorrectCheckRewrite {", "#[path = \"tests/plain_dispatch.rs\"]");
+    let errors = errors.strip_suffix("#[cfg(test)]\n").unwrap();
+    let dest = part(&s, "fn is_valid_addr_len(", "struct ActionMessageStorage {");
+    // Exclude the storage documentation and any visibility qualifier.
+    let dest = &dest[..dest.rfind("\n}\n").unwrap() + 3];
+    fs::write(
+        out.join("destination.rs"),
+        format!("{master}#[derive(Debug, PartialEq)]\n{errors}{dest}"),
+    )
+    .unwrap();
+
+    let storage = part(&s, "struct ActionMessageStorage {", "// Validate StateInitWithLibs");
+    fs::write(out.join("storage.rs"), storage).unwrap();
     fs::write(out.join("decoder.rs"), decoder).unwrap();
     fs::write(out.join("send_tag.rs"), action_tag).unwrap();
 
@@ -107,6 +125,27 @@ fn main() {
     println!("cargo:rerun-if-changed={types_path}");
     let slice = fs::read_to_string(slice_path).unwrap();
     let types = fs::read_to_string(types_path).unwrap();
+    let values = part(
+        &types,
+        "pub enum ExtraCurrencyEncoding {",
+        "impl Serializable for CurrencyCollection {",
+    );
+    let (encoding, body) = values.split_once("impl ExtraCurrencyCollection {").unwrap();
+    fs::write(
+        out.join("extras.rs"),
+        format!("#[derive(Clone, Copy, PartialEq)]\n{encoding}impl ExtraCurrencyCollection<'_> {{{body}"),
+    ).unwrap();
+    let dictionary = "../../block/src/dictionary/mod.rs";
+    println!("cargo:rerun-if-changed={dictionary}");
+    let dict = fs::read_to_string(dictionary).unwrap();
+    let skip = part(&dict, "    pub fn skip_label(", "    pub fn is_fork<");
+    let size = part(&slice, "    pub fn get_next_size(", "    pub fn get_next_u16(");
+    let libraries =
+        part(&s, "fn validate_send_message_libraries(", "#[path = \"plain_fields.rs\"]");
+    let code =
+        format!("impl LabelReader<'_> {{\n{skip}}}\nimpl Cursor<'_> {{\n{size}}}\n{libraries}");
+    fs::write(out.join("libraries.rs"), code).unwrap();
+
     let bytes = part(&types, "pub fn bits_to_bytes(", "/// var_uint$_");
     let mut wire = format!("{bytes}\nimpl SliceData {{\n");
     for (start, stop) in [
@@ -147,6 +186,19 @@ fn main() {
     let builder = read("builder");
     let operations = read("builder_operations");
     let cell = read("mod");
+    let messages = read("../messages");
+    let mut layout = String::new();
+    layout.push_str(part(&cell, "pub const MAX_REFERENCES_COUNT:", "pub const MAX_HASHES_COUNT:"));
+    layout.push_str(part(&cell, "pub const MAX_DATA_BITS:", "pub const MAX_DATA_BYTES:"));
+    layout.push_str("impl Message {\n");
+    layout.push_str(part(
+        &messages,
+        "pub fn serialize_with_params(",
+        "pub fn normalize_external_inbound(",
+    ));
+    layout.push('}');
+    fs::write(out.join("layout.rs"), layout).unwrap();
+
     let mut copy = String::new();
     copy.push_str(part(&cell, "pub const MAX_DATA_BITS:", "pub const MAX_DATA_BYTES:"));
     copy.push_str(part(&builder, "const EXACT_CAPACITY:", "pub type SmallData"));
@@ -157,4 +209,93 @@ fn main() {
     copy.push_str(part(&slice, "fn remaining_data(", "pub fn shrink_by_remainder("));
     copy.push('}');
     fs::write(out.join("copy.rs"), copy).unwrap();
+
+    let mut append = format!("{bytes}\n");
+    append.push_str(part(&cell, "pub const MAX_DATA_BITS:", "pub const MAX_DATA_BYTES:"));
+    append.push_str(part(&builder, "const EXACT_CAPACITY:", "pub type SmallData"));
+    append.push_str(part(
+        builder.split_once("pub struct BuilderData").unwrap().0,
+        "trait AppendBits",
+        "#[derive(",
+    ));
+    append.push_str(part(&builder, "impl AppendBits for BuilderData", "#[derive("));
+    append.push_str("impl BuilderData {\n");
+    append.push_str(part(&operations, "pub fn bits_capacity(", "/// used number of bits"));
+    append.push_str(part(
+        &builder,
+        "pub fn append_raw(&mut self, slice: &[u8], bits: usize) -> Result<&mut Self>",
+        "pub fn checked_append_reference(",
+    ));
+    append.push('}');
+    fs::write(out.join("append.rs"), append).unwrap();
+
+    // Keep the fixed-width coin writer and the builder calls made by decode_action.
+    let fixed =
+        part(&types, "( $varname:ident, $N:expr, $tt:ty ) => {", "// For the fixed-width forms");
+    let mut rebuild = String::from("macro_rules! define_VarIntegerN {\n");
+    rebuild.push_str(part(fixed, "( $varname:ident,", "pub const fn one()"));
+    rebuild.push_str(part(fixed, "fn check_overflow(", "pub fn get_len("));
+    rebuild.push_str("}\n");
+    rebuild.push_str(part(fixed, "impl Serializable for", "impl Deserializable for"));
+    rebuild.push_str(part(fixed, "impl std::convert::TryFrom<$tt>", "impl fmt::Display for"));
+    rebuild.push_str("};}\n");
+    rebuild.push_str(part(
+        &types,
+        "define_VarIntegerN!(Coins,",
+        "// Macro which defines the type using BigInt",
+    ));
+    rebuild.push_str(part(&types, "pub type VarUInteger16 =", "impl Augmentable for Coins"));
+    rebuild.push_str(part(&cell, "pub const MAX_REFERENCES_COUNT:", "pub const MAX_HASHES_COUNT:"));
+    rebuild.push_str(part(&cell, "pub const MAX_DATA_BITS:", "pub const MAX_DATA_BYTES:"));
+    rebuild.push_str("impl BuilderData {\n");
+    for (start, stop) in [
+        ("pub fn references(&self)", "pub fn cell_type("),
+        ("pub const fn length_in_bits(", "pub fn prepend_raw("),
+        ("pub fn checked_append_reference(", "pub fn checked_prepend_reference("),
+        ("pub fn is_empty(", "pub fn trunc("),
+    ] {
+        rebuild.push_str(part(&builder, start, stop));
+    }
+    rebuild.push_str(part(&operations, "pub fn references_capacity(", "pub fn check_enough_refs("));
+    let methods = part(
+        &operations,
+        "fn append_builder(&mut self, data: &BuilderData) -> Result<&mut Self> {",
+        "fn append_u16(",
+    );
+    rebuild.push_str(part(methods, "fn append_builder(", "fn append_bitstring("));
+    rebuild.push_str(part(methods, "fn append_bits(", "fn append_u8("));
+    rebuild.push_str(
+        "}\nfn write(prefix: &SliceData, flags: u128, rest: &SliceData) -> Result<BuilderData> {\n",
+    );
+    rebuild.push_str(part(
+        decoder,
+        "let mut rebuilt = prefix.as_builder()",
+        "Message::construct_from_cell(rebuilt.into_cell()?)",
+    ));
+    rebuild.push_str("Ok(rebuilt)\n}");
+    fs::write(out.join("rebuild.rs"), rebuild).unwrap();
+
+    // Retain the ordinary builder path up to the cell constructor.
+    let mut image = String::new();
+    for (start, stop) in [
+        ("pub const SHA256_SIZE:", "pub const MAX_LEVEL:"),
+        ("pub const MAX_SAFE_DEPTH:", "#[derive(\n    Debug,\n    Default,"),
+        ("pub struct CellRawInfo<", "// Variant view structs."),
+        (
+            "#[derive(Debug, Default, Eq, PartialEq, Clone, Copy, Hash)]\npub struct LevelMask(",
+            "impl Display for LevelMask",
+        ),
+        ("pub fn find_tag(", "#[inline(always)]\npub fn cell_type(buf:"),
+        ("pub fn refs_count(buf:", "#[inline(always)]\npub fn hashes_len("),
+    ] {
+        image.push_str(part(&cell, start, stop));
+    }
+    image.push_str("impl Cell {\n");
+    image.push_str(part(&cell, "pub fn check_data<", "// Max raw data:"));
+    image.push_str(part(&cell, "const BUILD_DATA_MAX:", "/// Write serialized cell data"));
+    image.push_str("}\nimpl BuilderData {\n");
+    image.push_str(part(&builder, "pub fn into_cell(", "/// loads builder as bitstring"));
+    image.push_str(part(&builder, "pub fn finalize(", "pub fn references(&self)"));
+    image.push('}');
+    fs::write(out.join("image.rs"), image).unwrap();
 }

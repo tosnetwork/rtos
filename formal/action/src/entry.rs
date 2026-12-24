@@ -11,20 +11,8 @@ mod log {
     pub(super) use trace_only as warn;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, kani::Arbitrary)]
-enum MsgAddressInt {
-    // Equality classes stand for full addresses.
-    AddrStd(u8),
-    AddrVar(u8),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, kani::Arbitrary)]
-enum IncorrectCheckRewrite {
-    Anycast,
-    WrongWorkchain,
-    HandWriteCheck,
-    Other,
-}
+use super::destination::{self, IncorrectCheckRewrite, Lookup, MsgAddressInt};
+use std::cell::Cell;
 
 #[derive(Clone, Copy, PartialEq, Eq, kani::Arbitrary)]
 struct Coins(u128);
@@ -41,12 +29,13 @@ impl VarUInteger16 {
     }
 }
 
-enum ExtraCurrencyEncoding {
-    Strict,
-}
+use super::extras::{Amounts, ExtraCurrencyEncoding};
+
 #[derive(Clone, Copy, PartialEq, Eq, kani::Arbitrary)]
 struct Extras {
     nonempty: bool,
+    // None retains the unrestricted dictionary contract for larger inputs.
+    amounts: Option<Amounts>,
     valid: bool,
     count: Result<usize, ()>,
     normalized: Result<bool, ()>,
@@ -55,9 +44,13 @@ impl Extras {
     fn is_empty(&self) -> bool {
         !self.nonempty
     }
-    fn values_are_valid(&self, _: ExtraCurrencyEncoding, budget: usize) -> bool {
+    fn values_are_valid(&self, encoding: ExtraCurrencyEncoding, budget: usize) -> bool {
+        assert!(encoding == ExtraCurrencyEncoding::Strict);
         assert!(budget == 1024);
-        self.valid
+        match self.amounts {
+            Some(amounts) => amounts.validate(encoding, budget),
+            None => self.valid,
+        }
     }
     fn count(&self, limit: usize) -> Result<usize, ()> {
         self.count.map(|n| n.min(limit))
@@ -110,11 +103,11 @@ fn validate_send_message_libraries(msg: &Message) -> Result<bool, ()> {
     msg.libraries
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, kani::Arbitrary)]
 struct BlockchainConfig {
     max_msg_extra_currencies: u32,
     original_dst: MsgAddressInt,
-    destination: Result<MsgAddressInt, IncorrectCheckRewrite>,
+    lookup: Lookup,
+    checked: Cell<bool>,
 }
 impl BlockchainConfig {
     fn block_version(&self) -> u32 {
@@ -129,13 +122,14 @@ fn check_rewrite_dest_addr(
     cfg: &BlockchainConfig,
 ) -> Result<MsgAddressInt, IncorrectCheckRewrite> {
     assert!(*dst == cfg.original_dst);
-    cfg.destination
+    assert!(!cfg.checked.replace(true));
+    destination::rewrite(dst, cfg.lookup)
 }
 
 type Outcome = Result<CurrencyCollection, i32>;
 struct TrActionPhase {
     response: Option<Outcome>,
-    observed: Option<(u8, bool, Message, CurrencyCollection, BlockchainConfig, bool, Coins)>,
+    observed: Option<(u8, bool, Message, CurrencyCollection, (u32, Lookup), bool, Coins)>,
     fallback: bool,
 }
 mod plain_send {
@@ -152,18 +146,42 @@ mod plain_send {
         had_extra: bool,
     ) -> Option<Outcome> {
         assert!(phase.observed.is_none());
-        phase.observed = Some((mode, had_extra, *msg, *balance, *cfg, special, *fine));
+        phase.observed = Some((
+            mode,
+            had_extra,
+            *msg,
+            *balance,
+            (cfg.max_msg_extra_currencies, cfg.lookup),
+            special,
+            *fine,
+        ));
         phase.response
     }
 }
 include!(concat!(env!("OUT_DIR"), "/entry.rs"));
 
 #[kani::proof]
+#[kani::unwind(5)]
 fn validation_entry() {
     let mode: u8 = any();
-    let raw: Message = any();
+    let mut raw: Message = any();
+    if let Some(amounts) = raw.value.other.amounts {
+        raw.value.other.nonempty = amounts.nonempty();
+        // After a successful walk, assume counting and filtering implement
+        // their contracts. Keep all independent errors in the abstract branch.
+        raw.value.other.count = amounts.walk_len();
+        raw.value.other.normalized = Ok(amounts.nonempty());
+    }
     let owner: MsgAddressInt = any();
-    let cfg = BlockchainConfig { original_dst: raw.dst, ..any() };
+    let lookup = any();
+    let max_msg_extra_currencies = any();
+    let cfg = BlockchainConfig {
+        original_dst: raw.dst,
+        lookup,
+        max_msg_extra_currencies,
+        checked: Cell::new(false),
+    };
+    let destination = destination::specification(raw.dst, lookup);
     let special = any();
     let initial: CurrencyCollection = any();
     let reserve: Coins = any();
@@ -190,11 +208,12 @@ fn validation_entry() {
 
     let skip = |code| if mode & 2 != 0 { 1 } else { code };
     let extra = raw.value.other;
-    let error = if mode & 0x0c != 0 || mode & 0xc0 == 0xc0 {
+    let valid = extra.amounts.map_or(extra.valid, |a| a.expected_count().is_some());
+    let early = if mode & 0x0c != 0 || mode & 0xc0 == 0xc0 {
         Some(skip(-1))
     } else if raw.libraries != Ok(true) {
         Some(skip(34))
-    } else if !extra.valid {
+    } else if !valid {
         Some(-1)
     } else if raw.extra_flags.0 > 3 {
         Some(skip(45))
@@ -202,7 +221,13 @@ fn validation_entry() {
         && !(matches!(raw.src, Some(MsgAddressInt::AddrStd(_))) && raw.src == Some(owner))
     {
         Some(skip(35))
-    } else if cfg.destination.is_err() {
+    } else {
+        None
+    };
+    assert!(cfg.checked.get() == early.is_none());
+    let error = if early.is_some() {
+        early
+    } else if destination.is_err() {
         Some(skip(36))
     } else {
         match extra.count {
@@ -227,20 +252,88 @@ fn validation_entry() {
             && extra.normalized == Ok(false)
             && matches!(response, Some(Ok(_)))
     );
+    use IncorrectCheckRewrite::{Anycast, HandWriteCheck, Other, WrongWorkchain};
+    use MsgAddressInt::{AddrStd, AddrVar};
+    let checked = cfg.checked.get();
+    let skipped = error == Some(1);
+    let hard = error == Some(36);
+    kani::cover!(
+        !checked && destination.is_err() && error == Some(35),
+        "source before destination"
+    );
+    kani::cover!(!checked && destination.is_ok() && error == Some(45), "flags before destination");
+    kani::cover!(checked && destination == Err(Anycast) && hard, "anycast rejection");
+    kani::cover!(checked && destination == Err(Anycast) && skipped, "ignored anycast");
+    kani::cover!(checked && destination == Err(HandWriteCheck) && hard, "length rejection");
+    kani::cover!(checked && destination == Err(HandWriteCheck) && skipped, "ignored length");
+    kani::cover!(checked && destination == Err(WrongWorkchain) && hard, "unknown workchain");
+    kani::cover!(checked && destination == Err(WrongWorkchain) && skipped, "ignored unknown chain");
+    kani::cover!(checked && destination == Err(Other) && hard, "admission rejection");
+    kani::cover!(checked && destination == Err(Other) && skipped, "ignored admission error");
+    kani::cover!(
+        checked && destination.is_err() && extra.count.is_err() && hard,
+        "address before count"
+    );
+    let repacked = matches!((raw.dst, &destination), (AddrVar(_), Ok(AddrStd(_))));
+    kani::cover!(error.is_none() && repacked && response.is_none(), "repacked before fallback");
+    kani::cover!(
+        error.is_none() && repacked && matches!(response, Some(Ok(_))),
+        "repacked before success"
+    );
+    kani::cover!(error.is_none() && matches!(destination, Ok(AddrVar(_))), "variable retained");
+    kani::cover!(error.is_none() && matches!(raw.dst, AddrStd(_)), "standard retained");
+    if let Some(amounts) = extra.amounts {
+        let count = amounts.expected_count();
+        kani::cover!(count == Some(0) && error.is_none() && response.is_some());
+        kani::cover!(count == Some(1) && error.is_none() && response.is_none());
+        kani::cover!(count == Some(2) && max_msg_extra_currencies == 2 && error.is_none());
+        kani::cover!(count == Some(2) && max_msg_extra_currencies == 1 && error == Some(44));
+        kani::cover!(
+            count == Some(2)
+                && max_msg_extra_currencies == 1
+                && checked
+                && destination.is_ok()
+                && skipped
+        );
+        kani::cover!(
+            amounts.bad_second() && mode == 2 && raw.libraries == Ok(true) && error == Some(-1)
+        );
+        kani::cover!(
+            amounts.nonminimal() && mode == 2 && raw.libraries == Ok(true) && error == Some(-1)
+        );
+        kani::cover!(!valid && mode == 2 && raw.libraries == Ok(false) && skipped);
+        kani::cover!(
+            !valid
+                && mode == 2
+                && raw.libraries == Ok(true)
+                && raw.extra_flags.0 > 3
+                && error == Some(-1)
+        );
+        kani::cover!(
+            count == Some(2) && mode == 0 && repacked && error.is_none() && response.is_none()
+        );
+    }
     if let Some(code) = error {
         assert!(phase.observed.is_none() && !phase.fallback && result == Err(code));
         return;
     }
     let mut expected = raw;
     expected.src = Some(owner);
-    expected.dst = cfg.destination.ok().unwrap();
+    expected.dst = destination.unwrap();
     expected.fwd_fee = Coins(0);
     expected.ihr_disabled = true;
     expected.bounced = false;
     expected.value.other.nonempty = extra.normalized.unwrap();
-    assert!(
-        phase.observed == Some((mode, extra.nonempty, expected, initial, cfg, special, reserve))
-    );
+    let handoff = Some((
+        mode,
+        extra.nonempty,
+        expected,
+        initial,
+        (max_msg_extra_currencies, lookup),
+        special,
+        reserve,
+    ));
+    assert!(phase.observed == handoff);
     assert!(phase.fallback == response.is_none());
     assert!(result == response.unwrap_or(Err(0)));
 }

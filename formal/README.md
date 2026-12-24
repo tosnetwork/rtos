@@ -394,7 +394,9 @@ For aligned starts, the entire result goes through the raw constructor.
 For unaligned starts it handles the first partial byte. The append
 contract records the number of extra bits and the value at an arbitrary
 output position. It checks that the source provides enough bits and
-the destination has room. At most one append may occur. The observer
+the destination has room. It also checks that the initial builder
+holds a single byte with one to seven used bits and zero padding,
+and that the input spans at most 128 bytes. At most one append may occur. The observer
 uses the bytes from the real constructor before the cut and the recorded
 bit beyond it. Every in-range position must equal the corresponding
 input bit in network order. Padding in the initial builder must be
@@ -409,6 +411,160 @@ holds the probe and the recorded append in a single invocation. The
 append loop itself, allocation, non-cell-backed slices, the caller's
 choice of cursors, the independent reference contract and final cell
 serialization are outside this proof.
+
+### Appending at any cell bit offset
+
+Run `cargo kani -Z stubbing --harness append::send_append` in
+`formal/action`. The proof extracts the production
+`BuilderData::append_raw`, the `AppendBits` trait with its default
+methods and the builder implementation. It starts with 0 to 1,023
+arbitrary bits and clear padding. The source contains 0 to 128
+arbitrary bytes. The requested bit count ranges over all u16 values.
+
+A call must succeed exactly when the source is long enough and the
+result fits in 1,023 bits. On success the occupied bytes must hold
+the original prefix followed by the requested bits in network order
+and zero padding. On rejection the entire visible prefix and its
+padding must be unchanged. Both paths check bit and byte lengths and
+an arbitrary bit position. Unwind 130 covers up to 127 full loop
+iterations. Eighteen witnesses include the empty call, exact capacity,
+a source shorter than requested, overflow, byte boundaries and a
+four-bit field at the end of the cell.
+
+A fixed array models small-vector storage. The visible bytes end at
+offset 128 before extension. The initially hidden tail contains the
+source. On the first extension the proof checks the source pointer
+and destination offset before exposing the requested bytes. A second
+extension must write exactly one byte. Each extension checks capacity.
+The model excludes allocation, error payloads, counts above 65,535,
+other trait implementations and repeated calls on the same backing
+array.
+
+The same assertions run in `append::short_append` for 16 to 23 bits
+with an unwind bound of four. The negative tests use this second
+harness to exercise two loop iterations, masking, a spill and rejection.
+CI also requires the full append proof.
+
+### Writing the replacement send fields
+
+Run `cargo kani -Z stubbing --harness rebuild::send_rebuild` in
+`formal/action`. The build extracts the part of `decode_action` from
+the prefix builder through the suffix append. It includes the production
+fixed-width coin conversion and writer, length encoding, builder capacity
+checks and reference loop. It stops before cell finalization.
+
+Both windows independently contain 0 to 1,023 bits and 0 to 4 ordered
+reference tokens. The proof rejects flag values at or above 2^120.
+For every smaller value it counts powers of 256 to derive the minimal
+payload length. Success requires room for the prefix, a four-bit length,
+the flags in network order, four zero fee bits, the entire suffix and all
+references. Compare the exact length, an arbitrary result bit and every
+child in order. The check allows equal tokens across the boundary.
+
+The slice conversion contract supplies the two builders. The raw append
+contract checks source and destination capacity and tracks one output bit
+across writes. It prevents reading a stale backing array after writing.
+The reference recorder holds four entries. The proof assumes these
+contracts and excludes allocation, actual child contents, the choice of
+the input windows, error payloads, final cell construction and parsing.
+The separate append proof checks one raw append at any valid builder
+length under the source and padding assumptions above. The caller still
+uses the contract for successive writes.
+
+The unwind bound is 16. Fourteen witnesses cover out-of-range flags,
+lack of space at each write, too many references, prefix and suffix bits,
+zero and maximal encodings, the unsupported sentinel, an unaligned fee
+and duplicate references.
+
+### Ordinary send cell construction
+
+Run `cargo kani -Z stubbing --harness image::send_image` from
+`formal/action`. The proof starts at an ordinary builder containing
+0 to 1,023 bits, with exactly the occupied number of bytes and arbitrary
+unused bits. Up to four children have independent symbolic identity bytes
+and three-bit masks. The proof does not assume that the children are
+distinct.
+
+The extracted `into_cell` and `finalize` methods invoke the real
+completion-tag and raw cell encoding routines. A recorder replaces
+`with_data_and_refs` at the allocation boundary and calls the extracted
+`Cell::check_data` on the exact output. It checks the request for bounded
+input, the default depth limit, no arena and agreement between the
+reference count and the supplied slice. It checks the reader's
+descriptors, payload span and bit length. The harness separately
+requires the union of child masks, the original child order, the
+ordinary descriptor without embedded hashes, the exact number of
+payload bytes and the original length. A symbolic bit position must
+hold the original bit, the completion bit or zero. An aligned payload
+omits the temporary tag byte in its wire representation.
+
+Unwind six covers the four references and the tag reader. For a
+well-formed output the latter needs only the final byte. Fifteen
+witnesses cover empty and full cells, partial and aligned bytes,
+dirty padding, repeated children and combined masks. The two witnesses
+in `image::short_image` use lengths of 8 and 15 bits for fault injection.
+The proof assumes fixed-capacity byte storage and the child accessors.
+It stops before allocation, depth computation, child content checks,
+hash calculation and construction of the final message. It does not
+cover exotic builders or arbitrary malformed input.
+
+### Storage accounting for a shared message graph
+
+Run `cargo kani -Z stubbing --harness storage::send_storage` and
+`cargo test --offline --test storage` in `formal/action`. The extracted
+`ActionMessageStorage` visits an optional initializer followed by a body.
+The initializer references a leaf. The body references both the initializer
+and that leaf, in either order. Each root may be counted or skipped.
+The graph has three distinct opaque identities. Repeated references to
+an identity always return the same cell.
+
+A separate specification evaluates the three levels directly. After
+each append, including a loader failure, it checks the status, limit,
+counts, maximum completed Merkle depth and all three memoized depths.
+On a first visit past the limit the counter and a zero depth have already
+been recorded. The cell's bits are excluded. That traversal stops with
+a successful append, so a later append can encounter the limit again.
+A loader error stops the pair. The depth maximum changes only on a
+completed traversal.
+
+Kani ranges over every 64-bit cell limit, 0–1,023 bits per cell,
+independent Merkle and load-failure flags, both child orders and both
+root flags. It uses a three-key depth table and checked four-slot stacks.
+The unwind bound of nine allows all enter and exit frames, including
+a repeated leaf. Sixteen witnesses exercise errors, shared visits, both
+limit crossings, skipped roots, full cells and depth three. The native
+test repeats 43,008 concrete cases with standard collections. The
+adapters assume stable identity and infallible access to declared edges.
+The proof excludes other graph shapes, actual hashing, allocation,
+cell parsing, validity of Merkle contents and the caller's choice of fees.
+
+### Message layout and write order
+
+Run `cargo kani -Z stubbing --harness layout::send_layout` from
+`formal/action`. The proof extracts `Message::serialize_with_params`
+from the production message module. It observes each tag bit, inline
+append and child reference in order, the root size and the returned
+body and initializer flags. Each part has a symbolic length from 0
+through 1,023 bits and zero through four references. The initializer
+and body can each be absent.
+
+Two explicit flags override layout selection, including requests that
+fail for lack of space. A lone flag leaves selection automatic. The
+specification selects a fitting layout using the fewest references to
+parts, keeping the body inline on a tie. Absent parts consume only
+their selector bits. The proof checks that construction fails if the
+selected size exceeds either bound, header or initializer writing fails,
+or conversion of a required reference fails. It checks the exact ordered
+operation trace on every success.
+
+Nineteen witnesses include all four layouts for both selection modes,
+single overrides, absent fields, exact and exceeded bounds, write and
+conversion failures and a successful inline layout when conversion would
+fail. Unwind five covers the independent selection loop. The builder
+records part identities and enforces capacity. It assumes correct field
+contents, header and initializer encoders, slice sizes, and the contracts
+of inline writes and reference conversion. This check does not compose
+the entire send path or prove general message parsing.
 
 ### Send action decoding
 
@@ -512,6 +668,94 @@ a rollback strictly exceeding a positive balance before capping,
 a second decode failure, a state-limit failure with
 two reserves, other combinations of failures and zero or exact balances.
 
+### Library dictionaries in StateInit
+
+Run `cargo kani -Z stubbing --harness libraries::send_libraries` and
+`cargo test --offline --test libraries` in `formal/action`. The build extracts
+the production library validator, `LabelReader::skip_label` and
+`SliceData::get_next_size`. The proof starts at the dictionary root.
+The separate entry proof consumes an arbitrary validator result and
+checks how it combines with mode, version and later errors.
+
+Compare the traversal with a direct check of HmLabel lengths, the
+remaining key width, the leaf or fork shape and the first failure.
+Except for absent state or an empty dictionary, the model has one
+root with up to two terminal children. A child cannot itself have
+two references. Key width starts at 256. Encoded long and same lengths
+use all sizes representable at each width. Short labels range from
+zero to two bits under Kani. Cell lengths range from zero to 1,023
+bits. The model supplies tag and length bits, cell type, reference
+access, remaining data sizes and a potential load failure per node.
+The public bit and the referenced library payload are opaque.
+A two-slot checked stack and unwind five cover the visits and unary
+length loops. CI requires 17 witnesses. This proves the three-way
+result (valid, invalid or read error) within these bounds. It leaves
+real cell loading, bit extraction, payload validity and larger graphs
+outside the symbolic check.
+
+The native test uses the standard vector. It checks 26,985 combinations
+of root length, encoding, payload boundary and reference count. It also
+tests short labels through 256 bits, an overlong label, field-width
+changes and failure order. Balanced trees with 511 through 514 leaves
+exercise the 1,024-cell budget and the one-cell deduction for a referenced
+initializer. An unreadable record at visit 1,023, 1,024 or 1,025
+distinguishes a reached loader from rejection before that load.
+Fourteen edits of the validator, skip rule and length reader must break
+the named native tests. Restoring the three source files must make
+both tests pass.
+
+### Extra currency value checks
+
+Run `cargo kani -Z stubbing --harness extras::extra_values` and
+`cargo test --offline --test extras` in `formal/action`. The extracted
+`ExtraCurrencyCollection::values_are_valid` checks the result of a
+32-bit dictionary walk. Missing roots are valid and failed walks are
+invalid. A successful walk with n leaves needs 2n − 1 cell visits.
+Each value consumes exactly five length bits and the stated number of
+whole bytes, with no remaining references. Strict encoding also requires
+a nonempty amount and a nonzero first byte.
+
+The symbolic proof uses the missing and malformed cases and one or
+two arbitrary leaves. It compares both encodings against an independent
+length and mask predicate over 0–1,023 bits, 0–4 references and any
+visit budget. The walk and slice accessors are modeled. The first
+thirteen bits suffice because the checker only skips the remaining
+amount bits. The entry proof below also invokes this validator for these bounded walks.
+
+The native test checks each length and leading byte at exact size and
+one bit to either side, with and without a remaining reference. It also
+checks 511–514 leaves at the visit boundary and the 1,024-visit send
+limit, with invalid amounts at the first, middle and last positions.
+These larger examples do not establish an unbounded traversal proof.
+
+### Destination workchain and address normalization
+
+Run `cargo kani -Z stubbing --harness destination::send_destination`
+in `formal/action`. The production length check and destination rewrite
+are compiled together with their actual error enum and masterchain id.
+For standard addresses and variable addresses with a nine-bit length,
+the proof compares the lookup key, first error and returned address
+against a decision table. It checks the signed workchain boundary by
+fallible conversion. A variable address becomes standard only for a
+256-bit payload and a workchain that fits in a signed byte.
+
+The masterchain bypasses the workchain directory and requires 256 bits.
+Other destinations require a successful lookup and an accepting chain.
+A basic chain admits 256 bits. For extended chains either endpoint of
+an ordered interval is valid even with zero step. An interior length
+must be aligned to a nonzero step relative to the lower bound. These
+checks precede anycast rejection. The model allows arbitrary 16-bit
+bounds and steps, including combinations a configuration parser may
+never produce.
+
+The payload is an opaque equality token. Accessors, configuration
+loading, the empty default directory and the standard constructor follow
+their stated contracts. The variant constructor is unreachable. This
+proof does not cover payload decoding, routing or the full action loop.
+The entry harness below invokes the same production rewrite.
+Twenty witnesses cover lookup outcomes, rejection precedence,
+both ends of the signed range and length boundaries.
+
 ### Internal send validation up to dispatch
 
 Run `cargo kani -Z stubbing --harness validation_entry` in formal/action.
@@ -529,21 +773,57 @@ reply must be returned unchanged. Only an absent reply reaches the old
 handler. The stub observes the call without changing balances or messages.
 The separate publication harness covers the implementation of apply.
 
-Address payloads are equality classes. Native accessors, library validity,
-destination rewriting and dictionary validation, counting and normalization
-are modeled by their results. These results can vary independently. The six
-coverage checks are witnesses in this model. They cover a hard rejection
+The entry proof calls the production destination rewrite exactly once
+after successful validation of the source. An earlier refusal must bypass
+it. The caller translates all four destination errors to code 36 or a
+skip before counting extra currencies. Every successful handoff must
+carry the address selected by the independent destination specification,
+including conversion from variable to standard form before fallback.
+
+Address payloads are equality classes. The proof assumes native accessors,
+library validation results and the workchain directory contract above.
+For an absent root, a failed dictionary walk or one or two leaves, the
+handler calls the extracted amount validator in strict mode with the
+1,024-visit budget. The independent predicate determines the expected
+first error. Invalid amounts must remain hard failures even under mode
+bit 2. For a successful walk the environment supplies its length to the
+counter. Normalization preserves each strictly positive amount. Neither
+counting nor normalization is proved here. A separate symbolic choice
+retains the unrestricted validation, counting and normalization outcomes,
+including their individual failure paths and arbitrary counts.
+
+Ten additional witnesses cover successful empty, one- and two-leaf
+handoffs, two leaves at or above the configured count limit, a malformed
+second amount, a nonminimal first amount, library and flag precedence,
+and fallback after address repacking.
+Fifteen address witnesses cover refusal order, both outcomes for each
+error class, retention and repacking. Six more cover a hard rejection
 despite mode bit 2, a skipped error, a hard dictionary error, mode bit 16
 at fallback, disappearance of extras at fallback and a successful reply.
 This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seven validation
+requires eleven extra currency edits, thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seventeen validation
 edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. Copy edits change the offset, shift direction,
+the handler contract to fail at specific assertions. The extra currency edits change root handling, visit arithmetic, leaf aggregation, strict encoding or exact consumption. Destination edits change the allowed lengths,
+step alignment, workchain admission, anycast rejection, signed range,
+error category and payload preservation. Validation edits change encoding mode, visit allowance and hard refusal, skip or
+duplicate the rewrite, drop its result or change the admission and
+normalization that the caller observes. Layout edits change capacity equality, slot reservation,
+flag order, tags, field publication and selector length. Storage edits alter root counting, the limit boundary, bit charging,
+maximum and cached depths, child order or load failure propagation.
+The original native test must pass after restoring the source. Cell edits change the level-mask union,
+completion bit on aligned or partial data, descriptor, decoded metadata,
+reference slice or depth limit. Rebuild edits change the flags, fee,
+suffix source, length nibble, byte order, suffix width, reference index
+or either exact capacity comparison. Append edits drop the initial prefix,
+change the carry shift or the emitted byte, force a padding bit,
+zero the spill byte, omit the partial bit count, reject exact fits,
+alter the length on rejection, corrupt aligned padding or move the write
+offset. Copy edits change the offset, shift direction,
 tail source, tail length and short-window byte. The builder edit
 retains a nonzero padding bit. Window edits
 extend each prefix, reset the drain cursor, read the wrong child on
@@ -565,6 +845,6 @@ deferred fine. Paired-send edits truncate the list, reverse the outputs,
 reset the running balance, lose the second index or drop the rollback
 reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
-recover thirteen copy, twelve window, eleven reader, eight decoder, six validation, seven preprocessing,
+recover twenty-two extra currency, twenty destination, nineteen layout, two short cell construction, fourteen rebuild, three short-append, thirteen copy, twelve window, eleven reader, eight decoder, thirty-one validation, seven preprocessing,
 four decode
 completion, five caller, ten paired-send and nine publication witnesses.
