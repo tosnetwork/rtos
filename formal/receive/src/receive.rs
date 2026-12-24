@@ -101,6 +101,7 @@ impl CurrencyCollection {
         Self { coins, other: Extras(false) }
     }
     fn add(&mut self, other: &Self) -> Result<bool> {
+        self.other.0 |= other.other.0;
         self.coins.add(&other.coins)
     }
     fn sub(&mut self, other: &Self) -> Result<bool> {
@@ -115,7 +116,7 @@ impl CurrencyCollection {
 #[derive(PartialEq, Debug)]
 enum AccountStatus {
     AccStateActive,
-    /// Uninitialized, frozen or not there.
+    /// Uninitialized or frozen. The storage phase takes one that is not there as such, without rent.
     Other,
 }
 /// Whether it has a contract that runs, and what was done to it.
@@ -168,9 +169,6 @@ impl Account {
 }
 fn normalize_account_state_options(account: &mut Account) {
     account.normalized = true
-}
-fn deleted_for_debt(_: i32, storage: &TrStoragePhase) -> bool {
-    storage.status_change == AccStatusChange::Deleted
 }
 fn delete_on_request(_: &mut Account, _: &CurrencyCollection, _: &TrActionPhase) -> Result<bool> {
     Ok(false)
@@ -331,7 +329,9 @@ enum Outcome {
 }
 struct Config {
     accrued: Coins,
-    limits: Limits,
+    masterchain: bool,
+    /// Of the other chains, and of the masterchain.
+    limits: [Limits; 2],
     bounce_price: Coins,
     bounce_first: Coins,
     outcome: Outcome,
@@ -342,11 +342,12 @@ impl Config {
     fn block_version(&self) -> i32 {
         VERSION
     }
-    fn calc_storage_fees(&self, _: &(), _: bool, _: u32) -> Result<Coins> {
+    fn calc_storage_fees(&self, _: &(), masterchain: bool, _: u32) -> Result<Coins> {
+        assert!(masterchain == self.masterchain);
         Ok(self.accrued)
     }
-    fn get_gas_config(&self, _: bool) -> &Limits {
-        &self.limits
+    fn get_gas_config(&self, masterchain: bool) -> &Limits {
+        &self.limits[usize::from(masterchain)]
     }
     /// `fees.rs` has the proof of the price and of its first part.
     fn mine_fee_checked(&self, fee: &Coins) -> Result<Coins> {
@@ -404,6 +405,8 @@ struct End {
     extras: bool,
     /// What the compute phase is told of the account.
     changed: bool,
+    /// What the transaction says of it.
+    destroyed: bool,
     funded: Coins,
     left_of_value: Coins,
     fees: Coins,
@@ -435,7 +438,11 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
     let node = Node {
         config: Config {
             accrued,
-            limits: Limits { freeze_due_limit: any(), delete_due_limit: any() },
+            masterchain: any(),
+            limits: [
+                Limits { freeze_due_limit: any(), delete_due_limit: any() },
+                Limits { freeze_due_limit: any(), delete_due_limit: any() },
+            ],
             bounce_price: price,
             bounce_first: first,
             outcome,
@@ -451,7 +458,7 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
     let has = if bounce { balance.0 } else { rules::sum(balance.0, value.0) };
     let paid = rules::lesser(rent, has);
     let owed = rules::left(rent, paid);
-    let limits = &node.config.limits;
+    let limits = &node.config.limits[usize::from(node.config.masterchain)];
     let freezes = active && rules::freezes(owed, limits.freeze_due_limit.into()) == 1;
     let deletes =
         !active && rules::deletes(u128::from(extras), owed, limits.delete_due_limit.into()) == 1;
@@ -478,6 +485,7 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
     assert!(account.frozen == freezes && account.deleted == deletes);
     assert!(account.active == (active && !freezes));
     assert!(end.changed == (freezes || deletes));
+    assert!(end.destroyed == deletes);
     assert!(end.extras == extras);
     assert!(account.due.map_or(0, |due| due.0) == owed);
     assert!(end.credit == value);

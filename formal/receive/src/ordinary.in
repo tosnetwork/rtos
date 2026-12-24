@@ -2,7 +2,7 @@
     /// storage phases to the bounce. The compute phase is any charge for gas.
     fn receive(&self, bounce: bool, balance: Coins, extras: bool, value: Coins, account: &mut Account) -> Result<End> {
         let is_ext_msg = false;
-        let is_masterchain = false;
+        let is_masterchain = self.config.masterchain;
         let is_special = false;
         let was_not_exist = false;
         let in_msg = Message::default();
@@ -26,6 +26,7 @@
             balance: acc_balance.coins,
             extras: !acc_balance.other.is_empty(),
             changed: was_deleted_or_frozen,
+            destroyed: description.destroyed,
             funded,
             left_of_value,
             fees: tr.total_fees.coins,

@@ -98,6 +98,22 @@ CONTROLS = [
         "self.normalized && !self.frozen",
     ),
     (
+        "the limit of the other chain is read",
+        PHASES,
+        "fee > self.config().get_gas_config(is_masterchain).freeze_due_limit;",
+        "fee > self.config().get_gas_config(!is_masterchain).freeze_due_limit;",
+        "a_failure_and_no_bounce",
+        "AccStatusChange::Frozen) == freezes",
+    ),
+    (
+        "the transaction does not tell of the deletion",
+        ORDINARY,
+        ".is_some_and(|phase| deleted_for_debt(self.config.block_version(), phase));",
+        ".is_some_and(|phase| !deleted_for_debt(self.config.block_version(), phase));",
+        "no_contract_and_no_bounce",
+        "end.destroyed == deletes",
+    ),
+    (
         "an account is said to be deleted and stays",
         PHASES,
         "                acc.delete();\n                acc_balance.other",
