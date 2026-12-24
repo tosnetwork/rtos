@@ -110,7 +110,7 @@ decode_failure = [
      "p.result_code == expected"),
     ("                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
      "                    bounce = true;\n                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
-     "bounce == !limits_ok"),
+     "bounce == (!limits_ok || (reject_cell && mode & 16 != 0))"),
     ("                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
      "                    acc_balance.coins = 0;\n                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
      "cash.coins == initial && msg.coins == incoming && acc.0 == delivered as u8"),
