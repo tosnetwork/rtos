@@ -378,8 +378,8 @@ CONTROLS = [
     (
         "a message has the time of its transaction",
         PHASES,
-        "        lt += 1;\n        for mut msg in out_msgs",
-        "        for mut msg in out_msgs",
+        "msg.set_at_and_lt(tr.now(), lt);",
+        "msg.set_at_and_lt(tr.now(), lt - 1);",
         "nothing_and_it_did_not_run",
         "the logical time",
     ),
