@@ -1114,6 +1114,12 @@ impl EngineOperations for Engine {
         .await
         .map_err(|error| error!("Owned state reader failed: {error}"))?
     }
+    fn pin_operator_state(
+        &self,
+        id: &BlockIdExt,
+    ) -> Result<crate::shard_states_keeper::PinnedStateRoot> {
+        self.shard_states_keeper().pin_operator_state(id)
+    }
     async fn load_state(&self, block_id: &BlockIdExt) -> Result<Arc<ShardStateStuff>> {
         self.shard_states_keeper().load_state(block_id).await
     }

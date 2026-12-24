@@ -26,8 +26,10 @@ use warp::{Filter, Reply};
 
 mod envelope;
 mod handlers;
+mod production;
 mod serializers;
 mod token;
+mod version;
 mod wallets;
 
 /// Maximum size of an incoming JSON-RPC / REST request body, in bytes.
@@ -152,6 +154,8 @@ struct Ctx {
     /// The served masterchain seqno getConsensusBlock last reported and the
     /// wall-clock second at which this server first saw it.
     consensus_clock: Arc<std::sync::Mutex<ConsensusClock>>,
+    block_production_served: bool,
+    readiness: Arc<tokio::sync::Mutex<Option<(tokio::time::Instant, HttpAnswer)>>>,
 }
 
 #[derive(Default)]
@@ -175,7 +179,13 @@ impl ConsensusClock {
 
 impl Ctx {
     fn new(engine: Arc<dyn EngineOperations>, wallet_library: Arc<wallets::WalletLibrary>) -> Self {
-        Self { engine, wallet_library, consensus_clock: Default::default() }
+        Self {
+            engine,
+            wallet_library,
+            consensus_clock: Default::default(),
+            block_production_served: false,
+            readiness: Default::default(),
+        }
     }
 
     async fn is_testnet(&self) -> bool {
@@ -193,7 +203,7 @@ type RestFilter = warp::filters::BoxedFilter<(warp::reply::Response,)>;
 
 #[async_trait::async_trait]
 trait JsonRpcHandler: Send + Sync {
-    async fn handle(&self, params: serde_json::Value, ctx: Ctx) -> JsonResult;
+    async fn handle(&self, params: serde_json::Value, ctx: Ctx) -> Result<RpcResult>;
 }
 
 #[async_trait::async_trait]
@@ -201,9 +211,27 @@ impl<P> JsonRpcHandler for Arc<dyn RpcHandler<P>>
 where
     P: serde::de::DeserializeOwned + Send + Sync,
 {
-    async fn handle(&self, params: serde_json::Value, ctx: Ctx) -> JsonResult {
+    async fn handle(&self, params: serde_json::Value, ctx: Ctx) -> Result<RpcResult> {
         let params: P = serde_json::from_value(params).map_err(params_error)?;
-        self.invoke(params, ctx).await
+        self.invoke(params, ctx).await.map(RpcResult::Value)
+    }
+}
+
+enum RpcResult {
+    Value(serde_json::Value),
+    Ordered(String),
+}
+
+struct OrderedHandler<F>(F);
+
+#[async_trait::async_trait]
+impl<F, Fut> JsonRpcHandler for OrderedHandler<F>
+where
+    F: Fn(serde_json::Value, Ctx) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<String>> + Send,
+{
+    async fn handle(&self, params: serde_json::Value, ctx: Ctx) -> Result<RpcResult> {
+        (self.0)(params, ctx).await.map(RpcResult::Ordered)
     }
 }
 
@@ -250,6 +278,23 @@ struct RpcRegistryBuilder {
 }
 
 impl RpcRegistryBuilder {
+    fn add_ordered<F, Fut>(&mut self, name: &'static str, handler: F)
+    where
+        F: Fn(serde_json::Value, Ctx) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String>> + Send,
+    {
+        self.insert(
+            name,
+            MethodEntry { handler: Box::new(OrderedHandler(handler)), rest_get: true },
+        );
+    }
+
+    fn insert(&mut self, name: &'static str, entry: MethodEntry) {
+        if self.json.insert(name.to_owned(), entry).is_none() {
+            self.order.push(name);
+        }
+    }
+
     /// Serves `name` on the JSON-RPC envelope route and on `POST /<name>`,
     /// and on `GET /<name>` too when `rest_get` is set.
     pub(crate) fn add_jsonrpc<T>(
@@ -261,13 +306,7 @@ impl RpcRegistryBuilder {
         T: serde::de::DeserializeOwned + Send + Sync + 'static,
     {
         let handler: Arc<dyn RpcHandler<T>> = Arc::new(handler);
-        if self
-            .json
-            .insert(name.to_string(), MethodEntry { handler: Box::new(handler), rest_get })
-            .is_none()
-        {
-            self.order.push(name);
-        }
+        self.insert(name, MethodEntry { handler: Box::new(handler), rest_get });
     }
 }
 
@@ -279,9 +318,12 @@ struct RpcRegistry {
 }
 
 impl RpcRegistry {
-    fn with_context(ctx: Ctx) -> Self {
+    fn with_context(mut ctx: Ctx) -> Self {
         let mut builder = RpcRegistryBuilder { json: HashMap::new(), order: Vec::new() };
         handlers::register(&mut builder);
+        builder.add_ordered("getVersion", version::get);
+        builder.add_ordered("getBlockProduction", production::get);
+        ctx.block_production_served = builder.json.contains_key("getBlockProduction");
         Self { json: Arc::new(builder.json), order: Arc::new(builder.order), ctx }
     }
 
@@ -329,7 +371,8 @@ impl RpcRegistry {
             );
         };
         match entry.handler.handle(params, self.ctx.clone()).await {
-            Ok(result) => envelope::result_body(id, &result),
+            Ok(RpcResult::Value(result)) => envelope::result_body(id, &result),
+            Ok(RpcResult::Ordered(result)) => envelope::ordered_result_body(id, &result),
             Err(error) => {
                 let (kind, message) = error_kind(error);
                 envelope::error_body(id, &kind, &message)
@@ -367,6 +410,7 @@ fn error_kind(error: rtos_block::Error) -> (envelope::ErrorKind, String) {
 }
 
 /// One HTTP answer: status, content type and body. A 204 has no body.
+#[derive(Clone)]
 struct HttpAnswer {
     status: warp::http::StatusCode,
     content_type: &'static str,
@@ -455,6 +499,19 @@ const READYZ_THRESHOLD_SECS: u32 = 60;
 /// `GET /readyz`: ready while the last applied masterchain block is less
 /// than [`READYZ_THRESHOLD_SECS`] old; 503 otherwise or when it is unknown.
 async fn readyz(ctx: &Ctx) -> HttpAnswer {
+    let mut cache = ctx.readiness.lock().await;
+    if let Some((expires, answer)) = &*cache {
+        if tokio::time::Instant::now() < *expires {
+            return answer.clone();
+        }
+    }
+    let answer = read_readiness(ctx).await;
+    *cache =
+        Some((tokio::time::Instant::now() + std::time::Duration::from_secs(1), answer.clone()));
+    answer
+}
+
+async fn read_readiness(ctx: &Ctx) -> HttpAnswer {
     let not_ready = |error: String| {
         HttpAnswer::status_json(
             warp::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -522,7 +579,7 @@ where
     use warp::http::{Method, StatusCode};
     let exact = |name: &str| query.is_empty() && (path == name || path == format!("{name}/"));
     if method == Method::GET {
-        if exact("/healthcheck") {
+        if exact("/healthcheck") || exact("/livez") {
             return HttpAnswer {
                 status: StatusCode::OK,
                 content_type: "text/plain",
@@ -938,6 +995,8 @@ pub(crate) enum ApiError {
     /// invalid request.
     #[error("{0}")]
     RequestRefused(String),
+    #[error("{1}")]
+    Operator(envelope::ErrorKind, String),
 }
 
 /// The reference's error codes for a query that is not ready yet, timed
@@ -969,6 +1028,7 @@ impl ApiError {
             ApiError::ContractKindUnsupported(_) => envelope::CONTRACT_KIND_UNSUPPORTED,
             ApiError::ConfigParamAbsent(_) => envelope::CONFIG_PARAM_ABSENT,
             ApiError::RequestRefused(_) => envelope::INVALID_REQUEST,
+            ApiError::Operator(kind, _) => *kind,
             ApiError::Upstream { code, .. } => match *code {
                 LITE_NOT_READY | LITE_TIMEOUT | LITE_CANCELLED => envelope::UPSTREAM_UNAVAILABLE,
                 _ => envelope::INTERNAL_ERROR,

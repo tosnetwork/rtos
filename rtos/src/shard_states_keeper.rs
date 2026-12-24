@@ -70,6 +70,28 @@ impl Drop for StateReadLease {
     }
 }
 
+/// A retained state root. Cell reads must finish before the lease drops.
+pub struct PinnedStateRoot {
+    id: BlockIdExt,
+    root: Cell,
+    _lease: Option<StateReadLease>,
+}
+
+impl PinnedStateRoot {
+    pub(crate) fn id(&self) -> &BlockIdExt {
+        &self.id
+    }
+
+    pub(crate) fn root(&self) -> &Cell {
+        &self.root
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_state(id: BlockIdExt, root: Cell) -> Self {
+        Self { id, root, _lease: None }
+    }
+}
+
 pub struct PinnedShardStateGuard {
     state: Arc<ShardStateStuff>,
     // None only for fully owned cells decoded from an authenticated zero BOC.
@@ -954,6 +976,17 @@ impl ShardStatesKeeper {
             lease.active = false;
             Ok(PinnedShardStateGuard { state, gc_resolver: Some(self.gc_resolver.clone()) })
         })
+    }
+
+    /// An operator read of the verified local root. No state catch-up or cache population.
+    pub(crate) fn pin_operator_state(&self, id: &BlockIdExt) -> Result<PinnedStateRoot> {
+        let (root, lease) = self.db.load_pinned_state_root(id, |saved_at| {
+            if !self.gc_resolver.pin_state(id, saved_at, UnixTime::now())? {
+                fail!(StorageError::StateIsAllowedToGc(id.clone()));
+            }
+            Ok(StateReadLease { id: id.clone(), resolver: self.gc_resolver.clone(), active: true })
+        })?;
+        Ok(PinnedStateRoot { id: id.clone(), root, _lease: Some(lease) })
     }
 
     pub(crate) fn load_and_pin_existing_state(
