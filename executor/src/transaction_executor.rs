@@ -909,6 +909,9 @@ pub trait TransactionExecutor {
                     if let Ok(mode) = header.get_next_byte() {
                         if mode.bit(SENDMSG_IGNORE_ERROR) {
                             phase.skipped_actions += 1;
+                            // When no action follows that runs, a state above its limits
+                            // is told with the index of the last one skipped.
+                            phase.result_arg = Some(i as i32);
                             parsed_actions.push(None);
                             continue;
                         } else if mode.bit(SENDMSG_BOUNCE_IF_FAIL) {
