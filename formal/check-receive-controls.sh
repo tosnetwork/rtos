@@ -140,6 +140,22 @@ CONTROLS = [
         "end.fees",
     ),
     (
+        "the fines are told twice",
+        PHASES,
+        "        tr.add_fee_coins(&fee)?;\n\n        // Reset result_arg",
+        "        tr.add_fee_coins(&fee)?;\n        phase.add_action_fine();\n        // Reset result_arg",
+        "a_success_that_could_not",
+        "phase.fees.0 ==",
+    ),
+    (
+        "the new code is lost",
+        PHASES,
+        "            acc_copy.set_code(new_code);\n",
+        "            let _ = new_code;\n",
+        "a_success_that_could_not",
+        "account.coded ==",
+    ),
+    (
         "the balance from before the actions stays",
         PHASES,
         "        *acc_balance = acc_remaining_balance;\n",

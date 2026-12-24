@@ -142,6 +142,8 @@ struct Account {
     emptied: bool,
     /// It has the data that the contract left.
     written: bool,
+    /// It has the code that an action set.
+    coded: bool,
 }
 impl Account {
     fn last_paid(&self) -> u32 {
@@ -185,7 +187,9 @@ impl Account {
         self.emptied = true;
         self.active = false;
     }
-    fn set_code(&mut self, _: ()) {}
+    fn set_code(&mut self, _: ()) {
+        self.coded = true
+    }
     fn set_data(&mut self, _: ()) {
         self.written = true
     }
@@ -384,6 +388,7 @@ struct Config {
     reserved: Coins,
     delete_req: bool,
     extras_left: bool,
+    new_code: bool,
     out_msgs: u8,
 }
 impl Config {
@@ -475,6 +480,7 @@ struct End {
     storage: TrStoragePhase,
     credit: Coins,
     bounce: Option<TrBouncePhase>,
+    action: Option<TrActionPhase>,
     sent: Messages,
 }
 include!(concat!(env!("OUT_DIR"), "/node.rs"));
@@ -516,6 +522,7 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
             reserved: coins(),
             delete_req: any(),
             extras_left: any(),
+            new_code: any(),
             out_msgs: any(),
         },
     };
@@ -572,6 +579,19 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
     assert!(account.emptied == (gone && !empty));
     assert!(account.active == (active && !freezes && !gone));
     assert!(account.written == done);
+    assert!(account.coded == (done && node.config.new_code));
+    // What the transaction tells of the actions.
+    match end.action {
+        None => assert!(matches!(outcome, Outcome::Skipped | Outcome::Failed)),
+        Some(phase) => {
+            assert!(phase.success == done);
+            let fined = if done { node.config.fine.0 } else { fine };
+            assert!(phase.action_fine.0 == fined);
+            assert!(phase.fees.0 == if done { action_fees } else { fine });
+            assert!(!done || (phase.result_code == 0 && phase.result_arg.is_none()));
+            assert!(outcome != Outcome::Outgrown || phase.result_code == 50);
+        }
+    }
     assert!(end.changed == (freezes || deletes));
     assert!(end.destroyed == (deletes || gone));
     assert!(end.extras == if done { node.config.extras_left } else { extras });

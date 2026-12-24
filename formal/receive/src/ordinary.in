@@ -33,6 +33,7 @@
             storage: description.storage_ph.unwrap(),
             credit: description.credit_ph.unwrap().credit.coins,
             bounce: description.bounce,
+            action: description.action,
             sent: out_msgs,
         })
     }
@@ -53,7 +54,7 @@
         let limits = &(self.config.outcome != Outcome::Outgrown);
         let without_state = Account::default();
         let mut acc_copy = acc.clone();
-        let pending_code = any::<bool>().then_some(());
+        let pending_code = self.config.new_code.then_some(());
         let mut acc_remaining_balance = CurrencyCollection {
             coins: self.config.remaining,
             other: Extras(self.config.extras_left),
