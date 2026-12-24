@@ -84,6 +84,8 @@ struct Recorder {
     shard: ShardIdent,
     validators: Mutex<Vec<SessionNode>>,
     generate_delay: Mutex<Duration>,
+    /// The parents given to `on_generate_slot`, in order.
+    asked_parents: Mutex<Vec<BlockIdExt>>,
     /// If `Some(p)`, the recorder rejects each `on_candidate` with that
     /// probability (via a deterministic counter — every Nth call rejected).
     /// Used by the validation test to exercise the reject path.
@@ -100,6 +102,7 @@ impl Recorder {
             shard,
             validators: Mutex::new(validators),
             generate_delay: Mutex::new(Duration::ZERO),
+            asked_parents: Mutex::new(Vec::new()),
             reject_every: Mutex::new(None),
             candidate_counter: Mutex::new(0),
         })
@@ -151,9 +154,12 @@ impl SessionListener for Recorder {
         &self,
         source_info: BlockSourceInfo,
         _request: AsyncCollationRequestPtr,
-        _parent: CollationParentHint,
+        parent: CollationParentHint,
         callback: ValidatorBlockCandidateCallback,
     ) {
+        if let CollationParentHint::Explicit(parents) = parent {
+            self.asked_parents.lock().unwrap().extend(parents);
+        }
         self.events
             .lock()
             .unwrap()
@@ -1602,4 +1608,38 @@ fn test_emulator_fresh_session_initial_seqno_monotonic_after_stop() {
         first_max_seqno + 1,
         "fresh emulator should resume from caller-provided next initial_seqno"
     );
+}
+
+/// A listener slower than the slot interval gets no second request on a parent
+/// that a block under way already extends: both blocks would be finalized.
+#[test]
+fn test_emulator_slow_collation_does_not_fork() {
+    let session_id = make_session_id(0x1b);
+    let shard = ShardIdent::default();
+    let validators = build_validators(N_VALIDATORS);
+    let listener = Recorder::new(session_id.clone(), shard.clone(), validators.clone());
+    listener.set_generate_delay(Duration::from_millis(40));
+
+    let mut opts = EmulatorOptions::defaults_for_test(session_id, shard);
+    opts.leader_rotation = EmulatorLeaderRotation::FixedLocal;
+    opts.initial_params = EmulatorParams {
+        slot_interval: EmulatorDelaySpec::new(5, 5, 0.0),
+        ..EmulatorParams::default()
+    };
+
+    let emu = build_emulator_with(opts, &listener, validators, 0);
+    emu.start(vec![BlockIdExt::default()], BlockIdExt::default());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let finalized = |listener: &Recorder| {
+        listener.count_event(|e| matches!(e, RecordedEvent::Finalized { .. }))
+    };
+    while finalized(&listener) < 5 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    emu.stop();
+
+    assert!(finalized(&listener) >= 5, "slots must go on after a slow collation");
+    let parents = listener.asked_parents.lock().unwrap().clone();
+    let distinct: HashSet<_> = parents.iter().map(|id| id.root_hash.clone()).collect();
+    assert_eq!(distinct.len(), parents.len(), "a parent was extended twice: {parents:?}");
 }

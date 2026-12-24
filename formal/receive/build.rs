@@ -45,6 +45,11 @@ fn main() {
         "fn finish_action_phase_with_fine(",
         "#[cfg(debug_assertions)]\nfn check_vm_init_params",
     );
+    let destroyed = part(
+        &phases,
+        "pub(crate) fn deleted_for_debt(",
+        "/// Carries out the deletion that a successful action phase asked for",
+    );
     // The bounce from where the price of the message is known.
     let bounce = part(
         &phases,
@@ -66,7 +71,7 @@ fn main() {
     let (compute, after) = rest.split_once("// SECOND\n").unwrap();
     let (after, bounce_head) = after.split_once("// BOUNCE\n").unwrap();
     let node = format!(
-        "{fine}\nimpl Node {{\n{storage}\n{credit}\n{before}{first}{compute}{second}{after}\
+        "{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}{first}{compute}{second}{after}\
          {bounce_head}{bounce}}}\n"
     );
 

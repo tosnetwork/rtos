@@ -27,8 +27,8 @@ concurrency:
 jobs:
   bounded-proofs:
     runs-on: ubuntu-latest
-    # Each publication mutation must fail, and both groups must restore the proof.
-    timeout-minutes: 105
+    # Include the serial mutation runs and restored proofs after the full action suite.
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v5
 
@@ -59,21 +59,31 @@ jobs:
         run: |
           set -euo pipefail
           cargo kani -j 2 -Z stubbing --output-format=terse 2>&1 | tee "$RUNNER_TEMP/action.log"
-          grep -Fxq "Complete - 11 successfully verified harnesses, 0 failures, 11 total." "$RUNNER_TEMP/action.log"
+          grep -Fxq "Complete - 21 successfully verified harnesses, 0 failures, 21 total." "$RUNNER_TEMP/action.log"
           awk '/cover properties/ {
             if ($0 ~ /[*][*] 1 of 1 cover properties satisfied$/) excluded++
+            else if ($0 ~ /[*][*] 22 of 22 cover properties satisfied$/) extras++
+            else if ($0 ~ /[*][*] 20 of 20 cover properties satisfied$/) destination++
+            else if ($0 ~ /[*][*] 19 of 19 cover properties satisfied$/) layout++
+            else if ($0 ~ /[*][*] 17 of 17 cover properties satisfied$/) libraries++
+            else if ($0 ~ /[*][*] 16 of 16 cover properties satisfied$/) storage++
+            else if ($0 ~ /[*][*] 2 of 2 cover properties satisfied$/) short_image++
+            else if ($0 ~ /[*][*] 15 of 15 cover properties satisfied$/) image++
+            else if ($0 ~ /[*][*] 3 of 3 cover properties satisfied$/) short_append++
+            else if ($0 ~ /[*][*] 18 of 18 cover properties satisfied$/) append++
             else if ($0 ~ /[*][*] 9 of 9 cover properties satisfied$/) admitted++
             else if ($0 ~ /[*][*] 4 of 4 cover properties satisfied$/) completion++
             else if ($0 ~ /[*][*] 5 of 5 cover properties satisfied$/) outer++
-            else if ($0 ~ /[*][*] 6 of 6 cover properties satisfied$/) validated++
+            else if ($0 ~ /[*][*] 31 of 31 cover properties satisfied$/) validated++
             else if ($0 ~ /[*][*] 8 of 8 cover properties satisfied$/) decoded++
             else if ($0 ~ /[*][*] 7 of 7 cover properties satisfied$/) preprocessed++
             else if ($0 ~ /[*][*] 10 of 10 cover properties satisfied$/) paired++
             else if ($0 ~ /[*][*] 11 of 11 cover properties satisfied$/) wire++
             else if ($0 ~ /[*][*] 12 of 12 cover properties satisfied$/) windows++
+            else if ($0 ~ /[*][*] 14 of 14 cover properties satisfied$/) rebuild++
             else if ($0 ~ /[*][*] 13 of 13 cover properties satisfied$/) copies++
             else bad = 1
-          } END { exit (bad || copies != 1 || windows != 1 || wire != 1 || excluded != 1 || admitted != 1 || outer != 1 || validated != 1 || decoded != 1 || preprocessed != 1 || completion != 1 || paired != 1) }' "$RUNNER_TEMP/action.log"
+          } END { exit (bad || extras != 1 || destination != 1 || libraries != 1 || layout != 1 || storage != 1 || image != 1 || short_image != 1 || rebuild != 1 || append != 1 || short_append != 1 || copies != 1 || windows != 1 || wire != 1 || excluded != 1 || admitted != 1 || outer != 1 || validated != 1 || decoded != 1 || preprocessed != 1 || completion != 1 || paired != 1) }' "$RUNNER_TEMP/action.log"
 
       - name: Reject incorrect validation and handoff behavior
         run: bash formal/check-entry-controls.sh
@@ -98,9 +108,10 @@ jobs:
           cargo kani -j 4 --output-format=terse 2>&1 | tee "$RUNNER_TEMP/receive.log"
           grep -Fxq "Complete - 13 successfully verified harnesses, 0 failures, 13 total." "$RUNNER_TEMP/receive.log"
           awk '/cover properties/ {
-            if ($0 !~ /[*][*] 1 of 1 cover properties satisfied$/) bad = 1
+            if ($0 !~ /[*][*] [0-9]+ of [0-9]+ cover properties satisfied$/ || $2 != $4) bad = 1
             count++
-          } END { exit (bad || count != 10) }' "$RUNNER_TEMP/receive.log"
+            reached += $4
+          } END { exit (bad || count != 10 || reached != 26) }' "$RUNNER_TEMP/receive.log"
 
       - name: Require every planted error to be caught
         run: |

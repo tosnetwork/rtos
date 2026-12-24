@@ -20,6 +20,16 @@ pub fn returns(remaining: u128, spent: u128, fee: u128) -> u128 {
     (if remaining < (spent + fee) { 0 } else { 1 })
 }
 
+/// 1: a contract that owes this is frozen, 0: it is not.
+pub fn freezes(owed: u128, limit: u128) -> u128 {
+    (if limit < owed { 1 } else { 0 })
+}
+
+/// 1: an account without a contract that runs is deleted, 0: it is not.
+pub fn deletes(extras: u128, owed: u128, limit: u128) -> u128 {
+    (if extras == 0 { (if limit < owed { 1 } else { 0 }) } else { 0 })
+}
+
 /// The forwarding fee.
 pub fn forward(lump: u128, bit: u128, cell: u128, cells: u128, bits: u128) -> u128 {
     (lump + ((((bit * bits) + (cell * cells)) + 65535) / 65536))
