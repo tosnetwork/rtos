@@ -328,7 +328,7 @@ CONTROLS = [
         "the size of the body",
     ),
     (
-        "a returned message names the account it was sent to as written",
+        "a returned message names its sender as the account it is from",
         PHASES,
         "        int_header.set_src(my_addr.clone());\n",
         "",

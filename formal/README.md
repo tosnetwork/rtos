@@ -148,7 +148,9 @@ sent leaves the balance and the fees alone. They are for every body, amounts bel
 versions 12 to 17. A builder is a model that keeps what is written to it and must not be given more than a
 cell holds; the addresses have 267 bits, the cells below the body are not looked into, the sizes that are
 counted are not derived, and extra currencies are one bit and one cell, so that their amounts come back
-is not covered. Which address the sender is rewritten to is an input.
+is not covered. Which address the sender is rewritten to, which chain sets the price, the number of the reason
+why a contract did not run, and whether 256 bits of the body come back are inputs. The flags are the four that an
+inbound message may have, and `add_messages` has the one message to add. Whether a cell is an ordinary one is not looked at.
 
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
