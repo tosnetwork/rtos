@@ -69,6 +69,35 @@ jobs:
       - name: Reject incorrect validation and handoff behavior
         run: bash formal/check-entry-controls.sh
 
+  receiving:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the pinned verifier
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/kani.tar.gz" https://github.com/model-checking/kani/releases/download/kani-0.68.0/kani-0.68.0-x86_64-unknown-linux-gnu.tar.gz
+          echo "32e2b484d73ede0bbf64a2cf0879c4259422497d8aec4ee67d448de9ae7843d3  $RUNNER_TEMP/kani.tar.gz" | sha256sum --check --strict
+          cargo kani setup --use-local-bundle "$RUNNER_TEMP/kani.tar.gz"
+
+      - name: Check the receiving side over the production source
+        working-directory: formal/receive
+        run: |
+          set -o pipefail
+          cargo kani -j 4 --output-format=terse 2>&1 | tee "$RUNNER_TEMP/receive.log"
+          grep -Fxq "Complete - 11 successfully verified harnesses, 0 failures, 11 total." "$RUNNER_TEMP/receive.log"
+          awk '/cover properties/ {
+            if ($0 !~ /[*][*] 1 of 1 cover properties satisfied$/) bad = 1
+            count++
+          } END { exit (bad || count != 8) }' "$RUNNER_TEMP/receive.log"
+
+      - name: Require every planted error to be caught
+        run: |
+          mkdir "$RUNNER_TEMP/receive-controls"
+          bash formal/check-receive-controls.sh "$RUNNER_TEMP/receive-controls"
+
   transfers:
     runs-on: ubuntu-latest
     timeout-minutes: 45
