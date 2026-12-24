@@ -12,14 +12,17 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::{
-    account_from_message, blockchain_config::BlockchainConfig, check_account_size_limits,
-    error::ExecutorError, ActionPhaseResult, ExecuteParams, TransactionExecutor,
+    blockchain_config::BlockchainConfig,
+    error::ExecutorError,
+    transaction_executor::{
+        delete_on_request, deleted_for_debt, settle_end_status, ActionMessageStorage,
+    },
+    ActionPhaseResult, ExecuteParams, TransactionExecutor,
 };
 use rtos_block::{
-    error, fail, AccStatusChange, Account, AddSub, Cell, Coins, CommonMsgInfo, ComputeSkipReason,
-    Deserializable, Message, MsgAddressInt, Result, Serializable, StorageUsageCalc, TrBouncePhase,
-    TrComputePhase, Transaction, TransactionDescr, TransactionDescrOrdinary, MASTERCHAIN_ID,
-    MAX_MSG_MERKLE_DEPTH,
+    error, fail, AccStatusChange, Account, AddSub, Cell, Coins, CommonMsgInfo, Deserializable,
+    Message, MsgAddressInt, Result, Serializable, TrBouncePhase, TrComputePhase, Transaction,
+    TransactionDescr, TransactionDescrOrdinary, MASTERCHAIN_ID, MAX_MSG_MERKLE_DEPTH,
 };
 use rtos_vm::{
     boolean, int,
@@ -30,6 +33,10 @@ use rtos_vm::{
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "timings")]
 use std::time::Instant;
+
+#[cfg(test)]
+#[path = "tests/test_external_message_limits.rs"]
+mod external_message_limits;
 
 #[cfg(test)]
 #[path = "tests/test_ordinary_transaction.rs"]
@@ -140,6 +147,13 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
             }
             CommonMsgInfo::ExtInMsgInfo(hdr) => {
                 log::debug!(target: "executor", "external message");
+                // From version 10 only a plain standard address is a destination.
+                if self.config.block_version() >= 10
+                    && !matches!(&hdr.dst, MsgAddressInt::AddrStd(dst) if dst.anycast.is_none())
+                {
+                    log::debug!(target: "executor", "destination address of the external message is not a plain addr_std");
+                    fail!(ExecutorError::InvalidExtMessage)
+                }
                 (false, true, &hdr.dst)
             }
         };
@@ -178,7 +192,8 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
         let was_not_exist = account.is_none();
         let mut acc_balance = account.balance().cloned().unwrap_or_default();
         let mut original_acc_balance = acc_balance.clone();
-        let is_special = self.config.is_special_account(is_masterchain, &account_id)?;
+        let is_special =
+            !params.new_in_block && self.config.is_special_account(is_masterchain, &account_id)?;
         let account_address = MsgAddressInt::with_params(wc_id, account_id.clone())?;
         // Uninitialized accounts discard their historical rewrite when loaded,
         // before compute admission (including Suspended and NoGas).
@@ -218,14 +233,16 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
 
         let mut incoming_storage_stats = None;
         // first check if contract can pay for importing external message
-        if is_ext_msg && !is_special {
-            // extranal message comes serialized
+        if is_ext_msg {
+            // The limits hold for every account; a special one only pays no fee.
             let limits = self.config.size_limits_config();
-            let mut calc = StorageUsageCalc::with_limits(
-                limits.max_msg_cells as u64,
-                limits.max_msg_bits as u64,
-            );
-            let max_merkle_depth = calc.append_cell(&in_msg_cell, false, &mut 0)?;
+            if in_msg_cell.repr_depth() > limits.max_ext_msg_depth {
+                log::debug!(target: "executor", "too big depth of the external message");
+                fail!(ExecutorError::InvalidExtMessage)
+            }
+            // Counts the first cell above the limit, so that it can be seen.
+            let mut calc = ActionMessageStorage::new(limits.max_msg_cells as u64);
+            calc.append_cell(&in_msg_cell, false)?;
             log::debug!(target: "executor", "inbound external message storage bits: {}, cells: {}", calc.bits(), calc.cells());
             if calc.bits() > limits.max_msg_bits as u64
                 || calc.cells() > limits.max_msg_cells as u64
@@ -233,24 +250,26 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                 log::debug!(target: "executor", "inbound external message too large, invalid");
                 fail!(ExecutorError::InvalidExtMessage)
             }
-            if max_merkle_depth > MAX_MSG_MERKLE_DEPTH {
+            if calc.max_merkle_depth() > MAX_MSG_MERKLE_DEPTH {
                 log::debug!(target: "executor", "inbound external message has too big merkle depth, invalid");
                 fail!(ExecutorError::InvalidExtMessage)
             }
-            incoming_storage_stats = Some(rtos_vm::smart_contract_info::IncomingStorageStats {
-                hash: in_msg_cell.repr_hash().clone(),
-                cells: calc.cells() + 1,
-                bits: calc.bits() + in_msg_cell.bit_length() as u64,
-            });
-            let fwd_prices = self.config.get_fwd_prices(in_msg.is_masterchain());
-            let in_fwd_fee = fwd_prices.calc_fwd_fee(calc.bits(), calc.cells());
-            log::debug!(target: "executor", "import message fee: {}, acc_balance: {}", in_fwd_fee, acc_balance.coins);
+            if !is_special {
+                incoming_storage_stats = Some(rtos_vm::smart_contract_info::IncomingStorageStats {
+                    hash: in_msg_cell.repr_hash().clone(),
+                    cells: calc.cells() + 1,
+                    bits: calc.bits() + in_msg_cell.bit_length() as u64,
+                });
+                let fwd_prices = self.config.get_fwd_prices(in_msg.is_masterchain());
+                let in_fwd_fee = fwd_prices.calc_fwd_fee(calc.bits(), calc.cells());
+                log::debug!(target: "executor", "import message fee: {}, acc_balance: {}", in_fwd_fee, acc_balance.coins);
 
-            let in_fwd_fee = Coins::try_from(in_fwd_fee)?;
-            if !acc_balance.coins.sub(&in_fwd_fee)? {
-                fail!(ExecutorError::NoFundsToImportMsg)
+                let in_fwd_fee = Coins::try_from(in_fwd_fee)?;
+                if !acc_balance.coins.sub(&in_fwd_fee)? {
+                    fail!(ExecutorError::NoFundsToImportMsg)
+                }
+                tr.add_fee_coins(&in_fwd_fee)?;
             }
-            tr.add_fee_coins(&in_fwd_fee)?;
         }
 
         if let Some(burning_cfg) = self.config.burning_config() {
@@ -326,83 +345,70 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
 
         let config_params = self.config.raw_config().clone();
         log::debug!(target: "executor", "compute_phase");
-        let mut bad_state = false;
         if account.is_none() && !is_ext_msg && !was_deleted_or_frozen {
-            if let Some(mut new_acc) = account_from_message(
-                self.config(),
-                &in_msg,
-                &account_address,
-                &msg_balance,
-                if !is_special { params.block_unixtime } else { 0 },
-                true,
-            ) {
-                if check_account_size_limits(
-                    self.config().size_limits_config(),
-                    &mut new_acc,
-                    self.config().block_version(),
-                )? {
-                    // Compute decides whether inbound StateInit activation commits.
-                    if new_acc.is_active() {
-                        new_acc.uninit_account();
-                    }
-                    *account = new_acc;
-                } else {
-                    bad_state = true;
-                }
-            }
+            // An address that has been credited is an uninitialized account, whatever the
+            // message carries: only the compute phase judges the state in the message.
+            account.create(Account::uninit(
+                account_address.clone(),
+                msg_balance.clone(),
+                0,
+                last_paid,
+            ));
         }
 
-        let (compute_ph, actions, new_data) = if bad_state {
-            (TrComputePhase::skipped(ComputeSkipReason::BadState), None, None)
-        } else {
-            let mut smc_info = SmartContractInfo {
-                myself: account_address.write_to_bitstring()?,
-                block_lt: params.block_lt,
-                trans_lt: lt,
-                unix_time: params.block_unixtime,
-                balance: acc_balance.clone(),
-                in_msg: Some(in_msg.clone()),
-                incoming_value: msg_balance.clone(),
-                incoming_storage_stats,
-                storage_fees_collected,
-                due_payment: account.due_payment().map_or(0, Coins::as_u128),
-                config_params,
-                prev_blocks_info: params.prev_blocks_info.clone(),
-                unpacked_config: params.unpacked_config.clone(),
-                ..Default::default()
-            };
-            smc_info.calc_rand_seed(params.seed_block.clone(), &account_id.get_bytestring(0));
-            let mut stack = Stack::new();
-            stack
-                .push(int!(acc_balance.coins.as_u128()))
-                .push(int!(msg_balance.coins.as_u128()))
-                .push(StackItem::Cell(in_msg_cell))
-                .push(StackItem::Slice(in_msg.body().cloned().unwrap_or_default()))
-                .push(boolean!(is_ext_msg));
-            match self.compute_phase(
-                Some(&in_msg),
-                account,
-                &mut acc_balance,
-                &msg_balance,
-                smc_info,
-                stack,
-                is_masterchain,
-                is_special,
-                was_deleted_or_frozen,
-                &params,
-            ) {
-                Ok((compute_ph, actions, new_data)) => (compute_ph, actions, new_data),
-                Err(e) => {
-                    log::debug!(target: "executor", "compute_phase error: {}", e);
-                    match e.downcast_ref::<ExecutorError>() {
-                        Some(ExecutorError::NoAcceptError(_, _)) => return Err(e),
-                        _ => fail!(ExecutorError::TrExecutorError(e.to_string())),
-                    }
+        let mut smc_info = SmartContractInfo {
+            myself: account_address.write_to_bitstring()?,
+            block_lt: params.block_lt,
+            trans_lt: lt,
+            unix_time: params.block_unixtime,
+            balance: acc_balance.clone(),
+            in_msg: Some(in_msg.clone()),
+            incoming_value: msg_balance.clone(),
+            incoming_storage_stats,
+            storage_fees_collected,
+            due_payment: account.due_payment().map_or(0, Coins::as_u128),
+            config_params,
+            prev_blocks_info: params.prev_blocks_info.clone(),
+            unpacked_config: params.unpacked_config.clone(),
+            ..Default::default()
+        };
+        smc_info.calc_rand_seed(params.seed_block.clone(), &account_id.get_bytestring(0));
+        let mut stack = Stack::new();
+        stack
+            .push(int!(acc_balance.coins.as_u128()))
+            .push(int!(msg_balance.coins.as_u128()))
+            .push(StackItem::Cell(in_msg_cell))
+            .push(StackItem::Slice(in_msg.body().cloned().unwrap_or_default()))
+            .push(boolean!(is_ext_msg));
+        let had_state = account.status() == rtos_block::AccountStatus::AccStateActive;
+        let (compute_ph, actions, new_data) = match self.compute_phase(
+            Some(&in_msg),
+            account,
+            &mut acc_balance,
+            &msg_balance,
+            smc_info,
+            stack,
+            is_masterchain,
+            is_special,
+            was_deleted_or_frozen,
+            &params,
+        ) {
+            Ok((compute_ph, actions, new_data)) => (compute_ph, actions, new_data),
+            Err(e) => {
+                log::debug!(target: "executor", "compute_phase error: {}", e);
+                match e.downcast_ref::<ExecutorError>() {
+                    Some(ExecutorError::NoAcceptError(_, _)) => return Err(e),
+                    _ => fail!(ExecutorError::TrExecutorError(e.to_string())),
                 }
             }
         };
         let mut out_msgs = vec![];
         let need_bounce;
+        // What is left of a value never goes below zero, so a fine above it is noted.
+        // From version 14 a failed action phase is fined from the value before its
+        // actions; earlier versions keep what the actions had left of it.
+        let value_before_actions = msg_balance.coins;
+        let mut fine_above_value = false;
         description.compute_ph = compute_ph;
         description.action = match &description.compute_ph {
             TrComputePhase::Vm(phase) => {
@@ -421,9 +427,12 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                         new_data,
                         &account_address,
                         is_special,
+                        had_state,
                     ) {
                         Ok(ActionPhaseResult { phase, messages, bounce }) => {
                             need_bounce = bounce;
+                            fine_above_value = self.config.block_version() >= 14
+                                && phase.action_fine > value_before_actions;
                             out_msgs = messages;
                             Some(phase)
                         }
@@ -456,30 +465,17 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
             now = Instant::now();
         }
 
-        if self.config.block_version() >= 13
-            && description
-                .storage_ph
-                .as_ref()
-                .is_some_and(|phase| phase.status_change == AccStatusChange::Deleted)
-        {
-            description.destroyed = true;
-        }
+        description.destroyed = description
+            .storage_ph
+            .as_ref()
+            .is_some_and(|phase| deleted_for_debt(self.config.block_version(), phase));
         description.aborted = match description.action.as_ref() {
             Some(phase) => {
                 log::debug!(
                     target: "executor",
                     "action_phase: present: success={}, err_code={}", phase.success, phase.result_code
                 );
-                if AccStatusChange::Deleted == phase.status_change {
-                    if acc_balance.is_zero()? || account.is_none() {
-                        *account = Account::default();
-                    } else {
-                        // Extra currencies are not sent by mode 128, so a deletion
-                        // request leaves the account uninitialized. It keeps its
-                        // storage debt and storage statistics, which are then
-                        // finalized from the original account like any other state.
-                        account.uninit_account();
-                    }
+                if delete_on_request(account, &acc_balance, phase)? {
                     description.destroyed = true;
                 }
                 !phase.success
@@ -495,6 +491,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
             log::debug!(target: "executor", "bounce_phase");
             description.bounce = match self.bounce_phase(
                 msg_balance.clone(),
+                fine_above_value,
                 &mut acc_balance,
                 &description.compute_ph,
                 description.action.as_ref(),
@@ -521,13 +518,13 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
         }
         if account.is_uninit() && acc_balance.is_zero()? {
             log::debug!(target: "executor", "delete uninitialized account with zero balance");
-            *account = Account::default();
+            account.delete();
         } else if account.is_none() && !acc_balance.is_zero()? {
             // if !was_not_exist {
             //     fail!("cannot delete account with non-zero balance")
             // } else {
             log::debug!(target: "executor", "balance is not zero, so make uninit account");
-            *account = Account::uninit(account_address, acc_balance.clone(), 0, last_paid);
+            account.create(Account::uninit(account_address, acc_balance.clone(), 0, last_paid));
             // }
         } else {
             // A compute-phase early return has not normalized a historical
@@ -539,18 +536,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                 account.set_addr(account_address);
             }
         }
-        // Before version 13 a self-hash frozen state is physically uninit,
-        // while the transaction still reports its logical frozen end status.
-        let mut end_status = account.status();
-        if let Some(hash) = account.frozen_hash() {
-            if account_id.contains_bytes(hash.as_slice()) {
-                account.uninit_account();
-                if self.config.block_version() >= 13 {
-                    end_status = account.status();
-                }
-            }
-        }
-        tr.set_end_status(end_status);
+        tr.set_end_status(settle_end_status(self.config.block_version(), account, &account_id));
         log::debug!(target: "executor", "set balance {}", acc_balance.coins);
         account.set_balance(acc_balance);
         log::debug!(target: "executor", "add messages {}, start_lt {}", out_msgs.len(), lt);
