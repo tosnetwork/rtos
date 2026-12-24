@@ -598,7 +598,7 @@ CONTROLS = [
         "        if !is_special\n            && !check_changed_state_limits(",
         "        if !check_changed_state_limits(",
         "a_state_too_large_at_a_special_account",
-        "phase.success == done",
+        "account.written == done",
     ),
     (
         "the actions take a special account for a common one",
