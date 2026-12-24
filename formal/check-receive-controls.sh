@@ -419,8 +419,8 @@ CONTROLS = [
     (
         "an account without anything in it is kept",
         ORDINARY,
-        "if account.is_uninit() && acc_balance.is_zero()? {",
-        "if account.is_frozen() && acc_balance.is_zero()? {",
+        "\"delete uninitialized account with zero balance\");\n            account.delete();",
+        "\"delete uninitialized account with zero balance\");\n",
         "an_account_without_a_state",
         "what is told",
     ),
