@@ -67,12 +67,76 @@ fn returned(phases: &str, messages: &str, options: &str) -> String {
     )
 }
 
+/// The end of a transaction, from where the phases are over, and how an account is changed and written.
+fn kept(phases: &str, ordinary: &str, accounts: &str, messages: &str, options: &str) -> String {
+    let end = part(
+        ordinary,
+        "        if account.is_uninit() && acc_balance.is_zero()? {",
+        "        tr.write_description(&TransactionDescr::Ordinary(description))?;",
+    );
+    let settled =
+        part(phases, "pub(crate) fn settle_end_status(", "pub(crate) const MAX_ACTIONS: usize");
+    let options_left_out = part(
+        phases,
+        "pub(crate) fn normalize_account_state_options(",
+        "/// Whether the storage phase deleted the account",
+    );
+    let scope = "\nimpl Account {\n    pub const fn new() -> Self {";
+    let account = [
+        "    const fn with_stuff(",
+        "    pub fn try_freeze(",
+        "    pub fn uninit_account(",
+        "    pub fn uninit(",
+        "    pub fn is_none(",
+        "    pub fn is_uninit(",
+        "    pub fn frozen_hash(",
+        "    fn stuff(",
+        "    fn stuff_mut(",
+        "    pub fn delete(",
+        "    pub fn create(",
+        "    pub fn get_addr(",
+        "    fn state(",
+        "    pub fn state_init_mut(",
+        "    pub fn status(",
+        "    pub fn set_due_payment(",
+        "    pub fn set_balance(",
+        "    pub fn set_last_tr_time(",
+    ]
+    .map(|start| method(accounts, scope, start))
+    .concat();
+    let address =
+        method(accounts, "\nimpl Account {\n    pub fn set_addr(", "    pub fn set_addr(");
+    let inner = method(accounts, "\nimpl AccountStuff {", "    pub fn state_init_mut(");
+    let written = [
+        "StorageUsed",
+        "StorageExtraInfo",
+        "StorageInfo",
+        "AccountStorage",
+        "AccountState",
+        "Account",
+    ]
+    .map(|name| item(accounts, &format!("\nimpl Serializable for {name} {{")))
+    .concat();
+    let state = ["TickTock", "StateInit"]
+        .map(|name| item(messages, &format!("\nimpl Serializable for {name} {{")))
+        .concat();
+    let option = item(options, "\nimpl<T: Serializable> Serializable for Option<T> {");
+    format!(
+        "{settled}\n{options_left_out}\n{written}{state}{option}\
+         impl AccountStuff {{\n{inner}}}\nimpl Account {{\n{account}{address}}}\n\
+         impl Node {{\n    fn end(&self, account: &mut Account, acc_balance: CurrencyCollection, account_address: MsgAddressInt,\n\
+         account_id: SliceData, last_paid: u32, description: &Description, out_msgs: Vec<()>, lt: u64,\n\
+         mut tr: Transaction) -> Result<Transaction> {{\n{end}        Ok(tr)\n    }}\n}}\n"
+    )
+}
+
 fn main() {
     let phases = read("../../executor/src/transaction_executor.rs");
     let ordinary = read("../../executor/src/ordinary_transaction.rs");
     let prices = read("../../block/src/config_params.rs");
     let messages = read("../../block/src/messages.rs");
     let options = read("../../block/src/lib.rs");
+    let accounts = read("../../block/src/accounts.rs");
 
     let storage = part(
         &phases,
@@ -143,4 +207,6 @@ fn main() {
     fs::write(out.join("fees.rs"), fees).unwrap();
     fs::write(out.join("returned.rs"), returned(&phases, &messages, &options)).unwrap();
     fs::write(out.join("rent.rs"), rent).unwrap();
+    let kept = kept(&phases, &ordinary, &accounts, &messages, &options);
+    fs::write(out.join("kept.rs"), kept).unwrap();
 }

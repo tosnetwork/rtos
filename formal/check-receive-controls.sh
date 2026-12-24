@@ -7,7 +7,7 @@ set -euo pipefail
 tmp=$(realpath "${1:?an empty directory for the copy}")
 test -z "$(ls -A "$tmp")"
 cd "$(dirname "$0")/.."
-inputs=(formal/receive formal/rules block/src/{config_params,lib,messages}.rs
+inputs=(formal/receive formal/rules block/src/{accounts,config_params,lib,messages}.rs
         executor/src/{transaction_executor,ordinary_transaction}.rs)
 git diff --quiet HEAD -- "${inputs[@]}"
 git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
@@ -23,6 +23,7 @@ PHASES = "executor/src/transaction_executor.rs"
 ORDINARY = "executor/src/ordinary_transaction.rs"
 PRICES = "block/src/config_params.rs"
 MESSAGES = "block/src/messages.rs"
+ACCOUNTS = "block/src/accounts.rs"
 # What is planted, where, the proof that must fail and on what.
 CONTROLS = [
     (
@@ -414,6 +415,118 @@ CONTROLS = [
         "        self.gas_used.write_to(cell)?;\n        self.gas_used.write_to(cell)?;\n",
         "the_whole_and_it_failed",
         "the steps",
+    ),
+    (
+        "an account without anything in it is kept",
+        ORDINARY,
+        "if account.is_uninit() && acc_balance.is_zero()? {",
+        "if account.is_frozen() && acc_balance.is_zero()? {",
+        "an_account_without_a_state",
+        "what is told",
+    ),
+    (
+        "what a deleted account gets is lost",
+        ORDINARY,
+        "} else if account.is_none() && !acc_balance.is_zero()? {",
+        "} else if account.is_none() && acc_balance.is_zero()? {",
+        "a_deleted_account",
+        "what is told",
+    ),
+    (
+        "the debt of a deleted account is forgotten",
+        ACCOUNTS,
+        "stuff.storage_info.due_payment = self.debt.take();",
+        "stuff.storage_info.due_payment = None;",
+        "a_deleted_account",
+        "the debt stays",
+    ),
+    (
+        "a new account keeps the time of nothing",
+        ORDINARY,
+        "Account::uninit(account_address, acc_balance.clone(), 0, last_paid)",
+        "Account::uninit(account_address, acc_balance.clone(), 0, 0)",
+        "a_deleted_account",
+        "when it paid",
+    ),
+    (
+        "an active account loses its state",
+        PHASES,
+        "    if account.frozen_hash().is_some_and(|hash| account_id",
+        "    if account.frozen_hash().is_none_or(|hash| account_id",
+        "an_active_account",
+        "what is left",
+    ),
+    (
+        "an account frozen to its address is told as frozen",
+        PHASES,
+        "        if version >= 13 {\n            return account.status();",
+        "        if version >= 14 {\n            return account.status();",
+        "an_account_that_was_frozen",
+        "what is told",
+    ),
+    (
+        "a prefix of nothing is frozen with the state",
+        PHASES,
+        "if state.fixed_prefix_length().is_some_and(|n| n.as_u32() == 0)",
+        "if state.fixed_prefix_length().is_some_and(|n| n.as_u32() == 1)",
+        "an_account_that_froze",
+        "whether it has a prefix",
+    ),
+    (
+        "a special account forgets one of its flags",
+        PHASES,
+        "!flags.tick && !flags.tock",
+        "!flags.tick || !flags.tock",
+        "an_active_account",
+        "whether it is special",
+    ),
+    (
+        "the balance is left as it was",
+        ORDINARY,
+        "        account.set_balance(acc_balance);\n",
+        "",
+        "an_active_account",
+        "its balance",
+    ),
+    (
+        "the account has the time of the start",
+        ORDINARY,
+        "        account.set_last_tr_time(lt);\n",
+        "",
+        "an_active_account",
+        "the time of its last transaction",
+    ),
+    (
+        "an account keeps the address it had",
+        ORDINARY,
+        "                account.set_addr(account_address);\n",
+        "",
+        "an_active_account",
+        "its address",
+    ),
+    (
+        "the debt is written before the time",
+        ACCOUNTS,
+        "        cell.append_u32(self.last_paid)?;\n        self.due_payment.write_to(cell)?;\n",
+        "        self.due_payment.write_to(cell)?;\n        cell.append_u32(self.last_paid)?;\n",
+        "an_account_that_was_frozen",
+        "when it paid",
+    ),
+    (
+        "a frozen account is written as one without a state",
+        ACCOUNTS,
+        "cell.append_bits(0b01, 2)?; // prefix AccountFrozen",
+        "cell.append_bits(0b00, 2)?; // prefix AccountFrozen",
+        "an_account_that_was_frozen",
+        "it has no state",
+    ),
+    (
+        "the data are written before the code",
+        MESSAGES,
+        "        self.code.write_to(cell)?;\n        self.data.write_to(cell)?;\n        self.library.write_to(cell)?;\n        Ok(())",
+        "        self.data.write_to(cell)?;\n        self.code.write_to(cell)?;\n        self.library.write_to(cell)?;\n        Ok(())",
+        "an_account_that_froze",
+        "the cell",
     ),
 ]
 for name, path, old, new, proof, assertion in CONTROLS:

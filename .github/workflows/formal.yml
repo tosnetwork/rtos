@@ -106,13 +106,13 @@ jobs:
         run: |
           set -o pipefail
           cargo kani -j 4 --output-format=terse 2>&1 | tee "$RUNNER_TEMP/receive.log"
-          grep -Fxq "Complete - 32 successfully verified harnesses, 0 failures, 32 total." "$RUNNER_TEMP/receive.log"
+          grep -Fxq "Complete - 37 successfully verified harnesses, 0 failures, 37 total." "$RUNNER_TEMP/receive.log"
           awk '/cover properties/ {
             if ($0 ~ /[*][*] 3 of 3 cover properties satisfied$/) storage++
-            else if ($0 ~ /[*][*] 2 of 2 cover properties satisfied$/) returned++
+            else if ($0 ~ /[*][*] 2 of 2 cover properties satisfied$/) two++
             else if ($0 ~ /[*][*] 1 of 1 cover properties satisfied$/) single++
             else bad = 1
-          } END { exit (bad || storage != 12 || returned != 15 || single != 2) }' "$RUNNER_TEMP/receive.log"
+          } END { exit (bad || storage != 12 || two != 20 || single != 2) }' "$RUNNER_TEMP/receive.log"
 
       - name: Require every planted error to be caught
         run: |
@@ -134,7 +134,7 @@ jobs:
         run: |
           commit="$(cat formal/SOURCE)"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          for file in vectors/{decision-log,quorum,fees,settlement,attempts}.txt rules/{settlement,receive,rent,returned}.rs transfer/{cases,results}.json; do
+          for file in vectors/{decision-log,quorum,fees,settlement,attempts}.txt rules/{settlement,receive,rent,returned,kept}.rs transfer/{cases,results}.json; do
             curl -fsSL --retry 5 "https://raw.githubusercontent.com/tosnetwork/tos/$commit/formal/$file" | cmp - "formal/$file"
           done
 
