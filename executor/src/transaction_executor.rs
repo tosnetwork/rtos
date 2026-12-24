@@ -824,9 +824,14 @@ pub trait TransactionExecutor {
         new_data: Option<Cell>,
         my_addr: &MsgAddressInt,
         is_special: bool,
+        had_state: bool,
     ) -> Result<ActionPhaseResult> {
         let mut out_msgs = vec![];
         let mut acc_copy = acc.clone();
+        // The limits compare with the state before the transaction. One that the
+        // message has just given is new here as well and is counted now, on what the
+        // account holds of this block.
+        let without_state = Account::default();
         let mut pending_code = None;
         let mut acc_remaining_balance = acc_balance.clone();
         let mut phase = TrActionPhase::default();
@@ -1094,7 +1099,7 @@ pub trait TransactionExecutor {
                     || check_changed_state_limits(
                         limits,
                         &mut acc_copy,
-                        acc,
+                        if had_state { acc } else { &without_state },
                         self.config().block_version(),
                     )?
                 {
@@ -1160,7 +1165,7 @@ pub trait TransactionExecutor {
             && !check_changed_state_limits(
                 limits,
                 &mut acc_copy,
-                acc,
+                if had_state { acc } else { &without_state },
                 self.config().block_version(),
             )?
         {
@@ -1218,6 +1223,7 @@ pub trait TransactionExecutor {
     fn bounce_phase(
         &self,
         mut remaining_msg_balance: CurrencyCollection,
+        fine_above_value: bool,
         acc_balance: &mut CurrencyCollection,
         compute_phase: &TrComputePhase,
         action_phase: Option<&TrActionPhase>,
@@ -1328,7 +1334,9 @@ pub trait TransactionExecutor {
         let fwd_fees = fwd_full_fees - fwd_mine_fees;
 
         let compute_phase_fees = compute_phase.gas_fees();
-        if remaining_msg_balance.coins < fwd_full_fees + compute_phase_fees {
+        // A value that did not cover the fine pays for no bounce, not even for a
+        // free one: putting the old balance back would undo a fine already collected.
+        if fine_above_value || remaining_msg_balance.coins < fwd_full_fees + compute_phase_fees {
             log::debug!(
                 target: "executor",
                 "bounce phase - not enough value {} to get compute fee \
@@ -1447,7 +1455,7 @@ fn compute_new_state(
                         Ok(Some(ComputeSkipReason::BadState))
                     }
                     Ok(_) => {
-                        if check_changed_state_limits(
+                        if message_state_fits(
                             config.size_limits_config(),
                             acc,
                             &original_state,
@@ -1500,7 +1508,7 @@ fn compute_new_state(
                     Ok(Some(ComputeSkipReason::BadState))
                 } else {
                     log::debug!(target: "executor", "message for frozen: activated");
-                    if check_changed_state_limits(
+                    if message_state_fits(
                         config.size_limits_config(),
                         acc,
                         &original_state,
@@ -2532,6 +2540,21 @@ fn check_vm_init_params(ctrls: &SaveList, stack: &Stack) {
     debug_assert_ne!(stack_depth, 0, "stack is empty");
     let balance_in_stack = stack.get(stack_depth - 1).unwrap().as_integer().unwrap();
     debug_assert_eq!(balance_in_smc, balance_in_stack);
+}
+
+/// Whether a state brought by a message keeps the limits. As in the reference it is
+/// counted from nothing: the account may still hold the count of the state it had
+/// before in this block, and the proof of the block lacks what only this count
+/// would look up there.
+fn message_state_fits(
+    cfg: &SizeLimitsConfig,
+    acc: &Account,
+    original: &Account,
+    version: i32,
+) -> Result<bool> {
+    let mut counted = acc.clone();
+    counted.forget_storage_stat();
+    check_changed_state_limits(cfg, &mut counted, original, version)
 }
 
 fn check_changed_state_limits(

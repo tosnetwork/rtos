@@ -705,3 +705,64 @@ fn a_tick_deletes_and_freezes_as_a_message_does() {
     assert_eq!((status, destroyed), (AccountStatus::AccStateNonexist, true));
     assert!(account.is_none());
 }
+
+/// Accounts whose state and storage dictionary come from the proof that the
+/// reference made of what it read itself, everything else pruned. A line holds
+/// the name, the two proofs, the messages of one block and, for each of them,
+/// the reference's hashes of the account and of the transaction. The accounts
+/// are deleted, frozen, made anew and given states that are refused; some owe more
+/// than they hold, and some have moved on from the state that a message brings back.
+#[test]
+fn a_block_runs_on_the_proofs_of_the_reference() {
+    let read = |text: &str| {
+        rtos_block::read_single_root_boc(rtos_block::base64_decode(text).unwrap()).unwrap()
+    };
+    let open =
+        |text: &str| MerkleProof::construct_from_cell(read(text)).unwrap().proof.virtualize(1);
+    let mut count = 0;
+    for line in include_str!("data/pruned_account.txt").lines() {
+        let [name, shard, dictionary, messages, expected] =
+            line.split(' ').collect::<Vec<_>>().try_into().unwrap();
+        let shard = rtos_block::ShardAccount::construct_from_cell(open(shard)).unwrap();
+        let mut account = Account::construct_from_cell(shard.account_cell()).unwrap();
+        let dictionary = open(dictionary);
+        let usage = UsageTree::with_params(dictionary.clone(), true);
+        let counted = account.dict_hash().is_some();
+        if counted {
+            account.import_storage_stat_dict(usage.root_cell()).unwrap();
+        }
+        let mut last = (shard.last_trans_lt(), shard.last_trans_hash().clone());
+        let mut hash = account.serialize().unwrap().repr_hash().clone();
+        let mut results = Vec::new();
+        for (message, lt) in messages.split(',').zip((1_000_000..).step_by(1_000_000)) {
+            let params = ExecuteParams { block_lt: lt, last_tr_lt: lt, ..at_block() };
+            let mut transaction = OrdinaryTransactionExecutor::new(config(None, Some(16)))
+                .execute_with_params(Some(read(message)), &mut account, params)
+                .unwrap_or_else(|err| panic!("{name}: {err:?}"));
+            account.finalize_storage_stat(16, 26).unwrap();
+            let new = account.serialize().unwrap().repr_hash().clone();
+            transaction.set_prev_trans_lt(last.0);
+            transaction.set_prev_trans_hash(last.1);
+            let update = rtos_block::HashUpdate::with_hashes(hash, new.clone());
+            transaction.write_state_update(&update).unwrap();
+            let root = transaction.serialize().unwrap();
+            last = (transaction.logical_time(), root.repr_hash().clone());
+            results.push(format!("{new:x}:{:x}", last.1));
+            hash = new;
+        }
+        assert_eq!(results.join(","), expected, "{name}");
+        // A proof made by this node has to hold all that the reference reads.
+        let read = usage.build_visited_set();
+        let mut cells = if counted { vec![dictionary] } else { vec![] };
+        while let Some(cell) = cells.pop() {
+            // A proof never prunes a leaf, so one may be there without having been read.
+            if cell.is_pruned() || cell.references_count() == 0 {
+                continue;
+            }
+            assert!(read.contains(cell.repr_hash()), "{name}: not read");
+            cells.extend((0..cell.references_count()).map(|i| cell.reference(i).unwrap()));
+        }
+        count += 1;
+    }
+    assert_eq!(count, 21);
+}

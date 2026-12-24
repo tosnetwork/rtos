@@ -488,6 +488,16 @@ leniency and on a judgement whose leniency no longer occurs. Boxed and bare TL
 constructors are on the network TL side. The `constructor-domain-matrix` tl
 family covers them.
 
+The `boc-buffer-crc` family checks 15 whole-buffer decodes against the
+pinned C++ reference. The first frame supplies the roots. If it declares a
+CRC, the reader compares the last four bytes of the **input** to the CRC32C
+of all preceding bytes. Appending a byte or a second frame can invalidate
+the checksum. A valid checksum over the extended input can also make a
+buffer acceptable even when the first frame alone has a bad checksum.
+Without the CRC flag, trailing bytes leave the roots unchanged. The codec
+uses `BocReader::read` for these inputs. Stream consumers still read one
+frame at a time.
+
 The `boc-header-boundaries` codec family (from `boc_header_contexts.py`, with
 effects filled by the clean native reference) sets one field of a three-cell
 bag to a boundary or inconsistent value. The cases cover:

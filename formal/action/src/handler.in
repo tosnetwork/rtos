@@ -1,0 +1,32 @@
+// End of the production signature. The projected effects are the handler's
+// contract for a validated and admitted plain send.
+    assert!(!config.called.replace(true));
+    assert!(mode == config.mode);
+    assert!(*msg == 41 && !is_special && !*account_deleted);
+    assert!(acc_balance.coins == config.initial && msg_balance.coins == config.incoming);
+    assert!(*compute_phase_fees == config.compute_fee && *my_addr == config.owner);
+    assert!(*reserved_value == 0 && *fail_action_fine == 0);
+    assert!(phase.valid && phase.result_arg == Some(0));
+    assert!(phase.msgs_created == 0 && phase.skipped_actions == 0);
+    let book = Book {
+        balance: acc_balance.coins,
+        fines: phase.action_fine,
+        collected: phase.fees,
+        reserve: *fail_action_fine,
+        ..Default::default()
+    };
+    let ignored = mode & 2 != 0;
+    let next = finish(&book, ignored, &config.end).unwrap();
+    phase.action_fine = next.fines;
+    phase.fees = next.collected;
+    acc_balance.coins = next.balance;
+    *fail_action_fine = next.reserve;
+    match answer(&config.end, ignored) {
+        Answer::Sent => {
+            *msg = 42;
+            Ok(CurrencyCollection { coins: book.balance - next.balance })
+        }
+        Answer::Skipped => Err(RESULT_CODE_SKIPPED),
+        Answer::Failed(why) => Err(why as i32),
+    }
+}

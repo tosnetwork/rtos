@@ -12,6 +12,9 @@ mod log {
     pub(super) use debug;
 }
 macro_rules! fail {
+    ($msg:literal) => {
+        return Err(())
+    };
     ($msg:literal, $err:ident) => {{
         let _ = $err;
         return Err(());
@@ -63,7 +66,7 @@ impl Account {
     fn set_code(&mut self, _: ()) {}
     fn set_data(&mut self, _: ()) {}
 }
-fn check_changed_state_limits(ok: bool, _: &mut Account, _: &mut Account, _: i32) -> Result<bool> {
+fn check_changed_state_limits(ok: bool, _: &mut Account, _: &Account, _: i32) -> Result<bool> {
     Ok(ok)
 }
 struct Transaction(u128);
@@ -110,7 +113,29 @@ impl ActionPhaseResult {
         Self(p, m, b)
     }
 }
+// Decode only the supported arm. Distinguish the input token from the
+// message updated by the handler so a stale publication cannot pass.
+enum OutAction {
+    SendMsg { mode: u8, out_msg: u8 },
+}
+include!("preprocess.in");
+
+fn decode_action(slice: &mut SliceData, version: i32) -> Result<OutAction> {
+    assert!(version == 17);
+    assert!(slice.cursor == 0);
+    Ok(OutAction::SendMsg { mode: slice.mode.unwrap(), out_msg: 41 })
+}
+
 struct Context {
+    version: i32,
+    input: SliceData,
+    mode: u8,
+    initial: u128,
+    incoming: u128,
+    compute_fee: u128,
+    owner: u8,
+    end: End,
+    called: std::cell::Cell<bool>,
     limits_ok: bool,
 }
 impl Context {
@@ -118,9 +143,17 @@ impl Context {
         self
     }
     fn block_version(&self) -> i32 {
-        17
+        self.version
     }
 }
+
+// The generated caller and the handler contract use the production
+// signature, including the order of same-typed parameters.
+type Coins = u128;
+type MsgAddressInt = u8;
+type Message = u8;
+type BlockchainConfig = Context;
+
 include!(concat!(env!("OUT_DIR"), "/outer.rs"));
 
 #[kani::proof]
@@ -162,46 +195,28 @@ fn action_tail() {
         };
         End::Refused { why, fine }
     };
-    let book = Book {
-        balance,
-        fines: 0,
-        collected: 0,
-        forwarding: 0,
-        reserve: 0,
-        cells: 0,
-        bits: 0,
-        skipped: 0,
-    };
-    let next = finish(&book, mode & 2 != 0, &end).unwrap();
-    let outcome = match answer(&end, mode & 2 != 0) {
-        Answer::Sent => Ok(()),
-        Answer::Skipped => Err(RESULT_CODE_SKIPPED),
-        Answer::Failed(why) => Err(why as i32),
-    };
     let mut tr = Transaction(0);
     let mut acc = Account(0);
     let mut cash = CurrencyCollection { coins: balance };
     let mut msg = CurrencyCollection { coins: incoming };
-    let phase = TrActionPhase {
-        result_arg: Some(0),
-        action_fine: next.fines,
-        fees: next.collected,
-        ..Default::default()
-    };
-    let after = CurrencyCollection { coins: next.balance };
-    let Ok(ActionPhaseResult(p, m, bounce)) = (Context { limits_ok }).complete(
-        &mut tr,
-        &mut cash,
-        &mut msg,
-        phase,
-        after,
-        next.reserve,
+    let context = Context {
+        version: 17,
+        input: SliceData::ordinary(mode),
         mode,
-        outcome,
-        &mut acc,
-    ) else {
+        initial: balance,
+        incoming,
+        compute_fee: any(),
+        owner: any(),
+        end,
+        limits_ok,
+        called: std::cell::Cell::new(false),
+    };
+    let Ok(ActionPhaseResult(p, m, bounce)) =
+        context.complete(&mut tr, &mut cash, &mut msg, &mut acc)
+    else {
         panic!()
     };
+    assert!(context.called.get());
     let fine = fine.min(balance);
     let success = limits_ok && !fails;
     let delivered = sent && limits_ok;
@@ -234,4 +249,70 @@ fn action_tail() {
     kani::cover!(skipped && limits_ok && fine > incoming);
     kani::cover!(code == 37 && !limits_ok);
     kani::cover!(code == 47 && limits_ok);
+}
+
+// Compare the very contract invoked by action_tail to the actual apply
+// result checked in publish. No new assumptions on the reader or codec.
+pub(super) fn check_projection(
+    mode: u8,
+    initial: u128,
+    end: End,
+    reply: Result<crate::CurrencyCollection, i32>,
+    published: crate::TrActionPhase,
+    remaining: crate::CurrencyCollection,
+    held: crate::Coins,
+) {
+    assert!(mode < 4 && initial < 1 << 120);
+    match end {
+        End::Sent(a) => {
+            assert!(a.debit <= initial && a.mine < 1 << 120 && a.reserve < 1 << 120);
+            kani::cover!(a.debit > 0 && a.mine > 0 && a.reserve > initial);
+        }
+        End::Refused { why, fine } => {
+            assert!(fine <= initial);
+            kani::cover!(why == Reason::Unpaid && mode < 2 && fine > 0);
+            kani::cover!(why == Reason::TooBig && mode >= 2 && fine > 0);
+        }
+    }
+    let incoming = crate::coin().0;
+    let cfg = Context {
+        version: 17,
+        input: SliceData::ordinary(mode),
+        mode,
+        initial,
+        incoming,
+        compute_fee: any(),
+        owner: any(),
+        end,
+        limits_ok: any(),
+        called: std::cell::Cell::new(false),
+    };
+    let mut phase = TrActionPhase { valid: true, result_arg: Some(0), ..Default::default() };
+    let mut token = 41;
+    let mut balance = CurrencyCollection { coins: initial };
+    let mut remainder = CurrencyCollection { coins: incoming };
+    let mut deleted = false;
+    let mut reserve = 0;
+    let result = outmsg_action_handler(
+        &mut phase,
+        mode,
+        &mut token,
+        &mut balance,
+        &mut remainder,
+        &cfg.compute_fee,
+        &cfg,
+        false,
+        &cfg.owner,
+        &0,
+        &mut deleted,
+        &mut reserve,
+    );
+    assert!(cfg.called.get() && !deleted && remainder.coins == incoming);
+    assert!(result.map(|v| v.coins) == reply.map(|v| v.coins.0));
+    assert!(token == if reply.is_ok() { 42 } else { 41 });
+    assert!(balance.coins == remaining.coins.0);
+    assert!(reserve == held.0);
+    assert!(phase.action_fine == published.action_fine.0);
+    assert!(phase.fees == published.action.0);
+    assert!(phase.skipped_actions == published.skipped_actions && phase.msgs_created == 0);
 }

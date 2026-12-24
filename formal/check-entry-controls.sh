@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
+# Exercise the source extraction and proof in an isolated copy of HEAD.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+inputs=(formal/action ':(glob)executor/src/*.rs' block/src/{lib,out_actions}.rs)
+git diff --quiet HEAD -- "${inputs[@]}"
+git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
+cd "$tmp/formal/action"
+export CARGO_TARGET_DIR="$tmp/target"
+python3 - <<'PY'
+import subprocess
+from pathlib import Path
+
+source = Path("../../executor/src/transaction_executor.rs")
+observed = "phase.observed =="
+rejected = "phase.observed.is_none() && !phase.fallback && result == Err(code)"
+changes = [
+    ("        mode,\n        msg,\n        acc_balance,",
+     "        mode & !16,\n        msg,\n        acc_balance,", observed),
+    ("        had_extra,", "        false,", observed),
+    ("return check_skip_invalid(RESULT_CODE_INVALID_EXTRA_FLAGS);",
+     "return Err(RESULT_CODE_INVALID_EXTRA_FLAGS);", rejected),
+    ("if src != acc_addr {", "if src == acc_addr {", rejected),
+    ("if extras_count > max_extras {", "if extras_count >= max_extras {", observed),
+    ("int_header.fwd_fee = Coins::zero();", "int_header.fwd_fee = Coins(1);", observed),
+    ("        return outcome;", "        return Err(37);",
+     "result == response.unwrap_or(Err(0))"),
+]
+
+
+preprocessing = [
+    ("if message.get_next_int(2)? == 2 {", "if message.get_next_int(2)? == 3 {",
+     "context.called.get() == accepted"),
+    ("if !remainder.is_empty_cell() {", "if remainder.is_empty_cell() {",
+     "context.called.get() == accepted"),
+    ("CURRENCY_VALIDATION_BUDGET.saturating_sub(visited)",
+     "CURRENCY_VALIDATION_BUDGET.saturating_sub(visited).saturating_sub(1)",
+     "budget == if self.visited > 1024 { 0 } else { 1024 - self.visited }"),
+    ("if self.config().block_version() >= 8\n                    && header.get_next_u32()",
+     "if self.config().block_version() > 8\n                    && header.get_next_u32()",
+     "p.valid == !rejected && p.success == committed && !p.no_funds"),
+    ("} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL) {\n                            bounce = true;",
+     "} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL) {\n                            bounce = false;",
+     "bounce == if rejected { can_skip && mode & 16 != 0 } else { !limits_ok }"),
+    ("} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL) {\n                            bounce = true;",
+     "} else if mode.bit(SENDMSG_BOUNCE_IF_FAIL | SENDMSG_IGNORE_ERROR) {\n                            bounce = true;",
+     "bounce == if rejected { can_skip && mode & 16 != 0 } else { !limits_ok }"),
+]
+
+
+dispatch = [
+    ("                        mode,\n                        &mut out_msg,",
+     "                        mode & !2,\n                        &mut out_msg,",
+     "mode == config.mode"),
+    ("                        &mut acc_remaining_balance,\n                        msg_remaining_balance,",
+     "                        msg_remaining_balance,\n                        &mut acc_remaining_balance,",
+     "acc_balance.coins == config.initial && msg_balance.coins == config.incoming"),
+    ("                        self.config(),\n                        is_special,\n                        my_addr,",
+     "                        self.config(),\n                        !is_special,\n                        my_addr,",
+     "*msg == 41 && !is_special && !*account_deleted"),
+    ("out_msgs.push(out_msg);", "out_msgs.push(41);",
+     "m.len() == delivered as usize && (!delivered || m[0] == 42)"),
+    ("phase.skipped_actions += 1;\n                }\n            } else if err_code != 0",
+     "phase.skipped_actions += 2;\n                }\n            } else if err_code != 0",
+     "p.msgs_created == sent as i16 && p.skipped_actions == skipped as i16"),
+    ("&mut fail_action_fine,\n                    );\n                    match result",
+     "&mut 0,\n                    );\n                    match result",
+     "p.action_fine == if delivered { 0 } else { fine }"),
+]
+
+
+def verify(harness):
+    return subprocess.run(
+        ["cargo", "kani", "-Z", "stubbing", "--harness", harness,
+         "--output-format=terse"],
+        check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+
+
+decoder = [
+    ("let flags = if version < 12", "let flags = if version <= 12", "out.flags == expected"),
+    ("i == 0 && byte == 0", "i == 0 && byte == 1", "out.flags == expected"),
+    ("value = (value << 8)", "value = (value << 7)", "out.flags == expected"),
+    ("Coins::zero().write_to(&mut rebuilt)", "Coins(1).write_to(&mut rebuilt)", "out.fee == 0"),
+    ("OutAction::new_send(mode, message)", "OutAction::new_send(mode & !2, message)",
+     "sent == mode"),
+    ("BlockError::OutActionError(err, mode)", "BlockError::OutActionError(err, mode & !2)",
+     "actual == Err(BlockError::Tagged(mode))"),
+]
+
+
+traversal = [
+    ("Reading::Refused { why, fine } => End::Refused { why, fine },",
+     "Reading::Refused { why, fine } => { if index == 0 { continue; } End::Refused { why, fine } },",
+     "matches!(LAST.get(), Some(Reading::ToPack(_)))"),
+    ("append_cell(cell, init_ref)", "append_cell(cell, body_ref)",
+     "obs.init == init.map(|part| (part, i))"),
+    ("append_cell(cell, body_ref)", "append_cell(cell, init_ref)",
+     "obs.body == body.map(|part| (part, b))"),
+    ("let seen = plain_fields::counts(&stat);",
+     "let mut seen = plain_fields::counts(&stat); seen.cells = seen.bits;",
+     "seen.cells == obs.raw.cells"),
+    ("let seen = plain_fields::counts(&stat);",
+     "let mut seen = plain_fields::counts(&stat); seen.depth = 0;",
+     "seen.depth == obs.raw.depth"),
+]
+
+
+projection = [
+    ("*fail_action_fine = next.reserve;", "*fail_action_fine = 0;", "reserve == held.0"),
+    ("phase.fees = next.collected;", "phase.fees = 0;", "phase.fees == published.action.0"),
+    ("*msg = 42;", "*msg = 41;", "token == if reply.is_ok() { 42 } else { 41 }"),
+]
+
+
+for harness, mutations, count, target in [
+    ("decoder::send_decode", decoder, 8, source),
+    ("entry::validation_entry", changes, 6, source),
+    ("outer::preprocessing", preprocessing, 7, source),
+    ("outer::action_tail", dispatch, 5, source),
+    ("publish", traversal, 9, Path("../../executor/src/plain_send.rs")),
+    ("publish", projection, 9, Path("src/handler.in")),
+]:
+    original = target.read_text()
+    for before, after, expected in mutations:
+        if original.count(before) != 1:
+            raise ValueError(before)
+        target.write_text(original.replace(before, after))
+        run = verify(harness)
+        lines = run.stdout.splitlines()
+        if (run.returncode != 1
+                or "Failed Checks: assertion failed: " + expected not in lines
+                or "Verification failed for - " + harness not in lines
+                or "Complete - 0 successfully verified harnesses, 1 failures, 1 total." not in lines):
+            raise RuntimeError(run.stdout)
+        print("Rejected", harness, repr(after), flush=True)
+    target.write_text(original)
+    restored = verify(harness)
+    lines = restored.stdout.splitlines()
+    if (restored.returncode
+            or f" ** {count} of {count} cover properties satisfied" not in lines
+            or "Complete - 1 successfully verified harnesses, 0 failures, 1 total." not in lines):
+        raise RuntimeError(restored.stdout)
+    print("PASS", harness, "restored", flush=True)
+PY

@@ -143,7 +143,7 @@ struct Message {
     params: (Option<bool>, Option<bool>),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Part(u8);
+struct Part(u8, bool);
 impl Part {
     fn references_count(&self) -> u8 {
         self.0
@@ -207,6 +207,7 @@ impl Message {
         }
         let Some(Reading::ToPack(amounts)) = LAST.get() else { panic!("unexpected pack") };
         assert!(self.header.value.coins.0 == amounts.net && self.header.fwd_fee.0 == amounts.rest);
+        assert!(ENCODED.get() < k);
         ENCODED.set(k);
         if !any::<bool>() {
             return Err(());
@@ -217,13 +218,34 @@ impl Message {
     }
 }
 
+// One observation per fresh traversal. Keep the input tokens distinct
+// even when the two parts have the same reference count.
+#[derive(Clone, Copy)]
+struct Observation {
+    raw: Seen,
+    init: Option<(Part, bool)>,
+    body: Option<(Part, bool)>,
+}
+
 struct ActionMessageStorage(Seen);
 impl ActionMessageStorage {
     fn new(allowed: u64) -> Self {
         assert!(BUDGET.get() == Some(allowed));
-        Self(Seen { cells: any(), bits: any(), depth: any::<u32>().into() })
+        assert!(OBSERVED.get().is_none());
+        let raw = Seen { cells: any(), bits: any(), depth: any::<u32>().into() };
+        OBSERVED.set(Some(Observation { raw, init: None, body: None }));
+        Self(raw)
     }
-    fn append_cell(&mut self, _: &Part, _: bool) -> Result<(), ()> {
+    fn append_cell(&mut self, cell: &Part, count_root: bool) -> Result<(), ()> {
+        let mut observed = OBSERVED.get().unwrap();
+        assert!(observed.body.is_none());
+        if cell.1 {
+            assert!(observed.init.is_none());
+            observed.init = Some((*cell, count_root));
+        } else {
+            observed.body = Some((*cell, count_root));
+        }
+        OBSERVED.set(Some(observed));
         Ok(())
     }
     fn cells(&self) -> u64 {
@@ -240,6 +262,8 @@ impl ActionMessageStorage {
 // Per-harness observations. No concurrent access or nondeterminism in getters.
 type Layout = (Option<bool>, Option<bool>);
 thread_local! {
+    static PARTS: Cell<(Option<Part>, Option<Part>)> = const { Cell::new((None, None)) };
+    static OBSERVED: Cell<Option<Observation>> = const { Cell::new(None) };
     static LAYOUTS: Cell<Option<(bool, bool, Layout)>> = const { Cell::new(None) };
     static ENCODED: Cell<u8> = const { Cell::new(0) };
     static BUDGET: Cell<Option<u64>> = const { Cell::new(None) };
@@ -256,8 +280,40 @@ fn budget(p: &Prices, r: &Request) -> u64 {
     BUDGET.set(Some(count));
     count
 }
+// Rank every read, including attempts that stop before encoding.
+fn check_traversal(seen: &Seen) {
+    let obs = OBSERVED.take().unwrap();
+    let (init, body) = PARTS.get();
+    let (_, _, params) = LAYOUTS.get().unwrap();
+    let rank = TRIES.get();
+    // Only a failed encode can advance to the next admissible layout.
+    // Check the previous read before replacing LAST.
+    if rank != 0 {
+        assert!(matches!(LAST.get(), Some(Reading::ToPack(_))));
+        assert!(ENCODED.get() == rank);
+        assert!(ROOT.get().is_none());
+    }
+    let (b, i) = if rank == 0 {
+        (params.0.unwrap_or(false), params.1.unwrap_or(false))
+    } else {
+        let inline_body = body.is_none_or(|cell| cell.0 < 2);
+        let inline_init = init.is_none_or(|cell| cell.0 < 2);
+        let index = rank - 1;
+        let width = if inline_body { 2 } else { 1 };
+        let height = if inline_init { 2 } else { 1 };
+        assert!(index < width * height);
+        (!inline_body || index % width != 0, !inline_init || index / width != 0)
+    };
+    assert!(obs.init == init.map(|part| (part, i)));
+    assert!(obs.body == body.map(|part| (part, b)));
+    assert!(seen.cells == obs.raw.cells);
+    assert!(seen.bits == obs.raw.bits);
+    assert!(seen.depth == obs.raw.depth);
+}
+
 fn read(p: &Prices, r: &Request, l: &Limits, allowed: u64, seen: &Seen) -> Option<Reading> {
     assert!(BUDGET.get() == Some(allowed));
+    check_traversal(seen);
     let (q, order) = QUOTE.get().unwrap();
     assert!(p.lump == q.lump && p.bit == q.bit && p.cell == q.cell && p.first_frac == q.first_frac);
     assert!(
@@ -292,9 +348,9 @@ fn read(p: &Prices, r: &Request, l: &Limits, allowed: u64, seen: &Seen) -> Optio
 fn coin() -> Coins {
     Coins(any::<u128>() >> 8)
 }
-fn part() -> Option<Part> {
+fn part(is_init: bool) -> Option<Part> {
     if any() {
-        Some(Part(any()))
+        Some(Part(any(), is_init))
     } else {
         None
     }
@@ -324,8 +380,8 @@ fn publish() {
         header: Header { value: CurrencyCollection::from_coins(coin()), fwd_fee: coin() },
         src: any(),
         dst: any(),
-        body: part(),
-        init: part(),
+        body: part(false),
+        init: part(true),
         params: (param(), param()),
     };
     let p = if original.src == -1 || original.dst == -1 { cfg.master } else { cfg.base };
@@ -338,6 +394,7 @@ fn publish() {
     );
     let body = original.body.is_none_or(|x| x.0 < 2);
     let init = original.init.is_none_or(|x| x.0 < 2);
+    PARTS.set((original.init, original.body));
     LAYOUTS.set(Some((body, init, original.params)));
     let count = 1 + (1 + u8::from(body)) * (1 + u8::from(init));
     let funds = CurrencyCollection::from_coins(coin());
@@ -364,6 +421,7 @@ fn publish() {
             && l.all_bits == cfg.max_total_msg_bits as u64
             && l.all_cells == cfg.max_total_msg_cells as u64
     );
+    assert!(OBSERVED.get().is_none());
     let tries = TRIES.get();
     assert!((1..=count).contains(&tries));
     let mut expected = start;
@@ -373,6 +431,7 @@ fn publish() {
     let limit = 1u128 << 120;
     // Compute the expected public fields independently from the final
     // reader observation. Nothing changes until all conversions succeed.
+    let mut projected = None;
     let outcome = (|| {
         let (why, fine) = match LAST.get()? {
             Reading::Refused { why, fine } => (why, fine),
@@ -403,6 +462,17 @@ fn publish() {
                     }
                     reserve = Coins(a.reserve);
                     remaining.coins.0 -= a.debit;
+                    // action_tail quantifies the debit, collected fee and rollback
+                    // reserve. Erase fields unused by this single-action caller.
+                    projected = Some(settlement::End::Sent(Amounts {
+                        debit: a.debit,
+                        mine: a.mine,
+                        reserve: a.reserve,
+                        net: 0,
+                        rest: 0,
+                        bits: 0,
+                        cells: 0,
+                    }));
                     return Some(Ok(CurrencyCollection::from_coins(Coins(a.debit))));
                 }
                 (Reason::TooMuch, a.reserve)
@@ -411,15 +481,35 @@ fn publish() {
         if fine > funds.coins.0 {
             return None;
         }
+        projected = Some(settlement::End::Refused { why, fine });
         expected.action_fine = Coins(fine);
         remaining.coins.0 -= fine;
         Some(Err(if mode >= 2 { 1 } else { why as i32 }))
     })();
     assert!(result == outcome);
+    assert!(projected.is_some() == result.is_some());
+    if let Some(end) = projected {
+        outer::check_projection(mode, funds.coins.0, end, result.unwrap(), phase, balance, held);
+    }
     assert!(phase == expected);
     assert!(msg == sent);
     assert!(held == reserve);
     assert!(balance == remaining);
+    kani::cover!(
+        tries == 2
+            && !body
+            && init
+            && original.init.is_some()
+            && matches!(LAST.get(), Some(Reading::Refused { .. })),
+        "mixed retry refuses before packing"
+    );
+    kani::cover!(
+        tries == 5
+            && original.init.is_some()
+            && original.body.is_some()
+            && matches!(result, Some(Ok(_))),
+        "both parts on final retry"
+    );
     kani::cover!(tries == 5 && matches!(result, Some(Ok(_))), "last layout sent");
     kani::cover!(matches!(result, Some(Err(1))), "skip");
     kani::cover!(matches!(result, Some(Err(47))), "total exceeded");
@@ -450,8 +540,8 @@ fn abstain() {
         },
         src: any(),
         dst: any(),
-        body: part(),
-        init: part(),
+        body: part(false),
+        init: part(true),
         params: (param(), param()),
     };
     let p = if original.src == -1 || original.dst == -1 { cfg.master } else { cfg.base };
@@ -497,4 +587,6 @@ fn abstain() {
     assert!(phase == start && msg == original && balance == funds && held == reserve);
     kani::cover!(mode == 0 && !special && !extra && start.skipped_actions < 0, "negative counter");
 }
+mod decoder;
+mod entry;
 mod outer;

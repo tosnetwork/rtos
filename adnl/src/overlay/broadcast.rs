@@ -1340,6 +1340,9 @@ trait FecProtocol<T: FecBroadcastParsed + Send + 'static>: BroadcastProtocol<T> 
             }
             // Other parts wait while the placeholder is there, so it must not
             // outlive a creation that fails in any way.
+            // They wait by yielding, with no bound, so nothing between the insertion
+            // of the placeholder above and its replacement by the transfer below may
+            // await: every waiting part would keep a worker busy for that long.
             let placeholder = TransferPlaceholder { overlay: ctx.overlay, bcast_id };
             // A new broadcast needs a decoder, charged to its source. Only the part
             // that creates it charges, or parts that come at once would use up the

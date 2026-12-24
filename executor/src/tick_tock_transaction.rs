@@ -163,6 +163,7 @@ impl TransactionExecutor for TickTockTransactionExecutor {
                         new_data,
                         &account_address,
                         is_special,
+                        true,
                     ) {
                         Ok(ActionPhaseResult { phase, messages, .. }) => {
                             out_msgs = messages;
