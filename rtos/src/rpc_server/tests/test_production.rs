@@ -267,18 +267,22 @@ fn augmented_encoding_is_checked_before_refusal() -> Result<()> {
 
 #[test]
 fn zero_validator_id_is_invalid() -> Result<()> {
-    let descriptor = ValidatorDescr::with_pq_params(
-        UInt256::default(),
-        rtos_block::PqConsensusKey {
-            algorithm_id: 1,
-            key_id: [3; 32].into(),
-            public_key: vec![4; 32],
-        },
-        1,
-        [5; 32].into(),
+    let public_key = vec![4; rtos_block::MLDSA44_PUBLIC_KEY_BYTES];
+    let algorithm_id = rtos_block::MLDSA44_ALGORITHM_ID;
+    let key = rtos_block::PqConsensusKey {
+        algorithm_id,
+        key_id: rtos_block::derive_consensus_key_id(algorithm_id, &public_key),
+        public_key,
+    };
+    let config = |validator_id| -> Result<ConfigParams> {
+        let member = ValidatorDescr::with_pq_params(validator_id, key.clone(), 1, [5; 32].into());
+        cfg_with_raw_set(raw_set(1, Some(member.serialize()?))?)
+    };
+    assert_eq!(read_members(&config([6; 32].into())?)?.len(), 1);
+    assert_eq!(
+        kind(read_members(&config(UInt256::default())?).map_err(state_error)),
+        ("STATE_INVALID", -32603, false),
     );
-    let config = cfg_with_raw_set(raw_set(1, Some(descriptor.serialize()?))?)?;
-    assert_eq!(kind(read_members(&config).map_err(state_error)), ("STATE_INVALID", -32603, false));
     Ok(())
 }
 
@@ -383,6 +387,28 @@ fn fixed_history_and_typed_failures() -> Result<()> {
         ("UPSTREAM_UNAVAILABLE", -32603, true)
     );
     Ok(())
+}
+
+#[test]
+fn storage_failures_keep_their_operator_reasons() {
+    struct Fault(fn(&BlockIdExt) -> rtos_block::Error);
+
+    #[async_trait::async_trait]
+    impl EngineOperations for Fault {
+        fn pin_operator_state(&self, id: &BlockIdExt) -> Result<PinnedStateRoot> {
+            Err(self.0(id))
+        }
+    }
+
+    let block = id(9, 9);
+    let gc = Fault(|id| StorageError::StateIsAllowedToGc(id.clone()).into());
+    let bad_index = Fault(|_| InvalidBoundedState("index identity").into());
+    let io = Fault(|_| rtos_block::error!("storage failure"));
+    let missing = Fault(|id| StorageError::KeyNotFound("state", id.to_string()).into());
+    assert_eq!(kind(read_state(&gc, &block, false)), ("BLOCK_UNAVAILABLE", -32004, false));
+    assert_eq!(kind(read_state(&bad_index, &block, false)), ("BLOCK_ID_MISMATCH", -32009, false));
+    assert_eq!(kind(read_state(&io, &block, false)), ("INTERNAL_ERROR", -32603, false));
+    assert_eq!(kind(read_state(&missing, &block, true)), ("UPSTREAM_UNAVAILABLE", -32603, true));
 }
 
 #[test]
