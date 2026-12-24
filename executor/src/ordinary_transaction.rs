@@ -404,6 +404,11 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
         };
         let mut out_msgs = vec![];
         let need_bounce;
+        // What is left of a value never goes below zero, so a fine above it is noted.
+        // From version 14 a failed action phase is fined from the value before its
+        // actions; earlier versions keep what the actions had left of it.
+        let value_before_actions = msg_balance.coins;
+        let mut fine_above_value = false;
         description.compute_ph = compute_ph;
         description.action = match &description.compute_ph {
             TrComputePhase::Vm(phase) => {
@@ -426,6 +431,8 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
                     ) {
                         Ok(ActionPhaseResult { phase, messages, bounce }) => {
                             need_bounce = bounce;
+                            fine_above_value = self.config.block_version() >= 14
+                                && phase.action_fine > value_before_actions;
                             out_msgs = messages;
                             Some(phase)
                         }
@@ -484,6 +491,7 @@ impl TransactionExecutor for OrdinaryTransactionExecutor {
             log::debug!(target: "executor", "bounce_phase");
             description.bounce = match self.bounce_phase(
                 msg_balance.clone(),
+                fine_above_value,
                 &mut acc_balance,
                 &description.compute_ph,
                 description.action.as_ref(),

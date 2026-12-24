@@ -1223,6 +1223,7 @@ pub trait TransactionExecutor {
     fn bounce_phase(
         &self,
         mut remaining_msg_balance: CurrencyCollection,
+        fine_above_value: bool,
         acc_balance: &mut CurrencyCollection,
         compute_phase: &TrComputePhase,
         action_phase: Option<&TrActionPhase>,
@@ -1333,7 +1334,9 @@ pub trait TransactionExecutor {
         let fwd_fees = fwd_full_fees - fwd_mine_fees;
 
         let compute_phase_fees = compute_phase.gas_fees();
-        if remaining_msg_balance.coins < fwd_full_fees + compute_phase_fees {
+        // A value that did not cover the fine pays for no bounce, not even for a
+        // free one: putting the old balance back would undo a fine already collected.
+        if fine_above_value || remaining_msg_balance.coins < fwd_full_fees + compute_phase_fees {
             log::debug!(
                 target: "executor",
                 "bounce phase - not enough value {} to get compute fee \

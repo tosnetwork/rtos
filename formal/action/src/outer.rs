@@ -63,7 +63,7 @@ impl Account {
     fn set_code(&mut self, _: ()) {}
     fn set_data(&mut self, _: ()) {}
 }
-fn check_changed_state_limits(ok: bool, _: &mut Account, _: &mut Account, _: i32) -> Result<bool> {
+fn check_changed_state_limits(ok: bool, _: &mut Account, _: &Account, _: i32) -> Result<bool> {
     Ok(ok)
 }
 struct Transaction(u128);
