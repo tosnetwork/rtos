@@ -135,6 +135,7 @@ enum AccountStatus {
 struct Account {
     active: bool,
     due: Option<Coins>,
+    paid_at: Option<u32>,
     normalized: bool,
     frozen: bool,
     deleted: bool,
@@ -148,6 +149,9 @@ struct Account {
 impl Account {
     fn last_paid(&self) -> u32 {
         0
+    }
+    fn set_last_paid(&mut self, time: u32) {
+        self.paid_at = Some(time)
     }
     fn storage_info(&self) -> Option<&()> {
         Some(&())
@@ -327,8 +331,50 @@ impl TrBouncePhase {
 struct Message {
     value: CurrencyCollection,
     fwd_fee: Coins,
+    master: bool,
+}
+/// What was counted of an external message.
+struct Counted;
+const COUNTED: (u64, u64) = (3, 5);
+impl Counted {
+    fn cells(&self) -> u64 {
+        COUNTED.0
+    }
+    fn bits(&self) -> u64 {
+        COUNTED.1
+    }
+    fn repr_hash(&self) -> &'static u8 {
+        &7
+    }
+    fn bit_length(&self) -> usize {
+        11
+    }
+}
+/// A price before it is known to fit an amount, which here it always does.
+struct Price(Coins);
+impl TryFrom<Price> for Coins {
+    type Error = ();
+    fn try_from(price: Price) -> Result<Self> {
+        Ok(price.0)
+    }
+}
+struct Params {
+    block_unixtime: u32,
+}
+mod rtos_vm {
+    pub(super) mod smart_contract_info {
+        pub(in super::super) struct IncomingStorageStats {
+            pub(in super::super) hash: u8,
+            pub(in super::super) cells: u64,
+            pub(in super::super) bits: u64,
+        }
+    }
 }
 impl Message {
+    /// An external message comes to the chain of its account.
+    fn is_masterchain(&self) -> bool {
+        self.master
+    }
     fn int_header_mut(&mut self) -> Option<&mut Self> {
         Some(self)
     }
@@ -390,17 +436,30 @@ struct Config {
     extras_left: bool,
     new_code: bool,
     out_msgs: u8,
+    /// An external message is paid for by the account, which can still refuse it.
+    external: bool,
+    accepted: bool,
+    import_fee: Coins,
+    special: bool,
 }
 impl Config {
     fn block_version(&self) -> i32 {
         VERSION
     }
     fn calc_storage_fees(&self, _: &(), masterchain: bool, _: u32) -> Result<Coins> {
-        assert!(masterchain == self.masterchain);
+        assert!(masterchain == self.masterchain && !self.special);
         Ok(self.accrued)
     }
     fn get_gas_config(&self, masterchain: bool) -> &Limits {
         &self.limits[usize::from(masterchain)]
+    }
+    fn get_fwd_prices(&self, masterchain: bool) -> &Self {
+        assert!(masterchain == self.masterchain);
+        self
+    }
+    fn calc_fwd_fee(&self, bits: u64, cells: u64) -> Price {
+        assert!((cells, bits) == COUNTED);
+        Price(self.import_fee)
     }
     /// `fees.rs` has the proof of the price and of its first part.
     fn mine_fee_checked(&self, fee: &Coins) -> Result<Coins> {
@@ -417,16 +476,19 @@ impl Node {
     }
     /// The compute phase takes its fee from the balance and refuses to run
     /// for more than there is.
-    fn compute(&self, balance: &mut CurrencyCollection) -> TrComputePhase {
+    fn compute(&self, balance: &mut CurrencyCollection) -> Result<TrComputePhase> {
         if self.config.outcome == Outcome::Skipped {
-            return TrComputePhase::Skipped(TrComputePhaseSkipped { reason: () });
+            return Ok(TrComputePhase::Skipped(TrComputePhaseSkipped { reason: () }));
+        }
+        if self.config.external && self.config.outcome == Outcome::Failed && !self.config.accepted {
+            return Err(());
         }
         let gas_fees = self.config.gas;
         kani::assume(balance.coins.sub_checked(&gas_fees));
-        TrComputePhase::Vm(TrComputePhaseVm {
+        Ok(TrComputePhase::Vm(TrComputePhaseVm {
             success: self.config.outcome != Outcome::Failed,
             gas_fees,
-        })
+        }))
     }
     /// Any action phase from where the node books it: one that fails with any fine, or one with no
     /// action left. The actions may have taken what they liked from the value.
@@ -478,7 +540,7 @@ struct End {
     left_of_value: Coins,
     fees: Coins,
     storage: TrStoragePhase,
-    credit: Coins,
+    credit: Option<Coins>,
     bounce: Option<TrBouncePhase>,
     action: Option<TrActionPhase>,
     sent: Messages,
@@ -491,9 +553,26 @@ fn coins() -> Coins {
     Coins(value)
 }
 
-/// One message, sent with or without a wish to have it back.
-fn follows_the_rules(outcome: Outcome, bounce: bool) {
-    let (balance, value) = (coins(), coins());
+/// Where a message comes from, and to which account.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Internal,
+    External,
+    Special,
+}
+
+fn follows_the_rules(outcome: Outcome, bounce: bool, kind: Kind) {
+    let [first, second, third] = holds_the_rules(outcome, bounce, kind);
+    kani::cover!(first, "the hard case is among them");
+    kani::cover!(second, "a contract is frozen, or a special one is not");
+    kani::cover!(third, "an account is deleted, or a special one is not");
+}
+
+/// One message, sent with or without a wish to have it back. Returns what the case has reached.
+fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 3] {
+    let external = kind == Kind::External;
+    let special = kind == Kind::Special || (external && any());
+    let (balance, value) = (coins(), if external { Coins(0) } else { coins() });
     // More money than an amount can hold does not exist.
     kani::assume(balance.0 + value.0 < 1 << 120);
     let accrued = coins();
@@ -524,20 +603,29 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
             extras_left: any(),
             new_code: any(),
             out_msgs: any(),
+            external,
+            accepted: any(),
+            import_fee: coins(),
+            special,
         },
     };
     let (active, extras) = (any(), any());
     let mut account = Account { active, due, ..Default::default() };
 
     // The rules, in the order of `Transfer.Printed.receiving`.
-    let rent = accrued.0 + owed_before;
-    let has = if bounce { balance.0 } else { rules::sum(balance.0, value.0) };
+    let rent = if special { owed_before } else { accrued.0 + owed_before };
+    let import = if external && !special { node.config.import_fee.0 } else { 0 };
+    let pays = balance.0 >= import;
+    // Of a message that is not paid for there is nothing to say further on.
+    let before = if pays { rules::left(balance.0, import) } else { 0 };
+    let has = if bounce { before } else { rules::sum(before, value.0) };
     let paid = rules::lesser(rent, has);
     let owed = rules::left(rent, paid);
     let limits = &node.config.limits[usize::from(node.config.masterchain)];
-    let freezes = active && rules::freezes(owed, limits.freeze_due_limit.into()) == 1;
-    let deletes =
+    let over_freeze = active && rules::freezes(owed, limits.freeze_due_limit.into()) == 1;
+    let over_delete =
         !active && rules::deletes(u128::from(extras), owed, limits.delete_due_limit.into()) == 1;
+    let (freezes, deletes) = (!special && over_freeze, !special && over_delete);
     let funds = match bounce {
         true => rules::sum(rules::left(has, paid), value.0),
         false => rules::left(has, paid),
@@ -554,7 +642,15 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
     kani::assume(!done || !node.config.delete_req || kept == 0);
     let gone = done && node.config.delete_req;
 
-    let end = node.receive(bounce, balance, extras, value, &mut account).unwrap();
+    let end = node.receive(bounce, balance, extras, value, &mut account);
+    // An external message that is not paid for or not accepted makes no transaction.
+    let accepted =
+        outcome != Outcome::Skipped && (outcome != Outcome::Failed || node.config.accepted);
+    let taken_in = !external || (pays && accepted);
+    assert!(end.is_ok() == taken_in, "whether there is a transaction");
+    let Ok(end) = end else {
+        return [!pays, pays && over_freeze, pays && over_delete];
+    };
 
     let gas = if outcome == Outcome::Skipped { 0 } else { node.config.gas.0 };
     let fine = match outcome {
@@ -596,13 +692,16 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
     assert!(end.changed == (freezes || deletes));
     assert!(end.destroyed == (deletes || gone));
     assert!(end.extras == if done { node.config.extras_left } else { extras });
-    assert!(account.due.map_or(0, |due| due.0) == owed);
-    assert!(end.credit == value);
+    // What a special account cannot pay stays as it was; the transaction tells the rest of it.
+    let owes = if special && owed > 0 { owed_before } else { owed };
+    assert!(account.due.map_or(0, |due| due.0) == owes, "what the account owes");
+    assert!(account.paid_at == Some(u32::from(!special)), "when it paid");
+    assert!(end.credit == (!external).then_some(value));
     assert!(end.funded.0 == funds);
     assert!(end.left_of_value.0 == if bounce { value.0 } else { rules::lesser(value.0, funds) });
 
     let mut balance_after = rules::left(funds, spent);
-    let mut fees = paid + spent;
+    let mut fees = import + paid + spent;
     if goes_back {
         let back = rules::left(value.0, spent);
         // The theorem `bounced_restores`: what is left when the message is
@@ -630,39 +729,49 @@ fn follows_the_rules(outcome: Outcome, bounce: bool) {
     assert!(end.balance.0 == balance_after);
     assert!(end.fees.0 == fees);
     let interesting = match (bounce, outcome) {
+        (false, _) if external => import > 0 && owed > 0,
         (false, _) => value.0 > funds,
         (true, Outcome::Fined(true)) => price.0 == 0 && gas == 0 && fine > value.0,
         (true, Outcome::Fined(false)) => fine > 0,
         (true, Outcome::Succeeded) => away > 0 && action_fees > 0 && node.config.reserved.0 > 0,
         (true, _) => goes_back && owed > 0,
     };
-    kani::cover!(interesting, "the hard case is among them");
-    kani::cover!(freezes && value.0 > 0, "a contract is frozen");
-    kani::cover!(deletes && value.0 > 0, "an account is deleted");
+    let some = external || value.0 > 0;
+    [interesting, over_freeze && some, over_delete && some]
 }
 
 macro_rules! proofs {
-    ($($name:ident: $outcome:expr, $bounce:expr;)*) => {
+    ($($name:ident: $outcome:expr, $bounce:expr, $kind:ident;)*) => {
         $(
             #[kani::proof]
             #[kani::solver(cadical)]
             fn $name() {
-                follows_the_rules($outcome, $bounce)
+                follows_the_rules($outcome, $bounce, Kind::$kind)
             }
         )*
     };
 }
 proofs! {
-    no_contract_and_a_bounce: Outcome::Skipped, true;
-    no_contract_and_no_bounce: Outcome::Skipped, false;
-    a_failure_and_a_bounce: Outcome::Failed, true;
-    a_failure_and_no_bounce: Outcome::Failed, false;
-    a_fine_and_a_bounce: Outcome::Fined(true), true;
-    a_fine_and_no_bounce: Outcome::Fined(true), false;
-    a_fine_that_keeps_a_message_to_bounce: Outcome::Fined(false), true;
-    a_fine_that_keeps_the_message: Outcome::Fined(false), false;
-    a_state_too_large_and_a_bounce: Outcome::Outgrown, true;
-    a_state_too_large_and_no_bounce: Outcome::Outgrown, false;
-    a_success_that_could_bounce: Outcome::Succeeded, true;
-    a_success_that_could_not: Outcome::Succeeded, false;
+    no_contract_and_a_bounce: Outcome::Skipped, true, Internal;
+    no_contract_and_no_bounce: Outcome::Skipped, false, Internal;
+    a_failure_and_a_bounce: Outcome::Failed, true, Internal;
+    a_failure_and_no_bounce: Outcome::Failed, false, Internal;
+    a_fine_and_a_bounce: Outcome::Fined(true), true, Internal;
+    a_fine_and_no_bounce: Outcome::Fined(true), false, Internal;
+    a_fine_that_keeps_a_message_to_bounce: Outcome::Fined(false), true, Internal;
+    a_fine_that_keeps_the_message: Outcome::Fined(false), false, Internal;
+    a_state_too_large_and_a_bounce: Outcome::Outgrown, true, Internal;
+    a_state_too_large_and_no_bounce: Outcome::Outgrown, false, Internal;
+    a_success_that_could_bounce: Outcome::Succeeded, true, Internal;
+    a_success_that_could_not: Outcome::Succeeded, false, Internal;
+    nothing_to_run_from_outside: Outcome::Skipped, false, External;
+    nothing_to_run_at_a_special_account: Outcome::Skipped, any(), Special;
+    a_failure_from_outside: Outcome::Failed, false, External;
+    a_failure_at_a_special_account: Outcome::Failed, any(), Special;
+    a_fine_from_outside: Outcome::Fined(any()), false, External;
+    a_fine_at_a_special_account: Outcome::Fined(any()), any(), Special;
+    a_state_too_large_from_outside: Outcome::Outgrown, false, External;
+    a_state_too_large_at_a_special_account: Outcome::Outgrown, any(), Special;
+    a_success_from_outside: Outcome::Succeeded, false, External;
+    a_success_at_a_special_account: Outcome::Succeeded, any(), Special;
 }

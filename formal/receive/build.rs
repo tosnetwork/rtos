@@ -173,7 +173,13 @@ fn main() {
     let first = part(
         &ordinary,
         "        if description.credit_first && !is_ext_msg {",
-        "        let last_paid = if !is_special",
+        "        let config_params = self.config.raw_config().clone();",
+    );
+    // An external message from where it is counted and within its limits.
+    let import = part(
+        &ordinary,
+        "            if !is_special {\n                incoming_storage_stats = ",
+        "        if let Some(burning_cfg) = self.config.burning_config() {",
     );
     let second = part(
         &ordinary,
@@ -189,7 +195,7 @@ fn main() {
     let (after, heads) = after.split_once("// ACTIONS\n").unwrap();
     let (done_head, bounce_head) = heads.split_once("// BOUNCE\n").unwrap();
     let node = format!(
-        "{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}{first}{compute}{second}{after}\
+        "{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}        if is_ext_msg {{\n{import}{first}{compute}{second}{after}\
          {done_head}{done}{bounce_head}{bounce}}}\n"
     );
 
