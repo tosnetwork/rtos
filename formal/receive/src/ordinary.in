@@ -1,6 +1,6 @@
     /// `execute_with_params` of an ordinary transaction, from the credit and
     /// storage phases to the bounce. The compute phase is any charge for gas.
-    fn receive(&self, bounce: bool, balance: Coins, value: Coins, account: &mut Account) -> Result<End> {
+    fn receive(&self, bounce: bool, balance: Coins, extras: bool, value: Coins, account: &mut Account) -> Result<End> {
         let is_ext_msg = false;
         let is_masterchain = false;
         let is_special = false;
@@ -8,14 +8,14 @@
         let in_msg = Message::default();
         let account_address = ();
         let mut msg_balance = CurrencyCollection::from(value);
-        let mut acc_balance = CurrencyCollection::from(balance);
+        let mut acc_balance = CurrencyCollection { coins: balance, other: Extras(extras) };
         let mut original_acc_balance = acc_balance.clone();
         let mut tr = Transaction::default();
         let mut description = Description { credit_first: !bounce, ..Default::default() };
 // FIRST
         let funded = acc_balance.coins;
         let left_of_value = msg_balance.coins;
-        let _ = (storage_fees_collected, was_deleted_or_frozen);
+        let _ = storage_fees_collected;
         let actions: Option<()> = None;
         let new_data: Option<()> = None;
         let compute_ph = self.compute(&mut acc_balance);
@@ -24,6 +24,8 @@
 // SECOND
         Ok(End {
             balance: acc_balance.coins,
+            extras: !acc_balance.other.is_empty(),
+            changed: was_deleted_or_frozen,
             funded,
             left_of_value,
             fees: tr.total_fees.coins,
