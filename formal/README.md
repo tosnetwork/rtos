@@ -368,6 +368,47 @@ and successful publication at length 15. Neither the single action
 nor this decoder model covers multi-action rollback, native byte parsing
 or the legacy send fallback.
 
+### Two consecutive internal sends
+
+Run `cargo kani -Z stubbing --harness outer::pair::paired_sends` from
+`formal/action`. The proof uses the same extracted v17 preprocessing,
+dispatch, decoding, result handling and finalizer as the single-send
+harness. The model supplies two ordered slices and checks both successful
+and failed publication. Both pass structural checks and have empty
+flags and fee payloads. The first mode is 0. The second is 1 or 3, so
+the handler can detect a reversed call. It can fail during message
+construction or be admitted, refused with 37 or skipped on refusal.
+
+The handler contract gives the first call a successful effect and
+records the projected running balance, fees, fines and deferred reserve.
+The next handler must observe those values. Each effect uses the
+production settlement functions. The returned tokens are distinct.
+The independent final assertions require the right message order and
+length, created and skipped counts, result index, code, balance, fees,
+inbound remainder, account marker and bounce flag. A later failure
+discards both outputs while retaining the attempted creation count.
+The combined rollback charge includes earlier deferred fines and is
+capped at the original balance. A failed limit check after either
+success or refusal returns 50.
+
+Amounts are unsigned 120-bit inputs. The sum of the first
+debit and second debit or fine may not exceed the initial balance.
+The first fee plus the second fee or immediate fine, and the total
+of immediate and deferred fines before capping, must each fit in Coins
+(less than 2^120). This excludes overflow of the projected accumulators.
+These are projected effects, so fee and reserve values need not describe
+a realizable message. The proof does not derive their prices or verify
+the fallback implementation. Address parsing, construction outcomes,
+cell operations and state-limit checks retain the single-send model
+boundaries. The input starts at the ordered action array and excludes
+list traversal, concurrency, persistent storage and longer lists.
+
+The loop unwind bound is five. Ten cover properties include two
+publications, an ignored error with insufficient inbound remainder,
+a rollback strictly exceeding a positive balance before capping,
+a second decode failure, a state-limit failure with
+two reserves, other combinations of failures and zero or exact balances.
+
 ### Internal send validation up to dispatch
 
 Run `cargo kani -Z stubbing --harness validation_entry` in formal/action.
@@ -397,8 +438,7 @@ messages and the implementation of the fallback path.
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
 requires six decoder edits, seven validation edits, six preprocessing
 edits, five decode failure edits, two decoder adapter edits, six caller edits,
-five traversal edits
-and three edits to
+five paired-send edits, five traversal edits and three edits to
 the handler contract to fail at specific assertions. Traversal edits
 retry after a refusal, exchange the two root flags one at a time, replace cells with bits or
 zero the observed depth. Decoder edits change
@@ -410,8 +450,9 @@ force bounce or clear the account balance. Adapter edits force an
 internal envelope or a zero fee length. Caller edits drop mode bit 2,
 exchange the balances, invert the
 special flag, publish the old message, count a skip twice or lose the
-deferred fine. Contract edits lose the rollback reserve, drop the
+deferred fine. Paired-send edits truncate the list, reverse the outputs,
+reset the running balance, lose the second index or drop the rollback
+reserve on a state-limit failure. Contract edits lose the rollback reserve, drop the
 collected fee or retain the old message token. The restored proofs must
 recover eight decoder, six validation, seven preprocessing, four decode
-completion, five caller
-and nine publication witnesses.
+completion, five caller, ten paired-send and nine publication witnesses.

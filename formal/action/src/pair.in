@@ -1,0 +1,40 @@
+// Two-action contract. Check the caller passes the previous provisional
+// state, then use the production settlement rule for the current effect.
+    let index = config.calls.get();
+    assert!(index < 2);
+    assert!(mode == if index == 0 { 0 } else { config.second_mode });
+    assert!(*msg == 41 && !is_special && !*account_deleted);
+    assert!(*compute_phase_fees == config.compute_fee && *my_addr == config.owner);
+    assert!(msg_balance.coins == config.incoming && *reserved_value == 0);
+    assert!(phase.valid && phase.result_arg == Some(index as i32));
+    assert!(phase.msgs_created == index as i16 && phase.skipped_actions == 0);
+    let book = Book {
+        balance: acc_balance.coins,
+        fines: phase.action_fine,
+        collected: phase.fees,
+        reserve: *fail_action_fine,
+        ..Default::default()
+    };
+    assert!(book == config.expected.get());
+    config.calls.set(index + 1);
+    let end = &config.effects[index];
+    let ignored = mode & 2 != 0;
+    let next = finish(&book, ignored, end).unwrap();
+    config.expected.set(Book {
+        forwarding: 0,
+        skipped: 0,
+        ..next
+    });
+    phase.action_fine = next.fines;
+    phase.fees = next.collected;
+    acc_balance.coins = next.balance;
+    *fail_action_fine = next.reserve;
+    match answer(end, ignored) {
+        Answer::Sent => {
+            *msg = 42 + index as u8;
+            Ok(CurrencyCollection { coins: book.balance - next.balance })
+        }
+        Answer::Skipped => Err(RESULT_CODE_SKIPPED),
+        Answer::Failed(why) => Err(why as i32),
+    }
+}

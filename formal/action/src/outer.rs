@@ -420,3 +420,5 @@ fn decode_completion() {
     kani::cover!(reject_cell && !limits_ok && mode == 0);
     kani::cover!(delivered && fee_len == 15);
 }
+
+mod pair;
