@@ -9,8 +9,12 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use crate::{
-    error::BlockError, fail, messages::Message, types::CurrencyCollection, BuilderData, Cell,
-    Deserializable, IBitstring, Result, Serializable, SliceData, UInt256,
+    error::BlockError,
+    fail,
+    messages::{Message, StateInit},
+    types::{CurrencyCollection, ExtraCurrencyCollection},
+    BuilderData, Cell, CellType, Deserializable, IBitstring, Result, Serializable, SliceData,
+    UInt256,
 };
 use std::collections::LinkedList;
 
@@ -18,6 +22,7 @@ pub const ACTION_SEND_MSG: u32 = 0x0ec3c86d;
 pub const ACTION_SET_CODE: u32 = 0xad4de08e;
 pub const ACTION_RESERVE: u32 = 0x36e6b809;
 pub const ACTION_CHANGE_LIB: u32 = 0x26fa1dd4;
+pub const ACTION_CREATE_ACCOUNT: u32 = 0x4a435241;
 
 #[cfg(test)]
 #[path = "tests/test_out_actions.rs"]
@@ -36,8 +41,11 @@ action_set_code#ad4de08e new_code:^Cell = OutAction;
 ///
 pub type OutActions = LinkedList<OutAction>;
 
+/// The actions of a list, first to last. A list of more than `limit` is not read
+/// further than one action above it, so that what lies deeper has no say.
 pub fn unpack_out_action_slices(
     actions_cell: Cell,
+    limit: usize,
 ) -> std::result::Result<Vec<SliceData>, (u32, crate::Error)> {
     let mut cell = actions_cell;
     let mut slices_rev = Vec::new();
@@ -54,9 +62,144 @@ pub fn unpack_out_action_slices(
         slices_rev.push(slice);
         cell = prev_cell;
         n += 1;
+        if slices_rev.len() > limit {
+            break;
+        }
     }
     slices_rev.reverse();
     Ok(slices_rev)
+}
+
+/// The contents of a cell that a form refers to: only an ordinary cell has any.
+fn load_ordinary(cell: Cell) -> Result<SliceData> {
+    if cell.cell_type() != CellType::Ordinary {
+        fail!("special cell in an action: {:?}", cell.cell_type())
+    }
+    SliceData::load_cell(cell)
+}
+
+/// anycast_info$_ depth:(#<= 30) { depth >= 1 } rewrite_pfx:(bits depth) = Anycast;
+fn skip_maybe_anycast(slice: &mut SliceData) -> Result<()> {
+    if slice.get_next_bit()? {
+        let depth = slice.get_next_int(5)? as usize;
+        if !(1..=30).contains(&depth) {
+            fail!("anycast depth {depth}")
+        }
+        slice.move_by(depth)?;
+    }
+    Ok(())
+}
+
+/// The kinds of address that `skip_address` lets pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AddressKind {
+    Internal,
+    External,
+    Any,
+}
+
+fn skip_address(slice: &mut SliceData, kind: AddressKind) -> Result<()> {
+    let tag = slice.get_next_int(2)?;
+    let allowed = match kind {
+        AddressKind::Internal => tag >= 2,
+        AddressKind::External => tag < 2,
+        AddressKind::Any => true,
+    };
+    if !allowed {
+        fail!("address of the wrong kind")
+    }
+    match tag {
+        // addr_none$00
+        0 => {}
+        // addr_extern$01 len:(## 9) external_address:(bits len)
+        1 => {
+            let len = slice.get_next_int(9)? as usize;
+            slice.move_by(len)?;
+        }
+        // addr_std$10 anycast:(Maybe Anycast) workchain_id:int8 address:bits256
+        2 => {
+            skip_maybe_anycast(slice)?;
+            slice.move_by(8 + 256)?;
+        }
+        // addr_var$11 anycast:(Maybe Anycast) addr_len:(## 9) workchain_id:int32
+        //   address:(bits addr_len)
+        _ => {
+            skip_maybe_anycast(slice)?;
+            let len = slice.get_next_int(9)? as usize;
+            slice.move_by(32 + len)?;
+        }
+    }
+    Ok(())
+}
+
+/// Any address, which is what a message to send may name as its source.
+pub fn skip_source_address(slice: &mut SliceData) -> Result<()> {
+    skip_address(slice, AddressKind::Any)
+}
+
+/// var_uint$_ {n:#} len:(#< n) value:(uint (len * 8)) = VarUInteger n;
+/// With n = 16. The length does not have to be minimal.
+fn skip_var_uint_16(slice: &mut SliceData) -> Result<()> {
+    let len = slice.get_next_int(4)? as usize;
+    slice.move_by(len * 8)
+}
+
+/// A state in a cell of its own takes the whole cell.
+fn check_state_cell(cell: Cell) -> Result<()> {
+    let mut state = load_ordinary(cell)?;
+    StateInit::skip(&mut state)?;
+    if !state.is_empty_cell() {
+        fail!("trailing data after a state in a cell of its own")
+    }
+    Ok(())
+}
+
+/// Checks the form of a message to send, but not the extra currencies in it, and tells
+/// how many cells that takes. The codecs of `Message` are more lenient, and refuse an
+/// external source, which here is well formed and refused only when the action runs.
+///
+/// int_msg_info$0 ihr_disabled:Bool bounce:Bool bounced:Bool src:MsgAddress
+///   dest:MsgAddressInt value:CurrencyCollection extra_flags:(VarUInteger 16)
+///   fwd_fee:Tomis created_lt:uint64 created_at:uint32 = CommonMsgInfoRelaxed;
+/// ext_out_msg_info$11 src:MsgAddress dest:MsgAddressExt
+///   created_lt:uint64 created_at:uint32 = CommonMsgInfoRelaxed;
+/// message$_ {X:Type} info:CommonMsgInfoRelaxed init:(Maybe (Either StateInit ^StateInit))
+///   body:(Either X ^X) = MessageRelaxed X;
+pub fn check_message_to_send(cell: Cell) -> Result<usize> {
+    let mut cells = 1;
+    let mut slice = load_ordinary(cell)?;
+    if !slice.get_next_bit()? {
+        slice.move_by(3)?;
+        skip_source_address(&mut slice)?;
+        skip_address(&mut slice, AddressKind::Internal)?;
+        skip_var_uint_16(&mut slice)?;
+        ExtraCurrencyCollection::skip(&mut slice)?;
+        skip_var_uint_16(&mut slice)?;
+        skip_var_uint_16(&mut slice)?;
+    } else if slice.get_next_bit()? {
+        skip_source_address(&mut slice)?;
+        skip_address(&mut slice, AddressKind::External)?;
+    } else {
+        fail!("inbound external message to send")
+    }
+    slice.move_by(64 + 32)?;
+    if slice.get_next_bit()? {
+        if slice.get_next_bit()? {
+            check_state_cell(slice.checked_drain_reference()?)?;
+            cells += 1;
+        } else {
+            StateInit::skip(&mut slice)?;
+        }
+    }
+    // What follows in the cell is the body, unless that is in a cell of its own.
+    if slice.get_next_bit()? {
+        load_ordinary(slice.checked_drain_reference()?)?;
+        cells += 1;
+        if !slice.is_empty_cell() {
+            fail!("trailing data after a message with its body in a cell of its own")
+        }
+    }
+    Ok(cells)
 }
 
 ///
@@ -86,7 +229,7 @@ impl Serializable for OutActions {
 impl Deserializable for OutActions {
     fn read_from(&mut self, cell: &mut SliceData) -> Result<()> {
         let root = cell.clone().into_cell()?;
-        let action_slices = unpack_out_action_slices(root)
+        let action_slices = unpack_out_action_slices(root, usize::MAX)
             .map_err(|(pos, err)| crate::error!("action list invalid at position {pos}: {err}"))?;
         for mut action_slice in action_slices {
             self.push_back(OutAction::construct_from(&mut action_slice)?);
@@ -239,6 +382,8 @@ impl Serializable for OutAction {
 }
 
 impl Deserializable for OutAction {
+    /// An action to create an account is well formed, see `skip`, but only workchains
+    /// of a custom engine carry it out and there are none here: it is not constructed.
     fn construct_from(slice: &mut SliceData) -> Result<Self> {
         let tag = slice.get_next_u32()?;
         let action = match tag {
@@ -281,7 +426,7 @@ impl Deserializable for OutAction {
             ACTION_SEND_MSG => {
                 let mode = slice.get_next_byte()?;
                 let out_msg_cell = slice.checked_drain_reference()?;
-                if let Err(err) = Message::skip(&mut SliceData::load_cell(out_msg_cell)?) {
+                if let Err(err) = check_message_to_send(out_msg_cell) {
                     fail!(BlockError::OutActionError(err, mode))
                 }
             }
@@ -302,6 +447,15 @@ impl Deserializable for OutAction {
                     }
                 } else if let Err(err) = slice.checked_drain_reference() {
                     fail!(BlockError::OutActionError(err, mode))
+                }
+            }
+            // mode:(## 8) dest_addr:bits256 state_init:^StateInit value:Tomis body:(Maybe ^Cell)
+            ACTION_CREATE_ACCOUNT => {
+                slice.move_by(8 + 256)?;
+                check_state_cell(slice.checked_drain_reference()?)?;
+                skip_var_uint_16(slice)?;
+                if slice.get_next_bit()? {
+                    slice.checked_drain_reference()?;
                 }
             }
             tag => fail!(BlockError::InvalidConstructorTag { t: tag, s: "OutAction".to_string() }),

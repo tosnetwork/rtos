@@ -411,7 +411,8 @@ fn decode_completion() {
     assert!(p.valid && p.success == delivered && !p.no_funds);
     assert!(p.result_arg == if delivered { None } else { Some(0) });
     assert!(p.skipped_actions == 0 && p.msgs_created == (!reject_cell) as i16);
-    assert!(bounce == !limits_ok);
+    // A send that cannot be decoded asks for a bounce by its mode, like any that fails.
+    assert!(bounce == (!limits_ok || (reject_cell && mode & 16 != 0)));
     assert!(tr.0 == 0 && p.action_fine == 0 && p.fees == 0);
     assert!(cash.coins == initial && msg.coins == incoming && acc.0 == delivered as u8);
     assert!(outputs.len() == delivered as usize && (!delivered || outputs[0] == 42));

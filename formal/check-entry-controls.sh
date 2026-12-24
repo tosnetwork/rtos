@@ -314,7 +314,10 @@ preprocessing = [
 
 
 decode_failure = [
-    ("if rest.get_next_bit()? {", "if !rest.get_next_bit()? {",
+    ("bounce = true;\n                            }\n                            err.to_string()",
+     "bounce = false;\n                            }\n                            err.to_string()",
+     "bounce == (!limits_ok || (reject_cell && mode & 16 != 0))"),
+    ("if rest.get_next_bit()? {\n            return", "if !rest.get_next_bit()? {\n            return",
      "cell.pos == cell.msg.expected_pos"),
     ("                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
      "                    RESULT_CODE_SKIPPED\n                }\n            };",
@@ -324,7 +327,7 @@ decode_failure = [
      "p.result_code == expected"),
     ("                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
      "                    bounce = true;\n                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
-     "bounce == !limits_ok"),
+     "bounce == (!limits_ok || (reject_cell && mode & 16 != 0))"),
     ("                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
      "                    acc_balance.coins = 0;\n                    RESULT_CODE_UNSUPPORTED\n                }\n            };",
      "cash.coins == initial && msg.coins == incoming && acc.0 == delivered as u8"),
@@ -374,7 +377,7 @@ decoder = [
     ("Coins::zero().write_to(&mut rebuilt)", "Coins(1).write_to(&mut rebuilt)", "out.fee == 0"),
     ("OutAction::new_send(mode, message)", "OutAction::new_send(mode & !2, message)",
      "sent == mode"),
-    ("BlockError::OutActionError(err, mode)", "BlockError::OutActionError(err, mode & !2)",
+    ("fail!(BlockError::OutActionError(err, mode))", "fail!(BlockError::OutActionError(err, mode & !2))",
      "actual == Err(BlockError::Tagged(mode))"),
 ]
 
@@ -410,6 +413,17 @@ paired = [
     ("phase.action_fine += fail_action_fine;\n            if self.config().block_version() >= 14",
      "phase.action_fine += 0;\n            if self.config().block_version() >= 14",
      "p.action_fine == if committed { immediate } else { rollback }"),
+]
+
+
+layouts = [
+    ("cell.references_count() >= 2", "cell.references_count() >= 1",
+     "obs.init == init.map(|part| (part, i))"),
+    ("layouts.push((body_to_ref, true));", "layouts.push((true, true));",
+     "obs.body == body.map(|part| (part, b))"),
+    ("body_to_ref || msg.body().is_some(), init_to_ref || large_init",
+     "body_to_ref || msg.body().is_some(), init_to_ref",
+     "obs.init == init.map(|part| (part, i))"),
 ]
 
 
@@ -458,6 +472,7 @@ for harness, mutations, count, target in [
     ("outer::action_tail", dispatch, 5, source),
     ("outer::pair::paired_sends", paired, 10, source),
     ("publish", traversal, 9, Path("../../executor/src/plain_send.rs")),
+    ("publish", layouts, 9, source),
     ("publish", projection, 9, Path("src/handler.in")),
 ]:
     original = target.read_text()

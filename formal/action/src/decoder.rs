@@ -219,6 +219,12 @@ impl Coins {
     }
 }
 
+/// Assumed: the source is not an external address and the coins are of no more bytes than
+/// they need, so the cell stays as it is. What a send gives otherwise is compared with the
+/// reference node by whole transactions.
+fn with_refusals_that_decode(cell: SliceData) -> Result<SliceData> {
+    Ok(cell)
+}
 include!(concat!(env!("OUT_DIR"), "/decoder.rs"));
 
 // Execute the same extracted decoder on the caller's symbolic send.

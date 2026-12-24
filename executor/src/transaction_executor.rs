@@ -16,8 +16,8 @@
 use crate::{blockchain_config::BlockchainConfig, error::ExecutorError};
 use rtos_block::{
     error, fail, time_checker, unpack_out_action_slices, AccStatusChange, Account, AccountId,
-    AccountStatus, AddSub, BlockError, BouncedByPhase, Cell, ChildCell, Coins, ComputeSkipReason,
-    CurrencyCollection, Deserializable, ExceptionCode, ExtraCurrencyCollection,
+    AccountStatus, AddSub, BlockError, BouncedByPhase, BuilderData, Cell, ChildCell, Coins,
+    ComputeSkipReason, CurrencyCollection, Deserializable, ExceptionCode, ExtraCurrencyCollection,
     ExtraCurrencyEncoding, GasLimitsPrices, GetRepresentationHash, GlobalCapabilities, HashmapE,
     HashmapFilterResult, IBitstring, Mask, Message, MsgAddressInt, NewBounceBody,
     NewBounceComputePhaseInfo, NewBounceOriginalInfo, OutAction, Result, Serializable, SimpleLib,
@@ -50,7 +50,7 @@ pub const RESULT_CODE_INCORRECT_SRC_ADDRESS: i32 = 35;
 pub const RESULT_CODE_INCORRECT_DST_ADDRESS: i32 = 36;
 pub const RESULT_CODE_NOT_ENOUGH_COINS: i32 = 37;
 pub const RESULT_CODE_NOT_ENOUGH_EXTRA: i32 = 38;
-// pub const RESULT_CODE_CANNOT_PACK: i32 = 39;
+pub const RESULT_CODE_CANNOT_PACK: i32 = 39;
 pub const RESULT_CODE_INVALID_BALANCE: i32 = 40;
 pub const RESULT_CODE_BAD_ACCOUNT_STATE: i32 = 41;
 pub const RESULT_CODE_NON_ZERO_CELL_LEVEL: i32 = 42;
@@ -73,6 +73,71 @@ const RESULT_CODE_LIB_BAD_ACCOUNT_STATE: i32 = 42;
 const RESULT_CODE_LIB_EXCEEDED_LIMITS: i32 = 43;
 const RESULT_CODE_LIB_FORBIDDEN: i32 = 46;
 
+/// Two things in a message to send are well formed and refused only when it runs, and
+/// `Message` cannot hold either: an external source, after the mode, state, value and
+/// flags, and coins of more bytes than they need, after the mode and state. This puts
+/// in their place what is refused at the same point: a variable source of no bits, and
+/// a currency of no amount. The body is not looked at before that point: it is left out,
+/// so that the result fits a cell.
+fn with_refusals_that_decode(cell: Cell) -> Result<Cell> {
+    let mut rest = SliceData::load_cell(cell.clone())?;
+    let internal = !rest.get_next_bit()?;
+    let kind = rest.get_next_int(if internal { 3 } else { 1 })?;
+    let external_source = rest.get_int(2)? == 1;
+    rtos_block::skip_source_address(&mut rest)?;
+    rtos_block::skip_source_address(&mut rest)?;
+    let long_coins = internal && {
+        let mut coins = rest.clone();
+        coins.get_next_int(4)? != 0 && coins.get_next_byte()? == 0
+    };
+    if !external_source && !long_coins {
+        return Ok(cell);
+    }
+    let mut short = BuilderData::new();
+    let refused = |builder: &mut BuilderData| -> Result<()> {
+        // addr_var$11 without anycast, of length 0 in workchain 0
+        builder.append_bits(0b110, 3)?.append_bits(0, 9)?.append_bits(0, 32)?;
+        Ok(())
+    };
+    if internal {
+        short.append_bits(kind as usize, 4)?;
+        refused(&mut short)?;
+        refused(&mut short)?;
+    } else {
+        short.append_bits(0b11, 2)?;
+        refused(&mut short)?;
+        short.append_bits(0, 2)?;
+    }
+    if long_coins {
+        CurrencyCollection::skip(&mut rest)?;
+        let mut nothing = CurrencyCollection::default();
+        nothing.other.set(&0u32, &VarUInteger32::default())?;
+        nothing.write_to(&mut short)?;
+    }
+    let mut middle = rest.clone();
+    if internal {
+        if !long_coins {
+            CurrencyCollection::skip(&mut rest)?;
+        }
+        for _ in 0..2 {
+            let len = rest.get_next_int(4)? as usize;
+            rest.move_by(len * 8)?;
+        }
+    }
+    rest.move_by(64 + 32)?;
+    if rest.get_next_bit()? {
+        if rest.get_next_bit()? {
+            rest.checked_drain_reference()?;
+        } else {
+            StateInit::skip(&mut rest)?;
+        }
+    }
+    middle.shrink_by_remainder(&rest);
+    short.append_builder(&middle.as_builder()?)?;
+    short.append_bit_zero()?;
+    short.into_cell()
+}
+
 // Action validation uses structural currency encodings, while execution ignores
 // user forwarding fees from version 8 onward. Keep this normalization local:
 // shared message codecs and transaction ingress still require canonical values.
@@ -83,7 +148,7 @@ fn decode_action(slice: &mut SliceData, version: i32) -> Result<OutAction> {
     }
     let mode = header.get_next_byte()?;
     let mut decode = || -> Result<Message> {
-        let cell = header.checked_drain_reference()?;
+        let cell = with_refusals_that_decode(header.checked_drain_reference()?)?;
         let original = SliceData::load_cell(cell.clone())?;
         let mut rest = original.clone();
         if rest.get_next_bit()? {
@@ -213,9 +278,9 @@ pub(crate) fn check_account_extra_currencies(account: &Account) -> Result<()> {
 
 /// The value of a send-message action or the currency of a reserve action,
 /// read only to check its extra currencies, with the cells the action schema
-/// check visits before its dictionary (the action cell, and for a send the
-/// message cell; a StateInit in its own cell is visited later and is not
-/// counted). None for other actions and for external outbound messages.
+/// check visits besides its dictionary (the action cell, and for a send those of
+/// the message and of a state or body in its own cell). None for other actions
+/// and for external outbound messages.
 fn action_currency(slice: &SliceData) -> Result<Option<(ExtraCurrencyCollection, usize)>> {
     // The coins are any VarUInteger 16 encoding here (the action schema).
     fn extras_after_coins(slice: &mut SliceData) -> Result<ExtraCurrencyCollection> {
@@ -227,14 +292,16 @@ fn action_currency(slice: &SliceData) -> Result<Option<(ExtraCurrencyCollection,
     match action.get_next_u32()? {
         rtos_block::ACTION_SEND_MSG => {
             action.get_next_byte()?;
-            let mut message = SliceData::load_cell(action.checked_drain_reference()?)?;
+            let cell = action.checked_drain_reference()?;
+            let mut message = SliceData::load_cell(cell.clone())?;
             if message.get_next_bit()? {
                 return Ok(None);
             }
             message.get_next_int(3)?;
-            rtos_block::MsgAddressIntOrNone::skip(&mut message)?;
+            rtos_block::skip_source_address(&mut message)?;
             MsgAddressInt::skip(&mut message)?;
-            Ok(Some((extras_after_coins(&mut message)?, 2)))
+            let visited = 1 + rtos_block::check_message_to_send(cell)?;
+            Ok(Some((extras_after_coins(&mut message)?, visited)))
         }
         rtos_block::ACTION_RESERVE => {
             action.get_next_byte()?;
@@ -841,7 +908,7 @@ pub trait TransactionExecutor {
         let msg_balance_before_actions = msg_remaining_balance.clone();
         let mut bounce = false;
         phase.action_list_hash = actions_cell.repr_hash().clone();
-        let action_slices = match unpack_out_action_slices(actions_cell) {
+        let action_slices = match unpack_out_action_slices(actions_cell, MAX_ACTIONS) {
             Ok(actions) => actions,
             Err((position, err)) => {
                 log::debug!(
@@ -1065,7 +1132,15 @@ pub trait TransactionExecutor {
                 Ok(OutAction::None) => RESULT_CODE_UNKNOWN_OR_INVALID_ACTION,
                 Err(err) => {
                     let msg = match err.downcast_ref() {
-                        Some(BlockError::OutActionError(err, _)) => err.to_string(),
+                        Some(BlockError::OutActionError(err, mode)) => {
+                            // Sends and reserves have the flag at the same place.
+                            if self.config().block_version() >= 4
+                                && mode.bit(SENDMSG_BOUNCE_IF_FAIL)
+                            {
+                                bounce = true;
+                            }
+                            err.to_string()
+                        }
                         _ => err.to_string(),
                     };
                     log::debug!(
@@ -1757,6 +1832,27 @@ mod plain_fields;
 #[path = "plain_send.rs"]
 mod plain_send;
 
+/// Whether the body and the state of a message are in cells of their own, in each layout
+/// that is tried. A message keeps the layout it has when it fits a cell. Otherwise a state
+/// of two references or more moves to a cell of its own, and when that is not enough, or
+/// there is no such state, the body does. Nothing else moves.
+///
+/// The reference makes no transaction at all when the header alone does not fit a cell.
+/// Here that is a message that fits in no layout. It takes a destination of nearly 500
+/// bits, which only a workchain with such addresses would accept, and there is none.
+fn message_layouts(msg: &Message, init: Option<&Cell>) -> Vec<(bool, bool)> {
+    let (body_to_ref, init_to_ref) = msg.serialization_params();
+    let (body_to_ref, init_to_ref) =
+        (body_to_ref.unwrap_or_default(), init_to_ref.unwrap_or_default());
+    let large_init = !init_to_ref && init.is_some_and(|cell| cell.references_count() >= 2);
+    let mut layouts = vec![(body_to_ref, init_to_ref)];
+    if large_init {
+        layouts.push((body_to_ref, true));
+    }
+    layouts.push((body_to_ref || msg.body().is_some(), init_to_ref || large_init));
+    layouts
+}
+
 fn outmsg_action_handler(
     phase: &mut TrActionPhase,
     mut mode: u8,
@@ -1948,46 +2044,11 @@ fn outmsg_action_handler(
     let mut msg_copy = msg.copy_without_extra_currencies().unwrap_or_else(|| msg.clone());
     let mut fine = Coins::zero();
 
-    // force body and init to be serialized in separate cells
-    // according to cpp node
-    let (force_body_to_ref, body) = match msg.body() {
-        None => (false, None),
-        Some(body) => {
-            let b = body.clone().into_cell().unwrap_or_default();
-            (b.references_count() >= 2, Some(b))
-        }
-    };
-    let (force_init_to_ref, init) = match msg.state_init() {
-        None => (false, None),
-        Some(init) => {
-            let b = init.serialize().unwrap_or_default();
-            (b.references_count() >= 2, Some(b))
-        }
-    };
-    // we will try to serialize message with different parameters to find the best one
-    // first variant will None - will try to use custom layout
-    // then we will try to serialize with body_to_ref and init_to_ref different combinations
-    let serialize_params =
-        [None, Some((false, false)), Some((true, false)), Some((false, true)), Some((true, true))];
-    for params in serialize_params {
-        let (body_to_ref, init_to_ref) = match params {
-            None => {
-                let (body_to_ref, init_to_ref) = msg_copy.serialization_params();
-                (body_to_ref.unwrap_or_default(), init_to_ref.unwrap_or_default())
-            }
-            Some((body_to_ref, init_to_ref)) => (
-                if !force_body_to_ref || body_to_ref {
-                    body_to_ref
-                } else {
-                    continue;
-                },
-                if !force_init_to_ref || init_to_ref {
-                    init_to_ref
-                } else {
-                    continue;
-                },
-            ),
-        };
+    let body = msg.body().map(|body| body.clone().into_cell().unwrap_or_default());
+    let init = msg.state_init().map(|init| init.serialize().unwrap_or_default());
+    for (attempt, (body_to_ref, init_to_ref)) in
+        message_layouts(&msg_copy, init.as_ref()).into_iter().enumerate()
+    {
         let mut sstat = ActionMessageStorage::new(max_cells);
         if let Some(init) = &init {
             sstat.append_cell(init, init_to_ref).map_err(|err| {
@@ -2122,6 +2183,14 @@ fn outmsg_action_handler(
             collect_fine();
             return check_skip_invalid(RESULT_CODE_NOT_ENOUGH_COINS);
         }
+        if matches!(acc_balance_copy.sub(&result_value), Ok(false) | Err(_)) {
+            log::warn!(
+                target: "executor",
+                "account balance {} is too small, cannot send {}", acc_balance_copy.coins, result_value.coins
+            );
+            collect_fine();
+            return check_skip_invalid(RESULT_CODE_NOT_ENOUGH_EXTRA);
+        }
         // check if we need to repack message
         let result = msg.serialize_with_params(Some(body_to_ref), Some(init_to_ref));
         let root = match result {
@@ -2139,7 +2208,7 @@ fn outmsg_action_handler(
             collect_fine();
             return check_skip_invalid(RESULT_CODE_TOTAL_MESSAGE_LIMIT);
         }
-        if params.is_some() {
+        if attempt > 0 {
             match root.into_cell().and_then(Deserializable::construct_from_cell) {
                 Ok(msg_repacked) => {
                     *msg = msg_repacked;
@@ -2151,14 +2220,6 @@ fn outmsg_action_handler(
                     return Err(-2);
                 }
             }
-        }
-        if matches!(acc_balance_copy.sub(&result_value), Ok(false) | Err(_)) {
-            log::warn!(
-                target: "executor",
-                "account balance {} is too small, cannot send {}", acc_balance_copy.coins, result_value.coins
-            );
-            collect_fine();
-            return check_skip_invalid(RESULT_CODE_NOT_ENOUGH_EXTRA);
         }
         let limit = limits.max_msg_extra_currencies as usize;
         match acc_balance_copy.other.filter_all_values(VarUInteger32::is_zero, Some(limit)) {
@@ -2225,7 +2286,7 @@ fn outmsg_action_handler(
         }
         phase.action_fine += fine;
     }
-    Err(-2) // cannot repack message - impossible case
+    check_skip_invalid(RESULT_CODE_CANNOT_PACK)
 }
 
 /// Reserves some coins from accout balance.
