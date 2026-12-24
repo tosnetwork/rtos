@@ -683,7 +683,11 @@ fn goes_back(returns_bodies: bool, flags: u64, got: Got) {
         TrComputePhase::Skipped(TrComputePhaseSkipped { reason })
     };
     let action = (got == Got::Acted).then_some(TrActionPhase { result_code });
-    let left = message.int_header().unwrap().value;
+    // A fine or a burn can have taken from the value before it goes back.
+    let came_value = value;
+    let value = amount();
+    kani::assume(value <= came_value);
+    let left = CurrencyCollection { coins: Coins(value), other: Extras(extras) };
     let above: bool = any();
     let mut balance = CurrencyCollection { coins: Coins(value + more), other: left.other };
     let mut tr = Transaction { now: any(), ..Default::default() };
@@ -802,7 +806,10 @@ fn goes_back(returns_bodies: bool, flags: u64, got: Got) {
     assert!(size.counted[counts_extras] == original);
     assert!(size.counted[counts_extras + 1] == Cell::Made(0));
     let mut info = read(made(Cell::Made(0)));
-    assert!(info.next(Piece::Amount(value), width(value)) && info.next(Piece::Extras(extras), 1));
+    assert!(
+        info.next(Piece::Amount(came_value), width(came_value))
+            && info.next(Piece::Extras(extras), 1)
+    );
     assert!(info.next(Piece::Number(came_lt), 64), "the logical time that came");
     assert!(info.next(Piece::Number(came_at.into()), 32) && info.ends(), "the time that came");
     let (phase, code) = match got {

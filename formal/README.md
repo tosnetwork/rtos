@@ -145,7 +145,7 @@ of the header and of the new body. There is one proof for each form of the body 
 what came, its root, or all of it, and the second flag alone, which changes nothing) and for a contract that did
 not run, that failed, and whose actions failed. They hold every field of the header and the body in order, which
 cells are counted for the price, whether the body stays in the root of the message, and that a message that is not
-sent leaves the balance and the fees alone. They are for every body, amounts below 2^119, prices below 2^63 and
+sent leaves the balance and the fees alone. What is left of the value may be less than what came, as after a fine. They are for every body, amounts below 2^119, prices below 2^63 and
 versions 12 to 17. A builder is a model that keeps what is written to it and must not be given more than a
 cell holds; the addresses have 267 bits, the cells below the body are not looked into, the sizes that are
 counted are not derived, and extra currencies are one bit and one cell, so that their amounts come back
@@ -168,7 +168,7 @@ transaction of the block finds for an account frozen to its address.
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants sixty-two errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants sixty-three errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
