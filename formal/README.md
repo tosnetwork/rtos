@@ -163,7 +163,7 @@ hash of its dictionary are any, and only an active account is taken to have such
 and one cell. Assumed: a debt is never zero, and the address is
 not rewritten. The time at which it paid is an input, which the account and the end of the transaction share; the node sets it before this text.
 `add_messages` is a model here. Not covered: that the phases leave one of the five, the end of a tick or tock transaction, which is a text of its own,
-`finalize_storage_stat` and the count that a new account takes over from a deleted one, and what the change of the account says of it.
+and `finalize_storage_stat` and the count that a new account takes over from a deleted one.
 At version 12 an account frozen to its address is left without a state for the next transaction of the block, where the reference node leaves it frozen; what is written is the same.
 
     (cd formal/receive && cargo kani -j 4)
