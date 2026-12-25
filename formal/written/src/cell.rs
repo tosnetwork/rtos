@@ -12,7 +12,8 @@ mod log {
     pub(crate) use error;
 }
 
-/// A list with room for all that is ever put into it.
+/// A list with room for all that is ever put into it. What is copied behind its items is kept as where it comes from,
+/// so that no copy of a length that is not known is left to the verifier.
 mod smallvec {
     pub(crate) trait Array {
         type Item;
@@ -22,13 +23,17 @@ mod smallvec {
         type Item = T;
         const ROOM: usize = N;
     }
-    pub(crate) struct SmallVec<A: Array>(Vec<A::Item>);
+    pub(crate) struct SmallVec<A: Array>(Vec<A::Item>, pub(super) Option<(*const A::Item, usize)>);
     impl<A: Array> SmallVec<A> {
         pub(crate) fn new() -> Self {
-            Self(Vec::with_capacity(A::ROOM))
+            Self(Vec::with_capacity(A::ROOM), None)
+        }
+        pub(crate) fn of(items: Vec<A::Item>) -> Self {
+            assert!(items.len() <= A::ROOM);
+            Self(items, None)
         }
         pub(crate) fn push(&mut self, item: A::Item) {
-            assert!(self.0.len() < A::ROOM);
+            assert!(self.0.len() < A::ROOM && self.1.is_none());
             self.0.push(item)
         }
         pub(crate) fn pop(&mut self) -> Option<A::Item> {
@@ -41,8 +46,8 @@ mod smallvec {
         where
             A::Item: Copy,
         {
-            assert!(self.0.len() + items.len() <= A::ROOM);
-            self.0.extend_from_slice(items)
+            assert!(self.0.len() + items.len() <= A::ROOM && self.1.is_none());
+            self.1 = Some((items.as_ptr(), items.len()));
         }
     }
     impl<A: Array> std::ops::Deref for SmallVec<A> {
@@ -162,8 +167,8 @@ mod proofs {
         kani::assume(bits <= 1023);
         let (whole, over) = (bits / 8, bits % 8);
         let bytes: [u8; 128] = kani::any();
-        let mut data = smallvec::SmallVec::<[u8; 128]>::new();
-        data.extend_from_slice(&bytes[..whole + (over != 0) as usize]);
+        let mut data = smallvec::SmallVec::<[u8; 128]>::of(bytes.to_vec());
+        data.truncate(whole + (over != 0) as usize);
         let library: bool = kani::any();
         let kind = if library { CellType::LibraryReference } else { CellType::Ordinary };
         let cells: usize = kani::any();
@@ -173,10 +178,13 @@ mod proofs {
         kani::cover!(cells == 4 && over == 3 && whole == 127, "a full cell");
         assert_eq!(raw[0] as u128, rules::first(cells as u128, library as u128), "the first byte");
         assert_eq!(raw[1] as u128, rules::second(bits as u128), "the second byte");
-        assert_eq!(raw.len(), 2 + whole + (over != 0) as usize, "as many bytes as hold the bits");
+        assert!(
+            raw.len() == 2 && raw.1 == Some((data.as_ptr(), whole + (over != 0) as usize)),
+            "as many bytes of the data as hold the bits"
+        );
         let any: usize = kani::any();
         kani::assume(any < whole);
-        assert_eq!(raw[2 + any], bytes[any], "the whole bytes of the data");
+        assert_eq!(data[any], bytes[any], "the whole bytes of the data");
     }
 
     /// The last byte on its own, where there may be no whole one.
@@ -186,8 +194,8 @@ mod proofs {
         let bits: usize = kani::any();
         kani::assume(bits <= 1023 && bits % 8 != 0);
         let bytes: [u8; 128] = kani::any();
-        let mut data = smallvec::SmallVec::<[u8; 128]>::new();
-        data.extend_from_slice(&bytes[..bits / 8 + 1]);
+        let mut data = smallvec::SmallVec::<[u8; 128]>::of(bytes.to_vec());
+        data.truncate(bits / 8 + 1);
         append_tag(&mut data, bits);
         kani::cover!(bits == 1023, "one bit is free");
         assert_eq!(data.len(), bits / 8 + 1, "no byte more");
