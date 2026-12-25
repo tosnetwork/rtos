@@ -144,7 +144,7 @@ jobs:
               <(grep -o '[*][*] [0-9]* of [0-9]* cover properties.*' "$RUNNER_TEMP/$1.log")
           }
           check block 6
-          check queue 8
+          check queue 10
 
       - name: Require every planted error to be caught
         run: |
