@@ -22,6 +22,8 @@ QUERY = "rtos/src/validator/validate_query.rs"
 SUMS = "rtos/src/validator/descr_augmentation.rs"
 FLOW = "block/src/blocks.rs"
 PRICES = "block/src/config_params.rs"
+SHARD = "block/src/shard.rs"
+QUEUE = "rtos/src/validator/out_msg_queue.rs"
 REFUSED = "a block that is accepted has the flow of the rules"
 HONEST = "a block with the flow of the rules is not refused"
 # What is planted, the crate and the proof that must fail, on what, and where.
@@ -68,6 +70,42 @@ CONTROLS = [
      "        OutMsg::New(_) => return Ok(Some(CurrencyCollection::default())),\n"),
     ("nothing is burned of small fees", "block", "what_is_burned", "what is burned", PRICES,
      "if self.fee_burn_num == 0 || value == 0 {", "if self.fee_burn_num == 0 || value < 1000 {"),
+    ("a shard is a part of a smaller one", "queue", "shards", "which shard was split into which", SHARD,
+     "        x >= y && ", "        y > 0 && "),
+    ("an address elsewhere is in the shard", "queue", "shards", "which addresses a shard has", SHARD,
+     "        let x = Self::lower_bits(parent);\n        ((parent ^ child)", "        let x = Self::lower_bits(parent) << 1;\n        ((parent ^ child)"),
+    ("a message at the last time counts", "queue", "one_record", "what a record counts", QUEUE,
+     "        if enq.lt() > self.last_msg_lt {", "        if enq.lt() > self.last_msg_lt && enq.lt() > 1 {"),
+    ("a record covers one of a later block", "queue", "one_record", "what a record covers", QUEUE,
+     "            && self.seqno >= other.seqno\n", ""),
+    ("a message for elsewhere counts", "queue", "some_record", "what a shard has processed", QUEUE,
+     "        if self.shard().contains_full_prefix(enq.next_prefix()) {\n            for entry in &self.entries {\n                if entry.already_processed(enq)? {",
+     "        if true {\n            for entry in &self.entries {\n                if entry.already_processed(enq)? {"),
+    ("an update may drop a record", "queue", "update", "which update is taken", QUEUE,
+     "        if !self.contains(other) {\n", "        if false {\n"),
+    ("two of the same records both go", "queue", "compacted", "what is left covers every record", QUEUE,
+     "if i != j && !mark[j] && entries", "if i != j && entries"),
+    ("only one direction is looked at", "queue", "reduced", "whether one record covers another", QUEUE,
+     "if entries[i].contains(&entries[j]) || entries[j].contains(&entries[i]) {", "if entries[i].contains(&entries[j]) {"),
+    ("a message with another key", "queue", "one_message", "which messages of a queue pass", QUERY,
+     "        if key != &enq.out_msg_key() {", "        if false {"),
+    ("a message with another time", "queue", "one_message", "which messages of a queue pass", QUERY,
+     "        if own_lt != Some(enq.lt()) {", "        if false {"),
+    ("one that came before comes again", "queue", "one_message", "which messages of a queue pass", QUERY,
+     "            if in_msg.is_some() {\n                reject_query!(\n                    \"have an InMsg entry for processing again",
+     "            if false {\n                reject_query!(\n                    \"have an InMsg entry for processing again"),
+    ("an own message leaves with another envelope", "queue", "one_message", "which messages of a queue pass", QUERY,
+     "if deq_hash != enq.envelope_hash() {", "if false {"),
+    ("a message comes with another envelope", "queue", "one_message", "which messages of a queue pass", QUERY,
+     "            if hash != enq.envelope_hash() {", "            if false {"),
+    ("a message comes that does not count", "queue", "one_message", "which messages of a queue pass", QUERY,
+     "if matches!(in_msg, Some(InMsg::Final(_) | InMsg::Transit(_))) {", "if false {"),
+    ("the walk ends with the last import", "queue", "walk", "brought each message that counts", QUERY,
+     "if remaining_messages_count == 0 && claimed_proc_lt == 0 {", "if remaining_messages_count == 0 {"),
+    ("the walk ends at any time of the claim", "queue", "walk", "brought each message that counts", QUERY,
+     "                && msg_key.hash == claimed_proc_hash\n", ""),
+    ("an import that is in no queue", "queue", "walk", "brought each message that counts", QUERY,
+     "        if remaining_messages_count != 0 {", "        if false {"),
 ]
 for name, crate, proof, assertion, path, old, new in CONTROLS:
     file = root / path
