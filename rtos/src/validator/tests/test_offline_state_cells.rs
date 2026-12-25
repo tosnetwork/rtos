@@ -141,11 +141,11 @@ fn carrier(last: &MsgEnqueueStuff, cell: Option<&Cell>) -> MsgEnqueueStuff {
 }
 
 /// A message to the masterchain that waits in the dispatch queue of `source`.
-fn deferred(last: &MsgEnqueueStuff, source: [u8; 32], lt: u64) -> MsgEnqueueStuff {
+fn deferred(last: &MsgEnqueueStuff, source: MsgAddressInt, lt: u64) -> MsgEnqueueStuff {
     let mut msg = last.message().clone();
     let header = msg.int_header_mut().unwrap();
     header.created_lt = lt;
-    header.set_src(MsgAddressInt::standard(0, source));
+    header.set_src(source);
     header.set_dst(MsgAddressInt::standard(-1, [0x55; 32]));
     let fee = header.fwd_fee;
     let cell = msg.serialize().unwrap();
@@ -165,7 +165,7 @@ fn busy() -> (World, MsgEnqueueStuff) {
             for lt in times {
                 queue.insert(lt, deferred(&last, account(source), lt).inner()).unwrap();
             }
-            dispatch.set_augmentable(&AccountId::from(account(source)), &queue).unwrap();
+            dispatch.set_augmentable(&account(source).address().clone(), &queue).unwrap();
         }
     });
     world.set_state(0, RIGHT, &state);
@@ -307,8 +307,8 @@ async fn new_state_cells() -> Vec<Case> {
 async fn dispatch_counts() -> Vec<Case> {
     let (world, _) = busy();
     let block = collated(&world).await;
-    let emptied = AccountId::from(account(0xa1));
-    let left = AccountId::from(account(0x91));
+    let emptied = account(0xa1).address().clone();
+    let left = account(0x91).address().clone();
     let new = block.new_state();
     let queue = queue_info(&new).extra().dispatch_queue.clone();
     assert!(queue.get(&emptied).unwrap().is_none());

@@ -28,9 +28,9 @@ use rtos_block::{
 use serde_json::Value;
 
 const FAMILY: &str = "native-first-merge-rtos-collated";
-const LEFT: u64 = 0x4000_0000_0000_0000;
-const RIGHT: u64 = 0xc000_0000_0000_0000;
-const WHOLE: u64 = 0x8000_0000_0000_0000;
+pub(super) const LEFT: u64 = 0x4000_0000_0000_0000;
+pub(super) const RIGHT: u64 = 0xc000_0000_0000_0000;
+pub(super) const WHOLE: u64 = 0x8000_0000_0000_0000;
 
 fn resolve(value: &Value, blobs: &serde_json::Map<String, Value>) -> Value {
     match value {
@@ -47,11 +47,11 @@ fn resolve(value: &Value, blobs: &serde_json::Map<String, Value>) -> Value {
 
 /// A validate context: the candidate and the states both validators read.
 #[derive(Clone)]
-struct World(Value);
+pub(super) struct World(pub(super) Value);
 
-type Entries = Vec<(ProcessedInfoKey, ProcessedUpto)>;
+pub(super) type Entries = Vec<(ProcessedInfoKey, ProcessedUpto)>;
 
-fn entries(state: &Cell) -> Entries {
+pub(super) fn entries(state: &Cell) -> Entries {
     let state = ShardStateUnsplit::construct_from_cell(state.clone()).unwrap();
     let mut result = Vec::new();
     state
@@ -66,7 +66,11 @@ fn entries(state: &Cell) -> Entries {
     result
 }
 
-fn with_queue(state: &Cell, remove: &[OutMsgQueueKey], add: &[&MsgEnqueueStuff]) -> Cell {
+pub(super) fn with_queue(
+    state: &Cell,
+    remove: &[OutMsgQueueKey],
+    add: &[&MsgEnqueueStuff],
+) -> Cell {
     let mut state = ShardStateUnsplit::construct_from_cell(state.clone()).unwrap();
     let info = state.read_out_msg_queue_info().unwrap();
     let mut queue = info.out_queue().clone();
@@ -90,7 +94,7 @@ fn with_queue(state: &Cell, remove: &[OutMsgQueueKey], add: &[&MsgEnqueueStuff])
 }
 
 impl World {
-    fn archived(id: &str) -> Self {
+    pub(super) fn archived(id: &str) -> Self {
         let (rows, blobs) = family(FAMILY);
         let row = rows.iter().find(|r| r["metadata"]["fixture_id"] == id).unwrap();
         Self(resolve(&row["context"], &blobs))
@@ -98,7 +102,7 @@ impl World {
 
     /// The archived context with no message for the workchain left in the masterchain queue, and
     /// the message that was there.
-    fn new() -> (Self, MsgEnqueueStuff) {
+    pub(super) fn new() -> (Self, MsgEnqueueStuff) {
         let mut world = Self::archived("rtos-collated-wc218");
         let masterchain = world.state(-1, WHOLE);
         let queue = ShardStateUnsplit::construct_from_cell(masterchain.clone())
@@ -123,7 +127,7 @@ impl World {
     }
 
     /// The newest supplied state of the shard.
-    fn state_index(&self, workchain: i64, shard: u64) -> usize {
+    pub(super) fn state_index(&self, workchain: i64, shard: u64) -> usize {
         let states = self.0["states"].as_array().unwrap();
         (0..states.len())
             .filter(|i| {
@@ -134,17 +138,17 @@ impl World {
             .unwrap()
     }
 
-    fn state(&self, workchain: i64, shard: u64) -> Cell {
+    pub(super) fn state(&self, workchain: i64, shard: u64) -> Cell {
         let item = &self.0["states"][self.state_index(workchain, shard)];
         read_single_root_boc(&base64_decode(item["state"].as_str().unwrap()).unwrap()).unwrap()
     }
 
-    fn set_state(&mut self, workchain: i64, shard: u64, state: &Cell) {
+    pub(super) fn set_state(&mut self, workchain: i64, shard: u64, state: &Cell) {
         let index = self.state_index(workchain, shard);
         self.0["states"][index]["state"] = base64_encode(write_boc(state).unwrap()).into();
     }
 
-    fn queued(&self, workchain: i64, shard: u64, messages: &[&MsgEnqueueStuff]) -> Self {
+    pub(super) fn queued(&self, workchain: i64, shard: u64, messages: &[&MsgEnqueueStuff]) -> Self {
         let mut world = self.clone();
         world.set_state(
             workchain,
@@ -155,7 +159,7 @@ impl World {
     }
 
     /// The same states under a configuration that keeps dequeue records in their long form.
-    fn without_short_dequeue(&self) -> Self {
+    pub(super) fn without_short_dequeue(&self) -> Self {
         let mut state = ShardStateUnsplit::construct_from_cell(self.state(-1, WHOLE)).unwrap();
         let mut custom = state.read_custom().unwrap().unwrap();
         let mut version = custom.config.get_global_version().unwrap();
@@ -170,12 +174,12 @@ impl World {
         world
     }
 
-    fn block(&self) -> Block {
+    pub(super) fn block(&self) -> Block {
         let bytes = base64_decode(self.0["block"].as_str().unwrap()).unwrap();
         Block::construct_from_bytes(&bytes).unwrap()
     }
 
-    fn with_candidate(&self, id: &BlockIdExt, data: &[u8], collated: &[u8]) -> Self {
+    pub(super) fn with_candidate(&self, id: &BlockIdExt, data: &[u8], collated: &[u8]) -> Self {
         let mut world = self.clone();
         world.0["block_id"] = id_json(id);
         world.0["block"] = base64_encode(data).into();
@@ -183,7 +187,7 @@ impl World {
         world
     }
 
-    fn with_block(&self, block: &Block) -> Self {
+    pub(super) fn with_block(&self, block: &Block) -> Self {
         let data = block.write_to_bytes().unwrap();
         let info = block.read_info().unwrap();
         let id = BlockIdExt::with_params(
@@ -197,13 +201,13 @@ impl World {
     }
 
     /// The same candidate, judged over the states of `other`.
-    fn over(&self, other: &World) -> Self {
+    pub(super) fn over(&self, other: &World) -> Self {
         let mut world = self.clone();
         world.0["states"] = other.0["states"].clone();
         world
     }
 
-    async fn collated_with(&self, config: CollatorConfig) -> Self {
+    pub(super) async fn collated_with(&self, config: CollatorConfig) -> Self {
         let now_ms = provenance()["collation"]["now_ms"].as_u64().unwrap();
         let request = request(&self.0, &serde_json::Map::new());
         match collate_with(&request, now_ms, SEED, Vec::new(), config).await.unwrap() {
@@ -215,21 +219,21 @@ impl World {
         }
     }
 
-    async fn collated(&self) -> Self {
+    pub(super) async fn collated(&self) -> Self {
         self.collated_with(CollatorConfig::default()).await
     }
 
-    fn old_state(&self) -> Cell {
+    pub(super) fn old_state(&self) -> Cell {
         ShardStateStuff::construct_split_root(self.state(0, LEFT), self.state(0, RIGHT)).unwrap()
     }
 
-    fn new_state(&self) -> Cell {
+    pub(super) fn new_state(&self) -> Cell {
         let update = self.block().read_state_update().unwrap();
         update.apply_for(&self.old_state()).unwrap().0
     }
 
     /// The same candidate whose new state holds these ProcessedInfo records.
-    fn claiming(&self, records: &[(ProcessedInfoKey, ProcessedUpto)]) -> Self {
+    pub(super) fn claiming(&self, records: &[(ProcessedInfoKey, ProcessedUpto)]) -> Self {
         let mut state = ShardStateUnsplit::construct_from_cell(self.new_state()).unwrap();
         let mut info = state.read_out_msg_queue_info().unwrap();
         let mut processed = ProcessedInfo::default();
@@ -256,7 +260,7 @@ impl World {
     }
 
     /// The same candidate claiming everything up to this message, with one record for the shard.
-    fn claiming_up_to(&self, message: &MsgEnqueueStuff) -> Self {
+    pub(super) fn claiming_up_to(&self, message: &MsgEnqueueStuff) -> Self {
         let mc_seqno = self.0["top_masterchain"]["seqno"].as_u64().unwrap() as u32;
         self.claiming(&[(
             ProcessedInfoKey::with_params(WHOLE, mc_seqno),
@@ -268,7 +272,7 @@ impl World {
         )])
     }
 
-    fn with_out_record(&self, hash: &UInt256, record: &OutMsg) -> Self {
+    pub(super) fn with_out_record(&self, hash: &UInt256, record: &OutMsg) -> Self {
         let mut block = self.block();
         let mut extra = block.read_extra().unwrap();
         let mut records = extra.read_out_msg_descr().unwrap();
@@ -279,12 +283,12 @@ impl World {
         self.with_block(&block)
     }
 
-    fn out_record(&self, hash: &UInt256) -> Option<OutMsg> {
+    pub(super) fn out_record(&self, hash: &UInt256) -> Option<OutMsg> {
         self.block().read_extra().unwrap().read_out_msg_descr().unwrap().get(hash).unwrap()
     }
 
     /// Hashes of the messages the block imports from a queue.
-    fn imports(&self) -> Vec<UInt256> {
+    pub(super) fn imports(&self) -> Vec<UInt256> {
         let mut result = Vec::new();
         self.block()
             .read_extra()
@@ -302,14 +306,14 @@ impl World {
     }
 
     /// The latest (lt, hash) the block claims to have processed for the merged shard.
-    fn claim(&self) -> Option<(u64, UInt256)> {
+    pub(super) fn claim(&self) -> Option<(u64, UInt256)> {
         entries(&self.new_state())
             .into_iter()
             .find(|(key, _)| key.shard == WHOLE)
             .map(|(_, value)| (value.last_msg_lt, value.last_msg_hash))
     }
 
-    async fn verdict(&self) -> Result<(), String> {
+    pub(super) async fn verdict(&self) -> Result<(), String> {
         match super::run(request(&self.0, &serde_json::Map::new())).await {
             Ok(Outcome::Accepted(_)) => Ok(()),
             Ok(Outcome::Failed(e)) => Err(format!("{e:#}")),
@@ -320,18 +324,18 @@ impl World {
 }
 
 /// `template` as another message, sent at `lt` and queued by `shard`.
-fn message(
+pub(super) fn message(
     template: &MsgEnqueueStuff,
     shard: ShardIdent,
     lt: u64,
-    between: Option<([u8; 32], [u8; 32])>,
+    between: Option<(MsgAddressInt, MsgAddressInt)>,
 ) -> MsgEnqueueStuff {
     let mut msg: Message = template.message().clone();
     let header = msg.int_header_mut().unwrap();
     header.created_lt = lt;
     if let Some((src, dst)) = between {
-        header.set_src(MsgAddressInt::standard(0, src));
-        header.set_dst(MsgAddressInt::standard(0, dst));
+        header.set_src(src);
+        header.set_dst(dst);
     }
     let fee = header.fwd_fee;
     let cell = msg.serialize().unwrap();
@@ -360,13 +364,13 @@ fn with_processed(empty: &World, last: &MsgEnqueueStuff, count: u64) -> World {
     empty.queued(0, RIGHT, &messages.iter().collect::<Vec<_>>())
 }
 
-struct Case {
-    name: &'static str,
-    world: World,
-    accepted: bool,
+pub(super) struct Case {
+    pub(super) name: &'static str,
+    pub(super) world: World,
+    pub(super) accepted: bool,
 }
 
-fn case(name: &'static str, world: World, accepted: bool) -> Case {
+pub(super) fn case(name: &'static str, world: World, accepted: bool) -> Case {
     Case { name, world, accepted }
 }
 
@@ -412,10 +416,10 @@ async fn claims_past_the_last_import() -> Vec<Case> {
 }
 
 /// The first bytes put an account into the left or the right half of the workchain.
-fn account(half: u8) -> [u8; 32] {
+pub(super) fn account(half: u8) -> MsgAddressInt {
     let mut address = [0x11; 32];
     address[0] = half;
-    address
+    MsgAddressInt::standard(0, address)
 }
 
 /// Imports the claim does not cover.
@@ -560,7 +564,7 @@ fn left_in_queue(world: &World) -> usize {
 }
 
 /// The queue entry of `message` under another key or time.
-fn with_moved_entry(
+pub(super) fn with_moved_entry(
     state: &Cell,
     message: &MsgEnqueueStuff,
     key: &OutMsgQueueKey,
@@ -624,7 +628,7 @@ async fn neighbor_record_of_the_zero_shard() -> Case {
     case("neighbor_record_of_the_zero_shard", one.collated().await.over(&world), false)
 }
 
-async fn check(cases: Vec<Case>) {
+pub(super) async fn check(cases: Vec<Case>) {
     let mut wrong = Vec::new();
     for Case { name, world, accepted } in cases {
         let verdict = world.verdict().await;
