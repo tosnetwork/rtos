@@ -616,6 +616,38 @@ CONTROLS = [
         "a_success_at_a_special_account",
         "what the actions are told of the account",
     ),
+    (
+        "a paid debt is kept as a debt of nothing",
+        PHASES,
+        "            fee.add(due_payment)?;\n            acc.set_due_payment(None);",
+        "            fee.add(due_payment)?;\n            acc.set_due_payment(Some(Default::default()));",
+        "a_failure_and_a_bounce",
+        "what the account owes",
+    ),
+    (
+        "no debt is told as a debt of nothing",
+        PHASES,
+        "TrStoragePhase::with_params(fee, None, AccStatusChange::Unchanged)",
+        "TrStoragePhase::with_params(fee, Some(Default::default()), AccStatusChange::Unchanged)",
+        "a_failure_and_a_bounce",
+        "what is told as owed",
+    ),
+    (
+        "every action phase is told as aborted",
+        ORDINARY,
+        "                !phase.success\n",
+        "                true\n",
+        "a_success_that_could_bounce",
+        "aborted",
+    ),
+    (
+        "the contract is told one cell too few",
+        ORDINARY,
+        "cells: calc.cells() + 1,",
+        "cells: calc.cells(),",
+        "a_success_from_outside",
+        "what the contract sees",
+    ),
 ]
 for name, path, old, new, proof, assertion in CONTROLS:
     file = root / path

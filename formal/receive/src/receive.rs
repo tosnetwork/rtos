@@ -536,6 +536,8 @@ impl Node {
     }
 }
 struct End {
+    aborted: bool,
+    counted: Option<(u8, u64, u64)>,
     balance: Coins,
     extras: bool,
     /// What the compute phase is told of the account.
@@ -678,7 +680,7 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 3] {
     let goes_back = bounce && returned && rules::returns(value.0, spent, price.0) == 1;
 
     assert!(end.storage.storage_fees_collected.0 == paid);
-    assert!(end.storage.storage_fees_due.map_or(0, |due| due.0) == owed);
+    assert!(end.storage.storage_fees_due == (owed > 0).then_some(Coins(owed)), "what is told as owed");
     assert!((end.storage.status_change == AccStatusChange::Frozen) == freezes);
     assert!((end.storage.status_change == AccStatusChange::Deleted) == deletes);
     // Extra currencies are left behind by a send of all that there is.
@@ -702,11 +704,13 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 3] {
         }
     }
     assert!(end.changed == (freezes || deletes));
+    assert!(end.aborted == !done, "aborted");
+    assert!(end.counted == (external && !special).then_some((7, 4, 16)), "what the contract sees");
     assert!(end.destroyed == (deletes || gone));
     assert!(end.extras == if done { node.config.extras_left } else { extras });
     // What a special account cannot pay stays as it was; the transaction tells the rest of it.
     let owes = if special && owed > 0 { owed_before } else { owed };
-    assert!(account.due.map_or(0, |due| due.0) == owes, "what the account owes");
+    assert!(account.due == (owes > 0).then_some(Coins(owes)), "what the account owes");
     assert!(account.paid_at == Some(if special { 0 } else { node.config.now }), "when it paid");
     assert!(end.credit == (!external).then_some(value));
     assert!(end.funded.0 == funds);

@@ -6,7 +6,7 @@
         let is_special = self.config.special;
         let params = Params { block_unixtime: self.config.now };
         let (calc, in_msg_cell) = (Counted, Counted);
-        let incoming_storage_stats;
+        let mut incoming_storage_stats = None;
         let was_not_exist = false;
         let in_msg = Message { master: is_masterchain, ..Default::default() };
         let account_address = ();
@@ -26,6 +26,8 @@
         let had_state: bool = any();
 // SECOND
         Ok(End {
+            aborted: description.aborted,
+            counted: incoming_storage_stats.map(|s: rtos_vm::smart_contract_info::IncomingStorageStats| (s.hash, s.cells, s.bits)),
             balance: acc_balance.coins,
             extras: !acc_balance.other.is_empty(),
             changed: was_deleted_or_frozen,
