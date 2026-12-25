@@ -21,6 +21,7 @@ root = Path(sys.argv[1])
 QUERY = "rtos/src/validator/validate_query.rs"
 SUMS = "rtos/src/validator/descr_augmentation.rs"
 FLOW = "block/src/blocks.rs"
+TYPES = "block/src/types.rs"
 PRICES = "block/src/config_params.rs"
 REFUSED = "a block that is accepted has the flow of the rules"
 HONEST = "a block with the flow of the rules is not refused"
@@ -51,6 +52,9 @@ CONTROLS = [
     ("what an account destroyed is left out", "block", "masterchain", HONEST, QUERY,
      "        if base.value_flow.burned != expected_burned {",
      "        if base.value_flow.burned != expected_burned || expected_burned.coins != Coins(0) {"),
+    ("the shards made more than they hand on", "block", "masterchain", REFUSED, TYPES,
+     "                if a >= b {\n                    a.sub(&b)?;\n                    self.other.set(&key, &a)?;\n                    return Ok(true);\n                }\n",
+     "                let _ = a.sub(&b)?;\n                self.other.set(&key, &a)?;\n                return Ok(true);\n"),
     ("any debt to the validators", "block", "shard", REFUSED, QUERY,
      "        if new != old {\n            reject_query!(\n                \"new state declares total validator fees",
      "        if false {\n            reject_query!(\n                \"new state declares total validator fees"),
