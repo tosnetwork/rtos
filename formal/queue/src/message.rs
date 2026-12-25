@@ -1,6 +1,6 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! What is asked of one message in a queue of a neighbour.
-use crate::{log, reject_query, AccountIdPrefixFull, Result, ShardIdent};
+use crate::{reject_query, AccountIdPrefixFull, Result, ShardIdent};
 
 macro_rules! CHECK {
     ($e:expr) => {
