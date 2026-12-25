@@ -35,21 +35,24 @@ fn flipped(cell: &Cell, from_end: usize) -> Cell {
     })
 }
 
-fn queue_info(state: &Cell) -> OutMsgQueueInfo {
+pub(super) fn queue_info(state: &Cell) -> OutMsgQueueInfo {
     ShardStateUnsplit::construct_from_cell(state.clone())
         .unwrap()
         .read_out_msg_queue_info()
         .unwrap()
 }
 
-fn with_queue_info(state: &Cell, edit: impl FnOnce(OutMsgQueueInfo) -> OutMsgQueueInfo) -> Cell {
+pub(super) fn with_queue_info(
+    state: &Cell,
+    edit: impl FnOnce(OutMsgQueueInfo) -> OutMsgQueueInfo,
+) -> Cell {
     let info = edit(queue_info(state));
     let mut state = ShardStateUnsplit::construct_from_cell(state.clone()).unwrap();
     state.write_out_msg_queue_info(&info).unwrap();
     state.serialize().unwrap()
 }
 
-fn with_dispatch_queue(state: &Cell, edit: impl FnOnce(&mut DispatchQueue)) -> Cell {
+pub(super) fn with_dispatch_queue(state: &Cell, edit: impl FnOnce(&mut DispatchQueue)) -> Cell {
     with_queue_info(state, |info| {
         let mut extra = info.extra().clone();
         edit(&mut extra.dispatch_queue);
@@ -119,13 +122,13 @@ impl Place {
 
 const RIGHT_HALF: [u8; 2] = [0x81, 0x82];
 
-fn right() -> ShardIdent {
+pub(super) fn right() -> ShardIdent {
     ShardIdent::with_tagged_prefix(0, RIGHT).unwrap()
 }
 
 /// A message of the right half that the masterchain has processed, so that the block only
 /// removes it from the queue. It brings `cell` into the old state.
-fn carrier(last: &MsgEnqueueStuff, cell: Option<&Cell>) -> MsgEnqueueStuff {
+pub(super) fn carrier(last: &MsgEnqueueStuff, cell: Option<&Cell>) -> MsgEnqueueStuff {
     let between = (account(RIGHT_HALF[0]), account(RIGHT_HALF[1]));
     let mut msg = message(last, right(), 215_000_000, Some(between)).message().clone();
     if let Some(cell) = cell {
@@ -141,7 +144,7 @@ fn carrier(last: &MsgEnqueueStuff, cell: Option<&Cell>) -> MsgEnqueueStuff {
 }
 
 /// A message to the masterchain that waits in the dispatch queue of `source`.
-fn deferred(last: &MsgEnqueueStuff, source: MsgAddressInt, lt: u64) -> MsgEnqueueStuff {
+pub(super) fn deferred(last: &MsgEnqueueStuff, source: MsgAddressInt, lt: u64) -> MsgEnqueueStuff {
     let mut msg = last.message().clone();
     let header = msg.int_header_mut().unwrap();
     header.created_lt = lt;
@@ -156,7 +159,7 @@ fn deferred(last: &MsgEnqueueStuff, source: MsgAddressInt, lt: u64) -> MsgEnqueu
 
 /// Two accounts with two deferred messages, one with a single one, and a message the block
 /// imports.
-fn busy() -> (World, MsgEnqueueStuff) {
+pub(super) fn busy() -> (World, MsgEnqueueStuff) {
     let (mut world, last) = World::new();
     let state = with_dispatch_queue(&world.state(0, RIGHT), |dispatch| {
         let two = vec![216_000_000, 216_000_010];
@@ -173,7 +176,7 @@ fn busy() -> (World, MsgEnqueueStuff) {
 }
 
 /// The block takes only one message of each account from the dispatch queue.
-async fn collated(world: &World) -> World {
+pub(super) async fn collated(world: &World) -> World {
     let config = CollatorConfig {
         dispatch_phase_2_max_total: 0,
         dispatch_phase_3_max_total: 0,
@@ -182,7 +185,7 @@ async fn collated(world: &World) -> World {
     world.collated_with(config).await
 }
 
-fn cells(root: &Cell) -> HashSet<UInt256> {
+pub(super) fn cells(root: &Cell) -> HashSet<UInt256> {
     let mut found = HashSet::new();
     collect(root, &mut found);
     found
@@ -200,7 +203,7 @@ fn carries(world: &World, cell: &Cell) -> bool {
 
 /// The same candidate with an update that carries the whole new state and of the old state only
 /// its root.
-fn starting_anywhere(world: &World, new: &Cell) -> World {
+pub(super) fn starting_anywhere(world: &World, new: &Cell) -> World {
     let old = world.old_state();
     let pruned = MerkleProof::create(&old, |hash| hash == old.repr_hash()).unwrap().proof;
     let update = MerkleUpdate {
@@ -252,7 +255,7 @@ const NODES: [(Place, &str); 10] = [
     (Place::Deferred, "deferred"),
 ];
 
-fn named(parts: [&str; 3]) -> &'static str {
+pub(super) fn named(parts: [&str; 3]) -> &'static str {
     Box::leak(parts.join(":").into_boxed_str())
 }
 

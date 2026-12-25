@@ -46,9 +46,14 @@ fn with_oldest_block(state: &Cell, seqno: u32) -> Cell {
 
 /// The same candidate with this update of the state.
 pub(super) fn with_update(world: &World, update: &MerkleUpdate) -> World {
+    with_update_of(world, &world.old_state(), update)
+}
+
+/// The same for a candidate that starts from this state.
+pub(super) fn with_update_of(world: &World, old: &Cell, update: &MerkleUpdate) -> World {
     let mut block = world.block();
     let mut header = block.read_info().unwrap();
-    let new = update.apply_for(&world.old_state()).unwrap().0;
+    let new = update.apply_for(old).unwrap().0;
     // A state that cannot be read keeps the oldest block that the header names already.
     if let Ok(new) = ShardStateUnsplit::construct_from_cell(new) {
         header.set_min_ref_mc_seqno(new.min_ref_mc_seqno());

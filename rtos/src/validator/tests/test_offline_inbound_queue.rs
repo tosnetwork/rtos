@@ -727,3 +727,6 @@ mod processed_record_form;
 
 #[path = "test_offline_state_cells.rs"]
 mod state_cells;
+
+#[path = "test_offline_repeated_cells.rs"]
+mod repeated_cells;
