@@ -446,7 +446,7 @@ CONTROLS = [
         "        } else {\n            self.debt = due_payment\n        }",
         "        }",
         "a_deleted_account",
-        "the debt stays",
+        "the debt that is read",
     ),
     (
         "a new account keeps the time of nothing",
