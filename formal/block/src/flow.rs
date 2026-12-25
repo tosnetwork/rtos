@@ -92,7 +92,8 @@ impl Shard {
         self.master
     }
 }
-/// What stands at the root of a dictionary. Whether its entries add up to it is not covered here.
+/// What stands at the root of a dictionary. Whether its entries add up to it is not covered here, only that the
+/// node asks this of the fees from the shards.
 struct Sum(CurrencyCollection);
 impl Sum {
     fn full_balance(&self) -> &CurrencyCollection {
@@ -122,6 +123,25 @@ struct ShardFees {
 impl ShardFees {
     fn root_extra(&self) -> &Self {
         self
+    }
+}
+/// Whether the entries of the fees from the shards add up to their total, if the block has them.
+struct BlockExtra(Option<bool>);
+impl BlockExtra {
+    fn custom_cell(&self) -> Option<bool> {
+        self.0
+    }
+}
+#[derive(PartialEq)]
+enum DescrCheck {
+    Valid,
+    Inconsistent,
+}
+fn check_shard_fees(adds_up: &bool) -> DescrCheck {
+    if *adds_up {
+        DescrCheck::Valid
+    } else {
+        DescrCheck::Inconsistent
     }
 }
 struct McExtra(ShardFees);
@@ -179,6 +199,7 @@ pub(super) struct ValidateBase {
     account_blocks: Sum,
     prev_validator_fees: CurrencyCollection,
     mc_extra: McExtra,
+    extra: BlockExtra,
     config_params: ConfigParams,
     result: Seen,
     /// What the configuration asks to be minted, if that can be read.
@@ -288,6 +309,7 @@ mod proofs {
             account_blocks: Sum(paid),
             prev_validator_fees: money(),
             mc_extra: McExtra(shards),
+            extra: BlockExtra(kani::any()),
             config_params: ConfigParams(burning),
             result: Seen { blackhole_burned: Shared(destroyed) },
             to_mint: kani::any::<bool>().then(money),
@@ -330,7 +352,9 @@ mod proofs {
         let special = base.recover_create_msg.is_some() != nothing(&f.recovered)
             && base.mint_msg.is_some() != nothing(&f.minted);
         let chain = if master {
-            base.to_mint.as_ref() == Some(&f.minted) && f.fees_imported == base.mc_extra.0.fees
+            base.to_mint.as_ref() == Some(&f.minted)
+                && f.fees_imported == base.mc_extra.0.fees
+                && base.extra.0 == Some(true)
         } else {
             nothing(&f.minted) && nothing(&f.recovered) && nothing(&f.fees_imported)
         };

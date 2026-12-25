@@ -98,13 +98,14 @@ function; one that is missing or not unique fails the build. There run `cargo ka
 
 - `block/`: what each kind of message counts, what part of a fee is burned, and that a block of the masterchain or
   of a shard is accepted exactly if its declared flow is the one of the rules and holds no entry of nothing. The
-  reading of the cells is a flag, and the sum that a dictionary keeps is any sum. That the burned part is the one of the rule is
+  reading of the cells is a flag, and the sum that a dictionary keeps is any sum: that it is the sum of its entries is not
+  proved, only that a block of the masterchain is refused if the check of this for the fees from the shards fails. That the burned part is the one of the rule is
   proved for fees below 1024 and a denominator below 64; for all fees of 64 bits only that there is one, without overflow.
   Inputs of any value are the reward for the block, what is to be minted, what an account destroyed and the two burned parts.
   Amounts are below 2^116, and messages are of version 12 and later. The two records of discarded messages, which the node
   refuses, are not run, and that a value holds no entry of nothing is asked by a model of that test.
 
-From a clean commit `formal/check-state-controls.sh` with an empty directory plants twenty errors one at a time; each must fail
+From a clean commit `formal/check-state-controls.sh` with an empty directory plants twenty-two errors one at a time; each must fail
 the named proof on the named assertion.
 
 ### Dispatch of a single internal send
