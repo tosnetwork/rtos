@@ -98,13 +98,17 @@ function; one that is missing or not unique fails the build. In each directory r
 
 - `block/`: what each kind of message counts, what part of a fee is burned, and that a block of the masterchain or
   of a shard is accepted exactly if its declared flow is the one of the rules and holds no entry of nothing. The
-  reading of the cells is a flag, and the sum that a dictionary keeps is any sum. That the burned part is the one of the rule is
+  reading of the cells is a flag, and the sum that a dictionary keeps is any sum: that it is the sum of its entries is not
+  proved, only that a block of the masterchain is refused if the check of this for the fees from the shards fails. That the burned part is the one of the rule is
   proved for fees below 1024 and a denominator below 64; for all fees of 64 bits only that there is one, without overflow.
+  Inputs of any value are the reward for the block, what is to be minted, what an account destroyed and the two burned parts.
+  Amounts are below 2^116, and messages are of version 12 and later. The two records of discarded messages, which the node
+  refuses, are not run, and that a value holds no entry of nothing is asked by a model of that test.
 - `queue/`: which addresses a shard has, what the records of processed messages count and cover, how records are left
   out and updated, what becomes of a record when a shard is split or two are merged, what is asked of each message in the
   queue of a neighbour, and that the walk over the queues accepts a block exactly if it brought each message that the merger
   gives out and that newly counts, and no other. For up to three records and three messages. The merger is a model: that it
-  gives out every message of each neighbour, that it does so in order, and that no two messages have one time and one hash
+  gives out every message of each neighbour that is not disabled, that it does so in order, and that no two messages have one time and one hash
   is taken over. Which records of a block count as imports is the text of the node, for the two kinds that do. The lists of records are
   proved over any relation of covering in which a record covers itself and all that is covered by one that it covers;
   that the rule for one record is such a relation is a theorem of the reference repository.
@@ -112,7 +116,7 @@ function; one that is missing or not unique fails the build. In each directory r
   a state (of other currencies those of up to fifteen bytes), the data of a cell filled up to whole
   bytes, and the text that a cell is hashed as if it holds no pruned one. The order of the fields of a state is not in it.
 
-From a clean commit `formal/check-state-controls.sh` with an empty directory plants fifty-one errors one at a time; each must fail
+From a clean commit `formal/check-state-controls.sh` with an empty directory plants fifty-four errors one at a time; each must fail
 the named proof on the named assertion.
 
 ### Dispatch of a single internal send
@@ -147,8 +151,9 @@ the funds and the value the contract sees, the final balance, all fees and the r
 the printed rules, and also whether the account is frozen or deleted for its debt, for every limit
 of its chain, with a contract or without one. The account and the message have any amounts of other currencies, which come to less than 2^120 together: what came
 goes back whole with a bounce, or stays, and no fee is taken in them. How they are added, taken off and compared with nothing is the
-text of the node (`types.rs`); under it a dictionary is a model of two entries, one for a currency, whichever it is, and one for the rest. An entry
-can hold nothing there, and the proofs show that none such is left after a failure. What the actions of a success leave of them is an input without
+text of the node (`types.rs`); under it a dictionary is a model of two entries, one for a currency, whichever it is, and one for the rest. The account
+and the message are assumed to come without an entry that holds nothing: the node refuses both before the transaction
+(`check_account_extra_currencies`, `extra_currencies_are_canonical`). An entry can hold nothing in the model, and the proofs show that none such is left after a failure. What the actions of a success leave of them is an input without
 such entries: that the node drops them after a send is not proved here. The text that takes them off runs, but a bounce puts the old balance back over
 its result, so that nothing here checks it, and `is_zero` never meets an entry of nothing. That these conserve money is a theorem of the reference repository.
 

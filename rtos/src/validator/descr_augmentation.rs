@@ -1,6 +1,6 @@
 // Copyright 2026 TOS Blockchain Teams. SPDX-License-Identifier: GPL-3.0-only
-//! Augmentation checks of a candidate's InMsgDescr, OutMsgDescr and
-//! ShardAccountBlocks.
+//! Augmentation checks of a candidate's InMsgDescr, OutMsgDescr,
+//! ShardAccountBlocks and ShardFees.
 //!
 //! Every leaf must carry exactly the augmentation its record evaluates to,
 //! every fork exactly the sum of its children, and the dictionary root the
@@ -20,7 +20,7 @@ use rtos_block::{
     config_param_schema::{tlb_type_pass, TlbProfile, TlbType},
     error, hm_label, Augmentable, BuilderData, Cell, CellType, Coins, CurrencyCollection,
     Deserializable, ExtraCurrencyCollection, IBitstring, ImportFees, InMsg, LabelReader, Message,
-    MsgEnvelope, OutMsg, Result, Serializable, SliceData, UInt256, VarUInteger32,
+    MsgEnvelope, OutMsg, Result, Serializable, ShardFeeCreated, SliceData, UInt256, VarUInteger32,
 };
 use std::collections::HashMap;
 
@@ -286,6 +286,26 @@ impl NativeExtra for ImportFees {
     }
     fn skip_shape(slice: &mut SliceData) -> bool {
         skip_amount(slice) && skip_currencies(slice)
+    }
+}
+
+impl NativeExtra for ShardFeeCreated {
+    fn native_sum(&self, other: &Self, walk: &mut Walk) -> Result<Option<Self>> {
+        let Some(fees) = self.fees.native_sum(&other.fees, walk)? else {
+            return Ok(None);
+        };
+        let Some(create) = self.create.native_sum(&other.create, walk)? else {
+            return Ok(None);
+        };
+        Ok(Some(ShardFeeCreated { fees, create }))
+    }
+    fn check_extras(&self, walk: &mut Walk) -> Result<bool> {
+        let fees = self.fees.check_extras(walk)?;
+        let create = self.create.check_extras(walk)?;
+        Ok(fees && create)
+    }
+    fn skip_shape(slice: &mut SliceData) -> bool {
+        skip_currencies(slice) && skip_currencies(slice)
     }
 }
 
@@ -852,26 +872,35 @@ fn check_descr<Y: NativeExtra>(
     eval: Eval<Y>,
     walk: &mut Walk,
 ) -> DescrCheck {
-    let checked = (|| -> Result<bool> {
+    verdict((|| {
         let mut slice = SliceData::load_cell_ref(dictionary)?;
-        let root = if slice.get_next_bit()? {
-            // The root node is walked before the dictionary's total, in the
-            // reference's order.
-            let root = slice.checked_drain_reference()?;
-            let root = check_node(&root, bits, eval, walk)?;
-            let extra = take_extra::<Y>(&mut slice, walk)?;
-            ensure_read(&slice)?;
-            let (Some(extra), Some(root)) = (extra, root) else {
-                return Ok(false);
-            };
-            return Ok(extra == root);
-        } else {
-            encoded(&Y::default())?
-        };
-        let extra = take_extra::<Y>(&mut slice, walk)?;
+        let valid = check_optional_root(&mut slice, bits, eval, walk)?;
         ensure_read(&slice)?;
-        Ok(extra.is_some_and(|extra| extra == root))
-    })();
+        Ok(valid)
+    })())
+}
+
+/// Checks the `HashmapAugE` at the front of `slice` and advances `slice` past
+/// it.
+fn check_optional_root<Y: NativeExtra>(
+    slice: &mut SliceData,
+    bits: usize,
+    eval: Eval<Y>,
+    walk: &mut Walk,
+) -> Result<bool> {
+    let root = if slice.get_next_bit()? {
+        // The root node is walked before the dictionary's total, in the
+        // reference's order.
+        let root = slice.checked_drain_reference()?;
+        check_node(&root, bits, eval, walk)?
+    } else {
+        Some(encoded(&Y::default())?)
+    };
+    let extra = take_extra::<Y>(slice, walk)?;
+    Ok(extra.is_some() && extra == root)
+}
+
+fn verdict(checked: Result<bool>) -> DescrCheck {
     match checked {
         Ok(true) => DescrCheck::Valid,
         Ok(false) => DescrCheck::Inconsistent,
@@ -971,6 +1000,29 @@ fn check_account_blocks_with(blocks: &Cell, walk: &mut Walk) -> DescrCheck {
 /// children. It has its own budget of visits.
 pub(super) fn check_account_blocks(blocks: &Cell) -> DescrCheck {
     check_account_blocks_with(blocks, &mut Walk::default())
+}
+
+/// Key length of ShardFees: a workchain and a shard prefix.
+const SHARD_FEES_KEY_BITS: usize = 32 + 64;
+
+/// Bits of a `McBlockExtra` before its shard configuration: the tag and the
+/// key block flag.
+const MC_BLOCK_EXTRA_HEAD_BITS: usize = 16 + 1;
+
+/// Checks the ShardFees of `extra`, an encoded `McBlockExtra`: a leaf carries
+/// its record itself, every fork the sum of its children. The records alone do
+/// not bind the total, from which the block takes its imported fees.
+pub(super) fn check_shard_fees(extra: &Cell) -> DescrCheck {
+    let eval =
+        |slice: &mut SliceData, _: &mut Walk| ShardFeeCreated::construct_from(slice).map(Some);
+    verdict((|| {
+        let mut slice = SliceData::load_cell_ref(extra)?;
+        slice.move_by(MC_BLOCK_EXTRA_HEAD_BITS)?;
+        if slice.get_next_bit()? {
+            slice.checked_drain_reference()?;
+        }
+        check_optional_root(&mut slice, SHARD_FEES_KEY_BITS, &eval, &mut Walk::default())
+    })())
 }
 
 /// The verdict and visits of the ShardAccountBlocks pass within `budget`.

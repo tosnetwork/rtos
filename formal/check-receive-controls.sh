@@ -551,7 +551,7 @@ CONTROLS = [
         "                tr.add_fee_coins(&in_fwd_fee)?;\n",
         "",
         "a_success_from_outside",
-        "end.fees.0 == fees",
+        "end.fees.coins.0 == fees",
     ),
     (
         "cells and bits of an external message are swapped",
@@ -778,6 +778,11 @@ CONTROLS = [
         "the other currencies that go back",
     ),
 ]
+# An assertion that was worded anew would otherwise be noticed only when its proof has run.
+proofs = " ".join("".join(p.read_text() for p in (root / "formal/receive/src").iterdir()).split())
+for name, _, _, _, _, assertion in CONTROLS:
+    if " ".join(assertion.split()) not in proofs:
+        raise SystemExit(f"review the assertion of this control: {name}")
 for name, path, old, new, proof, assertion in CONTROLS:
     file = root / path
     source = file.read_text()

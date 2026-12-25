@@ -21,6 +21,7 @@ root = Path(sys.argv[1])
 QUERY = "rtos/src/validator/validate_query.rs"
 SUMS = "rtos/src/validator/descr_augmentation.rs"
 FLOW = "block/src/blocks.rs"
+TYPES = "block/src/types.rs"
 PRICES = "block/src/config_params.rs"
 SHARD = "block/src/shard.rs"
 TREE = "block/src/dictionary/mod.rs"
@@ -56,11 +57,19 @@ CONTROLS = [
     ("what an account destroyed is left out", "block", "masterchain", HONEST, QUERY,
      "        if base.value_flow.burned != expected_burned {",
      "        if base.value_flow.burned != expected_burned || expected_burned.coins != Coins(0) {"),
+    ("the shards made more than they hand on", "block", "masterchain", REFUSED, TYPES,
+     "                if a >= b {\n                    a.sub(&b)?;\n                    self.other.set(&key, &a)?;\n                    return Ok(true);\n                }\n",
+     "                let _ = a.sub(&b)?;\n                self.other.set(&key, &a)?;\n                return Ok(true);\n"),
     ("any debt to the validators", "block", "shard", REFUSED, QUERY,
      "        if new != old {\n            reject_query!(\n                \"new state declares total validator fees",
      "        if false {\n            reject_query!(\n                \"new state declares total validator fees"),
     ("any fees from the shards", "block", "masterchain", REFUSED, QUERY,
      "if fees_imported != base.value_flow.fees_imported {", "if false {"),
+    ("the total of the fees from the shards is taken as it stands", "block", "masterchain", REFUSED, QUERY,
+     "if check_shard_fees(&extra) != DescrCheck::Valid {", "if false {"),
+    ("without a burned part the shards make what they like", "block", "masterchain", REFUSED, QUERY,
+     "        let mut imported_base = base.value_flow.fees_imported.clone();\n",
+     "        if base.config_params.config(5)?.is_none() {\n            return Ok(Default::default());\n        }\n        let mut imported_base = base.value_flow.fees_imported.clone();\n"),
     ("a message leaves out what it has left to pay", "block", "a_message_that_came", "what came with a message", SUMS,
      "    value.coins.add_checked(remaining).then_some(value)", "    let _ = remaining;\n    Some(value)"),
     ("a message that passes through pays too much", "block", "a_message_that_came", "which records are counted", SUMS,
