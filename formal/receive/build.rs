@@ -99,6 +99,10 @@ fn kept(phases: &str, ordinary: &str, accounts: &str, messages: &str, options: &
         "    pub fn state_init_mut(",
         "    pub fn status(",
         "    pub fn set_due_payment(",
+        "    pub fn due_payment(",
+        "    pub fn last_paid(",
+        "    pub fn set_last_paid(",
+        "    pub fn storage_info(",
         "    pub fn set_balance(",
         "    pub fn set_last_tr_time(",
     ]
@@ -106,7 +110,9 @@ fn kept(phases: &str, ordinary: &str, accounts: &str, messages: &str, options: &
     .concat();
     let address =
         method(accounts, "\nimpl Account {\n    pub fn set_addr(", "    pub fn set_addr(");
-    let inner = method(accounts, "\nimpl AccountStuff {", "    pub fn state_init_mut(");
+    let inner = ["    pub fn state_init_mut(", "    pub fn storage_info("]
+        .map(|start| method(accounts, "\nimpl AccountStuff {", start))
+        .concat();
     let written = [
         "StorageUsed",
         "StorageExtraInfo",
@@ -175,6 +181,14 @@ fn main() {
         "        if description.credit_first && !is_ext_msg {",
         "        let config_params = self.config.raw_config().clone();",
     );
+    // An account that was not there and that the message brings into being.
+    let birth = part(
+        &ordinary,
+        "        log::debug!(target: \"executor\", \"compute_phase\");\n",
+        "        let mut smc_info = SmartContractInfo {",
+    );
+    let absent = "        let was_not_exist = account.is_none();\n";
+    assert_eq!(ordinary.matches(absent).count(), 1, "what counts as not there");
     // An external message from where it is counted and within its limits.
     let import = part(
         &ordinary,
@@ -195,7 +209,7 @@ fn main() {
     let (after, heads) = after.split_once("// ACTIONS\n").unwrap();
     let (done_head, bounce_head) = heads.split_once("// BOUNCE\n").unwrap();
     let node = format!(
-        "{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}        if is_ext_msg {{\n{import}{first}{compute}{second}{after}\
+        "{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}{absent}        if is_ext_msg {{\n{import}{first}{birth}{compute}{second}{after}\
          {done_head}{done}{bounce_head}{bounce}}}\n"
     );
 
