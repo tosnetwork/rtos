@@ -720,3 +720,6 @@ async fn export_inbound_queue_contexts() {
 
 #[path = "test_offline_processed_record_form.rs"]
 mod processed_record_form;
+
+#[path = "test_offline_state_cells.rs"]
+mod state_cells;
