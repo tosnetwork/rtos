@@ -189,8 +189,7 @@ What is a model and not the source: the amount type, the account, the transactio
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
 the action phase up to where it books its fine. The amount type has to refuse what the one in
 `block/src/types.rs` refuses. Assumed of a success: its actions took from the balance what they sent and paid, and only a send of
-all that there is asks for a deletion. Whether a state is above its limits is an input. Not covered: what each action does, the index of an action that is told with a failure, extra currencies
-in a message, how the limits are read from the configuration, which options `normalize_account_state_options` leaves out before a freeze (only that it runs first), what the compute phase does with the flag of a changed account (only that a flag of that name is given to it), which code and data are set (only that the new ones are, or are not when the state is too large), the list of changed cells that is kept for the update of the account, protocol versions other than 17,
+all that there is asks for a deletion. Whether a state is above its limits is an input. Not covered: what each action does, the index of an action that is told with a failure, how the limits are read from the configuration, which options `normalize_account_state_options` leaves out before a freeze (only that it runs first), what the compute phase does with the flag of a changed account (only that a flag of that name is given to it), which code and data are set (only that the new ones are, or are not when the state is too large), the list of changed cells that is kept for the update of the account, protocol versions other than 17,
 that the value is put back to what it was before the actions when one of them fails, and the sizes of the cells that a returned message is paid for.
 
 ### Isolated action comparison
