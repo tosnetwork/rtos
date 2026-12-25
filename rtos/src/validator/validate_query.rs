@@ -2966,13 +2966,8 @@ impl ValidateQuery {
         if !base.shard().is_masterchain() {
             return Ok(Default::default());
         }
-        let Some(ConfigParamEnum::ConfigParam5(burning_cfg)) = base.config_params.config(5)? else {
-            return Ok(Default::default());
-        };
-
-        let total_fees = transaction_fees.coins.as_u128() + fees_import.coins.as_u128();
-        let mut burned = burning_cfg.calculate_burned_fees(total_fees)?;
-
+        // The shard blocks cannot have created more than they collected, whether or not the
+        // configuration burns a part of the rest.
         let mut imported_base = base.value_flow.fees_imported.clone();
         if !imported_base.sub(&base.mc_extra.fees().root_extra().create)? {
             fail!(
@@ -2981,6 +2976,12 @@ impl ValidateQuery {
                 base.mc_extra.fees().root_extra().create
             );
         }
+        let Some(ConfigParamEnum::ConfigParam5(burning_cfg)) = base.config_params.config(5)? else {
+            return Ok(Default::default());
+        };
+
+        let total_fees = transaction_fees.coins.as_u128() + fees_import.coins.as_u128();
+        let mut burned = burning_cfg.calculate_burned_fees(total_fees)?;
         let burned_imported = burning_cfg.calculate_burned_fees(imported_base.coins.as_u128())?;
         burned.add(&burned_imported)?;
         Ok(CurrencyCollection::from_coins(burned))
