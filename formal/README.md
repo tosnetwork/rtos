@@ -98,7 +98,8 @@ function; one that is missing or not unique fails the build. In each directory r
 
 - `block/`: what each kind of message counts, what part of a fee is burned, and that a block of the masterchain or
   of a shard is accepted exactly if its declared flow is the one of the rules and holds no entry of nothing. The
-  reading of the cells is a flag, and the sum that a dictionary keeps is any sum.
+  reading of the cells is a flag, and the sum that a dictionary keeps is any sum. That the burned part is the one of the rule is
+  proved for fees below 1024 and a denominator below 64; for all fees of 64 bits only that there is one, without overflow.
 - `queue/`: which addresses a shard has, what the records of processed messages count and cover, how records are left
   out and updated, what is asked of each message in the queue of a neighbour, and that the walk over the queues accepts
   a block exactly if it brought each message that newly counts and no other. For up to three records and three

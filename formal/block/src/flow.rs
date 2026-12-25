@@ -143,6 +143,8 @@ impl BurningConfig {
         Ok(if of == self.own.0 { self.own.1 } else { self.of_shards.1 })
     }
 }
+/// The mark of the kind has one byte: the verifier cannot take the sixteen that it would be given beside an amount.
+#[repr(u8)]
 enum ConfigParamEnum {
     ConfigParam5(BurningConfig),
     Other,
@@ -375,12 +377,12 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(50)]
     fn masterchain() {
         flow(true)
     }
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(50)]
     fn shard() {
         flow(false)
     }
