@@ -3873,12 +3873,15 @@ impl Collator {
     ) -> Result<()> {
         log::debug!("{}: process_inbound_internal_messages", self.collated_block_descr);
         let mut iter = output_queue_manager.merge_out_queue_iter(&self.shard)?;
+        // The message at which a limit stops the import has already left the iterator.
+        let mut message_left = false;
         for k_v in iter.by_ref() {
             if collator_data.block_full {
                 log::debug!(
                     "{}: BLOCK FULL, stop processing internal messages",
                     self.collated_block_descr
                 );
+                message_left = true;
                 break;
             }
             if self.check_cutoff_timeout() {
@@ -3887,6 +3890,7 @@ impl Collator {
                     self.collated_block_descr,
                     self.effective_cutoff_timeout_ms()
                 );
+                message_left = true;
                 break;
             }
             self.check_stop_flag()?;
@@ -3900,6 +3904,7 @@ impl Collator {
                         && err.downcast_ref() == Some(&ExceptionCode::PrunedCellAccess)
                     {
                         log::warn!("pruned cell access detected");
+                        message_left = true;
                         break;
                     }
                     return Err(err);
@@ -3965,8 +3970,8 @@ impl Collator {
                 }
             }
         }
-        // all internal messages are processed
-        collator_data.inbound_queues_empty = iter.next().is_none();
+        // Empty queues let the block claim every message its neighbors had for it.
+        collator_data.inbound_queues_empty = !message_left && iter.next().is_none();
         Ok(())
     }
 
