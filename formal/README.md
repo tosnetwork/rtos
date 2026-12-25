@@ -122,6 +122,10 @@ the funds and the value the contract sees, the final balance, all fees and the r
 the printed rules, and also whether the account is frozen or deleted for its debt, for every limit
 of its chain, with a contract or without one, and with extra currencies in its balance or none. That these conserve money is a theorem of the reference repository.
 
+The account may also not be there. It then holds nothing and accrues no rent, but can owe what one that was deleted before in
+the block left behind, and is deleted again if that is above the limit. Otherwise a message from inside makes it, without a state, with what is left of
+the value and the debt and as paid now; a message from outside does not. That a new account takes the debt over is a model here and the text of the node in `kept.rs`.
+
 Ten more proofs take an external message and a special account. The account pays for an external message before its rent; one
 that it cannot pay for, that it does not accept or that finds nothing to run makes no transaction. There is no
 credit and nothing goes back. A special account pays neither for the message nor new rent, is neither frozen nor
@@ -182,7 +186,7 @@ records in `receive/src/receive.rs`; the compute phase, which charges any fee th
 the action phase up to where it books its fine. The amount type has to refuse what the one in
 `block/src/types.rs` refuses. Assumed of a success: its actions took from the balance what they sent and paid, and only a send of
 all that there is asks for a deletion. Whether a state is above its limits is an input. Not covered: what each action does, the index of an action that is told with a failure, extra currencies
-in a message, an account that does not exist yet, how the limits are read from the configuration, which options `normalize_account_state_options` leaves out before a freeze (only that it runs first), what the compute phase does with the flag of a changed account (only that a flag of that name is given to it), which code and data are set (only that the new ones are, or are not when the state is too large), the list of changed cells that is kept for the update of the account, protocol versions other than 17,
+in a message, how the limits are read from the configuration, which options `normalize_account_state_options` leaves out before a freeze (only that it runs first), what the compute phase does with the flag of a changed account (only that a flag of that name is given to it), which code and data are set (only that the new ones are, or are not when the state is too large), the list of changed cells that is kept for the update of the account, protocol versions other than 17,
 that the value is put back to what it was before the actions when one of them fails, and the sizes of the cells that a returned message is paid for.
 
 ### Isolated action comparison
