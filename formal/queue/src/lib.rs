@@ -2,6 +2,7 @@
 //! Which messages of its neighbours a shard has processed: the shards, the records that say so, and how a block may
 //! change them. A hash is a number here, since only its order matters.
 #![allow(dead_code)]
+mod lists;
 mod message;
 mod records;
 #[allow(unused_parens)]

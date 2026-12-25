@@ -49,11 +49,13 @@ fn main() {
             "    fn already_processed(&self, enq: &MsgEnqueueStuff) -> Result<bool> {",
         ],
     );
-    let all = pick(
+    let info = "\nimpl OutMsgQueueInfoStuff {";
+    let some =
+        pick(&queue, info, &["    pub fn already_processed(&self, enq: &MsgEnqueueStuff) -> Result<bool> {"]);
+    let lists = pick(
         &queue,
-        "\nimpl OutMsgQueueInfoStuff {",
+        info,
         &[
-            "    pub fn already_processed(&self, enq: &MsgEnqueueStuff) -> Result<bool> {",
             "    pub fn compactify(&mut self) -> Result<bool> {",
             "    fn compactify_entries(entries: &mut Vec<ProcessedUptoStuff>) -> Result<bool> {",
             "    pub fn is_reduced(&self) -> bool {",
@@ -75,5 +77,6 @@ fn main() {
     fs::write(to.join("message.rs"), message).unwrap();
     fs::write(to.join("walk.rs"), walk).unwrap();
     fs::write(to.join("shard.rs"), shards).unwrap();
-    fs::write(to.join("records.rs"), one + &all).unwrap();
+    fs::write(to.join("records.rs"), one + &some).unwrap();
+    fs::write(to.join("lists.rs"), lists).unwrap();
 }
