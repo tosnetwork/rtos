@@ -124,7 +124,8 @@ of its chain, with a contract or without one, and with extra currencies in its b
 
 The account may also not be there. It then holds nothing and accrues no rent, but can owe what one that was deleted before in
 the block left behind, and is deleted again if that is above the limit. Otherwise a message from inside makes it, without a state, with what is left of
-the value and the debt and as paid now; a message from outside does not. That a new account takes the debt over is a model here and the text of the node in `kept.rs`.
+the value and the debt and as paid now, or at no time if it is special; a message from outside does not. In the node such a message from outside makes no
+transaction at all, since nothing runs without a balance; the proofs allow more than that. Assumed is that it leaves no other currency behind, as there was none. That a new account takes the debt over is a model here, as is what it says of its debt and its payments; `kept.rs` has the text of the node for both.
 
 Ten more proofs take an external message and a special account. The account pays for an external message before its rent; one
 that it cannot pay for, that it does not accept or that finds nothing to run makes no transaction. There is no
@@ -171,7 +172,7 @@ hold the status that is told, every field that is written and its order, the sta
 debt, which stays with an account that was deleted for the rest of the block, for amounts below 2^120 and versions 12 to 17. The size of the account and the
 hash of its dictionary are any, and only an active account is taken to have such a hash. Cells are models as above, an address is 267 bits, and extra currencies are one bit
 and one cell. A debt is never zero, which the proofs of the storage phase show of what that phase leaves. Assumed: the address is
-not rewritten. The time at which it paid is an input, which the account and the end of the transaction share; the node sets it before this text.
+not rewritten. The time at which it pays is an input, given to the account by the node's own method and to the end of the transaction; that the node gives both the same is not covered.
 `add_messages` is a model here. Not covered: that the phases leave one of the five, the end of a tick or tock transaction, which is a text of its own,
 and `finalize_storage_stat` and the count that a new account takes over from a deleted one.
 At version 12 an account frozen to its address is left without a state for the next transaction of the block, where the reference node leaves it frozen; what is written is the same.
@@ -179,7 +180,7 @@ At version 12 an account frozen to its address is left without a state for the n
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants eighty-two errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants eighty-five errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and

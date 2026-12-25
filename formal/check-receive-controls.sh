@@ -688,6 +688,30 @@ CONTROLS = [
         "a_failure_and_no_bounce",
         "AccStatusChange::Deleted) == deletes",
     ),
+    (
+        "the debt of an account that is gone cannot be read",
+        ACCOUNTS,
+        "            None => self.debt.as_ref(),",
+        "            None => None,",
+        "a_deleted_account",
+        "the debt that is read",
+    ),
+    (
+        "an account that is gone has paid some day",
+        ACCOUNTS,
+        "            Some(stuff) => stuff.storage_info.last_paid,\n            None => 0,",
+        "            Some(stuff) => stuff.storage_info.last_paid,\n            None => u32::MAX,",
+        "a_deleted_account",
+        "when it paid before",
+    ),
+    (
+        "the time at which an account paid is not kept",
+        ACCOUNTS,
+        "            stuff.storage_info.last_paid = last_paid;",
+        "            let _ = (stuff, last_paid);",
+        "an_account_without_a_state",
+        "that it paid",
+    ),
 ]
 for name, path, old, new, proof, assertion in CONTROLS:
     file = root / path

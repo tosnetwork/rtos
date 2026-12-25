@@ -99,6 +99,10 @@ fn kept(phases: &str, ordinary: &str, accounts: &str, messages: &str, options: &
         "    pub fn state_init_mut(",
         "    pub fn status(",
         "    pub fn set_due_payment(",
+        "    pub fn due_payment(",
+        "    pub fn last_paid(",
+        "    pub fn set_last_paid(",
+        "    pub fn storage_info(",
         "    pub fn set_balance(",
         "    pub fn set_last_tr_time(",
     ]
@@ -106,7 +110,9 @@ fn kept(phases: &str, ordinary: &str, accounts: &str, messages: &str, options: &
     .concat();
     let address =
         method(accounts, "\nimpl Account {\n    pub fn set_addr(", "    pub fn set_addr(");
-    let inner = method(accounts, "\nimpl AccountStuff {", "    pub fn state_init_mut(");
+    let inner = ["    pub fn state_init_mut(", "    pub fn storage_info("]
+        .map(|start| method(accounts, "\nimpl AccountStuff {", start))
+        .concat();
     let written = [
         "StorageUsed",
         "StorageExtraInfo",
