@@ -101,13 +101,15 @@ function; one that is missing or not unique fails the build. In each directory r
   reading of the cells is a flag, and the sum that a dictionary keeps is any sum. That the burned part is the one of the rule is
   proved for fees below 1024 and a denominator below 64; for all fees of 64 bits only that there is one, without overflow.
 - `queue/`: which addresses a shard has, what the records of processed messages count and cover, how records are left
-  out and updated, what is asked of each message in the queue of a neighbour, and that the walk over the queues accepts
-  a block exactly if it brought each message that newly counts and no other. For up to three records and three
-  messages, which come in order. That the merged queue is in order is not proved. The lists of records are
+  out and updated, what becomes of a record when a shard is split or two are merged, what is asked of each message in the
+  queue of a neighbour, and that the walk over the queues accepts a block exactly if it brought each message that the merger
+  gives out and that newly counts, and no other. For up to three records and three messages. The merger is a model: that it
+  gives out every message of each neighbour, that it does so in order, and that no two messages have one time and one hash
+  is taken over. Which records of a block count as imports is the text of the node, for the two kinds that do. The lists of records are
   proved over any relation of covering in which a record covers itself and all that is covered by one that it covers;
   that the rule for one record is such a relation is a theorem of the reference repository.
 
-From a clean commit `formal/check-state-controls.sh` with an empty directory plants thirty-six errors one at a time; each must fail
+From a clean commit `formal/check-state-controls.sh` with an empty directory plants forty errors one at a time; each must fail
 the named proof on the named assertion.
 
 ### Dispatch of a single internal send

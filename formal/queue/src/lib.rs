@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 mod lists;
 mod message;
+mod parts;
 mod records;
 #[allow(unused_parens)]
 #[path = "../../rules/queue.rs"]

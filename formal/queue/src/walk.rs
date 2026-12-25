@@ -45,6 +45,16 @@ impl Place<'_> {
 struct BlockResult {
     lt_hash: Claim,
 }
+/// The record of a message that came: the two kinds that are imports, and any other.
+enum InMsg {
+    Final(Fee),
+    Transit(Fee),
+    Other,
+}
+struct Fee {
+    fwd_fee: u64,
+    transit_fee: u64,
+}
 struct ValidateBase {
     total_imported_msgs: AtomicU32,
     result: BlockResult,
@@ -114,7 +124,24 @@ mod proofs {
         kani::assume(strangers <= 2);
         let claim: (u64, u64) = (kani::any(), kani::any());
         let mut queue = [Message { time: 0, hash: 0, before: false, after: false, brought: false }; MOST];
-        let (mut right, mut records) = (strangers == 0, strangers);
+        let mut right = strangers == 0;
+        let base = ValidateBase {
+            total_imported_msgs: AtomicU32::new(0),
+            result: BlockResult { lt_hash: Claim(claim) },
+            shard: ShardIdent { workchain_id: 0, prefix: 1 << 63 },
+        };
+        let import = |is_one: bool| {
+            let fee = Fee { fwd_fee: 0, transit_fee: 0 };
+            let record = match (is_one, kani::any::<bool>()) {
+                (true, true) => InMsg::Final(fee),
+                (true, false) => InMsg::Transit(fee),
+                _ => InMsg::Other,
+            };
+            ValidateQuery::count(&base, &record);
+        };
+        for i in 0..2 {
+            import(i < strangers);
+        }
         for i in 0..MOST {
             let mut m = Message {
                 time: kani::any(),
@@ -138,14 +165,9 @@ mod proofs {
             queue[i] = m;
             if i < waiting {
                 right &= m.brought == (m.after && !m.before) && (m.after || !reached);
-                records += m.brought as u32;
             }
+            import(i < waiting && m.brought);
         }
-        let base = ValidateBase {
-            total_imported_msgs: AtomicU32::new(records),
-            result: BlockResult { lt_hash: Claim(claim) },
-            shard: ShardIdent { workchain_id: 0, prefix: 1 << 63 },
-        };
         let taken = ValidateQuery::check_in_queue(&base, &MsgQueueManager { queue, waiting }).is_ok();
         kani::cover!(taken && waiting == MOST && queue[1].brought && !queue[2].after, "a message is still to come");
         assert!(!taken || right, "a block that is accepted brought each message that counts, and no other");
