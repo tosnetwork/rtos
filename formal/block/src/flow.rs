@@ -212,7 +212,12 @@ mod proofs {
     use super::*;
     use crate::{amount, rules};
 
-    /// Without an entry of nothing, as everything is that the node reads strictly.
+    /// As the cells may have it, also with entries of nothing.
+    fn read() -> CurrencyCollection {
+        let entry = || kani::any::<bool>().then(amount);
+        CurrencyCollection { coins: amount(), other: Extras([entry(), entry()]) }
+    }
+    /// Without an entry of nothing: the sums of the block, which the node checked before.
     fn money() -> CurrencyCollection {
         let entry = || {
             let amount = amount();
@@ -243,7 +248,7 @@ mod proofs {
     }
 
     fn flow(master: bool) {
-        let shards = ShardFees { fees: money(), create: money() };
+        let shards = ShardFees { fees: read(), create: read() };
         // A shard makes a part of the fees that it hands on.
         let (paid_in, made) = (each(&shards.fees), each(&shards.create));
         kani::assume((0..3).all(|i| made[i] <= paid_in[i]));
@@ -260,16 +265,16 @@ mod proofs {
             shard: Shard { master },
             value_flow_unpacked: kani::any(),
             value_flow: ValueFlow {
-                from_prev_blk: money(),
-                to_next_blk: money(),
-                imported: money(),
-                exported: money(),
-                fees_collected: money(),
-                fees_imported: money(),
-                recovered: money(),
-                created: money(),
-                minted: money(),
-                burned: money(),
+                from_prev_blk: read(),
+                to_next_blk: read(),
+                imported: read(),
+                exported: read(),
+                fees_collected: read(),
+                fees_imported: read(),
+                recovered: read(),
+                created: read(),
+                minted: read(),
+                burned: read(),
             },
             recover_create_msg: kani::any(),
             mint_msg: kani::any(),
@@ -288,7 +293,7 @@ mod proofs {
         // Coins are only minted as the reward of a block. That the configuration cannot ask for more is
         // the text of `minted_amount`, which is not run here.
         kani::assume(base.to_mint.as_ref().map_or(true, |c| c.coins.0 == 0));
-        let next = NextState { balance: money(), owes: money() };
+        let next = NextState { balance: read(), owes: read() };
 
         // In the order of the node.
         let taken = ValidateQuery::precheck_value_flow(&base)
@@ -334,7 +339,26 @@ mod proofs {
             [&next.owes, &base.prev_validator_fees, &f.recovered, &f.fees_collected].map(each);
         let carried = next.balance == f.to_next_blk
             && (0..3).all(|i| owes[i] + recovered[i] == owed[i] + gets[i]);
-        let right = balanced(f)
+        let strict = [
+            &f.from_prev_blk,
+            &f.to_next_blk,
+            &f.imported,
+            &f.exported,
+            &f.fees_collected,
+            &f.fees_imported,
+            &f.recovered,
+            &f.created,
+            &f.minted,
+            &f.burned,
+            &next.balance,
+            &next.owes,
+        ]
+        .into_iter()
+        .all(currency_is_valid)
+            && (!master
+                || currency_is_valid(&base.mc_extra.0.fees) && currency_is_valid(&base.mc_extra.0.create));
+        let right = strict
+            && balanced(f)
             && sums
             && f.created == coins(base.creation_reward.0)
             && special
@@ -351,12 +375,12 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(5)]
+    #[kani::unwind(12)]
     fn masterchain() {
         flow(true)
     }
     #[kani::proof]
-    #[kani::unwind(5)]
+    #[kani::unwind(12)]
     fn shard() {
         flow(false)
     }

@@ -43,7 +43,8 @@ fn resolve(value: &Value, blobs: &Map<String, Value>) -> Value {
     }
 }
 
-fn source_context() -> Value {
+/// The context of an accepted row of the source family.
+pub(super) fn source_context(id: &str) -> Value {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURES);
     let blobs = match fs::read_to_string(dir.join(format!("{SOURCE_FAMILY}.blobs.json"))) {
         Ok(text) => match serde_json::from_str(&text).unwrap() {
@@ -56,19 +57,19 @@ fn source_context() -> Value {
     let row: Value = text
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .find(|row| row["metadata"]["fixture_id"] == SOURCE_ID)
+        .find(|row| row["metadata"]["fixture_id"] == id)
         .unwrap();
     assert_eq!(row["effects"]["outcome"], "accepted");
     resolve(&row["context"], &blobs)
 }
 
 fn source_block() -> Cell {
-    let context = source_context();
+    let context = source_context(SOURCE_ID);
     read_single_root_boc(base64_decode(context["block"].as_str().unwrap()).unwrap()).unwrap()
 }
 
 /// `VarUInteger 32` with a length and raw bytes, minimal or not.
-fn var32(bytes: &[u8]) -> BuilderData {
+pub(super) fn var32(bytes: &[u8]) -> BuilderData {
     let mut b = BuilderData::new();
     b.append_bits(bytes.len(), 5).unwrap();
     for byte in bytes {
@@ -253,7 +254,7 @@ fn blocks() -> Vec<(&'static str, Cell)> {
 fn write_new_state_value_fixtures() {
     let dir = PathBuf::from(std::env::var("NEW_STATE_VALUE_FIXTURES").unwrap());
     fs::create_dir_all(&dir).unwrap();
-    let context = source_context();
+    let context = source_context(SOURCE_ID);
     let mut contexts = String::new();
     for (name, root) in blocks() {
         let boc = write_boc(&root).unwrap();
