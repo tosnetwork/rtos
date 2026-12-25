@@ -120,12 +120,15 @@ keeps it, its state is above the limits after its actions) and one for success, 
 bounce flag. The end of `action_phase`, from where no action is left, is the text of the node too. They hold the rent collected and owed, the credit,
 the funds and the value the contract sees, the final balance, all fees and the returned message to
 the printed rules, and also whether the account is frozen or deleted for its debt, for every limit
-of its chain, with a contract or without one, and with extra currencies in its balance or none. That these conserve money is a theorem of the reference repository.
+of its chain, with a contract or without one. The account and the message have any amounts of other currencies below 2^120: what came
+goes back whole with a bounce, or stays, and no fee is taken in them. How they are added, taken off and compared with nothing is the
+text of the node (`types.rs`); under it a dictionary is a model of two entries, one for a currency, whichever it is, and one for the rest. An entry
+can hold nothing there, and the proofs show that none such is left. What the actions of a success leave of them is an input. That these conserve money is a theorem of the reference repository.
 
 The account may also not be there. It then holds nothing and accrues no rent, but can owe what one that was deleted before in
 the block left behind, and is deleted again if that is above the limit. Otherwise a message from inside makes it, without a state, with what is left of
 the value and the debt and as paid now, or at no time if it is special; a message from outside does not. In the node such a message from outside makes no
-transaction at all, since nothing runs without a balance; the proofs allow more than that. Assumed is that it leaves no other currency behind, as there was none. That a new account takes the debt over is a model here, as is what it says of its debt and its payments; `kept.rs` has the text of the node for both.
+transaction at all, since nothing runs without a balance; the proofs allow more than that. That a new account takes the debt over is a model here, as is what it says of its debt and its payments; `kept.rs` has the text of the node for both.
 
 Ten more proofs take an external message and a special account. The account pays for an external message before its rent; one
 that it cannot pay for, that it does not accept or that finds nothing to run makes no transaction. There is no
@@ -180,7 +183,7 @@ At version 12 an account frozen to its address is left without a state for the n
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants eighty-five errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants ninety-one errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
