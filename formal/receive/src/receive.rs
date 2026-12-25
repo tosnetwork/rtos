@@ -147,7 +147,7 @@ struct Account {
     /// There is no such account; what was deleted before in the block can still owe.
     absent: bool,
     /// The message has brought it into being, with this value.
-    made_with: Option<Coins>,
+    made_with: Option<CurrencyCollection>,
     due: Option<Coins>,
     /// Before this transaction, and what it sets.
     paid_before: u32,
@@ -175,7 +175,7 @@ impl Account {
         (!self.is_none()).then_some(&())
     }
     fn uninit(_: (), balance: CurrencyCollection, _: u64, last_paid: u32) -> Self {
-        Self { made_with: Some(balance.coins), paid_at: Some(last_paid), ..Default::default() }
+        Self { made_with: Some(balance), paid_at: Some(last_paid), ..Default::default() }
     }
     /// The debt of the one before goes on. `kept.rs` has the text of the node.
     fn create(&mut self, made: Self) {
@@ -537,14 +537,11 @@ impl Node {
     ) -> Result<ActionPhaseResult> {
         assert!(is_special == self.config.special, "what the actions are told of the account");
         if matches!(self.config.outcome, Outcome::Outgrown | Outcome::Succeeded) {
-            let before = msg_balance.clone();
-            msg_balance.coins = Coins(any());
             return self.end_of_action_phase(
                 tr,
                 account,
                 acc_balance,
                 msg_balance,
-                before,
                 Some(()),
                 is_special,
                 had_state,
@@ -745,7 +742,8 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 4] {
     let made = absent && !external && !deletes;
     assert!(account.absent == (absent && !made), "whether there is an account");
     let with = if bounce { value.0 } else { rules::lesser(value.0, funds) };
-    assert!(account.made_with == made.then_some(Coins(with)), "what it is made with");
+    let with = CurrencyCollection { coins: Coins(with), other: came.clone() };
+    assert!(account.made_with == made.then_some(with), "what it is made with");
     assert!(account.active == (active && !freezes && !gone));
     assert!(account.written == done);
     assert!(account.coded == (done && node.config.new_code));

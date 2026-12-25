@@ -188,6 +188,14 @@ fn main() {
         "        log::debug!(target: \"executor\", \"compute_phase\");\n",
         "        let mut smc_info = SmartContractInfo {",
     );
+    // What the bounce puts back, and what an action phase that fails puts back.
+    let old =
+        part(&ordinary, "        let mut original_acc_balance = ", "        let is_special =\n");
+    let value = part(
+        &phases,
+        "        let msg_balance_before_actions = ",
+        "        let mut bounce = false;\n",
+    );
     let absent = "        let was_not_exist = account.is_none();\n";
     assert_eq!(ordinary.matches(absent).count(), 1, "what counts as not there");
     // An external message from where it is counted and within its limits.
@@ -219,8 +227,9 @@ fn main() {
     let (compute, after) = rest.split_once("// SECOND\n").unwrap();
     let (after, heads) = after.split_once("// ACTIONS\n").unwrap();
     let (done_head, bounce_head) = heads.split_once("// BOUNCE\n").unwrap();
+    let done_head = done_head.replace("// VALUE\n", value);
     let node = format!(
-        "{sums}impl CurrencyCollection {{\n{nothing}{credited}}}\n{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}{absent}        if is_ext_msg {{\n{import}{first}{birth}{compute}{second}{after}\
+        "{sums}impl CurrencyCollection {{\n{nothing}{credited}}}\n{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}{old}{absent}        if is_ext_msg {{\n{import}{first}{birth}{compute}{second}{after}\
          {done_head}{done}{bounce_head}{bounce}}}\n"
     );
 

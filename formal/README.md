@@ -120,10 +120,12 @@ keeps it, its state is above the limits after its actions) and one for success, 
 bounce flag. The end of `action_phase`, from where no action is left, is the text of the node too. They hold the rent collected and owed, the credit,
 the funds and the value the contract sees, the final balance, all fees and the returned message to
 the printed rules, and also whether the account is frozen or deleted for its debt, for every limit
-of its chain, with a contract or without one. The account and the message have any amounts of other currencies below 2^120: what came
+of its chain, with a contract or without one. The account and the message have any amounts of other currencies, which come to less than 2^120 together: what came
 goes back whole with a bounce, or stays, and no fee is taken in them. How they are added, taken off and compared with nothing is the
 text of the node (`types.rs`); under it a dictionary is a model of two entries, one for a currency, whichever it is, and one for the rest. An entry
-can hold nothing there, and the proofs show that none such is left. What the actions of a success leave of them is an input. That these conserve money is a theorem of the reference repository.
+can hold nothing there, and the proofs show that none such is left after a failure. What the actions of a success leave of them is an input without
+such entries: that the node drops them after a send is not proved here. The text that takes them off runs, but a bounce puts the old balance back over
+its result, so that nothing here checks it, and `is_zero` never meets an entry of nothing. That these conserve money is a theorem of the reference repository.
 
 The account may also not be there. It then holds nothing and accrues no rent, but can owe what one that was deleted before in
 the block left behind, and is deleted again if that is above the limit. Otherwise a message from inside makes it, without a state, with what is left of
@@ -183,7 +185,7 @@ At version 12 an account frozen to its address is left without a state for the n
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants ninety-one errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants ninety-three errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and

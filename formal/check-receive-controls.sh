@@ -761,6 +761,22 @@ CONTROLS = [
         "a_state_too_large_and_a_bounce",
         "the other currencies that go back",
     ),
+    (
+        "only the coins of the balance are kept for a bounce",
+        ORDINARY,
+        "let mut original_acc_balance = acc_balance.clone();",
+        "let mut original_acc_balance = CurrencyCollection { coins: acc_balance.coins, ..Default::default() };",
+        "a_failure_and_a_bounce",
+        "the other currencies that stay",
+    ),
+    (
+        "only the coins of the value are kept for the actions",
+        PHASES,
+        "let msg_balance_before_actions = msg_remaining_balance.clone();",
+        "let msg_balance_before_actions = CurrencyCollection { coins: msg_remaining_balance.coins, ..Default::default() };",
+        "a_state_too_large_and_a_bounce",
+        "the other currencies that go back",
+    ),
 ]
 for name, path, old, new, proof, assertion in CONTROLS:
     file = root / path

@@ -11,7 +11,6 @@
         let account_address = ();
         let mut msg_balance = value;
         let mut acc_balance = balance;
-        let mut original_acc_balance = acc_balance.clone();
         let mut tr = Transaction { now: self.config.now, ..Default::default() };
         let mut description = Description { credit_first: !bounce, ..Default::default() };
 // FIRST
@@ -49,11 +48,13 @@
         acc: &mut Account,
         acc_balance: &mut CurrencyCollection,
         msg_remaining_balance: &mut CurrencyCollection,
-        msg_balance_before_actions: CurrencyCollection,
         new_data: Option<()>,
         is_special: bool,
         had_state: bool,
     ) -> Result<ActionPhaseResult> {
+// VALUE
+        msg_remaining_balance.coins = Coins(any());
+        msg_remaining_balance.other = Extras([any::<bool>().then(coins), any::<bool>().then(coins)]);
         let limits = &(self.config.outcome != Outcome::Outgrown);
         let without_state = Account::default();
         let mut acc_copy = acc.clone();
