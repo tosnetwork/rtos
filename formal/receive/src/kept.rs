@@ -386,13 +386,13 @@ fn leaves(ended: Ended) {
     };
     let debt = any::<bool>().then(amount);
     kani::assume(debt != Some(Coins(0)));
-    let last_paid: u32 = any();
+    let (paid_before, last_paid): (u32, u32) = (any(), any());
     let mut account = Account::with_stuff(AccountStuff {
         addr: MsgAddressInt(1),
         storage_info: StorageInfo {
             used: StorageUsed::default(),
             storage_extra: StorageExtraInfo::default(),
-            last_paid,
+            last_paid: paid_before,
             due_payment: None,
         },
         storage: AccountStorage {
@@ -422,6 +422,14 @@ fn leaves(ended: Ended) {
     if gone_before {
         account.set_due_payment(debt);
     }
+    // `receive.rs` models what these say of an account that is there and of one that is not.
+    let gone = ended == Ended::Deleted;
+    let there = account.storage_info().is_some();
+    assert!(account.is_none() == gone && there == !gone, "whether it is there");
+    assert!(account.last_paid() == if gone { 0 } else { paid_before }, "when it paid before");
+    assert!(account.due_payment() == debt.as_ref(), "the debt that is read");
+    account.set_last_paid(last_paid);
+    assert!(account.last_paid() == if gone { 0 } else { last_paid }, "that it paid");
 
     let node = Node { config: Config(any()) };
     let version = node.config.0;

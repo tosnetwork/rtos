@@ -108,7 +108,7 @@ jobs:
           cargo kani -j 4 --output-format=terse 2>&1 | tee "$RUNNER_TEMP/receive.log"
           grep -Fxq "Complete - 47 successfully verified harnesses, 0 failures, 47 total." "$RUNNER_TEMP/receive.log"
           awk '/cover properties/ {
-            if ($0 ~ /[*][*] 3 of 3 cover properties satisfied$/) storage++
+            if ($0 ~ /[*][*] 4 of 4 cover properties satisfied$/) storage++
             else if ($0 ~ /[*][*] 2 of 2 cover properties satisfied$/) two++
             else if ($0 ~ /[*][*] 1 of 1 cover properties satisfied$/) single++
             else bad = 1
