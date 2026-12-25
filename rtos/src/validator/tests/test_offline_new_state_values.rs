@@ -19,7 +19,7 @@ use super::{
 use rtos_block::{
     base64_decode, base64_encode, config_param_schema::block_schema_pass, read_single_root_boc,
     write_boc, Block, BuilderData, Cell, CellType, CurrencyCollection, Deserializable,
-    HashmapAugType, HashmapType, IBitstring, McStateExtra, MerkleUpdate, Serializable,
+    HashmapAugType, HashmapType, IBitstring, LabelReader, McStateExtra, MerkleUpdate, Serializable,
     ShardStateUnsplit, SliceData, UInt256,
 };
 use serde_json::{json, Map, Value};
@@ -318,6 +318,24 @@ fn schema_pass_refuses_a_trailing_bit_in_the_new_previous_blocks_leaf() {
     }
 }
 
+/// The previous blocks with another time beside the entry of this key, the latest one, and in all
+/// forks above it.
+fn with_another_time(node: &Cell, mut key: SliceData) -> Cell {
+    let mut body = SliceData::load_cell_ref(node).unwrap();
+    let label = LabelReader::read_label(&mut body, key.remaining_bits()).unwrap();
+    key.move_by(label.remaining_bits()).unwrap();
+    let start = node.bit_length() - body.remaining_bits();
+    let mut node = node.clone();
+    if key.remaining_bits() > 0 {
+        let next = usize::from(key.get_next_bit().unwrap());
+        let mut fork = BuilderData::from_cell(&node).unwrap();
+        fork.replace_reference_cell(next, with_another_time(&node.reference(next).unwrap(), key));
+        node = fork.into_cell().unwrap();
+    }
+    // A flag stands before the 64 bits of the time.
+    rewrite(&node, |bits| bits[start + 64] = !bits[start + 64])
+}
+
 /// Blocks whose dictionary of previous blocks does not hold the latest time of its entries.
 fn wrong_previous_block_sums() -> Vec<(&'static str, Value)> {
     let edit = |change: fn(&mut McStateExtra)| {
@@ -346,9 +364,19 @@ fn wrong_previous_block_sums() -> Vec<(&'static str, Value)> {
         sum.max_end_lt ^= 1;
         extra.prev_blocks.set_root_extra(sum);
     };
+    // The time beside the new entry is not that of its block, and all forks agree with it.
+    let entry = |extra: &mut McStateExtra| {
+        let (latest, _) = extra.prev_blocks.get_max(false).unwrap().unwrap();
+        let root = extra.prev_blocks.data().unwrap().clone();
+        *extra.prev_blocks.data_mut() =
+            Some(with_another_time(&root, latest.write_to_bitstring().unwrap()));
+        let mut sum = extra.prev_blocks.root_extra().clone();
+        sum.max_end_lt ^= 1;
+        extra.prev_blocks.set_root_extra(sum);
+    };
     [("prev_blocks:same", edit(|_| ())), ("prev_blocks:total", edit(later))]
         .into_iter()
-        .chain([("prev_blocks:fork", edit(fork))])
+        .chain([("prev_blocks:fork", edit(fork)), ("prev_blocks:entry", edit(entry))])
         .map(|(name, root)| {
             let boc = write_boc(&root).unwrap();
             let mut changed = source_context(SOURCE_ID);
@@ -374,7 +402,15 @@ async fn a_previous_blocks_dictionary_with_a_wrong_sum_is_refused() {
             Outcome::Accepted(_) => assert!(accepted, "{name}"),
             Outcome::Failed(e) => {
                 let e = e.to_string();
-                assert!(!accepted && e.contains("previous block dictionary"), "{name}: {e}")
+                let reason = match name {
+                    "prev_blocks:total" => "extra of a dictionary is not that of its root",
+                    "prev_blocks:fork" => "a fork does not hold exactly the sum of its children",
+                    _ => "a value kept beside an entry is not that of the entry",
+                };
+                assert!(
+                    !accepted && e.contains("previous block dictionary") && e.contains(reason),
+                    "{name}: {e}"
+                )
             }
         }
     }

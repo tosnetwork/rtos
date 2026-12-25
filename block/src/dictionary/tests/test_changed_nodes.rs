@@ -1,17 +1,48 @@
 // Copyright 2026 TOS Blockchain Teams. SPDX-License-Identifier: GPL-3.0-only
 use super::*;
 use crate::{
-    define_HashmapAugE, error, fail, Augmentation, BuilderData, Coins, CurrencyCollection,
-    Deserializable, HashmapAugType, HashmapType, IBitstring, MerkleProof, Serializable,
+    define_HashmapAugE, error, fail, hm_label, Augmentation, BuilderData, Coins,
+    CurrencyCollection, Deserializable, HashmapAugType, HashmapType, IBitstring, MerkleProof,
+    Serializable,
 };
 use std::{collections::BTreeMap, fmt};
 
 define_HashmapAugE!(Sums, 8, u8, u32, Coins);
-define_HashmapAugE!(Balances, 8, u8, u16, CurrencyCollection);
+define_HashmapAugE!(Times, 64, u64, u64, Latest);
+define_HashmapAugE!(Balances, 8, u8, CurrencyCollection, CurrencyCollection);
 
-impl Augmentation<CurrencyCollection> for u16 {
+impl Augmentation<CurrencyCollection> for CurrencyCollection {
     fn aug(&self) -> Result<CurrencyCollection> {
-        Ok(CurrencyCollection::with_coins(u64::from(*self)))
+        Ok(self.clone())
+    }
+}
+
+/// An extra whose sum with itself is itself.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct Latest(u64);
+
+impl Augmentable for Latest {
+    fn calc(&mut self, other: &Self) -> Result<bool> {
+        self.0 = self.0.max(other.0);
+        Ok(true)
+    }
+}
+
+impl Serializable for Latest {
+    fn write_to(&self, cell: &mut BuilderData) -> Result<()> {
+        self.0.write_to(cell)
+    }
+}
+
+impl Deserializable for Latest {
+    fn construct_from(slice: &mut SliceData) -> Result<Self> {
+        Ok(Self(u64::construct_from(slice)?))
+    }
+}
+
+impl Augmentation<Latest> for u64 {
+    fn aug(&self) -> Result<Latest> {
+        Ok(Latest(*self))
     }
 }
 
@@ -33,16 +64,22 @@ fn entries(list: &[(u8, u32)]) -> BTreeMap<u8, u32> {
     list.iter().copied().collect()
 }
 
-/// The keys whose cells the walk reads, found through their distinct values.
+/// The values that the walk reads in the new dictionary, which are distinct in these tests.
 fn visited(old: &Sums, new: &Sums) -> Vec<u32> {
     let mut found = vec![];
-    check_changed_nodes::<Coins>(old.data(), new.data(), 8, |mut entry| {
-        Coins::construct_from(&mut entry)?;
-        found.push(u32::construct_from_full_slice(entry)?);
+    compare_changed_nodes::<Coins>(old.data(), new.data(), 8, |_, _, new| {
+        if let Some(mut entry) = new {
+            Coins::construct_from(&mut entry)?;
+            found.push(u32::construct_from_full_slice(entry)?);
+        }
         Ok(())
     })
     .unwrap();
     found
+}
+
+fn check(old: &Sums, new: &Sums) -> Result<()> {
+    old.check_changes(new, |_, _, _| Ok(()))
 }
 
 /// The root of the dictionary, which must be a fork, with this sum and something after it.
@@ -72,7 +109,7 @@ fn with_root(root: Cell, extra: u64) -> Sums {
 }
 
 #[test]
-fn every_changed_entry_is_visited_and_honest_dictionaries_pass() {
+fn every_changed_entry_is_given_in_the_order_of_the_keys() {
     let mut state = 1u64;
     let mut next = |below: u64| {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -95,13 +132,18 @@ fn every_changed_entry_is_visited_and_honest_dictionaries_pass() {
             }
         }
         let (old_sums, new_sums) = (dictionary(&old), dictionary(&new));
-        old_sums.check_changed_nodes(&new_sums).unwrap();
-        let visited = visited(&old_sums, &new_sums);
-        for (key, value) in &new {
-            if old.get(key) != Some(value) {
-                assert!(visited.contains(value), "round {round}: {key} -> {value}");
-            }
-        }
+        let mut given = vec![];
+        old_sums
+            .check_changes(&new_sums, |key, old, new| {
+                given.push((key, old.map(|(value, _)| value), new.map(|(value, _)| value)));
+                Ok(())
+            })
+            .unwrap();
+        let expected: Vec<_> = (0..=255u8)
+            .map(|key| (key, old.get(&key).copied(), new.get(&key).copied()))
+            .filter(|(_, old, new)| old != new)
+            .collect();
+        assert_eq!(given, expected, "round {round}");
     }
 }
 
@@ -125,13 +167,13 @@ fn unchanged_parts_are_not_read() {
 fn a_changed_fork_must_hold_exactly_the_sum() {
     let empty = Sums::default();
     let honest = dictionary(&entries(&[(0x10, 3), (0x90, 4)]));
-    empty.check_changed_nodes(&with_root(with_fork(&honest, 7, &[]), 7)).unwrap();
+    check(&empty, &with_root(with_fork(&honest, 7, &[]), 7)).unwrap();
     for (sum, after) in [(8, &[][..]), (6, &[]), (7, &[false]), (7, &[true])] {
         let forged = with_root(with_fork(&honest, sum, after), sum);
-        assert!(empty.check_changed_nodes(&forged).is_err(), "{sum} {after:?}");
-        assert!(honest.check_changed_nodes(&forged).is_err(), "{sum} {after:?}");
+        assert!(check(&empty, &forged).is_err(), "{sum} {after:?}");
+        assert!(check(&honest, &forged).is_err(), "{sum} {after:?}");
         // What the old dictionary has already is not judged again.
-        forged.check_changed_nodes(&forged).unwrap();
+        check(&forged, &forged).unwrap();
     }
 }
 
@@ -139,11 +181,11 @@ fn a_changed_fork_must_hold_exactly_the_sum() {
 fn the_extra_beside_the_dictionary_is_that_of_the_root() {
     let honest = dictionary(&entries(&[(0x10, 3), (0x90, 4)]));
     let root = honest.data().unwrap().clone();
-    assert!(honest.check_changed_nodes(&with_root(root, 8)).is_err());
+    assert!(check(&honest, &with_root(root, 8)).is_err());
     let mut nothing = Sums::default();
-    honest.check_changed_nodes(&nothing).unwrap();
+    check(&honest, &nothing).unwrap();
     nothing.set_root_extra(Coins::new(1));
-    assert!(honest.check_changed_nodes(&nothing).is_err());
+    assert!(check(&honest, &nothing).is_err());
 }
 
 #[test]
@@ -155,8 +197,21 @@ fn a_changed_entry_must_be_the_whole_of_its_cell() {
     let value = SliceData::load_builder(value).unwrap();
     let mut new = Sums::default();
     new.set_serialized(SliceData::new(vec![0x10, 0x80]), &value, &Coins::new(5)).unwrap();
-    assert!(old.check_changed_nodes(&new).is_err());
-    new.check_changed_nodes(&new).unwrap();
+    assert!(check(&old, &new).is_err());
+    check(&new, &new).unwrap();
+}
+
+#[test]
+fn a_changed_entry_must_be_kept_beside_its_own_value() {
+    let old = dictionary(&entries(&[(0x10, 3), (0x90, 4)]));
+    let mut new = old.clone();
+    // The fork and the total are the sum of what is kept, so only the entry shows it.
+    new.set(&0x10, &5, &Coins::new(6)).unwrap();
+    assert_eq!(new.root_extra(), &Coins::new(10));
+    assert!(check(&old, &new).is_err());
+    check(&new, &new).unwrap();
+    new.set(&0x10, &5, &Coins::new(5)).unwrap();
+    check(&old, &new).unwrap();
 }
 
 /// The cell as a proof shows it that leaves `hidden` out.
@@ -181,24 +236,69 @@ fn what_the_writer_does_not_read_may_be_pruned() {
     let currencies = dictionary.data().unwrap();
     let second = currencies.reference(1).unwrap();
     for (name, before, after, hidden) in [
-        ("no currencies", balance(&[]), balance(&[]), currencies),
+        ("no currencies", balance(&[]), CurrencyCollection::with_coins(2), currencies),
         ("another currency", balance(&[(0, 1)]), balance(&[(0, 2)]), &second),
     ] {
         for (changed, unchanged) in [(0x10, 0x90), (0x90, 0x10)] {
             let mut old = Balances::default();
-            old.set(&unchanged, &7, &sibling).unwrap();
-            old.set(&changed, &1, &before).unwrap();
+            old.set(&unchanged, &sibling, &sibling).unwrap();
+            old.set(&changed, &before, &before).unwrap();
             let mut new = old.clone();
-            new.set(&changed, &2, &after).unwrap();
+            new.set(&changed, &after, &after).unwrap();
             let shown = |full: &Balances| {
                 let mut part = Balances::default();
                 *part.data_mut() = Some(without(full.data().unwrap(), hidden));
                 part.set_root_extra(full.root_extra().clone());
                 part
             };
-            shown(&old).check_changed_nodes(&shown(&new)).unwrap_or_else(|e| {
+            shown(&old).check_changes(&shown(&new), |_, _, _| Ok(())).unwrap_or_else(|e| {
                 panic!("{name}, changed {changed:x}: {e}");
             });
         }
     }
+}
+
+/// 2^`depth` entries of 64-bit keys in `depth + 1` cells.
+fn repeated(value: u64, depth: usize) -> Times {
+    let rest = 64 - depth;
+    let zeros = BuilderData::with_raw(vec![0; 8], rest).unwrap();
+    let mut leaf = hm_label(&SliceData::load_bitstring(zeros).unwrap(), rest).unwrap();
+    value.write_to(&mut leaf).unwrap();
+    value.write_to(&mut leaf).unwrap();
+    let mut node = leaf.into_cell().unwrap();
+    for _ in 0..depth {
+        let mut fork = BuilderData::new();
+        fork.append_bits(0, 2).unwrap();
+        fork.checked_append_reference(node.clone()).unwrap();
+        fork.checked_append_reference(node).unwrap();
+        value.write_to(&mut fork).unwrap();
+        node = fork.into_cell().unwrap();
+    }
+    let mut times = Times::default();
+    *times.data_mut() = Some(node);
+    times.set_root_extra(Latest(value));
+    times
+}
+
+#[test]
+fn an_entry_that_is_refused_ends_the_walk_over_repeated_cells() {
+    let empty = Times::default();
+    // All is as it should be but for the keys.
+    let mut keys = vec![];
+    let accept = |key, _, _| {
+        keys.push(key);
+        Ok(())
+    };
+    empty.check_changes(&repeated(5, 4), accept).unwrap();
+    assert_eq!(keys, (0..16u64).map(|key| key << 60).collect::<Vec<_>>());
+    let mut calls = 0;
+    let refusal = empty.check_changes(&repeated(5, 40), |key, _, new: Option<(u64, Latest)>| {
+        calls += 1;
+        if new.is_some_and(|(value, _)| value != key) {
+            fail!("another key")
+        }
+        Ok(())
+    });
+    assert!(refusal.unwrap_err().to_string().contains("another key"));
+    assert_eq!(calls, 1);
 }

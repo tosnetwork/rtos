@@ -8,7 +8,7 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use super::changed_nodes::{check_changed_nodes, node_extra};
+use super::changed_nodes::{compare_changed_nodes, node_extra};
 use crate::{
     error::BlockError, fail, BuilderData, Cell, Deserializable, ExceptionCode, HashmapType,
     IBitstring, LabelReader, Leaf, Result, Serializable, SliceData,
@@ -25,12 +25,17 @@ pub trait Augmentation<Y: Augmentable> {
 }
 pub type AugResult<Y> = Result<(Option<SliceData>, Y)>;
 
-/// `check_changed_nodes` of a dictionary with values `X`, each given with the extra beside it.
-pub fn check_changed_dictionary<X: Deserializable, Y: Augmentable + PartialEq>(
+/// `check_changes` of a dictionary with values `X`, each given with the extra beside it.
+pub fn check_dictionary_changes<X, Y>(
     (old, old_extra): (Option<&Cell>, &Y),
     (new, new_extra): (Option<&Cell>, &Y),
     bits: usize,
-) -> Result<()> {
+    mut op: impl FnMut(SliceData, Option<(X, Y)>, Option<(X, Y)>) -> Result<()>,
+) -> Result<()>
+where
+    X: Deserializable + Augmentation<Y>,
+    Y: Augmentable + PartialEq,
+{
     // A proof of the old state may leave out a dictionary that the block does not touch, so the
     // root is read only when it changed.
     let sum = match new {
@@ -41,9 +46,22 @@ pub fn check_changed_dictionary<X: Deserializable, Y: Augmentable + PartialEq>(
     if sum != *new_extra {
         fail!("extra of a dictionary is not that of its root")
     }
-    check_changed_nodes::<Y>(old, new, bits, |mut entry| {
-        Y::construct_from(&mut entry)?;
-        X::construct_from_full_slice(entry).map(|_| ())
+    let read = |mut entry: SliceData| -> Result<(X, Y)> {
+        let kept = Y::construct_from(&mut entry)?;
+        Ok((X::construct_from_full_slice(entry)?, kept))
+    };
+    compare_changed_nodes::<Y>(old, new, bits, |key, old, new| {
+        let same = old == new;
+        let new = new.map(read).transpose()?;
+        if let Some((value, kept)) = &new {
+            if value.aug()? != *kept {
+                fail!("a value kept beside an entry is not that of the entry")
+            }
+        }
+        if same {
+            return Ok(());
+        }
+        op(key, old.map(read).transpose()?, new)
     })
 }
 
@@ -317,13 +335,26 @@ macro_rules! define_HashmapAugE {
                     op(key, value_aug1, value_aug2)
                 })
             }
-            /// Checks that every node of `new` that this dictionary does not have at the same
-            /// place is exactly an entry or a fork with the sum of its children.
-            pub fn check_changed_nodes(&self, new: &Self) -> Result<()> {
-                $crate::hashmapaug::check_changed_dictionary::<$x_type, $y_type>(
+            /// Calls `op` with every entry that differs in `new`, and checks that every node of
+            /// `new` that this dictionary does not have at the same place is exactly an entry
+            /// beside its own extra or a fork with the sum of its children.
+            ///
+            /// Everything is done in one walk that ends at the first error. `op` has to refuse
+            /// a new entry that does not belong to its key: a few cells that are used again and
+            /// again can stand for any number of entries.
+            pub fn check_changes<F>(&self, new: &Self, mut op: F) -> Result<()>
+            where
+                F: FnMut(
+                    $k_type,
+                    Option<($x_type, $y_type)>,
+                    Option<($x_type, $y_type)>,
+                ) -> Result<()>,
+            {
+                $crate::hashmapaug::check_dictionary_changes::<$x_type, $y_type>(
                     (self.data.as_ref(), &self.extra),
                     (new.data.as_ref(), &new.extra),
                     $bit_len,
+                    |mut key, old, new| op(<$k_type>::construct_from(&mut key)?, old, new),
                 )
             }
         }

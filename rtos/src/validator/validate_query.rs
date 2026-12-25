@@ -3102,7 +3102,7 @@ impl ValidateQuery {
         acc_id: AccountId,
         old_val_extra: Option<(ShardAccount, DepthBalanceInfo)>,
         new_val_extra: Option<(ShardAccount, DepthBalanceInfo)>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         log::debug!(
             target: "validate_query",
             "({}): checking update of account {:x}",
@@ -3145,7 +3145,7 @@ impl ValidateQuery {
                 )
             }
         }
-        if let Some((new_state, new_extra)) = new_val_extra {
+        if let Some((new_state, _)) = new_val_extra {
             if hash_upd.new_hash != *new_state.account_cell().repr_hash() {
                 reject_query!(
                     "(HASH_UPDATE Account) from the AccountBlock of {:x} \
@@ -3153,18 +3153,8 @@ impl ValidateQuery {
                     acc_id
                 )
             }
-            // check augmentation
-            let new_account = new_state
-                .read_account()
-                .map_err(|err| error!("cannot read Account of {acc_id:x} from new state: {err}"))?;
-            let extra = new_account.aug()?;
-            if extra != new_extra {
-                reject_query!(
-                    "invalid account {acc_id:x} augmentation {new_extra:?}, recomputed {extra:?}",
-                )
-            }
         }
-        Ok(true)
+        Ok(())
     }
 
     fn precheck_account_updates(base: Arc<ValidateBase>) -> Result<()> {
@@ -3176,15 +3166,10 @@ impl ValidateQuery {
         // let prev_accounts = base.prev_state_accounts.clone();
         // let next_accounts = base.next_state_accounts.clone();
         base.prev_state_accounts
-            .check_changed_nodes(&base.next_state_accounts)
-            .map_err(|err| error!("invalid ShardAccounts dictionary in the new state: {err}"))?;
-        base.prev_state_accounts.scan_diff_with_aug(
-            &base.next_state_accounts,
-            |key, old_val_extra, new_val_extra| {
+            .check_changes(&base.next_state_accounts, |key, old_val_extra, new_val_extra| {
                 Self::precheck_one_account_update(&base, key, old_val_extra, new_val_extra)
-            },
-        )?;
-        Ok(())
+            })
+            .map_err(|err| error!("invalid ShardAccounts dictionary in the new state: {err}"))
     }
 
     fn precheck_one_transaction(
@@ -3716,10 +3701,7 @@ impl ValidateQuery {
         };
         let mut expected_out_msg_queue_size = old_size;
         let mut cleanup_count = 0;
-        if let Err(err) = prev_out_queue.check_changed_nodes(next_out_queue) {
-            reject_query!("invalid OutMsgQueue dictionary in the new state: {err}")
-        }
-        let result = prev_out_queue.scan_diff_with_aug(next_out_queue, |key, val1, val2| {
+        let result = prev_out_queue.check_changes(next_out_queue, |key, val1, val2| {
             let cleanup = Self::precheck_one_message_queue_update(
                 &base,
                 &mut expected_out_msg_queue_size,
@@ -3733,13 +3715,10 @@ impl ValidateQuery {
                 }
                 cleanup_count += 1;
             }
-            Ok(true)
+            Ok(())
         });
         if let Err(err) = result {
-            reject_query!(
-                "invalid OutMsgQueue dictionary difference between the old and the new state: {:?}",
-                err
-            )
+            reject_query!("invalid OutMsgQueue dictionary in the new state: {err:?}")
         }
         let new_size = manager.next().recorded_queue_size();
         log::info!(
@@ -3786,7 +3765,7 @@ impl ValidateQuery {
     /// @param old_val_extra The old value of the account dispatch queue.
     /// @param new_val_extra The new value of the account dispatch queue.
     ///
-    /// @returns reject or error, Ok(true) on success.
+    /// @returns reject or error
     ///
     fn check_account_dispatch_queue_update(
         base: &ValidateBase,
@@ -3794,7 +3773,7 @@ impl ValidateQuery {
         old_queue: AccountDispatchQueue,
         new_queue: AccountDispatchQueue,
         processed_account_dispatch_queues: &mut usize,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let mut expected_size = old_queue.len();
         let mut max_removed_lt = 0;
         let mut min_added_lt = u64::MAX;
@@ -3893,7 +3872,7 @@ impl ValidateQuery {
         if !old_queue.is_empty() && max_removed_lt != 0 {
             *processed_account_dispatch_queues += 1;
         }
-        Ok(true)
+        Ok(())
     }
 
     ///
@@ -3911,20 +3890,8 @@ impl ValidateQuery {
         let prev = manager.prev().out_queue_extra();
         let next = manager.next().out_queue_extra();
         let mut processed_account_dispatch_queues = 0;
-        if let Err(err) = prev.dispatch_queue().check_changed_nodes(next.dispatch_queue()) {
-            reject_query!("invalid DispatchQueue dictionary in the new state: {err}")
-        }
-        prev.dispatch_queue().scan_diff_with_aug(
-            next.dispatch_queue(),
-            |addr, old_queue, new_queue| {
-                if let Some((queue, min_lt)) = &new_queue {
-                    if queue.aug()? != *min_lt {
-                        reject_query!(
-                            "AccountDispatchQueue for {addr:x} in the new state is not kept \
-                            under the time of its first message"
-                        )
-                    }
-                }
+        prev.dispatch_queue()
+            .check_changes(next.dispatch_queue(), |addr, old_queue, new_queue| {
                 Self::check_account_dispatch_queue_update(
                     &base,
                     addr.clone(),
@@ -3932,8 +3899,8 @@ impl ValidateQuery {
                     Self::present_dispatch_queue(&addr, new_queue, "new")?,
                     &mut processed_account_dispatch_queues,
                 )
-            },
-        )?;
+            })
+            .map_err(|err| error!("invalid DispatchQueue dictionary in the new state: {err}"))?;
         let limit = base.limits.defer_out_queue_size_limit as usize;
         if post_cleanup_size
             .is_some_and(|size| Self::dispatch_progress_required(prev.out_queue_size, size, limit))
@@ -7241,7 +7208,7 @@ impl ValidateQuery {
         seq_no: u32,
         old: Option<(KeyExtBlkRef, KeyMaxLt)>,
         new: Option<(KeyExtBlkRef, KeyMaxLt)>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let new_val = if old.is_some() {
             if new.is_some() {
                 reject_query!(
@@ -7308,7 +7275,7 @@ impl ValidateQuery {
                 mc_data.mc_state_extra.after_key_block
             )
         }
-        Ok(true)
+        Ok(())
     }
 
     // somewhat similar to Collator::create_mc_state_extra()
@@ -7354,16 +7321,10 @@ impl ValidateQuery {
         // comment this temporary if long test
         base.prev_state_extra
             .prev_blocks
-            .check_changed_nodes(&base.next_state_extra.prev_blocks)
-            .map_err(|err| error!("invalid previous block dictionary in the new state: {err}"))?;
-        base.prev_state_extra
-            .prev_blocks
-            .scan_diff_with_aug(&base.next_state_extra.prev_blocks, |seq_no: u32, old, new| {
+            .check_changes(&base.next_state_extra.prev_blocks, |seq_no: u32, old, new| {
                 Self::check_one_prev_dict_update(base, mc_data, seq_no, old, new)
             })
-            .map_err(|err| {
-                error!("invalid previous block dictionary in the new state : {}", err)
-            })?;
+            .map_err(|err| error!("invalid previous block dictionary in the new state: {err}"))?;
         if let Some((seq_no, _)) = base.prev_state_extra.prev_blocks.get_max(false)? {
             if seq_no >= mc_data.state.state()?.seq_no() {
                 reject_query!(
