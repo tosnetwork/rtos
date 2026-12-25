@@ -377,12 +377,12 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(50)]
     fn masterchain() {
         flow(true)
     }
     #[kani::proof]
-    #[kani::unwind(12)]
+    #[kani::unwind(50)]
     fn shard() {
         flow(false)
     }
