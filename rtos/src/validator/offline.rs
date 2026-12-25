@@ -190,9 +190,17 @@ mod collated_data_tests;
 mod new_state_value_tests;
 
 #[cfg(test)]
+#[path = "tests/test_offline_value_flow.rs"]
+mod value_flow_tests;
+
+#[cfg(test)]
 #[path = "tests/test_offline_descr_records.rs"]
 mod descr_records_tests;
 
 #[cfg(test)]
 #[path = "tests/test_offline_queue_accounts.rs"]
 mod queue_account_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_inbound_queue.rs"]
+mod inbound_queue_tests;

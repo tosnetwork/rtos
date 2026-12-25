@@ -264,6 +264,15 @@ impl OutMsgQueueInfoStuff {
             let (key, mut value) = item?;
             let key = ProcessedInfoKey::construct_from(&mut SliceData::load_builder(key)?)?;
             let value = ProcessedUpto::construct_from(&mut value)?;
+            if key.shard == 0
+                || !ShardIdent::contains(block_id.shard().shard_prefix_with_tag(), key.shard)
+            {
+                fail!(
+                    "ProcessedInfo of {} has a record of shard {:016x}, which is not inside it",
+                    block_id,
+                    key.shard
+                );
+            }
             #[cfg(not(feature = "xp25"))]
             if value.original_shard.is_some() {
                 fail!("ProcessedUpto could not contain original_shard");
@@ -1318,6 +1327,56 @@ impl MsgQueueManager {
         Ok(())
     }
 
+    fn check_neighbors_have_processed_info(&self) -> Result<()> {
+        for neighbor in self.neighbors.iter() {
+            if !neighbor.is_disabled() && !neighbor.can_check_processed() {
+                fail!(
+                    "Internal error: no info for checking processed messages from neighbor {}",
+                    neighbor.block_id()
+                )
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes every message the neighbors have imported, whatever time and space that takes.
+    /// The first block after a merge must do so: validators refuse it if one is left. Shards
+    /// merge only while their queues are short, which bounds the work.
+    pub fn clean_whole_out_msg_queue(
+        &mut self,
+        mut on_message: impl FnMut(MsgEnqueueStuff, Option<u64>, Option<&Cell>) -> Result<bool>,
+    ) -> Result<(bool, i32, i32)> {
+        self.check_neighbors_have_processed_info()?;
+        let mut queue = self.next_out_queue_info.out_queue().clone();
+        let root = self.next_out_queue_info.out_queue().data();
+        let mut deleted = 0;
+        let mut skipped = 0;
+        queue.hashmap_filter(|key, mut slice| {
+            let key = OutMsgQueueKey::construct_from_cell(key.clone().into_cell()?)?;
+            let lt = u64::construct_from(&mut slice)?;
+            let enq = MsgEnqueueStuff::construct_from(&mut slice, lt)?;
+            if !enq.is_entry_of(&key) {
+                fail!("outbound queue entry with key {:x} does not belong to its message", key)
+            }
+            let (processed, end_lt) = self.already_processed(&enq)?;
+            if processed {
+                on_message(enq, Some(end_lt), root)?;
+                deleted += 1;
+                return Ok(HashmapFilterResult::Remove);
+            }
+            skipped += 1;
+            Ok(HashmapFilterResult::Accept)
+        })?;
+        log::debug!(
+            "{}: clean_whole_out_msg_queue: deleted = {}, skipped = {}",
+            self.block_descr,
+            deleted,
+            skipped,
+        );
+        self.next_out_queue_info.out_queue = queue;
+        Ok((false, deleted + skipped, deleted))
+    }
+
     pub async fn clean_out_msg_queue(
         &mut self,
         clean_timeout_nanos: i128,
@@ -1334,14 +1393,7 @@ impl MsgQueueManager {
             return Ok((false, 0, 0));
         }
 
-        for neighbor in self.neighbors.iter() {
-            if !neighbor.is_disabled() && !neighbor.can_check_processed() {
-                fail!(
-                    "Internal error: no info for checking processed messages from neighbor {}",
-                    neighbor.block_id()
-                )
-            }
-        }
+        self.check_neighbors_have_processed_info()?;
         let total = self.next_out_queue_info.out_queue_extra().out_queue_size();
         let mut block_full = false;
         let mut partial = false;

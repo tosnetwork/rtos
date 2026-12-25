@@ -276,6 +276,12 @@ impl MsgEnqueueStuff {
     pub fn lt(&self) -> u64 {
         self.lt
     }
+    /// Whether an entry of an outbound queue at `key` is where this message belongs: under the
+    /// key made of its next address and hash, and at the time it was created or emitted.
+    pub fn is_entry_of(&self, key: &OutMsgQueueKey) -> bool {
+        let own_lt = self.envelope().emitted_lt_opt().or(self.message().created_lt());
+        key == &self.out_msg_key() && own_lt == Some(self.lt)
+    }
     /// this lt is for enqueue or transit
     pub fn enqueued_lt(&self) -> u64 {
         self.enq.enqueued_lt
