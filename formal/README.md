@@ -167,14 +167,15 @@ hold the status that is told, every field that is written and its order, the sta
 debt, which stays with an account that was deleted for the rest of the block, for amounts below 2^120 and versions 12 to 17. The size of the account and the
 hash of its dictionary are any, and only an active account is taken to have such a hash. Cells are models as above, an address is 267 bits, and extra currencies are one bit
 and one cell. Assumed: a debt is never zero, and the address is
-not rewritten. Not covered: that the phases leave one of the five, the end of a tick or tock transaction, which is a text of its own,
-`finalize_storage_stat` and the count that a new account takes over from a deleted one, and at version 12 the status that the next
-transaction of the block finds for an account frozen to its address.
+not rewritten. The time at which it paid is an input, which the account and the end of the transaction share; the node sets it before this text.
+`add_messages` is a model here. Not covered: that the phases leave one of the five, the end of a tick or tock transaction, which is a text of its own,
+and `finalize_storage_stat` and the count that a new account takes over from a deleted one.
+At version 12 an account frozen to its address is left without a state for the next transaction of the block, where the reference node leaves it frozen; what is written is the same.
 
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants seventy-two errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants seventy-three errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and

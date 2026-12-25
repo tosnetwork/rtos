@@ -441,6 +441,14 @@ CONTROLS = [
         "the debt stays",
     ),
     (
+        "the debt told of an account that is gone is dropped",
+        ACCOUNTS,
+        "        } else {\n            self.debt = due_payment\n        }",
+        "        }",
+        "a_deleted_account",
+        "the debt stays",
+    ),
+    (
         "a new account keeps the time of nothing",
         ORDINARY,
         "Account::uninit(account_address, acc_balance.clone(), 0, last_paid)",

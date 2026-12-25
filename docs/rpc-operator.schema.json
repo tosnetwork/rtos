@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Version": {
+      "type": "object",
+      "required": ["client", "commit", "commit_date", "rpc_api", "role"],
+      "additionalProperties": false,
+      "properties": {
+        "client": {"const": "rtos"},
+        "commit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"},
+        "commit_date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}$"},
+        "rpc_api": {"enum": [1, null]},
+        "role": {"const": "node"}
+      }
+    },
+    "BlockProductionParams": {
+      "type": "object",
+      "properties": {"seqno": {"type": "integer", "minimum": 0, "maximum": 2147483647}}
+    },
+    "BlockProduction": {
+      "type": "object",
+      "required": ["block", "block_utime", "validators"],
+      "additionalProperties": false,
+      "properties": {
+        "block": {"$ref": "#/$defs/Block"},
+        "block_utime": {"$ref": "#/$defs/UnixSeconds"},
+        "validators": {"type": "array", "maxItems": 21, "items": {"$ref": "#/$defs/Member"}}
+      }
+    },
+    "Block": {
+      "type": "object",
+      "required": ["@type", "workchain", "shard", "seqno", "root_hash", "file_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "@type": {"const": "tos.blockIdExt"},
+        "workchain": {"const": -1},
+        "shard": {"const": "-9223372036854775808"},
+        "seqno": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "root_hash": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$"},
+        "file_hash": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$"}
+      }
+    },
+    "Member": {
+      "type": "object",
+      "required": ["validator_id", "weight", "stats"],
+      "additionalProperties": false,
+      "properties": {
+        "validator_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "weight": {"$ref": "#/$defs/DecimalCount"},
+        "stats": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/Stats"}]}
+      }
+    },
+    "Stats": {
+      "type": "object",
+      "required": ["mc_blocks", "shard_blocks"],
+      "additionalProperties": false,
+      "properties": {
+        "mc_blocks": {"$ref": "#/$defs/Counter"},
+        "shard_blocks": {"$ref": "#/$defs/Counter"}
+      }
+    },
+    "Counter": {
+      "type": "object",
+      "required": ["total", "last_updated"],
+      "additionalProperties": false,
+      "properties": {
+        "total": {"$ref": "#/$defs/DecimalCount"},
+        "last_updated": {"$ref": "#/$defs/UnixSeconds"}
+      }
+    },
+    "DecimalCount": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "UnixSeconds": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+  }
+}
