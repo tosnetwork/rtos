@@ -19,10 +19,10 @@ use crate::{
 };
 use rtos_block::{
     base64_decode, base64_encode, read_boc, read_single_root_boc, write_boc, write_boc_multi,
-    AddSub, Block, BlockIdExt, BlockSignatures, BuilderData, Cell, ConfigParamEnum,
-    CurrencyCollection, Deserializable, HashmapType, McShardRecord, MerkleProof, MerkleUpdate,
-    Serializable, ShardStateUnsplit, SliceData, TopBlockDescr, TopBlockDescrSet, UInt256,
-    ValueFlow,
+    AddSub, Block, BlockIdExt, BlockSignatures, BuilderData, Cell, Coins, ConfigParamEnum,
+    CurrencyCollection, Deserializable, HashmapAugType, HashmapType, IBitstring, LabelReader,
+    McShardRecord, MerkleProof, MerkleUpdate, Serializable, ShardStateUnsplit, SliceData,
+    TopBlockDescr, TopBlockDescrSet, UInt256, ValueFlow,
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -194,6 +194,77 @@ fn with_root(context: &Value, root: &Cell) -> Value {
     changed
 }
 
+/// Where a wrong total of the imported fees stands.
+#[derive(Clone, Copy, Debug)]
+enum Total {
+    /// Beside the dictionary only.
+    Dictionary,
+    /// In the root of the dictionary, which is a fork, too.
+    Fork,
+}
+
+/// The candidate that imports more fees than its shard blocks collected. Its value flow and its
+/// new state follow the wrong total.
+fn importing_more(context: &Value, total: Total) -> Value {
+    const MORE: u64 = 5_000_000_000;
+    let root = root_of(context);
+    let mut block = Block::construct_from_cell(root.clone()).unwrap();
+    let mut extra = block.read_extra().unwrap();
+    let mut custom = extra.read_custom().unwrap().unwrap();
+    let mut wrong = custom.fees().root_extra().clone();
+    assert!(wrong.fees.coins.add(&Coins::new(MORE)).unwrap());
+    if let Total::Fork = total {
+        let node = custom.fees().data().unwrap().clone();
+        assert_eq!(node.references_count(), 2);
+        let mut rest = SliceData::load_cell_ref(&node).unwrap();
+        let all = rest.remaining_bits();
+        LabelReader::read_label(&mut rest, 96).unwrap();
+        let label = all - rest.remaining_bits();
+        let mut whole = SliceData::load_cell_ref(&node).unwrap();
+        let mut fork = BuilderData::new();
+        for _ in 0..label {
+            fork.append_bit_bool(whole.get_next_bit().unwrap()).unwrap();
+        }
+        fork.checked_append_reference(node.reference(0).unwrap()).unwrap();
+        fork.checked_append_reference(node.reference(1).unwrap()).unwrap();
+        wrong.write_to(&mut fork).unwrap();
+        *custom.fees_mut().data_mut() = Some(fork.into_cell().unwrap());
+    }
+    custom.fees_mut().set_root_extra(wrong.clone());
+    extra.write_custom(&custom).unwrap();
+    block.write_extra(&extra).unwrap();
+    let mut flow = block.read_value_flow().unwrap();
+    flow.fees_imported = wrong.fees;
+    assert!(flow.fees_collected.coins.add(&Coins::new(MORE)).unwrap());
+    block.write_value_flow(&flow).unwrap();
+
+    let old_state = masterchain_state(context);
+    let update = MerkleUpdate::construct_from_cell(root.reference(2).unwrap()).unwrap();
+    let new_state = update.apply_for(&old_state).unwrap().0;
+    let mut state = ShardStateUnsplit::construct_from_cell(new_state).unwrap();
+    let mut fees = state.total_validator_fees().clone();
+    assert!(fees.coins.add(&Coins::new(MORE)).unwrap());
+    state.set_total_validator_fees(fees);
+    let update = MerkleUpdate::create(&old_state, &state.serialize().unwrap()).unwrap();
+    with_root(context, &with_child(&block.serialize().unwrap(), 2, update.serialize().unwrap()))
+}
+
+/// Totals of the imported fees that are not the sum of the records.
+fn wrong_totals() -> Vec<Case> {
+    [
+        ("native-v17-nonempty-candidates", "mc-62", Total::Dictionary),
+        ("native-workchain-timing", "mc-464", Total::Dictionary),
+        ("native-workchain-timing", "mc-464", Total::Fork),
+    ]
+    .into_iter()
+    .map(|(family, source, total)| Case {
+        name: format!("{source}:more_than_the_sum:{total:?}"),
+        context: importing_more(&accepted_context(family, source), total),
+        accepted: false,
+    })
+    .collect()
+}
+
 fn cases() -> Vec<Case> {
     let mut cases = vec![];
     for (family, source, burning) in SOURCES {
@@ -252,7 +323,7 @@ fn cases() -> Vec<Case> {
 fn write_created_fees_contexts() {
     let out = std::env::var("CREATED_FEES_CONTEXTS").unwrap();
     let (mut contexts, mut names) = (String::new(), String::new());
-    for case in cases() {
+    for case in cases().into_iter().chain(wrong_totals()) {
         contexts.push_str(&format!("{}\n", case.context));
         names.push_str(&format!("{} {}\n", case.name, case.accepted));
     }
@@ -263,6 +334,11 @@ fn write_created_fees_contexts() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_block_that_imports_more_created_than_collected_fees_is_refused() {
     check(cases()).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_that_imports_more_than_its_shard_blocks_collected_is_refused() {
+    check(wrong_totals()).await
 }
 
 async fn check(cases: Vec<Case>) {

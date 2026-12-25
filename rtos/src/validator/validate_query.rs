@@ -7706,6 +7706,11 @@ impl ValidateQuery {
         // key_block:(## 1) -> checked in init_parse()
         // shard_hashes:ShardHashes -> checked in compute_next_state() and check_shard_layout()
         // shard_fees:ShardFees
+        use super::descr_augmentation::{check_shard_fees, DescrCheck};
+        let extra = base.extra.custom_cell().ok_or_else(|| error!("block has no McBlockExtra"))?;
+        if check_shard_fees(&extra) != DescrCheck::Valid {
+            reject_query!("ShardFees dictionary is invalid")
+        }
         base.mc_extra.fees().iterate_slices_with_keys_and_aug(|key, mut created, aug| {
             let created = ShardFeeCreated::construct_from(&mut created)?;
             let shard = ShardIdent::with_tagged_prefix(key.workchain_id, key.prefix)?;
