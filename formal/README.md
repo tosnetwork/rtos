@@ -25,7 +25,8 @@ directory ties this node to it.
   of the reference node. `executor/examples/txn_execute.rs` runs every case on this node, each step
   on its own earlier output, and must arrive at the same transactions and accounts. The field by
   field comparison of the rules and both nodes is `formal/transfer/replay.py` there.
-- `rules/returned.rs` is what a message that goes back is made of. See "The receiving side" below.
+- `rules/returned.rs` is what a message that goes back is made of, and `rules/kept.rs` what a transaction leaves
+  of the account. See "The receiving side" below.
 - `rules/receive.rs` is what a message does to the account it reaches: rent, debt, gas, the fine of a
   failed action phase, and what goes back. `executor/src/tests/test_receive_rules.rs` draws accounts,
   messages and prices at random, runs whole ordinary transactions of messages that fail, and compares
@@ -152,17 +153,30 @@ is not covered. Which address the sender is rewritten to, which chain sets the p
 why a contract did not run, and whether 256 bits of the body come back are inputs. The flags are the four that an
 inbound message may have, and `add_messages` has the one message to add. Whether a cell is an ordinary one is not looked at.
 
+`kept.rs` proves what is left of the account, against `rules/kept.rs`. The end of `execute_with_params` of an ordinary
+transaction, from where the phases are over, is the text of the node, and so are `settle_end_status`, `normalize_account_state_options`, the
+methods of `Account` that this uses, and the code that writes an account. There is one proof for each thing the phases can
+leave: a deleted account, one without a state, one that froze just now or before, and an active one. They
+hold the status that is told, every field that is written and its order, the state that a frozen hash is made of, and the
+debt, which stays with an account that was deleted for the rest of the block, for amounts below 2^120 and versions 12 to 17. The size of the account and the
+hash of its dictionary are any, and only an active account is taken to have such a hash. Cells are models as above, an address is 267 bits, and extra currencies are one bit
+and one cell. Assumed: a debt is never zero, and the address is
+not rewritten. The time at which it paid is an input, which the account and the end of the transaction share; the node sets it before this text.
+`add_messages` is a model here. Not covered: that the phases leave one of the five, the end of a tick or tock transaction, which is a text of its own,
+and `finalize_storage_stat` and the count that a new account takes over from a deleted one.
+At version 12 an account frozen to its address is left without a state for the next transaction of the block, where the reference node leaves it frozen; what is written is the same.
+
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants forty-nine errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants sixty-four errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
 the action phase up to where it books its fine. The amount type has to refuse what the one in
 `block/src/types.rs` refuses. Assumed of a success: its actions took from the balance what they sent and paid, and only a send of
 all that there is asks for a deletion. Whether a state is above its limits is an input. Not covered: what each action does, the index of an action that is told with a failure, extra currencies
-in a message, special accounts, external messages, an account that does not exist yet, how the limits are read from the configuration, what is written back of an account that was frozen or deleted, which options `normalize_account_state_options` leaves out before a freeze (only that it runs first), what the compute phase does with the flag of a changed account (only that a flag of that name is given to it), which code and data are set (only that the new ones are, or are not when the state is too large), the list of changed cells that is kept for the update of the account, protocol versions other than 17,
+in a message, special accounts, external messages, an account that does not exist yet, how the limits are read from the configuration, which options `normalize_account_state_options` leaves out before a freeze (only that it runs first), what the compute phase does with the flag of a changed account (only that a flag of that name is given to it), which code and data are set (only that the new ones are, or are not when the state is too large), the list of changed cells that is kept for the update of the account, protocol versions other than 17,
 that the value is put back to what it was before the actions when one of them fails, and the sizes of the cells that a returned message is paid for.
 
 ### Isolated action comparison
