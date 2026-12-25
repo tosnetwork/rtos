@@ -103,7 +103,9 @@ function; one that is missing or not unique fails the build. In each directory r
 - `queue/`: which addresses a shard has, what the records of processed messages count and cover, how records are left
   out and updated, what is asked of each message in the queue of a neighbour, and that the walk over the queues accepts
   a block exactly if it brought each message that newly counts and no other. For up to three records and three
-  messages, which come in order. That the merged queue is in order is not proved.
+  messages, which come in order. That the merged queue is in order is not proved. The lists of records are
+  proved over any relation of covering in which a record covers itself and all that is covered by one that it covers;
+  that the rule for one record is such a relation is a theorem of the reference repository.
 - `written/`: the label of an edge of a dictionary up to 1023 bits, an amount, the data of a cell filled up to whole
   bytes, and the text that a cell is hashed as if it holds no pruned one. The order of the fields of a state is not in it.
 
