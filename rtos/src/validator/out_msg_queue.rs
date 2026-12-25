@@ -264,6 +264,15 @@ impl OutMsgQueueInfoStuff {
             let (key, mut value) = item?;
             let key = ProcessedInfoKey::construct_from(&mut SliceData::load_builder(key)?)?;
             let value = ProcessedUpto::construct_from(&mut value)?;
+            if key.shard == 0
+                || !ShardIdent::contains(block_id.shard().shard_prefix_with_tag(), key.shard)
+            {
+                fail!(
+                    "ProcessedInfo of {} has a record of shard {:016x}, which is not inside it",
+                    block_id,
+                    key.shard
+                );
+            }
             #[cfg(not(feature = "xp25"))]
             if value.original_shard.is_some() {
                 fail!("ProcessedUpto could not contain original_shard");
