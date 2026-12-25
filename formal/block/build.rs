@@ -15,13 +15,15 @@ fn part<'a>(s: &'a str, start: &str, end: &str) -> &'a str {
     &rest[..rest.find(end).unwrap()]
 }
 
-/// The only function that starts with `start` in the only `scope`, with its indentation of four.
+/// The only function that starts with `start` in any `scope`, with its indentation of four.
 fn method<'a>(s: &'a str, scope: &str, start: &str) -> &'a str {
-    assert_eq!(s.matches(scope).count(), 1, "ambiguous {scope}");
-    let rest = &s[s.find(scope).unwrap()..];
-    let rest = &rest[..rest.find("\n}\n").unwrap()];
-    assert_eq!(rest.matches(start).count(), 1, "ambiguous {start}");
-    let rest = &rest[rest.find(start).unwrap()..];
+    let mut found = s.match_indices(scope).flat_map(|(at, _)| {
+        let rest = &s[at..];
+        let rest = &rest[..=rest.find("\n}\n").unwrap()];
+        rest.match_indices(start).map(|(at, _)| &rest[at..]).collect::<Vec<_>>()
+    });
+    let rest = found.next().unwrap_or_else(|| panic!("no {start}"));
+    assert!(found.next().is_none(), "ambiguous {start}");
     &rest[..rest.find("\n    }\n").unwrap() + 7]
 }
 
