@@ -648,6 +648,46 @@ CONTROLS = [
         "a_success_from_outside",
         "what the contract sees",
     ),
+    (
+        "a message from outside makes an account",
+        ORDINARY,
+        "        if account.is_none() && !is_ext_msg && !was_deleted_or_frozen {",
+        "        if account.is_none() && !was_deleted_or_frozen {",
+        "a_failure_from_outside",
+        "whether there is an account",
+    ),
+    (
+        "an account deleted for its debt is made again at once",
+        ORDINARY,
+        "        if account.is_none() && !is_ext_msg && !was_deleted_or_frozen {",
+        "        if account.is_none() && !is_ext_msg {",
+        "a_failure_and_no_bounce",
+        "whether there is an account",
+    ),
+    (
+        "a new account starts at no time",
+        ORDINARY,
+        "                msg_balance.clone(),\n                0,\n                last_paid,",
+        "                msg_balance.clone(),\n                0,\n                0,",
+        "a_failure_and_a_bounce",
+        "when it paid",
+    ),
+    (
+        "a new account is made with what there was before the message",
+        ORDINARY,
+        "                account_address.clone(),\n                msg_balance.clone(),",
+        "                account_address.clone(),\n                original_acc_balance.clone(),",
+        "a_failure_and_no_bounce",
+        "what it is made with",
+    ),
+    (
+        "an account that is not there is not deleted for its debt",
+        PHASES,
+        "let need_delete = !acc.is_active()\n",
+        "let need_delete = !acc.is_active()\n                && !acc.is_none()\n",
+        "a_failure_and_no_bounce",
+        "AccStatusChange::Deleted) == deletes",
+    ),
 ]
 for name, path, old, new, proof, assertion in CONTROLS:
     file = root / path
