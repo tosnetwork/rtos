@@ -36,6 +36,8 @@ fn main() {
             "    pub fn negate_bits(prefix: u64) -> u64 {",
             "    pub fn contains(parent: u64, child: u64) -> bool {",
             "    pub fn is_ancestor(parent: u64, child: u64) -> bool {",
+            "    pub fn shard_intersects(",
+            "    pub fn shard_intersection(",
             "    pub fn contains_full_prefix(&self, prefix: &AccountIdPrefixFull) -> bool {",
             "    pub fn contains_prefix(&self, workchain_id: i32, prefix_without_tag: u64) -> bool {",
             "    pub fn prefix_len(&self) -> u8 {",
@@ -68,6 +70,19 @@ fn main() {
             "    pub fn is_simple_update_of(&self, other: &Self) -> (bool, Option<ProcessedUptoStuff>) {",
         ],
     );
+    // What is done with each record when a shard is split, and with those of the other half when two are merged.
+    let part = |start: &str, scope: &str| {
+        let whole = method(&queue, info, scope);
+        assert_eq!(whole.matches(start).count(), 1, "ambiguous {start}");
+        let rest = &whole[whole.find(start).unwrap()..];
+        rest[..rest.find("\n        }\n").unwrap() + 11].to_owned()
+    };
+    let split = part("        for mut entry in mem::take(&mut self.entries).drain(..) {\n", "    fn split(\n");
+    let merge = part("        for entry in &other.entries {\n", "    fn merge(&mut self, other: &Self) -> Result<()> {");
+    let parts = format!(
+        "impl Half {{\n    fn split(&mut self, subshard: Shard, sibling: Shard, entries: &mut Vec<Entry>) {{\n        \
+         let mut min_seqno = u32::MAX;\n{split}    }}\n    fn merge(&mut self, other: &Self) {{\n{merge}    }}\n}}\n"
+    );
     let validator = read("../../rtos/src/validator/validate_query.rs");
     let query = "\nimpl ValidateQuery {";
     let message = pick(&validator, query, &["    fn check_neighbor_outbound_message_processed("]);
@@ -76,10 +91,25 @@ fn main() {
         query,
         &["    fn check_in_queue(base: &ValidateBase, manager: &MsgQueueManager) -> Result<()> {"],
     );
+    // The two kinds of records that are counted as imports, where the messages that came are checked.
+    let counted = |start: &str, stop: &str| {
+        assert_eq!(validator.matches(start).count(), 1, "ambiguous {start}");
+        let rest = &validator[validator.find(start).unwrap()..];
+        rest[..rest.find(stop).unwrap()].to_owned()
+    };
+    let arms = counted(
+        "            // msg_import_fin$100 in_msg:^MsgEnvelope transaction:^Transaction fwd_fee:Coins\n            // importing and processing",
+        "            // msg_import_ihr$010",
+    );
+    let walk = format!(
+        "{walk}impl ValidateQuery {{\n    fn count(base: &ValidateBase, in_msg: &InMsg) -> u64 {{\n        let fwd_fee;\n        \
+         match in_msg {{\n{arms}            InMsg::Other => return 0,\n        }}\n        fwd_fee\n    }}\n}}\n"
+    );
     let to = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(to.join("message.rs"), message).unwrap();
     fs::write(to.join("walk.rs"), walk).unwrap();
     fs::write(to.join("shard.rs"), shards).unwrap();
     fs::write(to.join("records.rs"), one + &some).unwrap();
     fs::write(to.join("lists.rs"), lists).unwrap();
+    fs::write(to.join("parts.rs"), parts).unwrap();
 }
