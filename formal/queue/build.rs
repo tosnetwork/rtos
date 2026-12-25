@@ -1,0 +1,67 @@
+// Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
+//! Takes the records of processed messages out of the production source, unchanged.
+use std::{env, fs, path::PathBuf};
+
+fn read(path: &str) -> String {
+    println!("cargo:rerun-if-changed={path}");
+    fs::read_to_string(path).unwrap()
+}
+
+/// The only function that starts with `start` in the only `scope`, with its indentation of four.
+fn method<'a>(s: &'a str, scope: &str, start: &str) -> &'a str {
+    assert_eq!(s.matches(scope).count(), 1, "ambiguous {scope}");
+    let rest = &s[s.find(scope).unwrap()..];
+    let rest = &rest[..rest.find("\n}\n").unwrap()];
+    assert_eq!(rest.matches(start).count(), 1, "ambiguous {start}");
+    let rest = &rest[rest.find(start).unwrap()..];
+    &rest[..rest.find("\n    }\n").unwrap() + 7]
+}
+
+fn main() {
+    let queue = read("../../rtos/src/validator/out_msg_queue.rs");
+    let shard = read("../../block/src/shard.rs");
+    println!("cargo:rerun-if-changed=../rules/queue.rs");
+
+    let pick = |text: &str, scope: &str, starts: &[&str]| -> String {
+        let found: Vec<_> = starts.iter().map(|start| method(text, scope, start)).collect();
+        format!("{} {{\n{}}}\n", scope.trim_start().trim_end_matches(" {"), found.join("\n"))
+    };
+    let shards = pick(
+        &shard,
+        "\nimpl ShardIdent {",
+        &[
+            "    pub fn lower_bits(prefix: u64) -> u64 {",
+            "    pub fn negate_bits(prefix: u64) -> u64 {",
+            "    pub fn contains(parent: u64, child: u64) -> bool {",
+            "    pub fn is_ancestor(parent: u64, child: u64) -> bool {",
+            "    pub fn contains_full_prefix(&self, prefix: &AccountIdPrefixFull) -> bool {",
+            "    pub fn contains_prefix(&self, workchain_id: i32, prefix_without_tag: u64) -> bool {",
+            "    pub fn prefix_len(&self) -> u8 {",
+        ],
+    );
+    let one = pick(
+        &queue,
+        "\nimpl ProcessedUptoStuff {",
+        &[
+            "    pub fn contains(&self, other: &Self) -> bool {",
+            "    fn already_processed(&self, enq: &MsgEnqueueStuff) -> Result<bool> {",
+        ],
+    );
+    let all = pick(
+        &queue,
+        "\nimpl OutMsgQueueInfoStuff {",
+        &[
+            "    pub fn already_processed(&self, enq: &MsgEnqueueStuff) -> Result<bool> {",
+            "    pub fn compactify(&mut self) -> Result<bool> {",
+            "    fn compactify_entries(entries: &mut Vec<ProcessedUptoStuff>) -> Result<bool> {",
+            "    pub fn is_reduced(&self) -> bool {",
+            "    fn is_reduced_entries(entries: &[ProcessedUptoStuff]) -> bool {",
+            "    pub fn contains(&self, other: &Self) -> bool {",
+            "    pub fn contains_value(&self, value: &ProcessedUptoStuff) -> bool {",
+            "    pub fn is_simple_update_of(&self, other: &Self) -> (bool, Option<ProcessedUptoStuff>) {",
+        ],
+    );
+    let to = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(to.join("shard.rs"), shards).unwrap();
+    fs::write(to.join("records.rs"), one + &all).unwrap();
+}
