@@ -50,8 +50,11 @@ fn main() {
         ],
     );
     let info = "\nimpl OutMsgQueueInfoStuff {";
-    let some =
-        pick(&queue, info, &["    pub fn already_processed(&self, enq: &MsgEnqueueStuff) -> Result<bool> {"]);
+    let some = pick(
+        &queue,
+        info,
+        &["    pub fn already_processed(&self, enq: &MsgEnqueueStuff) -> Result<bool> {"],
+    );
     let lists = pick(
         &queue,
         info,
