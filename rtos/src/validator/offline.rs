@@ -200,3 +200,7 @@ mod descr_records_tests;
 #[cfg(test)]
 #[path = "tests/test_offline_queue_accounts.rs"]
 mod queue_account_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_inbound_queue.rs"]
+mod inbound_queue_tests;

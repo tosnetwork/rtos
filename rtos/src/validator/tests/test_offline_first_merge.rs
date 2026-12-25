@@ -39,6 +39,10 @@ impl EngineOperations for Collating {
         _: Option<u64>,
         _: bool,
     ) -> rtos_block::Result<Arc<ShardStateStuff>> {
+        if self.config.cutoff_timeout_ms == 0 {
+            // Lets the message intake cutoff pass before the queues are read.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         self.inner.state(id)
     }
     async fn load_state(&self, id: &BlockIdExt) -> rtos_block::Result<Arc<ShardStateStuff>> {
@@ -93,7 +97,7 @@ impl EngineOperations for Collating {
     }
 }
 
-const SEED: UInt256 = UInt256::with_array([7; 32]);
+pub(super) const SEED: UInt256 = UInt256::with_array([7; 32]);
 
 fn external_message(base64: &str) -> (Arc<Message>, UInt256) {
     let bytes = base64_decode(base64).unwrap();
@@ -110,6 +114,17 @@ async fn collate(
     rand_seed: UInt256,
     externals: Vec<(Arc<Message>, UInt256)>,
 ) -> rtos_block::Result<CollateResult> {
+    collate_with(request, now_ms, rand_seed, externals, CollatorConfig::default()).await
+}
+
+/// `collate` under another collator configuration.
+pub(super) async fn collate_with(
+    request: &Request,
+    now_ms: u64,
+    rand_seed: UInt256,
+    externals: Vec<(Arc<Message>, UInt256)>,
+    config: CollatorConfig,
+) -> rtos_block::Result<CollateResult> {
     let mut roots = HashMap::new();
     for (id, root) in &request.states {
         roots.insert(id.clone(), root.clone());
@@ -123,12 +138,8 @@ async fn collate(
         requests: Mutex::default(),
         split_queues: Mutex::default(),
     });
-    let engine: Arc<dyn EngineOperations> = Arc::new(Collating {
-        inner: provider,
-        now_ms,
-        externals,
-        config: CollatorConfig::default(),
-    });
+    let engine: Arc<dyn EngineOperations> =
+        Arc::new(Collating { inner: provider, now_ms, externals, config });
     let shard = request.candidate.block_id.shard().clone();
     let mc_state = engine.load_state(&request.top_masterchain).await?;
     let config = mc_state.config_params()?;
@@ -213,7 +224,7 @@ fn mutate(data: &[u8], mutation: &str) -> rtos_block::Result<(BlockIdExt, Vec<u8
 const MUTATIONS: [&str; 3] =
     ["transaction_fees_plus_one", "fees_collected_plus_one", "created_over_limit"];
 
-fn id_json(id: &BlockIdExt) -> serde_json::Value {
+pub(super) fn id_json(id: &BlockIdExt) -> serde_json::Value {
     serde_json::json!({
         "workchain": id.shard().workchain_id(),
         "shard": format!("{:016x}", id.shard().shard_prefix_with_tag()),
@@ -288,7 +299,7 @@ const FAMILY: &str = "native-first-merge-rtos-collated";
 const COLLATED: &str = "rtos-collated-wc218";
 const FIRST_SLOT: &str = "native-first-slot-wc218";
 
-fn provenance() -> serde_json::Value {
+pub(super) fn provenance() -> serde_json::Value {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/data/conformance/validate/fixtures")
         .join(format!("{FAMILY}.provenance.json"));
