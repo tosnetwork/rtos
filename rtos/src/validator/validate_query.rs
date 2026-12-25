@@ -5735,6 +5735,8 @@ impl ValidateQuery {
             }
         }
         manager.prev().out_queue().iterate_with_keys_and_aug(|key: OutMsgQueueKey, enq, lt| {
+            // Reading an entry also refuses one that was enqueued before its message was created, which the
+            // reference does not ask here. No accepted block can have put such an entry into the queue.
             let enq = match MsgEnqueueStuff::from_enqueue(enq, lt) {
                 Ok(enq) if enq.is_entry_of(&key) && enq.lt() == lt => enq,
                 _ => reject_query!("cannot unpack EnqueuedMsg with key {key:x} in OutMsgQueue"),
