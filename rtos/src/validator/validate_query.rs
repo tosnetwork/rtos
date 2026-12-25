@@ -3758,6 +3758,15 @@ impl ValidateQuery {
         size > hard_limit.max(recorded_old.unwrap_or(0))
     }
 
+    /// Whether the message names this account as its source, read as the check of the outbound
+    /// message that defers it reads it.
+    fn is_sent_by(msg: &Message, addr: &AccountId) -> Result<bool> {
+        let Some(source) = msg.src_ref() else {
+            return Ok(false);
+        };
+        Ok(source.extract_std_address(true)?.1 == *addr)
+    }
+
     ///
     /// Performs a check on the difference between the old and new dispatch queues for one account.
     ///
@@ -3818,6 +3827,13 @@ impl ValidateQuery {
                 )
             }
             let msg = env.read_message()?;
+            // Whether the block defers this message is known only after the queue was read. An
+            // entry that is used again for other accounts must not be followed until then.
+            if !old && !Self::is_sent_by(&msg, &addr)? {
+                reject_query!(
+                    "new message in AccountDispatchQueue for {addr:x} was not sent by this account"
+                )
+            }
             let created_lt = msg.created_lt().unwrap_or_default();
             if lt != created_lt {
                 reject_query!(
