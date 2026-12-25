@@ -2356,42 +2356,54 @@ impl Collator {
         log::debug!("{}: clean_out_msg_queue", self.collated_block_descr);
         // log::debug!("{}: clean_out_msg_queue {}", self.collated_block_descr, output_queue_manager.next().out_queue()?.len()?);
         let short = collator_data.config.has_capability(GlobalCapabilities::CapShortDequeue);
-        let result = output_queue_manager
-            .clean_out_msg_queue(
-                clean_timeout_nanos,
-                optimistic_clean_percentage_points,
-                |enq, deliver_lt, root| {
-                    self.check_stop_flag()?;
-                    collator_data.out_msg_queue_size -= 1;
-                    if let Some(deliver_lt) = deliver_lt {
-                        log::trace!(
-                            "{}: dequeue message: {:x}",
-                            self.collated_block_descr,
-                            enq.message_hash()
-                        );
-                        collator_data.dequeue_message(&enq, deliver_lt, short)?;
-                        collator_data.block_limit_status.register_out_msg_queue_op(
-                            root,
-                            &collator_data.usage_tree,
-                            false,
-                        )?;
-                    } else {
-                        // let bytes = enq.enqueued().write_to_bytes()?;
-                        // log::trace!("{}: remove split message: {:x} size: {}", self.collated_block_descr, enq.message_hash(), bytes.len());
-                        log::trace!(
-                            "{}: remove split message: {:x} ",
-                            self.collated_block_descr,
-                            enq.message_hash()
-                        );
-                        collator_data.block_limit_status.register_remove_split_msg();
-                        collator_data.remove_count += 1;
-                    }
-                    // normal limit reached, but we can add for soft and hard limit
-                    let stop = !collator_data.limit_fits(ParamLimitIndex::Normal);
-                    Ok(stop)
-                },
-            )
-            .await?;
+        let mut limit_reached = false;
+        let on_message = |enq: MsgEnqueueStuff, deliver_lt: Option<u64>, root: Option<&Cell>| {
+            self.check_stop_flag()?;
+            collator_data.out_msg_queue_size -= 1;
+            if let Some(deliver_lt) = deliver_lt {
+                log::trace!(
+                    "{}: dequeue message: {:x}",
+                    self.collated_block_descr,
+                    enq.message_hash()
+                );
+                collator_data.dequeue_message(&enq, deliver_lt, short)?;
+                collator_data.block_limit_status.register_out_msg_queue_op(
+                    root,
+                    &collator_data.usage_tree,
+                    false,
+                )?;
+            } else {
+                // let bytes = enq.enqueued().write_to_bytes()?;
+                // log::trace!("{}: remove split message: {:x} size: {}", self.collated_block_descr, enq.message_hash(), bytes.len());
+                log::trace!(
+                    "{}: remove split message: {:x} ",
+                    self.collated_block_descr,
+                    enq.message_hash()
+                );
+                collator_data.block_limit_status.register_remove_split_msg();
+                collator_data.remove_count += 1;
+            }
+            // normal limit reached, but we can add for soft and hard limit
+            let stop = !collator_data.limit_fits(ParamLimitIndex::Normal);
+            limit_reached |= stop;
+            Ok(stop)
+        };
+        let result = if self.after_merge {
+            output_queue_manager.clean_whole_out_msg_queue(on_message)?
+        } else {
+            output_queue_manager
+                .clean_out_msg_queue(
+                    clean_timeout_nanos,
+                    optimistic_clean_percentage_points,
+                    on_message,
+                )
+                .await?
+        };
+        if self.after_merge && limit_reached {
+            // The dequeue records alone fill the block, so it takes no messages.
+            collator_data.block_full = true;
+            collator_data.classify_block_limit_class();
+        }
         let root = output_queue_manager.next().out_queue().data();
         collator_data.block_limit_status.register_out_msg_queue_op(
             root,
@@ -3872,10 +3884,10 @@ impl Collator {
         exec_manager: &mut ExecutionManager,
     ) -> Result<()> {
         log::debug!("{}: process_inbound_internal_messages", self.collated_block_descr);
-        let mut iter = output_queue_manager.merge_out_queue_iter(&self.shard)?;
+        let iter = output_queue_manager.merge_out_queue_iter(&self.shard)?;
         // The message at which a limit stops the import has already left the iterator.
         let mut message_left = false;
-        for k_v in iter.by_ref() {
+        for k_v in iter {
             if collator_data.block_full {
                 log::debug!(
                     "{}: BLOCK FULL, stop processing internal messages",
@@ -3971,7 +3983,7 @@ impl Collator {
             }
         }
         // Empty queues let the block claim every message its neighbors had for it.
-        collator_data.inbound_queues_empty = !message_left && iter.next().is_none();
+        collator_data.inbound_queues_empty = !message_left;
         Ok(())
     }
 
