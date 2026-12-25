@@ -1,6 +1,6 @@
     /// `execute_with_params` of an ordinary transaction, from the credit and
     /// storage phases to the bounce. The compute phase is any charge for gas.
-    fn receive(&self, bounce: bool, balance: Coins, extras: bool, value: Coins, account: &mut Account) -> Result<End> {
+    fn receive(&self, bounce: bool, balance: CurrencyCollection, value: CurrencyCollection, account: &mut Account) -> Result<End> {
         let is_ext_msg = self.config.external;
         let is_masterchain = self.config.masterchain;
         let is_special = self.config.special;
@@ -9,14 +9,14 @@
         let mut incoming_storage_stats = None;
         let in_msg = Message { master: is_masterchain, ..Default::default() };
         let account_address = ();
-        let mut msg_balance = CurrencyCollection::from(value);
-        let mut acc_balance = CurrencyCollection { coins: balance, other: Extras(extras) };
+        let mut msg_balance = value;
+        let mut acc_balance = balance;
         let mut original_acc_balance = acc_balance.clone();
         let mut tr = Transaction { now: self.config.now, ..Default::default() };
         let mut description = Description { credit_first: !bounce, ..Default::default() };
 // FIRST
-        let funded = acc_balance.coins;
-        let left_of_value = msg_balance.coins;
+        let funded = acc_balance.clone();
+        let left_of_value = msg_balance.clone();
         let _ = storage_fees_collected;
         let actions: Option<()> = None;
         let new_data: Option<()> = None;
@@ -27,15 +27,14 @@
         Ok(End {
             aborted: description.aborted,
             counted: incoming_storage_stats.map(|s: rtos_vm::smart_contract_info::IncomingStorageStats| (s.hash, s.cells, s.bits)),
-            balance: acc_balance.coins,
-            extras: !acc_balance.other.is_empty(),
+            balance: acc_balance,
             changed: was_deleted_or_frozen,
             destroyed: description.destroyed,
             funded,
             left_of_value,
-            fees: tr.total_fees.coins,
+            fees: tr.total_fees,
             storage: description.storage_ph.unwrap(),
-            credit: description.credit_ph.map(|phase| phase.credit.coins),
+            credit: description.credit_ph.map(|phase| phase.credit),
             bounce: description.bounce,
             action: description.action,
             sent: out_msgs,
@@ -61,7 +60,7 @@
         let pending_code = self.config.new_code.then_some(());
         let mut acc_remaining_balance = CurrencyCollection {
             coins: self.config.remaining,
-            other: Extras(self.config.extras_left),
+            other: self.config.extras_left.clone(),
         };
         let total_reserved_value = self.config.reserved;
         let fail_action_fine = self.config.fine_on_fail;

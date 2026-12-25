@@ -143,6 +143,7 @@ fn main() {
     let messages = read("../../block/src/messages.rs");
     let options = read("../../block/src/lib.rs");
     let accounts = read("../../block/src/accounts.rs");
+    let types = read("../../block/src/types.rs");
 
     let storage = part(
         &phases,
@@ -203,13 +204,23 @@ fn main() {
     // The proofs hold the flag to the rules; here it has to be what the compute phase is told.
     let told = "            is_special,\n            was_deleted_or_frozen,\n            &params,\n        ) {\n            Ok((compute_ph, ";
     assert_eq!(ordinary.matches(told).count(), 1, "the compute phase is told something else");
+    // How amounts of all currencies are added, taken off and compared with nothing.
+    let scope = "\nimpl CurrencyCollection {\n    pub fn get_other(";
+    let nothing = method(&types, scope, "    pub fn is_zero(");
+    // The last of them.
+    let credited = part(
+        &types,
+        "    pub fn add_with_transient_coins(",
+        "}\n\n/// Which encodings of an extra-currency value",
+    );
+    let sums = item(&types, "\nimpl AddSub for CurrencyCollection {");
     let environment = read("src/ordinary.in");
     let (before, rest) = environment.split_once("// FIRST\n").unwrap();
     let (compute, after) = rest.split_once("// SECOND\n").unwrap();
     let (after, heads) = after.split_once("// ACTIONS\n").unwrap();
     let (done_head, bounce_head) = heads.split_once("// BOUNCE\n").unwrap();
     let node = format!(
-        "{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}{absent}        if is_ext_msg {{\n{import}{first}{birth}{compute}{second}{after}\
+        "{sums}impl CurrencyCollection {{\n{nothing}{credited}}}\n{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}{absent}        if is_ext_msg {{\n{import}{first}{birth}{compute}{second}{after}\
          {done_head}{done}{bounce_head}{bounce}}}\n"
     );
 
