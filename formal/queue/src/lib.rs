@@ -2,10 +2,12 @@
 //! Which messages of its neighbours a shard has processed: the shards, the records that say so, and how a block may
 //! change them. A hash is a number here, since only its order matters.
 #![allow(dead_code)]
+mod message;
 mod records;
 #[allow(unused_parens)]
 #[path = "../../rules/queue.rs"]
 mod rules;
+mod walk;
 
 /// Why something is refused is not told.
 #[derive(Debug)]
@@ -20,6 +22,13 @@ pub(crate) mod log {
     pub(crate) use quiet as debug;
     pub(crate) use quiet as trace;
 }
+
+macro_rules! reject_query {
+    ($($any:tt)*) => {
+        return Err(crate::Error)
+    };
+}
+pub(crate) use reject_query;
 
 pub(crate) const SHARD_FULL: u64 = 1 << 63;
 #[derive(Clone, Copy, PartialEq)]

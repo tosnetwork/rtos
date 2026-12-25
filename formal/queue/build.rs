@@ -61,7 +61,17 @@ fn main() {
             "    pub fn is_simple_update_of(&self, other: &Self) -> (bool, Option<ProcessedUptoStuff>) {",
         ],
     );
+    let validator = read("../../rtos/src/validator/validate_query.rs");
+    let query = "\nimpl ValidateQuery {";
+    let message = pick(&validator, query, &["    fn check_neighbor_outbound_message_processed("]);
+    let walk = pick(
+        &validator,
+        query,
+        &["    fn check_in_queue(base: &ValidateBase, manager: &MsgQueueManager) -> Result<()> {"],
+    );
     let to = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(to.join("message.rs"), message).unwrap();
+    fs::write(to.join("walk.rs"), walk).unwrap();
     fs::write(to.join("shard.rs"), shards).unwrap();
     fs::write(to.join("records.rs"), one + &all).unwrap();
 }
