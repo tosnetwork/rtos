@@ -64,10 +64,11 @@ fn main() {
     let equal =
         method(&blocks, "\nimpl ValueFlow {", "    pub fn validate(&self) -> Result<bool> {");
     let flow = format!(
-        "{}impl CurrencyCollection {{\n{nothing}}}\nimpl ValueFlow {{\n{equal}}}\n\
+        "{}{}impl CurrencyCollection {{\n{nothing}}}\nimpl ValueFlow {{\n{equal}}}\n\
          impl ValidateQuery {{\n{checks}    fn shard_fees(base: &ValidateBase) -> Result<()> {{\n{shards}        Ok(())\n    }}\n\
          \x20   fn new_state(base: &ValidateBase, next_state: &NextState) -> Result<()> {{\n{state}        Ok(())\n    }}\n}}\n",
         item(&types, "\nimpl AddSub for CurrencyCollection {"),
+        item(&query, "\nfn value_flow_is_valid(flow: &ValueFlow) -> bool {"),
     );
     let burnt = method(
         &config,
