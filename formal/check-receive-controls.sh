@@ -662,7 +662,7 @@ CONTROLS = [
         "        if account.is_none() && !is_ext_msg && !was_deleted_or_frozen {",
         "        if account.is_none() && !is_ext_msg {",
         "a_failure_and_no_bounce",
-        "whether there is an account",
+        "account.deleted == (deletes",
     ),
     (
         "a new account starts at no time",
