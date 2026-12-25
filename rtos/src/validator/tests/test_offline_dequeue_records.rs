@@ -17,7 +17,7 @@ use std::{collections::HashMap, fs, path::PathBuf};
 const FIXTURES: &str = "tests/data/conformance/validate/fixtures";
 const MUTANTS: &str = "native-queue-descriptor-mutants";
 
-fn family(name: &str) -> (Vec<Value>, Map<String, Value>) {
+pub(super) fn family(name: &str) -> (Vec<Value>, Map<String, Value>) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURES);
     let rows = fs::read_to_string(dir.join(format!("{name}.jsonl")))
         .unwrap()

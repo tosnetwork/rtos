@@ -45,15 +45,20 @@ fn resolve(value: &Value, blobs: &Map<String, Value>) -> Value {
 
 /// The context of an accepted row of the source family.
 pub(super) fn source_context(id: &str) -> Value {
+    accepted_context(SOURCE_FAMILY, id)
+}
+
+/// The context of an accepted row of `family`.
+pub(super) fn accepted_context(family: &str, id: &str) -> Value {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(FIXTURES);
-    let blobs = match fs::read_to_string(dir.join(format!("{SOURCE_FAMILY}.blobs.json"))) {
+    let blobs = match fs::read_to_string(dir.join(format!("{family}.blobs.json"))) {
         Ok(text) => match serde_json::from_str(&text).unwrap() {
             Value::Object(map) => map,
             other => panic!("blobs must be an object, got {other}"),
         },
         Err(_) => Map::new(),
     };
-    let text = fs::read_to_string(dir.join(format!("{SOURCE_FAMILY}.jsonl"))).unwrap();
+    let text = fs::read_to_string(dir.join(format!("{family}.jsonl"))).unwrap();
     let row: Value = text
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())

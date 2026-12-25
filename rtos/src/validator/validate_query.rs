@@ -543,6 +543,7 @@ pub struct ValidateQuery {
 
 type TasksVec = Vec<Box<dyn FnOnce() -> Result<()> + Send + 'static>>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MsgProcessedStatus {
     NotProcessed,
     ProcessedInThisBlock,
@@ -2965,13 +2966,8 @@ impl ValidateQuery {
         if !base.shard().is_masterchain() {
             return Ok(Default::default());
         }
-        let Some(ConfigParamEnum::ConfigParam5(burning_cfg)) = base.config_params.config(5)? else {
-            return Ok(Default::default());
-        };
-
-        let total_fees = transaction_fees.coins.as_u128() + fees_import.coins.as_u128();
-        let mut burned = burning_cfg.calculate_burned_fees(total_fees)?;
-
+        // The shard blocks cannot have created more than they collected, whether or not the
+        // configuration burns a part of the rest.
         let mut imported_base = base.value_flow.fees_imported.clone();
         if !imported_base.sub(&base.mc_extra.fees().root_extra().create)? {
             fail!(
@@ -2980,6 +2976,12 @@ impl ValidateQuery {
                 base.mc_extra.fees().root_extra().create
             );
         }
+        let Some(ConfigParamEnum::ConfigParam5(burning_cfg)) = base.config_params.config(5)? else {
+            return Ok(Default::default());
+        };
+
+        let total_fees = transaction_fees.coins.as_u128() + fees_import.coins.as_u128();
+        let mut burned = burning_cfg.calculate_burned_fees(total_fees)?;
         let burned_imported = burning_cfg.calculate_burned_fees(imported_base.coins.as_u128())?;
         burned.add(&burned_imported)?;
         Ok(CurrencyCollection::from_coins(burned))
@@ -5493,6 +5495,25 @@ impl ValidateQuery {
         key: &OutMsgQueueKey,
         nb_block_id: &BlockIdExt,
     ) -> Result<MsgProcessedStatus> {
+        if key != &enq.out_msg_key() {
+            reject_query!(
+                "EnqueuedMsg with key {:x} in outbound queue of our neighbor {} \
+                has incorrect key for its contents and envelope",
+                key,
+                nb_block_id
+            )
+        }
+        let own_lt = enq.envelope().emitted_lt_opt().or(enq.message().created_lt());
+        if own_lt != Some(enq.lt()) {
+            reject_query!(
+                "EnqueuedMsg with key {:x} in outbound queue of our neighbor {} pretends to have \
+                been created at lt {} but its actual creation lt is {:?}",
+                key,
+                nb_block_id,
+                enq.lt(),
+                own_lt
+            )
+        }
         CHECK!(base.shard().contains_full_prefix(enq.next_prefix()));
 
         let in_msg = base.in_msg_descr.get(&key.hash)?;
@@ -5526,11 +5547,10 @@ impl ValidateQuery {
                         key
                     ),
                     Some(OutMsg::DequeueShort(deq)) => deq.msg_env_hash,
-                    Some(OutMsg::DequeueImmediate(deq)) => {
-                        deq.out_message_cell().repr_hash().clone()
-                    }
+                    Some(OutMsg::Dequeue(deq)) => deq.out_message_cell().repr_hash().clone(),
+                    // An immediate dequeue imports the message, which is over for this one.
                     Some(deq) => reject_query!(
-                        "{:?} msg_export_deq OutMsg record for already \
+                        "{:?} is not a msg_export_deq OutMsg record for already \
                         processed EnqueuedMsg with key {:x} of old outbound queue",
                         deq,
                         key
@@ -5612,6 +5632,14 @@ impl ValidateQuery {
             Ok(MsgProcessedStatus::ProcessedInThisBlock)
         } else {
             // !f0 && !f1
+            if matches!(in_msg, Some(InMsg::Final(_) | InMsg::Transit(_))) {
+                reject_query!(
+                    "there is an InMsg entry for EnqueuedMsg with key {:x} of neighbor {}, \
+                    but new ProcessedInfo does not mark this message as processed",
+                    key,
+                    nb_block_id
+                )
+            }
             // the message is left unprocessed in our virtual "inbound queue"
             // just a simple sanity check
             if let Some(key_val) = base.result.lt_hash.get(&2) {
@@ -5620,24 +5648,31 @@ impl ValidateQuery {
                     && !(claimed_proc_lt < &enq.lt()
                         || (claimed_proc_lt == &enq.lt() && claimed_proc_hash < &key.hash))
                 {
-                    log::error!(
-                        target: "validate_query",
-                        "({}): internal inconsistency: new ProcessedInfo claims to have processed \
+                    reject_query!(
+                        "internal inconsistency: new ProcessedInfo claims to have processed \
                         all messages up to ({},{:x}), but we somehow have not processed \
                         a message ({},{:x}) from OutMsgQueue of neighbor {} key {:x}",
-                        base.next_block_descr,
-                        claimed_proc_lt, claimed_proc_hash,
-                        enq.lt(), key.hash,
-                        nb_block_id, key
-                    );
+                        claimed_proc_lt,
+                        claimed_proc_hash,
+                        enq.lt(),
+                        key.hash,
+                        nb_block_id,
+                        key
+                    )
                 }
             }
             Ok(MsgProcessedStatus::NotProcessed)
         }
     }
 
-    // return true if all queues are processed
-    fn check_in_queue(base: &ValidateBase, manager: &MsgQueueManager) -> Result<bool> {
+    /// Walks the inbound queues in the order they are read, up to the place the new ProcessedInfo
+    /// claims. A neighbor dequeues every message that claim covers, whether this block imported it
+    /// or not, so each of them must have its import here or its value would be lost.
+    fn check_in_queue(base: &ValidateBase, manager: &MsgQueueManager) -> Result<()> {
+        let (claimed_proc_lt, claimed_proc_hash) = match base.result.lt_hash.get(&2) {
+            Some(key_val) => key_val.val().clone(),
+            None => reject_query!("inbound queues are checked before ProcessedInfo"),
+        };
         let mut remaining_messages_count = base.total_imported_msgs.load(Ordering::Relaxed);
         log::debug!(
             target: "validate_query",
@@ -5646,8 +5681,8 @@ impl ValidateQuery {
             manager.neighbors().len(),
             remaining_messages_count
         );
-        if remaining_messages_count == 0 {
-            return Ok(true);
+        if remaining_messages_count == 0 && claimed_proc_lt == 0 {
+            return Ok(());
         }
         let iter = manager.merge_out_queue_iter(base.shard())?;
         for k_v in iter {
@@ -5660,7 +5695,8 @@ impl ValidateQuery {
                 msg_key.hash,
                 nb_block_id
             );
-            match Self::check_neighbor_outbound_message_processed(
+            let msg_lt = enq.lt();
+            let status = match Self::check_neighbor_outbound_message_processed(
                 base,
                 manager,
                 enq,
@@ -5675,17 +5711,36 @@ impl ValidateQuery {
                         err
                     )
                 }
-                Ok(MsgProcessedStatus::NotProcessed) => return Ok(false),
-                Ok(MsgProcessedStatus::ProcessedInPreviousBlock) => (),
-                Ok(MsgProcessedStatus::ProcessedInThisBlock) => {
-                    remaining_messages_count -= 1;
-                    if remaining_messages_count == 0 {
-                        break;
-                    }
-                }
+                Ok(status) => status,
+            };
+            if status == MsgProcessedStatus::ProcessedInThisBlock {
+                // One import cannot stand for two queued messages.
+                remaining_messages_count =
+                    remaining_messages_count.checked_sub(1).ok_or_else(|| {
+                        error!(
+                            "more messages of the inbound queues are processed by this block \
+                            than InMsgDescr imports"
+                        )
+                    })?;
+            }
+            if remaining_messages_count == 0
+                && msg_lt == claimed_proc_lt
+                && msg_key.hash == claimed_proc_hash
+            {
+                return Ok(());
+            }
+            if status == MsgProcessedStatus::NotProcessed {
+                break;
             }
         }
-        Ok(true)
+        if remaining_messages_count != 0 {
+            reject_query!(
+                "there are still {} imported internal messages listed in InMsgDescr \
+                that are not reflected in new ProcessedInfo",
+                remaining_messages_count
+            )
+        }
+        Ok(())
     }
 
     // checks that all messages imported from our outbound queue into neighbor shards have been dequeued
@@ -7651,6 +7706,11 @@ impl ValidateQuery {
         // key_block:(## 1) -> checked in init_parse()
         // shard_hashes:ShardHashes -> checked in compute_next_state() and check_shard_layout()
         // shard_fees:ShardFees
+        use super::descr_augmentation::{check_shard_fees, DescrCheck};
+        let extra = base.extra.custom_cell().ok_or_else(|| error!("block has no McBlockExtra"))?;
+        if check_shard_fees(&extra) != DescrCheck::Valid {
+            reject_query!("ShardFees dictionary is invalid")
+        }
         base.mc_extra.fees().iterate_slices_with_keys_and_aug(|key, mut created, aug| {
             let created = ShardFeeCreated::construct_from(&mut created)?;
             let shard = ShardIdent::with_tagged_prefix(key.workchain_id, key.prefix)?;
