@@ -37,7 +37,7 @@ mod proofs {
             }
         }
         let list = |from: usize| {
-            let count = kani::any();
+            let count: usize = kani::any();
             kani::assume(count <= MOST);
             let mut entries = Vec::with_capacity(MOST);
             for i in from..from + MOST {
