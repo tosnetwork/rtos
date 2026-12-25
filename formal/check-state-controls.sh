@@ -23,6 +23,9 @@ SUMS = "rtos/src/validator/descr_augmentation.rs"
 FLOW = "block/src/blocks.rs"
 PRICES = "block/src/config_params.rs"
 SHARD = "block/src/shard.rs"
+TREE = "block/src/dictionary/mod.rs"
+TYPES = "block/src/types.rs"
+CELL = "block/src/cell/mod.rs"
 QUEUE = "rtos/src/validator/out_msg_queue.rs"
 REFUSED = "a block that is accepted has the flow of the rules"
 HONEST = "a block with the flow of the rules is not refused"
@@ -106,6 +109,26 @@ CONTROLS = [
      "                && msg_key.hash == claimed_proc_hash\n", ""),
     ("an import that is in no queue", "queue", "walk", "brought each message that counts", QUERY,
      "        if remaining_messages_count != 0 {", "        if false {"),
+    ("a short label of one bit is counted", "written", "a_label", "the length", TREE,
+     "    if len > 1 && k < 2 * len - 1 {", "    if len > 1 && k <= 2 * len - 1 {"),
+    ("the other bit is repeated", "written", "a_label", "one bit and how many of it", TREE,
+     "        b.append_bits(same as usize, 1)?;", "        b.append_bits(!same as usize, 1)?;"),
+    ("a length as a number where ones are as short", "written", "a_label", "the length and the label", TREE,
+     "    if k < len {\n        // hml_long\n        b", "    if k <= len {\n        // hml_long\n        b"),
+    ("a byte too many for an amount", "written", "an_amount", "which amounts are written", TYPES,
+     "                let bytes = ((0 as $tt).leading_zeros() / 8 - self.0.leading_zeros() / 8) as usize;\n                if bytes > $N {",
+     "                let bytes = ((0 as $tt).leading_zeros() / 8 - self.0.leading_zeros() / 9) as usize;\n                if bytes > $N {"),
+    ("the mark of a special cell", "written", "a_text", "the first two bytes", CELL,
+     "        | ((cell_type != CellType::Ordinary) as u8 * EXOTIC_D1_FLAG)\n", ""),
+    ("the length of a full cell", "written", "a_cell", "the second byte", CELL,
+     "+ !data_bit_len.is_multiple_of(8) as u8", "+ !data_bit_len.is_multiple_of(4) as u8"),
+    ("the last bits are not filled up", "written", "a_last_byte", "the last bits are filled up", CELL,
+     "        last_byte |= 1;\n", ""),
+    ("the depths in the other order of bytes", "written", "a_text", "how deep the cells in it are", CELL,
+     "hasher.update(child_depth.to_be_bytes());", "hasher.update(child_depth.to_le_bytes());"),
+    ("one hash for all cells", "written", "a_text", "the hashes of the cells in it", CELL,
+     "let (child_hash, child_depth) = refs.hash_depth(r_idx, i + is_merkle as usize);",
+     "let child_depth = refs.depth(r_idx, i + is_merkle as usize);\n                let child_hash = refs.hash(0, i + is_merkle as usize);"),
 ]
 for name, crate, proof, assertion, path, old, new in CONTROLS:
     file = root / path
