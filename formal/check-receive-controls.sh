@@ -7,7 +7,7 @@ set -euo pipefail
 tmp=$(realpath "${1:?an empty directory for the copy}")
 test -z "$(ls -A "$tmp")"
 cd "$(dirname "$0")/.."
-inputs=(formal/receive formal/rules block/src/{accounts,config_params,lib,messages}.rs
+inputs=(formal/receive formal/rules block/src/{accounts,config_params,lib,messages,types}.rs
         executor/src/{transaction_executor,ordinary_transaction}.rs)
 git diff --quiet HEAD -- "${inputs[@]}"
 git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
@@ -24,6 +24,7 @@ ORDINARY = "executor/src/ordinary_transaction.rs"
 PRICES = "block/src/config_params.rs"
 MESSAGES = "block/src/messages.rs"
 ACCOUNTS = "block/src/accounts.rs"
+TYPES = "block/src/types.rs"
 # What is planted, where, the proof that must fail and on what.
 CONTROLS = [
     (
@@ -550,7 +551,7 @@ CONTROLS = [
         "                tr.add_fee_coins(&in_fwd_fee)?;\n",
         "",
         "a_success_from_outside",
-        "end.fees.0 == fees",
+        "end.fees.coins.0 == fees",
     ),
     (
         "cells and bits of an external message are swapped",
@@ -712,7 +713,76 @@ CONTROLS = [
         "an_account_without_a_state",
         "that it paid",
     ),
+    (
+        "another currency that the account had not is lost",
+        TYPES,
+        "                    result.set(&key, &b)?;\n",
+        "",
+        "a_failure_and_no_bounce",
+        "the other currencies that",
+    ),
+    (
+        "another currency is not added to what there was",
+        TYPES,
+        "                    ok &= a.add(&b)?;\n",
+        "",
+        "a_failure_and_no_bounce",
+        "the other currencies that",
+    ),
+    (
+        "the other currencies are not credited",
+        TYPES,
+        "        self.other = extras.other;\n",
+        "",
+        "a_failure_and_a_bounce",
+        "the other currencies that the contract has",
+    ),
+    (
+        "only the coins of the balance are put back after a bounce",
+        ORDINARY,
+        "                acc_balance = original_acc_balance;",
+        "                acc_balance.coins = original_acc_balance.coins;",
+        "a_failure_and_a_bounce",
+        "the other currencies that stay",
+    ),
+    (
+        "the other currencies do not go back",
+        PHASES,
+        "        int_header.value = remaining_msg_balance.clone();",
+        "        int_header.value.coins = remaining_msg_balance.coins.clone();",
+        "a_failure_and_a_bounce",
+        "the other currencies that go back",
+    ),
+    (
+        "the actions take the other currencies of the value",
+        PHASES,
+        "                *msg_remaining_balance = msg_balance_before_actions;\n",
+        "                msg_remaining_balance.coins = msg_balance_before_actions.coins;\n                msg_remaining_balance.other = Default::default();\n",
+        "a_state_too_large_and_a_bounce",
+        "the other currencies that go back",
+    ),
+    (
+        "only the coins of the balance are kept for a bounce",
+        ORDINARY,
+        "let mut original_acc_balance = acc_balance.clone();",
+        "let mut original_acc_balance = CurrencyCollection { coins: acc_balance.coins, ..Default::default() };",
+        "a_failure_and_a_bounce",
+        "the other currencies that stay",
+    ),
+    (
+        "only the coins of the value are kept for the actions",
+        PHASES,
+        "let msg_balance_before_actions = msg_remaining_balance.clone();",
+        "let msg_balance_before_actions = CurrencyCollection { coins: msg_remaining_balance.coins, ..Default::default() };",
+        "a_state_too_large_and_a_bounce",
+        "the other currencies that go back",
+    ),
 ]
+# An assertion that was worded anew would otherwise be noticed only when its proof has run.
+proofs = " ".join("".join(p.read_text() for p in (root / "formal/receive/src").iterdir()).split())
+for name, _, _, _, _, assertion in CONTROLS:
+    if " ".join(assertion.split()) not in proofs:
+        raise SystemExit(f"review the assertion of this control: {name}")
 for name, path, old, new, proof, assertion in CONTROLS:
     file = root / path
     source = file.read_text()

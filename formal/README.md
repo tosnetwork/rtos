@@ -120,12 +120,18 @@ keeps it, its state is above the limits after its actions) and one for success, 
 bounce flag. The end of `action_phase`, from where no action is left, is the text of the node too. They hold the rent collected and owed, the credit,
 the funds and the value the contract sees, the final balance, all fees and the returned message to
 the printed rules, and also whether the account is frozen or deleted for its debt, for every limit
-of its chain, with a contract or without one, and with extra currencies in its balance or none. That these conserve money is a theorem of the reference repository.
+of its chain, with a contract or without one. The account and the message have any amounts of other currencies, which come to less than 2^120 together: what came
+goes back whole with a bounce, or stays, and no fee is taken in them. How they are added, taken off and compared with nothing is the
+text of the node (`types.rs`); under it a dictionary is a model of two entries, one for a currency, whichever it is, and one for the rest. The account
+and the message are assumed to come without an entry that holds nothing: the node refuses both before the transaction
+(`check_account_extra_currencies`, `extra_currencies_are_canonical`). An entry can hold nothing in the model, and the proofs show that none such is left after a failure. What the actions of a success leave of them is an input without
+such entries: that the node drops them after a send is not proved here. The text that takes them off runs, but a bounce puts the old balance back over
+its result, so that nothing here checks it, and `is_zero` never meets an entry of nothing. That these conserve money is a theorem of the reference repository.
 
 The account may also not be there. It then holds nothing and accrues no rent, but can owe what one that was deleted before in
 the block left behind, and is deleted again if that is above the limit. Otherwise a message from inside makes it, without a state, with what is left of
 the value and the debt and as paid now, or at no time if it is special; a message from outside does not. In the node such a message from outside makes no
-transaction at all, since nothing runs without a balance; the proofs allow more than that. Assumed is that it leaves no other currency behind, as there was none. That a new account takes the debt over is a model here, as is what it says of its debt and its payments; `kept.rs` has the text of the node for both.
+transaction at all, since nothing runs without a balance; the proofs allow more than that. That a new account takes the debt over is a model here, as is what it says of its debt and its payments; `kept.rs` has the text of the node for both.
 
 Ten more proofs take an external message and a special account. The account pays for an external message before its rent; one
 that it cannot pay for, that it does not accept or that finds nothing to run makes no transaction. There is no
@@ -180,14 +186,13 @@ At version 12 an account frozen to its address is left without a state for the n
     (cd formal/receive && cargo kani -j 4)
     bash formal/check-receive-controls.sh "$(mktemp -d)"
 
-The second command plants eighty-five errors, one at a time, in a copy of the source. Each has to fail its proof.
+The second command plants ninety-three errors, one at a time, in a copy of the source. Each has to fail its proof.
 
 What is a model and not the source: the amount type, the account, the transaction and the phase
 records in `receive/src/receive.rs`; the compute phase, which charges any fee the balance covers; and
 the action phase up to where it books its fine. The amount type has to refuse what the one in
 `block/src/types.rs` refuses. Assumed of a success: its actions took from the balance what they sent and paid, and only a send of
-all that there is asks for a deletion. Whether a state is above its limits is an input. Not covered: what each action does, the index of an action that is told with a failure, extra currencies
-in a message, how the limits are read from the configuration, which options `normalize_account_state_options` leaves out before a freeze (only that it runs first), what the compute phase does with the flag of a changed account (only that a flag of that name is given to it), which code and data are set (only that the new ones are, or are not when the state is too large), the list of changed cells that is kept for the update of the account, protocol versions other than 17,
+all that there is asks for a deletion. Whether a state is above its limits is an input. Not covered: what each action does, the index of an action that is told with a failure, how the limits are read from the configuration, which options `normalize_account_state_options` leaves out before a freeze (only that it runs first), what the compute phase does with the flag of a changed account (only that a flag of that name is given to it), which code and data are set (only that the new ones are, or are not when the state is too large), the list of changed cells that is kept for the update of the account, protocol versions other than 17,
 that the value is put back to what it was before the actions when one of them fails, and the sizes of the cells that a returned message is paid for.
 
 ### Isolated action comparison
