@@ -133,7 +133,7 @@ CONTROLS = [
      "        b.append_bits(same as usize, 1)?;", "        b.append_bits(!same as usize, 1)?;"),
     ("a length as a number where ones are as short", "written", "a_label", "the length and the label", TREE,
      "    if k < len {\n        // hml_long\n        b", "    if k <= len {\n        // hml_long\n        b"),
-    ("a byte too many for an amount", "written", "an_amount", "which amounts are written", TYPES,
+    ("a byte too many for an amount", "written", "an_amount_of_coins", "which amounts are written", TYPES,
      "                let bytes = ((0 as $tt).leading_zeros() / 8 - self.0.leading_zeros() / 8) as usize;\n                if bytes > $N {",
      "                let bytes = ((0 as $tt).leading_zeros() / 8 - self.0.leading_zeros() / 9) as usize;\n                if bytes > $N {"),
     ("a longer length for the amount of storage", "written", "an_amount_of_storage", "the length in bytes, and the bytes", TYPES,

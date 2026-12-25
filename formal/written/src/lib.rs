@@ -146,7 +146,7 @@ mod proofs {
 
     #[kani::proof]
     #[kani::unwind(18)]
-    fn an_amount() {
+    fn an_amount_of_coins() {
         let n: u128 = kani::any();
         let mut cell = BuilderData::new();
         let taken = Coins(n).write_to(&mut cell).is_ok();
