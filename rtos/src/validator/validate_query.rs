@@ -119,6 +119,10 @@ const MINT_CONFIG_VISIT_BUDGET: u32 = 1024;
 /// MsgEnvelope of a dispatch queue entry.
 const DEFAULT_VISIT_BUDGET: u32 = 1024;
 
+/// The workchains of a configuration that passes its check with the default budget: a dictionary
+/// of `n` entries has `2n - 1` nodes.
+const MAX_CONFIGURED_WORKCHAINS: u32 = DEFAULT_VISIT_BUDGET / 2;
+
 /// Visits the reference allows the handwritten check of a new account state.
 const SHARD_ACCOUNT_VISIT_BUDGET: u32 = 10_000;
 
@@ -2478,7 +2482,14 @@ impl ValidateQuery {
             }
             Ok(true)
         })?;
+        // The new configuration is checked against its schema only later, and a few cells that are
+        // used again and again can stand for any number of workchains.
+        let mut count = 0;
         wc_set.iterate_with_keys(|wc_id: i32, wc_info| {
+            if count == MAX_CONFIGURED_WORKCHAINS {
+                reject_query!("new configuration has more than {count} workchains")
+            }
+            count += 1;
             if wc_info.active && base.mc_extra.shards().get(&wc_id)?.is_none() {
                 reject_query!(
                     "workchain {} is active, but is absent from new shard configuration",
@@ -6874,6 +6885,7 @@ impl ValidateQuery {
         key: UInt256,
         old: Option<LibDescr>,
         new: Option<LibDescr>,
+        expected: &[LibPublisher],
         lib_publishers2: &mut Vec<LibPublisher>,
     ) -> Result<bool> {
         let new = match new {
@@ -6893,7 +6905,17 @@ impl ValidateQuery {
         let old = old.unwrap_or_default();
         old.publishers()
             .scan_diff(new.publishers(), |publisher: AccountId, _old, new| {
-                lib_publishers2.push((key.clone(), publisher, new.is_some()));
+                // A set of a few cells that are used again and again can name any number of
+                // publishers, so it is left at the first one that no transaction accounts for.
+                let change = (key.clone(), publisher, new.is_some());
+                if expected.binary_search(&change).is_err() {
+                    reject_query!(
+                        "account {:x} is added or removed as a publisher without a transaction \
+                        that does so",
+                        change.1
+                    )
+                }
+                lib_publishers2.push(change);
                 Ok(true)
             })
             .map_err(|err| {
@@ -6902,16 +6924,16 @@ impl ValidateQuery {
     }
 
     fn check_shard_libraries(base: &mut ValidateBase) -> Result<()> {
+        let mut lib_publishers = mem::take(&mut base.result.lib_publishers).collect::<Vec<_>>();
+        lib_publishers.sort();
         let mut lib_publishers2 = vec![];
         let old = base.prev_state()?.libraries().clone();
         let new = base.next_state()?.libraries().clone();
         old.scan_diff(&new, |key: UInt256, old, new| {
-            Self::check_one_library_update(key, old, new, &mut lib_publishers2)
+            Self::check_one_library_update(key, old, new, &lib_publishers, &mut lib_publishers2)
         })
         .map_err(|err| error!("invalid shard libraries dictionary in the new state : {}", err))?;
 
-        let mut lib_publishers = mem::take(&mut base.result.lib_publishers).collect::<Vec<_>>();
-        lib_publishers.sort();
         lib_publishers2.sort();
         if lib_publishers != lib_publishers2 {
             // TODO: better error message with by-element comparison?
