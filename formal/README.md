@@ -90,6 +90,19 @@ modules. Both expected assertions must fail. A compilation error fails the job.
   the source of these phases. Nor are covered: signatures, the virtual machine, storage and
   networking.
 
+### The money of a block
+
+A small crate takes text of the validator and of the cells, unchanged, and holds it to rules that the reference
+repository proves things of, `rules/block.rs`. Its `build.rs` names every
+function; one that is missing or not unique fails the build. There run `cargo kani`.
+
+- `block/`: what each kind of message counts, what part of a fee is burned, and that a block of the masterchain or
+  of a shard is accepted exactly if its declared flow is the one of the rules and holds no entry of nothing. The
+  reading of the cells is a flag, and the sum that a dictionary keeps is any sum.
+
+From a clean commit `formal/check-state-controls.sh` with an empty directory plants nineteen errors one at a time; each must fail
+the named proof on the named assertion.
+
 ### Dispatch of a single internal send
 
 After validating the message the handler calls executor/src/plain_send.rs.
