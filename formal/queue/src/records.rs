@@ -1,5 +1,5 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
-//! The records of what a shard has processed, and the update of them by a block.
+//! What one record of processed messages counts and covers, and what a shard counts by any of its records.
 use crate::{log, AccountIdPrefixFull, Result, ShardIdent};
 
 type UInt256 = u64;
@@ -123,50 +123,5 @@ mod proofs {
         let ours = l.owner.contains_full_prefix(&m.next);
         assert_eq!(l.already_processed(&m).unwrap(), ours && any, "what a shard has processed");
         kani::cover!(any && ours && !counts(&l.entries[0], &m), "by a later record");
-    }
-
-    /// Whether the new records are the old ones with at most one more, and which it is.
-    #[kani::proof]
-    #[kani::unwind(5)]
-    fn update() {
-        let (before, after) = (records(count()), records(count()));
-        let (ok, found) = after.is_simple_update_of(&before);
-        let covered = |by: &OutMsgQueueInfoStuff, r| by.entries.iter().any(|b| covers(b, r));
-        let all = before.entries.iter().all(|r| covered(&after, r));
-        let mut new = after.entries.iter().filter(|r| !covered(&before, r));
-        let (first, second) = (new.next(), new.next());
-        assert_eq!(ok, all && second.is_none(), "which update is taken");
-        assert!(!ok || found.as_ref() == first, "which record is new");
-        kani::cover!(ok && found.is_some() && before.entries.len() == MOST, "one more record");
-    }
-
-    #[kani::proof]
-    #[kani::unwind(5)]
-    fn reduced() {
-        let l = records(count());
-        let mut none = true;
-        for (i, r) in l.entries.iter().enumerate() {
-            for (j, s) in l.entries.iter().enumerate() {
-                none &= i == j || !covers(r, s);
-            }
-        }
-        assert_eq!(l.is_reduced(), none, "whether one record covers another");
-        kani::cover!(none && l.entries.len() == MOST, "three records");
-    }
-
-    /// What is left are some of the records, and they cover all of them.
-    #[kani::proof]
-    #[kani::unwind(5)]
-    fn compacted() {
-        let mut l = records(count());
-        let before = l.entries.clone();
-        l.compactify().unwrap();
-        for r in &before {
-            assert!(l.entries.iter().any(|s| covers(s, r)), "what is left covers every record");
-        }
-        for r in &l.entries {
-            assert!(before.contains(r), "what is left was there");
-        }
-        kani::cover!(before.len() == MOST && l.entries.len() == 1, "two records less");
     }
 }

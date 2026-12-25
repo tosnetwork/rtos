@@ -143,7 +143,7 @@ jobs:
             awk '/cover properties/ { if ($2 != $4 || $4 == 0) bad = 1; n++ } END { exit (bad || n != '"$2"') }' \
               <(grep -o '[*][*] [0-9]* of [0-9]* cover properties.*' "$RUNNER_TEMP/$1.log")
           }
-          check block 5
+          check block 6
           check queue 8
           check written 5
 

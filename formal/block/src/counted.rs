@@ -211,13 +211,30 @@ mod proofs {
         }
     }
 
-    #[kani::proof]
-    fn what_is_burned() {
+    fn burning() -> BurningConfig {
         let config = BurningConfig { fee_burn_num: kani::any(), fee_burn_denom: kani::any() };
         kani::assume(config.fee_burn_denom > 0 && config.fee_burn_num <= config.fee_burn_denom);
+        config
+    }
+
+    /// For all fees of 64 bits and every part, a part is given: nothing overflows.
+    #[kani::proof]
+    fn a_part_is_burned() {
         let fees: u64 = kani::any();
+        let part = burning().calculate_burned_fees(fees.into());
+        assert!(part.is_ok(), "a part of any fees");
+        kani::cover!(fees > u64::MAX / 2, "large fees");
+    }
+
+    /// That it is the part of the rule is proved for the small numbers only: the verifier does not end for two
+    /// divisions of wide ones.
+    #[kani::proof]
+    fn what_is_burned() {
+        let config = burning();
+        let fees: u16 = kani::any();
+        kani::assume(fees < 1 << 10 && config.fee_burn_denom < 1 << 6);
         let part = config.calculate_burned_fees(fees.into()).unwrap();
-        kani::cover!(part.0 > 0);
+        kani::cover!(part.0 > 0 && part.0 < fees.into());
         let rule =
             rules::burnt(config.fee_burn_num.into(), config.fee_burn_denom.into(), fees.into());
         assert!(part.0 == rule, "what is burned");
