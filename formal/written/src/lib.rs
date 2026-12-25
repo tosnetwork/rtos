@@ -68,7 +68,36 @@ impl BuilderData {
         Ok(self)
     }
 }
+impl Default for BuilderData {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 struct Coins(u128);
+struct VarUInteger7(u64);
+struct VarUInteger32;
+/// A number of any size, of which those below 2^128 are looked at: how many bits it has, and its bytes from the first
+/// one that is not nought.
+struct BigInt(u128);
+impl BigInt {
+    fn bits(&self) -> u64 {
+        (128 - self.0.leading_zeros()).into()
+    }
+    fn to_bytes_be(&self) -> (bool, Bytes) {
+        (self.0 != 0, Bytes(self.0.to_be_bytes(), (self.0.leading_zeros() / 8).min(15) as usize))
+    }
+}
+fn log2(n: f64) -> f64 {
+    assert!(n == 31.0);
+    4.954196310386875
+}
+struct Bytes([u8; 16], usize);
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0[self.1..]
+    }
+}
 include!(concat!(env!("OUT_DIR"), "/written.rs"));
 
 #[cfg(kani)]
@@ -121,12 +150,37 @@ mod proofs {
         let n: u128 = kani::any();
         let mut cell = BuilderData::new();
         let taken = Coins(n).write_to(&mut cell).is_ok();
+        written(n, taken.then_some(cell), 16, 4);
+        kani::cover!(taken && n >> 112 != 0, "a long amount");
+    }
+
+    /// How much rent was paid for.
+    #[kani::proof]
+    #[kani::unwind(18)]
+    fn an_amount_of_storage() {
+        let n: u64 = kani::any();
+        let mut cell = BuilderData::new();
+        let taken = VarUInteger7(n).write_to(&mut cell).is_ok();
+        written(n.into(), taken.then_some(cell), 7, 3);
+        kani::cover!(taken && n >> 40 != 0, "a long amount");
+    }
+
+    /// Of other currencies, up to fifteen bytes: the cell of this model holds no more.
+    #[kani::proof]
+    #[kani::unwind(18)]
+    fn an_amount_of_others() {
+        let n: u128 = kani::any();
+        kani::assume(n >> 120 == 0);
+        written(n, VarUInteger32::write_to_cell(&BigInt(n)).ok(), 32, 5);
+        kani::cover!(n >> 112 != 0, "a long amount");
+    }
+
+    fn written(n: u128, cell: Option<BuilderData>, most: usize, width: usize) {
         let bytes = rules::bytes((128 - n.leading_zeros()).into()) as usize;
-        kani::cover!(taken && bytes == 15, "a long amount");
-        assert_eq!(taken, bytes < 16, "which amounts are written");
-        if taken {
+        assert_eq!(cell.is_some(), bytes < most, "which amounts are written");
+        if let Some(cell) = cell {
             assert!(
-                cell.width == 4 + 8 * bytes && cell.number == (bytes as u128) << (8 * bytes) | n,
+                cell.width == width + 8 * bytes && cell.number == (bytes as u128) << (8 * bytes) | n,
                 "the length in bytes, and the bytes"
             );
         }

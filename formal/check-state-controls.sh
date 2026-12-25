@@ -118,6 +118,10 @@ CONTROLS = [
     ("a byte too many for an amount", "written", "an_amount", "which amounts are written", TYPES,
      "                let bytes = ((0 as $tt).leading_zeros() / 8 - self.0.leading_zeros() / 8) as usize;\n                if bytes > $N {",
      "                let bytes = ((0 as $tt).leading_zeros() / 8 - self.0.leading_zeros() / 9) as usize;\n                if bytes > $N {"),
+    ("a longer length for the amount of storage", "written", "an_amount_of_storage", "the length in bytes, and the bytes", TYPES,
+     "                cell.append_bits(bytes, bits as usize)?;\n", "                cell.append_bits(bytes, 4)?;\n"),
+    ("a shorter length for other currencies", "written", "an_amount_of_others", "the length in bytes, and the bytes", TYPES,
+     "                cell.append_bits(len, Self::get_len_len())?;\n", "                cell.append_bits(len, 4)?;\n"),
     ("the mark of a special cell", "written", "a_text", "the first two bytes", CELL,
      "        | ((cell_type != CellType::Ordinary) as u8 * EXOTIC_D1_FLAG)\n", ""),
     ("the length of a full cell", "written", "a_cell", "the second byte", CELL,
@@ -145,7 +149,7 @@ for name, crate, proof, assertion, path, old, new in CONTROLS:
     )
     file.write_text(source)
     failed = [line for line in run.stdout.splitlines() if line.startswith("Failed Checks:")]
-    ended = ", 1 total." in run.stdout or ", 2 total." in run.stdout
+    ended = ", 1 total." in run.stdout or ", 2 total." in run.stdout or ", 3 total." in run.stdout
     if run.returncode == 0 or not ended or not any(assertion in line for line in failed):
         raise SystemExit(f"{run.stdout[-4000:]}\nnot caught as expected: {name}")
     print(f"caught: {name}: {failed[0]}")

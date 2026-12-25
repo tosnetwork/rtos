@@ -106,7 +106,8 @@ function; one that is missing or not unique fails the build. In each directory r
   messages, which come in order. That the merged queue is in order is not proved. The lists of records are
   proved over any relation of covering in which a record covers itself and all that is covered by one that it covers;
   that the rule for one record is such a relation is a theorem of the reference repository.
-- `written/`: the label of an edge of a dictionary up to 1023 bits, an amount, the data of a cell filled up to whole
+- `written/`: the label of an edge of a dictionary up to 1023 bits, the three kinds of amounts in
+  a state (of other currencies those of up to fifteen bytes), the data of a cell filled up to whole
   bytes, and the text that a cell is hashed as if it holds no pruned one. The order of the fields of a state is not in it.
 
 From a clean commit `formal/check-state-controls.sh` with an empty directory plants forty-five errors one at a time; each must fail

@@ -29,19 +29,37 @@ fn main() {
     .join("\n");
     let bits =
         item(&builder, "    fn append_bits(&mut self, value: usize, bits: usize) -> Result<&mut Self> {", "    }");
-    assert_eq!(types.matches("\ndefine_VarIntegerN!(Coins, 15, u128);\n").count(), 1);
-    let amount = item(
+    let small = item(
         &types,
         "            fn write_to(&self, cell: &mut BuilderData) -> Result<()> {
                 let bits = 8 - ($N as u8).leading_zeros();",
         "            }",
-    )
-    .replace("$N", "15")
-    .replace("$tt", "u128")
-    .replace("$varname", "Coins");
+    );
+    let large = [
+        item(&types, "            fn get_len(value: &BigInt) -> usize {", "            }"),
+        item(&types, "            fn get_len_len() -> usize {", "            }"),
+        item(&types, "            fn write_to_cell(value: &BigInt) -> Result<BuilderData> {", "            }"),
+    ]
+    .join("\n");
+    // The verifier does not know what this function gives, so it is told, for the one number that is asked.
+    assert_eq!(large.matches("max_bits.log2()").count(), 1);
+    let large = large.replace("max_bits.log2()", "log2(max_bits)");
+    let bytes = item(&types, "pub fn bits_to_bytes(bits: usize) -> usize {", "}");
+    let amounts = [
+        ("Coins", "15", "u128", small),
+        ("VarUInteger7", "6", "u64", small),
+        ("VarUInteger32", "32", "BigInt", large.as_str()),
+    ]
+    .map(|(name, most, number, text)| {
+        let defined = format!("\ndefine_VarIntegerN!({name}, {most}, {number});\n");
+        assert_eq!(types.matches(&defined).count(), 1, "how {name} is defined");
+        let text = text.replace("$N", most).replace("$tt", number).replace("$varname", name);
+        format!("impl {name} {{\n{text}}}\n")
+    })
+    .join("\n");
     fs::write(
         to.join("written.rs"),
-        format!("{label}\nimpl BuilderData {{\n{bits}}}\nimpl Coins {{\n{amount}}}\n"),
+        format!("{label}\nimpl BuilderData {{\n{bits}}}\n{bytes}\n{amounts}"),
     )
     .unwrap();
 
