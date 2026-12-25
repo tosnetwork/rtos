@@ -45,22 +45,24 @@ fn with_oldest_block(state: &Cell, seqno: u32) -> Cell {
 }
 
 /// The same candidate with this update of the state.
-fn with_update(world: &World, update: &MerkleUpdate) -> World {
+pub(super) fn with_update(world: &World, update: &MerkleUpdate) -> World {
     let mut block = world.block();
     let mut header = block.read_info().unwrap();
     let new = update.apply_for(&world.old_state()).unwrap().0;
-    let new = ShardStateUnsplit::construct_from_cell(new).unwrap();
-    header.set_min_ref_mc_seqno(new.min_ref_mc_seqno());
+    // A state that cannot be read keeps the oldest block that the header names already.
+    if let Ok(new) = ShardStateUnsplit::construct_from_cell(new) {
+        header.set_min_ref_mc_seqno(new.min_ref_mc_seqno());
+    }
     block.write_info(&header).unwrap();
     block.write_state_update(update).unwrap();
     world.with_block(&block)
 }
 
-fn leading_to(world: &World, new: &Cell) -> World {
+pub(super) fn leading_to(world: &World, new: &Cell) -> World {
     with_update(world, &MerkleUpdate::create(&world.old_state(), new).unwrap())
 }
 
-fn collect(cell: &Cell, found: &mut HashSet<UInt256>) {
+pub(super) fn collect(cell: &Cell, found: &mut HashSet<UInt256>) {
     if found.insert(cell.repr_hash().clone()) {
         for i in 0..cell.references_count() {
             collect(&cell.reference(i).unwrap(), found);
@@ -70,7 +72,7 @@ fn collect(cell: &Cell, found: &mut HashSet<UInt256>) {
 
 /// `leading_to` with an update that carries the whole old state and nothing of the new state
 /// that the old one has.
-fn leading_to_by_hash(world: &World, new: &Cell) -> World {
+pub(super) fn leading_to_by_hash(world: &World, new: &Cell) -> World {
     let old = world.old_state();
     let mut known = HashSet::new();
     collect(&old, &mut known);

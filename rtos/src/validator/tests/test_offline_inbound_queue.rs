@@ -310,9 +310,11 @@ impl World {
     }
 
     async fn verdict(&self) -> Result<(), String> {
-        match super::run(request(&self.0, &serde_json::Map::new())).await.unwrap() {
-            Outcome::Accepted(_) => Ok(()),
-            Outcome::Failed(e) => Err(format!("{e:#}")),
+        match super::run(request(&self.0, &serde_json::Map::new())).await {
+            Ok(Outcome::Accepted(_)) => Ok(()),
+            Ok(Outcome::Failed(e)) => Err(format!("{e:#}")),
+            // A state that cannot be read ends the validation before it starts.
+            Err(e) => Err(format!("cannot start: {e:#}")),
         }
     }
 }
