@@ -5742,70 +5742,45 @@ impl ValidateQuery {
         Ok(())
     }
 
-    // checks that all messages imported from our outbound queue into neighbor shards have been dequeued
-    // similar to Collator::out_msg_queue_cleanup()
-    // (but scans new outbound queue instead of the old)
-    // this operation could be long and must be called if outbound queue is short only
-    fn _check_delivered_dequeued(base: &ValidateBase, manager: &MsgQueueManager) -> Result<bool> {
-        log::debug!(
-            target: "validate_query",
-            "({}): scanning new outbound queue and checking delivery status of all messages",
-            base.next_block_descr
-        );
+    /// Checks that the first block after a merge dequeues every message of the two old queues
+    /// that a neighbor has already processed. Shards merge only while their queues are short, so
+    /// the whole old queue can be read.
+    fn check_delivered_dequeued(base: &ValidateBase, manager: &MsgQueueManager) -> Result<()> {
         for nb in manager.neighbors() {
             if !nb.is_disabled() && !nb.can_check_processed() {
-                reject_query!(
+                fail!(
                     "internal error: no info for checking processed messages from neighbor {}",
                     nb.block_id()
                 )
             }
         }
-        // TODO: warning may be too much messages
-        manager.next().out_queue().iterate_with_keys_and_aug(|msg_key, enq, lt| {
-            if lt >= base.info.start_lt() {
-                log::debug!(
-                    target: "validate_query",
-                    "({}): stop scanning new outbound queue",
-                    base.next_block_descr
-                );
-                return Ok(false);
-            }
-            let enq = MsgEnqueueStuff::from_enqueue(enq, lt)?;
-            if msg_key.hash != enq.message_hash() {
-                reject_query!(
-                    "cannot unpack EnqueuedMsg with key {msg_key:x} in the new OutMsgQueue"
-                )
-            }
+        manager.prev().out_queue().iterate_with_keys_and_aug(|key: OutMsgQueueKey, enq, lt| {
+            // Reading an entry also refuses one that was enqueued before its message was created, which the
+            // reference does not ask here. No accepted block can have put such an entry into the queue.
+            let enq = match MsgEnqueueStuff::from_enqueue(enq, lt) {
+                Ok(enq) if enq.is_entry_of(&key) && enq.lt() == lt => enq,
+                _ => reject_query!("cannot unpack EnqueuedMsg with key {key:x} in OutMsgQueue"),
+            };
             for nb in manager.neighbors() {
-                // could look up neighbor with shard containing enq.next_prefix more efficiently
-                // (instead of checking all neighbors)
-                if !nb.is_disabled() && nb.already_processed(&enq)? {
-                    // the message has been delivered but not removed from queue!
+                if nb.is_disabled() || !nb.already_processed(&enq)? {
+                    continue;
+                }
+                let record = base.out_msg_descr.get(&key.hash)?;
+                if !matches!(record, Some(OutMsg::Dequeue(_) | OutMsg::DequeueShort(_))) {
                     reject_query!(
-                        "({}): outbound queue not cleaned up completely (overfull block?): \
-                        outbound message with (lt,hash)=({lt},{:x}) enqueued_lt={} has \
-                        been already delivered and processed by neighbor {} but it has not been \
-                        dequeued in this block and it is still present in the new outbound queue",
-                        base.next_block_descr,
-                        msg_key.hash,
+                        "outbound queue not cleaned up completely after a merge: outbound message \
+                        with (lt,hash)=({lt},{:x}) enqueued_lt={} has been already delivered and \
+                        processed by neighbor {} but it has not been dequeued in this block",
+                        key.hash,
                         enq.enqueued_lt(),
                         nb.block_id()
-                    );
+                    )
                 }
-            }
-            if !base.shard().contains_full_prefix(enq.cur_prefix()) {
-                reject_query!(
-                    "({}): outbound queue not cleaned up completely (overfull block?): outbound \
-                    message with (lt,hash)=({lt},{:x}) enqueued_lt={} has been left from \
-                    split and should be removed in underload block",
-                    base.next_block_descr,
-                    msg_key.hash,
-                    enq.enqueued_lt()
-                )
+                break;
             }
             Ok(true)
         })?;
-        Ok(true)
+        Ok(())
     }
 
     // similar to Collator::make_account()
@@ -7884,8 +7859,9 @@ impl ValidateQuery {
         Self::check_dispatch_queue_update(&base)?;
         Self::check_processed_upto(&base, &manager, &mc_data)?;
         Self::check_in_queue(&base, &manager)?;
-        // Excessive check: validity of message in queue is checked elsewhere
-        // Self::check_delivered_dequeued(&base, &manager)?;
+        if base.after_merge {
+            Self::check_delivered_dequeued(&base, &manager)?;
+        }
         Self::check_all_ticktock_processed(&base)?;
         Self::check_message_processing_order(&mut base)?;
         Self::check_burned_value_flow(&base)?;
