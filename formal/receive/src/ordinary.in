@@ -7,7 +7,6 @@
         let params = Params { block_unixtime: self.config.now };
         let (calc, in_msg_cell) = (Counted, Counted);
         let mut incoming_storage_stats = None;
-        let was_not_exist = false;
         let in_msg = Message { master: is_masterchain, ..Default::default() };
         let account_address = ();
         let mut msg_balance = CurrencyCollection::from(value);

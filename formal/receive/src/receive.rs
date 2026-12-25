@@ -134,6 +134,10 @@ enum AccountStatus {
 #[derive(Clone, Default)]
 struct Account {
     active: bool,
+    /// There is no such account; what was deleted before in the block can still owe.
+    absent: bool,
+    /// The message has brought it into being, with this value.
+    made_with: Option<Coins>,
     due: Option<Coins>,
     /// Before this transaction, and what it sets.
     paid_before: u32,
@@ -153,10 +157,20 @@ impl Account {
         self.paid_before
     }
     fn set_last_paid(&mut self, time: u32) {
-        self.paid_at = Some(time)
+        if !self.is_none() {
+            self.paid_at = Some(time)
+        }
     }
     fn storage_info(&self) -> Option<&()> {
-        Some(&())
+        (!self.is_none()).then_some(&())
+    }
+    fn uninit(_: (), balance: CurrencyCollection, _: u64, last_paid: u32) -> Self {
+        Self { made_with: Some(balance.coins), paid_at: Some(last_paid), ..Default::default() }
+    }
+    /// The debt of the one before goes on. `kept.rs` has the text of the node.
+    fn create(&mut self, made: Self) {
+        assert!(self.is_none());
+        *self = Self { due: self.due, ..made }
     }
     fn due_payment(&self) -> Option<&Coins> {
         self.due.as_ref()
@@ -187,7 +201,7 @@ impl Account {
         self.active = false;
     }
     fn is_none(&self) -> bool {
-        self.deleted
+        self.absent || self.deleted
     }
     fn uninit_account(&mut self) {
         self.emptied = true;
@@ -570,14 +584,15 @@ enum Kind {
 }
 
 fn follows_the_rules(outcome: Outcome, bounce: bool, kind: Kind) {
-    let [first, second, third] = holds_the_rules(outcome, bounce, kind);
+    let [first, second, third, fourth] = holds_the_rules(outcome, bounce, kind);
     kani::cover!(first, "the hard case is among them");
     kani::cover!(second, "a contract is frozen, or a special one is not");
     kani::cover!(third, "an account is deleted, or a special one is not");
+    kani::cover!(fourth, "there is no such account");
 }
 
 /// One message, sent with or without a wish to have it back. Returns what the case has reached.
-fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 3] {
+fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 4] {
     let external = kind == Kind::External;
     let special = kind == Kind::Special || (external && any());
     let (balance, value) = (coins(), if external { Coins(0) } else { coins() });
@@ -621,13 +636,16 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 3] {
     // The limits on a state are not for a special account.
     let outcome =
         if special && outcome == Outcome::Outgrown { Outcome::Succeeded } else { outcome };
-    let (active, extras) = (any(), any());
-    let paid_before = any();
+    // An account that is not there has no state, holds nothing and accrues no rent.
+    let absent: bool = any();
+    let (active, extras): (bool, bool) = (any(), any());
+    let paid_before: u32 = any();
     kani::assume(paid_before <= node.config.now);
-    let mut account = Account { active, due, paid_before, ..Default::default() };
+    kani::assume(!absent || (!active && !extras && balance.0 == 0 && paid_before == 0));
+    let mut account = Account { active, absent, due, paid_before, ..Default::default() };
 
     // The rules, in the order of `Transfer.Printed.receiving`.
-    let rent = if special { owed_before } else { accrued.0 + owed_before };
+    let rent = if special || absent { owed_before } else { accrued.0 + owed_before };
     let import = if external && !special { node.config.import_fee.0 } else { 0 };
     let pays = balance.0 >= import;
     // Of a message that is not paid for there is nothing to say further on.
@@ -663,7 +681,7 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 3] {
     let taken_in = !external || (pays && accepted);
     assert!(end.is_ok() == taken_in, "whether there is a transaction");
     let Ok(end) = end else {
-        return [!pays, pays && over_freeze, pays && over_delete];
+        return [!pays, pays && over_freeze, pays && over_delete, absent];
     };
 
     let gas = if outcome == Outcome::Skipped { 0 } else { node.config.gas.0 };
@@ -687,6 +705,11 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 3] {
     let empty = deletes || !node.config.extras_left;
     assert!(account.frozen == freezes && account.deleted == (deletes || (gone && empty)));
     assert!(account.emptied == (gone && !empty));
+    // A message from inside brings an account into being, unless what was owed is too much.
+    let made = absent && !external && !deletes;
+    assert!(account.absent == (absent && !made), "whether there is an account");
+    let with = if bounce { value.0 } else { rules::lesser(value.0, funds) };
+    assert!(account.made_with == made.then_some(Coins(with)), "what it is made with");
     assert!(account.active == (active && !freezes && !gone));
     assert!(account.written == done);
     assert!(account.coded == (done && node.config.new_code));
@@ -710,8 +733,9 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 3] {
     assert!(end.extras == if done { node.config.extras_left } else { extras });
     // What a special account cannot pay stays as it was; the transaction tells the rest of it.
     let owes = if special && owed > 0 { owed_before } else { owed };
+    let lasts = !deletes && (!absent || made);
     assert!(account.due == (owes > 0).then_some(Coins(owes)), "what the account owes");
-    assert!(account.paid_at == Some(if special { 0 } else { node.config.now }), "when it paid");
+    assert!(account.paid_at == lasts.then_some(if special { 0 } else { node.config.now }), "when it paid");
     assert!(end.credit == (!external).then_some(value));
     assert!(end.funded.0 == funds);
     assert!(end.left_of_value.0 == if bounce { value.0 } else { rules::lesser(value.0, funds) });
@@ -753,7 +777,7 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 3] {
         (true, _) => goes_back && owed > 0,
     };
     let some = external || value.0 > 0;
-    [interesting, over_freeze && some, over_delete && some]
+    [interesting, over_freeze && some, over_delete && some, absent && (external || made && owed_before > 0)]
 }
 
 macro_rules! proofs {

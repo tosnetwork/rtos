@@ -175,6 +175,14 @@ fn main() {
         "        if description.credit_first && !is_ext_msg {",
         "        let config_params = self.config.raw_config().clone();",
     );
+    // An account that was not there and that the message brings into being.
+    let birth = part(
+        &ordinary,
+        "        if account.is_none() && !is_ext_msg && !was_deleted_or_frozen {",
+        "        let mut smc_info = SmartContractInfo {",
+    );
+    let absent = "        let was_not_exist = account.is_none();\n";
+    assert_eq!(ordinary.matches(absent).count(), 1, "what counts as not there");
     // An external message from where it is counted and within its limits.
     let import = part(
         &ordinary,
@@ -195,7 +203,7 @@ fn main() {
     let (after, heads) = after.split_once("// ACTIONS\n").unwrap();
     let (done_head, bounce_head) = heads.split_once("// BOUNCE\n").unwrap();
     let node = format!(
-        "{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}        if is_ext_msg {{\n{import}{first}{compute}{second}{after}\
+        "{fine}\n{destroyed}\nimpl Node {{\n{storage}\n{credit}\n{before}{absent}        if is_ext_msg {{\n{import}{first}{birth}{compute}{second}{after}\
          {done_head}{done}{bounce_head}{bounce}}}\n"
     );
 
