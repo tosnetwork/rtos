@@ -51,6 +51,11 @@ fn main() {
     ]
     .map(|start| method(&query, scope, start))
     .concat();
+    let total = part(
+        &query,
+        "        let extra = base.extra.custom_cell()",
+        "        base.mc_extra.fees().iterate_slices_with_keys_and_aug(",
+    );
     let shards = part(
         &query,
         "        let root_extra = base.mc_extra.fees().root_extra();\n        if !(",
@@ -67,7 +72,7 @@ fn main() {
         method(&blocks, "\nimpl ValueFlow {", "    pub fn validate(&self) -> Result<bool> {");
     let flow = format!(
         "{}{}impl CurrencyCollection {{\n{nothing}}}\nimpl ValueFlow {{\n{equal}}}\n\
-         impl ValidateQuery {{\n{checks}    fn shard_fees(base: &ValidateBase) -> Result<()> {{\n{shards}        Ok(())\n    }}\n\
+         impl ValidateQuery {{\n{checks}    fn shard_fees(base: &ValidateBase) -> Result<()> {{\n{total}{shards}        Ok(())\n    }}\n\
          \x20   fn new_state(base: &ValidateBase, next_state: &NextState) -> Result<()> {{\n{state}        Ok(())\n    }}\n}}\n",
         item(&types, "\nimpl AddSub for CurrencyCollection {"),
         item(&query, "\nfn value_flow_is_valid(flow: &ValueFlow) -> bool {"),

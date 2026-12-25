@@ -3155,17 +3155,18 @@ impl Collator {
         let shard_fees = collator_data.shard_fees().root_extra().clone();
 
         collator_data.value_flow.fees_collected.add(&shard_fees.fees)?;
+        // No validator accepts a block whose shard blocks created more than they collected,
+        // whether or not the configuration burns a part of the rest.
+        let mut imported_base = shard_fees.fees.clone();
+        if !imported_base.sub(&shard_fees.create)? {
+            fail!(
+                "fees_imported ({}) is smaller than imported created fees ({})",
+                shard_fees.fees,
+                shard_fees.create
+            )
+        }
         if let Some(burning_cfg) = collator_data.config.burning_config() {
-            let Some(imported_base) =
-                shard_fees.fees.coins.as_u128().checked_sub(shard_fees.create.coins.as_u128())
-            else {
-                fail!(
-                    "fees_imported is smaller than imported created fees: {} < {}",
-                    shard_fees.fees.coins,
-                    shard_fees.create.coins
-                )
-            };
-            let burned = burning_cfg.calculate_burned_fees(imported_base)?;
+            let burned = burning_cfg.calculate_burned_fees(imported_base.coins.as_u128())?;
             if !burned.is_zero() {
                 collator_data.value_flow.burned.coins.add(&burned)?;
                 collator_data.value_flow.fees_collected.coins.sub(&burned)?;

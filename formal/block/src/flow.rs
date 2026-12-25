@@ -92,7 +92,8 @@ impl Shard {
         self.master
     }
 }
-/// What stands at the root of a dictionary. Whether its entries add up to it is not covered here.
+/// What stands at the root of a dictionary. Whether its entries add up to it is not covered here, only that the
+/// node asks this of the fees from the shards.
 struct Sum(CurrencyCollection);
 impl Sum {
     fn full_balance(&self) -> &CurrencyCollection {
@@ -122,6 +123,25 @@ struct ShardFees {
 impl ShardFees {
     fn root_extra(&self) -> &Self {
         self
+    }
+}
+/// Whether the entries of the fees from the shards add up to their total, if the block has them.
+struct BlockExtra(Option<bool>);
+impl BlockExtra {
+    fn custom_cell(&self) -> Option<bool> {
+        self.0
+    }
+}
+#[derive(PartialEq)]
+enum DescrCheck {
+    Valid,
+    Inconsistent,
+}
+fn check_shard_fees(adds_up: &bool) -> DescrCheck {
+    if *adds_up {
+        DescrCheck::Valid
+    } else {
+        DescrCheck::Inconsistent
     }
 }
 struct McExtra(ShardFees);
@@ -179,6 +199,7 @@ pub(super) struct ValidateBase {
     account_blocks: Sum,
     prev_validator_fees: CurrencyCollection,
     mc_extra: McExtra,
+    extra: BlockExtra,
     config_params: ConfigParams,
     result: Seen,
     /// What the configuration asks to be minted, if that can be read.
@@ -251,13 +272,13 @@ mod proofs {
 
     fn flow(master: bool) {
         let shards = ShardFees { fees: read(), create: read() };
-        // A shard makes a part of the fees that it hands on.
+        // What the shards made is a part of the fees that they hand on, or the block is refused.
         let (paid_in, made) = (each(&shards.fees), each(&shards.create));
-        kani::assume((0..3).all(|i| made[i] <= paid_in[i]));
+        let part_of = (0..3).all(|i| made[i] <= paid_in[i]);
         let paid = money();
         let import_fees = amount();
         let own = (paid.coins.0 + import_fees.0, amount());
-        let of_shards = (paid_in[0] - made[0], amount());
+        let of_shards = (paid_in[0].saturating_sub(made[0]), amount());
         kani::assume(own.1 .0 <= own.0 && of_shards.1 .0 <= of_shards.0);
         // The same fees have the same part burned.
         kani::assume(own.0 != of_shards.0 || own.1 == of_shards.1);
@@ -281,23 +302,21 @@ mod proofs {
             recover_create_msg: kani::any(),
             mint_msg: kani::any(),
             creation_reward: amount(),
-            prev_state_accounts: Sum(money()),
-            next_state_accounts: Sum(money()),
-            in_msg_descr: Came(ImportFees { fees_collected: import_fees, value_imported: money() }),
-            out_msg_descr: Sum(money()),
+            prev_state_accounts: Sum(read()),
+            next_state_accounts: Sum(read()),
+            in_msg_descr: Came(ImportFees { fees_collected: import_fees, value_imported: read() }),
+            out_msg_descr: Sum(read()),
             account_blocks: Sum(paid),
             prev_validator_fees: money(),
             mc_extra: McExtra(shards),
+            extra: BlockExtra(kani::any()),
             config_params: ConfigParams(burning),
             result: Seen { blackhole_burned: Shared(destroyed) },
             to_mint: kani::any::<bool>().then(money),
         };
-        // Coins are only minted as the reward of a block. That the configuration cannot ask for more is
-        // the text of `minted_amount`, which is not run here.
-        kani::assume(base.to_mint.as_ref().map_or(true, |c| c.coins.0 == 0));
         let next = NextState { balance: read(), owes: read() };
 
-        // In the order of the node.
+        // The node asks for the burned part and the fees before the rest. No question changes what another one sees.
         let taken = ValidateQuery::precheck_value_flow(&base)
             .and_then(|()| if master { ValidateQuery::shard_fees(&base) } else { Ok(()) })
             .and_then(|()| ValidateQuery::new_state(&base, &next))
@@ -333,7 +352,9 @@ mod proofs {
         let special = base.recover_create_msg.is_some() != nothing(&f.recovered)
             && base.mint_msg.is_some() != nothing(&f.minted);
         let chain = if master {
-            base.to_mint.as_ref() == Some(&f.minted) && f.fees_imported == base.mc_extra.0.fees
+            base.to_mint.as_ref() == Some(&f.minted)
+                && f.fees_imported == base.mc_extra.0.fees
+                && base.extra.0 == Some(true)
         } else {
             nothing(&f.minted) && nothing(&f.recovered) && nothing(&f.fees_imported)
         };
@@ -358,7 +379,9 @@ mod proofs {
         .into_iter()
         .all(currency_is_valid)
             && (!master
-                || currency_is_valid(&base.mc_extra.0.fees) && currency_is_valid(&base.mc_extra.0.create));
+                || part_of
+                    && currency_is_valid(&base.mc_extra.0.fees)
+                    && currency_is_valid(&base.mc_extra.0.create));
         let right = strict
             && balanced(f)
             && sums
