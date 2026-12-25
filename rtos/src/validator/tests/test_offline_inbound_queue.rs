@@ -715,3 +715,6 @@ async fn export_inbound_queue_contexts() {
     std::fs::write(&out, contexts).unwrap();
     std::fs::write(format!("{out}.names"), names).unwrap();
 }
+
+#[path = "test_offline_processed_record_form.rs"]
+mod processed_record_form;

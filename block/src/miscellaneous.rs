@@ -92,12 +92,14 @@ impl Deserializable for ProcessedUpto {
     fn read_from(&mut self, cell: &mut SliceData) -> Result<()> {
         self.last_msg_lt.read_from(cell)?;
         self.last_msg_hash.read_from(cell)?;
-        self.original_shard = match cell.remaining_bits() {
-            0 => None,
-            64 => Some(cell.get_next_u64()?),
-            1 => None,
-            65 => Deserializable::construct_maybe_from(cell)?,
-            _ => fail!("Invalid cell size"),
+        // The record is the whole value of its dictionary entry. Its size alone tells whether it
+        // has the original shard, so nothing else may follow.
+        self.original_shard = match (cell.remaining_bits(), cell.remaining_references()) {
+            (0, 0) => None,
+            (64, 0) => Some(cell.get_next_u64()?),
+            (bits, references) => {
+                fail!("ProcessedUpto is followed by {} bits and {} references", bits, references)
+            }
         };
         Ok(())
     }
