@@ -3175,6 +3175,9 @@ impl ValidateQuery {
         );
         // let prev_accounts = base.prev_state_accounts.clone();
         // let next_accounts = base.next_state_accounts.clone();
+        base.prev_state_accounts
+            .check_changed_nodes(&base.next_state_accounts)
+            .map_err(|err| error!("invalid ShardAccounts dictionary in the new state: {err}"))?;
         base.prev_state_accounts.scan_diff_with_aug(
             &base.next_state_accounts,
             |key, old_val_extra, new_val_extra| {
@@ -3713,6 +3716,9 @@ impl ValidateQuery {
         };
         let mut expected_out_msg_queue_size = old_size;
         let mut cleanup_count = 0;
+        if let Err(err) = prev_out_queue.check_changed_nodes(next_out_queue) {
+            reject_query!("invalid OutMsgQueue dictionary in the new state: {err}")
+        }
         let result = prev_out_queue.scan_diff_with_aug(next_out_queue, |key, val1, val2| {
             let cleanup = Self::precheck_one_message_queue_update(
                 &base,
@@ -3792,7 +3798,11 @@ impl ValidateQuery {
         let mut expected_size = old_queue.len();
         let mut max_removed_lt = 0;
         let mut min_added_lt = u64::MAX;
-        old_queue.messages().scan_diff(&new_queue.messages(), |lt: u64, old_msg, new_msg| {
+        let messages = |queue: &AccountDispatchQueue| queue.messages().clone().inner();
+        messages(&old_queue).scan_diff(&messages(&new_queue), |mut key, old_msg, new_msg| {
+            let lt = u64::construct_from(&mut key)?;
+            let old_msg = old_msg.map(EnqueuedMsg::construct_from_full_slice).transpose()?;
+            let new_msg = new_msg.map(EnqueuedMsg::construct_from_full_slice).transpose()?;
             let (enq, old) = match (old_msg, new_msg) {
                 (Some(_), Some(_)) => {
                     reject_query!("invalid AccountDispatchQueue diff for account {addr:x}")
@@ -3901,14 +3911,25 @@ impl ValidateQuery {
         let prev = manager.prev().out_queue_extra();
         let next = manager.next().out_queue_extra();
         let mut processed_account_dispatch_queues = 0;
-        prev.dispatch_queue().scan_diff_with_default(
+        if let Err(err) = prev.dispatch_queue().check_changed_nodes(next.dispatch_queue()) {
+            reject_query!("invalid DispatchQueue dictionary in the new state: {err}")
+        }
+        prev.dispatch_queue().scan_diff_with_aug(
             next.dispatch_queue(),
             |addr, old_queue, new_queue| {
+                if let Some((queue, min_lt)) = &new_queue {
+                    if queue.aug()? != *min_lt {
+                        reject_query!(
+                            "AccountDispatchQueue for {addr:x} in the new state is not kept \
+                            under the time of its first message"
+                        )
+                    }
+                }
                 Self::check_account_dispatch_queue_update(
                     &base,
-                    addr,
-                    old_queue,
-                    new_queue,
+                    addr.clone(),
+                    Self::present_dispatch_queue(&addr, old_queue, "old")?,
+                    Self::present_dispatch_queue(&addr, new_queue, "new")?,
                     &mut processed_account_dispatch_queues,
                 )
             },
@@ -3936,6 +3957,22 @@ impl ValidateQuery {
             }
         }
         Ok(())
+    }
+
+    /// The dispatch queue of an account, empty if the state has none. A state that has one must
+    /// have messages in it and count them.
+    fn present_dispatch_queue(
+        addr: &AccountId,
+        queue: Option<(AccountDispatchQueue, u64)>,
+        state: &str,
+    ) -> Result<AccountDispatchQueue> {
+        let Some((queue, _)) = queue else {
+            return Ok(AccountDispatchQueue::default());
+        };
+        if queue.is_empty() || queue.messages().is_empty() {
+            reject_query!("invalid AccountDispatchQueue for {addr:x} in the {state} state")
+        }
+        Ok(queue)
     }
 
     fn dispatch_progress_required(old_size: usize, post_cleanup_size: usize, limit: usize) -> bool {
@@ -7340,6 +7377,10 @@ impl ValidateQuery {
         // (already checked in check_mc_validator_info())
         // prev_blocks_ids:OldMcBlocksInfo
         // comment this temporary if long test
+        base.prev_state_extra
+            .prev_blocks
+            .check_changed_nodes(&base.next_state_extra.prev_blocks)
+            .map_err(|err| error!("invalid previous block dictionary in the new state: {err}"))?;
         base.prev_state_extra
             .prev_blocks
             .scan_diff_with_aug(&base.next_state_extra.prev_blocks, |seq_no: u32, old, new| {

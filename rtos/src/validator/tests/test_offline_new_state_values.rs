@@ -317,3 +317,70 @@ fn schema_pass_refuses_a_trailing_bit_in_the_new_previous_blocks_leaf() {
         assert_eq!(pass.accepted, name != "prev_blocks_leaf_trailing_bit", "{name}");
     }
 }
+
+/// Blocks whose dictionary of previous blocks does not hold the latest time of its entries.
+fn wrong_previous_block_sums() -> Vec<(&'static str, Value)> {
+    let edit = |change: fn(&mut McStateExtra)| {
+        with_new_state(&source_block(), |root| {
+            let mut state = ShardStateUnsplit::construct_from_cell(root.clone()).unwrap();
+            let mut extra: McStateExtra = state.read_custom().unwrap().unwrap();
+            change(&mut extra);
+            state.write_custom(Some(&extra)).unwrap();
+            state.serialize().unwrap()
+        })
+    };
+    let later = |extra: &mut McStateExtra| {
+        let mut sum = extra.prev_blocks.root_extra().clone();
+        sum.max_end_lt += 1;
+        extra.prev_blocks.set_root_extra(sum);
+    };
+    // The time stands at the end of a fork.
+    let fork = |extra: &mut McStateExtra| {
+        let node = extra.prev_blocks.data().unwrap().clone();
+        assert_eq!(node.references_count(), 2);
+        *extra.prev_blocks.data_mut() = Some(rewrite(&node, |bits| {
+            let last = bits.last_mut().unwrap();
+            *last = !*last;
+        }));
+        let mut sum = extra.prev_blocks.root_extra().clone();
+        sum.max_end_lt ^= 1;
+        extra.prev_blocks.set_root_extra(sum);
+    };
+    [("prev_blocks:same", edit(|_| ())), ("prev_blocks:total", edit(later))]
+        .into_iter()
+        .chain([("prev_blocks:fork", edit(fork))])
+        .map(|(name, root)| {
+            let boc = write_boc(&root).unwrap();
+            let mut changed = source_context(SOURCE_ID);
+            changed["block"] = json!(base64_encode(&boc));
+            changed["block_id"]["root_hash"] =
+                json!(root.repr_hash().to_hex_string().to_uppercase());
+            changed["block_id"]["file_hash"] =
+                json!(UInt256::calc_file_hash(&boc).to_hex_string().to_uppercase());
+            (name, changed)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_previous_blocks_dictionary_with_a_wrong_sum_is_refused() {
+    let mut contexts = String::new();
+    let mut names = String::new();
+    for (name, context) in wrong_previous_block_sums() {
+        let accepted = name == "prev_blocks:same";
+        contexts.push_str(&format!("{context}\n"));
+        names.push_str(&format!("{name} {accepted}\n"));
+        match run(super::tests::request(&context, &Map::new())).await.unwrap() {
+            Outcome::Accepted(_) => assert!(accepted, "{name}"),
+            Outcome::Failed(e) => {
+                let e = e.to_string();
+                assert!(!accepted && e.contains("previous block dictionary"), "{name}: {e}")
+            }
+        }
+    }
+    // For the reference validator, on request.
+    if let Ok(out) = std::env::var("PREVIOUS_BLOCK_CONTEXTS") {
+        fs::write(&out, contexts).unwrap();
+        fs::write(format!("{out}.names"), names).unwrap();
+    }
+}

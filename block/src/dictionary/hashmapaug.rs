@@ -8,6 +8,7 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
+use super::changed_nodes::{check_changed_nodes, node_extra};
 use crate::{
     error::BlockError, fail, BuilderData, Cell, Deserializable, ExceptionCode, HashmapType,
     IBitstring, LabelReader, Leaf, Result, Serializable, SliceData,
@@ -23,6 +24,28 @@ pub trait Augmentation<Y: Augmentable> {
     fn aug(&self) -> Result<Y>;
 }
 pub type AugResult<Y> = Result<(Option<SliceData>, Y)>;
+
+/// `check_changed_nodes` of a dictionary with values `X`, each given with the extra beside it.
+pub fn check_changed_dictionary<X: Deserializable, Y: Augmentable + PartialEq>(
+    (old, old_extra): (Option<&Cell>, &Y),
+    (new, new_extra): (Option<&Cell>, &Y),
+    bits: usize,
+) -> Result<()> {
+    // A proof of the old state may leave out a dictionary that the block does not touch, so the
+    // root is read only when it changed.
+    let sum = match new {
+        Some(_) if new == old => old_extra.clone(),
+        Some(root) => node_extra(root, bits)?,
+        None => Y::default(),
+    };
+    if sum != *new_extra {
+        fail!("extra of a dictionary is not that of its root")
+    }
+    check_changed_nodes::<Y>(old, new, bits, |mut entry| {
+        Y::construct_from(&mut entry)?;
+        X::construct_from_full_slice(entry).map(|_| ())
+    })
+}
 
 /// How to continue hashmap's traverse operation
 pub enum TraverseNextStep<R> {
@@ -287,30 +310,20 @@ macro_rules! define_HashmapAugE {
                     Option<($x_type, $y_type)>,
                 ) -> Result<bool>,
             {
-                $crate::HashmapType::scan_diff(
-                    self,
-                    other,
-                    |mut key, mut value_aug1, mut value_aug2| {
-                        let key = <$k_type>::construct_from(&mut key)?;
-                        let value_aug1 = value_aug1.as_mut().map(Self::value_aug).transpose()?;
-                        let value_aug2 = value_aug2.as_mut().map(Self::value_aug).transpose()?;
-                        op(key, value_aug1, value_aug2)
-                    },
-                )
+                $crate::HashmapType::scan_diff(self, other, |mut key, value_aug1, value_aug2| {
+                    let key = <$k_type>::construct_from(&mut key)?;
+                    let value_aug1 = value_aug1.map(Self::full_value_aug).transpose()?;
+                    let value_aug2 = value_aug2.map(Self::full_value_aug).transpose()?;
+                    op(key, value_aug1, value_aug2)
+                })
             }
-            /// scans differences in two hashmaps with default values for missing items
-            pub fn scan_diff_with_default<F>(&self, other: &Self, mut op: F) -> Result<bool>
-            where
-                F: FnMut(SliceData, $x_type, $x_type) -> Result<bool>,
-            {
-                $crate::HashmapType::scan_diff(
-                    self,
-                    other,
-                    |key, mut value_aug1, mut value_aug2| {
-                        let value1 = value_aug1.as_mut().map(Self::value_skip_aug).transpose()?;
-                        let value2 = value_aug2.as_mut().map(Self::value_skip_aug).transpose()?;
-                        op(key, value1.unwrap_or_default(), value2.unwrap_or_default())
-                    },
+            /// Checks that every node of `new` that this dictionary does not have at the same
+            /// place is exactly an entry or a fork with the sum of its children.
+            pub fn check_changed_nodes(&self, new: &Self) -> Result<()> {
+                $crate::hashmapaug::check_changed_dictionary::<$x_type, $y_type>(
+                    (self.data.as_ref(), &self.extra),
+                    (new.data.as_ref(), &new.extra),
+                    $bit_len,
                 )
             }
         }
@@ -382,10 +395,10 @@ pub trait HashmapAugType<
         let val = X::construct_from(slice)?;
         Ok((val, aug))
     }
-    fn value_skip_aug(slice: &mut SliceData) -> Result<X> {
-        Y::skip(slice)?;
-        let val = X::construct_from(slice)?;
-        Ok(val)
+    /// Reads an entry that must be all that its cell holds after the label.
+    fn full_value_aug(mut slice: SliceData) -> Result<(X, Y)> {
+        let aug = Y::construct_from(&mut slice)?;
+        Ok((X::construct_from_full_slice(slice)?, aug))
     }
     /// TODO unused code?
     //fn aug_value(slice: &mut SliceData) -> Result<(Y, X)> {

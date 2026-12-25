@@ -20,6 +20,7 @@ pub use hashmap::HashmapE;
 mod pfxhashmap;
 pub use pfxhashmap::PfxHashmapE;
 
+mod changed_nodes;
 pub mod hashmapaug;
 pub use hashmapaug::*;
 
