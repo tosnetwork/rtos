@@ -178,7 +178,7 @@ fn main() {
     // An account that was not there and that the message brings into being.
     let birth = part(
         &ordinary,
-        "        if account.is_none() && !is_ext_msg && !was_deleted_or_frozen {",
+        "        log::debug!(target: \"executor\", \"compute_phase\");\n",
         "        let mut smc_info = SmartContractInfo {",
     );
     let absent = "        let was_not_exist = account.is_none();\n";
