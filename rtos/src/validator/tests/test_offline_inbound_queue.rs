@@ -347,6 +347,17 @@ fn three(world: &World, last: &MsgEnqueueStuff) -> [MsgEnqueueStuff; 3] {
     [0, 1, 2].map(|i| message(last, ShardIdent::masterchain(), start + i, None))
 }
 
+/// The states with `count` messages of the right half that the left half has processed.
+fn with_processed(empty: &World, last: &MsgEnqueueStuff, count: u64) -> World {
+    let right = ShardIdent::with_tagged_prefix(0, RIGHT).unwrap();
+    let messages: Vec<_> = (0..count)
+        .map(|i| {
+            message(last, right.clone(), last.lt() / 4 + i, Some((account(0x81), account(0x02))))
+        })
+        .collect();
+    empty.queued(0, RIGHT, &messages.iter().collect::<Vec<_>>())
+}
+
 struct Case {
     name: &'static str,
     world: World,
@@ -517,6 +528,100 @@ async fn cutoff_before_the_only_message() -> Case {
     case("cutoff_before_the_only_message", world, true)
 }
 
+/// Blocks of a collator that has more processed messages to dequeue than time or space.
+async fn whole_queue_cleaned() -> Vec<Case> {
+    let (empty, last) = World::new();
+    let [a, _, _] = three(&empty, &last);
+    let no_time = CollatorConfig {
+        clean_timeout_percentage_points: 0,
+        max_secondary_clean_timeout_percentage_points: 0,
+        ..Default::default()
+    };
+    let mut cases = Vec::new();
+    for (name, count, config, imports) in [
+        ("many_processed_messages", 500, CollatorConfig::default(), 0),
+        ("one_processed_message_without_time", 1, no_time, 1),
+    ] {
+        let queued = with_processed(&empty.queued(-1, WHOLE, &[&a]), &last, count);
+        let world = queued.collated_with(config).await;
+        // Dequeuing many of them fills the block, which then leaves the waiting message.
+        assert_eq!(world.imports().len(), imports, "{name}");
+        cases.push(case(name, world, true));
+    }
+    cases
+}
+
+/// How many messages the new state of the block keeps in the outbound queue.
+fn left_in_queue(world: &World) -> usize {
+    let state = ShardStateUnsplit::construct_from_cell(world.new_state()).unwrap();
+    state.read_out_msg_queue_info().unwrap().out_queue().len().unwrap()
+}
+
+/// The queue entry of `message` under another key or time.
+fn with_moved_entry(
+    state: &Cell,
+    message: &MsgEnqueueStuff,
+    key: &OutMsgQueueKey,
+    lt: u64,
+) -> Cell {
+    let state = with_queue(state, &[], &[message]);
+    let mut state = ShardStateUnsplit::construct_from_cell(state).unwrap();
+    let info = state.read_out_msg_queue_info().unwrap();
+    let mut queue = info.out_queue().clone();
+    queue.del(&message.out_msg_key()).unwrap();
+    queue.set(key, message.inner(), &lt).unwrap();
+    let info = OutMsgQueueInfo::with_params(queue, info.proc_info().clone(), info.extra().clone());
+    state.write_out_msg_queue_info(&info).unwrap();
+    state.serialize().unwrap()
+}
+
+/// An honest block over a masterchain queue that also holds a message processed long ago, the
+/// entry of which does not agree with the message.
+async fn misplaced_neighbor_entries() -> Vec<Case> {
+    let (empty, last) = World::new();
+    let [a, _, _] = three(&empty, &last);
+    let one = empty.queued(-1, WHOLE, &[&a]);
+    let block = one.collated().await;
+    let lt = last.lt() / 4;
+    let old = message(&last, ShardIdent::masterchain(), lt, None);
+    let key = old.out_msg_key();
+    let mut other_hash = key.clone();
+    other_hash.hash = UInt256::with_array([3; 32]);
+    let mut other_prefix = key.clone();
+    other_prefix.prefix ^= 1;
+    [
+        ("processed_entry_in_its_place", &key, lt, true),
+        ("processed_entry_with_another_hash", &other_hash, lt, false),
+        ("processed_entry_with_another_prefix", &other_prefix, lt, false),
+        ("processed_entry_with_another_time", &key, lt - 1, false),
+    ]
+    .into_iter()
+    .map(|(name, key, lt, accepted)| {
+        let mut world = one.clone();
+        let state = with_moved_entry(&one.state(-1, WHOLE), &old, key, lt);
+        world.set_state(-1, WHOLE, &state);
+        case(name, block.over(&world), accepted)
+    })
+    .collect()
+}
+
+/// The neighbor's own ProcessedInfo has a record of a shard outside it.
+async fn neighbor_record_of_the_zero_shard() -> Case {
+    let (empty, last) = World::new();
+    let [a, _, _] = three(&empty, &last);
+    let one = empty.queued(-1, WHOLE, &[&a]);
+    let mut state = ShardStateUnsplit::construct_from_cell(one.state(-1, WHOLE)).unwrap();
+    let mut info = state.read_out_msg_queue_info().unwrap();
+    let mut records = info.proc_info().clone();
+    let (key, value) = entries(&one.state(-1, WHOLE)).remove(0);
+    records.set(&ProcessedInfoKey::with_params(0, key.mc_seqno), &value).unwrap();
+    info.set_proc_info(records);
+    state.write_out_msg_queue_info(&info).unwrap();
+    let mut world = one.clone();
+    world.set_state(-1, WHOLE, &state.serialize().unwrap());
+    case("neighbor_record_of_the_zero_shard", one.collated().await.over(&world), false)
+}
+
 async fn check(cases: Vec<Case>) {
     let mut wrong = Vec::new();
     for Case { name, world, accepted } in cases {
@@ -566,6 +671,25 @@ async fn the_collator_does_not_claim_the_message_its_cutoff_left() {
     check(vec![case]).await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_collator_dequeues_every_processed_message_after_a_merge() {
+    let cases = whole_queue_cleaned().await;
+    for case in &cases {
+        assert_eq!(left_in_queue(&case.world), 0, "{}", case.name);
+    }
+    check(cases).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_misplaced_entry_of_a_neighbor_queue_is_refused() {
+    check(misplaced_neighbor_entries().await).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_neighbor_record_stays_inside_the_neighbor() {
+    check(vec![neighbor_record_of_the_zero_shard().await]).await
+}
+
 /// Writes every candidate above, one validate context per line, to INBOUND_QUEUE_OUT and its
 /// name and expected verdict to INBOUND_QUEUE_OUT.names.
 #[tokio::test(flavor = "multi_thread")]
@@ -579,6 +703,9 @@ async fn export_inbound_queue_contexts() {
     cases.extend(already_processed_own_message().await);
     cases.extend(records_of_other_shards().await);
     cases.push(cutoff_before_the_only_message().await);
+    cases.extend(whole_queue_cleaned().await);
+    cases.extend(misplaced_neighbor_entries().await);
+    cases.push(neighbor_record_of_the_zero_shard().await);
     let mut contexts = String::new();
     let mut names = String::new();
     for Case { name, world, accepted } in cases {
