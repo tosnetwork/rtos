@@ -672,6 +672,8 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 4] {
     // only by a send that takes all of it.
     kani::assume(!done || node.config.gas.0 + taken + kept == funds);
     kani::assume(!done || !node.config.delete_req || kept == 0);
+    // Without an account, a message from outside brings no other currency that could be left.
+    kani::assume(!(absent && external) || !node.config.extras_left);
     let gone = done && node.config.delete_req;
 
     let end = node.receive(bounce, balance, extras, value, &mut account);
