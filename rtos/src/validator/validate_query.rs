@@ -172,6 +172,26 @@ fn currency_is_valid(value: &CurrencyCollection) -> bool {
     value.other.values_are_valid(ExtraCurrencyEncoding::Strict, CURRENCY_VISIT_BUDGET)
 }
 
+/// Whether every value of a decoded ValueFlow is one the reference's
+/// `ValueFlow::fetch` accepts. The schema pass over the block has already
+/// read the cells of the flow exactly.
+fn value_flow_is_valid(flow: &ValueFlow) -> bool {
+    [
+        &flow.from_prev_blk,
+        &flow.to_next_blk,
+        &flow.imported,
+        &flow.exported,
+        &flow.fees_collected,
+        &flow.burned,
+        &flow.fees_imported,
+        &flow.recovered,
+        &flow.created,
+        &flow.minted,
+    ]
+    .into_iter()
+    .all(currency_is_valid)
+}
+
 macro_rules! error {
     ($($arg:tt)*) => {
         rtos_block::error!(NodeError::ValidatorReject(
@@ -2767,7 +2787,7 @@ impl ValidateQuery {
     }
 
     fn precheck_value_flow(base: &ValidateBase) -> Result<()> {
-        if !base.value_flow_unpacked {
+        if !base.value_flow_unpacked || !value_flow_is_valid(&base.value_flow) {
             reject_query!("cannot unpack ValueFlow of the new block {}", base.block_id())
         }
         log::debug!(
