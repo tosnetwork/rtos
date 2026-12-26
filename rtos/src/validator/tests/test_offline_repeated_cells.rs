@@ -29,7 +29,7 @@ use std::{
 
 /// As many entries as take minutes one by one, and still fit into 32-bit keys.
 const DEPTH: usize = 30;
-const LIMIT: Duration = Duration::from_secs(5);
+pub(super) const LIMIT: Duration = Duration::from_secs(5);
 
 /// 2^`depth` entries below keys of `bits` bits, all of them one cell.
 fn repeated(value: &BuilderData, extra: &BuilderData, bits: usize, depth: usize) -> Cell {
@@ -69,7 +69,12 @@ fn repeated_in(state: &Cell) -> Cell {
 
 /// The dictionary with the entry of this key, which the block has added, replaced by many. The
 /// sum of the entry's extra with itself must be the extra.
-fn with_many(root: &Cell, key: SliceData, extra: &impl Serializable, depth: usize) -> Cell {
+pub(super) fn with_many(
+    root: &Cell,
+    key: SliceData,
+    extra: &impl Serializable,
+    depth: usize,
+) -> Cell {
     let (mut cell, mut rest) = (root.clone(), key);
     loop {
         let mut body = SliceData::load_cell_ref(&cell).unwrap();
@@ -280,12 +285,15 @@ async fn in_a_workchain(depth: usize) -> Vec<Repeated> {
         cases.push(Repeated { name, world: leading_to_by_hash(&base, &new), refusal });
     }
     // The block carries the cells itself and is read with a budget.
-    let new = many_queued(&plain.new_state(), depth);
-    cases.push(Repeated {
-        name: "queue:repeated:carried",
-        world: starting_anywhere(&plain, &new),
-        refusal: "failed to pass automated validity checks",
-    });
+    let state = plain.new_state();
+    for (name, new) in [
+        ("queue:repeated:carried", many_queued(&state, depth)),
+        ("dispatch:repeated:carried", many_deferred(&state, &last, depth)),
+        ("accounts:repeated:carried", many_accounts(&state, depth)),
+    ] {
+        let refusal = "failed to pass automated validity checks";
+        cases.push(Repeated { name, world: starting_anywhere(&plain, &new), refusal });
+    }
     assert!(!queue_info(&plain.new_state()).out_queue().is_empty());
     cases
 }
