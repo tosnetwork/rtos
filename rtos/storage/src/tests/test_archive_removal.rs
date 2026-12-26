@@ -46,10 +46,18 @@ async fn open_with(
     db: Arc<RocksDb>,
     last_unneeded: u32,
 ) -> Result<(ArchiveManager, Arc<RocksDb>)> {
-    let path = root.join("db");
+    open_at(&root.join("db"), db, last_unneeded).await
+}
+
+/// With the package files below `files`.
+async fn open_at(
+    files: &Path,
+    db: Arc<RocksDb>,
+    last_unneeded: u32,
+) -> Result<(ArchiveManager, Arc<RocksDb>)> {
     let binding = db.bind_archive_domain(crate::archives::context::ArchiveDomain::new())?;
     let startup = binding.view()?.enter()?;
-    let path = Arc::new(path);
+    let path = Arc::new(files.to_path_buf());
     let manager = ArchiveManager::with_data(
         binding.clone(),
         &startup,

@@ -343,7 +343,7 @@ impl RocksDb {
         if let Some(cf) = db.cf_handle(NODE_STATE_DB_NAME) {
             if let Ok(Some(db_slice)) = db.get_pinned_cf(&cf, LAST_UNNEEDED_KEY_BLOCK) {
                 let id = BlockIdExt::deserialize(db_slice.as_ref())?;
-                let prefixes = ["entry_meta_db_", "offsets_db_", "status_db_"];
+                let prefixes = ["entry_meta_db_", "offsets_db_", "status_db_", "block_index_db_"];
                 log::info!(target: TARGET, "Read last unneeded key block: {}", id.seq_no());
                 // The archives collection removes the slices in the index, with
                 // their files. Only tables that no entry leads to go here.

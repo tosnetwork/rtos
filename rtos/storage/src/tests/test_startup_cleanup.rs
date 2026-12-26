@@ -3,6 +3,7 @@
 //! of the slice that contains the last unneeded key block.
 use super::*;
 use crate::{
+    archives::truncation_selection::TruncationSelection,
     block_handle_db::FLAG_KEY_BLOCK,
     db::{
         node::open_node_db_for_bootstrap,
@@ -238,7 +239,7 @@ async fn removal_by_name_takes_only_files_of_the_slice() -> Result<()> {
 /// The cleanup drops only tables that no entry leads to, of whole slices.
 #[tokio::test]
 async fn cleanup_drops_only_unneeded_tables_without_an_entry() -> Result<()> {
-    for (cutoff, left) in [(3 * SLICE - 1, 4), (3 * SLICE, 1)] {
+    for (cutoff, left) in [(3 * SLICE - 1, 4), (3 * SLICE, 0)] {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let (manager, db) = open(root, 0).await?;
@@ -260,6 +261,42 @@ async fn cleanup_drops_only_unneeded_tables_without_an_entry() -> Result<()> {
         }
         manager.gc(&block(cutoff)).await;
         assert_removed(root, &db, &seqnos[..1]);
+    }
+    Ok(())
+}
+
+/// The cleanup takes all tables of a slice. One left over would make every
+/// truncation fail and close the archive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_can_be_truncated_after_the_cleanup() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let db = RocksDb::new(root, "db", None, AccessType::ReadWrite)?;
+    let (manager, db) = open_at(root, db, 0).await?;
+    let saved = archive_all(&manager, &db, &[1, SLICE + 1, SLICE + 2, SLICE + 3]).await?;
+    drop(manager);
+    let cf = db.db().cf_handle("files").unwrap();
+    db.db().delete_cf(&cf, 0u32.to_le_bytes())?;
+    drop(cf);
+    std::fs::remove_file(PackageId::for_block(0).full_path(root, &ShardIdent::masterchain())?)?;
+    save_cutoff(&db, SLICE)?;
+    pad(&db)?;
+    drop(db);
+
+    let db = RocksDb::new(root, "db", None, AccessType::ReadWrite)?;
+    let (manager, db) = open_at(root, db, SLICE).await?;
+    assert_eq!(slice_tables(&db, 0), 0);
+    let top = BlockIdExt::with_params(
+        ShardIdent::full(0),
+        5,
+        UInt256::from([5; 32]),
+        UInt256::from([6; 32]),
+    );
+    let selection = TruncationSelection::new(block(SLICE + 2), vec![top])?;
+    manager.trunc(Arc::new(selection)).await?;
+    assert_readable(&manager, &saved[1]).await;
+    for removed in &saved[2..] {
+        assert!(readable(&manager, removed).await.is_err());
     }
     Ok(())
 }
