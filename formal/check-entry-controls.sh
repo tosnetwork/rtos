@@ -437,9 +437,8 @@ projection = [
 extras = [
     ("return true;", "return false;", "actual == expected"),
     ("else {\n            return false;", "else {\n            return true;", "actual == expected"),
-    ("saturating_mul(2)", "saturating_mul(1)", "actual == expected"),
-    ("saturating_sub(1)", "saturating_sub(0)", "actual == expected"),
-    ("> budget", ">= budget", "actual == expected"),
+    ("            budget,\n", "            budget.saturating_add(1),\n", "actual == expected"),
+    ("            budget,\n", "            budget.saturating_sub(1),\n", "actual == expected"),
     ("into_iter().all", "into_iter().any", "actual == expected"),
     ("== ExtraCurrencyEncoding::Strict", "!= ExtraCurrencyEncoding::Strict", "actual == expected"),
     ("len == 0", "len == 1", "actual == expected"),

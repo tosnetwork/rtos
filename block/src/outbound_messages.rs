@@ -574,6 +574,10 @@ impl Deserializable for OutMsgQueueInfo {
             self.extra = OutMsgQueueExtra::default();
             true
         };
+        // The queues are the whole cell of a state, so nothing may follow them.
+        if cell.remaining_bits() != 0 || cell.remaining_references() != 0 {
+            fail!("OutMsgQueueInfo is not the whole of its cell")
+        }
         Ok(())
     }
 }

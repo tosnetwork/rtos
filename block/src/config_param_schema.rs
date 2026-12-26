@@ -748,6 +748,16 @@ pub(crate) type DictionaryLeaf = (u64, SliceData);
 /// holds exactly its label and two references, and any special cell or
 /// malformed node fails the walk. Leaves are returned in key order.
 pub(crate) fn dictionary_leaves(root: Cell, key_bits: usize) -> Option<Vec<DictionaryLeaf>> {
+    dictionary_leaves_within(root, key_bits, usize::MAX)
+}
+
+/// `dictionary_leaves` of a dictionary that has no more than `budget` nodes. A cell is counted as
+/// often as it is used, because a few cells can stand for any number of entries.
+pub(crate) fn dictionary_leaves_within(
+    root: Cell,
+    key_bits: usize,
+    mut budget: usize,
+) -> Option<Vec<DictionaryLeaf>> {
     if key_bits > 64 {
         return None;
     }
@@ -755,6 +765,7 @@ pub(crate) fn dictionary_leaves(root: Cell, key_bits: usize) -> Option<Vec<Dicti
     // (cell, key prefix, remaining key bits)
     let mut pending = vec![(root, 0u64, key_bits)];
     while let Some((cell, prefix, remaining)) = pending.pop() {
+        budget = budget.checked_sub(1)?;
         if cell.cell_type() != CellType::Ordinary {
             return None;
         }

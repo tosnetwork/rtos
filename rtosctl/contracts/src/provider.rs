@@ -39,6 +39,19 @@ pub trait ContractProvider: Send + Sync {
         method: &str,
         stack: Vec<StackEntry>,
     ) -> anyhow::Result<TvmStackParser>;
+    /// Runs `calls` over one state of the contract, so that the results
+    /// describe the same block. A provider that cannot fix the block fails
+    /// rather than mixing answers of several blocks.
+    async fn get_methods(
+        &self,
+        address: String,
+        calls: Vec<(&'static str, Vec<StackEntry>)>,
+    ) -> anyhow::Result<Vec<TvmStackParser>> {
+        anyhow::bail!(
+            "cannot run {} get-methods of {address} at one block with this provider",
+            calls.len()
+        )
+    }
     async fn balance(&self, address: &MsgAddressInt) -> anyhow::Result<u64>;
 }
 

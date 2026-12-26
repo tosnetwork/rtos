@@ -12,11 +12,17 @@ async fn mutation_child() -> Result<()> {
         request["binding"].clone(),
     )?)?;
     let digest: UInt256 = request["digest"].as_str().unwrap().parse()?;
-    let db = open_db(&root).await?;
+    let operation = request["operation"].as_str().unwrap();
+    // Only the release child follows a real startup refusal.
+    let db = if operation == "release" {
+        assert!(root.join("forced-truncation-fixture").is_file());
+        InternalDb::inspect_refused_truncation(archive_db_config(&root)).await?
+    } else {
+        open_db(&root).await?
+    };
     if let Ok(arm) = std::env::var("RTOS_TEST_ROOT_WAL_ARM") {
         fs::write(arm, b"lease mutation armed after native open\n")?;
     }
-    let operation = request["operation"].as_str().unwrap();
     let expected = request["generation"].as_u64().unwrap();
     let mut acknowledged_record = None;
     let (generation, result) = match operation {

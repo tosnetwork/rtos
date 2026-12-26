@@ -57,6 +57,15 @@ pub struct PastElections {
     pub bonuses: u64,
 }
 
+/// What the elector holds, read at one block.
+#[derive(Default)]
+pub struct ElectorSnapshot {
+    pub elections: ElectionsInfo,
+    pub past_elections: Vec<PastElections>,
+    /// The uncollected credit of each requested account, in request order.
+    pub returned: Vec<([u8; 32], u64)>,
+}
+
 #[async_trait::async_trait]
 pub trait ElectorWrapper: SmartContract + Send + Sync {
     async fn get_active_election_id(&self) -> anyhow::Result<u64>;
@@ -64,4 +73,7 @@ pub trait ElectorWrapper: SmartContract + Send + Sync {
     async fn compute_returned_stake(&self, address: &[u8]) -> anyhow::Result<u64>;
     async fn elections_info(&self) -> anyhow::Result<ElectionsInfo>;
     async fn past_elections(&self) -> anyhow::Result<Vec<PastElections>>;
+    /// The elections, the past elections and the credits of `accounts` at one
+    /// block. Fails when any part cannot be read.
+    async fn snapshot(&self, accounts: &[[u8; 32]]) -> anyhow::Result<ElectorSnapshot>;
 }

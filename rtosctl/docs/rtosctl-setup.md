@@ -727,22 +727,52 @@ Each binding has a `status` field that the service manages automatically. The fo
 
 | Status | Description |
 |--------|-------------|
-| **`idle`** | Default state. Elections are disabled or no activity. |
-| **`participating`** | Elections are enabled, stake has been submitted, waiting for validator set. |
+| **`idle`** | Default state. The binding is in no validator set and the elector holds nothing for it. |
+| **`participating`** | Elections are enabled, and the binding has a stake in the current election, was elected into the next validator set, or has just sent a stake that the elector does not show yet. |
 | **`validating`** | Node is in the current validator set. |
-| **`draining`** | Elections were disabled or node left the validator set; waiting for recovery stake to be returned. |
+| **`draining`** | Elections were disabled or node left the validator set, and the elector still holds stake or credit of the binding, or this could not be checked. |
 
 **Status transitions** (managed automatically by the service):
 
 ```
 idle -> participating    (elections enabled, elections round is open)
 participating -> validating  (node enters the validator set)
-validating -> draining       (elections disabled, or node leaves the validator set with pending recovery)
-draining -> idle             (recovery stake fully returned)
+validating -> draining       (node leaves the validator set with pending recovery)
+draining -> idle             (stake fully returned and collected)
 validating -> idle           (node leaves the validator set, no pending recovery)
 ```
 
-The service updates binding statuses in the config file automatically. You can observe them via `rtosctl config elections show` or by inspecting the config file directly.
+A validator with a post-quantum consensus key is recognised by its staking account: the pool contract of the binding (both contracts of a two-pool setup), or the wallet when there is no pool. A validator with an Ed25519 key is recognised by the election keys on its node.
+
+`idle` is set only when every check succeeded: the current and the next validator set, and the submitted stake, frozen stake and uncollected credit in the elector. The keys of the node are needed only while one of the two sets has a validator with an Ed25519 key. While something needed cannot be read, a binding that would otherwise be `idle` shows `draining`.
+
+A stake that was sent keeps the binding out of `idle` until the elector shows it or its election is over. If it never shows up, it counts as lost 60 seconds after the planned start of the term. In a postponed election a stake sent later gets the time that the network plans between the close of an election and the start of the term.
+
+The service sends recovery requests only while an election is open. After the stake is unfrozen, `draining` can therefore last until the next election.
+
+The service updates binding statuses in the config file automatically. You can observe them via `rtosctl config elections show` or by inspecting the config file directly. The service follows a symbolic link and keeps the permissions of the file.
+
+The service replaces the config file in one step where it can, so that a crash or a full disk never leaves a cut-off file. Where it cannot, it writes the file in place. This is the case for a single file that is mounted into a container, as in the commands of this guide, for a folder in which the service may not create files, and for a file whose owner or group the service cannot give to a new file. A write in place that fails is undone. If that fails too, the log says `is incomplete until the next save`; the next successful save repairs the file. A crash or a power failure during a write in place can leave a damaged file, so keep a backup of the config file.
+
+#### Removing a binding safely
+
+1. Run `rtosctl config elections disable node1`. Keep the node and the service running through the last term and all recoveries. The elections task restarts after the change; check the log for `elections task stopped`. During an open election look for `node [node1] skip elections: excluded=true`. Disabling does not cancel a stake that was already sent. If you edited the config file by hand, also check that no `reload config error` follows.
+2. Wait for `idle` in `rtosctl config elections show`. This is a saved status and can lag the chain. `send recover stake` in the log records a request only; check the receiving account for the incoming transfer of every outstanding stake.
+3. Run `rtosctl config bind rm --node node1`. The service reads the chain again. It uses a block that is at most 60 seconds old, from the bound node or, when that node does not answer, from another configured node. If the check fails, check the clock and the synchronization of the nodes and retry. The check sends no transactions, and it cannot confirm that a transfer still under way arrives.
+
+Do not move the wallet of a binding without a pool to another node to get around the removal. The wallet is the staking account, so its stake and its place in the validator set move with it: the new binding shows them, and the old node stops validating for it.
+
+#### Removing the binding of a node that is gone
+
+When the bound node is gone, the check still works if another configured node answers and no validator of the current or the next set has an Ed25519 key. Otherwise the removal is refused with `503`, and the binding must be removed by hand. Do this only after you have verified all of the following on a node or explorer that you trust. The staking account is the pool contract, both contracts of a two-pool setup, or the wallet when there is no pool.
+
+- The binding is disabled, and the service has restarted the elections task since.
+- No stake was sent from the staking account in the open election, or that election is finished.
+- The elector's `participant_list_extended` has no entry of the staking account, and `past_elections` has no frozen stake of it.
+- The elector's `compute_returned_stake` gives `0` for the staking account.
+- The staking account is not in configuration parameter 34 or 36. If one of the two has Ed25519 validators, none of the node's election keys may be there. The audit log lists these keys in its `elections.key_generated` events. If you cannot find them, wait until the terms of all elections that the node took part in are over.
+
+Then stop the service, back up the config file, delete the entry `node1` from `bindings`, and start the service again. Remove the node with `rtosctl config node rm` only after this.
 
 ### 16.5 Configure Stake Policy
 

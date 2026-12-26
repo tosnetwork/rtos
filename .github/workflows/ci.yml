@@ -167,11 +167,20 @@ jobs:
       TOKIO_WORKER_THREADS: "4"
       # No test may pass only because a number wraps around.
       CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+      # A test that needs mount namespaces must fail here instead of being skipped.
+      RTOSCTL_TEST_FORBID_SKIP: "1"
     defaults:
       run:
         working-directory: ${{ env.WORKING_DIR }}
     steps:
       - uses: actions/checkout@v5
+
+      - name: Allow mount namespaces
+        # The runner image restricts them. The test of a config file that is
+        # mounted into a container needs real mounts.
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -rm mount --bind /tmp /tmp
 
       - name: Install system dependencies
         run: |

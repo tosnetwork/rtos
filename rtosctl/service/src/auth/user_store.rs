@@ -368,6 +368,9 @@ mod tests {
     }
 
     impl RuntimeConfig for TestRuntimeConfig {
+        fn stakes_in_flight(&self) -> Arc<crate::elections::stakes_in_flight::StakesInFlight> {
+            Arc::default()
+        }
         fn get(&self) -> Arc<AppConfig> {
             self.config.read().expect("lock").clone()
         }

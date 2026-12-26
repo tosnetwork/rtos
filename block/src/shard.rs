@@ -25,7 +25,7 @@ use crate::{
     shard_accounts::ShardAccounts,
     types::{ChildCell, CurrencyCollection},
     validators::ValidatorSet,
-    Account, AccountId, BuilderData, Cell, ConfigParamEnum, Deserializable, IBitstring,
+    Account, AccountId, BuilderData, Cell, CellType, ConfigParamEnum, Deserializable, IBitstring,
     IntermediateAddress, Result, Serializable, SliceData,
 };
 use std::{
@@ -958,7 +958,11 @@ impl ShardStateUnsplit {
     }
 
     pub fn read_accounts(&self) -> Result<ShardAccounts> {
-        self.accounts.read_struct()
+        let accounts = self.accounts.cell();
+        if accounts.cell_type() == CellType::PrunedBranch {
+            return self.accounts.read_struct();
+        }
+        ShardAccounts::construct_from_full_cell(accounts)
     }
 
     pub fn write_accounts(&mut self, value: &ShardAccounts) -> Result<()> {
@@ -1184,10 +1188,16 @@ impl Deserializable for ShardStateUnsplit {
         self.total_validator_fees.read_from(slice1)?;
         self.libraries.read_from(slice1)?;
         self.master_ref.read_from(slice1)?;
+        if slice1.remaining_bits() != 0 || slice1.remaining_references() != 0 {
+            fail!("balances of a state are not the whole of their cell")
+        }
         self.custom.read_from(slice)?;
         #[cfg(feature = "xp25")]
         if tag == SHARD_STATE_UNSPLIT_PFX_2 {
             self.wc_custom.read_from(slice)?;
+        }
+        if slice.remaining_bits() != 0 || slice.remaining_references() != 0 {
+            fail!("a state is not the whole of its cell")
         }
         Ok(())
     }
