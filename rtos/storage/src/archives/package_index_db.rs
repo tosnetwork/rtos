@@ -9,7 +9,11 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use crate::{archives::file_maps::BlockRanges, db::U32Key, db_impl_cbor};
+use crate::{
+    archives::{file_maps::BlockRanges, package_entry_meta_db::PackageEntryInfo},
+    db::U32Key,
+    db_impl_cbor,
+};
 use rtos_block::{Result, ShardIdent};
 use std::{collections::HashMap, convert::TryInto};
 
@@ -18,6 +22,11 @@ pub struct PackageIndexEntry {
     deleted: bool,
     finalized: bool,
     blocks_ranges: HashMap<(i32, u64), BlockRanges>,
+    /// The slice is being removed. These are its package files: first seqno,
+    /// workchain and shard prefix. They are named here because the tables that
+    /// know them can be gone before the last file is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removing: Option<Vec<(u32, i32, u64)>>,
 }
 
 impl PackageIndexEntry {
@@ -37,7 +46,34 @@ impl PackageIndexEntry {
                 guard.val().clone(),
             );
         }
-        Self { deleted, finalized, blocks_ranges: fb_map }
+        Self { deleted, finalized, blocks_ranges: fb_map, removing: None }
+    }
+
+    /// Hides the slice from every later start and names the files to delete.
+    pub fn for_removal(packages: &[PackageEntryInfo]) -> Self {
+        let removing = packages
+            .iter()
+            .map(|p| (p.seqno, p.shard.workchain_id(), p.shard.shard_prefix_with_tag()))
+            .collect();
+        Self {
+            deleted: true,
+            finalized: true,
+            blocks_ranges: HashMap::new(),
+            removing: Some(removing),
+        }
+    }
+
+    /// The package files still to delete, if the slice is being removed.
+    pub fn removing(&self) -> Result<Option<Vec<PackageEntryInfo>>> {
+        let Some(packages) = &self.removing else { return Ok(None) };
+        let packages = packages
+            .iter()
+            .map(|&(seqno, workchain_id, prefix)| {
+                let shard = ShardIdent::with_tagged_prefix(workchain_id, prefix)?;
+                Ok(PackageEntryInfo { seqno, shard })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Some(packages))
     }
 
     pub const fn deleted(&self) -> bool {
@@ -61,6 +97,12 @@ impl PackageIndexEntry {
 db_impl_cbor!(PackageIndexDb, U32Key, PackageIndexEntry);
 
 impl PackageIndexDb {
+    /// Stores one entry and waits until it is durable.
+    pub fn put_value_sync(&self, key: u32, value: &PackageIndexEntry) -> Result<()> {
+        let bytes = serde_cbor::to_vec(value)?;
+        self.write_batch_sync(&[(key.to_le_bytes().as_slice(), bytes.as_slice())], &[])
+    }
+
     pub fn for_each_deserialized(
         &self,
         mut predicate: impl FnMut(u32, PackageIndexEntry) -> Result<bool>,

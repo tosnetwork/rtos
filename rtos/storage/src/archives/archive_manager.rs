@@ -996,6 +996,7 @@ impl ArchiveManager {
         let operation = current.view.enter()?;
         let file_map = current.file_maps.get(id.package_type());
         assert!(file_map.get(id.id()).await.is_none());
+        file_map.ensure_not_removing(id.id())?;
         let resolved = match id.package_type() {
             PackageType::KeyBlocks => super::db_provider::ResolvedArchive {
                 provider: current.view.binding().clone(),
@@ -1210,6 +1211,7 @@ impl ArchiveManager {
         let current = self.snapshot();
         let operation = current.view.enter()?;
         let file_map = current.file_maps.get(id.package_type());
+        file_map.ensure_not_removing(id.id())?;
         let resolved = match id.package_type() {
             PackageType::KeyBlocks => super::db_provider::ResolvedArchive {
                 provider: current.view.binding().clone(),
