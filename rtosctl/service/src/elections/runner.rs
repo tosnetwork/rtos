@@ -1119,9 +1119,7 @@ impl ElectionRunner {
                         Some(pubkey_hex),
                     ))
                     .await;
-                if let Err(e) = Self::send_stake(node_id, node, stake, route).await {
-                    return Err(e);
-                }
+                Self::send_stake(node_id, node, stake, route).await?;
                 elections_audit_stake_submitted(&audit, node_id, node, stake).await;
                 Ok(())
             }
@@ -1148,9 +1146,7 @@ impl ElectionRunner {
                                 nanotons_to_tons_f64(old_stake + stake),
                                 nanotons_to_tons_f64(stake),
                             );
-                            if let Err(e) = Self::send_stake(node_id, node, stake, route).await {
-                                return Err(e);
-                            }
+                            Self::send_stake(node_id, node, stake, route).await?;
                             node.participant.as_mut().map(|p| p.stake += stake);
                             elections_audit_stake_submitted(&audit, node_id, node, stake).await;
                         }
@@ -1160,9 +1156,7 @@ impl ElectionRunner {
                         if let Some(p) = node.participant.as_mut() {
                             p.stake = stake;
                         }
-                        if let Err(e) = Self::send_stake(node_id, node, stake, route).await {
-                            return Err(e);
-                        }
+                        Self::send_stake(node_id, node, stake, route).await?;
                         elections_audit_stake_submitted(&audit, node_id, node, stake).await;
                     }
                 }
