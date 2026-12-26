@@ -2,6 +2,7 @@
 //! The collator writes no block that every validator refuses for its random seed or for the fees
 //! that the state keeps for the validators.
 use super::*;
+use rtos_block::CurrencyCollection;
 
 /// The next masterchain block over the zero state after this change.
 async fn collate_over(
@@ -38,5 +39,23 @@ async fn collator_never_writes_a_zero_seed() -> Result<()> {
         let block = collate_over(seed, |_| Ok(())).await?;
         assert!(!block.read_extra()?.rand_seed().is_zero());
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn collator_takes_no_state_with_other_currencies_as_fees() -> Result<()> {
+    let with_fees = |count: u32| {
+        collate_over(None, move |state| {
+            let mut fees = CurrencyCollection::with_coins(7);
+            for id in 1..=count {
+                fees.set_other(id, 1)?;
+            }
+            state.set_total_validator_fees(fees);
+            Ok(())
+        })
+    };
+    with_fees(0).await?;
+    let error = with_fees(1).await.err().expect("a currency kept as a fee").to_string();
+    assert!(error.contains("total_validator_fees of the previous state"), "{error}");
     Ok(())
 }

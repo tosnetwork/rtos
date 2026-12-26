@@ -182,6 +182,15 @@ impl PrevData {
         let mut gen_lt = states[0].state()?.gen_lt();
         let mut accounts = states[0].state()?.read_accounts()?;
         let mut total_validator_fees = states[0].state()?.total_validator_fees().clone();
+        // The fees kept for the validators are coins alone, in every valid state.
+        for state in &states {
+            if !state.state()?.total_validator_fees().other.is_empty() {
+                fail!(
+                    "total_validator_fees of the previous state {} has extra currencies",
+                    state.block_id()
+                )
+            }
+        }
         let mut overload_history = 0;
         let mut underload_history = 0;
         if let Some(state) = states.get(1) {
@@ -4554,6 +4563,10 @@ impl Collator {
         total_validator_fees.add(&value_flow.fees_collected)?;
         total_validator_fees.sub(&value_flow.recovered)?;
         total_validator_fees.remove_zero_currencies()?;
+        // Every validator refuses a state that keeps other currencies as fees.
+        if !total_validator_fees.other.is_empty() {
+            fail!("total_validator_fees of the new state has extra currencies")
+        }
         new_state.set_total_validator_fees(total_validator_fees);
         if self.shard.is_masterchain() {
             *new_state.libraries_mut() =

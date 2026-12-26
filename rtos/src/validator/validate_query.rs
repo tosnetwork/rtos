@@ -1485,6 +1485,17 @@ impl ValidateQuery {
     }
 
     fn unpack_prev_state(&mut self, base: &mut ValidateBase) -> Result<()> {
+        // The fees kept for the validators are coins alone. No valid block leaves a state with
+        // more, so this is an error of the input and not a verdict on the candidate.
+        for state in &base.prev_states {
+            if !state.state()?.total_validator_fees().other.is_empty() {
+                fail!(
+                    "cannot unpack total_validator_fees of the previous state {}: \
+                    it has extra currencies",
+                    state.block_id()
+                )
+            }
+        }
         base.prev_state_accounts = base.prev_states[0].state()?.read_accounts()?;
         base.prev_validator_fees = base.prev_states[0].state()?.total_validator_fees().clone();
         if let Some(state) = base.prev_states.get(1) {
@@ -1507,6 +1518,13 @@ impl ValidateQuery {
     fn unpack_next_state(&self, base: &mut ValidateBase, mc_data: &McData) -> Result<()> {
         log::debug!(target: "validate_query", "({}): unpacking new state", self.next_block_descr);
         let next_state = base.next_state()?;
+        if !next_state.total_validator_fees().other.is_empty() {
+            reject_query!(
+                "cannot unpack total_validator_fees of the new state of {}: \
+                it has extra currencies",
+                next_state.id()
+            )
+        }
         if next_state.gen_time() != base.now() {
             reject_query!(
                 "new state of {} claims to have been generated at unixtime {}, \
