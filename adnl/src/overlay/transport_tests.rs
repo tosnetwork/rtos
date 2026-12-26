@@ -1121,7 +1121,8 @@ impl SimpleBroadcastConsumer for TakingConsumer {
 
 /// What the consumer takes never enters the shared queue and is relayed all
 /// the same; a broadcast it does not take, one sent as FEC and one whose source
-/// needs the application's approval go the ordinary way.
+/// needs the application's approval go the ordinary way. What was taken is
+/// forgotten like any other broadcast, so a flood of it holds no memory.
 #[tokio::test]
 async fn a_direct_consumer_takes_simple_broadcasts_without_stopping_their_relay() {
     let (adnl, node, source) = node(216).await;
@@ -1149,6 +1150,9 @@ async fn a_direct_consumer_takes_simple_broadcasts_without_stopping_their_relay(
     let mut subscription = node.subscribe_broadcast(&id).unwrap();
     let _ = tokio::time::timeout(Duration::from_millis(1), subscription.recv()).await;
     let mut observed = Vec::new();
+    let overlay = node.get_overlay(&id, "the overlay of the test").unwrap();
+    let remembered = || overlay.owned_broadcasts.iter().map(|entry| *entry.key());
+    let mut taken_ids = Vec::new();
     for (data, fec, signer) in [
         (&b"Record"[..], false, &source),
         (b"other", false, &source),
@@ -1176,7 +1180,22 @@ async fn a_direct_consumer_takes_simple_broadcasts_without_stopping_their_relay(
             consumer.0.lock().unwrap().len(),
             edge.messages.lock().unwrap().len() > emitted,
         ));
+        if taken_ids.is_empty() {
+            taken_ids.extend(remembered());
+        }
     }
+    // The overlay keeps the latest broadcasts beyond their time. As many as it
+    // keeps count as expired already, so each further one is due at its time.
+    overlay.purge_broadcasts_count.store(Overlay::MAX_BROADCAST_LOG, Ordering::Relaxed);
+    let purge_time = Duration::from_secs(Overlay::TIMEOUT_ONE_TIME_BROADCAST_SEC);
+    let deadline = Instant::now() + purge_time + Duration::from_secs(20);
+    let held = || taken_ids.iter().any(|id| overlay.owned_broadcasts.get(id).is_some());
+    let held_at_first = held();
+    while held() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let held_at_last = held();
+    drop(overlay);
     node.delete_private_overlay_checked(&generation).await.unwrap();
     adnl.stop_checked().await.unwrap();
     assert_eq!(
@@ -1185,6 +1204,7 @@ async fn a_direct_consumer_takes_simple_broadcasts_without_stopping_their_relay(
         [(false, 1, true), (true, 1, true), (true, 1, true), (false, 1, false)]
     );
     assert_eq!(check.calls.load(Ordering::SeqCst), 1);
+    assert_eq!((taken_ids.len(), held_at_first, held_at_last), (1, true, false));
     let taken = consumer.0.lock().unwrap();
     assert_eq!(taken[0], (*source.id().data(), true, 64, 0, b"Record".to_vec()));
 }
