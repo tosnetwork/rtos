@@ -22,9 +22,7 @@ import base64
 import bisect
 import hashlib
 import json
-import os
 import re
-import statistics
 import sys
 import time
 from datetime import datetime
@@ -330,7 +328,7 @@ def analyze(root):
                     row["sent"] = stamps[index]
             row["native"] = native.get((chain, cc, slot), [])
             rows.append(row)
-        gap = lambda a, b: [r[b] - r[a] for r in rows if r.get(a) and r.get(b)]
+        gap = lambda a, b, rows=rows: [r[b] - r[a] for r in rows if r.get(a) and r.get(b)]
         certified = [r for r in rows if r["native"]]
         result["chains"].setdefault(CHAINS.get(chain, str(chain)), []).append(
             {
