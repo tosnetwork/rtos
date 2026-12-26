@@ -284,10 +284,10 @@ fn write_new_state_value_fixtures() {
 /// The message the Rust refusal is expected to carry.
 fn expected_refusal(name: &str) -> &'static str {
     match name {
-        "total_balance_zero_extra"
-        | "total_validator_fees_zero_extra"
-        | "total_validator_fees_leading_zero_byte" => {
-            "cannot unpack total_balance and total_validator_fees"
+        "total_balance_zero_extra" => "cannot unpack total_balance and total_validator_fees",
+        // The fees are coins alone, whatever the amount of another currency.
+        "total_validator_fees_zero_extra" | "total_validator_fees_leading_zero_byte" => {
+            "cannot unpack total_validator_fees of the new state"
         }
         "global_balance_zero_extra" | "global_balance_leading_zero_byte" => {
             "cannot unpack global_balance in the new masterchain state"

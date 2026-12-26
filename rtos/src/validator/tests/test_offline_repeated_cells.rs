@@ -270,7 +270,7 @@ async fn in_a_workchain(depth: usize) -> Vec<Repeated> {
         (
             "fee_currencies",
             Box::new(move |s| many_currencies_in_fees(s, depth)),
-            "cannot unpack total_balance and total_validator_fees",
+            "cannot unpack total_validator_fees of the new state",
         ),
         (
             "processed",

@@ -151,6 +151,7 @@ async fn validate_auth_candidate(
     candidate: BlockCandidate,
     prev: Vec<BlockIdExt>,
 ) -> Result<()> {
+    let candidate = collator_seed_and_fees_tests::with_seed(candidate)?;
     let shard = candidate.block_id.shard().clone();
     let state = bundle.load_state(&bundle.index.last_mc_state).await?;
     let extra = state.shard_state_extra()?;
