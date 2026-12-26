@@ -19,8 +19,8 @@ use super::{
 use rtos_block::{
     hm_label, Account, AccountDispatchQueue, AccountId, BuilderData, CellType, ConfigParam12,
     CurrencyCollection, DepthBalanceInfo, EmptyValue, ExtraCurrencyCollection, IBitstring,
-    LabelReader, LibDescr, McStateExtra, MerkleProof, Publishers, ShardAccount, SliceData,
-    VarUInteger32, Workchains,
+    LabelReader, LibDescr, McStateExtra, MerkleProof, Publishers, ShardAccount, ShardHashes,
+    SliceData, VarUInteger32, Workchains,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -378,10 +378,66 @@ fn in_the_masterchain(depth: usize) -> Vec<Repeated> {
     cases
 }
 
+/// Many workchains that become active, each with its new shard. Every shard is right, so that the
+/// scan of the shards finds nothing to refuse. The block carries the cells itself.
+fn many_new_shards(depth: usize) -> Repeated {
+    let (rows, blobs) = family_rows("native-v17-nonempty-candidates");
+    let row = rows.iter().find(|row| row["metadata"]["fixture_id"] == "mc-62").unwrap();
+    let archived = World(resolve(&row["context"], &blobs));
+    let old = MerkleProof::construct_from_cell(archived.state(-1, WHOLE)).unwrap().proof;
+    let state = ShardStateUnsplit::construct_from_cell(old.clone()).unwrap();
+    let mut config = state.read_custom().unwrap().unwrap().config;
+    let key = 1i32 << 30;
+    let bits = key.write_to_bitstring().unwrap();
+
+    let mut workchains = config.workchains().unwrap();
+    let mut started = workchains.get(&0).unwrap().unwrap();
+    started.active = true;
+    // Its entry must not be the same cell as that of workchain 0, which stays as it is.
+    started.zerostate_file_hash = UInt256::from([9; 32]);
+    workchains.set(&key, &started).unwrap();
+    let many = with_many(workchains.root().unwrap(), bits.clone(), &EmptyValue, depth);
+    let workchains = Workchains::with_hashmap(Some(many));
+    config.set_config(ConfigParamEnum::ConfigParam12(ConfigParam12 { workchains })).unwrap();
+
+    let mut block = archived.block();
+    let seqno = block.read_info().unwrap().seq_no();
+    let mut extra = block.read_extra().unwrap();
+    let mut custom = extra.read_custom().unwrap().unwrap();
+    let (root, file) = (started.zerostate_root_hash, started.zerostate_file_hash);
+    custom.shards_mut().add_workchain(key, seqno, root, file).unwrap();
+    let many = with_many(custom.shards().root().unwrap(), bits, &EmptyValue, depth);
+    *custom.shards_mut() = ShardHashes::with_hashmap(Some(many));
+    let shards = custom.shards().clone();
+    extra.write_custom(&custom).unwrap();
+    block.write_extra(&extra).unwrap();
+
+    let new = edited(&archived.block().read_state_update().unwrap().new, |state| {
+        let extra: McStateExtra = state.read_custom().unwrap().unwrap();
+        state.write_custom(Some(&McStateExtra { config, shards, ..extra })).unwrap();
+    });
+    let update = MerkleUpdate {
+        old_hash: old.hash(0).clone(),
+        new_hash: new.hash(0).clone(),
+        old_depth: old.depth(0),
+        new_depth: new.depth(0),
+        old,
+        new,
+    };
+    let request = request(&archived.0, &serde_json::Map::new());
+    let (_, before) = request.states.iter().find(|(id, _)| *id == request.prev[0]).unwrap();
+    Repeated {
+        name: "workchains_and_shards:repeated:carried",
+        world: with_update_of(&archived.with_block(&block), before, &update),
+        refusal: "has more than 512 workchains",
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn many_entries_in_a_few_cells_are_refused_at_the_first() {
     let mut cases = in_a_workchain(DEPTH).await;
     cases.extend(in_the_masterchain(DEPTH));
+    cases.push(many_new_shards(DEPTH));
     let mut wrong = Vec::new();
     for Repeated { name, world, refusal } in cases {
         let start = Instant::now();
@@ -401,6 +457,7 @@ async fn export_repeated_cell_contexts() {
     let out = std::env::var("REPEATED_CELL_CONTEXTS").unwrap();
     let mut cases = in_a_workchain(12).await;
     cases.extend(in_the_masterchain(12));
+    cases.push(many_new_shards(12));
     let (mut contexts, mut names) = (String::new(), String::new());
     for Repeated { name, world, .. } in cases {
         contexts.push_str(&format!("{}\n", world.0));

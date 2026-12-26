@@ -2443,6 +2443,18 @@ impl ValidateQuery {
             );
         }
 
+        // The new configuration is checked against its schema only later, and a few cells that are
+        // used again and again can stand for any number of workchains. The shards are read only
+        // after this: a new one is accepted for each of the workchains.
+        let mut count = 0;
+        wc_set.iterate_keys(|_: i32| {
+            if count == MAX_CONFIGURED_WORKCHAINS {
+                reject_query!("new configuration has more than {count} workchains")
+            }
+            count += 1;
+            Ok(true)
+        })?;
+
         let mut wc_id = INVALID_WORKCHAIN_ID;
         let mut wc_info = None;
         self.new_mc_shards
@@ -2482,14 +2494,7 @@ impl ValidateQuery {
             }
             Ok(true)
         })?;
-        // The new configuration is checked against its schema only later, and a few cells that are
-        // used again and again can stand for any number of workchains.
-        let mut count = 0;
         wc_set.iterate_with_keys(|wc_id: i32, wc_info| {
-            if count == MAX_CONFIGURED_WORKCHAINS {
-                reject_query!("new configuration has more than {count} workchains")
-            }
-            count += 1;
             if wc_info.active && base.mc_extra.shards().get(&wc_id)?.is_none() {
                 reject_query!(
                     "workchain {} is active, but is absent from new shard configuration",
