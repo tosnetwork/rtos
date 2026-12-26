@@ -159,13 +159,23 @@ impl RuntimeConfigStore {
         config_path: String,
         loaded_revision: Option<u64>,
     ) -> anyhow::Result<Self> {
-        Ok(Self {
-            stakes_in_flight: Arc::new(StakesInFlight::from_saved(&app_cfg.bindings)),
-            state: RwLock::new(Arc::new(Self::build_state(app_cfg).await?)),
+        let state = Self::build_state(app_cfg).await?;
+        Ok(Self::with_state(state, Some(config_path), loaded_revision))
+    }
+
+    /// A store at the start of the service, or of a test.
+    fn with_state(
+        state: RuntimeState,
+        config_path: Option<String>,
+        loaded_revision: Option<u64>,
+    ) -> Self {
+        Self {
+            stakes_in_flight: Arc::new(StakesInFlight::from_saved(&state.config.bindings)),
+            state: RwLock::new(Arc::new(state)),
             updated_at: AtomicU64::new(time_format::now()),
-            config_path: Some(config_path),
+            config_path,
             file: Mutex::new(FileState { revision: loaded_revision, must_reload: false }),
-        })
+        }
     }
 
     /// Identifies the present content of the config file at `path`; `None` when
@@ -280,20 +290,15 @@ impl RuntimeConfigStore {
             )
             .unwrap(),
         );
-        Self {
-            state: RwLock::new(Arc::new(RuntimeState {
-                config: app_config,
-                vault: None,
-                pools: Arc::new(HashMap::new()),
-                wallets: Arc::new(HashMap::new()),
-                master_wallet,
-                rpc_client,
-            })),
-            updated_at: AtomicU64::new(time_format::now()),
-            config_path: None,
-            file: Mutex::default(),
-            stakes_in_flight: Arc::default(),
-        }
+        let state = RuntimeState {
+            config: app_config,
+            vault: None,
+            pools: Arc::new(HashMap::new()),
+            wallets: Arc::new(HashMap::new()),
+            master_wallet,
+            rpc_client,
+        };
+        Self::with_state(state, None, None)
     }
 
     /// Test-only: enable on-disk persistence for an in-memory store. Use when a test
@@ -772,8 +777,9 @@ fn write_config(path: &Path, data: &[u8]) -> Result<(), WriteFailed> {
 }
 
 /// Replaces `target` in one step: a failure at any point leaves the old content.
-/// The file keeps its permissions and owner. Returns the reason when the file
-/// system does not let this process replace the file; nothing is changed then.
+/// The file keeps its permissions and owner. Returns the reason when this
+/// process may not replace the file, or not with one of the same owner; nothing
+/// is changed then.
 fn replace_file(target: &Path, data: &[u8]) -> anyhow::Result<Option<std::io::Error>> {
     use std::io::{ErrorKind, Write};
 
@@ -802,7 +808,12 @@ fn replace_file(target: &Path, data: &[u8]) -> anyhow::Result<Option<std::io::Er
     };
     file.write_all(data).context("write a temporary file")?;
     match std::fs::metadata(target) {
-        Ok(old) => keep_owner_and_mode(file.as_file(), &old)?,
+        Ok(old) => {
+            // Only root may give a file away. Writing in place keeps the owner.
+            if let Err(e) = keep_owner_and_mode(file.as_file(), &old) {
+                return Ok(Some(e));
+            }
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e).context("read the permissions of the config file"),
     }
@@ -813,7 +824,7 @@ fn replace_file(target: &Path, data: &[u8]) -> anyhow::Result<Option<std::io::Er
         Err(e) => return Err(e.error).context("rename"),
     }
     // The new content is in place already, so this cannot fail the save.
-    if let Err(e) = std::fs::File::open(folder).and_then(|folder| folder.sync_all()) {
+    if let Err(e) = sync_folder(folder) {
         tracing::warn!("cannot sync the folder '{}': {e}", folder.display());
     }
     Ok(None)
@@ -855,34 +866,57 @@ fn overwrite(file: &std::fs::File, data: &[u8]) -> std::io::Result<()> {
 }
 
 fn write_at(file: &std::fs::File, data: &[u8], offset: u64) -> std::io::Result<()> {
-    use std::os::unix::fs::FileExt;
-
     #[cfg(test)]
     if let Some(room) = tests::room_for(data.len()) {
-        file.write_all_at(&data[..room], offset)?;
+        write_all_at(file, &data[..room], offset)?;
         return Err(std::io::ErrorKind::StorageFull.into());
     }
-    file.write_all_at(data, offset)
+    write_all_at(file, data, offset)
 }
 
-fn keep_owner_and_mode(file: &std::fs::File, old: &std::fs::Metadata) -> anyhow::Result<()> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+#[cfg(unix)]
+fn write_all_at(file: &std::fs::File, data: &[u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, data, offset)
+}
 
-    let new = file.metadata().context("read the permissions of the new file")?;
-    let mut permissions = old.permissions();
-    if (new.uid(), new.gid()) != (old.uid(), old.gid())
-        && let Err(e) = fchown(file, Some(old.uid()), Some(old.gid()))
-    {
-        // Only root may give a file away. The content matters more than the
-        // owner, so keep at least the group when that is allowed.
-        tracing::warn!("cannot keep the owner of the config file: {e}");
-        if let Err(e) = fchown(file, None, Some(old.gid())) {
-            // The rights of the old group are not for the group of this process.
-            tracing::warn!("cannot keep the group of the config file: {e}");
-            permissions.set_mode(permissions.mode() & !0o070);
-        }
+#[cfg(not(unix))]
+fn write_all_at(mut file: &std::fs::File, data: &[u8], offset: u64) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+
+    file.seek(SeekFrom::Start(offset))?;
+    file.write_all(data)
+}
+
+/// Gives the new `file` the owner, group and permissions of the `old` one. The
+/// owner comes first, so that no other group can read the file in between.
+#[cfg(unix)]
+fn keep_owner_and_mode(file: &std::fs::File, old: &std::fs::Metadata) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, fchown};
+
+    let new = file.metadata()?;
+    if (new.uid(), new.gid()) != (old.uid(), old.gid()) {
+        fchown(file, Some(old.uid()), Some(old.gid()))?;
     }
-    file.set_permissions(permissions).context("keep the permissions of the config file")
+    file.set_permissions(old.permissions())
+}
+
+/// Other systems have no owner and mode of this kind; the new file gets the
+/// rights that the folder gives.
+#[cfg(not(unix))]
+fn keep_owner_and_mode(_file: &std::fs::File, _old: &std::fs::Metadata) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Makes a rename in `folder` last over a power failure.
+#[cfg(unix)]
+fn sync_folder(folder: &Path) -> std::io::Result<()> {
+    std::fs::File::open(folder)?.sync_all()
+}
+
+/// Other systems cannot open a folder as a file.
+#[cfg(not(unix))]
+fn sync_folder(_folder: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 pub(crate) async fn open_wallet(
@@ -1296,11 +1330,21 @@ pub(crate) mod tests {
         assert!(status.success());
     }
 
+    /// Not every system allows what a test needs. CI does, and sets a variable
+    /// so that a test cannot stop running there without notice.
+    fn skip(reason: &str) {
+        let is_required = std::env::var_os("RTOSCTL_TEST_FORBID_SKIP").is_some();
+        assert!(!is_required, "cannot run: {reason}");
+        eprintln!("skipped: {reason}");
+    }
+
     /// The config is a single file mounted into a container. It cannot be
-    /// replaced, neither in a writable folder nor in a read-only one. The mounts
-    /// are real, so the test runs itself again in a mount namespace.
+    /// replaced, neither in a writable folder nor in a read-only one. Nor is a
+    /// file whose group a new file cannot get. The mounts are real, so the test
+    /// runs itself again in a mount namespace.
     #[test]
     fn a_mounted_config_file_is_saved_in_place() {
+        use std::os::unix::fs::MetadataExt;
         const CONFIG: &str = "RTOSCTL_TEST_MOUNTED_CONFIG";
         const NAME: &str = "runtime_config::tests::a_mounted_config_file_is_saved_in_place";
         if let Ok(path) = std::env::var(CONFIG) {
@@ -1332,30 +1376,55 @@ pub(crate) mod tests {
         };
         let allowed = run("mount --bind /tmp /tmp", &[]);
         if !allowed.is_ok_and(|output| output.status.success()) {
-            eprintln!("skipped: mount namespaces are not allowed here");
-            return;
+            return skip("mount namespaces are not allowed here");
         }
-        for read_only in ["", "mount --bind \"$F\" \"$F\"; mount -o remount,ro,bind \"$F\";"] {
+        let groups = std::process::Command::new("id").arg("-G").output().unwrap().stdout;
+        let own = std::fs::metadata(tempfile::tempdir().unwrap().path()).unwrap().gid();
+        let other = String::from_utf8(groups)
+            .unwrap()
+            .split_whitespace()
+            .map(|gid| gid.parse::<u32>().unwrap())
+            .find(|gid| *gid != own);
+        // What makes the file one that cannot be replaced; $2 is the file on the
+        // host, $3 the one in the container.
+        let layouts = [
+            ("mount --bind \"$2\" \"$3\"; F=\"$3\"", None),
+            (
+                "D=$(dirname \"$3\"); mount --bind \"$D\" \"$D\"; mount -o remount,ro,bind \"$D\"; \
+                 export RTOSCTL_TEST_READ_ONLY=1; mount --bind \"$2\" \"$3\"; F=\"$3\"",
+                None,
+            ),
+            // The namespace has no other group, so a new file cannot get it.
+            ("F=\"$2\"", other),
+        ];
+        for (setup, group) in layouts {
             let host = tempfile::tempdir().unwrap();
             let container = tempfile::tempdir().unwrap();
             let (_, source) = loaded_store(&host);
+            std::os::unix::fs::chown(&source, None, group).unwrap();
             let target = container.path().join("cfg.json");
             std::fs::write(&target, "").unwrap();
-            let export = if read_only.is_empty() { "" } else { "export RTOSCTL_TEST_READ_ONLY=1;" };
             let script = format!(
-                "set -e; F=$(dirname \"$3\"); {read_only} {export} mount --bind \"$2\" \"$3\"; \
-                 trap '' XFSZ; export {CONFIG}=\"$3\"; exec \"$0\" --exact \"$1\" --nocapture"
+                "set -e; {setup}; trap '' XFSZ; export {CONFIG}=\"$F\"; \
+                 exec \"$0\" --exact \"$1\" --nocapture"
             );
             let exe = std::env::current_exe().unwrap();
             let args = [exe.as_os_str(), NAME.as_ref(), source.as_ref(), target.as_os_str()];
+            let before = std::fs::metadata(&source).unwrap();
             let output = run(&script, &args).unwrap();
             let text = String::from_utf8_lossy(&output.stdout).into_owned()
                 + &String::from_utf8_lossy(&output.stderr);
-            assert!(output.status.success() && text.contains("1 passed"), "{read_only} {text}");
-            // Written through the mount, with nothing left next to it.
+            assert!(output.status.success() && text.contains("1 passed"), "{setup} {text}");
+            // It is still the same file, with nothing left next to it.
             assert_eq!(AppConfig::load(Path::new(&source)).unwrap().tick_interval, 77);
+            let after = std::fs::metadata(&source).unwrap();
+            assert_eq!((after.ino(), after.gid()), (before.ino(), before.gid()), "{setup}");
+            assert_eq!(after.mode(), before.mode(), "{setup}");
             assert_eq!(std::fs::read_dir(container.path()).unwrap().count(), 1, "file left");
             assert_eq!(std::fs::read_dir(host.path()).unwrap().count(), 1, "file left");
+        }
+        if other.is_none() {
+            skip("this user has no second group");
         }
     }
 
@@ -1371,8 +1440,7 @@ pub(crate) mod tests {
         let (_, path) = loaded_store(&dir);
         closed(0o555);
         if tempfile::tempfile_in(dir.path()).is_ok() {
-            eprintln!("skipped: this user can write to every folder");
-            return;
+            return skip("this user can write to every folder");
         }
         let shorter = |cfg: &mut AppConfig| drop(cfg.bindings.remove("b"));
         let longer = |cfg: &mut AppConfig| {
@@ -1415,6 +1483,17 @@ pub(crate) mod tests {
         closed(0o755);
         assert!(damaged >= 5, "only {damaged} writes left a damaged file");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "a file was left behind");
+    }
+
+    /// A stake may have been sent before the service started.
+    #[test]
+    fn a_new_store_knows_the_bindings_that_may_have_a_stake_in_flight() {
+        let mut cfg = config(1);
+        cfg.bindings.get_mut("a").unwrap().status = BindingStatus::Draining;
+        cfg.bindings.get_mut("b").unwrap().status = BindingStatus::Idle;
+        let stakes = RuntimeConfigStore::from_app_config(Arc::new(cfg)).stakes_in_flight();
+        assert!(stakes.is_pending("a", 0));
+        assert!(!stakes.is_pending("b", 0));
     }
 
     /// An edit that was applied in part leaves a config that is neither the old

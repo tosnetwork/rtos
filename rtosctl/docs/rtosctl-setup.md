@@ -752,7 +752,7 @@ The service sends recovery requests only while an election is open. After the st
 
 The service updates binding statuses in the config file automatically. You can observe them via `rtosctl config elections show` or by inspecting the config file directly. The service follows a symbolic link and keeps the permissions of the file.
 
-The service replaces the config file in one step where it can, so that a crash or a full disk never leaves a cut-off file. Where it cannot, it writes the file in place. This is the case for a single file that is mounted into a container, as in the commands of this guide, and for a folder in which the service may not create files. A write in place that fails is undone. If that fails too, the log says `is incomplete until the next save`; the next successful save repairs the file. A crash or a power failure during a write in place can leave a damaged file, so keep a backup of the config file.
+The service replaces the config file in one step where it can, so that a crash or a full disk never leaves a cut-off file. Where it cannot, it writes the file in place. This is the case for a single file that is mounted into a container, as in the commands of this guide, for a folder in which the service may not create files, and for a file whose owner or group the service cannot give to a new file. A write in place that fails is undone. If that fails too, the log says `is incomplete until the next save`; the next successful save repairs the file. A crash or a power failure during a write in place can leave a damaged file, so keep a backup of the config file.
 
 #### Removing a binding safely
 
