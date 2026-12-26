@@ -51,6 +51,12 @@ fn main() {
             "    fn already_processed(&self, enq: &MsgEnqueueStuff) -> Result<bool> {",
         ],
     );
+    let messages = read("../../rtos/src/types/messages.rs");
+    let near = pick(
+        &messages,
+        "\nimpl MsgEnqueueStuff {",
+        &["    pub fn same_workchain(&self) -> bool {"],
+    );
     let info = "\nimpl OutMsgQueueInfoStuff {";
     let some = pick(
         &queue,
@@ -97,10 +103,14 @@ fn main() {
         let rest = &validator[validator.find(start).unwrap()..];
         rest[..rest.find(stop).unwrap()].to_owned()
     };
+    let all = "total_imported_msgs";
     let arms = counted(
         "            // msg_import_fin$100 in_msg:^MsgEnvelope transaction:^Transaction fwd_fee:Coins\n            // importing and processing",
         "            // msg_import_ihr$010",
     );
+    let elsewhere = validator.matches(all).count() - arms.matches(all).count();
+    // Where it is declared and where it is read.
+    assert_eq!(elsewhere, 2, "review what else is counted as an import");
     let walk = format!(
         "{walk}impl ValidateQuery {{\n    fn count(base: &ValidateBase, in_msg: &InMsg) -> u64 {{\n        let fwd_fee;\n        \
          match in_msg {{\n{arms}            InMsg::Other => return 0,\n        }}\n        fwd_fee\n    }}\n}}\n"
@@ -109,7 +119,7 @@ fn main() {
     fs::write(to.join("message.rs"), message).unwrap();
     fs::write(to.join("walk.rs"), walk).unwrap();
     fs::write(to.join("shard.rs"), shards).unwrap();
-    fs::write(to.join("records.rs"), one + &some).unwrap();
+    fs::write(to.join("records.rs"), one + &some + &near).unwrap();
     fs::write(to.join("lists.rs"), lists).unwrap();
     fs::write(to.join("parts.rs"), parts).unwrap();
 }

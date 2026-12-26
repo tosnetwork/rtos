@@ -232,6 +232,10 @@ pub struct OutMsgQueueInfoStuff {
     disabled: bool,
 }
 
+/// The records in the 1024 cells that the reference reads of a ProcessedInfo: a dictionary of `n`
+/// records has `2n - 1` nodes.
+const MAX_PROCESSED_RECORDS: usize = 512;
+
 impl OutMsgQueueInfoStuff {
     pub async fn from_shard_state(
         state: &ShardStateStuff,
@@ -261,6 +265,10 @@ impl OutMsgQueueInfoStuff {
         let mut min_seqno = u32::MAX;
 
         for item in out_queue_info.proc_info().clone().inner().iter() {
+            // A few cells that are used again and again can stand for any number of records.
+            if entries.len() == MAX_PROCESSED_RECORDS {
+                fail!("ProcessedInfo of {block_id} has more than {MAX_PROCESSED_RECORDS} records");
+            }
             let (key, mut value) = item?;
             let key = ProcessedInfoKey::construct_from(&mut SliceData::load_builder(key)?)?;
             let value = ProcessedUpto::construct_from(&mut value)?;

@@ -105,20 +105,22 @@ function; one that is missing or not unique fails the build. In each directory r
   The transaction fees, the old debt to the validators and what is to be minted are taken without an entry of nothing; the node
   checked the first two before.
   Amounts are below 2^116, and messages are of version 12 and later. The two records of discarded messages, which the node
-  refuses, are not run, and that a value holds no entry of nothing is asked by a model of that test.
+  refuses, are not run, and that a value holds no entry of nothing is asked by a model of that test. Two values are the
+  same if they have the same amounts; the node compares the cells of the other currencies.
 - `queue/`: which addresses a shard has, what the records of processed messages count and cover, how records are left
   out and updated, what becomes of a record when a shard is split or two are merged, what is asked of each message in the
   queue of a neighbour, and that the walk over the queues accepts a block exactly if it brought each message that the merger
   gives out and that newly counts, and no other. For up to three records and three messages. The merger is a model: that it
   gives out every message of each neighbour that is not disabled, that it does so in order, and that no two messages have one time and one hash
-  is taken over. Which records of a block count as imports is the text of the node, for the two kinds that do. The lists of records are
+  is taken over. When the last known block of a shard ended is any time, one for the shard of one place and one for all others:
+  how the node looks it up is not covered. Which records of a block count as imports is the text of the node, for the two kinds that do. The lists of records are
   proved over any relation of covering in which a record covers itself and all that is covered by one that it covers;
   that the rule for one record is such a relation is a theorem of the reference repository.
 - `written/`: the label of an edge of a dictionary up to 1023 bits, the three kinds of amounts in
   a state (of other currencies those of up to fifteen bytes), the data of a cell filled up to whole
   bytes, and the text that a cell is hashed as if it holds no pruned one. The order of the fields of a state is not in it.
 
-From a clean commit `formal/check-state-controls.sh` with an empty directory plants fifty-four errors one at a time; each must fail
+From a clean commit `formal/check-state-controls.sh` with an empty directory plants fifty-nine errors one at a time; each must fail
 the named proof on the named assertion.
 
 ### Dispatch of a single internal send
@@ -277,6 +279,8 @@ first, then the body, and nothing else.
   A skipped refusal returns 1 with its fine. None preserves all fields.
   CI requires witnesses for third-attempt success, exhaustion, skip,
   total-size refusal and an excluded send with a negative counter.
+  Two witnesses require a handled balance and a successful debit at
+  or above 2^120 respectively. The message still uses 120-bit amounts.
   Three additional witnesses exercise the caller contract. They require
   a sent message with positive debit and fee and a reserve above the
   initial balance, a hard 37 with a fine and a skipped 40 with a fine.
@@ -296,7 +300,8 @@ root. A refusal or fallback ends the loop. Two additional witnesses require a re
 with the state moved refusing before packing and a successful third attempt with both parts.
 
 The proof starts at `plain_send::apply` after validation. It models native
-accessors, numeric fee totals (absent and zero coincide), 120-bit Coins,
+accessors, numeric fee totals (absent and zero coincide), 120-bit serialized Coins,
+121-bit transient balances and debits,
 48-bit size fields (VarUInteger 7), and a successful round trip of message fields with
 the chosen layout on retry. Traversal supplies arbitrary u64 counts and
 u32 depth. Root length ranges from 0 to 1023 bits. The allowance and
@@ -357,8 +362,8 @@ the caller's references. Distinct message tokens detect stale publication.
 Net, remaining forwarding fee and size are immaterial to these fields
 and fixed to zero here. The debit and any refusal fine must fit the
 balance. A reserved fine can exceed it and must be capped on rollback.
-Balances, charges and fines are below 2^120. The incoming remainder
-and the state-limit decision vary independently.
+The balance and debit are below 2^121. Charges and fines are below 2^120.
+The incoming remainder and the state-limit decision vary independently.
 
 Checks cover the skip and created counters, no-funds flag, result argument,
 code, bounce, final balance, charged fees, incoming remainder and whether
@@ -790,7 +795,9 @@ Run `cargo kani -Z stubbing --harness extras::extra_values` and
 `cargo test --offline --test extras` in `formal/action`. The extracted
 `ExtraCurrencyCollection::values_are_valid` checks the result of a
 32-bit dictionary walk. Missing roots are valid and failed walks are
-invalid. A successful walk with n leaves needs 2n − 1 cell visits.
+invalid. A walk with n leaves needs 2n − 1 cell visits and fails when the budget is
+smaller. The model of the walk takes that count over; a unit test of `block` checks it
+on the walk itself, for a dictionary whose entries share cells.
 Each value consumes exactly five length bits and the stated number of
 whole bytes, with no remaining references. Strict encoding also requires
 a nonempty amount and a nonzero first byte.
@@ -884,11 +891,11 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires eleven extra currency edits, thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seventeen validation
+requires ten extra currency edits, thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seventeen validation
 edits, six preprocessing
 edits, six decode failure edits, three edits to the order of layouts, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. The extra currency edits change root handling, visit arithmetic, leaf aggregation, strict encoding or exact consumption. Destination edits change the allowed lengths,
+the handler contract to fail at specific assertions. The extra currency edits change root handling, the budget handed to the walk, leaf aggregation, strict encoding or exact consumption. Destination edits change the allowed lengths,
 step alignment, workchain admission, anycast rejection, signed range,
 error category and payload preservation. Validation edits change encoding mode, visit allowance and hard refusal, skip or
 duplicate the rewrite, drop its result or change the admission and

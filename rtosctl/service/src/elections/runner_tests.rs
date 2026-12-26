@@ -22,7 +22,7 @@ use common::{
 use contracts::{
     ElectionsInfo, ElectorWrapper, NominatorWrapper, Participant, PoolKind, TonCoreNominatorRouter,
     TonWallet,
-    elector::{FrozenParticipant, PastElections},
+    elector::{ElectorSnapshot, FrozenParticipant, PastElections},
     nominator::{NominatorRoles, PoolData, SNP_STORAGE_RESERVE, TOSCORE_STORAGE_RESERVE, opcodes},
 };
 use mockall::mock;
@@ -96,7 +96,7 @@ fn dummy_cell() -> Cell {
 
 const ELECTION_ID: u64 = 1_700_000_000;
 const KEY_ID: [u8; 32] = [0x01u8; 32];
-const PUB_KEY: [u8; 32] = [0x02u8; 32];
+pub(crate) const PUB_KEY: [u8; 32] = [0x02u8; 32];
 const ADNL_ADDR: [u8; 32] = [0x03u8; 32];
 const SIGNATURE: [u8; 64] = [0x04u8; 64];
 
@@ -107,7 +107,7 @@ const POOL_BALANCE: u64 = 100_000_000_000_000; // 100 000 TOS
 // ---- Mock: ElectionsProvider ----
 
 mock! {
-    ElectionsProviderImpl {}
+    pub(crate) ElectionsProviderImpl {}
 
     #[async_trait::async_trait]
     impl ElectionsProvider for ElectionsProviderImpl {
@@ -157,6 +157,7 @@ mock! {
         async fn compute_returned_stake(&self, address: &[u8]) -> anyhow::Result<u64>;
         async fn elections_info(&self) -> anyhow::Result<ElectionsInfo>;
         async fn past_elections(&self) -> anyhow::Result<Vec<PastElections>>;
+        async fn snapshot(&self, accounts: &[[u8; 32]]) -> anyhow::Result<ElectorSnapshot>;
     }
 }
 
@@ -612,11 +613,31 @@ fn setup_default_elector(
     elector.expect_past_elections().returning(|| Ok(vec![]));
 
     elector.expect_compute_returned_stake().returning(move |_addr| Ok(returned_stake));
+    elector.expect_snapshot().returning(move |accounts| {
+        Ok(ElectorSnapshot {
+            elections: ElectionsInfo {
+                election_id,
+                elect_close: election_id - 300,
+                ..Default::default()
+            },
+            returned: accounts.iter().map(|account| (*account, returned_stake)).collect(),
+            ..Default::default()
+        })
+    });
 }
 
 fn setup_elector_no_elections(elector: &mut MockElectorWrapperImpl) {
     elector.expect_address().returning(|| Ok(elector_address()));
     elector.expect_get_active_election_id().returning(|| Ok(0));
+    elector.expect_snapshot().returning(empty_snapshot);
+}
+
+/// The elector holds nothing for any account.
+fn empty_snapshot(accounts: &[[u8; 32]]) -> anyhow::Result<ElectorSnapshot> {
+    Ok(ElectorSnapshot {
+        returned: accounts.iter().map(|account| (*account, 0)).collect(),
+        ..Default::default()
+    })
 }
 
 fn setup_wallet(wallet: &mut MockTonWalletImpl) {
@@ -1195,6 +1216,7 @@ async fn test_run_loop_tick_then_cancel() {
     });
     harness.elector_mock.expect_past_elections().returning(|| Ok(vec![]));
     harness.elector_mock.expect_compute_returned_stake().returning(|_| Ok(0));
+    harness.elector_mock.expect_snapshot().returning(empty_snapshot);
 
     setup_wallet(&mut harness.wallet_mock);
     setup_default_provider(&mut harness.provider_mock, WALLET_BALANCE, None);
@@ -3069,12 +3091,21 @@ async fn test_toncore_nominator_recover_stake_uses_cached_pool_address() {
     harness.provider_mock.expect_config_param_17().returning(|| Ok(default_cfg17()));
     harness.provider_mock.expect_shutdown().returning(|| Ok(()));
 
+    let audit = harness.audit.clone();
     let mut runner = harness.build(node_id).await;
     let result = runner.run().await;
     assert!(result.is_ok(), "run() failed: {:?}", result.err());
 
-    let node = runner.nodes.get(node_id).unwrap();
-    assert_eq!(node.last_recover_amount, returned_for_stake_addr);
+    let events = audit.drain();
+    let recovered = find_audit_event(&events, |payload| {
+        matches!(payload, AuditEventPayload::ElectionsStakeRecovered { .. })
+    });
+    assert!(
+        serde_json::to_string(recovered)
+            .unwrap()
+            .contains(&nanotons_to_dec_string(returned_for_stake_addr)),
+        "{recovered:?}"
+    );
 }
 
 #[tokio::test]
@@ -4203,4 +4234,684 @@ async fn current_validator_set_failure_keeps_the_last_proven_set_while_its_term_
         runner.snapshot_cache.last_validator_set.is_none(),
         "an ended term was kept after a failed read"
     );
+}
+
+// =====================================================
+// TESTS: binding membership by staking account
+// =====================================================
+
+const OTHER_ACCOUNT: [u8; 32] = [0x44u8; 32];
+
+/// A validator set whose only member is the staking account `account`, with a
+/// post-quantum consensus key of the suite `algorithm_id`.
+pub(crate) fn pq_vset(account: [u8; 32], algorithm_id: u16) -> ValidatorSet {
+    let public_key = vec![7; rtos_block::consensus_public_key_bytes(algorithm_id).unwrap()];
+    let key_id = rtos_block::derive_consensus_key_id(algorithm_id, &public_key);
+    let key = rtos_block::PqConsensusKey { algorithm_id, key_id, public_key };
+    let descr = ValidatorDescr::with_pq_params(account.into(), key, 42, ADNL_VSET.into());
+    let now = time_format::now() as u32;
+    ValidatorSet::new(now - 600, now + 3600, 1, vec![descr]).expect("validator set")
+}
+
+/// A disabled binding whose account is in parameter 34 or 36 under a
+/// post-quantum key is a member, and the binding cannot be removed.
+#[tokio::test]
+async fn binding_of_a_pq_member_is_recognised_and_not_removable() {
+    use crate::http::{http_server_task::routes, test_support::build_app_state_from_config};
+    use tower::ServiceExt;
+
+    let node_id = "node-1";
+    let ours = || pq_vset(WALLET_ADDR, rtos_block::MLDSA44_ALGORITHM_ID);
+    let other = || pq_vset(OTHER_ACCOUNT, rtos_block::MLDSA44_ALGORITHM_ID);
+    let mut failures = Vec::new();
+    for (name, current, next, in_current, in_next) in [
+        ("current", ours(), None, true, false),
+        ("next", other(), Some(ours()), false, true),
+        ("both", ours(), Some(ours()), true, true),
+    ] {
+        let mut harness = TestHarness::new();
+        harness.bindings.insert(node_id.to_string(), default_binding(false));
+        setup_default_elector(&mut harness.elector_mock, 0, 0);
+        setup_default_provider(&mut harness.provider_mock, WALLET_BALANCE, None);
+        setup_wallet(&mut harness.wallet_mock);
+        let mut runner = harness.build(node_id).await;
+        runner.snapshot_cache.last_validator_set = Some(current);
+        runner.snapshot_cache.next_validator_set = match next {
+            Some(vset) => NextValidatorSet::Present(vset),
+            None => NextValidatorSet::Absent,
+        };
+        runner.build_validators_snapshot().await;
+        let node = &runner.nodes[node_id];
+        if (node.is_validator, node.is_next_validator) != (in_current, in_next) {
+            failures.push(format!("{name}: member of the set but not recognised"));
+        }
+
+        let cfg: common::app_config::AppConfig = serde_json::from_value(serde_json::json!({
+            "nodes": {}, "http": {}, "ton_http_api": {"urls": ["http://127.0.0.1:1/"]},
+            "bindings": {node_id: {
+                "wallet": "w", "enable": false, "status": node.binding_status,
+            }},
+        }))
+        .unwrap();
+        let state = build_app_state_from_config(cfg).await;
+        let runtime_cfg = state.runtime_cfg.clone();
+        let request = axum::http::Request::builder()
+            .method("DELETE")
+            .uri(format!("/v1/bindings/{node_id}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = routes(false, state).oneshot(request).await.unwrap();
+        if response.status() != 400
+            || !crate::runtime_config::RuntimeConfig::get(&*runtime_cfg)
+                .bindings
+                .contains_key(node_id)
+        {
+            failures.push(format!(
+                "{name}: status '{}', removal answered {}",
+                node.binding_status,
+                response.status()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A validator set whose only member has the Ed25519 election key `PUB_KEY`.
+pub(crate) fn ed25519_vset() -> ValidatorSet {
+    let now = time_format::now() as u32;
+    make_vset_with_validator(now - 600, now + 3600, &PUB_KEY, &ADNL_VSET)
+}
+
+/// A node that holds one election key, `KEY_ID`.
+pub(crate) fn vset_validator_config() -> ValidatorConfig {
+    let entry = ValidatorEntry {
+        key_id: KEY_ID.to_vec(),
+        public_key: vec![],
+        adnl_addrs: vec![],
+        expired_at: ELECTION_ID + 7200,
+    };
+    ValidatorConfig { keys: HashMap::from([(ELECTION_ID, entry)]) }
+}
+
+/// A closed-election runner whose binding `node-1` is disabled, stakes from
+/// `WALLET_ADDR` and is in no validator set.
+async fn unbound_runner(snapshot: ElectorSnapshotFn) -> ElectionRunner {
+    let mut harness = TestHarness::new();
+    harness.bindings.insert("node-1".to_string(), default_binding(false));
+    harness.elector_mock.expect_address().returning(|| Ok(elector_address()));
+    harness.elector_mock.expect_snapshot().returning(snapshot);
+    setup_default_provider(&mut harness.provider_mock, WALLET_BALANCE, None);
+    setup_wallet(&mut harness.wallet_mock);
+    let mut runner = harness.build("node-1").await;
+    runner.snapshot_cache.last_validator_set = Some(pq_vset(OTHER_ACCOUNT, 1));
+    runner.snapshot_cache.next_validator_set = NextValidatorSet::Absent;
+    runner
+}
+
+type ElectorSnapshotFn = fn(&[[u8; 32]]) -> anyhow::Result<ElectorSnapshot>;
+
+async fn observed_status(runner: &mut ElectionRunner) -> BindingStatus {
+    runner.refresh_obligations().await;
+    runner.build_validators_snapshot().await;
+    runner.nodes["node-1"].binding_status
+}
+
+fn frozen_term(id: [u8; 32], wallet_addr: [u8; 32], stake: u64) -> PastElections {
+    PastElections {
+        election_id: ELECTION_ID,
+        unfreeze_at: 0,
+        stake_held: 0,
+        vset_hash: vec![],
+        total_stake: stake,
+        bonuses: 0,
+        frozen_map: HashMap::from([(
+            id,
+            FrozenParticipant { wallet_addr, weight: 1, stake, banned: false },
+        )]),
+    }
+}
+
+/// Idle needs every answer: the current set, the answer that there is no next
+/// set, the node's keys and the elector. Each missing answer alone keeps the
+/// binding out of idle.
+#[tokio::test]
+async fn binding_is_idle_only_when_every_check_answered() {
+    let mut runner = unbound_runner(empty_snapshot).await;
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Idle);
+
+    runner.snapshot_cache.last_validator_set = None;
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining, "no current set");
+    runner.snapshot_cache.last_validator_set = Some(pq_vset(OTHER_ACCOUNT, 1));
+
+    runner.snapshot_cache.next_validator_set = NextValidatorSet::Unknown;
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining, "next set unknown");
+    runner.snapshot_cache.next_validator_set = NextValidatorSet::Absent;
+
+    // An Ed25519 member can only be told apart by the keys of the node.
+    runner.snapshot_cache.last_validator_set = Some(ed25519_vset());
+    let node = runner.nodes.get_mut("node-1").unwrap();
+    node.validator_config_read_failed = true;
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining, "node keys unknown");
+    runner.nodes.get_mut("node-1").unwrap().validator_config_read_failed = false;
+
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Idle);
+    let mut runner = unbound_runner(|_| anyhow::bail!("elector unavailable")).await;
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining, "elector unknown");
+}
+
+/// A failed read of the node's validator configuration is remembered, and a
+/// later successful read clears it.
+#[tokio::test]
+async fn a_failed_validator_config_read_is_remembered() {
+    let mut harness = TestHarness::new();
+    harness.elector_mock.expect_address().returning(|| Ok(elector_address()));
+    let mut calls = 0;
+    harness.provider_mock.expect_validator_config().returning(move || {
+        calls += 1;
+        if calls == 1 { Err(anyhow::anyhow!("offline")) } else { Ok(ValidatorConfig::new()) }
+    });
+    setup_wallet(&mut harness.wallet_mock);
+    let mut runner = harness.build("node-1").await;
+    runner.refresh_validator_configs().await;
+    assert!(runner.nodes["node-1"].validator_config_read_failed);
+    runner.refresh_validator_configs().await;
+    assert!(!runner.nodes["node-1"].validator_config_read_failed);
+}
+
+/// An Ed25519 member whose key the node cannot export is not reported absent.
+#[tokio::test]
+async fn a_failed_key_export_does_not_establish_idle() {
+    let mut harness = TestHarness::new();
+    harness.bindings.insert("node-1".to_string(), default_binding(false));
+    harness.elector_mock.expect_address().returning(|| Ok(elector_address()));
+    harness.elector_mock.expect_snapshot().returning(empty_snapshot);
+    harness
+        .provider_mock
+        .expect_export_public_key()
+        .returning(|_| Err(anyhow::anyhow!("control server offline")));
+    setup_wallet(&mut harness.wallet_mock);
+    let mut runner = harness.build("node-1").await;
+    runner.snapshot_cache.last_validator_set = Some(ed25519_vset());
+    runner.snapshot_cache.next_validator_set = NextValidatorSet::Absent;
+    runner.nodes.get_mut("node-1").unwrap().validator_config = vset_validator_config();
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining);
+    let error = runner.nodes["node-1"].last_error.clone().unwrap();
+    assert!(error.contains("control server offline"), "{error}");
+}
+
+/// Each thing the elector can hold for the binding keeps it out of idle while
+/// it is in no validator set and no election is open.
+#[tokio::test]
+async fn stake_held_by_the_elector_keeps_the_binding_draining() {
+    let cases: [(&str, ElectorSnapshotFn); 3] = [
+        ("credit", |accounts| {
+            Ok(ElectorSnapshot {
+                returned: accounts.iter().map(|a| (*a, 1)).collect(),
+                ..Default::default()
+            })
+        }),
+        ("frozen", |accounts| {
+            let mut snapshot = empty_snapshot(accounts)?;
+            snapshot.past_elections = vec![frozen_term(WALLET_ADDR, [9; 32], 1)];
+            Ok(snapshot)
+        }),
+        ("submitted", |accounts| {
+            let mut snapshot = empty_snapshot(accounts)?;
+            snapshot.elections.participants =
+                vec![Participant { pub_key: WALLET_ADDR.to_vec(), ..Default::default() }];
+            Ok(snapshot)
+        }),
+    ];
+    for (name, snapshot) in cases {
+        let mut runner = unbound_runner(snapshot).await;
+        assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining, "{name}");
+    }
+}
+
+/// A failed read keeps the last obligations but does not trust them.
+#[tokio::test]
+async fn a_failed_elector_read_keeps_the_last_obligations() {
+    let mut runner = unbound_runner(|_| anyhow::bail!("offline")).await;
+    let known = StakeObligations { credit: 5, frozen: true, submitted: false };
+    let node = runner.nodes.get_mut("node-1").unwrap();
+    node.obligations = known.clone();
+    node.obligations_unknown = false;
+    runner.refresh_obligations().await;
+    let node = &runner.nodes["node-1"];
+    assert_eq!(node.obligations, known);
+    assert!(node.obligations_unknown);
+    assert!(node.last_error.as_ref().unwrap().contains("offline"));
+}
+
+#[test]
+fn stake_obligations_match_the_account_in_every_form() {
+    let account = WALLET_ADDR;
+    let snapshot = || empty_snapshot(&[account]).unwrap();
+    let read = |snapshot: &ElectorSnapshot| stake_obligations(snapshot, &[account]).unwrap();
+    assert_eq!(read(&snapshot()), StakeObligations::default());
+    assert!(!read(&snapshot()).pending());
+
+    // The account names the member itself, or is the source of its stake.
+    for (pub_key, wallet_addr, ours) in
+        [(account, [9; 32], true), ([9; 32], account, true), ([9; 32], [8; 32], false)]
+    {
+        let mut current = snapshot();
+        current.elections.participants = vec![Participant {
+            pub_key: pub_key.to_vec(),
+            wallet_addr: wallet_addr.to_vec(),
+            ..Default::default()
+        }];
+        assert_eq!(read(&current).submitted, ours);
+        let mut past = snapshot();
+        past.past_elections = vec![frozen_term(pub_key, wallet_addr, 1)];
+        assert_eq!(read(&past).frozen, ours);
+        // The elector keeps a record with nothing in it after a full fine.
+        past.past_elections = vec![frozen_term(pub_key, wallet_addr, 0)];
+        assert!(!read(&past).pending());
+    }
+
+    // Several accounts: the credits add up, and any one can hold a stake.
+    let other = OTHER_ACCOUNT;
+    let mut both = empty_snapshot(&[account, other]).unwrap();
+    both.returned = vec![(account, 2), (other, 3)];
+    both.past_elections = vec![frozen_term(other, other, 1)];
+    assert_eq!(
+        stake_obligations(&both, &[account, other]).unwrap(),
+        StakeObligations { credit: 5, frozen: true, submitted: false }
+    );
+
+    // Errors: no account, no credit for an account, a sum that overflows.
+    assert!(stake_obligations(&snapshot(), &[]).is_err());
+    assert!(stake_obligations(&snapshot(), &[other]).is_err());
+    both.returned = vec![(account, u64::MAX), (other, 1)];
+    assert!(stake_obligations(&both, &[account, other]).is_err());
+}
+
+/// The staking account is the pool, not the wallet that drives it; both pools
+/// of a two-pool binding count, whichever is active.
+#[tokio::test]
+async fn staking_accounts_are_the_pools_or_the_wallet() {
+    let mut wallet = MockTonWalletImpl::new();
+    setup_wallet(&mut wallet);
+    let wallet: Arc<dyn TonWallet> = Arc::new(wallet);
+    assert_eq!(staking_accounts(&wallet, None).await.unwrap(), [WALLET_ADDR]);
+
+    let mut pool = MockSingleNominatorWrapper::new();
+    setup_pool(&mut pool);
+    let pool: Arc<dyn NominatorWrapper> = Arc::new(pool);
+    assert_eq!(staking_accounts(&wallet, Some(&pool)).await.unwrap(), [POOL_ADDR]);
+
+    let (mut p0, mut p1) = (MockSingleNominatorWrapper::new(), MockSingleNominatorWrapper::new());
+    p0.expect_address().returning(|| Ok(pool_address()));
+    p1.expect_address().returning(|| Ok(pool_address_1()));
+    let (p0, p1): (Arc<dyn NominatorWrapper>, Arc<dyn NominatorWrapper>) =
+        (Arc::new(p0), Arc::new(p1));
+    let router: Arc<dyn NominatorWrapper> =
+        Arc::new(TonCoreNominatorRouter::from_wrappers([Some(p0), Some(p1)]));
+    let accounts = staking_accounts(&wallet, Some(&router)).await.unwrap();
+    assert_eq!(accounts.len(), 2);
+    assert_ne!(accounts[0], accounts[1]);
+
+    let mut broken = MockSingleNominatorWrapper::new();
+    broken.expect_inner_pools().returning(Vec::new);
+    broken.expect_address().returning(|| Err(anyhow::anyhow!("no address")));
+    let broken: Arc<dyn NominatorWrapper> = Arc::new(broken);
+    assert!(staking_accounts(&wallet, Some(&broken)).await.is_err());
+}
+
+/// Every supported consensus suite is matched by the account, no key of the
+/// node is asked for, and another account does not match.
+#[tokio::test]
+async fn a_pq_member_is_matched_by_account_for_every_suite() {
+    let config = vset_validator_config();
+    // No expectation: any call to the node fails the test.
+    let mut api = MockElectionsProviderImpl::new();
+    for suite in [
+        rtos_block::MLDSA44_ALGORITHM_ID,
+        rtos_block::MLDSA65_ALGORITHM_ID,
+        rtos_block::MLDSA87_ALGORITHM_ID,
+    ] {
+        let vset = pq_vset(WALLET_ADDR, suite);
+        let (current, next) = find_validator_entries(
+            &mut api,
+            &config,
+            &[OTHER_ACCOUNT, WALLET_ADDR],
+            Some(&vset),
+            Some(&vset),
+        )
+        .await
+        .unwrap();
+        let (index, descr, election_key) = current.unwrap();
+        assert_eq!((index, descr.weight, next), (0, 42, true));
+        assert!(election_key.is_none());
+
+        let (current, next) =
+            find_validator_entries(&mut api, &config, &[OTHER_ACCOUNT], Some(&vset), Some(&vset))
+                .await
+                .unwrap();
+        assert!(current.is_none() && !next);
+    }
+    let (current, next) =
+        find_validator_entries(&mut api, &config, &[WALLET_ADDR], None, None).await.unwrap();
+    assert!(current.is_none() && !next);
+}
+
+/// An Ed25519 member is still found by the node's keys of the last three
+/// elections, newest three only, and its election key is reported.
+#[tokio::test]
+async fn an_ed25519_member_is_matched_by_the_last_three_keys() {
+    let vset = ed25519_vset();
+    for (age, found) in [(0u64, true), (2, true), (3, false)] {
+        let mut config = ValidatorConfig::new();
+        for i in 0..4u64 {
+            let mut entry = vset_validator_config().keys.values().next().unwrap().clone();
+            entry.key_id = vec![if i == age { 1 } else { 0 }; 32];
+            config.keys.insert(1000 - i, entry);
+        }
+        let mut api = MockElectionsProviderImpl::new();
+        api.expect_export_public_key()
+            .returning(|key_id| Ok(if key_id[0] == 1 { PUB_KEY.to_vec() } else { vec![0x77; 32] }));
+        let (current, next) =
+            find_validator_entries(&mut api, &config, &[WALLET_ADDR], Some(&vset), Some(&vset))
+                .await
+                .unwrap();
+        assert_eq!((current.is_some(), next), (found, found), "key age {age}");
+        if let Some((.., election_key)) = current {
+            assert_eq!(election_key.unwrap().0, 1000 - age);
+        }
+    }
+}
+
+/// The frozen stake of a post-quantum member is the one of its current term,
+/// not of another term the same account is frozen in.
+#[tokio::test]
+async fn a_pq_member_reports_the_stake_of_its_current_term() {
+    let mut runner = unbound_runner(empty_snapshot).await;
+    let vset = pq_vset(WALLET_ADDR, 1);
+    let mut old = frozen_term(WALLET_ADDR, [9; 32], 111);
+    old.election_id = u64::from(vset.utime_since()) - 1;
+    let mut current = frozen_term(WALLET_ADDR, [9; 32], 222);
+    current.election_id = u64::from(vset.utime_since());
+    runner.past_elections = vec![old, current];
+    runner.snapshot_cache.last_validator_set = Some(vset);
+    let snapshot = runner.build_validators_snapshot().await;
+    let node = &snapshot.controlled_nodes[0];
+    assert!(node.is_validator);
+    assert_eq!(node.stake.as_deref(), Some(nanotons_to_dec_string(222).as_str()));
+    assert!(node.key_id.is_none());
+}
+
+/// After a restart the first observed status is handed over even when it is
+/// idle; a failed save is repeated, a successful one is not.
+#[tokio::test]
+async fn the_first_status_after_a_restart_is_saved_and_a_failed_save_repeated() {
+    for saved in [BindingStatus::Validating, BindingStatus::Draining, BindingStatus::Idle] {
+        let mut harness = TestHarness::new();
+        let binding = NodeBinding { status: saved, ..default_binding(false) };
+        harness.bindings.insert("node-1".to_string(), binding);
+        harness.elector_mock.expect_address().returning(|| Ok(elector_address()));
+        setup_wallet(&mut harness.wallet_mock);
+        let mut runner = harness.build("node-1").await;
+        runner.nodes.get_mut("node-1").unwrap().binding_status = BindingStatus::Idle;
+
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = writes.clone();
+        let callback: OnStatusChange = Arc::new(move |statuses| {
+            let mut log = log.lock().unwrap();
+            log.push(statuses["node-1"]);
+            anyhow::ensure!(log.len() > 1, "disk full");
+            Ok(())
+        });
+        for _ in 0..3 {
+            runner.report_binding_statuses(Some(&callback));
+        }
+        let expected = if saved == BindingStatus::Idle { 0 } else { 2 };
+        assert_eq!(writes.lock().unwrap().len(), expected, "saved {saved}");
+    }
+}
+
+/// The run loop reads the elector while elections are closed, and a missing
+/// answer is not saved as idle.
+#[tokio::test]
+async fn the_run_loop_checks_obligations_while_elections_are_closed() {
+    for (snapshot, expected) in [
+        (empty_snapshot as ElectorSnapshotFn, BindingStatus::Idle),
+        (|_| anyhow::bail!("offline"), BindingStatus::Draining),
+    ] {
+        let mut harness = TestHarness::new();
+        let binding = NodeBinding { status: BindingStatus::Validating, ..default_binding(false) };
+        harness.bindings.insert("node-1".to_string(), binding);
+        harness.elector_mock.expect_address().returning(|| Ok(elector_address()));
+        harness.elector_mock.expect_get_active_election_id().returning(|| Ok(0));
+        harness.elector_mock.expect_snapshot().returning(snapshot);
+        let provider = &mut harness.provider_mock;
+        provider.expect_election_parameters().returning(|| Ok(default_cfg15()));
+        provider.expect_validator_config().returning(|| Ok(ValidatorConfig::new()));
+        provider.expect_get_current_vset().returning(|| Ok(pq_vset(OTHER_ACCOUNT, 1)));
+        provider.expect_get_next_vset().returning(|| Ok(None));
+        provider.expect_shutdown().returning(|| Ok(()));
+        provider.expect_account().returning(|_| Ok(fake_account(WALLET_BALANCE)));
+        setup_wallet(&mut harness.wallet_mock);
+        let mut runner = harness.build("node-1").await;
+
+        let ctx = CancellationCtx::new();
+        let cancel = std::sync::Mutex::new(ctx.clone());
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let sink = seen.clone();
+        let callback: OnStatusChange = Arc::new(move |statuses| {
+            *sink.lock().unwrap() = Some(statuses["node-1"]);
+            cancel.lock().unwrap().cancel(CancellationReason::GracefullyShutdown());
+            Ok(())
+        });
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            runner.run_loop(
+                Duration::from_millis(50),
+                ctx,
+                Arc::new(SnapshotStore::new()),
+                Some(callback),
+            ),
+        )
+        .await
+        .expect("a status is reported")
+        .unwrap();
+        assert_eq!(*seen.lock().unwrap(), Some(expected));
+    }
+}
+
+/// Post-quantum members are named by their account, so the keys of the node
+/// do not matter and a dead node does not keep its binding out of idle.
+#[tokio::test]
+async fn unreadable_node_keys_do_not_matter_between_pq_members() {
+    let mut runner = unbound_runner(empty_snapshot).await;
+    runner.snapshot_cache.next_validator_set = NextValidatorSet::Present(pq_vset(OTHER_ACCOUNT, 1));
+    runner.nodes.get_mut("node-1").unwrap().validator_config_read_failed = true;
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Idle);
+
+    // One Ed25519 member in either set is enough to need them.
+    runner.snapshot_cache.next_validator_set = NextValidatorSet::Present(ed25519_vset());
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining);
+}
+
+/// A member of the next set alone has a duty, although the elector holds
+/// nothing for it and it is not in the current set.
+#[tokio::test]
+async fn a_member_of_the_next_set_alone_is_not_idle() {
+    for (excluded, expected) in
+        [(true, BindingStatus::Draining), (false, BindingStatus::Participating)]
+    {
+        let mut runner = unbound_runner(empty_snapshot).await;
+        runner.nodes.get_mut("node-1").unwrap().excluded = excluded;
+        runner.snapshot_cache.next_validator_set =
+            NextValidatorSet::Present(pq_vset(WALLET_ADDR, 1));
+        assert_eq!(observed_status(&mut runner).await, expected);
+    }
+}
+
+/// A runner for an open election whose node keeps the keys and addresses
+/// created on it, like a real one.
+async fn runner_with_stateful_node(
+    configure: impl FnOnce(&mut MockElectionsProviderImpl, Arc<std::sync::Mutex<ValidatorConfig>>),
+) -> (ElectionRunner, Arc<std::sync::Mutex<ValidatorConfig>>) {
+    let (mut harness, _) = TestHarness::new().with_persist_capture();
+    setup_default_elector(&mut harness.elector_mock, ELECTION_ID, 0);
+    let keys = Arc::new(std::sync::Mutex::new(ValidatorConfig::new()));
+    let p = &mut harness.provider_mock;
+    configure(p, keys.clone());
+    p.expect_election_parameters().returning(|| Ok(default_cfg15()));
+    let config = keys.clone();
+    p.expect_validator_config().returning(move || Ok(config.lock().unwrap().clone()));
+    let config = keys.clone();
+    // The node replaces nothing: a second key for one election is an error.
+    p.expect_new_validator_key().returning(move |election_id, until| {
+        let entry = ValidatorEntry {
+            key_id: KEY_ID.to_vec(),
+            public_key: vec![],
+            adnl_addrs: vec![],
+            expired_at: until,
+        };
+        let previous = config.lock().unwrap().keys.insert(election_id, entry);
+        anyhow::ensure!(previous.is_none(), "the election already has a key");
+        Ok((KEY_ID.to_vec(), PUB_KEY.to_vec()))
+    });
+    p.expect_export_public_key().returning(|_| Ok(PUB_KEY.to_vec()));
+    p.expect_sign().returning(|_, _| Ok(SIGNATURE.to_vec()));
+    p.expect_account().returning(|_| Ok(fake_account(WALLET_BALANCE)));
+    p.expect_send_boc().returning(|_| Ok(()));
+    p.expect_config_param_16().returning(|| Ok(default_cfg16()));
+    p.expect_config_param_17().returning(|| Ok(default_cfg17()));
+    setup_wallet(&mut harness.wallet_mock);
+    harness.wallet_mock.expect_message().returning(|_, _, _| Ok(dummy_cell()));
+    (harness.build("node-1").await, keys)
+}
+
+/// Adds `address` to every key of the node.
+fn attach_adnl(keys: &std::sync::Mutex<ValidatorConfig>, address: &[u8], until: u64) {
+    for entry in keys.lock().unwrap().keys.values_mut() {
+        entry.adnl_addrs = vec![(address.to_vec(), until)];
+    }
+}
+
+async fn staking_tick(runner: &mut ElectionRunner) -> usize {
+    runner.refresh_validator_configs().await;
+    runner.run().await.unwrap();
+    runner.nodes["node-1"].stake_submissions.len()
+}
+
+/// While the ADNL address cannot be saved no key is created, so the election
+/// is not spoiled: the next successful save is followed by the stake.
+#[tokio::test]
+async fn a_refused_adnl_save_does_not_cost_the_election() {
+    let (mut runner, keys) = runner_with_stateful_node(|p, keys| {
+        // Once: the address is kept for the next save, not created anew.
+        p.expect_generate_adnl_addr().times(1).returning(|| Ok(ADNL_ADDR.to_vec()));
+        p.expect_register_adnl_addr().returning(move |address, _, until| {
+            attach_adnl(&keys, &address, until);
+            Ok(())
+        });
+    })
+    .await;
+    let refused = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let refuse = refused.clone();
+    runner.persist_static_adnls = Some(Arc::new(move |_| {
+        anyhow::ensure!(!refuse.load(std::sync::atomic::Ordering::SeqCst), "changed on disk");
+        Ok(())
+    }));
+    assert_eq!(staking_tick(&mut runner).await, 0);
+    assert!(keys.lock().unwrap().keys.is_empty(), "a key was created without an address");
+    let error = runner.nodes["node-1"].last_error.clone().unwrap();
+    assert!(error.contains("ADNL"), "{error}");
+
+    refused.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(staking_tick(&mut runner).await, 1);
+    let participant = runner.nodes["node-1"].participant.clone().unwrap();
+    assert_eq!(participant.adnl_addr, ADNL_ADDR);
+}
+
+/// A key that was left without an address gets one on a later tick, both for a
+/// static address and for one that is new in each election.
+#[tokio::test]
+async fn a_key_without_an_adnl_address_is_completed() {
+    for ephemeral in [false, true] {
+        let (mut runner, keys) = runner_with_stateful_node(|p, keys| {
+            p.expect_generate_adnl_addr().returning(|| Ok(ADNL_ADDR.to_vec()));
+            let mut calls = 0;
+            let config = keys.clone();
+            p.expect_register_adnl_addr().returning(move |address, _, until| {
+                calls += 1;
+                anyhow::ensure!(calls > 1, "connection lost");
+                attach_adnl(&config, &address, until);
+                Ok(())
+            });
+            let mut calls = 0;
+            p.expect_new_adnl_addr().returning(move |_, until| {
+                calls += 1;
+                anyhow::ensure!(calls > 1, "connection lost");
+                attach_adnl(&keys, &ADNL_ADDR, until);
+                Ok(ADNL_ADDR.to_vec())
+            });
+        })
+        .await;
+        runner.nodes.get_mut("node-1").unwrap().static_adnl_disabled = ephemeral;
+        assert_eq!(staking_tick(&mut runner).await, 0);
+        assert_eq!(keys.lock().unwrap().keys.len(), 1);
+        assert_eq!(staking_tick(&mut runner).await, 1, "ephemeral={ephemeral}");
+        let participant = runner.nodes["node-1"].participant.clone().unwrap();
+        assert_eq!(participant.adnl_addr, ADNL_ADDR);
+        assert_eq!(participant.pub_key, PUB_KEY);
+    }
+}
+
+/// A stake that was just sent is not in the elector yet, but it is not
+/// nothing either.
+#[tokio::test]
+async fn a_sent_stake_is_not_idle_before_the_elector_shows_it() {
+    let mut harness = TestHarness::new();
+    setup_default_elector(&mut harness.elector_mock, ELECTION_ID, 0);
+    setup_default_provider(&mut harness.provider_mock, WALLET_BALANCE, None);
+    setup_wallet(&mut harness.wallet_mock);
+    harness.wallet_mock.expect_message().returning(|_, _, _| Ok(dummy_cell()));
+    let mut runner = harness.build("node-1").await;
+    runner.snapshot_cache.last_validator_set = Some(pq_vset(OTHER_ACCOUNT, 1));
+    runner.snapshot_cache.next_validator_set = NextValidatorSet::Absent;
+    assert_eq!(staking_tick(&mut runner).await, 1);
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Participating);
+}
+
+/// The records of sent stakes outlive the runner: disabling a binding makes a
+/// new one, and the stake sent by the one before is still on its way.
+#[tokio::test]
+async fn a_sent_stake_is_not_forgotten_when_the_task_restarts() {
+    let stakes = Arc::new(StakesInFlight::default());
+    let election = |finished| ElectionsInfo {
+        election_id: ELECTION_ID,
+        elect_close: ELECTION_ID - 300,
+        finished,
+        ..Default::default()
+    };
+    stakes.sent("node-1", &election(false), time_format::now());
+
+    let mut runner = unbound_runner(|accounts| {
+        let mut snapshot = empty_snapshot(accounts)?;
+        snapshot.elections.election_id = ELECTION_ID;
+        snapshot.elections.elect_close = ELECTION_ID - 300;
+        Ok(snapshot)
+    })
+    .await;
+    runner.share_stakes_in_flight(stakes.clone());
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining, "disabled");
+    runner.nodes.get_mut("node-1").unwrap().excluded = false;
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Participating);
+
+    // The election ended without the stake, so it was returned or lost.
+    let mut runner = unbound_runner(|accounts| {
+        let mut snapshot = empty_snapshot(accounts)?;
+        snapshot.elections.election_id = ELECTION_ID;
+        snapshot.elections.finished = true;
+        Ok(snapshot)
+    })
+    .await;
+    runner.share_stakes_in_flight(stakes.clone());
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Idle);
+    assert!(!stakes.is_pending("node-1", time_format::now()));
 }

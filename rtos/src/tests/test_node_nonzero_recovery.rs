@@ -649,19 +649,22 @@ async fn exercise_nonzero_recovery_with_genesis_files(
     }
     let (adnl, adnl_tcp) = crate::test_helper::reserve_adnl_bindings()?;
     let quic = std::net::UdpSocket::bind("127.0.0.1:0")?;
-    fs::write(
-        root.join("default_config.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "log_config_name": "node-log.yml",
-            "ton_global_config_name": "authenticated-global.json",
-            "internal_db_path": root.join("node_db"),
-            "ip_address": format!("127.0.0.1:{}", adnl.local_addr()?.port()),
-            "ip_address_quic": quic.local_addr()?.to_string(),
-            "boot_from_zerostate": true,
-            "restore_db": true,
-            "archival_mode": if root.join("dynamic-state-fixture").exists() { serde_json::Value::Null } else { serde_json::json!({"epoch_size": 20000, "new_epochs_path": root.join("epochs"), "existing_epochs": []}) }
-        }))?,
-    )?;
+    let mut config = serde_json::json!({
+        "log_config_name": "node-log.yml",
+        "ton_global_config_name": "authenticated-global.json",
+        "internal_db_path": root.join("node_db"),
+        "ip_address": format!("127.0.0.1:{}", adnl.local_addr()?.port()),
+        "ip_address_quic": quic.local_addr()?.to_string(),
+        "boot_from_zerostate": true,
+        "restore_db": true,
+        "archival_mode": if root.join("dynamic-state-fixture").exists() { serde_json::Value::Null } else { serde_json::json!({"epoch_size": 20000, "new_epochs_path": root.join("epochs"), "existing_epochs": []}) }
+    });
+    // These recovery cases have no peers to supply the next archive.
+    // Leave active validator and network fixtures on their original defaults.
+    if retained_finality <= 6 {
+        config["sync_by_archives"] = serde_json::json!(false);
+    }
+    fs::write(root.join("default_config.json"), serde_json::to_vec(&config)?)?;
     drop((adnl, adnl_tcp, quic));
     fs::write(root.join("node-log.yml"), "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\nroot:\n  level: info\n  appenders: [console]\n")?;
     #[cfg(feature = "isolated-consensus-signing")]

@@ -10,4 +10,6 @@ pub mod elector_impl;
 pub mod wrapper;
 
 pub use elector_impl::ElectorWrapperImpl;
-pub use wrapper::{ElectionsInfo, ElectorWrapper, FrozenParticipant, Participant, PastElections};
+pub use wrapper::{
+    ElectionsInfo, ElectorSnapshot, ElectorWrapper, FrozenParticipant, Participant, PastElections,
+};

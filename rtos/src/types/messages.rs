@@ -237,10 +237,10 @@ impl MsgEnqueueStuff {
         MsgEnqueueStuff::checked_new(enq, env, lt, "new")
     }
 
+    /// Whether the present place of the message and its next one are in one workchain. Its source
+    /// can be in another one, when it is on its way inside the workchain of its destination.
     pub fn same_workchain(&self) -> bool {
-        let src = self.message().src_workchain_id();
-        let dst = self.message().dst_workchain_id();
-        src == dst
+        self.cur_prefix().workchain_id == self.next_prefix().workchain_id
     }
     pub fn inner(&self) -> &EnqueuedMsg {
         &self.enq

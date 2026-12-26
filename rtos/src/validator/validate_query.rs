@@ -119,6 +119,10 @@ const MINT_CONFIG_VISIT_BUDGET: u32 = 1024;
 /// MsgEnvelope of a dispatch queue entry.
 const DEFAULT_VISIT_BUDGET: u32 = 1024;
 
+/// The workchains of a configuration that passes its check with the default budget: a dictionary
+/// of `n` entries has `2n - 1` nodes.
+const MAX_CONFIGURED_WORKCHAINS: u32 = DEFAULT_VISIT_BUDGET / 2;
+
 /// Visits the reference allows the handwritten check of a new account state.
 const SHARD_ACCOUNT_VISIT_BUDGET: u32 = 10_000;
 
@@ -2439,6 +2443,18 @@ impl ValidateQuery {
             );
         }
 
+        // The new configuration is checked against its schema only later, and a few cells that are
+        // used again and again can stand for any number of workchains. The shards are read only
+        // after this: a new one is accepted for each of the workchains.
+        let mut count = 0;
+        wc_set.iterate_keys(|_: i32| {
+            if count == MAX_CONFIGURED_WORKCHAINS {
+                reject_query!("new configuration has more than {count} workchains")
+            }
+            count += 1;
+            Ok(true)
+        })?;
+
         let mut wc_id = INVALID_WORKCHAIN_ID;
         let mut wc_info = None;
         self.new_mc_shards
@@ -3103,7 +3119,7 @@ impl ValidateQuery {
         acc_id: AccountId,
         old_val_extra: Option<(ShardAccount, DepthBalanceInfo)>,
         new_val_extra: Option<(ShardAccount, DepthBalanceInfo)>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         log::debug!(
             target: "validate_query",
             "({}): checking update of account {:x}",
@@ -3146,7 +3162,7 @@ impl ValidateQuery {
                 )
             }
         }
-        if let Some((new_state, new_extra)) = new_val_extra {
+        if let Some((new_state, _)) = new_val_extra {
             if hash_upd.new_hash != *new_state.account_cell().repr_hash() {
                 reject_query!(
                     "(HASH_UPDATE Account) from the AccountBlock of {:x} \
@@ -3154,18 +3170,8 @@ impl ValidateQuery {
                     acc_id
                 )
             }
-            // check augmentation
-            let new_account = new_state
-                .read_account()
-                .map_err(|err| error!("cannot read Account of {acc_id:x} from new state: {err}"))?;
-            let extra = new_account.aug()?;
-            if extra != new_extra {
-                reject_query!(
-                    "invalid account {acc_id:x} augmentation {new_extra:?}, recomputed {extra:?}",
-                )
-            }
         }
-        Ok(true)
+        Ok(())
     }
 
     fn precheck_account_updates(base: Arc<ValidateBase>) -> Result<()> {
@@ -3176,13 +3182,11 @@ impl ValidateQuery {
         );
         // let prev_accounts = base.prev_state_accounts.clone();
         // let next_accounts = base.next_state_accounts.clone();
-        base.prev_state_accounts.scan_diff_with_aug(
-            &base.next_state_accounts,
-            |key, old_val_extra, new_val_extra| {
+        base.prev_state_accounts
+            .check_changes(&base.next_state_accounts, |key, old_val_extra, new_val_extra| {
                 Self::precheck_one_account_update(&base, key, old_val_extra, new_val_extra)
-            },
-        )?;
-        Ok(())
+            })
+            .map_err(|err| error!("invalid ShardAccounts dictionary in the new state: {err}"))
     }
 
     fn precheck_one_transaction(
@@ -3714,7 +3718,7 @@ impl ValidateQuery {
         };
         let mut expected_out_msg_queue_size = old_size;
         let mut cleanup_count = 0;
-        let result = prev_out_queue.scan_diff_with_aug(next_out_queue, |key, val1, val2| {
+        let result = prev_out_queue.check_changes(next_out_queue, |key, val1, val2| {
             let cleanup = Self::precheck_one_message_queue_update(
                 &base,
                 &mut expected_out_msg_queue_size,
@@ -3728,13 +3732,10 @@ impl ValidateQuery {
                 }
                 cleanup_count += 1;
             }
-            Ok(true)
+            Ok(())
         });
         if let Err(err) = result {
-            reject_query!(
-                "invalid OutMsgQueue dictionary difference between the old and the new state: {:?}",
-                err
-            )
+            reject_query!("invalid OutMsgQueue dictionary in the new state: {err:?}")
         }
         let new_size = manager.next().recorded_queue_size();
         log::info!(
@@ -3774,6 +3775,15 @@ impl ValidateQuery {
         size > hard_limit.max(recorded_old.unwrap_or(0))
     }
 
+    /// Whether the message names this account as its source, read as the check of the outbound
+    /// message that defers it reads it.
+    fn is_sent_by(msg: &Message, addr: &AccountId) -> Result<bool> {
+        let Some(source) = msg.src_ref() else {
+            return Ok(false);
+        };
+        Ok(source.extract_std_address(true)?.1 == *addr)
+    }
+
     ///
     /// Performs a check on the difference between the old and new dispatch queues for one account.
     ///
@@ -3781,7 +3791,7 @@ impl ValidateQuery {
     /// @param old_val_extra The old value of the account dispatch queue.
     /// @param new_val_extra The new value of the account dispatch queue.
     ///
-    /// @returns reject or error, Ok(true) on success.
+    /// @returns reject or error
     ///
     fn check_account_dispatch_queue_update(
         base: &ValidateBase,
@@ -3789,11 +3799,15 @@ impl ValidateQuery {
         old_queue: AccountDispatchQueue,
         new_queue: AccountDispatchQueue,
         processed_account_dispatch_queues: &mut usize,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let mut expected_size = old_queue.len();
         let mut max_removed_lt = 0;
         let mut min_added_lt = u64::MAX;
-        old_queue.messages().scan_diff(&new_queue.messages(), |lt: u64, old_msg, new_msg| {
+        let messages = |queue: &AccountDispatchQueue| queue.messages().clone().inner();
+        messages(&old_queue).scan_diff(&messages(&new_queue), |mut key, old_msg, new_msg| {
+            let lt = u64::construct_from(&mut key)?;
+            let old_msg = old_msg.map(EnqueuedMsg::construct_from_full_slice).transpose()?;
+            let new_msg = new_msg.map(EnqueuedMsg::construct_from_full_slice).transpose()?;
             let (enq, old) = match (old_msg, new_msg) {
                 (Some(_), Some(_)) => {
                     reject_query!("invalid AccountDispatchQueue diff for account {addr:x}")
@@ -3830,6 +3844,13 @@ impl ValidateQuery {
                 )
             }
             let msg = env.read_message()?;
+            // Whether the block defers this message is known only after the queue was read. An
+            // entry that is used again for other accounts must not be followed until then.
+            if !old && !Self::is_sent_by(&msg, &addr)? {
+                reject_query!(
+                    "new message in AccountDispatchQueue for {addr:x} was not sent by this account"
+                )
+            }
             let created_lt = msg.created_lt().unwrap_or_default();
             if lt != created_lt {
                 reject_query!(
@@ -3884,7 +3905,7 @@ impl ValidateQuery {
         if !old_queue.is_empty() && max_removed_lt != 0 {
             *processed_account_dispatch_queues += 1;
         }
-        Ok(true)
+        Ok(())
     }
 
     ///
@@ -3902,18 +3923,17 @@ impl ValidateQuery {
         let prev = manager.prev().out_queue_extra();
         let next = manager.next().out_queue_extra();
         let mut processed_account_dispatch_queues = 0;
-        prev.dispatch_queue().scan_diff_with_default(
-            next.dispatch_queue(),
-            |addr, old_queue, new_queue| {
+        prev.dispatch_queue()
+            .check_changes(next.dispatch_queue(), |addr, old_queue, new_queue| {
                 Self::check_account_dispatch_queue_update(
                     &base,
-                    addr,
-                    old_queue,
-                    new_queue,
+                    addr.clone(),
+                    Self::present_dispatch_queue(&addr, old_queue, "old")?,
+                    Self::present_dispatch_queue(&addr, new_queue, "new")?,
                     &mut processed_account_dispatch_queues,
                 )
-            },
-        )?;
+            })
+            .map_err(|err| error!("invalid DispatchQueue dictionary in the new state: {err}"))?;
         let limit = base.limits.defer_out_queue_size_limit as usize;
         if post_cleanup_size
             .is_some_and(|size| Self::dispatch_progress_required(prev.out_queue_size, size, limit))
@@ -3937,6 +3957,22 @@ impl ValidateQuery {
             }
         }
         Ok(())
+    }
+
+    /// The dispatch queue of an account, empty if the state has none. A state that has one must
+    /// have messages in it and count them.
+    fn present_dispatch_queue(
+        addr: &AccountId,
+        queue: Option<(AccountDispatchQueue, u64)>,
+        state: &str,
+    ) -> Result<AccountDispatchQueue> {
+        let Some((queue, _)) = queue else {
+            return Ok(AccountDispatchQueue::default());
+        };
+        if queue.is_empty() || queue.messages().is_empty() {
+            reject_query!("invalid AccountDispatchQueue for {addr:x} in the {state} state")
+        }
+        Ok(queue)
     }
 
     fn dispatch_progress_required(old_size: usize, post_cleanup_size: usize, limit: usize) -> bool {
@@ -5743,70 +5779,45 @@ impl ValidateQuery {
         Ok(())
     }
 
-    // checks that all messages imported from our outbound queue into neighbor shards have been dequeued
-    // similar to Collator::out_msg_queue_cleanup()
-    // (but scans new outbound queue instead of the old)
-    // this operation could be long and must be called if outbound queue is short only
-    fn _check_delivered_dequeued(base: &ValidateBase, manager: &MsgQueueManager) -> Result<bool> {
-        log::debug!(
-            target: "validate_query",
-            "({}): scanning new outbound queue and checking delivery status of all messages",
-            base.next_block_descr
-        );
+    /// Checks that the first block after a merge dequeues every message of the two old queues
+    /// that a neighbor has already processed. Shards merge only while their queues are short, so
+    /// the whole old queue can be read.
+    fn check_delivered_dequeued(base: &ValidateBase, manager: &MsgQueueManager) -> Result<()> {
         for nb in manager.neighbors() {
             if !nb.is_disabled() && !nb.can_check_processed() {
-                reject_query!(
+                fail!(
                     "internal error: no info for checking processed messages from neighbor {}",
                     nb.block_id()
                 )
             }
         }
-        // TODO: warning may be too much messages
-        manager.next().out_queue().iterate_with_keys_and_aug(|msg_key, enq, lt| {
-            if lt >= base.info.start_lt() {
-                log::debug!(
-                    target: "validate_query",
-                    "({}): stop scanning new outbound queue",
-                    base.next_block_descr
-                );
-                return Ok(false);
-            }
-            let enq = MsgEnqueueStuff::from_enqueue(enq, lt)?;
-            if msg_key.hash != enq.message_hash() {
-                reject_query!(
-                    "cannot unpack EnqueuedMsg with key {msg_key:x} in the new OutMsgQueue"
-                )
-            }
+        manager.prev().out_queue().iterate_with_keys_and_aug(|key: OutMsgQueueKey, enq, lt| {
+            // Reading an entry also refuses one that was enqueued before its message was created, which the
+            // reference does not ask here. No accepted block can have put such an entry into the queue.
+            let enq = match MsgEnqueueStuff::from_enqueue(enq, lt) {
+                Ok(enq) if enq.is_entry_of(&key) && enq.lt() == lt => enq,
+                _ => reject_query!("cannot unpack EnqueuedMsg with key {key:x} in OutMsgQueue"),
+            };
             for nb in manager.neighbors() {
-                // could look up neighbor with shard containing enq.next_prefix more efficiently
-                // (instead of checking all neighbors)
-                if !nb.is_disabled() && nb.already_processed(&enq)? {
-                    // the message has been delivered but not removed from queue!
+                if nb.is_disabled() || !nb.already_processed(&enq)? {
+                    continue;
+                }
+                let record = base.out_msg_descr.get(&key.hash)?;
+                if !matches!(record, Some(OutMsg::Dequeue(_) | OutMsg::DequeueShort(_))) {
                     reject_query!(
-                        "({}): outbound queue not cleaned up completely (overfull block?): \
-                        outbound message with (lt,hash)=({lt},{:x}) enqueued_lt={} has \
-                        been already delivered and processed by neighbor {} but it has not been \
-                        dequeued in this block and it is still present in the new outbound queue",
-                        base.next_block_descr,
-                        msg_key.hash,
+                        "outbound queue not cleaned up completely after a merge: outbound message \
+                        with (lt,hash)=({lt},{:x}) enqueued_lt={} has been already delivered and \
+                        processed by neighbor {} but it has not been dequeued in this block",
+                        key.hash,
                         enq.enqueued_lt(),
                         nb.block_id()
-                    );
+                    )
                 }
-            }
-            if !base.shard().contains_full_prefix(enq.cur_prefix()) {
-                reject_query!(
-                    "({}): outbound queue not cleaned up completely (overfull block?): outbound \
-                    message with (lt,hash)=({lt},{:x}) enqueued_lt={} has been left from \
-                    split and should be removed in underload block",
-                    base.next_block_descr,
-                    msg_key.hash,
-                    enq.enqueued_lt()
-                )
+                break;
             }
             Ok(true)
         })?;
-        Ok(true)
+        Ok(())
     }
 
     // similar to Collator::make_account()
@@ -6880,6 +6891,7 @@ impl ValidateQuery {
         key: UInt256,
         old: Option<LibDescr>,
         new: Option<LibDescr>,
+        expected: &[LibPublisher],
         lib_publishers2: &mut Vec<LibPublisher>,
     ) -> Result<bool> {
         let new = match new {
@@ -6899,7 +6911,17 @@ impl ValidateQuery {
         let old = old.unwrap_or_default();
         old.publishers()
             .scan_diff(new.publishers(), |publisher: AccountId, _old, new| {
-                lib_publishers2.push((key.clone(), publisher, new.is_some()));
+                // A set of a few cells that are used again and again can name any number of
+                // publishers, so it is left at the first one that no transaction accounts for.
+                let change = (key.clone(), publisher, new.is_some());
+                if expected.binary_search(&change).is_err() {
+                    reject_query!(
+                        "account {:x} is added or removed as a publisher without a transaction \
+                        that does so",
+                        change.1
+                    )
+                }
+                lib_publishers2.push(change);
                 Ok(true)
             })
             .map_err(|err| {
@@ -6908,16 +6930,16 @@ impl ValidateQuery {
     }
 
     fn check_shard_libraries(base: &mut ValidateBase) -> Result<()> {
+        let mut lib_publishers = mem::take(&mut base.result.lib_publishers).collect::<Vec<_>>();
+        lib_publishers.sort();
         let mut lib_publishers2 = vec![];
         let old = base.prev_state()?.libraries().clone();
         let new = base.next_state()?.libraries().clone();
         old.scan_diff(&new, |key: UInt256, old, new| {
-            Self::check_one_library_update(key, old, new, &mut lib_publishers2)
+            Self::check_one_library_update(key, old, new, &lib_publishers, &mut lib_publishers2)
         })
         .map_err(|err| error!("invalid shard libraries dictionary in the new state : {}", err))?;
 
-        let mut lib_publishers = mem::take(&mut base.result.lib_publishers).collect::<Vec<_>>();
-        lib_publishers.sort();
         lib_publishers2.sort();
         if lib_publishers != lib_publishers2 {
             // TODO: better error message with by-element comparison?
@@ -7230,7 +7252,7 @@ impl ValidateQuery {
         seq_no: u32,
         old: Option<(KeyExtBlkRef, KeyMaxLt)>,
         new: Option<(KeyExtBlkRef, KeyMaxLt)>,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let new_val = if old.is_some() {
             if new.is_some() {
                 reject_query!(
@@ -7297,7 +7319,7 @@ impl ValidateQuery {
                 mc_data.mc_state_extra.after_key_block
             )
         }
-        Ok(true)
+        Ok(())
     }
 
     // somewhat similar to Collator::create_mc_state_extra()
@@ -7343,12 +7365,10 @@ impl ValidateQuery {
         // comment this temporary if long test
         base.prev_state_extra
             .prev_blocks
-            .scan_diff_with_aug(&base.next_state_extra.prev_blocks, |seq_no: u32, old, new| {
+            .check_changes(&base.next_state_extra.prev_blocks, |seq_no: u32, old, new| {
                 Self::check_one_prev_dict_update(base, mc_data, seq_no, old, new)
             })
-            .map_err(|err| {
-                error!("invalid previous block dictionary in the new state : {}", err)
-            })?;
+            .map_err(|err| error!("invalid previous block dictionary in the new state: {err}"))?;
         if let Some((seq_no, _)) = base.prev_state_extra.prev_blocks.get_max(false)? {
             if seq_no >= mc_data.state.state()?.seq_no() {
                 reject_query!(
@@ -7890,8 +7910,9 @@ impl ValidateQuery {
         Self::check_dispatch_queue_update(&base)?;
         Self::check_processed_upto(&base, &manager, &mc_data)?;
         Self::check_in_queue(&base, &manager)?;
-        // Excessive check: validity of message in queue is checked elsewhere
-        // Self::check_delivered_dequeued(&base, &manager)?;
+        if base.after_merge {
+            Self::check_delivered_dequeued(&base, &manager)?;
+        }
         Self::check_all_ticktock_processed(&base)?;
         Self::check_message_processing_order(&mut base)?;
         Self::check_burned_value_flow(&base)?;

@@ -10,6 +10,8 @@ macro_rules! error {
 }
 
 const MOST: usize = 3;
+/// The shard of the block, a part of its workchain.
+const OURS: (i32, u64) = (0, 1 << 62);
 type UInt256 = u64;
 
 /// A message, whether the records count it before and after the block, and whether the block brought it.
@@ -72,8 +74,9 @@ struct MsgQueueManager {
 impl MsgQueueManager {
     fn merge_out_queue_iter(
         &self,
-        _: &ShardIdent,
+        of: &ShardIdent,
     ) -> Result<impl Iterator<Item = Result<(Key, Message, u32)>> + '_> {
+        assert!((of.workchain_id, of.prefix) == OURS, "whose queues are read");
         Ok(self.queue.iter().take(self.waiting).map(|m| Ok((Key { hash: m.hash }, *m, 0))))
     }
 }
@@ -128,7 +131,7 @@ mod proofs {
         let base = ValidateBase {
             total_imported_msgs: AtomicU32::new(0),
             result: BlockResult { lt_hash: Claim(claim) },
-            shard: ShardIdent { workchain_id: 0, prefix: 1 << 63 },
+            shard: ShardIdent { workchain_id: OURS.0, prefix: OURS.1 },
         };
         let import = |is_one: bool| {
             let fee = Fee { fwd_fee: 0, transit_fee: 0 };

@@ -233,7 +233,8 @@ pub(super) async fn run(
             "failed restore cleared its beacon"
         );
         assert_eq!(package_inventory(root)?, before, "failed truncation changed archives");
-        let db = open_db(root).await?;
+        assert!(root.join("forced-truncation-fixture").is_file());
+        let db = InternalDb::inspect_refused_truncation(archive_db_config(root)).await?;
         for key in [LAST_APPLIED_MC_BLOCK, PSS_KEEPER_MC_BLOCK, ARCHIVES_GC_BLOCK] {
             assert_eq!(
                 db.load_full_node_state(key)?.as_deref(),
@@ -311,6 +312,7 @@ pub(super) async fn run(
         db.stop_states_db().await?;
         drop(db);
         tokio::time::timeout(Duration::from_secs(30), wait_for_db_release(physical)).await?;
+        assert!(root.join("node_db/ton_node.restoring").is_file());
         if lease_cut {
             lease_cache_loss::release_and_interrupt(root, &lease).await?;
             assert_eq!(
