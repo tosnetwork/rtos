@@ -944,6 +944,17 @@ pub(crate) mod tests {
             let revision = Self::file_revision(path);
             self.set_file_state(FileState { revision, must_reload: false }).unwrap();
         }
+
+        /// Runs `start` and lets others read the config but not change it, until
+        /// one waits to do so. It has then read all it reads before the change.
+        pub(crate) fn hold_until_a_writer_waits<T>(&self, start: impl FnOnce() -> T) -> T {
+            let _reading = self.state.read().unwrap();
+            let started = start();
+            while self.state.try_read().is_ok() {
+                std::thread::yield_now();
+            }
+            started
+        }
     }
 
     pub(crate) fn write(path: &str, cfg: &AppConfig) {
