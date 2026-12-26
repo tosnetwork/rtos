@@ -1818,11 +1818,14 @@ impl CollationController {
     }
 
     /// Restart a collation for `slot` after a genuine error (the C++ genuine-error
-    /// retry in `block-producer.cpp`). Re-captures the FSM available parent and
-    /// re-enters [`Self::execute_collation_attempt`] as a normal dispatch - so it
-    /// re-arms the per-slot deadline wake exactly like the initial attempt - but
-    /// with the lenient flags (no pending-generate clear, no progress-slot
-    /// assertion) since the caller has already re-gated the slot. `pinned_deadlines`
+    /// retry in `block-producer.cpp`). `parent` is the one of the failed attempt,
+    /// as in the C++ loop, whose `--slot; continue;` keeps `state` and `parent`:
+    /// the consensus state cannot name it while it is not notarized, and without a
+    /// parent the block would go on from the start of the session. Re-enters
+    /// [`Self::execute_collation_attempt`] as a normal dispatch - so it re-arms the
+    /// per-slot deadline wake exactly like the initial attempt - but with the
+    /// lenient flags (no pending-generate clear, no progress-slot assertion) since
+    /// the caller has already re-gated the slot. `pinned_deadlines`
     /// carries the ORIGINAL attempt's soft/hard cutoffs + budget anchor so the restart
     /// races the SAME window-end budget rather than a fresh window recomputed from the
     /// (now advanced) clock.
@@ -1830,6 +1833,7 @@ impl CollationController {
         &mut self,
         backend: &mut dyn CollationBackend,
         slot: SlotIndex,
+        parent: Option<CandidateParentInfo>,
         pinned_deadlines: Option<CollationDeadlineContext>,
     ) {
         instrument!();
@@ -1841,8 +1845,6 @@ impl CollationController {
             return;
         };
 
-        // Capture the parent at collation start (same as invoke_collation).
-        let parent = backend.get_available_parent(slot);
         self.execute_collation_attempt(
             backend,
             slot,
@@ -1984,24 +1986,18 @@ impl CollationController {
         let parent_before_split =
             self.resolve_parent_before_split_flag(backend, parent.as_ref(), &prev_block_ids);
 
-        if self.should_generate_empty_block(
-            slot,
-            new_seqno,
-            parent_before_split,
-            backend.finalized_head_before_split(),
-            backend.last_consensus_finalized_seqno(),
-            backend.last_mc_finalized_seqno(),
-        ) {
-            assert!(
-                !is_first_session_block,
-                "CollationController INVARIANT VIOLATION: invoke_collation \
-                should_generate_empty_block({}) returned true but no parent available. First \
-                block in epoch cannot be empty. finalized_head_seqno={:?}, \
-                last_mc_finalized_seqno={:?}",
+        // An empty candidate repeats the block of its parent, so without a parent the
+        // block is a normal one, whatever the policy says (C++ `is_first_block`).
+        if !is_first_session_block
+            && self.should_generate_empty_block(
+                slot,
                 new_seqno,
-                backend.finalized_head_seqno(),
-                backend.last_mc_finalized_seqno()
-            );
+                parent_before_split,
+                backend.finalized_head_before_split(),
+                backend.last_consensus_finalized_seqno(),
+                backend.last_mc_finalized_seqno(),
+            )
+        {
             let parent_block_id = prev_block_ids.first().cloned().expect(
                 "non-first Simplex collation attempt must have one resolved parent block id",
             );
@@ -3000,7 +2996,7 @@ impl CollationController {
                 Some(head) if head.window == current_window && head.slot >= slot => {
                     (head.slot + 1, Some(head.parent_info.clone()))
                 }
-                _ => (slot, locked_parent),
+                _ => (slot, locked_parent.clone()),
             };
             if let Some(parent) = parent {
                 if let Some(parent_block_id) = self.resolve_parent_block_id(&parent, backend) {
@@ -3061,7 +3057,7 @@ impl CollationController {
         // superseded by a later precollated slot, or already completed — is re-evaluated
         // when the delayed task fires; when it clears, the re-dispatch runs through
         // `restart_collation` (which re-arms a fresh per-slot wake) reusing the ORIGINAL
-        // `pinned_deadlines`. The restart is not capped at a fixed count: a further
+        // parent and `pinned_deadlines`. The restart is not capped at a fixed count: a further
         // genuine error reschedules another delayed restart, but every attempt shares the
         // same absolute window-end hard deadline, so the leader window bounds the total.
         self.queue().clone().post_delayed(restart_at, move |collation, backend| {
@@ -3123,7 +3119,7 @@ impl CollationController {
                 collation.session_id().to_hex_string(),
                 slot
             );
-            collation.restart_collation(backend, slot, pinned_deadlines);
+            collation.restart_collation(backend, slot, locked_parent, pinned_deadlines);
         });
     }
 
