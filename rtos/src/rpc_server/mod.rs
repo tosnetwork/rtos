@@ -26,6 +26,7 @@ use warp::{Filter, Reply};
 
 mod envelope;
 mod handlers;
+mod node_infos;
 mod production;
 mod serializers;
 mod token;
@@ -155,6 +156,7 @@ struct Ctx {
     /// wall-clock second at which this server first saw it.
     consensus_clock: Arc<std::sync::Mutex<ConsensusClock>>,
     block_production_served: bool,
+    node_infos_served: bool,
     readiness: Arc<tokio::sync::Mutex<Option<(tokio::time::Instant, HttpAnswer)>>>,
 }
 
@@ -184,6 +186,7 @@ impl Ctx {
             wallet_library,
             consensus_clock: Default::default(),
             block_production_served: false,
+            node_infos_served: false,
             readiness: Default::default(),
         }
     }
@@ -323,7 +326,9 @@ impl RpcRegistry {
         handlers::register(&mut builder);
         builder.add_ordered("getVersion", version::get);
         builder.add_ordered("getBlockProduction", production::get);
+        builder.add_ordered("getValidatorNodeInfos", node_infos::get);
         ctx.block_production_served = builder.json.contains_key("getBlockProduction");
+        ctx.node_infos_served = builder.json.contains_key("getValidatorNodeInfos");
         Self { json: Arc::new(builder.json), order: Arc::new(builder.order), ctx }
     }
 

@@ -6,6 +6,24 @@ For Helm chart changes, see [helm/ton-rust-node/CHANGELOG.md](helm/ton-rust-node
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 Versions follow the node release tags (e.g. `v0.1.2-mainnet`).
 
+## [Unreleased]
+
+### Added
+
+- Node build record: a validator tells the other nodes which build it runs, in a
+  small signed broadcast on the public masterchain overlay. Every node keeps the
+  latest record of each seat of the previous, current and next validator set and
+  answers them with the lite-server query `liteServer.getNodeBuildRecords` and
+  the JSON-RPC method `getValidatorNodeInfos`. The records are a display:
+  nothing in consensus, validation or synchronisation reads them
+
+### Changed
+
+- `getVersion` states `rpc_api` 2: the node serves `getBlockProduction` and
+  `getValidatorNodeInfos`
+- A broadcast that cannot be decoded is logged at most once a minute for each
+  overlay, with the number of those left out
+
 ## [v0.9.0] - 2026-06-19
 
 Image: `ghcr.io/rsquad/ton-rust-node/node:v0.9.0`
