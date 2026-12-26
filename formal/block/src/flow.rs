@@ -28,22 +28,36 @@ pub(super) trait AddSub {
     fn sub(&mut self, other: &Self) -> Result<bool>;
     fn add(&mut self, other: &Self) -> Result<bool>;
 }
+/// An amount of another currency. Unlike coins it goes below nothing when more is taken than there is, and says that
+/// this went well, so that the text of the node has to compare first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+pub(super) struct Amount(i128);
+impl AddSub for Amount {
+    fn add(&mut self, other: &Self) -> Result<bool> {
+        self.0 += other.0;
+        Ok(true)
+    }
+    fn sub(&mut self, other: &Self) -> Result<bool> {
+        self.0 -= other.0;
+        Ok(true)
+    }
+}
 /// The other currencies by their number: one, whichever it is, and one for all the rest. An entry can hold
 /// nothing, as in the dictionary of the node. What is done to them is the text of the node.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Extras([Option<Coins>; 2]);
+pub(super) struct Extras([Option<Amount>; 2]);
 impl Extras {
     fn is_empty(&self) -> bool {
         self.0 == [None, None]
     }
-    fn get(&self, key: &u32) -> Result<Option<Coins>> {
+    fn get(&self, key: &u32) -> Result<Option<Amount>> {
         Ok(self.0[*key as usize])
     }
-    fn set(&mut self, key: &u32, amount: &Coins) -> Result<()> {
+    fn set(&mut self, key: &u32, amount: &Amount) -> Result<()> {
         self.0[*key as usize] = Some(*amount);
         Ok(())
     }
-    fn iterate_with_keys(&self, mut p: impl FnMut(u32, Coins) -> Result<bool>) -> Result<bool> {
+    fn iterate_with_keys(&self, mut p: impl FnMut(u32, Amount) -> Result<bool>) -> Result<bool> {
         for key in 0..2 {
             if let Some(amount) = self.0[key as usize] {
                 if !p(key, amount)? {
@@ -53,7 +67,7 @@ impl Extras {
         }
         Ok(true)
     }
-    fn iterate(&self, mut p: impl FnMut(Coins) -> Result<bool>) -> Result<bool> {
+    fn iterate(&self, mut p: impl FnMut(Amount) -> Result<bool>) -> Result<bool> {
         self.iterate_with_keys(|_, amount| p(amount))
     }
 }
@@ -235,15 +249,18 @@ mod proofs {
     use super::*;
     use crate::{amount, rules};
 
+    fn other() -> Amount {
+        Amount(amount().0 as i128)
+    }
     /// As the cells may have it, also with entries of nothing.
     fn read() -> CurrencyCollection {
-        let entry = || kani::any::<bool>().then(amount);
+        let entry = || kani::any::<bool>().then(other);
         CurrencyCollection { coins: amount(), other: Extras([entry(), entry()]) }
     }
     /// Without an entry of nothing: the sums of the block, which the node checked before.
     fn money() -> CurrencyCollection {
         let entry = || {
-            let amount = amount();
+            let amount = other();
             (amount.0 > 0).then_some(amount)
         };
         CurrencyCollection { coins: amount(), other: Extras([entry(), entry()]) }
@@ -253,7 +270,8 @@ mod proofs {
     }
     /// The amount of each currency.
     fn each(c: &CurrencyCollection) -> [u128; 3] {
-        [c.coins.0, c.other.0[0].unwrap_or_default().0, c.other.0[1].unwrap_or_default().0]
+        let other = |i: usize| u128::try_from(c.other.0[i].unwrap_or_default().0);
+        [c.coins.0, other(0).unwrap_or(u128::MAX), other(1).unwrap_or(u128::MAX)]
     }
     fn nothing(c: &CurrencyCollection) -> bool {
         each(c) == [0; 3]

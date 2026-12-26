@@ -105,17 +105,19 @@ function; one that is missing or not unique fails the build. In each directory r
   The transaction fees, the old debt to the validators and what is to be minted are taken without an entry of nothing; the node
   checked the first two before.
   Amounts are below 2^116, and messages are of version 12 and later. The two records of discarded messages, which the node
-  refuses, are not run, and that a value holds no entry of nothing is asked by a model of that test.
+  refuses, are not run, and that a value holds no entry of nothing is asked by a model of that test. Two values are the
+  same if they have the same amounts; the node compares the cells of the other currencies.
 - `queue/`: which addresses a shard has, what the records of processed messages count and cover, how records are left
   out and updated, what becomes of a record when a shard is split or two are merged, what is asked of each message in the
   queue of a neighbour, and that the walk over the queues accepts a block exactly if it brought each message that the merger
   gives out and that newly counts, and no other. For up to three records and three messages. The merger is a model: that it
   gives out every message of each neighbour that is not disabled, that it does so in order, and that no two messages have one time and one hash
-  is taken over. Which records of a block count as imports is the text of the node, for the two kinds that do. The lists of records are
+  is taken over. When the last known block of a shard ended is any time, one for the shard of one place and one for all others:
+  how the node looks it up is not covered. Which records of a block count as imports is the text of the node, for the two kinds that do. The lists of records are
   proved over any relation of covering in which a record covers itself and all that is covered by one that it covers;
   that the rule for one record is such a relation is a theorem of the reference repository.
 
-From a clean commit `formal/check-state-controls.sh` with an empty directory plants forty-three errors one at a time; each must fail
+From a clean commit `formal/check-state-controls.sh` with an empty directory plants forty-eight errors one at a time; each must fail
 the named proof on the named assertion.
 
 ### Dispatch of a single internal send

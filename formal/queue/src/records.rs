@@ -37,12 +37,21 @@ struct ProcessedUptoStuff {
     seqno: u32,
     last_msg_lt: u64,
     last_msg_hash: UInt256,
-    /// When the last block ended that its masterchain block knows of the shard a message is in.
+    /// When the last block ended that its masterchain block knows of the shard with this place, and of the others.
+    place: AccountIdPrefixFull,
     end: u64,
+    elsewhere: u64,
 }
 impl ProcessedUptoStuff {
-    fn compute_shard_end_lt(&self, _: &AccountIdPrefixFull) -> Result<u64> {
-        Ok(self.end)
+    fn end_at(&self, place: &AccountIdPrefixFull) -> u64 {
+        if *place == self.place {
+            self.end
+        } else {
+            self.elsewhere
+        }
+    }
+    fn compute_shard_end_lt(&self, place: &AccountIdPrefixFull) -> Result<u64> {
+        Ok(self.end_at(place))
     }
 }
 #[derive(Clone)]
@@ -64,15 +73,18 @@ mod proofs {
 
     const MOST: usize = 3;
 
+    fn place() -> AccountIdPrefixFull {
+        AccountIdPrefixFull { workchain_id: kani::any(), prefix: kani::any() }
+    }
     fn message() -> MsgEnqueueStuff {
-        let place = || AccountIdPrefixFull { workchain_id: kani::any(), prefix: kani::any() };
         let (now, next) = (place(), place());
         MsgEnqueueStuff { now, next, time: kani::any(), hash: kani::any(), queued: kani::any() }
     }
     fn record() -> ProcessedUptoStuff {
-        let (shard, seqno, end) = (kani::any(), kani::any(), kani::any());
+        let (shard, seqno) = (kani::any(), kani::any());
         let (last_msg_lt, last_msg_hash) = (kani::any(), kani::any());
-        ProcessedUptoStuff { shard, seqno, last_msg_lt, last_msg_hash, end }
+        let (place, end, elsewhere) = (place(), kani::any(), kani::any());
+        ProcessedUptoStuff { shard, seqno, last_msg_lt, last_msg_hash, place, end, elsewhere }
     }
     fn records(count: usize) -> OutMsgQueueInfoStuff {
         let owner = ShardIdent { workchain_id: kani::any(), prefix: kani::any() };
@@ -100,7 +112,8 @@ mod proofs {
         let next = ShardIdent::contains(r.shard, m.next.prefix).into();
         let now = ShardIdent::contains(r.shard, m.now.prefix).into();
         let near = (m.now.workchain_id == m.next.workchain_id).into();
-        rules::counts(up_to(m.time, m.hash, r), next, near, now, m.queued.into(), r.end.into()) == 1
+        let end = r.end_at(&m.now);
+        rules::counts(up_to(m.time, m.hash, r), next, near, now, m.queued.into(), end.into()) == 1
     }
 
     #[kani::proof]
