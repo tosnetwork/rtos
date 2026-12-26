@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Measure whether a Rust validator with slow storage casts its votes in time.
 
-`run` starts a fresh isolated four-member network, one or more members in
-Rust, and delays the storage of the last member's node database.
+`run` starts a fresh isolated four-member network and delays the storage of the
+last member's node database. That member is a Rust node, or a native one when
+the network has no Rust member; a native one needs a `disk` scope.
 The scopes `all` and `state` need a node built with the `slow-sync-injection`
 test feature. The scopes `disk` and `disk-every` slow down every file, directory
 and database of any node binary, through the preloaded library `slow_disk.c`,
@@ -13,7 +14,9 @@ the measured window, then off for a recovery window.
 the same host. For each chain it reports, over the slots whose finalize
 certificate the slow member saw inside the measured window:
 
-- how many finalize votes the slow member cast before that certificate;
+- how many finalize votes the slow member cast before that certificate; of a
+  native slow member, how many of its own certificates hold its own vote, which
+  it adds only when the vote is durable and is sent;
 - how many native certificates carry the slow member's signature;
 - the time from the certificate to the block's acceptance on the slow member;
 - how many masterchain blocks the slow member is behind the best other member.
@@ -123,7 +126,7 @@ def disk_syncs(path, begin, end):
         stamp, _thread, waited, name = line.split(" ", 3)
         if not begin <= int(stamp) / 1e6 <= end:
             continue
-        name = re.sub(r"[0-9A-Fa-f]{16,}|\d+", "#", name.split("/rust-", 1)[-1])
+        name = re.sub(r"[0-9A-Fa-f]{16,}|\d+", "#", re.split(r"/(?:rust-|node)", name, maxsplit=1)[-1])
         counts.setdefault(name, [0, 0])[waited == "0"] += 1
     return {
         name: {"delayed": delayed, "free": free}
@@ -153,6 +156,12 @@ async def run(args, root):
     profile = json.loads(args.genesis_profile.read_text())
     suites = profile["validator_consensus_algorithms"]
     native_count = MEMBERS - args.rust_count
+    manifest = snapshot / "manifest.json"
+    native_revision = (
+        json.loads(manifest.read_text())["cpp_source_commit"]
+        if manifest.exists()
+        else profile["cpp_revision"]
+    )
     slow = MEMBERS - 1
     used = set()
     rust_nodes, native_nodes, endpoints = [], [], []
@@ -196,13 +205,23 @@ async def run(args, root):
         if root_hash != profile["expected_zerostate"]["root_hash"]:
             raise RuntimeError("Generated Genesis differs from the frozen identity")
         await dht.run(StartOptions(threads=1, verbosity=3))
-        for node in members[:native_count]:
+        delay_file = root / "slow-sync-ms"
+        delay_file.write_text("0")
+        slow_env = {"RTOS_SLOW_SYNC_FILE": str(delay_file)}
+        if args.scope in DISK_SCOPES:
+            slow_env = {
+                "LD_PRELOAD": str(build_slow_disk(root)),
+                "RTOS_SLOW_DISK_CONTROL": str(delay_file),
+                "RTOS_SLOW_DISK_TRACE": str(root / "slow-disk.trace"),
+            }
+        for i, node in enumerate(members[:native_count]):
             address = f"127.0.0.1:{mm.reserve_port(mm.socket.SOCK_STREAM, used)}"
             await node.run(
                 StartOptions(
                     threads=2,
                     verbosity=3,
                     args=["--json-rpc-address", address, "--skip-key-sync"],
+                    env=slow_env if i == slow else {},
                 )
             )
             native_nodes.append(node)
@@ -217,15 +236,6 @@ async def run(args, root):
                 validator=network.zerostate.as_validator_config(),
             ),
         )
-        delay_file = root / "slow-sync-ms"
-        delay_file.write_text("0")
-        slow_env = {"RTOS_SLOW_SYNC_FILE": str(delay_file)}
-        if args.scope in DISK_SCOPES:
-            slow_env = {
-                "LD_PRELOAD": str(build_slow_disk(root)),
-                "RTOS_SLOW_DISK_CONTROL": str(delay_file),
-                "RTOS_SLOW_DISK_TRACE": str(root / "slow-disk.trace"),
-            }
         samples = []
         window = {}
         try:
@@ -272,7 +282,7 @@ async def run(args, root):
                     "delay_scope": args.scope,
                     "latency_ms": args.latency_ms,
                     "rust_revision": args.rust_revision,
-                    "native_revision": profile["cpp_revision"],
+                    "native_revision": native_revision,
                     "slow_member": slow,
                     "native_logs": [str(node.log_path) for node in native_nodes],
                     "native_session_logs": [str(n.session_log_path) for n in native_nodes],
@@ -302,6 +312,8 @@ def read_events(path):
         if not line.startswith("{"):
             continue
         record = json.loads(line)
+        if "events" not in record:
+            continue
         rows = sessions.setdefault(record["id"], [])
         for item in record["events"]:
             rows.append((float(item["ts"]), item["event"]))
@@ -311,14 +323,25 @@ def read_events(path):
 def analyze(root):
     record = json.loads((root / "run.json").read_text())
     slow = record["slow_member"]
-    directory = root / f"rust-{slow}"
-    log = ANSI.sub("", (directory / "node.log").read_text(errors="replace"))
+    # A finished run may have been moved.
+    moved = lambda path: root / "network" / path.rpartition("/network/")[2]
+    native_slow = slow < len(record["native_logs"])
+    if native_slow:
+        log = ""
+        session_log = moved(record["native_session_logs"][slow])
+    else:
+        directory = root / f"rust-{slow}"
+        log = ANSI.sub("", (directory / "node.log").read_text(errors="replace"))
+        session_log = directory / "session-logs"
     begin, end = record["window"]["measure"]
     syncs = [unix(s) for s in SYNC.findall(log)]
-    native = {}
-    for path in record["native_logs"]:
-        text = ANSI.sub("", Path(path).read_text(errors="replace"))
+    native, own = {}, {}
+    for i, path in enumerate(record["native_logs"]):
+        text = ANSI.sub("", moved(path).read_text(errors="replace"))
         for stamp, chain, cc, slot, _hash, bitmap in NATIVE_CERTIFICATE.findall(text):
+            if i == slow:
+                own.setdefault((int(chain), int(cc)), {})[int(slot)] = (unix(stamp), bitmap)
+                continue
             native.setdefault((int(chain), int(cc), int(slot)), []).append(
                 (unix(stamp), bitmap)
             )
@@ -339,7 +362,7 @@ def analyze(root):
     sent = {}
     for stamp, session in SENT.findall(log):
         sent.setdefault(session, []).append(unix(stamp))
-    for session, rows in read_events(directory / "session-logs").items():
+    for session, rows in read_events(session_log).items():
         identity = next(e for _, e in rows if e["@type"] == "consensus.stats.id")
         chain, cc = identity["workchain"], identity["cc_seqno"]
         session = base64.b64decode(session).hex()
@@ -367,6 +390,9 @@ def analyze(root):
             stamp for stamp, event in rows if event["@type"].endswith("stats.voted")
         )
         rows = []
+        own_certificates = own.get((chain, cc), {})
+        if native_slow:
+            certificates[session] = {slot: at for slot, (at, _) in own_certificates.items()}
         for slot, certified in sorted(certificates.get(session, {}).items()):
             seen = times.get(slot, {})
             if not begin <= certified <= end or blocks.get(seen.get("block"), slot) != slot:
@@ -381,6 +407,11 @@ def analyze(root):
                 limit = requests[after] if after < len(requests) else float("inf")
                 if index < len(stamps) and stamps[index] <= limit + 1e-4:
                     row["sent"] = stamps[index]
+            row["in_time"] = (
+                own_certificates[slot][1][position] == "V"
+                if native_slow
+                else row.get("sent") is not None and row["sent"] < certified
+            )
             row["native"] = native.get((chain, cc, slot), [])
             rows.append(row)
         gap = lambda a, b, rows=rows: [r[b] - r[a] for r in rows if r.get(a) and r.get(b)]
@@ -389,14 +420,16 @@ def analyze(root):
             {
                 "session": session[:8],
                 "votes_before_certificate": share(
-                    sum(r.get("sent") is not None and r["sent"] < r["certificate"] for r in rows),
+                    sum(r["in_time"] for r in rows),
                     len(rows),
                 ),
-                "votes_never_cast": sum(r.get("sent") is None for r in rows),
+                "votes_never_cast": sum(
+                    r.get("voted.finalizeVote" if native_slow else "sent") is None for r in rows
+                ),
                 "missed_at_seconds": [
                     round(r["certificate"] - begin, 1)
                     for r in rows
-                    if r.get("sent") is None or r["sent"] >= r["certificate"]
+                    if not r["in_time"]
                 ],
                 "native_certificates_with_slow_signature": share(
                     sum(any(b[position] == "V" for _, b in r["native"]) for r in certified),
@@ -439,9 +472,9 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("run")
     start.add_argument("--snapshot", type=Path, required=True)
-    start.add_argument("--rust-node", type=Path, required=True)
-    start.add_argument("--validator-preparer", type=Path, required=True)
-    start.add_argument("--rust-revision", required=True)
+    start.add_argument("--rust-node", type=Path)
+    start.add_argument("--validator-preparer", type=Path)
+    start.add_argument("--rust-revision")
     start.add_argument("--output", type=Path, required=True)
     start.add_argument("--delay-ms", type=int, required=True)
     start.add_argument(
@@ -461,7 +494,7 @@ def main():
         help="one-way network delay between all members; without it a vote races a "
         "certificate that needs no network time at all",
     )
-    start.add_argument("--rust-count", type=int, choices=range(1, 5), default=1)
+    start.add_argument("--rust-count", type=int, choices=range(5), default=1)
     start.add_argument("--seconds", type=float, default=65)
     start.add_argument("--recovery-seconds", type=float, default=30)
     start.add_argument("--start-height", type=int, default=5)
@@ -481,9 +514,17 @@ def main():
     # The shared preparation step opens the light-client port on request only.
     args.verify_workchain = args.verify_certificates = False
     args.state_ttl = None
-    for name in ("snapshot", "rust_node", "validator_preparer", "genesis_profile", "output"):
+    names = ["snapshot", "genesis_profile", "output"]
+    if args.rust_count:
+        names += ["rust_node", "validator_preparer"]
+        if not (args.rust_node and args.validator_preparer and args.rust_revision):
+            parser.error("Rust members need --rust-node, --validator-preparer and --rust-revision")
+    elif args.scope not in DISK_SCOPES:
+        parser.error("A native slow member needs --scope disk or disk-every")
+    for name in names:
         setattr(args, name, getattr(args, name).resolve())
-    require_rust_revision(args.rust_node, args.rust_revision)
+    if args.rust_count:
+        require_rust_revision(args.rust_node, args.rust_revision)
     args.output.mkdir(parents=True)
     if args.latency_ms:
         add_latency(args.latency_ms)
