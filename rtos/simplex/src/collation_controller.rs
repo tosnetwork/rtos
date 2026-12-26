@@ -78,9 +78,11 @@
 //! - `create_pending_collation_request(slot, parent, min_gen_time) ->
 //!   (u32, Arc<AsyncRequestImpl>)` — allocate a new precollation
 //!   request and register it under `slot`.
-//! - `update_collation_pacing()` — advance `earliest_collation_time`
-//!   by `target_rate` from the held description clock; mirrors C++
-//!   `block-producer.cpp target_time += target_rate_ms`.
+//! - `update_collation_pacing(slot)` — move `earliest_collation_time` to the
+//!   collation start of the slot after `slot`.
+//! - `SlotSchedule` — start of each slot in the window. No candidate, empty or
+//!   not, is published before its slot starts; an outcome that is ready earlier
+//!   stays with its request until then (C++ `coro_sleep(slot_start)`).
 //! - The collation pipeline proper — `check_collation`, `invoke_collation` /
 //!   `restart_collation`, `execute_collation_attempt`,
 //!   `dispatch_collation_request`, `on_collation_complete` /
@@ -437,10 +439,39 @@ pub(crate) struct RealCollationState {
     /// this stored copy is bookkeeping only asserted by the unit tests.
     #[allow(dead_code)]
     next_slot_deadline: SystemTime,
+    /// The collator has answered, but the slot the answer belongs to has not
+    /// started. The C++ loop would not have looked at `block_generation` yet, so
+    /// the collation still counts as active; only its slot is no longer overrun.
+    outcome_held: bool,
     /// Absolute soft/hard cutoffs and budget anchor handed to the collator. Read on a
     /// genuine-error failure so the restart can reuse the SAME budget instead of
     /// recomputing it from the (now advanced) clock.
     deadlines: CollationDeadlineContext,
+}
+
+/// Start times of the slots of one leader window (C++ `slot_start` in
+/// `generate_candidates()`).
+///
+/// A slot starts `target_rate` after the slot before it, however long its
+/// collation took, so a late candidate does not delay the slots after it. Only
+/// waiting for a candidate that may not be replaced by an empty one moves the
+/// start of a slot.
+///
+/// Differences from that loop:
+/// - The schedule uses the wall clock, the C++ one a monotonic clock. A clock step
+///   within a window moves its remaining slots.
+/// - This node can start in the middle of a window, at the slot consensus has
+///   reached. C++ gives up a window it had already begun before a restart.
+/// - The hard limit of a collation is the end of the window, not `slot_start`
+///   plus 60 s (see [`collation_deadlines`]).
+/// - An error for a slot that consensus has already passed is dropped. C++ still
+///   publishes an empty candidate for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SlotSchedule {
+    pub(crate) window: WindowIndex,
+    /// The slot whose candidate is published next.
+    pub(crate) slot: SlotIndex,
+    pub(crate) slot_start: SystemTime,
 }
 
 /// Session-owned reads a deferred collation re-entry needs but cannot reach
@@ -747,11 +778,16 @@ pub(crate) struct CollationController {
     /// preferred slot is already in flight.
     precollated_blocks_max_slot: Option<SlotIndex>,
     /// Earliest wall-clock time when the next collation start is allowed.
-    /// Set to `now + target_rate` when a collation is initiated (or a
-    /// precollated block is consumed). Checked at the top of
+    /// Set to the collation start of the next slot when a collation is initiated
+    /// (or a precollated block is consumed). Checked at the top of
     /// `check_collation`. C++ parity: `block-producer.cpp
-    /// coro_sleep(target_time)`.
+    /// coro_sleep(slot_start - start_collate_before)`.
     earliest_collation_time: Option<SystemTime>,
+    /// Slot starts of the leader window this node produces in.
+    slot_schedule: Option<SlotSchedule>,
+    /// Slot and request id of the empty candidate that last had to wait for its
+    /// slot. It still waits while that request owns the slot.
+    waiting_empty: Option<(SlotIndex, u32)>,
     /// Window-local chain head for candidate chaining across slots in the
     /// same leader window. C++ parity: `block-producer.cpp` carries
     /// mutable `parent` and `state` across slots within a single leader
@@ -839,6 +875,8 @@ impl CollationController {
             precollated_blocks_next_request_id: 0,
             precollated_blocks_max_slot: None,
             earliest_collation_time: None,
+            slot_schedule: None,
+            waiting_empty: None,
             local_chain_head: None,
             last_generated_slot: None,
             generated_parent_cache: HashMap::new(),
@@ -1014,26 +1052,126 @@ impl CollationController {
         self.earliest_collation_time
     }
 
-    /// Set the earliest-collation-time gate (set to `Some(now + rate)`
-    /// after every collation start; tests also call this with arbitrary
+    /// Set the earliest-collation-time gate (moved to the next slot's collation
+    /// start after every collation start; tests also call this with arbitrary
     /// values to exercise pacing).
     pub(crate) fn set_earliest_collation_time(&mut self, time: Option<SystemTime>) {
         self.earliest_collation_time = time;
     }
 
-    // ----- local_chain_head -----
-
-    /// Advance `earliest_collation_time` by `target_rate` from the current
-    /// session time.
+    /// Allow the next collation start when the slot after `slot` may begin
+    /// collating.
     ///
-    /// Called after every collation start (invoke, retry, precollated
-    /// hit, empty-block short-circuit) to pace the next one. C++ parity:
-    /// `block-producer.cpp target_time += target_rate_ms`. Time is read from
-    /// the held [`SessionDescription`] via [`Self::now`] (the same clock
-    /// `SessionProcessor` would pass in), so callers need not thread it.
-    pub(crate) fn update_collation_pacing(&mut self) {
+    /// Called after every collation start (invoke, retry, precollated hit,
+    /// empty-block short-circuit). Derived from the slot start rather than from
+    /// the clock, so a late wake does not add up over the window. Without a
+    /// schedule for the window it is `target_rate` from now.
+    pub(crate) fn update_collation_pacing(&mut self, slot: SlotIndex) {
         let target_rate = self.description.opts().target_rate;
-        self.set_earliest_collation_time(Some(self.now() + target_rate));
+        let next = match self.slot_start(slot) {
+            Some(start) => start
+                .checked_add(target_rate)
+                .and_then(|next| next.checked_sub(self.start_collate_before()))
+                .unwrap_or(start),
+            None => self.now() + target_rate,
+        };
+        self.set_earliest_collation_time(Some(next));
+    }
+
+    /// How long before the slot start its collation begins: `target_rate` for
+    /// shardchains, not at all for the masterchain.
+    fn start_collate_before(&self) -> Duration {
+        if self.description.get_shard().is_masterchain() {
+            Duration::ZERO
+        } else {
+            self.description.opts().target_rate
+        }
+    }
+
+    /// Start of `slot`, or `None` while nothing was scheduled in its window.
+    ///
+    /// Consensus can skip a slot before its candidate was made, so `slot` may be
+    /// further on than the scheduled one; the slots between keep their places.
+    pub(crate) fn slot_start(&self, slot: SlotIndex) -> Option<SystemTime> {
+        let schedule =
+            self.slot_schedule.filter(|s| s.window == self.description.get_window_idx(slot))?;
+        let target_rate = self.description.opts().target_rate;
+        if slot >= schedule.slot {
+            schedule
+                .slot_start
+                .checked_add(target_rate.saturating_mul(slot.0.saturating_sub(schedule.slot.0)))
+        } else {
+            schedule
+                .slot_start
+                .checked_sub(target_rate.saturating_mul(schedule.slot.0.saturating_sub(slot.0)))
+        }
+    }
+
+    /// Fix the start of `slot` when it is the first one this node produces in its
+    /// leader window. Later slots follow from it.
+    fn open_slot_schedule(&mut self, slot: SlotIndex, slot_start: SystemTime) {
+        let window = self.description.get_window_idx(slot);
+        if self.slot_schedule.is_none_or(|s| s.window != window) {
+            self.slot_schedule = Some(SlotSchedule { window, slot, slot_start });
+        }
+    }
+
+    /// A candidate for `slot` was published: the next slot starts one
+    /// `target_rate` after this one did (C++ `slot_start += target_rate_`).
+    fn advance_slot_schedule(&mut self, slot: SlotIndex) {
+        let start = self.slot_start(slot).unwrap_or_else(|| self.now());
+        self.slot_schedule = Some(SlotSchedule {
+            window: self.description.get_window_idx(slot),
+            slot: slot + 1,
+            slot_start: start.checked_add(self.description.opts().target_rate).unwrap_or(start),
+        });
+    }
+
+    /// `slot` got neither a block nor an empty candidate and is tried again: it
+    /// starts no earlier than `not_before` (C++ `slot_start = max(slot_start,
+    /// now())`). The slots after it move with it.
+    fn postpone_slot_start(&mut self, slot: SlotIndex, not_before: SystemTime) {
+        if self.slot_schedule.is_some_and(|s| s.window != self.description.get_window_idx(slot)) {
+            return;
+        }
+        let start = self.slot_start(slot).map_or(not_before, |start| start.max(not_before));
+        self.slot_schedule = Some(SlotSchedule {
+            window: self.description.get_window_idx(slot),
+            slot,
+            slot_start: start,
+        });
+    }
+
+    /// The slot a candidate collated for `slot` is published in: `slot` itself, or
+    /// the one after the last candidate this node already published in the window.
+    fn publication_slot(&self, slot: SlotIndex) -> SlotIndex {
+        let window = self.description.get_window_idx(slot);
+        match self.local_chain_head() {
+            Some(head) if head.window == window && head.slot >= slot => head.slot + 1,
+            _ => slot,
+        }
+    }
+
+    /// When the outcome of the collation dispatched for `slot` may be used, if
+    /// that is still ahead. An outcome of a superseded window is not kept.
+    fn outcome_due_at(
+        &self,
+        backend: &dyn CollationBackend,
+        slot: SlotIndex,
+    ) -> Option<SystemTime> {
+        if self.description.get_window_idx(slot) != backend.current_leader_window_idx() {
+            return None;
+        }
+        self.slot_start(self.publication_slot(slot)).filter(|start| *start > self.now())
+    }
+
+    /// Mark the outcome of `request_id`, dispatched for `slot`, as answered but not
+    /// yet due.
+    fn mark_outcome_held(&mut self, slot: SlotIndex, request_id: u32) {
+        match self.block_generation_active.as_mut() {
+            Some(active) if active.request_id == request_id => active.outcome_held = true,
+            _ => self.waiting_empty = Some((slot, request_id)),
+        }
     }
 }
 
@@ -1488,6 +1626,13 @@ impl CollationController {
         // single-in-flight guard would decline every real collation in the new window.
         self.clear_stale_block_generation(backend);
 
+        // The pacing of a superseded window does not hold back the next one: its
+        // first slot starts relative to its parent.
+        if self.slot_schedule.is_some_and(|s| s.window != backend.current_leader_window_idx()) {
+            self.slot_schedule = None;
+            self.set_earliest_collation_time(None);
+        }
+
         // Don't collate faster than target_rate (block-producer.cpp
         // coro_sleep(target_time)).
         if let Some(earliest) = self.earliest_collation_time() {
@@ -1612,12 +1757,19 @@ impl CollationController {
             return;
         }
 
+        let precollated_result = self.precollated(current_slot).and_then(|pb| pb.result.clone());
+        if precollated_result.is_some() {
+            if let Some(due) = self.outcome_due_at(backend, current_slot) {
+                backend.request_wake_at(due);
+                return;
+            }
+        }
+
         // Mark pending_generate for this slot.
         backend.set_pending_generate(current_slot, true);
 
         // Check for a precollated block first.
         self.telemetry.collates_precollated_counter.total_increment();
-        let precollated_result = self.precollated(current_slot).and_then(|pb| pb.result.clone());
 
         if let Some(result) = precollated_result {
             log::trace!(
@@ -1631,7 +1783,7 @@ impl CollationController {
 
             // C++ parity: future slots may be precollated as normal or empty blocks.
             self.generated_block(backend, current_slot, result);
-            self.update_collation_pacing();
+            self.update_collation_pacing(current_slot);
 
             // Precollate the next block.
             self.precollate_block(backend, current_slot + 1);
@@ -1760,37 +1912,82 @@ impl CollationController {
             return;
         }
 
+        // An empty candidate for an earlier slot is waiting for its slot to start.
+        // It becomes the parent of this one, so this one cannot begin yet; its
+        // publication continues with the next slot.
+        if let Some((waiting_slot, _)) = self
+            .waiting_empty
+            .filter(|(s, request_id)| *s < slot && self.owns_collation_request(*s, *request_id))
+        {
+            log::trace!(
+                "Session {} invoke_collation: declining slot {} - the candidate for slot {} is \
+                not published yet",
+                &self.session_id().to_hex_string()[..8],
+                slot,
+                waiting_slot,
+            );
+            if clear_pending_generate_on_not_ready {
+                backend.set_pending_generate(slot, false);
+            }
+            return;
+        }
+
+        // A restarted collation belongs to the next free slot, which fillers may
+        // have moved past `slot`. Nothing is left to do once they used up the window,
+        // or when that slot has a candidate from before a restart.
+        let publication_slot = self.publication_slot(slot);
+        if self.description.get_window_idx(publication_slot)
+            != self.description.get_window_idx(slot)
+            || backend.is_generated(publication_slot)
+        {
+            if clear_pending_generate_on_not_ready {
+                backend.set_pending_generate(slot, false);
+            }
+            return;
+        }
+
         let session_start_prev_blocks = backend.session_start_prev_blocks();
-        let prepared =
-            match self.prepare_collation(parent.as_ref(), backend, &session_start_prev_blocks) {
-                CollationPreparation::Ready(prepared) => prepared,
-                CollationPreparation::Deferred(slot_start_time) => {
+        if self
+            .resolve_collation_prev_block_ids(parent.as_ref(), backend, &session_start_prev_blocks)
+            .is_some()
+        {
+            let timing = self.compute_collation_timing(publication_slot, parent.as_ref(), backend);
+            self.open_slot_schedule(publication_slot, timing.min_gen_time);
+        }
+        let prepared = match self.prepare_collation(
+            publication_slot,
+            parent.as_ref(),
+            backend,
+            &session_start_prev_blocks,
+        ) {
+            CollationPreparation::Ready(prepared) => prepared,
+            CollationPreparation::Deferred(slot_start_time) => {
+                log::trace!(
+                    "Session {} invoke_collation: deferring slot {} until {:?}",
+                    self.session_id().to_hex_string(),
+                    slot,
+                    slot_start_time
+                );
+                if clear_pending_generate_on_not_ready {
+                    backend.set_pending_generate(slot, false);
+                }
+                backend.request_wake_at(slot_start_time);
+                return;
+            }
+            CollationPreparation::WaitingForParent => {
+                if let Some(parent_info) = parent.as_ref() {
                     log::trace!(
-                        "Session {} invoke_collation: deferring slot {} until {:?}",
-                        self.session_id().to_hex_string(),
-                        slot,
-                        slot_start_time
-                    );
-                    if clear_pending_generate_on_not_ready {
-                        backend.set_pending_generate(slot, false);
-                    }
-                    backend.request_wake_at(slot_start_time);
-                    return;
-                }
-                CollationPreparation::WaitingForParent => {
-                    if let Some(parent_info) = parent.as_ref() {
-                        log::trace!(
-                            "Session {} invoke_collation: waiting for resolved parent BlockIdExt \
+                        "Session {} invoke_collation: waiting for resolved parent BlockIdExt \
                             for slot {slot} (parent={parent_info})",
-                            self.session_id().to_hex_string(),
-                        );
-                    }
-                    if clear_pending_generate_on_not_ready {
-                        backend.set_pending_generate(slot, false);
-                    }
-                    return;
+                        self.session_id().to_hex_string(),
+                    );
                 }
-            };
+                if clear_pending_generate_on_not_ready {
+                    backend.set_pending_generate(slot, false);
+                }
+                return;
+            }
+        };
 
         let prev_block_ids = prepared.prev_block_ids.clone();
         let timing = prepared.timing;
@@ -1829,10 +2026,33 @@ impl CollationController {
                 backend.finalized_head_seqno(),
                 backend.last_mc_finalized_seqno()
             );
+            // Empty fillers may already hold `slot`. A second candidate there would
+            // equivocate, so this one follows the last filler, like the empty that
+            // replaces a failed collation.
+            let (empty_parent, parent_block_id) = match self.local_chain_head() {
+                Some(head) if publication_slot > slot => {
+                    let head_parent = head.parent_info.clone();
+                    let Some(block_id) = self.resolve_parent_block_id(&head_parent, backend) else {
+                        log::warn!(
+                            "Session {} invoke_collation: block of the last filler {} is not \
+                            resolved, no empty candidate for slot {}",
+                            self.session_id().to_hex_string(),
+                            head_parent,
+                            publication_slot,
+                        );
+                        if clear_pending_generate_on_not_ready {
+                            backend.set_pending_generate(slot, false);
+                        }
+                        return;
+                    };
+                    (Some(head_parent), block_id)
+                }
+                _ => (parent, parent_block_id),
+            };
             self.finish_empty_collation_attempt(
                 backend,
-                slot,
-                parent,
+                publication_slot,
+                empty_parent,
                 timing.min_gen_time,
                 parent_block_id,
             );
@@ -1904,13 +2124,19 @@ impl CollationController {
         // collator's percentage sub-budgets span the real intake window instead of
         // collapsing to zero on shardchains where the soft cutoff equals the slot start.
         let deadlines = pinned_deadlines.unwrap_or_else(|| {
-            let (soft_deadline, hard_deadline) = collation_deadlines(
-                slot,
-                timing.min_gen_time,
-                self.description.opts().target_rate,
-                self.description.opts().slots_per_leader_window,
-                self.description.get_shard().is_masterchain(),
-            );
+            let deadlines_from = |slot_start| {
+                collation_deadlines(
+                    slot,
+                    slot_start,
+                    self.description.opts().target_rate,
+                    self.description.opts().slots_per_leader_window,
+                    self.description.get_shard().is_masterchain(),
+                )
+            };
+            let (soft_deadline, _) = deadlines_from(timing.min_gen_time);
+            // A schedule that fell behind the clock must not leave a collation that
+            // is over before it begins.
+            let (_, hard_deadline) = deadlines_from(timing.min_gen_time.max(timing.dispatch_time));
             CollationDeadlineContext {
                 soft_deadline,
                 hard_deadline,
@@ -1940,6 +2166,7 @@ impl CollationController {
             slot_dispatched: slot,
             request_id,
             next_slot_deadline,
+            outcome_held: false,
             deadlines,
         });
 
@@ -1949,11 +2176,11 @@ impl CollationController {
         // restart_collation and so gets its own fresh wake. The wake re-arms itself
         // for the next loop slot while the same real collation stays in flight,
         // publishing a state-preserving empty filler on each elapsed slot.
-        self.arm_slot_deadline_wake(slot, request_id, next_slot_deadline);
+        self.arm_slot_deadline_wake(self.publication_slot(slot), request_id, next_slot_deadline);
 
         self.telemetry.precollation_requests_counter.increment(1);
         let now = self.now();
-        self.update_collation_pacing();
+        self.update_collation_pacing(slot);
         self.telemetry.collates_expire_counter.total_increment();
 
         log::info!(
@@ -2108,6 +2335,12 @@ impl CollationController {
             _ => return,
         };
 
+        // The collator answered in time; the answer is taken as soon as its slot
+        // starts, which this late wake has reached as well.
+        if self.block_generation_active.as_ref().is_some_and(|active| active.outcome_held) {
+            return;
+        }
+
         // Leader window moved on under us: drop the stale in-flight marker (cancelling
         // its pending request) so the single-in-flight guard cannot wedge the new window,
         // then stop. `reset()` usually clears it first, but the per-slot wake can fire
@@ -2121,6 +2354,23 @@ impl CollationController {
         // filling. The still-in-flight real will re-tag onto the head when it
         // completes, or be discarded if the window has changed by then.
         if self.description.get_window_idx(loop_slot) != active_window {
+            return;
+        }
+
+        // The slot has a candidate from before a restart, and this collation could
+        // only have been published there. End it, so that it neither wakes again
+        // for the same slot nor keeps the next one from being collated.
+        if backend.is_generated(loop_slot) {
+            log::warn!(
+                "Session {} on_slot_deadline: slot {} already has a candidate of this node, \
+                ending the collation for slot {} (request_id={})",
+                &self.session_id().to_hex_string()[..8],
+                loop_slot,
+                slot_dispatched,
+                request_id
+            );
+            self.drop_block_generation(backend, "slot_already_has_candidate");
+            self.precollate_block(backend, loop_slot + 1);
             return;
         }
 
@@ -2159,15 +2409,20 @@ impl CollationController {
         };
         let next_loop_slot = if emitted { loop_slot + 1 } else { loop_slot };
 
-        // Advance the per-slot horizon by target_rate and re-arm, clamping to the
-        // future so a late wake cannot busy-spin (C++ `slot_start = max(slot_start,
-        // now())`).
+        // The next horizon is one target_rate after the start of the next slot. A
+        // published filler leaves the slots where they were, even behind a late
+        // wake: at most one candidate per slot of the window follows from that. A
+        // declined one starts the same slot again from now (C++ `slot_start =
+        // max(slot_start, now())`), so a late wake cannot busy-spin.
         let target_rate = self.description.opts().target_rate;
-        let now = self.now();
-        let mut next_deadline = deadline.checked_add(target_rate).unwrap_or(deadline);
-        if next_deadline <= now {
-            next_deadline = now.checked_add(target_rate).unwrap_or(now);
-        }
+        let next_deadline = if emitted {
+            deadline.checked_add(target_rate).unwrap_or(deadline)
+        } else {
+            let now = self.now().max(deadline);
+            self.postpone_slot_start(loop_slot, now);
+            let start = self.slot_start(loop_slot).unwrap_or(now);
+            start.checked_add(target_rate).unwrap_or(start)
+        };
 
         if let Some(active) = self.block_generation_active.as_mut() {
             active.next_slot_deadline = next_deadline;
@@ -2301,7 +2556,7 @@ impl CollationController {
             request_id,
             CollationResult::Empty { parent_block_id },
         );
-        self.update_collation_pacing();
+        self.update_collation_pacing(slot);
     }
 
     /* Completion & failure */
@@ -2350,16 +2605,22 @@ impl CollationController {
             stale_request_id,
         );
 
-        // Cancel the pending AsyncRequest so the collator stops and its (now stale)
-        // completion/failure callback is a no-op for the superseded window, then drop the
-        // precollation entry and its self-collation telemetry like `reset()` does.
-        if let Some(precollated) = self.precollated(stale_slot) {
+        self.drop_block_generation(backend, "stale_window_block_generation_cleared");
+        true
+    }
+
+    /// Cancel the real collation in flight: its request, so that the collator stops
+    /// and a late answer is ignored, its precollation entry and its telemetry.
+    fn drop_block_generation(&mut self, backend: &dyn CollationBackend, reason: &str) {
+        let Some(active) = self.block_generation_active.take() else {
+            return;
+        };
+        let slot = active.slot_dispatched;
+        if let Some(precollated) = self.precollated(slot) {
             precollated.request.cancel();
         }
-        self.remove_precollated_block(stale_slot);
-        backend.forget_self_collation_tracking(stale_slot, "stale_window_block_generation_cleared");
-        self.block_generation_active = None;
-        true
+        self.remove_precollated_block(slot);
+        backend.forget_self_collation_tracking(slot, reason);
     }
 
     fn owns_collation_request(&self, slot: SlotIndex, request_id: u32) -> bool {
@@ -2392,6 +2653,18 @@ impl CollationController {
                 slot,
                 request_id
             );
+            return;
+        }
+
+        // No candidate, empty or not, is published before its slot starts. Until
+        // then the request keeps its place in the pipeline: a window change, a reset
+        // or a finality backlog drops it like a collation that is still running, and
+        // all conditions below are read again when the slot starts.
+        if let Some(due) = self.outcome_due_at(backend, slot) {
+            self.mark_outcome_held(slot, request_id);
+            self.queue().clone().post_delayed(due, move |collation, backend| {
+                collation.on_collation_complete(backend, slot, request_id, result);
+            });
             return;
         }
 
@@ -2530,9 +2803,9 @@ impl CollationController {
                     request_id
                 );
 
-                // C++ parity: if this slot is still in the current leader window,
-                // publish the candidate immediately instead of waiting until it
-                // becomes `first_non_progressed_slot`.
+                // C++ parity: the slot has started, so if it is still in the current
+                // leader window, publish the candidate now instead of waiting until
+                // it becomes `first_non_progressed_slot`.
                 publish_now = self.description.get_window_idx(slot) == current_window;
 
                 if publish_now {
@@ -2637,6 +2910,20 @@ impl CollationController {
                 slot,
                 request_id
             );
+            return;
+        }
+
+        // The recovery empty waits for its slot like any other candidate, and so
+        // does the decision to try again. A slot that consensus has passed gets
+        // neither.
+        let due = self
+            .outcome_due_at(backend, slot)
+            .filter(|_| slot >= backend.first_non_progressed_slot());
+        if let Some(due) = due {
+            self.mark_outcome_held(slot, request_id);
+            self.queue().clone().post_delayed(due, move |collation, backend| {
+                collation.on_collation_failed_impl(backend, slot, request_id, err);
+            });
             return;
         }
 
@@ -2812,6 +3099,11 @@ impl CollationController {
         }
 
         let restart_at = self.now() + COLLATION_ERROR_RESTART_BACKOFF;
+        // The slot starts again with the restart, and nothing else begins it before.
+        self.postpone_slot_start(self.publication_slot(slot), restart_at);
+        self.set_earliest_collation_time(Some(
+            self.earliest_collation_time().map_or(restart_at, |earliest| earliest.max(restart_at)),
+        ));
         log::warn!(
             "Session {} on_collation_failed: collation error for slot {}, scheduling one delayed \
             restart in {:?} bounded by the shared window-end budget (error: {}, request_id={})",
@@ -3015,6 +3307,28 @@ impl CollationController {
             return;
         }
 
+        // The slot already has a candidate of this node, one from before a restart.
+        // The signing journal would refuse a second one and stop signing for the
+        // session. The candidate is dropped; the next slot of the window is
+        // collated as soon as consensus has a parent for it. The chain head stays:
+        // what this node published itself is unchanged.
+        if backend.is_generated(slot) {
+            log::warn!(
+                "Session {} generated_block: slot {} already has a candidate of this node, \
+                dropping another one",
+                &self.session_id().to_hex_string()[..8],
+                slot,
+            );
+            if let Some(tc) = &self.trace_collector {
+                tc.record_collate_failed(self.session_id(), slot, "slot_already_has_candidate");
+            }
+            if let Some(request_slot) = self_collation_funnel_slot {
+                backend.forget_self_collation_tracking(request_slot, "slot_already_has_candidate");
+            }
+            backend.set_pending_generate(slot, false);
+            return;
+        }
+
         // C++ parity: only the leader-window freshness and finality gates apply
         // here. If the callback is late but still belongs to the current leader
         // window, C++ still publishes CandidateGenerated/CandidateReceived.
@@ -3123,7 +3437,9 @@ impl CollationController {
                     return;
                 }
             }
-            if self.description.get_window_idx(slot) != backend.current_leader_window_idx() {
+            if self.description.get_window_idx(slot) != backend.current_leader_window_idx()
+                || self.suppress_window_if_finality_behind(backend, slot_window, "sealed_candidate")
+            {
                 return;
             }
         }
@@ -3205,6 +3521,7 @@ impl CollationController {
             parent_info: candidate_parent_info,
             gen_utime_ms: prepared.gen_utime_ms,
         }));
+        self.advance_slot_schedule(slot);
 
         log::trace!(
             "Session {} generated_block: updated local_chain_head: window={}, slot={}, hash={}",
@@ -3330,6 +3647,17 @@ impl CollationController {
         if target_slot < backend.first_non_progressed_slot()
             || self.last_generated_slot().is_some_and(|last| target_slot < last)
         {
+            return;
+        }
+
+        // The slot already has a candidate, for example one from before a restart.
+        // Signing another one for it would be refused.
+        if backend.is_generated(target_slot) {
+            log::trace!(
+                "Session {} precollate_block: slot {} already has a candidate, skipping",
+                self.session_id().to_hex_string(),
+                target_slot
+            );
             return;
         }
 
@@ -3533,6 +3861,7 @@ impl CollationController {
     /// [`WaitingForParent`]: CollationPreparation::WaitingForParent
     fn prepare_collation(
         &self,
+        slot: SlotIndex,
         parent: Option<&CandidateParentInfo>,
         backend: &dyn CollationBackend,
         session_start_prev_blocks: &[BlockIdExt],
@@ -3543,7 +3872,7 @@ impl CollationController {
             return CollationPreparation::WaitingForParent;
         };
 
-        let timing = self.compute_collation_timing(parent, backend);
+        let timing = self.compute_collation_timing(slot, parent, backend);
         let now = self.now();
         if timing.dispatch_time > now {
             return CollationPreparation::Deferred(timing.dispatch_time);
@@ -3562,13 +3891,16 @@ impl CollationController {
 
     /// Compute the dispatch / min-generation timing for a collation attempt.
     ///
-    /// Pure (`&self`). `min_gen_time` is clamped to `[now, now + target_rate]`
-    /// around `parent_gen_utime_ms + target_rate`; shardchains start collating
+    /// Pure (`&self`). `min_gen_time` is the start of `slot`. For the first slot of
+    /// a window it is clamped to `[now, now + target_rate]` around
+    /// `parent_gen_utime_ms + target_rate`; after that the window's schedule
+    /// ([`SlotSchedule`]) gives it. Shardchains start collating
     /// `target_rate` early (`dispatch_time = min_gen_time - target_rate`) while
     /// the masterchain dispatches at `min_gen_time` (C++ parity:
     /// block-producer.cpp shard `slot_start - target_rate`, MC `slot_start`).
     pub(crate) fn compute_collation_timing(
         &self,
+        slot: SlotIndex,
         parent: Option<&CandidateParentInfo>,
         backend: &dyn CollationBackend,
     ) -> CollationTiming {
@@ -3577,7 +3909,7 @@ impl CollationController {
 
         let parent_gen_utime_ms =
             parent.and_then(|parent| self.resolve_parent_gen_utime_ms(parent, backend));
-        let min_gen_time = parent_gen_utime_ms
+        let first_slot_start = parent_gen_utime_ms
             .and_then(|parent_gen_utime_ms| {
                 UNIX_EPOCH.checked_add(
                     Duration::from_millis(parent_gen_utime_ms).saturating_add(target_rate),
@@ -3588,11 +3920,9 @@ impl CollationController {
                 earliest_from_parent.max(now).min(latest_reasonable)
             });
 
-        let start_collate_before = if self.description.get_shard().is_masterchain() {
-            Duration::ZERO
-        } else {
-            target_rate
-        };
+        let min_gen_time = self.slot_start(slot).unwrap_or(first_slot_start);
+
+        let start_collate_before = self.start_collate_before();
         let dispatch_time = min_gen_time.checked_sub(start_collate_before).unwrap_or(UNIX_EPOCH);
         let dispatch_time = dispatch_time.max(now);
 
@@ -4111,6 +4441,7 @@ impl std::fmt::Debug for CollationController {
             .field("precollated_count", &self.precollated_blocks.len())
             .field("precollated_blocks_max_slot", &self.precollated_blocks_max_slot)
             .field("earliest_collation_time", &self.earliest_collation_time)
+            .field("slot_schedule", &self.slot_schedule)
             .field("local_chain_head_window", &self.local_chain_head.as_ref().map(|h| h.window))
             .field("last_generated_slot", &self.last_generated_slot)
             .field("generated_parent_cache", &self.generated_parent_cache.len())

@@ -467,6 +467,10 @@ struct FakeCollationBackend {
     /// Backing for the `finality_behind` seam (interior-mutable so a test can
     /// flip it between calls that borrow the backend immutably).
     finality_behind: std::cell::Cell<bool>,
+    /// Slot and emptiness of every broadcast, in order.
+    broadcasts: std::cell::RefCell<Vec<(u32, bool)>>,
+    /// First slot of a session: it has a base but names no parent candidate.
+    genesis_slot: Option<SlotIndex>,
 }
 
 impl FakeCollationBackend {
@@ -489,6 +493,8 @@ impl FakeCollationBackend {
             wake_at: std::cell::Cell::new(None),
             forgotten: std::cell::RefCell::new(Vec::new()),
             finality_behind: std::cell::Cell::new(false),
+            broadcasts: Default::default(),
+            genesis_slot: None,
         }
     }
 
@@ -525,7 +531,7 @@ impl CollationBackend for FakeCollationBackend {
     }
 
     fn has_available_parent(&self, slot: SlotIndex) -> bool {
-        self.available_parents.contains_key(&slot)
+        self.available_parents.contains_key(&slot) || self.genesis_slot == Some(slot)
     }
 
     fn get_available_parent(&self, slot: SlotIndex) -> Option<CandidateParentInfo> {
@@ -595,7 +601,10 @@ impl CollationBackend for FakeCollationBackend {
     // `generated_block` / `check_collation` orchestration drives them, not any
     // `CollationController` policy method, so the controller unit tests never
     // invoke them. Covered end-to-end by `test_session_processor`.
-    fn broadcast_candidate(&self, _slot: u32, _candidate_hash: UInt256, candidate: CandidateData) {
+    fn broadcast_candidate(&self, slot: u32, _candidate_hash: UInt256, candidate: CandidateData) {
+        self.broadcasts
+            .borrow_mut()
+            .push((slot, matches!(candidate, CandidateData::Consensus_Empty(_))));
         self.published.borrow_mut().push(rtos_api::serialize_boxed(&candidate).unwrap());
     }
 
@@ -1076,13 +1085,13 @@ fn update_collation_pacing_advances_earliest_time_by_target_rate() {
     description.set_time(now);
     let mut ctrl = mk_ctrl(description.clone());
 
-    ctrl.update_collation_pacing();
+    ctrl.update_collation_pacing(SlotIndex::new(0));
     assert_eq!(ctrl.earliest_collation_time(), Some(now + target_rate));
 
     // Advancing the shared clock advances the next pacing deadline.
     let later = now + Duration::from_secs(5);
     description.set_time(later);
-    ctrl.update_collation_pacing();
+    ctrl.update_collation_pacing(SlotIndex::new(0));
     assert_eq!(ctrl.earliest_collation_time(), Some(later + target_rate));
 }
 
@@ -1224,7 +1233,7 @@ fn prepare_collation_waits_for_unresolved_named_parent() {
     let session_start = vec![make_block_id(5, 0x01)];
 
     assert!(matches!(
-        ctrl.prepare_collation(Some(&parent), &backend, &session_start),
+        ctrl.prepare_collation(SlotIndex::new(1), Some(&parent), &backend, &session_start),
         CollationPreparation::WaitingForParent
     ));
 }
@@ -1240,7 +1249,7 @@ fn prepare_collation_genesis_uses_session_start_prev_blocks() {
     let session_start = vec![make_block_id(7, 0x01), make_block_id(9, 0x02)];
 
     let CollationPreparation::Ready(prepared) =
-        ctrl.prepare_collation(None, &backend, &session_start)
+        ctrl.prepare_collation(SlotIndex::new(1), None, &backend, &session_start)
     else {
         panic!("genesis attempt with no parent gen-time must be Ready");
     };
@@ -1267,7 +1276,7 @@ fn prepare_collation_ready_with_resolved_parent_derives_seqno() {
     let session_start = vec![make_block_id(1, 0x01)];
 
     let CollationPreparation::Ready(prepared) =
-        ctrl.prepare_collation(Some(&parent), &backend, &session_start)
+        ctrl.prepare_collation(SlotIndex::new(1), Some(&parent), &backend, &session_start)
     else {
         panic!("resolved parent with old gen-time must be Ready");
     };
@@ -1295,7 +1304,7 @@ fn prepare_collation_defers_on_mc_when_parent_gen_time_is_recent() {
     let session_start = vec![make_block_id(1, 0x01)];
 
     let CollationPreparation::Deferred(dispatch_at) =
-        ctrl.prepare_collation(Some(&parent), &backend, &session_start)
+        ctrl.prepare_collation(SlotIndex::new(1), Some(&parent), &backend, &session_start)
     else {
         panic!("recent parent gen-time on MC must defer until dispatch time");
     };
@@ -1321,7 +1330,7 @@ fn prepare_collation_shard_starts_collation_target_rate_early() {
     let session_start = vec![make_block_id(1, 0x01)];
 
     let CollationPreparation::Ready(prepared) =
-        ctrl.prepare_collation(Some(&parent), &backend, &session_start)
+        ctrl.prepare_collation(SlotIndex::new(1), Some(&parent), &backend, &session_start)
     else {
         panic!("shard collation starts target_rate early, so it must be Ready");
     };
@@ -1427,6 +1436,7 @@ fn fake_real_collation_state(request_id: u32) -> RealCollationState {
         slot_dispatched: SlotIndex::new(2),
         request_id,
         next_slot_deadline: UNIX_EPOCH + Duration::from_secs(100),
+        outcome_held: false,
         deadlines: fake_deadline_context(),
     }
 }
@@ -1481,6 +1491,7 @@ fn in_flight_state(
         slot_dispatched: SlotIndex::new(slot),
         request_id,
         next_slot_deadline,
+        outcome_held: false,
         deadlines: fake_deadline_context(),
     }
 }
@@ -2500,4 +2511,625 @@ fn finality_behind_discards_a_collated_candidate_arriving_late() {
     backend.finality_behind.set(false);
     controller.publish_candidate(&mut backend, slot, parent, result, None);
     assert!(backend.published.borrow().is_empty());
+}
+
+/*
+    --------------------------------------------------------------------
+    Slot pacing within a leader window (C++ generate_candidates slot_start)
+    --------------------------------------------------------------------
+*/
+
+/// Queue whose tasks run when [`PacingRun`] reaches their time.
+#[derive(Default)]
+struct ClockedQueue {
+    tasks: std::sync::Mutex<
+        Vec<(SystemTime, crate::controller_queue::ControllerTask<CollationController>)>,
+    >,
+    posted: std::sync::atomic::AtomicUsize,
+}
+
+impl ClockedQueue {
+    /// Take one task that is due, the same way the session scheduler does.
+    fn take_due(
+        &self,
+        now: SystemTime,
+    ) -> Option<crate::controller_queue::ControllerTask<CollationController>> {
+        let mut tasks = self.tasks.lock().expect("clocked queue mutex");
+        let index = tasks.iter().position(|(at, _)| *at <= now)?;
+        Some(tasks.swap_remove(index).1)
+    }
+}
+
+impl crate::controller_queue::ControllerQueue<CollationController> for ClockedQueue {
+    fn post_boxed(&self, task: crate::controller_queue::ControllerTask<CollationController>) {
+        self.post_delayed_boxed(UNIX_EPOCH, task);
+    }
+
+    fn post_delayed_boxed(
+        &self,
+        at: SystemTime,
+        task: crate::controller_queue::ControllerTask<CollationController>,
+    ) {
+        self.posted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.tasks.lock().expect("clocked queue mutex").push((at, task));
+    }
+}
+
+/// What the collator answers to one request.
+#[derive(Clone, Copy)]
+enum Collator {
+    BlockAfter(u64),
+    ErrorAfter(u64),
+}
+
+/// Leader of window 1 (slots 4 to 7, 400 ms each) on a test clock with steps of
+/// one millisecond. Every candidate is recorded with its slot and time.
+struct PacingRun {
+    ctrl: CollationController,
+    queue: Arc<ClockedQueue>,
+    backend: FakeCollationBackend,
+    description: Arc<SessionDescription>,
+    base: SystemTime,
+    now_ms: u64,
+    /// Answers by slot of the request; the last one is used from then on.
+    collator: Vec<(u32, Collator)>,
+    /// Requests seen: slot, start time.
+    requests: Vec<(u32, u64)>,
+    seen_request: Option<u32>,
+    answers: Vec<(u64, SlotIndex, u32, bool)>,
+    /// Published candidates: slot, time, empty.
+    candidates: Vec<(u32, u64, bool)>,
+    tip_seqno: u32,
+    /// Consensus reaches a slot this long after its candidate; never if `None`.
+    progress_after: Option<u64>,
+}
+
+const PACING_RATE: Duration = Duration::from_millis(400);
+
+impl PacingRun {
+    fn new(shard: bool, collator: Vec<(u32, Collator)>) -> Self {
+        let shard = if shard {
+            ShardIdent::with_tagged_prefix(0, 0x8000_0000_0000_0000).unwrap()
+        } else {
+            ShardIdent::masterchain()
+        };
+        let description = Arc::new(make_description_with_opts(
+            1,
+            shard,
+            SessionOptions {
+                slots_per_leader_window: 4,
+                target_rate: PACING_RATE,
+                empty_block_mc_lag_threshold: Some(8),
+                ..SessionOptions::default()
+            },
+        ));
+        let slot = SlotIndex::new(4);
+        let mut backend = backlog_collation_backend(&description, slot, true);
+        // Finality is recent and close to the tip unless a test says otherwise.
+        backend.last_consensus_finalized_seqno = Some(1000);
+        backend.last_mc_finalized_seqno = Some(1000);
+        Self::with_backend(description, backend, collator, 7)
+    }
+
+    fn with_backend(
+        description: Arc<SessionDescription>,
+        backend: FakeCollationBackend,
+        collator: Vec<(u32, Collator)>,
+        tip_seqno: u32,
+    ) -> Self {
+        let base = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        description.set_time(base);
+        let queue = Arc::new(ClockedQueue::default());
+        let callbacks = make_callbacks();
+        let telemetry = make_telemetry(&description);
+        let ctrl = CollationController::new(
+            queue.clone(),
+            callbacks,
+            description.clone(),
+            telemetry,
+            None,
+        );
+        Self {
+            ctrl,
+            queue,
+            backend,
+            description,
+            base,
+            now_ms: 0,
+            collator,
+            requests: Vec::new(),
+            seen_request: None,
+            answers: Vec::new(),
+            candidates: Vec::new(),
+            tip_seqno,
+            progress_after: Some(50),
+        }
+    }
+
+    /// One pass of the session loop: due tasks, collator answers, consensus
+    /// progress, then the collation check.
+    fn step(&mut self) {
+        let now = self.base + Duration::from_millis(self.now_ms);
+        self.description.set_time(now);
+        while let Some(task) = self.queue.take_due(now) {
+            task(&mut self.ctrl, &mut self.backend);
+            self.record();
+        }
+        while let Some(index) = self.answers.iter().position(|a| a.0 <= self.now_ms) {
+            let (_, slot, request_id, ok) = self.answers.remove(index);
+            if ok {
+                let result = self.block();
+                self.ctrl.on_collation_complete(&mut self.backend, slot, request_id, result);
+            } else {
+                let error = rtos_block::error!("collation error");
+                self.ctrl.on_collation_failed_impl(&mut self.backend, slot, request_id, error);
+            }
+            self.record();
+        }
+        if let Some(lag) = self.progress_after {
+            let window_end = (self.backend.current_leader_window_idx.0 + 1) * 4 - 1;
+            let reached = self
+                .candidates
+                .iter()
+                .filter(|(_, at, _)| at + lag <= self.now_ms)
+                .map(|(slot, ..)| slot + 1)
+                .max()
+                .unwrap_or(0)
+                .min(window_end);
+            if reached > self.backend.first_non_progressed_slot.0 {
+                self.move_cursor(reached);
+            }
+        }
+        self.ctrl.check_collation(&mut self.backend);
+        self.record();
+    }
+
+    fn move_cursor(&mut self, slot: u32) {
+        let slot = SlotIndex::new(slot);
+        self.backend.first_non_progressed_slot = slot;
+        if let Some(head) = self.ctrl.local_chain_head() {
+            self.backend.available_parents.insert(slot, head.parent_info.clone());
+        }
+    }
+
+    fn block(&self) -> CollationResult {
+        let mut id = make_block_id(self.tip_seqno + 1, 0x77);
+        id.shard_id = self.description.get_shard().clone();
+        let boc =
+            rtos_block::write_boc(&rtos_block::BuilderData::new().into_cell().unwrap()).unwrap();
+        CollationResult::Block(Arc::new(crate::ValidatorBlockCandidate {
+            public_key: Ed25519KeyOption::<ZeroizingBytes>::generate().expect("key generation"),
+            id,
+            collated_file_hash: UInt256::default(),
+            data: ConsensusCommonFactory::create_block_payload(boc.clone()),
+            collated_data: ConsensusCommonFactory::create_block_payload(boc),
+        }))
+    }
+
+    fn record(&mut self) {
+        for (slot, empty) in self.backend.broadcasts.borrow_mut().drain(..) {
+            self.candidates.push((slot, self.now_ms, empty));
+            self.backend.generated.push(SlotIndex::new(slot));
+            if !empty {
+                self.tip_seqno += 1;
+            }
+        }
+        let Some(active) = self.ctrl.block_generation_active else { return };
+        if self.seen_request == Some(active.request_id) {
+            return;
+        }
+        self.seen_request = Some(active.request_id);
+        let slot = active.slot_dispatched;
+        self.requests.push((slot.0, self.now_ms));
+        let answer = self
+            .collator
+            .iter()
+            .rev()
+            .find(|(from, _)| *from <= slot.0)
+            .map(|(_, answer)| *answer)
+            .expect("answer for every request");
+        let (after, ok) = match answer {
+            Collator::BlockAfter(ms) => (ms, true),
+            Collator::ErrorAfter(ms) => (ms, false),
+        };
+        self.answers.push((self.now_ms + after, slot, active.request_id, ok));
+    }
+
+    /// Run until `end_ms`, exclusive.
+    fn run_until(&mut self, end_ms: u64) -> &mut Self {
+        while self.now_ms < end_ms {
+            self.step();
+            self.now_ms += 1;
+        }
+        self
+    }
+
+    fn posted(&self) -> usize {
+        self.queue.posted.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+const BLOCK: bool = false;
+const EMPTY: bool = true;
+
+/// A window whose policy asks for empty candidates only: they are cheap to make
+/// and must still come one `target_rate` apart.
+#[test]
+fn empty_candidates_of_a_window_are_a_target_rate_apart() {
+    for shard in [true, false] {
+        let mut run = PacingRun::new(shard, vec![(0, Collator::BlockAfter(100))]);
+        run.backend.last_consensus_finalized_seqno = Some(1);
+        run.backend.last_mc_finalized_seqno = Some(0);
+        run.backend.finalized_head_before_split = true;
+        run.run_until(3000);
+        assert_eq!(
+            run.candidates,
+            vec![(4, 0, EMPTY), (5, 400, EMPTY), (6, 800, EMPTY), (7, 1200, EMPTY)],
+            "shard={shard}"
+        );
+        assert!(run.requests.is_empty());
+        assert!(run.posted() <= 4, "one release per slot at most, not a poll: {}", run.posted());
+    }
+}
+
+/// Shard blocks are collated one `target_rate` early and then wait for their slot.
+/// The collation of the next block begins with the publication of this one, never
+/// on a block that is still waiting.
+#[test]
+fn early_collated_blocks_wait_for_their_slot() {
+    let mut run = PacingRun::new(true, vec![(0, Collator::BlockAfter(100))]);
+    run.run_until(3000);
+    assert_eq!(
+        run.candidates,
+        vec![(4, 100, BLOCK), (5, 400, BLOCK), (6, 800, BLOCK), (7, 1200, BLOCK)]
+    );
+    assert_eq!(run.requests, vec![(4, 0), (5, 100), (6, 400), (7, 800)]);
+}
+
+/// The masterchain begins to collate when the slot starts.
+#[test]
+fn masterchain_collates_at_the_slot_start() {
+    let mut run = PacingRun::new(false, vec![(0, Collator::BlockAfter(100))]);
+    run.run_until(3000);
+    assert_eq!(run.requests, vec![(4, 0), (5, 400), (6, 800), (7, 1200)]);
+    assert_eq!(
+        run.candidates,
+        vec![(4, 100, BLOCK), (5, 500, BLOCK), (6, 900, BLOCK), (7, 1300, BLOCK)]
+    );
+}
+
+/// A block that is late within its slot does not move the slots after it.
+#[test]
+fn a_late_block_does_not_move_later_slots() {
+    let mut run = PacingRun::new(
+        true,
+        vec![
+            (0, Collator::BlockAfter(100)),
+            (5, Collator::BlockAfter(650)),
+            (6, Collator::BlockAfter(100)),
+        ],
+    );
+    run.run_until(3000);
+    assert_eq!(
+        run.candidates,
+        vec![(4, 100, BLOCK), (5, 750, BLOCK), (6, 850, BLOCK), (7, 1200, BLOCK)]
+    );
+}
+
+/// A block that overruns its slot: an empty candidate takes the slot when it is
+/// over, the block takes the next one, and the grid stays.
+#[test]
+fn an_overrun_slot_gets_one_empty_and_the_block_takes_the_next() {
+    let mut run = PacingRun::new(
+        true,
+        vec![
+            (0, Collator::BlockAfter(100)),
+            (5, Collator::BlockAfter(900)),
+            (6, Collator::BlockAfter(100)),
+        ],
+    );
+    run.run_until(3000);
+    assert_eq!(
+        run.candidates,
+        vec![(4, 100, BLOCK), (5, 800, EMPTY), (6, 1000, BLOCK), (7, 1200, BLOCK)]
+    );
+}
+
+/// The collator never answers: one empty candidate at the end of every slot.
+#[test]
+fn a_stuck_collation_gets_one_empty_per_slot() {
+    let mut run = PacingRun::new(true, vec![(0, Collator::BlockAfter(1_000_000))]);
+    run.run_until(3000);
+    assert_eq!(
+        run.candidates,
+        vec![(4, 400, EMPTY), (5, 800, EMPTY), (6, 1200, EMPTY), (7, 1600, EMPTY)]
+    );
+}
+
+/// A block that waits for its slot is dropped with its window, and the pacing of
+/// the old window does not delay the new one.
+#[test]
+fn a_window_change_drops_the_waiting_block() {
+    let mut run = PacingRun::new(true, vec![(0, Collator::BlockAfter(100))]);
+    run.run_until(300);
+    assert_eq!(run.candidates, vec![(4, 100, BLOCK)], "slot 5 is ready and waits");
+
+    run.backend.current_leader_window_idx = WindowIndex::new(2);
+    run.backend.first_non_progressed_slot = SlotIndex::new(8);
+    run.backend.available_parents.insert(SlotIndex::new(8), make_parent_info(3, 0xC1));
+    run.tip_seqno = 7;
+    run.run_until(3000);
+    assert_eq!(
+        run.candidates,
+        vec![
+            (4, 100, BLOCK),
+            (8, 400, BLOCK),
+            (9, 700, BLOCK),
+            (10, 1100, BLOCK),
+            (11, 1500, BLOCK)
+        ]
+    );
+}
+
+/// Consensus skipped the whole window and the next one belongs to another node:
+/// nothing that was waiting is published.
+#[test]
+fn a_waiting_empty_is_dropped_with_its_window() {
+    let mut run = PacingRun::new(true, vec![(0, Collator::BlockAfter(100))]);
+    run.backend.last_mc_finalized_seqno = Some(0);
+    run.backend.finalized_head_before_split = true;
+    run.run_until(100);
+    // The next window has no parent here yet, so it cannot begin.
+    run.backend.current_leader_window_idx = WindowIndex::new(2);
+    run.backend.first_non_progressed_slot = SlotIndex::new(8);
+    run.progress_after = None;
+    run.run_until(3000);
+    assert_eq!(run.candidates, vec![(4, 0, EMPTY)]);
+}
+
+/// Finality falls behind while a block waits for its slot: it is not signed or
+/// published, and the window ends there.
+#[test]
+fn finality_behind_drops_the_waiting_block() {
+    let mut run = PacingRun::new(true, vec![(0, Collator::BlockAfter(100))]);
+    run.progress_after = None;
+    run.run_until(300);
+    run.backend.finality_behind.set(true);
+    run.run_until(500);
+    run.backend.finality_behind.set(false);
+    run.run_until(3000);
+    assert_eq!(run.candidates, vec![(4, 100, BLOCK)]);
+    assert!(run.ctrl.is_finality_suppressed(WindowIndex::new(1)));
+}
+
+/// An early error is answered with an empty candidate, but not before the slot.
+#[test]
+fn the_empty_after_an_early_error_waits_for_its_slot() {
+    let mut run = PacingRun::new(
+        true,
+        vec![
+            (0, Collator::BlockAfter(100)),
+            (5, Collator::ErrorAfter(20)),
+            (6, Collator::BlockAfter(100)),
+        ],
+    );
+    run.run_until(3000);
+    assert_eq!(
+        run.candidates,
+        vec![(4, 100, BLOCK), (5, 400, EMPTY), (6, 800, BLOCK), (7, 1200, BLOCK)]
+    );
+}
+
+/// Without recent finality an error is retried in the same slot after the backoff,
+/// and only this moves the slots that follow.
+#[test]
+fn a_retry_starts_the_slot_again() {
+    let mut run =
+        PacingRun::new(true, vec![(0, Collator::BlockAfter(100)), (5, Collator::ErrorAfter(20))]);
+    run.backend.last_consensus_finalized_seqno = None;
+    run.run_until(1000);
+    assert_eq!(run.candidates, vec![(4, 100, BLOCK)]);
+    // First answer at 120, looked at when the slot starts at 400; then 100 ms of
+    // backoff and 20 ms of collation in turn.
+    assert_eq!(
+        run.requests,
+        vec![(4, 0), (5, 100), (5, 500), (5, 620), (5, 740), (5, 860), (5, 980)]
+    );
+
+    // The request of 980 fails; the one of 1100 succeeds.
+    run.run_until(1050);
+    run.collator = vec![(0, Collator::BlockAfter(20))];
+    run.run_until(4000);
+    assert_eq!(
+        run.candidates,
+        vec![(4, 100, BLOCK), (5, 1120, BLOCK), (6, 1500, BLOCK), (7, 1900, BLOCK)]
+    );
+}
+
+/// Empty candidates took slots 5 and 6, then the collation fails without recent
+/// finality and is retried, and the retry finds that the policy asks for an empty
+/// candidate. It belongs behind the other two, not into slot 5 again.
+#[test]
+fn a_policy_empty_after_fillers_takes_the_next_free_slot() {
+    let mut run =
+        PacingRun::new(true, vec![(0, Collator::BlockAfter(100)), (5, Collator::ErrorAfter(1200))]);
+    run.run_until(200);
+    // Consensus stays at slot 5, so the retry is not dropped as passed.
+    run.progress_after = None;
+    run.run_until(1250);
+    assert_eq!(run.candidates, vec![(4, 100, BLOCK), (5, 800, EMPTY), (6, 1200, EMPTY)]);
+    let last_filler = run.ctrl.local_chain_head().unwrap().parent_info.clone();
+    let filled = run.ctrl.resolve_parent_block_id(&last_filler, &run.backend).unwrap();
+
+    run.ctrl.last_consensus_finalized_at = None;
+    run.backend.last_mc_finalized_seqno = Some(0);
+    run.run_until(3000);
+    assert_eq!(
+        run.candidates,
+        vec![(4, 100, BLOCK), (5, 800, EMPTY), (6, 1200, EMPTY), (7, 1400, EMPTY)]
+    );
+    // All three name the block of slot 4.
+    let head = run.ctrl.local_chain_head().unwrap().parent_info.clone();
+    assert_eq!(head.slot, SlotIndex::new(7));
+    assert_eq!(run.ctrl.resolve_parent_block_id(&head, &run.backend), Some(filled));
+}
+
+/// Before a restart this node made candidates for slots 4 and 6, but not for 5.
+/// Consensus is at slot 5: it gets its block, and slot 6 is not collated again.
+#[test]
+fn a_slot_with_a_candidate_from_before_a_restart_is_not_collated_again() {
+    let mut run = PacingRun::new(true, vec![(0, Collator::BlockAfter(100))]);
+    run.backend.generated = vec![SlotIndex::new(4), SlotIndex::new(6)];
+    run.move_cursor(5);
+    run.backend.available_parents.insert(SlotIndex::new(5), make_parent_info(3, 0xC1));
+    run.progress_after = None;
+    run.run_until(1000);
+    assert_eq!(run.candidates, vec![(5, 100, BLOCK)]);
+    assert_eq!(run.requests, vec![(5, 0)]);
+
+    // Consensus passes slot 6 with the old candidate or a skip; slot 7 follows.
+    run.move_cursor(7);
+    run.run_until(3000);
+    assert_eq!(run.requests.iter().map(|r| r.0).collect::<Vec<_>>(), vec![5, 7]);
+    assert_eq!(run.candidates.iter().map(|c| c.0).collect::<Vec<_>>(), vec![5, 7]);
+}
+
+/// Before a restart this node made candidates for slots 4 and 6, but not for 5, and
+/// the collation of slot 5 now outlasts its slot. Whatever follows it would belong
+/// to slot 6, which must not get a second candidate. The request ends, nothing
+/// keeps trying, and slot 7 is collated once consensus has passed slot 6.
+fn run_into_a_slot_with_an_old_candidate(answer: Collator, recent_finality: bool) {
+    let mut run = PacingRun::new(true, vec![(0, answer), (7, Collator::BlockAfter(100))]);
+    run.backend.generated = vec![SlotIndex::new(4), SlotIndex::new(6)];
+    run.move_cursor(5);
+    run.backend.available_parents.insert(SlotIndex::new(5), make_parent_info(3, 0xC1));
+    run.progress_after = None;
+    run.run_until(450);
+    assert_eq!(run.candidates, vec![(5, 400, EMPTY)]);
+    if !recent_finality {
+        run.ctrl.last_consensus_finalized_at = None;
+        run.backend.last_consensus_finalized_seqno = None;
+    }
+
+    run.run_until(850);
+    assert_eq!(run.candidates, vec![(5, 400, EMPTY)], "slot 6 keeps its old candidate");
+    assert_eq!(run.requests, vec![(5, 0)]);
+    assert!(run.ctrl.block_generation_active.is_none(), "the request has ended");
+    assert!(run.ctrl.precollated_is_empty(), "no entry is left behind");
+    assert!(run.ctrl.waiting_empty.is_none());
+    assert_eq!(run.ctrl.local_chain_head().map(|head| head.slot), Some(SlotIndex::new(5)));
+    let posted = run.posted();
+    run.run_until(900);
+    assert_eq!(run.posted(), posted, "nothing is tried again for slot 6");
+    assert!(run.queue.tasks.lock().unwrap().is_empty());
+
+    run.move_cursor(7);
+    run.run_until(3000);
+    assert_eq!(run.requests, vec![(5, 0), (7, 900)]);
+    assert_eq!(run.candidates, vec![(5, 400, EMPTY), (7, 1000, BLOCK)]);
+}
+
+#[test]
+fn an_empty_filler_does_not_take_a_slot_with_an_old_candidate() {
+    run_into_a_slot_with_an_old_candidate(Collator::BlockAfter(1000), true);
+}
+
+#[test]
+fn a_late_block_does_not_take_a_slot_with_an_old_candidate() {
+    run_into_a_slot_with_an_old_candidate(Collator::BlockAfter(500), true);
+}
+
+#[test]
+fn an_empty_after_an_error_does_not_take_a_slot_with_an_old_candidate() {
+    run_into_a_slot_with_an_old_candidate(Collator::ErrorAfter(500), true);
+}
+
+#[test]
+fn a_retry_does_not_take_a_slot_with_an_old_candidate() {
+    run_into_a_slot_with_an_old_candidate(Collator::ErrorAfter(500), false);
+}
+
+/// The other nodes skip a slot whose block still waits here. The slot keeps its
+/// candidate, as in C++, and the later slots keep their times.
+#[test]
+fn a_skipped_slot_does_not_move_the_others() {
+    let mut run = PacingRun::new(true, vec![(0, Collator::BlockAfter(100))]);
+    run.run_until(250);
+    run.move_cursor(6);
+    run.run_until(3000);
+    assert_eq!(
+        run.candidates,
+        vec![(4, 100, BLOCK), (5, 400, BLOCK), (6, 800, BLOCK), (7, 1200, BLOCK)]
+    );
+}
+
+/// The node restarts within its window: the schedule begins at the slot that
+/// consensus has reached.
+#[test]
+fn a_restart_within_the_window_paces_from_the_current_slot() {
+    let mut run = PacingRun::new(true, vec![(0, Collator::BlockAfter(100))]);
+    run.backend.first_non_progressed_slot = SlotIndex::new(6);
+    run.backend.available_parents.insert(SlotIndex::new(6), make_parent_info(3, 0xC1));
+    run.run_until(3000);
+    assert_eq!(run.candidates, vec![(6, 100, BLOCK), (7, 400, BLOCK)]);
+}
+
+/// The first block of a session cannot be replaced by an empty one. It takes as
+/// long as it takes, and the next slot counts from the last time the slot started.
+#[test]
+fn the_first_block_of_a_session_has_no_empty_before_it() {
+    for shard in [true, false] {
+        let mut run = PacingRun::new(
+            shard,
+            vec![(0, Collator::BlockAfter(1000)), (1, Collator::BlockAfter(100))],
+        );
+        let slot = SlotIndex::new(0);
+        run.backend.first_non_progressed_slot = slot;
+        run.backend.current_leader_window_idx = WindowIndex::new(0);
+        run.backend.session_start_prev_blocks = vec![make_block_id(0, 0x01)];
+        run.backend.genesis_slot = Some(slot);
+        run.tip_seqno = run.description.get_initial_block_seqno() - 1;
+        run.run_until(3000);
+        // The slot started again at 400 and at 800.
+        let after = if shard { [1200, 1600, 2000] } else { [1300, 1700, 2100] };
+        assert_eq!(
+            run.candidates,
+            vec![
+                (0, 1000, BLOCK),
+                (1, after[0], BLOCK),
+                (2, after[1], BLOCK),
+                (3, after[2], BLOCK)
+            ],
+            "shard={shard}"
+        );
+    }
+}
+
+/// The session loop stands still for longer than the window. Every slot still
+/// gets at most one candidate, and the block that was ready is used.
+#[test]
+fn a_late_wake_publishes_every_slot_once() {
+    let mut run = PacingRun::new(true, vec![(0, Collator::BlockAfter(100))]);
+    run.run_until(300);
+    run.now_ms = 5000;
+    run.run_until(8000);
+    let slots: Vec<u32> = run.candidates.iter().map(|c| c.0).collect();
+    assert_eq!(slots, vec![4, 5, 6, 7]);
+    assert_eq!(run.candidates[1], (5, 5000, BLOCK));
+}
+
+/// The first slot of a window starts one `target_rate` after its parent block.
+#[test]
+fn the_first_slot_starts_a_target_rate_after_its_parent() {
+    let mut run = PacingRun::new(true, vec![(0, Collator::BlockAfter(20))]);
+    let parent_ms = run.base.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 - 150;
+    run.backend.received.insert(
+        make_candidate_id(3, 0xC1),
+        make_received(3, make_block_id(7, 0xC1), Some(parent_ms)),
+    );
+    run.run_until(3000);
+    assert_eq!(
+        run.candidates,
+        vec![(4, 250, BLOCK), (5, 650, BLOCK), (6, 1050, BLOCK), (7, 1450, BLOCK)]
+    );
 }
