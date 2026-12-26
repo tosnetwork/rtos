@@ -73,7 +73,7 @@ pub fn keyed_seats(descriptors: &[ValidatorDescr]) -> Vec<KeyedSeat> {
         .collect()
 }
 
-/// A transport key bound to the validator of this node.
+/// A transport key this node is configured with.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LocalTransport {
     pub adnl_id: Id,
@@ -92,8 +92,8 @@ pub struct LocalValidator {
 
 impl LocalValidator {
     /// The transport key of a seat, if the seat is this node's: it names this
-    /// validator, a consensus key the node may use and a transport key bound to
-    /// it. Any two of the three are not enough.
+    /// validator, a consensus key the node may use and a transport key it is
+    /// configured with. Any two of the three are not enough.
     pub fn transport_of(&self, seat: &KeyedSeat) -> Option<&LocalTransport> {
         if seat.pair.validator_id != self.validator_id || !self.key_ids.contains(&seat.key_id) {
             return None;

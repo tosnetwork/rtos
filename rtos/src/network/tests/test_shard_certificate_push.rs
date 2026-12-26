@@ -188,10 +188,6 @@ async fn build_node(
         for entry in config["validator_keys"].as_array_mut().unwrap() {
             entry["election_id"] = (entry["election_id"].as_i64().unwrap() + 1000).into();
         }
-        config["consensus_transport_bindings"] = serde_json::json!([{
-            "validator_id": rtos_block::base64_encode(MEMBER_ID),
-            "adnl_key_id": rtos_block::base64_encode(bootstrap.validators[0].adnl_key.id().data()),
-        }]);
     } else {
         config["validator_keys"] = serde_json::json!([]);
         config["validator_key_ring"] = serde_json::json!({});

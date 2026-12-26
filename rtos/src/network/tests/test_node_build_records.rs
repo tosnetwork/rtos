@@ -44,6 +44,9 @@ async fn a_validator_reports_its_build_to_another_node() -> Result<()> {
     let validator = node(&bootstrap, 10, true, policy(), &state, &[]).await?;
     let observer = node(&bootstrap, 21, false, policy(), &state, &[&validator]).await?;
     knows(&validator, &observer);
+    // The transport key comes from the validator entry alone, as consensus
+    // takes it: an explicit binding is not needed to report.
+    assert!(validator.network().config_handler().consensus_transport_bindings()?.is_empty());
     for node in [&validator, &observer] {
         assert!(reading(node).sets.is_none());
         // The records take their seats from the applied state even if the
@@ -76,8 +79,10 @@ async fn a_validator_reports_its_build_to_another_node() -> Result<()> {
     validator.stop().await;
     observer.stop().await;
 
+    // Checked first: records that are read from the wrong overlay do not
+    // arrive either, and the cause is worth more than that symptom.
+    assert_eq!(attached, [true, false], "only the masterchain's overlay feeds the records");
     assert!(arrived, "the record of the validator reaches both caches");
-    assert_eq!(attached, [true, false]);
     for reading in [seen, own] {
         assert_eq!(&reading.zero_state_file_hash, bootstrap.zerostate_id.file_hash().as_array());
         let seat = reading.sets.unwrap().current.remove(0);

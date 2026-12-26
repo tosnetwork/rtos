@@ -65,21 +65,47 @@ impl LocalNode for LocalKeys {
         let (engine, network) = (self.engine.upgrade()?, self.network.upgrade()?);
         let custody = engine.pq_consensus_custody()?;
         let validator_id = custody.validator_id();
-        let bindings = network.config_handler().consensus_transport_bindings().ok()?;
         let adnl = &network.context().stack.adnl;
         Some(LocalValidator {
             validator_id: *validator_id.as_array(),
             key_ids: custody.usable_key_ids(engine.pq_custody_now()),
-            transports: bindings
+            transports: configured_transports(&network)
+                .ok()?
                 .iter()
-                .filter(|binding| binding.validator_id == *validator_id)
-                .map(|binding| LocalTransport {
-                    adnl_id: *binding.adnl_key_id.data(),
-                    registered: adnl.key_by_id(&binding.adnl_key_id).is_ok(),
+                .map(|id| LocalTransport {
+                    adnl_id: *id.data(),
+                    registered: adnl.key_by_id(id).is_ok(),
                 })
                 .collect(),
         })
     }
+}
+
+/// Every ADNL id the node is configured to send with: its own, those of its
+/// validator entries and those of explicit transport bindings.
+///
+/// A validator runs consensus with whichever of them its descriptor names, and
+/// a binding is not needed for that. So its record is not tied to one either.
+fn configured_transports(network: &NodeNetwork) -> Result<Vec<Arc<KeyId>>> {
+    let adnl = &network.context().stack.adnl;
+    let mut ids = Vec::new();
+    for tag in [NodeNetwork::TAG_OVERLAY_KEY, NodeNetwork::TAG_DHT_KEY] {
+        if let Ok(key) = adnl.key_by_tag(tag) {
+            ids.push(key.id().clone());
+        }
+    }
+    let handler = network.config_handler();
+    for entry in handler.get_actual_validator_keys()? {
+        // An entry without an address of its own sends with its validator key.
+        let id = entry.validator_adnl_key_id.as_ref().unwrap_or(&entry.validator_key_id);
+        match rtos_block::base64_decode(id).ok().and_then(|id| Id::try_from(id).ok()) {
+            Some(id) => ids.push(KeyId::from_data(id)),
+            // Not an id, so no key can be loaded for it and no seat names it.
+            None => continue,
+        }
+    }
+    ids.extend(handler.consensus_transport_bindings()?.into_iter().map(|bound| bound.adnl_key_id));
+    Ok(ids)
 }
 
 impl FullNodeOverlaysRouter {
