@@ -6,7 +6,8 @@ Rust, and delays the storage of the last member's node database.
 The scopes `all` and `state` need a node built with the `slow-sync-injection`
 test feature. The scopes `disk` and `disk-every` slow down every file, directory
 and database of any node binary, through the preloaded library `slow_disk.c`,
-and leave one line per synchronization in `slow-disk.trace`. The delay is for the measured window, then off for a recovery window.
+and leave one line per synchronization in `slow-disk.trace`. The delay is on for
+the measured window, then off for a recovery window.
 
 `analyze` reads the logs of a finished run. Every time stamp is a clock of
 the same host. For each chain it reports, over the slots whose finalize
@@ -103,6 +104,32 @@ async def heights(endpoints):
     ]
 
 
+def build_slow_disk(root):
+    library = root / "slow-disk.so"
+    source = Path(__file__).with_name("slow_disk.c")
+    subprocess.run(
+        ["cc", "-shared", "-fPIC", "-O2", "-Wall", "-Werror"]
+        + ["-o", str(library), str(source), "-ldl", "-pthread"],
+        check=True,
+    )
+    return library
+
+
+def disk_syncs(path, begin, end):
+    """Count the delayed and the free synchronizations of the window by target."""
+    counts = {}
+    for line in path.read_text(errors="replace").splitlines():
+        stamp, _thread, waited, name = line.split(" ", 3)
+        if not begin <= int(stamp) / 1e6 <= end:
+            continue
+        name = re.sub(r"[0-9A-Fa-f]{16,}|\d+", "#", name.split("/rust-", 1)[-1])
+        counts.setdefault(name, [0, 0])[waited == "0"] += 1
+    return {
+        name: {"delayed": delayed, "free": free}
+        for name, (delayed, free) in sorted(counts.items(), key=lambda item: -item[1][0])
+    }
+
+
 async def run(args, root):
     snapshot = args.snapshot
     sys.path.insert(0, str(snapshot / "source/test/tostester/src"))
@@ -183,15 +210,8 @@ async def run(args, root):
         delay_file.write_text("0")
         slow_env = {"RTOS_SLOW_SYNC_FILE": str(delay_file)}
         if args.scope in DISK_SCOPES:
-            library = root / "slow-disk.so"
-            source = Path(__file__).with_name("slow_disk.c")
-            subprocess.run(
-                ["cc", "-shared", "-fPIC", "-O2", "-Wall", "-Werror"]
-                + ["-o", str(library), str(source), "-ldl", "-pthread"],
-                check=True,
-            )
             slow_env = {
-                "LD_PRELOAD": str(library),
+                "LD_PRELOAD": str(build_slow_disk(root)),
                 "RTOS_SLOW_DISK_CONTROL": str(delay_file),
                 "RTOS_SLOW_DISK_TRACE": str(root / "slow-disk.trace"),
             }
@@ -297,6 +317,10 @@ def analyze(root):
         "delayed_syncs": sum(begin <= t <= end for t in syncs),
         "chains": {},
     }
+    trace = root / "slow-disk.trace"
+    if trace.exists():
+        result["disk_syncs"] = disk_syncs(trace, begin, end)
+        result["delayed_syncs"] = sum(n["delayed"] for n in result["disk_syncs"].values())
     certificates = {}
     for stamp, session, slot in CERTIFICATE.findall(log):
         certificates.setdefault(session, {}).setdefault(int(slot), unix(stamp))
