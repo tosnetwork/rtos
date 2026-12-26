@@ -104,6 +104,17 @@ impl std::error::Error for TryUpdateSaveError {
     }
 }
 
+/// The tasks that must restart after [`RuntimeConfigStore::reload_from_file`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReloadScope {
+    /// Nothing changed.
+    None,
+    /// Only bindings were disabled.
+    Elections,
+    /// The whole config was replaced.
+    All,
+}
+
 // Public API for the runtime config
 pub trait RuntimeConfig: Send + Sync {
     fn get(&self) -> Arc<AppConfig>;
@@ -123,36 +134,30 @@ impl RuntimeConfigStore {
     ///
     /// Creates an rpc client, opens vault and loads the master wallet.
     /// If any operation fails, returns an error.
-    pub async fn initialize(app_cfg: Arc<AppConfig>, config_path: String) -> anyhow::Result<Self> {
-        let hash = Self::hash_file(&Path::new(&config_path));
-
-        let vault = Some(SecretVaultBuilder::from_env(BlockCryptoFactory {}.new_crypto()?).await?);
-        let rpc_client = Self::load_rpc_client(&app_cfg).await?;
-        if let Some(elections) = app_cfg.elections.as_ref() {
-            Self::validate_max_factor(&rpc_client, elections).await?;
-        }
-        let master_wallet =
-            Self::load_master_wallet(&app_cfg, rpc_client.clone(), vault.clone()).await?;
-        let wallets = Self::load_wallets(&app_cfg, rpc_client.clone(), vault.clone()).await?;
-        let pools = Self::load_pools(&app_cfg, rpc_client.clone(), &wallets).await?;
-
+    ///
+    /// `loaded_revision` is the [`Self::file_revision`] taken before `app_cfg`
+    /// was read, so that an edit made since then is seen as a change.
+    pub async fn initialize(
+        app_cfg: Arc<AppConfig>,
+        config_path: String,
+        loaded_revision: Option<u64>,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
-            state: RwLock::new(Arc::new(RuntimeState {
-                config: app_cfg,
-                vault,
-                pools,
-                wallets,
-                rpc_client,
-                master_wallet,
-            })),
+            state: RwLock::new(Arc::new(Self::build_state(app_cfg).await?)),
             updated_at: AtomicU64::new(time_format::now()),
             config_path: Some(config_path),
-            last_file_hash: Mutex::new(hash),
+            last_file_hash: Mutex::new(loaded_revision),
         })
     }
 
-    async fn reload_state(&self) -> anyhow::Result<()> {
-        let cfg = self.get();
+    /// Identifies the present content of the config file at `path`; `None` when
+    /// it cannot be read.
+    pub fn file_revision(path: &str) -> Option<u64> {
+        Self::hash_file(Path::new(path))
+    }
+
+    /// Opens everything `cfg` describes, without touching the live state.
+    async fn build_state(cfg: Arc<AppConfig>) -> anyhow::Result<RuntimeState> {
         let vault = SecretVaultBuilder::from_env(BlockCryptoFactory {}.new_crypto()?)
             .await
             .context("failed to reopen vault")?;
@@ -164,17 +169,22 @@ impl RuntimeConfigStore {
             Self::load_master_wallet(&cfg, rpc_client.clone(), Some(vault.clone())).await?;
         let wallets = Self::load_wallets(&cfg, rpc_client.clone(), Some(vault.clone())).await?;
         let pools = Self::load_pools(&cfg, rpc_client.clone(), &wallets).await?;
-
-        let mut guard =
-            self.state.write().map_err(|e| anyhow::anyhow!("state lock poisoned: {e}"))?;
-        *guard = Arc::new(RuntimeState {
-            config: guard.config.clone(),
+        Ok(RuntimeState {
+            config: cfg,
             vault: Some(vault),
             pools,
             wallets,
             rpc_client,
             master_wallet,
-        });
+        })
+    }
+
+    async fn reload_state(&self) -> anyhow::Result<()> {
+        let built = Self::build_state(self.get()).await?;
+
+        let mut guard =
+            self.state.write().map_err(|e| anyhow::anyhow!("state lock poisoned: {e}"))?;
+        *guard = Arc::new(RuntimeState { config: guard.config.clone(), ..built });
         self.updated_at.store(time_format::now(), Ordering::Relaxed);
         Ok(())
     }
@@ -341,7 +351,14 @@ impl RuntimeConfigStore {
         let json = serde_json::to_string_pretty(cfg)
             .map_err(|e| anyhow::anyhow!("serialize config error: {e}"))?;
         let current_hash = Self::hash_bytes(json.as_bytes());
-        let last_hash = *self.last_file_hash.lock().expect("last_file_hash lock");
+        let last_hash = self.last_file_hash()?;
+        // The file may hold an operator edit that is not loaded yet; writing now
+        // would silently undo it.
+        anyhow::ensure!(
+            last_hash.is_none() || Self::hash_file(path) == last_hash,
+            "config '{}' changed on disk and is not loaded yet; nothing was saved, retry later",
+            path.display()
+        );
         if Some(current_hash) == last_hash {
             return Ok(());
         }
@@ -350,7 +367,21 @@ impl RuntimeConfigStore {
         })?;
         tracing::debug!("config saved to '{}'", path.display());
         // Update the file hash so we don't treat our own write as an external change.
-        *self.last_file_hash.lock().expect("last_file_hash lock") = Some(current_hash);
+        self.set_last_file_hash(Some(current_hash))
+    }
+
+    fn last_file_hash(&self) -> anyhow::Result<Option<u64>> {
+        self.last_file_hash
+            .lock()
+            .map(|hash| *hash)
+            .map_err(|e| anyhow::anyhow!("last_file_hash lock poisoned: {e}"))
+    }
+
+    fn set_last_file_hash(&self, hash: Option<u64>) -> anyhow::Result<()> {
+        *self
+            .last_file_hash
+            .lock()
+            .map_err(|e| anyhow::anyhow!("last_file_hash lock poisoned: {e}"))? = hash;
         Ok(())
     }
 
@@ -432,44 +463,90 @@ impl RuntimeConfigStore {
         Ok(())
     }
 
-    /// Rebuild all cached runtime objects (vault, RPC client, wallets, pools)
-    /// from the given config. Does not read from disk.
+    /// Loads the config file if it changed externally, and says which tasks
+    /// have to restart.
     ///
-    /// Use after config file has changed externally.
-    pub async fn reload(&self, config: AppConfig) -> anyhow::Result<()> {
-        let _ = self.update_with(|cfg| *cfg = config)?;
-        self.reload_state().await?;
-        Ok(())
-    }
-
-    /// Reload config from the file if it has changed externally.
-    pub async fn reload_from_file(&self) -> bool {
-        let Some(path) = self.config_path.as_deref() else {
-            return false;
-        };
-        let current_hash = Self::hash_file(Path::new(path));
-        let last_hash = *self.last_file_hash.lock().expect("last_file_hash lock");
-        if current_hash == last_hash {
-            return false;
-        }
-
-        tracing::info!("config changed, reloading from '{}'", path);
-        match AppConfig::load(Path::new(path)) {
-            Ok(file_cfg) => match self.reload(file_cfg).await {
-                Ok(()) => {
-                    *self.last_file_hash.lock().expect("last_file_hash lock") = current_hash;
-                    true
-                }
-                Err(e) => {
-                    tracing::error!("reload config error: {:#}", e);
-                    false
-                }
-            },
+    /// The new config becomes live only together with the wallets and pools it
+    /// describes. When those cannot be opened the previous config stays, except
+    /// that a binding the file disables stops staking at once.
+    pub async fn reload_from_file(&self) -> ReloadScope {
+        match self.try_reload_from_file().await {
+            Ok(scope) => scope,
             Err(e) => {
-                tracing::error!("reload config error: path='{}' error={:#}", path, e);
-                false
+                tracing::error!("reload config error: {e:#}");
+                ReloadScope::None
             }
         }
+    }
+
+    async fn try_reload_from_file(&self) -> anyhow::Result<ReloadScope> {
+        let Some(path) = self.config_path.as_deref() else {
+            return Ok(ReloadScope::None);
+        };
+        let revision = Self::file_revision(path);
+        if revision == self.last_file_hash()? {
+            return Ok(ReloadScope::None);
+        }
+        tracing::info!("config changed, reloading from '{path}'");
+        let file_cfg = Arc::new(
+            AppConfig::load(Path::new(path)).with_context(|| format!("load config '{path}'"))?,
+        );
+        let built = Self::build_state(file_cfg.clone()).await;
+        self.apply_reload(path, revision, &file_cfg, built)
+    }
+
+    /// Makes the config read from `path` at `revision` live, with the state
+    /// `built` from it.
+    fn apply_reload(
+        &self,
+        path: &str,
+        revision: Option<u64>,
+        file_cfg: &AppConfig,
+        built: anyhow::Result<RuntimeState>,
+    ) -> anyhow::Result<ReloadScope> {
+        let mut guard =
+            self.state.write().map_err(|e| anyhow::anyhow!("state lock poisoned: {e}"))?;
+        // The config was read after its revision and built after that, so
+        // another edit may have come in between; the next call loads it.
+        anyhow::ensure!(
+            Self::file_revision(path) == revision,
+            "config '{path}' changed while it was loaded"
+        );
+        let scope = match built {
+            Ok(built) => {
+                *guard = Arc::new(built);
+                self.set_last_file_hash(revision)?;
+                ReloadScope::All
+            }
+            Err(e) => {
+                tracing::error!("reload config error, keeping the previous config: {e:#}");
+                let mut cfg = (*guard.config).clone();
+                let mut disabled = false;
+                for (node, binding) in cfg.bindings.iter_mut() {
+                    if binding.enable
+                        && file_cfg.bindings.get(node).is_some_and(|in_file| !in_file.enable)
+                    {
+                        tracing::warn!("node [{node}] disabled by the config file");
+                        binding.enable = false;
+                        disabled = true;
+                    }
+                }
+                if !disabled {
+                    return Ok(ReloadScope::None);
+                }
+                *guard = Arc::new(RuntimeState {
+                    config: Arc::new(cfg),
+                    vault: guard.vault.clone(),
+                    pools: guard.pools.clone(),
+                    wallets: guard.wallets.clone(),
+                    rpc_client: guard.rpc_client.clone(),
+                    master_wallet: guard.master_wallet.clone(),
+                });
+                ReloadScope::Elections
+            }
+        };
+        self.updated_at.store(time_format::now(), Ordering::Relaxed);
+        Ok(scope)
     }
 
     fn hash_file(path: &Path) -> Option<u64> {
@@ -660,7 +737,7 @@ pub(crate) async fn open_wallet(
     Ok(Arc::new(wallet))
 }
 
-fn open_nominator_pool(
+pub(crate) fn open_nominator_pool(
     config: &PoolConfig,
     rpc_client: Arc<ClientJsonRpc>,
     validator_addr: &MsgAddressInt,
@@ -761,5 +838,129 @@ fn open_nominator_pool(
             }
             Ok(Arc::new(TonCoreNominatorRouter::from_wrappers([w0, w1])))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::app_config::NodeBinding;
+
+    fn config(tick_interval: u64) -> AppConfig {
+        let binding = |status| NodeBinding { wallet: "w".into(), pool: None, enable: true, status };
+        let mut cfg: AppConfig = serde_json::from_value(serde_json::json!({
+            "nodes": {}, "http": {}, "ton_http_api": {"urls": ["http://127.0.0.1:1/"]},
+        }))
+        .unwrap();
+        cfg.tick_interval = tick_interval;
+        cfg.bindings.insert("a".into(), binding(BindingStatus::Validating));
+        cfg.bindings.insert("b".into(), binding(BindingStatus::Validating));
+        cfg
+    }
+
+    fn write(path: &str, cfg: &AppConfig) {
+        std::fs::write(path, serde_json::to_string_pretty(cfg).unwrap()).unwrap();
+    }
+
+    /// A store that has loaded the config `config(1)` from a file.
+    fn loaded_store(dir: &tempfile::TempDir) -> (RuntimeConfigStore, String) {
+        let path = dir.path().join("cfg.json").to_string_lossy().into_owned();
+        write(&path, &config(1));
+        let store = RuntimeConfigStore::from_app_config(Arc::new(config(1))).with_path(&path);
+        store.set_last_file_hash(RuntimeConfigStore::file_revision(&path)).unwrap();
+        (store, path)
+    }
+
+    fn built(cfg: &AppConfig) -> RuntimeState {
+        let store = RuntimeConfigStore::from_app_config(Arc::new(cfg.clone()));
+        Arc::into_inner(store.state.into_inner().unwrap()).unwrap()
+    }
+
+    /// An operator edit that is not loaded yet is not overwritten, neither by a
+    /// status nor by a request, and the live config stays as it was.
+    #[test]
+    fn a_save_does_not_overwrite_an_unloaded_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path) = loaded_store(&dir);
+        store.update_and_save(|cfg| cfg.tick_interval = 2).unwrap();
+        assert_eq!(AppConfig::load(Path::new(&path)).unwrap().tick_interval, 2);
+
+        write(&path, &config(7));
+        let error = store.update_and_save(|cfg| cfg.tick_interval = 3).unwrap_err();
+        assert!(format!("{error:#}").contains("changed on disk"), "{error:#}");
+        let statuses = HashMap::from([("a".to_string(), BindingStatus::Idle)]);
+        assert!(store.save_binding_statuses(&config(2), &statuses).is_err());
+        assert_eq!(store.get().tick_interval, 2);
+        assert_eq!(AppConfig::load(Path::new(&path)).unwrap().tick_interval, 7);
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(store.update_and_save(|cfg| cfg.tick_interval = 3).is_err());
+    }
+
+    /// A status is saved only for the binding it was observed for.
+    #[test]
+    fn a_status_is_not_saved_for_a_changed_binding() {
+        let source = config(1);
+        let statuses = ["a", "b", "gone"].map(|n| (n.to_string(), BindingStatus::Idle));
+        let edits: [fn(&mut NodeBinding); 3] =
+            [|b| b.wallet = "other".into(), |b| b.pool = Some("p".into()), |b| b.enable = false];
+        for edit in edits {
+            let mut cfg = source.clone();
+            edit(cfg.bindings.get_mut("a").unwrap());
+            let store = RuntimeConfigStore::from_app_config(Arc::new(cfg));
+            store.save_binding_statuses(&source, &HashMap::from(statuses.clone())).unwrap();
+            let cfg = store.get();
+            assert_eq!(cfg.bindings["a"].status, BindingStatus::Validating);
+            assert_eq!(cfg.bindings["b"].status, BindingStatus::Idle);
+            assert_eq!(cfg.bindings.len(), 2);
+        }
+    }
+
+    /// A config whose wallets cannot be opened does not become live, but the
+    /// bindings it disables stop. It stays pending, so the load is repeated.
+    #[tokio::test]
+    async fn a_failed_reload_applies_only_disabled_bindings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path) = loaded_store(&dir);
+        assert_eq!(store.reload_from_file().await, ReloadScope::None, "nothing changed");
+
+        // No wallet "w" and no master wallet are configured, so opening fails.
+        let mut edited = config(9);
+        edited.bindings.get_mut("a").unwrap().enable = false;
+        write(&path, &edited);
+        assert_eq!(store.reload_from_file().await, ReloadScope::Elections);
+        let live = store.get();
+        assert!(!live.bindings["a"].enable && live.bindings["b"].enable);
+        assert_eq!(live.tick_interval, 1);
+        assert_eq!(store.reload_from_file().await, ReloadScope::None, "already disabled");
+
+        // Enabling waits for a config that can be opened.
+        write(&path, &config(9));
+        assert_eq!(store.reload_from_file().await, ReloadScope::None);
+        assert!(!store.get().bindings["a"].enable);
+
+        std::fs::write(&path, "{").unwrap();
+        assert_eq!(store.reload_from_file().await, ReloadScope::None);
+        assert_eq!(store.get().tick_interval, 1);
+    }
+
+    #[test]
+    fn a_built_config_becomes_live_only_for_the_file_it_was_read_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path) = loaded_store(&dir);
+        let edited = config(9);
+        write(&path, &edited);
+        let revision = RuntimeConfigStore::file_revision(&path);
+        write(&path, &config(10));
+        assert!(store.apply_reload(&path, revision, &edited, Ok(built(&edited))).is_err());
+        assert_eq!(store.get().tick_interval, 1);
+
+        write(&path, &edited);
+        let scope = store.apply_reload(&path, revision, &edited, Ok(built(&edited))).unwrap();
+        assert_eq!(scope, ReloadScope::All);
+        assert_eq!(store.get().tick_interval, 9);
+        // The loaded edit no longer blocks saving.
+        store.update_and_save(|cfg| cfg.tick_interval = 11).unwrap();
+        assert_eq!(AppConfig::load(Path::new(&path)).unwrap().tick_interval, 11);
     }
 }

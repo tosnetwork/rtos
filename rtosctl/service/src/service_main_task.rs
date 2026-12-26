@@ -10,7 +10,7 @@ use crate::{
     audit::{AuditLogFactory, factory::AuditComponents},
     elections::election_task::BindingStatusCallback,
     http::http_server_task,
-    runtime_config::RuntimeConfigStore,
+    runtime_config::{ReloadScope, RuntimeConfig, RuntimeConfigStore},
     task::{ContractsTask, ElectionsTask, VotingTask, task_manager::TaskController},
 };
 use anyhow::Context;
@@ -21,6 +21,7 @@ use common::{
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 pub async fn run(cancellation_ctx: CancellationCtx, config_path: String) {
+    let loaded_revision = RuntimeConfigStore::file_revision(&config_path);
     let app_cfg = Arc::new(match AppConfig::load(Path::new(&config_path)) {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -38,7 +39,7 @@ pub async fn run(cancellation_ctx: CancellationCtx, config_path: String) {
     };
 
     tracing::info!("Service started");
-    if let Err(e) = run_with_config(cancellation_ctx, app_cfg, config_path).await {
+    if let Err(e) = run_with_config(cancellation_ctx, app_cfg, config_path, loaded_revision).await {
         tracing::error!("service error: {:#}", e);
     }
     tracing::info!("Service stopped");
@@ -48,8 +49,9 @@ pub async fn run_with_config(
     cancellation_ctx: CancellationCtx,
     app_cfg: Arc<AppConfig>,
     config_path: String,
+    loaded_revision: Option<u64>,
 ) -> anyhow::Result<()> {
-    let runtime_cfg = RuntimeConfigStore::initialize(app_cfg.clone(), config_path)
+    let runtime_cfg = RuntimeConfigStore::initialize(app_cfg.clone(), config_path, loaded_revision)
         .await
         .context("initialize runtime config store")?;
     let runtime_cfg = Arc::new(runtime_cfg);
@@ -98,6 +100,11 @@ pub async fn run_with_config(
         )),
     );
 
+    // An edit made during the start, such as disabling a binding, must hold
+    // before the first task runs.
+    runtime_cfg.reload_from_file().await;
+    let app_cfg = runtime_cfg.get();
+
     let _ = tasks.get("contracts").expect("contracts task").enable().await;
     if app_cfg.elections.is_some() {
         let _ = tasks.get("elections").expect("elections task").enable().await;
@@ -128,9 +135,17 @@ pub async fn run_with_config(
         tokio::select! {
             _ = &mut timeout => {
                 // Reload config from file if changed externally
-                if runtime_cfg.reload_from_file().await {
-                    for task in tasks.values() {
-                        let _ = task.restart().await;
+                match runtime_cfg.reload_from_file().await {
+                    ReloadScope::None => {}
+                    ReloadScope::Elections => {
+                        if let Some(task) = tasks.get("elections") {
+                            let _ = task.restart().await;
+                        }
+                    }
+                    ReloadScope::All => {
+                        for task in tasks.values() {
+                            let _ = task.restart().await;
+                        }
                     }
                 }
             }
