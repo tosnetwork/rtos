@@ -31,6 +31,7 @@ use crate::{
         consensus::ResolverPurpose,
         out_msg_queue::{MsgQueueManager, OutMsgQueueInfoStuff, StatesManager},
         state_resolver_cache::{self, StateResolverCache},
+        validate_query::{currency_is_valid, shard_table_pass},
         validator_utils::{calc_subset_for_masterchain, PrevBlockHistory},
         BlockCandidate, CollatorSettings, McData,
     },
@@ -4443,6 +4444,11 @@ impl Collator {
             }
         }
 
+        // Every validator refuses a state whose accounts own more currencies than it reads.
+        if !currency_is_valid(new_accounts.full_balance()) {
+            fail!("the sum of the balances of all accounts is not a valid amount")
+        }
+
         log::debug!("{}: finalize_block: calc value flow", self.collated_block_descr);
         // calc value flow
         let mut value_flow = collator_data.value_flow.clone();
@@ -4910,6 +4916,10 @@ impl Collator {
             self.update_shard_config(collator_data, &workchains, update_shard_cc)?;
         // 3. save new shard_hashes
         // just take collator_data.shards()
+        // Every validator refuses a block with a table that is over the budget.
+        if !shard_table_pass(collator_data.shards()?)?.accepted {
+            fail!("new ShardHashes is invalid")
+        }
 
         // 4. check extension flags
         // tate_extra.flags is checked in the McStateExtra::read_from
