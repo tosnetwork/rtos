@@ -5,7 +5,8 @@
 //! of accounts, the times of queued messages, the times of deferred messages and the latest time
 //! of the previous blocks. The reference recomputes each one that a block changes. The candidates
 //! here are whole blocks with one of these values changed; `export_state_sum_contexts` writes
-//! them for the reference validator and the expected verdicts are the ones it gives.
+//! them for the reference validator and the expected verdicts are the ones it gives. For a few of
+//! the refused ones its tool stops with an error before that, as it cannot read the state at all.
 use super::{
     super::{account_blocks_tests::family_rows, block_schema_tests::replace},
     processed_record_form::collect,
