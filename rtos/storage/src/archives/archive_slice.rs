@@ -17,7 +17,7 @@ use crate::{
         archive_manager::{ArchiveManager, ImportEntry},
         block_index_db::{BlockIndexDb, LookupResult, RepackOffsets},
         get_mc_seq_no,
-        package::Package,
+        package::{check_package, DamagedPackage, Package},
         package_entry::PackageEntry,
         package_entry_id::{GetFileName, PackageEntryId},
         package_entry_meta_db::{PackageEntryInfo, PackageEntryMeta, PackageEntryMetaDb},
@@ -397,7 +397,7 @@ impl ArchiveSlice {
                 {
                     Ok(_) => (),
                     Err(e) => {
-                        if e.is::<ArchiveContextError>() {
+                        if e.is::<ArchiveContextError>() || e.is::<DamagedPackage>() {
                             return Err(e);
                         }
                         fail!("Can't read archive {archive_id} slice #{i}: {e}. Stopped reading")
@@ -1365,9 +1365,16 @@ impl ArchiveSlice {
                         self.finalized,
                         size,
                     )
-                    .await;
+                    .await
+                    .map_err(|reason| {
+                        if reason.is::<ArchiveContextError>() {
+                            return reason;
+                        }
+                        DamagedPackage { path: path.clone(), committed: size, reason }.into()
+                    });
                 }
-                let package = match Package::open(
+                check_package(&path, size).await?;
+                let package = Package::open(
                     self.view.clone(),
                     &operation,
                     path.clone(),
@@ -1375,22 +1382,12 @@ impl ArchiveSlice {
                     true,
                 )
                 .await
-                {
-                    Ok(p) => p,
-                    Err(e) if e.is::<ArchiveContextError>() => return Err(e),
-                    Err(e) => match tokio::fs::remove_file(path.as_path()).await {
-                        Ok(_) => fail!(
-                            "Failed to open or create archive {}: {e}. \
-                            Archive file was cleaned up",
-                            path.display()
-                        ),
-                        Err(e2) => fail!(
-                            "Failed to open or create archive {}: {e}. \
-                            Error cleaning archive file: {e2}",
-                            path.display()
-                        ),
-                    },
-                };
+                .map_err(|e| {
+                    if e.is::<ArchiveContextError>() {
+                        return e;
+                    }
+                    error!("Failed to open or create archive {}: {e}", path.display())
+                })?;
                 if !self.finalized && (version >= DEFAULT_PKG_VERSION) {
                     package.truncate_in(&operation, size).await?;
                 }

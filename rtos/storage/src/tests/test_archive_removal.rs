@@ -4,9 +4,13 @@
 use crate::StorageTelemetry;
 use crate::{
     archives::{
-        archive_manager::ArchiveManager, db_provider::SingleDbProvider,
-        package_entry_id::PackageEntryId, package_entry_meta_db::PackageEntryInfo,
-        package_id::PackageId, package_index_db::PackageIndexEntry, ARCHIVE_SLICE_SIZE,
+        archive_manager::ArchiveManager,
+        db_provider::SingleDbProvider,
+        package_entry_id::PackageEntryId,
+        package_entry_meta_db::{PackageEntryInfo, PackageEntryMeta},
+        package_id::PackageId,
+        package_index_db::PackageIndexEntry,
+        ARCHIVE_SLICE_SIZE,
     },
     block_handle_db::BlockHandle,
     db::rocksdb::{AccessType, RocksDb},
@@ -20,6 +24,8 @@ use std::{
     sync::{atomic::AtomicU8, Arc},
 };
 
+#[path = "test_damaged_package.rs"]
+mod damaged_package;
 #[path = "test_startup_cleanup.rs"]
 mod startup_cleanup;
 
@@ -157,6 +163,13 @@ async fn readable(manager: &ArchiveManager, handle: &BlockHandle) -> Result<Vec<
     manager.get_file(handle, &PackageEntryId::Proof(handle.id())).await
 }
 
+fn finalize(db: &Arc<RocksDb>, key: u32) -> Result<()> {
+    let row = PackageIndexEntry::with_data(false, true, &lockfree::map::Map::new());
+    let cf = db.db().cf_handle("files").unwrap();
+    db.db().put_cf(&cf, key.to_le_bytes(), serde_cbor::to_vec(&row)?)?;
+    Ok(())
+}
+
 fn index_keys(db: &Arc<RocksDb>) -> Vec<u32> {
     let cf = db.db().cf_handle("files").unwrap();
     db.db()
@@ -234,10 +247,7 @@ async fn finalized_slice_is_removed() -> Result<()> {
     let (manager, db) = open(root, 0).await?;
     let saved = archive_all(&manager, &db, &SEQNOS).await?;
     drop(manager);
-    let row = PackageIndexEntry::with_data(false, true, &lockfree::map::Map::new());
-    let cf = db.db().cf_handle("files").unwrap();
-    db.db().put_cf(&cf, 0u32.to_le_bytes(), serde_cbor::to_vec(&row)?)?;
-    drop(cf);
+    finalize(&db, 0)?;
     drop(db);
 
     let (manager, db) = open(root, 0).await?;

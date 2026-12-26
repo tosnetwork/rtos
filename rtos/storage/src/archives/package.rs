@@ -129,6 +129,54 @@ fn read_header_sync(reader: &mut impl std::io::Read) -> Result<()> {
     Ok(())
 }
 
+/// A package file that cannot be used as it is. Nothing deletes or replaces
+/// the file for this reason, so every open fails until it is dealt with.
+#[derive(Debug)]
+pub(super) struct DamagedPackage {
+    pub path: PathBuf,
+    pub committed: u64,
+    pub reason: anyhow::Error,
+}
+impl std::fmt::Display for DamagedPackage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { path, committed, reason } = self;
+        write!(
+            f,
+            "Cannot use archive package {}, which has {committed} committed bytes: {reason}. \
+            The file was not changed. ",
+            path.display()
+        )?;
+        f.write_str(if *committed == 0 {
+            "The index names no data in it: move it away and start again"
+        } else {
+            "Put back an intact copy of this very file, or restore the whole database: \
+            the node cannot download blocks into it before the archive opens"
+        })
+    }
+}
+impl std::error::Error for DamagedPackage {}
+
+/// Checks a package before anything may change it. `committed` is the size that
+/// the index has for it. A file that has yet to be created or to get its header
+/// is not damaged.
+pub(super) async fn check_package(path: &Path, committed: u64) -> Result<()> {
+    let file_path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut file = match std::fs::File::open(&file_path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        if file.metadata()?.len() < PKG_HEADER_SIZE as u64 {
+            return Ok(());
+        }
+        read_header_sync(&mut file)
+    })
+    .await
+    .map_err(|e| error!("Package check task failed: {e}"))?
+    .map_err(|reason| DamagedPackage { path: path.to_path_buf(), committed, reason }.into())
+}
+
 impl Package {
     fn ensure_active(&self) -> Result<()> {
         if self.state.retired.load(Ordering::Acquire) {
