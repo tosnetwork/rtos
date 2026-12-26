@@ -208,3 +208,7 @@ mod queue_account_tests;
 #[cfg(test)]
 #[path = "tests/test_offline_inbound_queue.rs"]
 mod inbound_queue_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_delivered_after_merge.rs"]
+mod delivered_after_merge_tests;

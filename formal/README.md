@@ -102,6 +102,8 @@ function; one that is missing or not unique fails the build. In each directory r
   proved, only that a block of the masterchain is refused if the check of this for the fees from the shards fails. That the burned part is the one of the rule is
   proved for fees below 1024 and a denominator below 64; for all fees of 64 bits only that there is one, without overflow.
   Inputs of any value are the reward for the block, what is to be minted, what an account destroyed and the two burned parts.
+  The transaction fees, the old debt to the validators and what is to be minted are taken without an entry of nothing; the node
+  checked the first two before.
   Amounts are below 2^116, and messages are of version 12 and later. The two records of discarded messages, which the node
   refuses, are not run, and that a value holds no entry of nothing is asked by a model of that test.
 - `queue/`: which addresses a shard has, what the records of processed messages count and cover, how records are left
