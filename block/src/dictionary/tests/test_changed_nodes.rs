@@ -2,12 +2,14 @@
 use super::*;
 use crate::{
     define_HashmapAugE, error, fail, hm_label, Augmentation, BuilderData, Coins,
-    CurrencyCollection, Deserializable, HashmapAugType, HashmapType, IBitstring, MerkleProof,
+    CurrencyCollection, Deserializable, HashmapAugType, HashmapFilterResult,
+    HashmapFilterSplitResult, HashmapRemover, HashmapSubtree, HashmapType, IBitstring, MerkleProof,
     Serializable,
 };
 use std::{collections::BTreeMap, fmt};
 
 define_HashmapAugE!(Sums, 8, u8, u32, Coins);
+impl HashmapSubtree for Sums {}
 define_HashmapAugE!(Times, 64, u64, u64, Latest);
 define_HashmapAugE!(Balances, 8, u8, CurrencyCollection, CurrencyCollection);
 
@@ -67,13 +69,19 @@ fn entries(list: &[(u8, u32)]) -> BTreeMap<u8, u32> {
 /// The values that the walk reads in the new dictionary, which are distinct in these tests.
 fn visited(old: &Sums, new: &Sums) -> Vec<u32> {
     let mut found = vec![];
-    compare_changed_nodes::<Coins>(old.data(), new.data(), 8, |_, _, new| {
-        if let Some(mut entry) = new {
-            Coins::construct_from(&mut entry)?;
-            found.push(u32::construct_from_full_slice(entry)?);
-        }
-        Ok(())
-    })
+    compare_changed_nodes::<Coins>(
+        old.data(),
+        new.data(),
+        8,
+        NodeChecks::default(),
+        |_, _, new| {
+            if let Some(mut entry) = new {
+                Coins::construct_from(&mut entry)?;
+                found.push(u32::construct_from_full_slice(entry)?);
+            }
+            Ok(())
+        },
+    )
     .unwrap();
     found
 }
@@ -256,6 +264,118 @@ fn what_the_writer_does_not_read_may_be_pruned() {
             });
         }
     }
+}
+
+/// The dictionary with the labels of all nodes written out bit by bit.
+fn with_long_labels(cell: &Cell, bits: usize) -> Cell {
+    let (label, mut body) = read_node(cell, bits).unwrap();
+    let mut node = BuilderData::new();
+    node.append_bits(0b10, 2).unwrap();
+    let length = usize::BITS - bits.leading_zeros();
+    node.append_bits(label.remaining_bits(), length as usize).unwrap();
+    node.append_bytestring(&label).unwrap();
+    if let Some(below) = bits.checked_sub(label.remaining_bits() + 1) {
+        for _ in 0..2 {
+            let child = body.checked_drain_reference().unwrap();
+            node.checked_append_reference(with_long_labels(&child, below)).unwrap();
+        }
+    }
+    node.append_bytestring(&body).unwrap();
+    node.into_cell().unwrap()
+}
+
+#[test]
+fn labels_are_compared_with_those_of_the_writer_on_request() {
+    let canonical = NodeChecks { canonical_labels: true, ..Default::default() };
+    let check = |old: &Sums, new: &Sums| old.check_changes_with(new, canonical, |_, _, _| Ok(()));
+    let empty = Sums::default();
+    // Labels of all forms: none, short, long and with the same bit again and again.
+    let mut state = 1u64;
+    for size in 1..200u32 {
+        let mut honest = Sums::default();
+        for i in 0..size % 20 + 1 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            honest.set(&((state >> 40) as u8), &i, &Coins::new(u64::from(i))).unwrap();
+        }
+        check(&empty, &honest).unwrap();
+        check(&honest, &empty).unwrap();
+        // Every way in which a block changes its queue.
+        let (left, right) = honest.split(&SliceData::default()).unwrap();
+        let mut merged = left.clone();
+        merged.merge(&right, &SliceData::default()).unwrap();
+        let mut combined = left.clone();
+        combined.combine_with(&right).unwrap();
+        for part in [&left, &right, &merged, &combined] {
+            // The caller takes the total from the root.
+            let mut part = part.clone();
+            part.update_root_extra().unwrap();
+            check(&empty, &part).unwrap();
+        }
+        assert_eq!((merged.data(), combined.data()), (honest.data(), honest.data()));
+        let mut filtered = honest.clone();
+        filtered
+            .hashmap_filter(|_, mut entry| {
+                Coins::skip(&mut entry)?;
+                let stays = u32::construct_from(&mut entry)? % 3 == 1;
+                Ok(if stays { HashmapFilterResult::Accept } else { HashmapFilterResult::Remove })
+            })
+            .unwrap();
+        check(&honest, &filtered).unwrap();
+        let mut stayed = honest.clone();
+        let moved = stayed
+            .hashmap_filter_split(|key, _| {
+                let left = key.data()[0] < 0x80;
+                Ok(if left {
+                    HashmapFilterSplitResult::Stay
+                } else {
+                    HashmapFilterSplitResult::Move
+                })
+            })
+            .unwrap();
+        check(&empty, &stayed).unwrap();
+        check(&empty, &moved).unwrap();
+        for prefix in ["8_", "c_", "2_", "6_"] {
+            let prefix = SliceData::from_string(prefix).unwrap();
+            let mut below = honest.clone();
+            below.into_subtree_with_prefix(&prefix, &mut 0).unwrap();
+            below.update_root_extra().unwrap();
+            check(&empty, &below).unwrap();
+        }
+        while let Some((key, _)) = honest.get_min(false).unwrap() {
+            let before = honest.clone();
+            honest.del(&key).unwrap();
+            check(&before, &honest).unwrap();
+            check(&empty, &honest).unwrap();
+        }
+    }
+    for list in [&[(0x15, 3)][..], &[(0x15, 3), (0x95, 4)], &[(0, 3), (1, 4)], &[(0xff, 3)]] {
+        let honest = dictionary(&entries(list));
+        let mut written = honest.clone();
+        *written.data_mut() = Some(with_long_labels(honest.data().unwrap(), 8));
+        let same = written.data() == honest.data();
+        assert_eq!(check(&empty, &written).is_ok(), same, "{list:?}");
+        // What the old dictionary has already is not judged again.
+        check(&written, &written).unwrap();
+        check(&written, &honest).unwrap();
+        empty.check_changes(&written, |_, _, _| Ok(())).unwrap();
+    }
+}
+
+#[test]
+fn the_sums_of_replaced_nodes_are_checked_on_request() {
+    let checks = NodeChecks { old_sums: true, ..Default::default() };
+    let check = |old: &Sums, new: &Sums| old.check_changes_with(new, checks, |_, _, _| Ok(()));
+    let honest = dictionary(&entries(&[(0x10, 3), (0x90, 4)]));
+    let mut later = honest.clone();
+    later.set(&0x10, &5, &Coins::new(5)).unwrap();
+    check(&honest, &later).unwrap();
+    let forged = with_root(with_fork(&honest, 8, &[]), 8);
+    forged.check_changes(&later, |_, _, _| Ok(())).unwrap();
+    assert!(check(&forged, &later).is_err());
+    let mut beside = honest.clone();
+    beside.set(&0x10, &3, &Coins::new(4)).unwrap();
+    beside.check_changes(&later, |_, _, _| Ok(())).unwrap();
+    assert!(check(&beside, &later).is_err());
 }
 
 /// 2^`depth` entries of 64-bit keys in `depth + 1` cells.
