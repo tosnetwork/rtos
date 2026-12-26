@@ -804,6 +804,43 @@ async fn bindings_delete_rejected_while_a_stake_is_in_flight() {
     assert_eq!(app.oneshot(delete(&uri)).await.unwrap().status(), 200);
 }
 
+/// Removing what a binding names and adding that binding at the same time
+/// never leaves a binding that names something missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_binding_never_outlives_what_it_names() {
+    let mut bound = 0;
+    for round in 0..600 {
+        let (mut cfg, node) = idle_binding_cfg("named");
+        cfg.bindings.clear();
+        let st = app_state(cfg).await;
+        let runtime_cfg = st.runtime_cfg.clone();
+        let app = routes(false, st);
+        let uri = [format!("/v1/nodes/{node}"), "/v1/wallets/w".into(), "/v1/pools/p".into()]
+            [round % 3]
+            .clone();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let (a, b, gate) = (app.clone(), app, barrier.clone());
+        let body = binding_add_json(&node, "w", Some("p"));
+        let add = tokio::spawn(async move {
+            gate.wait().await;
+            a.oneshot(post_json("/v1/bindings", &body)).await.unwrap()
+        });
+        let remove = tokio::spawn(async move {
+            barrier.wait().await;
+            b.oneshot(delete(&uri)).await.unwrap()
+        });
+        let (add, remove) = (add.await.unwrap().status(), remove.await.unwrap().status());
+        assert_ne!(add == 200, remove == 200, "add {add}, remove {remove}");
+        let cfg = runtime_cfg.get();
+        for (name, binding) in &cfg.bindings {
+            bound += 1;
+            assert!(cfg.nodes.contains_key(name) && cfg.wallets.contains_key(&binding.wallet));
+            assert!(cfg.pools.contains_key(binding.pool.as_ref().unwrap()));
+        }
+    }
+    println!("{bound} of 600 bindings were added first");
+}
+
 /// Of many simultaneous requests for one node exactly one adds the binding,
 /// and the binding is that of the accepted request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

@@ -1709,18 +1709,18 @@ pub async fn v1_nodes_rm_handler(
     if !cfg.nodes.contains_key(&name) {
         return Err(AppError::not_found(format!("node '{name}' not found")));
     }
-    if cfg.bindings.contains_key(&name) {
-        return Err(AppError::bad_request(format!(
-            "cannot remove node '{name}': referenced by a binding"
-        )));
-    }
+    // Checked under the config lock, so that no binding is added in between.
     let target = name.clone();
     state
         .runtime_cfg
-        .update_and_save(|cfg| {
+        .try_update_and_save(|cfg| {
+            if cfg.bindings.contains_key(&target) {
+                return Err(format!("cannot remove node '{target}': referenced by a binding"));
+            }
             cfg.nodes.remove(&target);
+            Ok(())
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(map_try_update_save)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -1830,18 +1830,19 @@ pub async fn v1_wallets_rm_handler(
     if !cfg.wallets.contains_key(&name) {
         return Err(AppError::not_found(format!("wallet '{name}' not found")));
     }
-    if let Some((node, _)) = cfg.bindings.iter().find(|(_, b)| b.wallet == name) {
-        return Err(AppError::bad_request(format!(
-            "cannot remove wallet '{name}': referenced by binding for node '{node}'"
-        )));
-    }
     let target = name.clone();
     state
         .runtime_cfg
-        .update_and_save(|cfg| {
+        .try_update_and_save(|cfg| {
+            if let Some((node, _)) = cfg.bindings.iter().find(|(_, b)| b.wallet == target) {
+                return Err(format!(
+                    "cannot remove wallet '{target}': referenced by binding for node '{node}'"
+                ));
+            }
             cfg.wallets.remove(&target);
+            Ok(())
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(map_try_update_save)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -2096,20 +2097,21 @@ pub async fn v1_pools_rm_handler(
     if !cfg.pools.contains_key(&name) {
         return Err(AppError::not_found(format!("pool '{name}' not found")));
     }
-    if let Some((node, _)) =
-        cfg.bindings.iter().find(|(_, b)| b.pool.as_deref() == Some(name.as_str()))
-    {
-        return Err(AppError::bad_request(format!(
-            "cannot remove pool '{name}': referenced by binding for node '{node}'"
-        )));
-    }
     let target = name.clone();
     state
         .runtime_cfg
-        .update_and_save(|cfg| {
+        .try_update_and_save(|cfg| {
+            if let Some((node, _)) =
+                cfg.bindings.iter().find(|(_, b)| b.pool.as_ref() == Some(&target))
+            {
+                return Err(format!(
+                    "cannot remove pool '{target}': referenced by binding for node '{node}'"
+                ));
+            }
             cfg.pools.remove(&target);
+            Ok(())
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(map_try_update_save)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
