@@ -291,6 +291,7 @@ def analyze(root):
         chain, cc = identity["workchain"], identity["cc_seqno"]
         session = base64.b64decode(session).hex()
         times = {}
+        blocks = {}
         for stamp, event in rows:
             kind = event["@type"].rsplit(".", 1)[-1]
             vote = event.get("vote") or {}
@@ -302,7 +303,10 @@ def analyze(root):
             if slot is not None and kind != "voteReceived":
                 times.setdefault(slot, {}).setdefault(kind, stamp)
             if kind == "candidateReceived" and slot is not None:
-                times[slot]["empty"] = "empty" in event["block"]["@type"].lower()
+                # An empty candidate names the block of its parent again.
+                root_hash = event["block"].get("id", {}).get("root_hash")
+                blocks[root_hash] = min(slot, blocks.get(root_hash, slot))
+                times[slot]["block"] = root_hash
         # The committee order differs from the member order and between sessions.
         position = identity["idx"]
         stamps = sorted(sent.get(session, []))
@@ -312,7 +316,7 @@ def analyze(root):
         rows = []
         for slot, certified in sorted(certificates.get(session, {}).items()):
             seen = times.get(slot, {})
-            if not begin <= certified <= end or seen.get("empty"):
+            if not begin <= certified <= end or blocks.get(seen.get("block"), slot) != slot:
                 continue
             row = {"slot": slot, "certificate": certified, **seen}
             vote = seen.get("voted.finalizeVote")
