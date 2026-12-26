@@ -133,6 +133,15 @@ impl Fixture {
             ext_messages_broadcast_disabled: Arc::new(AtomicBool::new(false)),
             receive_relays: Default::default(),
             public_rebroadcast: false,
+            // Made here, so that the engine counts only the zero state reads
+            // of the overlays under test.
+            build_records: parking_lot::Mutex::new(Some(
+                super::super::node_build_record::service::NodeBuildRecords::new(
+                    *bootstrap.zerostate_id.file_hash().as_array(),
+                    Arc::new(super::super::node_build_record::service::NodeClock::default()),
+                )
+                .0,
+            )),
         });
         Ok(Self { router, engine, bootstrap })
     }

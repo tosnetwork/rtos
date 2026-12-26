@@ -106,8 +106,9 @@ use broadcast::{
 pub use broadcast::{BroadcastRecvInfo, BroadcastSendInfo};
 pub use privacy::{
     BroadcastCheckResult, OverlayCertificate, OverlayPrivacyRules, PublicBroadcastCheck,
-    BROADCAST_FLAG_ANY_SENDER, BROADCAST_FLAG_FIXED_NEIGHBOURS, CERTIFICATE_FLAG_ALLOW_FEC,
-    CERTIFICATE_FLAG_TRUSTED, MAX_FEC_BROADCAST_SIZE, MAX_SIMPLE_BROADCAST_SIZE,
+    SimpleBroadcastConsumer, SimpleBroadcastFacts, BROADCAST_FLAG_ANY_SENDER,
+    BROADCAST_FLAG_FIXED_NEIGHBOURS, CERTIFICATE_FLAG_ALLOW_FEC, CERTIFICATE_FLAG_TRUSTED,
+    MAX_FEC_BROADCAST_SIZE, MAX_SIMPLE_BROADCAST_SIZE,
 };
 
 /// Owned readiness lease for one concrete overlay generation. Dropping it
@@ -643,6 +644,8 @@ declare_counted!(
         // Explicit privacy rules of a public overlay; none keeps the overlay
         // without source authorization
         public_policy: Option<privacy::PublicBroadcastPolicy>,
+        // Takes simple broadcasts before the shared queue; most overlays have none
+        simple_consumer: OnceLock<Arc<dyn SimpleBroadcastConsumer>>,
         // Certificates attached to broadcasts sent with each local source key
         certificates: std::sync::RwLock<HashMap<Arc<KeyId>, OverlayCertificate>>,
         // Peers waiting for ADNL address resolution before being added to known_peers
@@ -2087,6 +2090,21 @@ impl OverlayNode {
         policy.set_check(check)
     }
 
+    /// Bind the direct consumer of an overlay's simple broadcasts. It stays for
+    /// the life of the overlay.
+    pub fn set_simple_broadcast_consumer(
+        &self,
+        overlay_id: &Arc<OverlayShortId>,
+        consumer: Arc<dyn SimpleBroadcastConsumer>,
+    ) -> Result<()> {
+        let overlay =
+            self.get_overlay(overlay_id, "Setting broadcast consumer of unknown overlay")?;
+        overlay
+            .simple_consumer
+            .set(consumer)
+            .map_err(|_| error!("Overlay {overlay_id} already has a simple broadcast consumer"))
+    }
+
     /// Add overlay for other workchain
     pub fn add_other_workchain_overlay(&self, mut params: OverlayParams) -> Result<bool> {
         params.flags |= Overlay::FLAG_OVERLAY_OTHER_WORKCHAIN;
@@ -3162,6 +3180,7 @@ impl OverlayNode {
             permanent_member_flags: AtomicU32::new(0),
             verifier: Arc::new(privacy::BroadcastVerifier::default()),
             public_policy: public_rules.map(privacy::PublicBroadcastPolicy::new),
+            simple_consumer: OnceLock::new(),
             certificates: std::sync::RwLock::new(HashMap::new()),
             pending_peers: lockfree::queue::Queue::new(),
             private_members: OnceLock::new(),

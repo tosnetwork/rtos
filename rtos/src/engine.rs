@@ -4425,6 +4425,33 @@ pub fn init_prometheus_recorder(
         "Neighbour unreliability score"
     );
 
+    // -- node build records
+    metrics::describe_counter!(
+        "rtos_node_build_record_received_total",
+        "Node build records received, by result"
+    );
+    metrics::describe_gauge!(
+        "rtos_node_build_record_cache_warm",
+        "1 once the validator sets have been read"
+    );
+    metrics::describe_gauge!("rtos_node_build_record_cache_records", "Build records held");
+    metrics::describe_gauge!(
+        "rtos_node_build_record_cache_seats",
+        "Validator seats a build record is kept for"
+    );
+    metrics::describe_gauge!(
+        "rtos_node_build_record_cache_left_out",
+        "Members of the validator sets without a seat for lack of room"
+    );
+    metrics::describe_gauge!(
+        "rtos_node_build_record_cache_unlisted",
+        "Members of the validator sets whose descriptor names no seat"
+    );
+    metrics::describe_gauge!(
+        "rtos_node_build_record_cache_incomplete",
+        "1 while a member of the validator sets has no seat"
+    );
+
     // -- db
     metrics::describe_gauge!(
         "rtos_node_db_shardstate_queue_size",

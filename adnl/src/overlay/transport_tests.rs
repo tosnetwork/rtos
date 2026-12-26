@@ -1099,3 +1099,92 @@ async fn twostep_relay_rebroadcasts_first_hop_to_observers() {
     expected.sort_unstable_by(|a, b| a.data().cmp(b.data()));
     assert_eq!(relayed, expected);
 }
+
+/// Takes payloads that begin with `R` and remembers how each arrived.
+#[derive(Default)]
+struct TakingConsumer(std::sync::Mutex<Vec<([u8; 32], bool, usize, i32, Vec<u8>)>>);
+impl SimpleBroadcastConsumer for TakingConsumer {
+    fn take(&self, facts: &SimpleBroadcastFacts<'_>, data: &[u8]) -> bool {
+        if !data.starts_with(b"R") {
+            return false;
+        }
+        self.0.lock().unwrap().push((
+            *facts.source.data(),
+            facts.source_key_ed25519,
+            facts.signature_length,
+            facts.flags,
+            data.to_vec(),
+        ));
+        true
+    }
+}
+
+/// What the consumer takes never enters the shared queue and is relayed all
+/// the same; a broadcast it does not take, one sent as FEC and one whose source
+/// needs the application's approval go the ordinary way.
+#[tokio::test]
+async fn a_direct_consumer_takes_simple_broadcasts_without_stopping_their_relay() {
+    let (adnl, node, source) = node(216).await;
+    let edge = Arc::new(Edge::default());
+    node.install_broadcast_transport(edge.clone()).unwrap();
+    let id = OverlayShortId::from_data([217; 32]);
+    node.add_fixed_member_overlay(
+        OverlayParams::with_id_only(&id),
+        &source,
+        &[key(218).id().clone()],
+        OverlayPrivacyRules::new(
+            2048,
+            1,
+            BTreeMap::from([(*source.id().data(), MAX_SIMPLE_BROADCAST_SIZE)]),
+        ),
+    )
+    .unwrap();
+    let generation = node.overlay_generation(&id).unwrap();
+    let consumer = Arc::new(TakingConsumer::default());
+    node.set_simple_broadcast_consumer(&id, consumer.clone()).unwrap();
+    assert!(node.set_simple_broadcast_consumer(&id, consumer.clone()).is_err());
+    assert_eq!(node.broadcast_neighbour_count(&id).unwrap(), 1);
+    let check = Arc::new(CountingCheck { calls: 0.into(), accept: false.into() });
+    node.set_broadcast_check(&id, Some(check.clone())).unwrap();
+    let mut subscription = node.subscribe_broadcast(&id).unwrap();
+    let _ = tokio::time::timeout(Duration::from_millis(1), subscription.recv()).await;
+    let mut observed = Vec::new();
+    for (data, fec, signer) in [
+        (&b"Record"[..], false, &source),
+        (b"other", false, &source),
+        (b"R as fec", true, &source),
+        (b"R of a stranger", false, &key(219)),
+    ] {
+        let tagged = TaggedByteSlice {
+            object: data,
+            #[cfg(feature = "telemetry")]
+            tag: 0,
+        };
+        let emitted = edge.messages.lock().unwrap().len();
+        if fec {
+            node.broadcast_fec(&id, &tagged, Some(signer), 0).await.unwrap();
+        } else {
+            node.broadcast(&id, &tagged, Some(signer), 0, AdnlSendMethod::Fast).await.unwrap();
+        }
+        let queued = tokio::time::timeout(Duration::from_millis(200), subscription.recv())
+            .await
+            .ok()
+            .and_then(|result| result.ok().flatten())
+            .map(|info| info.data);
+        observed.push((
+            queued.is_some(),
+            consumer.0.lock().unwrap().len(),
+            edge.messages.lock().unwrap().len() > emitted,
+        ));
+    }
+    node.delete_private_overlay_checked(&generation).await.unwrap();
+    adnl.stop_checked().await.unwrap();
+    assert_eq!(
+        observed,
+        // queued, taken so far, relayed
+        [(false, 1, true), (true, 1, true), (true, 1, true), (false, 1, false)]
+    );
+    assert_eq!(check.calls.load(Ordering::SeqCst), 1);
+    let taken = consumer.0.lock().unwrap();
+    assert_eq!(taken[0], (*source.id().data(), true, 64, 0, b"Record".to_vec()));
+}

@@ -15,6 +15,7 @@ use crate::{
             Neighbour, Neighbours, MAX_NEIGHBOURS, UPDATE_FLAG_IS_REGISTER,
             UPDATE_FLAG_IS_REG_IN_COMMON_STAT, UPDATE_FLAG_IS_RLDP,
         },
+        node_build_record::has_record_shape,
         node_network::NetworkContext,
     },
     types::owned_tasks::OwnedTasks,
@@ -24,7 +25,7 @@ use adnl::{
     node::{AdnlNode, AdnlSendMethod},
     BroadcastSendInfo, DhtNode, DhtSearchPolicy, OverlayCertificate, OverlayId, OverlayNode,
     OverlayNodeInfo, OverlayNodesResolveContext, OverlayNodesSearchContext, OverlayParams,
-    OverlayPrivacyRules, OverlayShortId, PublicBroadcastCheck,
+    OverlayPrivacyRules, OverlayShortId, PublicBroadcastCheck, SimpleBroadcastConsumer,
 };
 use rand::{
     seq::{IteratorRandom, SliceRandom},
@@ -65,6 +66,30 @@ pub(super) fn should_prime_active_peers() -> bool {
     rand::thread_rng().gen_bool(ACTIVE_PEERS_PRIME_PROBABILITY)
 }
 
+/// One warning about a kind of event a peer can cause at will, at most once per
+/// `WarningBudget::PERIOD`; the events in between are counted for the next one.
+#[derive(Default)]
+struct WarningBudget {
+    state: parking_lot::Mutex<(Option<Instant>, u64)>,
+}
+
+impl WarningBudget {
+    const PERIOD: Duration = Duration::from_secs(60);
+
+    /// The number of events not warned about since the last warning, if a
+    /// warning may be written now.
+    fn admit(&self, now: Instant) -> Option<u64> {
+        let mut state = self.state.lock();
+        let (last, unreported) = &mut *state;
+        if last.is_some_and(|last| now.saturating_duration_since(last) < Self::PERIOD) {
+            *unreported = unreported.saturating_add(1);
+            return None;
+        }
+        *last = Some(now);
+        Some(std::mem::take(unreported))
+    }
+}
+
 struct OverlayClientContext {
     id: Arc<OverlayShortId>,
     id_full: OverlayId,
@@ -73,6 +98,7 @@ struct OverlayClientContext {
     is_active: AtomicBool,
     network_context: Arc<NetworkContext>,
     is_semiprivate: bool,
+    undecodable_warnings: WarningBudget,
 }
 
 impl OverlayClientContext {
@@ -314,6 +340,7 @@ impl OverlayClient {
             cancellation_token,
             is_active: AtomicBool::new(true),
             is_semiprivate,
+            undecodable_warnings: WarningBudget::default(),
         });
 
         let saving_to_dht_handle = if !is_semiprivate {
@@ -456,6 +483,13 @@ impl OverlayClient {
         check: Option<Arc<dyn PublicBroadcastCheck>>,
     ) -> Result<()> {
         self.ctx.overlay_node().set_public_broadcast_check(&self.ctx.id, check)
+    }
+
+    pub(crate) fn set_simple_broadcast_consumer(
+        &self,
+        consumer: Arc<dyn SimpleBroadcastConsumer>,
+    ) -> Result<()> {
+        self.ctx.overlay_node().set_simple_broadcast_consumer(&self.ctx.id, consumer)
     }
 
     /// Certificate attached when sending as `key`; `None` removes it.
@@ -924,6 +958,13 @@ impl OverlayClient {
         loop {
             match subscription.recv().await? {
                 Some(info) => {
+                    // A record is read only from a simple broadcast of the
+                    // masterchain's public overlay, which never queues it here.
+                    // Anywhere else it is ignored without a word: every
+                    // validator may send one.
+                    if has_record_shape(&info.data) {
+                        continue;
+                    }
                     if let Ok(answer) = self
                         .ctx
                         .overlay_node()
@@ -944,11 +985,16 @@ impl OverlayClient {
                         );
                         continue;
                     } else {
-                        log::warn!(
-                            "Cannot deserialize broadcast from {} in overlay {}",
-                            info.recv_from,
-                            self.ctx.id
-                        );
+                        if let Some(unreported) =
+                            self.ctx.undecodable_warnings.admit(Instant::now())
+                        {
+                            log::warn!(
+                                "Cannot deserialize broadcast from {} in overlay {} \
+                                 ({unreported} more since the last warning)",
+                                info.recv_from,
+                                self.ctx.id
+                            );
+                        }
                         continue;
                     }
                 }
@@ -1218,4 +1264,21 @@ async fn resolve_peer_ips(
     }
     ctx_resolve.postpone(&mut postponed);
     Ok(())
+}
+
+#[cfg(test)]
+mod warning_budget_tests {
+    use super::*;
+
+    #[test]
+    fn a_flood_gives_one_warning_per_period_with_its_count() {
+        let budget = WarningBudget::default();
+        let start = Instant::now();
+        assert_eq!(budget.admit(start), Some(0));
+        for _ in 0..1000 {
+            assert_eq!(budget.admit(start + Duration::from_secs(59)), None);
+        }
+        assert_eq!(budget.admit(start + WarningBudget::PERIOD), Some(1000));
+        assert_eq!(budget.admit(start + WarningBudget::PERIOD * 2), Some(0));
+    }
 }
