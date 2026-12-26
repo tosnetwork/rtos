@@ -265,6 +265,54 @@ async fn a_reset_drops_the_waiting_and_the_used_channel() {
     assert_eq!(pair.counters(), [0; 4]);
 }
 
+/// The first packet on a channel is still being processed when a newer channel
+/// takes its place and is used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_channel_does_not_push_out_the_newer_one() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    pair.request(&channel_key(97)).await;
+    let old = pair.channel(true).unwrap();
+    pair.confirm(&channel_key(98)).await;
+    let new = pair.channel(false).unwrap();
+
+    let peers = pair.node.0.peers(pair.peers.local()).unwrap();
+    pair.node.0.use_channel_for_sending(&peers, &old);
+
+    assert!(pair.channel(false).is_some_and(|used| Arc::ptr_eq(&used, &new)));
+    assert!(pair.receiving(&new) && !pair.receiving(&old));
+}
+
+/// Whatever the order in which they are processed, one channel is left, and it is
+/// received on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn packets_on_an_old_channel_race_with_a_new_one() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Arc::new(Pair::new().await);
+    let keys = [channel_key(99), channel_key(100)];
+    for round in 0..2000 {
+        pair.request(&keys[round % 2]).await;
+        let old = pair.channel(true).unwrap();
+        let start = Arc::new(std::sync::Barrier::new(2));
+        let packet = {
+            let (pair, start) = (pair.clone(), start.clone());
+            tokio::task::spawn_blocking(move || {
+                start.wait();
+                pair.packet_on(&old);
+            })
+        };
+        start.wait();
+        pair.confirm(&keys[(round + 1) % 2]).await;
+        packet.await.unwrap();
+
+        let new = pair.channel(false).expect("the confirmed channel must be used");
+        assert!(pair.channel(true).is_none() && pair.receiving(&new), "round {round}");
+        assert_eq!(pair.node.0.channels_recv.iter().count(), 3, "round {round}");
+        // The next round starts with a channel that the peer has not used yet.
+        pair.node.0.reset_peers(&pair.peers).unwrap();
+    }
+}
+
 struct Echo;
 
 #[async_trait::async_trait]

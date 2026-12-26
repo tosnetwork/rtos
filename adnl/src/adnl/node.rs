@@ -18,11 +18,11 @@ use super::{
 use crate::telemetry::{TelemetryItem, TelemetryPrinter};
 use crate::{
     common::{
-        add_counted_object_to_map, add_counted_object_to_map_with_update,
-        add_unbound_object_to_map, add_unbound_object_to_map_with_update, hash, AdnlCryptoUtils,
-        AdnlHandshake, AdnlPeers, AdnlPingSubscriber, AtomicPair, CountedObject, Counter, Custom,
-        Query, QueryAdnlAnswer, QueryCache, QueryId, Stopper, Subscriber, TaggedAdnlMessage,
-        TaggedByteSlice, TaggedTlObject, UpdatedAt, Version, TARGET, TARGET_QUERY,
+        add_counted_object_to_map, add_unbound_object_to_map,
+        add_unbound_object_to_map_with_update, hash, AdnlCryptoUtils, AdnlHandshake, AdnlPeers,
+        AdnlPingSubscriber, AtomicPair, CountedObject, Counter, Custom, Query, QueryAdnlAnswer,
+        QueryCache, QueryId, Stopper, Subscriber, TaggedAdnlMessage, TaggedByteSlice,
+        TaggedTlObject, UpdatedAt, Version, TARGET, TARGET_QUERY,
     },
     declare_counted,
     telemetry::{Metric, MetricBuilder},
@@ -62,7 +62,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
         atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering},
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -1566,6 +1566,9 @@ impl PeerState {
 struct Peers {
     channels_send: Arc<ChannelsSend>,
     channels_wait: Arc<ChannelsSend>,
+    /// Held while a channel is added, starts to be sent on or is dropped, so that
+    /// packets on an old channel and on a new one do not undo each other.
+    channel_change: Mutex<()>,
     map_of: lockfree::map::Map<Arc<KeyId>, Peer>,
     /// Peers in `map_of` that received packets created.
     inbound: AtomicUsize,
@@ -1583,8 +1586,14 @@ impl Peers {
             map_of: lockfree::map::Map::new(),
             channels_send: Arc::new(lockfree::map::Map::with_incin(incinerator.clone())),
             channels_wait: Arc::new(lockfree::map::Map::with_incin(incinerator.clone())),
+            channel_change: Mutex::new(()),
         };
         Arc::new(ret)
+    }
+
+    /// The lock guards no data of its own, so a panic elsewhere does not spoil it.
+    fn change_channels(&self) -> MutexGuard<'_, ()> {
+        self.channel_change.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -3123,9 +3132,12 @@ impl AdnlNode {
                 continue;
             }
             let key = peer.key().clone();
-            for channels in [&peers.channels_send, &peers.channels_wait] {
-                if let Some(channel) = channels.remove(&key) {
-                    self.drop_receive_subchannels(channel.val());
+            {
+                let _change = peers.change_channels();
+                for channels in [&peers.channels_send, &peers.channels_wait] {
+                    if let Some(channel) = channels.remove(&key) {
+                        self.drop_receive_subchannels(channel.val());
+                    }
                 }
             }
             if self.delete_peer_from_peers(peers, &key)? {
@@ -3661,9 +3673,17 @@ impl AdnlNode {
             &peer.address.key,
         )?;
         // One channel may be waiting while another one is still sent on.
-        let removed =
-            [&peers.channels_wait, &peers.channels_send].map(|channels| channels.remove(other_key));
-        if removed.iter().any(Option::is_some) {
+        let removed = {
+            let _change = peers.change_channels();
+            [&peers.channels_wait, &peers.channels_send].map(|channels| {
+                let removed = channels.remove(other_key);
+                if let Some(channel) = &removed {
+                    self.drop_receive_subchannels(channel.val());
+                }
+                removed.is_some()
+            })
+        };
+        if removed.contains(&true) {
             let peer = Peer {
                 address,
                 recv_state: PeerState::for_receive_with_reinit_date(
@@ -3690,9 +3710,6 @@ impl AdnlNode {
             #[cfg(feature = "telemetry")]
             self.telemetry.allocated.peers.update(self.allocated.peers.load(Ordering::Relaxed));
             peers.map_of.insert(other_key.clone(), peer);
-            for channel in removed.iter().flatten() {
-                self.drop_receive_subchannels(channel.val());
-            }
         }
         self.push_peer_to_refresh(to_reset)
     }
@@ -3793,30 +3810,8 @@ impl AdnlNode {
             error!("Cannot add subchannels to unknown peer {}", channel.other_key)
         })?;
         let peer = peer.val();
-        // Several requests for one channel can be on the way at once, and a late
-        // one may arrive when the channel is already in use. The same pair of keys
-        // is the same channel: keep it, because counting its packets from zero
-        // again would make each side refuse the packets of the other.
-        let same = |other: &Arc<AdnlChannel>| {
-            (other.recv.normal.id == channel.recv.normal.id
-                && other.local_key == channel.local_key
-                && other.other_key == channel.other_key)
-                .then(|| other.clone())
-        };
-        let known =
-            self.channels_recv.get(&channel.recv.normal.id).and_then(|found| match found.val() {
-                Subchannel::Normal(known) => same(known),
-                _ => None,
-            });
-        let ready = if let Some(known) = known {
-            known
-        } else if self.add_waiting_channel(&peers, &channel)? {
-            self.channels_recv
-                .insert(channel.recv.normal.id.clone(), Subchannel::Normal(channel.clone()));
-            self.channels_recv
-                .insert(channel.recv.stream.id.clone(), Subchannel::Stream(channel.clone()));
-            self.channels_recv
-                .insert(channel.recv.urgent.id.clone(), Subchannel::Urgent(channel.clone()));
+        let (ready, added) = self.add_waiting_channel(&peers, &channel);
+        if added {
             peer.send_state.stream_history.reset(0).await?;
             peer.recv_state.stream_history.reset(0).await?;
             peer.send_state.urgent_history.reset(0).await?;
@@ -3825,56 +3820,51 @@ impl AdnlNode {
             if flags & AdnlChannel::SEQNO_RESET != 0 {
                 fail!("INTERNAL ERROR: mismatch in channel seqno reset")
             }
-            channel.clone()
-        } else {
-            // Another packet with the same key is adding this channel right now
-            [&peers.channels_wait, &peers.channels_send]
-                .iter()
-                .find_map(|channels| {
-                    channels.get(&channel.other_key).and_then(|found| same(found.val()))
-                })
-                .ok_or_else(|| error!("INTERNAL ERROR: mismatch in channel adding"))?
-        };
+        }
         // Nothing may be sent on the channel before its counters are set
         while ready.flags.load(Ordering::Relaxed) & AdnlChannel::SEQNO_RESET == 0 {
             tokio::task::yield_now().await
         }
         if !wait {
             // The peer confirms that it has the channel, so it can be sent on
-            Self::take_waiting_channel(&peers, &ready);
             self.use_channel_for_sending(&peers, &ready);
         }
         Ok(())
     }
 
     /// Let a new channel wait until the peer shows that it has it. It takes the
-    /// place of every channel with this peer. False if it is waiting already.
-    fn add_waiting_channel(&self, peers: &Peers, channel: &Arc<AdnlChannel>) -> Result<bool> {
-        let mut prev = None;
-        let added = add_counted_object_to_map_with_update(
-            &peers.channels_wait,
-            channel.other_key.clone(),
-            |found| {
-                prev = if let Some(found) = found {
-                    if found.send.normal.id == channel.send.normal.id {
-                        return Ok(None);
-                    }
-                    Some(found.clone())
-                } else {
-                    None
-                };
-                Ok(Some(channel.clone()))
-            },
-        )?;
-        if added {
-            if let Some(waiting) = prev {
-                self.drop_receive_subchannels(&waiting);
-            }
-            if let Some(used) = peers.channels_send.remove(&channel.other_key) {
-                self.drop_receive_subchannels(used.val());
+    /// place of every channel with this peer. Returns the channel to use, and
+    /// whether that is the new one.
+    fn add_waiting_channel(
+        &self,
+        peers: &Peers,
+        channel: &Arc<AdnlChannel>,
+    ) -> (Arc<AdnlChannel>, bool) {
+        let _change = peers.change_channels();
+        // Several requests for one channel can be on the way at once, and a late
+        // one may arrive when the channel is already in use. The same pair of keys
+        // is the same channel: keep it, because counting its packets from zero
+        // again would make each side refuse the packets of the other.
+        if let Some(found) = self.channels_recv.get(&channel.recv.normal.id) {
+            if let Subchannel::Normal(known) = found.val() {
+                if known.local_key == channel.local_key && known.other_key == channel.other_key {
+                    return (known.clone(), false);
+                }
             }
         }
-        Ok(added)
+        for channels in [&peers.channels_wait, &peers.channels_send] {
+            if let Some(replaced) = channels.remove(&channel.other_key) {
+                self.drop_receive_subchannels(replaced.val());
+            }
+        }
+        peers.channels_wait.insert(channel.other_key.clone(), channel.clone());
+        self.channels_recv
+            .insert(channel.recv.normal.id.clone(), Subchannel::Normal(channel.clone()));
+        self.channels_recv
+            .insert(channel.recv.stream.id.clone(), Subchannel::Stream(channel.clone()));
+        self.channels_recv
+            .insert(channel.recv.urgent.id.clone(), Subchannel::Urgent(channel.clone()));
+        (channel.clone(), true)
     }
 
     fn can_send_loopback_message(&self, peers: &AdnlPeers) -> bool {
@@ -4163,11 +4153,7 @@ impl AdnlNode {
         // Ensure both sides of channel established
         if channel.flags.load(Ordering::Relaxed) & AdnlChannel::ESTABLISHED == 0 {
             let peers = self.peers(&channel.local_key)?;
-            // A newer channel of this peer may be waiting. This packet says nothing
-            // about it, so only the channel the packet came on becomes usable.
-            if let Some(waiting) = Self::take_waiting_channel(&peers, channel) {
-                self.use_channel_for_sending(&peers, &waiting);
-            }
+            self.use_channel_for_sending(&peers, channel);
         }
         // Restore channel health
         let was = channel
@@ -4201,31 +4187,16 @@ impl AdnlNode {
         Ok(true)
     }
 
-    /// Take a channel out of the waiting ones, unless another one waits there.
-    fn take_waiting_channel(peers: &Peers, channel: &AdnlChannel) -> Option<Arc<AdnlChannel>> {
-        peers
-            .channels_wait
-            .remove_with(&channel.other_key, |(_, waiting)| {
-                waiting.send.normal.id == channel.send.normal.id
-            })
-            .map(|removed| removed.val().clone())
-    }
-
-    /// Send on this channel from now on. A channel that is received on is always
-    /// either waiting or sent on: a repeated request relies on that. So the
-    /// channel that was sent on before is no longer received on, and a channel
-    /// that was dropped in the meantime is not brought back.
+    /// Send on this channel from now on, if it is the one that waits. A packet on
+    /// an older channel, which a newer one has replaced in the meantime, says
+    /// nothing about the newer one and does not bring the older one back.
     fn use_channel_for_sending(&self, peers: &Peers, channel: &Arc<AdnlChannel>) {
-        let replaced = peers.channels_send.insert(channel.other_key.clone(), channel.clone());
-        if let Some(replaced) = replaced {
-            if replaced.val().send.normal.id != channel.send.normal.id {
-                self.drop_receive_subchannels(replaced.val());
-            }
-        }
-        if self.channels_recv.get(&channel.recv.normal.id).is_none() {
-            peers
-                .channels_send
-                .remove_with(&channel.other_key, |(_, used)| Arc::ptr_eq(used, channel));
+        let _change = peers.change_channels();
+        let waiting = peers
+            .channels_wait
+            .remove_with(&channel.other_key, |(_, waiting)| Arc::ptr_eq(waiting, channel));
+        if waiting.is_some() {
+            peers.channels_send.insert(channel.other_key.clone(), channel.clone());
         }
     }
 
