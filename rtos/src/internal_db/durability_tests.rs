@@ -129,9 +129,11 @@ async fn archive_gc_waits_for_durable_authority_before_deleting() -> Result<()> 
 async fn archive_gc_refuses_after_a_failed_write() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = open_db(dir.path()).await?;
+    let handle = db.create_test_block_handle(&mc(5))?;
+    db.block_handle_storage.sync_pending().await?;
     db.recovery_node_db.drop_table(storage::block_handle_db::BLOCK_HANDLE_DB_NAME)?;
-    let handle = db.create_test_block_handle(&mc(5));
-    assert!(handle.is_ok(), "admission succeeds; the commit fails");
+    let queued = db.block_handle_storage.save_handle(&handle, None);
+    assert!(queued.is_ok(), "admission succeeds; the commit fails");
     assert!(db.archive_gc(&mc(30)).await.is_err());
     assert!(db.full_node_state_db.try_get_raw(LAST_UNNEEDED_KEY_BLOCK.as_bytes())?.is_none());
     let _ = db.stop_storage().await;
@@ -285,8 +287,10 @@ async fn interrupted_recovery_keeps_its_beacon_and_is_repeated() -> Result<()> {
         let db = open_db(&root).await?;
         std::fs::write(root.join("ton_node.running"), b"")?;
         // Poison the ordered writer: its next commit fails.
+        let handle = db.create_test_block_handle(&mc(3))?;
+        db.block_handle_storage.sync_pending().await?;
         db.recovery_node_db.drop_table(storage::block_handle_db::BLOCK_HANDLE_DB_NAME)?;
-        db.create_test_block_handle(&mc(3))?;
+        db.block_handle_storage.save_handle(&handle, None)?;
         let interrupted = restore::check_db(&db, 0, true, false, &|| Ok(()), None).await;
         assert!(interrupted.is_err(), "recovery completed over a failed metadata barrier");
         assert!(beacon.exists(), "recovery beacon removed before its metadata was durable");
@@ -361,4 +365,134 @@ async fn storage_shutdown_joins_held_metadata_writer_before_reopen() -> Result<(
     );
     assert!(pending, "storage shutdown returned with a callback still held");
     Ok(())
+}
+
+/// While a repair replaces the files of an archived block, another task saves
+/// the handle and the process ends. The stored record must still lead to the
+/// intact archived body, and an uninterrupted repair must end the routing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn save_during_artifact_repair_keeps_the_archived_body() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = open_db(dir.path()).await?;
+    let id = mc(0);
+    let block = crate::block::BlockStuff::fake_block(id.clone(), None, false)?;
+    let proof = crate::block_proof::BlockProofStuff::fake(&id)?;
+    let handle = db.store_block_data(&block, None).await?.to_any();
+    db.store_block_proof(&id, Some(handle.clone()), &proof, None).await?;
+    db.archive_block(&id, None).await?;
+    let body = PackageEntryId::Block(&id);
+
+    // The lease stops the repair in front of its first file. Polled here, the
+    // repair cannot get further than that between two statements of this test.
+    let lease = db.repair_leases.protection().registration()?;
+    let mut repair =
+        Box::pin(db.replace_block_artifacts(&handle, block.data(), proof.data(), proof.is_link()));
+    assert!(futures::poll!(&mut repair).is_pending());
+    assert!(handle.proof_file_lock().try_read().is_err(), "the repair has not started");
+    db.store_persistent_state_flag(&handle).await?;
+    let stored = stored_handle(&db, &id)?.ok_or_else(|| error!("no record"))?;
+    let read = db.archive_manager.get_file(&stored, &body).await;
+    assert_eq!(read.expect("the record lost an intact archived body"), block.data());
+
+    drop(lease);
+    repair.await?;
+    assert!(!handle.is_archived(), "the repaired block still leads to the archive");
+    db.sync_publication_metadata(&handle).await?;
+    let stored = stored_handle(&db, &id)?.ok_or_else(|| error!("no record"))?;
+    assert!(!stored.is_archived());
+    assert_eq!(db.archive_manager.get_file(&stored, &body).await?, block.data());
+    let proof_id = PackageEntryId::Proof(&id);
+    assert_eq!(db.archive_manager.get_file(&stored, &proof_id).await?, proof.data());
+    db.stop_states_db().await
+}
+
+/// The bundle engine creates the handle of a block on the first load. Later
+/// loads find a record and must return its handle, with the same flags.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn collator_bundle_loads_a_handle_twice() -> Result<()> {
+    use crate::engine_traits::EngineOperations;
+    let bundle = crate::collator_test_bundle::CollatorTestBundle::load(
+        "src/tests/static/0.8000000000000000_76770988_db9fc78e_collator_test_bundle",
+    )?;
+    let id = bundle.load_last_applied_mc_block_id()?.ok_or_else(|| error!("no last block"))?;
+    let first = bundle.load_block_handle(&id)?.ok_or_else(|| error!("first load"))?;
+    let applied = first.is_applied();
+    let again = bundle.load_block_handle(&id)?.ok_or_else(|| error!("load of a held handle"))?;
+    assert_eq!(again.is_applied(), applied);
+    drop((first, again));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let stored = bundle.load_block_handle(&id)?.ok_or_else(|| error!("load of a stored handle"))?;
+    assert_eq!(stored.is_applied(), applied);
+    Ok(())
+}
+
+/// A migration has copied the files into the archive; a repair of the block
+/// starts before the migration switches the routing and deletes the loose
+/// files. The deletion must not take away the files of the repair.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn migration_during_artifact_repair_keeps_the_body() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Arc::new(open_db(dir.path()).await?);
+    let id = mc(0);
+    let block = crate::block::BlockStuff::fake_block(id.clone(), None, false)?;
+    let proof = crate::block_proof::BlockProofStuff::fake(&id)?;
+    let handle = db.store_block_data(&block, None).await?.to_any();
+    db.store_block_proof(&id, Some(handle.clone()), &proof, None).await?;
+    let repair = Arc::new(tokio::sync::Mutex::new(None));
+    db.archive_manager
+        .move_to_archive_with_completion(&handle, || {
+            let (db, handle, repair) = (db.clone(), handle.clone(), repair.clone());
+            let (body, proof) = (block.data().to_vec(), proof.data().to_vec());
+            async move {
+                // The lease stops a repair that got this far at its first file.
+                let lease = db.repair_leases.protection().registration()?;
+                let (task_db, task_handle) = (db.clone(), handle.clone());
+                *repair.lock().await = Some(tokio::spawn(async move {
+                    task_db.replace_block_artifacts(&task_handle, &body, &proof, false).await
+                }));
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                handle.set_archived();
+                drop(lease);
+                Ok(())
+            }
+        })
+        .await?;
+    let task = repair.lock().await.take().ok_or_else(|| error!("no repair"))?;
+    task.await.map_err(|e| error!("{e}"))??;
+    assert!(!handle.is_archived(), "the repaired block still leads to the archive");
+    let read = db.archive_manager.get_file(&handle, &PackageEntryId::Block(&id)).await;
+    assert_eq!(read.expect("the repaired body is lost"), block.data());
+    let read = db.archive_manager.get_file(&handle, &PackageEntryId::Proof(&id)).await;
+    assert_eq!(read.expect("the repaired proof is lost"), proof.data());
+    db.stop_states_db().await
+}
+
+/// An owner of the repair protection may wait for a publication that repairs
+/// files, while a migration of another block waits for that owner. The repair
+/// must not join the queue behind the migration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn artifact_repair_ends_while_a_migration_waits_for_the_protection() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Arc::new(open_db(dir.path()).await?);
+    let id = mc(0);
+    let block = crate::block::BlockStuff::fake_block(id.clone(), None, false)?;
+    let proof = crate::block_proof::BlockProofStuff::fake(&id)?;
+    let handle = db.store_block_data(&block, None).await?.to_any();
+    db.store_block_proof(&id, Some(handle.clone()), &proof, None).await?;
+
+    let owner = db.repair_leases.protection().authentication().await?;
+    let mut migration = Box::pin(db.archive_manager.move_to_archive(&handle, || {
+        handle.set_archived();
+        Ok(())
+    }));
+    assert!(futures::poll!(&mut migration).is_pending(), "the migration did not wait");
+    let repair = db.replace_block_artifacts(&handle, block.data(), proof.data(), false);
+    tokio::time::timeout(std::time::Duration::from_secs(5), repair)
+        .await
+        .map_err(|_| error!("the repair waits behind the migration"))??;
+    drop(owner);
+    migration.await?;
+    let read = db.archive_manager.get_file(&handle, &PackageEntryId::Block(&id)).await?;
+    assert_eq!(read, block.data());
+    db.stop_states_db().await
 }
