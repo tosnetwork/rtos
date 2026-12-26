@@ -212,3 +212,7 @@ mod inbound_queue_tests;
 #[cfg(test)]
 #[path = "tests/test_offline_delivered_after_merge.rs"]
 mod delivered_after_merge_tests;
+
+#[cfg(test)]
+#[path = "tests/test_offline_shard_top_time.rs"]
+mod shard_top_time_tests;
