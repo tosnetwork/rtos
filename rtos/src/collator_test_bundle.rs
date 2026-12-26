@@ -569,6 +569,13 @@ impl CollatorTestBundle {
         self.collator_config.max_collate_threads = threads;
     }
 
+    /// Lets a collation take this long before it is stopped, however slow the host is.
+    #[cfg(test)]
+    pub fn set_collation_time_limit(&mut self, limit_ms: u32) {
+        self.collator_config.cutoff_timeout_ms = limit_ms;
+        self.collator_config.stop_timeout_ms = limit_ms;
+    }
+
     // returns ethalon block or desrialize it from candidate if present
     pub fn ethalon_block(&self) -> Result<Option<BlockStuff>> {
         if self.index.contains_ethalon {
