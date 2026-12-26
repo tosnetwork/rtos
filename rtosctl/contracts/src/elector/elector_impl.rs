@@ -7,7 +7,9 @@
  *
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use super::{ElectionsInfo, ElectorWrapper, FrozenParticipant, Participant, PastElections};
+use super::{
+    ElectionsInfo, ElectorSnapshot, ElectorWrapper, FrozenParticipant, Participant, PastElections,
+};
 use crate::{ContractProvider, SmartContract};
 use anyhow::Context;
 use common::tvm_stack_parser::TvmStackParser;
@@ -64,17 +66,13 @@ impl ElectorWrapper for ElectorWrapperImpl {
         Ok(Some(Participant::default()))
     }
     async fn compute_returned_stake(&self, address: &[u8]) -> anyhow::Result<u64> {
-        let n = rtos_api::ton::tvm::numberdecimal::NumberDecimal {
-            number: ("0x".to_owned() + &hex::encode_upper(address)).into(),
-        };
-        let stack_number =
-            StackEntry::Tvm_StackEntryNumber(rtos_api::ton::tvm::stackentry::StackEntryNumber {
-                number: rtos_api::ton::tvm::Number::Tvm_NumberDecimal(n),
-            });
-
         let stack = self
             .provider
-            .get_method(self.elector_addr.clone(), "compute_returned_stake", vec![stack_number])
+            .get_method(
+                self.elector_addr.clone(),
+                "compute_returned_stake",
+                vec![account_entry(address)],
+            )
             .await?;
         Ok(stack.i64(0).context("stack parse error")? as u64)
     }
@@ -83,45 +81,7 @@ impl ElectorWrapper for ElectorWrapperImpl {
             .provider
             .get_method(self.elector_addr.clone(), "participant_list_extended", vec![])
             .await?;
-        let parse_stack = || -> anyhow::Result<ElectionsInfo> {
-            let election_id = stack.i64(0)? as u64;
-            let elect_close = stack.i64(1)? as u64;
-            let min_stake = stack.i64(2)? as u64;
-            let total_stake = stack.i64(3)? as u64;
-
-            let nodes = stack.list_or_empty(4)?;
-            let mut participants = Vec::new();
-            for i in 0..nodes.stack.len() {
-                let pair = nodes.tuple(i)?;
-                let pub_key = pair.number_bytes(0, 32)?;
-                let args = pair.tuple(1)?;
-                let stake = args.i64(0)? as u64;
-                let max_factor = args.i64(1)? as u32;
-                let addr = args.number_bytes(2, 32)?;
-                let adnl_addr = args.number_bytes(3, 32)?;
-                participants.push(Participant {
-                    pub_key,
-                    adnl_addr: adnl_addr.to_vec(),
-                    wallet_addr: addr.to_vec(),
-                    max_factor,
-                    election_id,
-                    stake,
-                    stake_message_boc: None,
-                });
-            }
-            let failed = stack.bool(5)?;
-            let finished = stack.bool(6)?;
-            Ok(ElectionsInfo {
-                election_id,
-                elect_close,
-                min_stake,
-                total_stake,
-                failed,
-                finished,
-                participants,
-            })
-        };
-        parse_stack().context("stack parser error")
+        parse_elections_info_stack(&stack).context("stack parser error")
     }
 
     async fn past_elections(&self) -> anyhow::Result<Vec<PastElections>> {
@@ -129,6 +89,86 @@ impl ElectorWrapper for ElectorWrapperImpl {
             self.provider.get_method(self.elector_addr.clone(), "past_elections", vec![]).await?;
         parse_past_elections_stack(&stack).context("stack parser error")
     }
+
+    async fn snapshot(&self, accounts: &[[u8; 32]]) -> anyhow::Result<ElectorSnapshot> {
+        let mut calls = vec![("participant_list_extended", vec![]), ("past_elections", vec![])];
+        calls.extend(
+            accounts.iter().map(|account| ("compute_returned_stake", vec![account_entry(account)])),
+        );
+        let expected = calls.len();
+        let results = self.provider.get_methods(self.elector_addr.clone(), calls).await?;
+        anyhow::ensure!(
+            results.len() == expected,
+            "incomplete elector snapshot: {} results for {expected} get-methods",
+            results.len()
+        );
+        let [elections, past_elections, credits @ ..] = results.as_slice() else {
+            anyhow::bail!("incomplete elector snapshot");
+        };
+        let returned = accounts
+            .iter()
+            .zip(credits)
+            .map(|(account, stack)| {
+                let credit = stack.i64(0).context("returned stake")?;
+                Ok((*account, u64::try_from(credit).context("returned stake")?))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(ElectorSnapshot {
+            elections: parse_elections_info_stack(elections).context("elections")?,
+            past_elections: parse_past_elections_stack(past_elections).context("past elections")?,
+            returned,
+        })
+    }
+}
+
+/// A 256-bit account as a get-method argument.
+fn account_entry(account: &[u8]) -> StackEntry {
+    StackEntry::Tvm_StackEntryNumber(rtos_api::ton::tvm::stackentry::StackEntryNumber {
+        number: rtos_api::ton::tvm::Number::Tvm_NumberDecimal(
+            rtos_api::ton::tvm::numberdecimal::NumberDecimal {
+                number: ("0x".to_owned() + &hex::encode_upper(account)).into(),
+            },
+        ),
+    })
+}
+
+fn parse_elections_info_stack(stack: &TvmStackParser) -> anyhow::Result<ElectionsInfo> {
+    let election_id = stack.i64(0)? as u64;
+    let elect_close = stack.i64(1)? as u64;
+    let min_stake = stack.i64(2)? as u64;
+    let total_stake = stack.i64(3)? as u64;
+
+    let nodes = stack.list_or_empty(4)?;
+    let mut participants = Vec::new();
+    for i in 0..nodes.stack.len() {
+        let pair = nodes.tuple(i)?;
+        let pub_key = pair.number_bytes(0, 32)?;
+        let args = pair.tuple(1)?;
+        let stake = args.i64(0)? as u64;
+        let max_factor = args.i64(1)? as u32;
+        let addr = args.number_bytes(2, 32)?;
+        let adnl_addr = args.number_bytes(3, 32)?;
+        participants.push(Participant {
+            pub_key,
+            adnl_addr: adnl_addr.to_vec(),
+            wallet_addr: addr.to_vec(),
+            max_factor,
+            election_id,
+            stake,
+            stake_message_boc: None,
+        });
+    }
+    let failed = stack.bool(5)?;
+    let finished = stack.bool(6)?;
+    Ok(ElectionsInfo {
+        election_id,
+        elect_close,
+        min_stake,
+        total_stake,
+        failed,
+        finished,
+        participants,
+    })
 }
 
 /// Parse result stack of past_elections method
@@ -150,7 +190,10 @@ fn parse_past_elections_stack(stack: &TvmStackParser) -> anyhow::Result<Vec<Past
             let weight = value.get_next_u64()?;
             let mut amount = Coins::default();
             amount.read_from(&mut value)?;
-            let stake = amount.as_u64().unwrap_or(0);
+            // Reading an unrepresentable stake as zero would hide it.
+            let Some(stake) = amount.as_u64() else {
+                rtos_block::fail!("frozen stake {amount} does not fit into u64")
+            };
             let banned = value.get_next_bit()?;
             let frozen = FrozenParticipant { wallet_addr, weight, stake, banned };
             let mut pub_key = [0u8; 32];

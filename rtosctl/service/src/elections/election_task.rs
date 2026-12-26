@@ -8,7 +8,7 @@
  */
 use super::{
     providers::{DefaultElectionsProvider, ElectionsProvider, ProvenContractProvider},
-    runner::{ElectionRunner, PersistStaticAdnls},
+    runner::{ElectionRunner, OnStatusChange, PersistStaticAdnls},
 };
 use crate::{audit::log::AuditLog, runtime_config::RuntimeConfig};
 use anyhow::Context;
@@ -21,7 +21,11 @@ use contracts::{ContractProvider, ElectorWrapperImpl};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 /// Callback invoked after each tick with updated binding statuses.
-pub type BindingStatusCallback = Arc<dyn Fn(HashMap<String, BindingStatus>) + Send + Sync>;
+///
+/// It gets the configuration the statuses were observed under, and fails when
+/// they were not saved; the runner then reports them again.
+pub type BindingStatusCallback =
+    Arc<dyn Fn(&AppConfig, &HashMap<String, BindingStatus>) -> anyhow::Result<()> + Send + Sync>;
 
 pub async fn run(
     cancellation_ctx: CancellationCtx,
@@ -105,6 +109,11 @@ pub async fn run(
         Some(persist_static_adnls),
         audit,
     );
+    let on_status_change = on_status_change.map(|callback| {
+        let source = app_config.clone();
+        let report: OnStatusChange = Arc::new(move |statuses| callback(&source, statuses));
+        report
+    });
     runner
         .run_loop(
             Duration::from_secs(config.tick_interval),

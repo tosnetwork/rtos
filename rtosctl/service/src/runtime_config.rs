@@ -9,7 +9,7 @@
  */
 use anyhow::Context;
 use common::{
-    app_config::{AppConfig, ElectionsConfig, KeyConfig, PoolConfig, WalletConfig},
+    app_config::{AppConfig, BindingStatus, ElectionsConfig, KeyConfig, PoolConfig, WalletConfig},
     time_format,
     ton_utils::extract_max_factor,
     vault_signer::VaultSigner,
@@ -399,6 +399,28 @@ impl RuntimeConfigStore {
             )),
             Err(TryUpdateSaveError::Persist(e)) => Err(e),
         }
+    }
+
+    /// Saves binding statuses observed by an elections task that was started
+    /// with the configuration `source`. That task can outlive an operator edit,
+    /// so a status is applied only to the binding it was observed for.
+    pub(crate) fn save_binding_statuses(
+        &self,
+        source: &AppConfig,
+        statuses: &HashMap<String, BindingStatus>,
+    ) -> anyhow::Result<()> {
+        self.update_and_save(|cfg| {
+            for (node_id, status) in statuses {
+                if let (Some(observed), Some(binding)) =
+                    (source.bindings.get(node_id), cfg.bindings.get_mut(node_id))
+                    && binding.wallet == observed.wallet
+                    && binding.pool == observed.pool
+                    && binding.enable == observed.enable
+                {
+                    binding.status = *status;
+                }
+            }
+        })
     }
 
     /// Rebuild all cached runtime objects (vault, RPC client, wallets, pools)

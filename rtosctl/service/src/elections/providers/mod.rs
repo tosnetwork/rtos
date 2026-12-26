@@ -12,6 +12,7 @@ mod traits;
 
 pub use default::DefaultElectionsProvider;
 pub use proven_elector::{
-    LocalGetMethod, ProvenContractProvider, reference_stack_text, run_get_method_locally,
+    FixedStateProvider, LocalGetMethod, ProvenContractProvider, reference_stack_text,
+    run_get_method_locally,
 };
 pub use traits::*;

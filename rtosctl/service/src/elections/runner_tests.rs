@@ -22,7 +22,7 @@ use common::{
 use contracts::{
     ElectionsInfo, ElectorWrapper, NominatorWrapper, Participant, PoolKind, TonCoreNominatorRouter,
     TonWallet,
-    elector::{FrozenParticipant, PastElections},
+    elector::{ElectorSnapshot, FrozenParticipant, PastElections},
     nominator::{NominatorRoles, PoolData, SNP_STORAGE_RESERVE, TOSCORE_STORAGE_RESERVE, opcodes},
 };
 use mockall::mock;
@@ -157,6 +157,7 @@ mock! {
         async fn compute_returned_stake(&self, address: &[u8]) -> anyhow::Result<u64>;
         async fn elections_info(&self) -> anyhow::Result<ElectionsInfo>;
         async fn past_elections(&self) -> anyhow::Result<Vec<PastElections>>;
+        async fn snapshot(&self, accounts: &[[u8; 32]]) -> anyhow::Result<ElectorSnapshot>;
     }
 }
 
@@ -612,11 +613,26 @@ fn setup_default_elector(
     elector.expect_past_elections().returning(|| Ok(vec![]));
 
     elector.expect_compute_returned_stake().returning(move |_addr| Ok(returned_stake));
+    elector.expect_snapshot().returning(move |accounts| {
+        Ok(ElectorSnapshot {
+            returned: accounts.iter().map(|account| (*account, returned_stake)).collect(),
+            ..Default::default()
+        })
+    });
 }
 
 fn setup_elector_no_elections(elector: &mut MockElectorWrapperImpl) {
     elector.expect_address().returning(|| Ok(elector_address()));
     elector.expect_get_active_election_id().returning(|| Ok(0));
+    elector.expect_snapshot().returning(empty_snapshot);
+}
+
+/// The elector holds nothing for any account.
+fn empty_snapshot(accounts: &[[u8; 32]]) -> anyhow::Result<ElectorSnapshot> {
+    Ok(ElectorSnapshot {
+        returned: accounts.iter().map(|account| (*account, 0)).collect(),
+        ..Default::default()
+    })
 }
 
 fn setup_wallet(wallet: &mut MockTonWalletImpl) {
@@ -1195,6 +1211,7 @@ async fn test_run_loop_tick_then_cancel() {
     });
     harness.elector_mock.expect_past_elections().returning(|| Ok(vec![]));
     harness.elector_mock.expect_compute_returned_stake().returning(|_| Ok(0));
+    harness.elector_mock.expect_snapshot().returning(empty_snapshot);
 
     setup_wallet(&mut harness.wallet_mock);
     setup_default_provider(&mut harness.provider_mock, WALLET_BALANCE, None);
@@ -3069,12 +3086,21 @@ async fn test_toncore_nominator_recover_stake_uses_cached_pool_address() {
     harness.provider_mock.expect_config_param_17().returning(|| Ok(default_cfg17()));
     harness.provider_mock.expect_shutdown().returning(|| Ok(()));
 
+    let audit = harness.audit.clone();
     let mut runner = harness.build(node_id).await;
     let result = runner.run().await;
     assert!(result.is_ok(), "run() failed: {:?}", result.err());
 
-    let node = runner.nodes.get(node_id).unwrap();
-    assert_eq!(node.last_recover_amount, returned_for_stake_addr);
+    let events = audit.drain();
+    let recovered = find_audit_event(&events, |payload| {
+        matches!(payload, AuditEventPayload::ElectionsStakeRecovered { .. })
+    });
+    assert!(
+        serde_json::to_string(recovered)
+            .unwrap()
+            .contains(&nanotons_to_dec_string(returned_for_stake_addr)),
+        "{recovered:?}"
+    );
 }
 
 #[tokio::test]
@@ -4203,4 +4229,84 @@ async fn current_validator_set_failure_keeps_the_last_proven_set_while_its_term_
         runner.snapshot_cache.last_validator_set.is_none(),
         "an ended term was kept after a failed read"
     );
+}
+
+// =====================================================
+// TESTS: binding membership by staking account
+// =====================================================
+
+const OTHER_ACCOUNT: [u8; 32] = [0x44u8; 32];
+
+/// A validator set whose only member is the staking account `account`, with a
+/// post-quantum consensus key of the suite `algorithm_id`.
+fn pq_vset(account: [u8; 32], algorithm_id: u16) -> ValidatorSet {
+    let public_key = vec![7; rtos_block::consensus_public_key_bytes(algorithm_id).unwrap()];
+    let key_id = rtos_block::derive_consensus_key_id(algorithm_id, &public_key);
+    let key = rtos_block::PqConsensusKey { algorithm_id, key_id, public_key };
+    let descr = ValidatorDescr::with_pq_params(account.into(), key, 42, ADNL_VSET.into());
+    let now = time_format::now() as u32;
+    ValidatorSet::new(now - 600, now + 3600, 1, vec![descr]).expect("validator set")
+}
+
+/// A disabled binding whose account is in parameter 34 or 36 under a
+/// post-quantum key is a member, and the binding cannot be removed.
+#[tokio::test]
+async fn binding_of_a_pq_member_is_recognised_and_not_removable() {
+    use crate::http::{http_server_task::routes, test_support::build_app_state_from_config};
+    use tower::ServiceExt;
+
+    let node_id = "node-1";
+    let ours = || pq_vset(WALLET_ADDR, rtos_block::MLDSA44_ALGORITHM_ID);
+    let other = || pq_vset(OTHER_ACCOUNT, rtos_block::MLDSA44_ALGORITHM_ID);
+    let mut failures = Vec::new();
+    for (name, current, next, in_current, in_next) in [
+        ("current", ours(), None, true, false),
+        ("next", other(), Some(ours()), false, true),
+        ("both", ours(), Some(ours()), true, true),
+    ] {
+        let mut harness = TestHarness::new();
+        harness.bindings.insert(node_id.to_string(), default_binding(false));
+        setup_default_elector(&mut harness.elector_mock, 0, 0);
+        setup_default_provider(&mut harness.provider_mock, WALLET_BALANCE, None);
+        setup_wallet(&mut harness.wallet_mock);
+        let mut runner = harness.build(node_id).await;
+        runner.snapshot_cache.last_validator_set = Some(current);
+        runner.snapshot_cache.next_validator_set = match next {
+            Some(vset) => NextValidatorSet::Present(vset),
+            None => NextValidatorSet::Absent,
+        };
+        runner.build_validators_snapshot().await;
+        let node = &runner.nodes[node_id];
+        if (node.is_validator, node.is_next_validator) != (in_current, in_next) {
+            failures.push(format!("{name}: member of the set but not recognised"));
+        }
+
+        let cfg: common::app_config::AppConfig = serde_json::from_value(serde_json::json!({
+            "nodes": {}, "http": {}, "ton_http_api": {"urls": ["http://127.0.0.1:1/"]},
+            "bindings": {node_id: {
+                "wallet": "w", "enable": false, "status": node.binding_status,
+            }},
+        }))
+        .unwrap();
+        let state = build_app_state_from_config(cfg).await;
+        let runtime_cfg = state.runtime_cfg.clone();
+        let request = axum::http::Request::builder()
+            .method("DELETE")
+            .uri(format!("/v1/bindings/{node_id}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = routes(false, state).oneshot(request).await.unwrap();
+        if response.status() != 400
+            || !crate::runtime_config::RuntimeConfig::get(&*runtime_cfg)
+                .bindings
+                .contains_key(node_id)
+        {
+            failures.push(format!(
+                "{name}: status '{}', removal answered {}",
+                node.binding_status,
+                response.status()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

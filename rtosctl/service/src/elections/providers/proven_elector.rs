@@ -224,6 +224,71 @@ async fn proven_get_method(
     Ok(TvmStackParser::new(run.entries))
 }
 
+fn run_get_methods_locally(
+    state: &GetMethodState,
+    calls: &[(&'static str, Vec<StackEntry>)],
+) -> anyhow::Result<Vec<TvmStackParser>> {
+    calls
+        .iter()
+        .map(|(method, stack)| {
+            let run = run_get_method_locally(state, method, stack.clone())?;
+            Ok(TvmStackParser::new(run.entries))
+        })
+        .collect()
+}
+
+/// A contract provider over the one proven state it holds: every get-method
+/// describes the block of that state.
+pub struct FixedStateProvider {
+    address: String,
+    state: GetMethodState,
+}
+
+impl FixedStateProvider {
+    /// A provider for the contract at `address`, whose proven state is `state`.
+    pub fn new(address: String, state: GetMethodState) -> Self {
+        Self { address, state }
+    }
+
+    fn check_address(&self, address: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            address == self.address,
+            "the held state is of {}, not of {address}",
+            self.address
+        );
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl ContractProvider for FixedStateProvider {
+    async fn get_method(
+        &self,
+        address: String,
+        method: &str,
+        stack: Vec<StackEntry>,
+    ) -> anyhow::Result<TvmStackParser> {
+        self.check_address(&address)?;
+        Ok(TvmStackParser::new(run_get_method_locally(&self.state, method, stack)?.entries))
+    }
+
+    async fn get_methods(
+        &self,
+        address: String,
+        calls: Vec<(&'static str, Vec<StackEntry>)>,
+    ) -> anyhow::Result<Vec<TvmStackParser>> {
+        self.check_address(&address)?;
+        run_get_methods_locally(&self.state, &calls)
+    }
+
+    async fn balance(&self, address: &MsgAddressInt) -> anyhow::Result<u64> {
+        self.check_address(&address.to_string())?;
+        let balance = self.state.account.balance().map_or(0, |balance| balance.coins.as_u128());
+        u64::try_from(balance)
+            .map_err(|_| anyhow::anyhow!("the balance of {address} does not fit into u64"))
+    }
+}
+
 async fn proven_balance(client: &mut ControlClientAdnl, address: &str) -> anyhow::Result<u64> {
     let account = client.get_account_state(address).await?.require_proof()?;
     match account {
@@ -254,6 +319,35 @@ impl ContractProvider for ProvenContractProvider {
         }
         anyhow::bail!(
             "get-method {method} of {address}: no node gave a proven answer: {}",
+            failures.join("; ")
+        )
+    }
+
+    /// All results come from one state of one node; a node that fails any
+    /// method is skipped as a whole.
+    async fn get_methods(
+        &self,
+        address: String,
+        calls: Vec<(&'static str, Vec<StackEntry>)>,
+    ) -> anyhow::Result<Vec<TvmStackParser>> {
+        let mut nodes = self.nodes.lock().await;
+        let mut failures = Vec::new();
+        for (name, client) in nodes.iter_mut() {
+            let result = async {
+                let state = client.get_method_state(&address).await?.require_proof()?;
+                run_get_methods_locally(&state, &calls)
+            }
+            .await;
+            match result {
+                Ok(results) => return Ok(results),
+                Err(e) => {
+                    tracing::warn!("node [{name}] proven snapshot of {address} failed: {e:#}");
+                    failures.push(format!("[{name}] {e:#}"));
+                }
+            }
+        }
+        anyhow::bail!(
+            "snapshot of {address}: no node gave a proven answer: {}",
             failures.join("; ")
         )
     }
