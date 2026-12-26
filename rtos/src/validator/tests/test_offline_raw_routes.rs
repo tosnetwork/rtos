@@ -111,12 +111,14 @@ fn routes() -> Vec<SumCase> {
     cases
 }
 
-/// A shard that is there for the first time has created nothing.
+/// A shard that is there for the first time has created nothing. The contract of the configuration
+/// does not know the new workchain here, so that a block with a right shard is refused later.
 fn new_shards() -> Vec<SumCase> {
     let nothing = CurrencyCollection::default();
     let some = CurrencyCollection::with_coins(1);
+    let later = Some("different from that stored in the persistent data");
     vec![
-        sum_case("new_shard:nothing", with_new_shards(None, &nothing), None),
+        sum_case("new_shard:nothing", with_new_shards(None, &nothing), later),
         sum_case("new_shard:funds", with_new_shards(None, &some), Some("non-zero funds_created")),
     ]
 }
