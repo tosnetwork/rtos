@@ -6,13 +6,27 @@ set -euo pipefail
 name=${1?"the first argument is a part of a name or empty"}
 shift
 
-listed() {
-    cargo test "$@" -- --list | sed -n 's/: test$//p' | LC_ALL=C sort
+names() {
+    sed -n 's/: test$//p' | LC_ALL=C sort
 }
 
-library=$(listed --lib --package rtos "$@")
-# Without the package, as `make test-rtos-bins` builds it: the features differ and it would be built again.
-binary=$(listed --bin rtos "$@")
+library=$(cargo test --lib --package rtos "$@" -- --list | names)
+# All binaries are asked for as `make test-rtos-bins` does: for one of them cargo chooses other features
+# and builds it again.
+program=$(cargo test --bins "$@" --no-run --message-format=json | python3 -c '
+import json, sys
+
+for line in sys.stdin:
+    if line.startswith("{"):
+        built = json.loads(line)
+        if built.get("executable") and built["target"]["name"] == "rtos" and built["profile"]["test"]:
+            print(built["executable"])
+')
+if [[ ! -x "$program" ]]; then
+    echo "the tests of the binary were not found: $program" >&2
+    exit 1
+fi
+binary=$("$program" --list | names)
 only=$(LC_ALL=C comm -23 <(printf '%s\n' "$library") <(printf '%s\n' "$binary"))
 if [[ -z "$library" || -z "$binary" || -z "$only" ]]; then
     echo "the tests of the library or of the binary were not found" >&2
