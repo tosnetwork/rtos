@@ -32,6 +32,11 @@ pub(super) trait AddSub {
 /// this went well, so that the text of the node has to compare first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
 pub(super) struct Amount(i128);
+impl Amount {
+    fn is_zero(&self) -> bool {
+        self.0 == 0
+    }
+}
 impl AddSub for Amount {
     fn add(&mut self, other: &Self) -> Result<bool> {
         self.0 += other.0;
