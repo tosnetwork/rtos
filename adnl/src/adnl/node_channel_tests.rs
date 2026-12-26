@@ -1,7 +1,8 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! A node that starts to talk puts a channel request into every packet until the
 //! channel exists, so requests for one channel arrive late and more than once.
-//! A repeated request or confirmation must leave the channel in use as it is.
+//! A repeated request or confirmation must leave the channel in use as it is, and
+//! so must one with a key that is not newer than the key of that channel.
 use super::*;
 use rtos_api::AnyBoxedSerialize;
 use std::net::UdpSocket;
@@ -17,6 +18,8 @@ impl Drop for TestNode {
 }
 
 struct Pair {
+    /// Date of the next channel key of the remote side.
+    date: AtomicI32,
     node: TestNode,
     peers: AdnlPeers,
     remote: Arc<dyn KeyOption>,
@@ -49,7 +52,7 @@ impl Pair {
         let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
         node.0.add_peer(local.id(), &address, None, &remote).unwrap().unwrap();
         let peers = AdnlPeers::with_keys(local.id().clone(), remote.id().clone());
-        Self { node, peers, remote }
+        Self { date: AtomicI32::new(Version::get()), node, peers, remote }
     }
 
     async fn receive(&self, msg: AdnlMessage) {
@@ -68,21 +71,42 @@ impl Pair {
             .unwrap();
     }
 
+    fn newer_date(&self) -> i32 {
+        self.date.fetch_add(1, Ordering::Relaxed)
+    }
+
     async fn request(&self, key: &Arc<dyn KeyOption>) {
-        let key = UInt256::with_array(key.pub_key().unwrap().try_into().unwrap());
-        self.receive(CreateChannel { key, date: Version::get() }.into_boxed()).await;
+        self.request_at(key, self.newer_date()).await
+    }
+
+    async fn request_at(&self, key: &Arc<dyn KeyOption>, date: i32) {
+        self.receive(CreateChannel { key: public(key), date }.into_boxed()).await;
     }
 
     async fn confirm(&self, key: &Arc<dyn KeyOption>) {
+        self.confirm_at(key, self.newer_date()).await
+    }
+
+    async fn confirm_at(&self, key: &Arc<dyn KeyOption>, date: i32) {
+        let peer_key = self.with_peer(|_, peer| public(&peer.address.channel_key));
+        self.receive(ConfirmChannel { key: public(key), peer_key, date }.into_boxed()).await;
+    }
+
+    fn with_peer<T>(&self, get: impl FnOnce(&Peers, &Peer) -> T) -> T {
         let peers = self.node.0.peers(self.peers.local()).unwrap();
         let peer = peers.map_of.get(self.peers.other()).unwrap();
-        let own = peer.val().address.channel_key.pub_key().unwrap().try_into().unwrap();
-        let confirm = ConfirmChannel {
-            key: UInt256::with_array(key.pub_key().unwrap().try_into().unwrap()),
-            peer_key: UInt256::with_array(own),
-            date: Version::get(),
-        };
-        self.receive(confirm.into_boxed()).await;
+        get(&peers, peer.val())
+    }
+
+    async fn reinit(&self, date: i32) -> bool {
+        let peers = self.node.0.peers(self.peers.local()).unwrap();
+        let peer = peers.map_of.get(self.peers.other()).unwrap();
+        self.node.0.try_reinit(&peers, peer.val(), date).await.unwrap()
+    }
+
+    /// Packets sent outside a channel or in the normal part of one.
+    fn sent(&self) -> u64 {
+        self.with_peer(|_, peer| peer.send_state.normal_history.seqno())
     }
 
     fn channel(&self, wait: bool) -> Option<Arc<AdnlChannel>> {
@@ -107,12 +131,18 @@ impl Pair {
         if let Some(waiting) = self.channel(true) {
             self.packet_on(&waiting);
         }
+        self.count(&self.channel(false).unwrap(), 1..=3).await
+    }
+
+    /// Packets with these numbers are sent and received on the channel.
+    async fn count(&self, channel: &AdnlChannel, numbers: std::ops::RangeInclusive<u64>) {
         let peers = self.node.0.peers(self.peers.local()).unwrap();
         let peer = peers.map_of.get(self.peers.other()).unwrap();
         for method in [&URGENT, &STREAM] {
-            for seqno in 1..=3 {
-                assert_eq!(peer.val().send_state.next_seqno(method), seqno);
-                assert!(peer.val().recv_state.save_seqno(seqno, method).await.unwrap());
+            for seqno in numbers.clone() {
+                assert_eq!(peer.val().send_history(Some(channel), method).next_seqno(), seqno);
+                let received = peer.val().recv_history(Some(channel), method);
+                assert!(received.update(seqno, TARGET).await.unwrap());
             }
         }
     }
@@ -126,12 +156,21 @@ impl Pair {
         self.node.0.decrypt_packet_from_channel(&mut remote, channel, &method).unwrap();
     }
 
+    /// How many packets are counted on the channel with the peer.
     fn counters(&self) -> [u64; 4] {
-        let peers = self.node.0.peers(self.peers.local()).unwrap();
-        let peer = peers.map_of.get(self.peers.other()).unwrap();
-        let (send, recv) = (&peer.val().send_state, &peer.val().recv_state);
-        [send.seqno(&URGENT), send.seqno(&STREAM), recv.seqno(&URGENT), recv.seqno(&STREAM)]
+        let Some(channel) = self.channel(false).or_else(|| self.channel(true)) else {
+            return [0; 4];
+        };
+        self.with_peer(|_, peer| {
+            let sent = [&URGENT, &STREAM].map(|m| peer.send_history(Some(&channel), m).seqno());
+            let received = [&URGENT, &STREAM].map(|m| peer.recv_history(Some(&channel), m).seqno());
+            [sent[0], sent[1], received[0], received[1]]
+        })
     }
+}
+
+fn public(key: &Arc<dyn KeyOption>) -> UInt256 {
+    UInt256::with_array(key.pub_key().unwrap().try_into().unwrap())
 }
 
 fn channel_key(seed: u8) -> Arc<dyn KeyOption> {
@@ -212,21 +251,138 @@ async fn a_packet_on_an_old_channel_leaves_the_new_one_waiting() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_late_confirmation_of_an_old_key_does_not_strand_the_channel() {
+async fn a_key_that_is_not_newer_leaves_the_channel_in_use() {
     let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
     let pair = Pair::new().await;
-    let key = channel_key(89);
-    pair.request(&key).await;
+    let date = pair.newer_date();
+    pair.request_at(&channel_key(89), date).await;
     pair.use_channel().await;
     let live = pair.channel(false).unwrap();
+    let sent = pair.sent();
 
-    pair.confirm(&channel_key(90)).await;
-    assert!(!pair.receiving(&live), "a replaced channel is not received on");
-    pair.request(&key).await;
+    for (seed, date) in [(90, date), (101, date - 1), (102, 0)] {
+        pair.request_at(&channel_key(seed), date).await;
+        pair.confirm_at(&channel_key(seed), date).await;
+    }
 
-    let again = pair.channel(true).unwrap();
-    assert!(again.send.normal.id == live.send.normal.id && pair.receiving(&again));
-    assert!(pair.channel(false).is_none(), "nothing is sent on the old channel any more");
+    assert!(pair.channel(false).is_some_and(|used| Arc::ptr_eq(&used, &live)));
+    assert!(pair.channel(true).is_none() && pair.receiving(&live));
+    assert_eq!(pair.counters(), [3; 4]);
+    assert_eq!(pair.sent(), sent, "a refused key must not be confirmed");
+
+    // No date is too far in the future. Dates are compared without a sign, so that negative ones
+    // are the latest. The date of a known key does not matter.
+    for (seed, date) in [(103, i32::MAX), (104, i32::MIN), (105, -1)] {
+        let key = channel_key(seed);
+        pair.request_at(&key, date).await;
+        let new = pair.channel(true).unwrap();
+        pair.confirm_at(&key, 0).await;
+        assert!(pair.channel(false).is_some_and(|used| Arc::ptr_eq(&used, &new)), "{date}");
+    }
+    let last = pair.channel(false).unwrap();
+    pair.request_at(&channel_key(106), i32::MAX).await;
+    assert!(pair.channel(false).is_some_and(|used| Arc::ptr_eq(&used, &last)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_that_has_started_again_brings_a_key_of_any_date() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let start = Version::get();
+    assert!(pair.reinit(start).await);
+    pair.request_at(&channel_key(107), start + 50).await;
+    pair.use_channel().await;
+    let old = pair.channel(false).unwrap();
+    assert!(pair.sent() > 0);
+
+    assert!(pair.reinit(start).await && pair.reinit(0).await && !pair.reinit(start - 1).await);
+    assert!(pair.channel(false).is_some() && pair.receiving(&old));
+
+    assert!(pair.reinit(start + 1).await);
+    assert!(pair.channel(false).is_none() && !pair.receiving(&old));
+    assert_eq!(pair.sent(), 0);
+    pair.request_at(&channel_key(108), start).await;
+    assert!(pair.channel(true).is_some_and(|new| pair.receiving(&new)));
+    assert_eq!(pair.counters(), [0; 4]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_date_of_a_peer_leaves_its_channel() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    pair.request(&channel_key(109)).await;
+    pair.use_channel().await;
+    assert!(pair.reinit(Version::get()).await);
+    assert!(pair.channel(false).is_some());
+    assert_eq!(pair.counters(), [3; 4]);
+}
+
+/// Tasks that still have the old channel go on with its counters and not with those of the new.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_channel_does_not_change_the_counters_of_the_new_one() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    pair.request(&channel_key(110)).await;
+    pair.use_channel().await;
+    let old = pair.channel(false).unwrap();
+    pair.request(&channel_key(111)).await;
+    pair.use_channel().await;
+
+    pair.count(&old, 4..=9).await;
+
+    assert_eq!(pair.counters(), [3; 4]);
+    pair.count(&pair.channel(false).unwrap(), 4..=5).await;
+}
+
+/// The first packet on a channel may arrive as soon as the channel is known.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_packet_right_after_the_channel_is_known_is_counted() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let key = channel_key(112);
+    let date = pair.newer_date();
+    let make = || {
+        let key = public(&key);
+        Arc::clone(&pair.node.0).create_channel(&pair.peers, None, key.as_slice(), date, "test")
+    };
+    let channel = make().unwrap();
+    let peers = pair.node.0.peers(pair.peers.local()).unwrap();
+    let added = pair.node.0.add_waiting_channel(&peers, &channel).unwrap();
+    assert!(added.is_some_and(|added| Arc::ptr_eq(&added, &channel)));
+    pair.packet_on(&channel);
+    pair.count(&channel, 1..=3).await;
+
+    // What the task that adds the channel does next, and a second task with the same request
+    assert!(pair.node.0.add_channel(&channel, false).unwrap());
+    assert!(pair.node.0.add_channel(&make().unwrap(), true).unwrap());
+
+    assert!(pair.channel(false).is_some_and(|used| Arc::ptr_eq(&used, &channel)));
+    assert_eq!(pair.counters(), [3; 4]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_channel_with_an_earlier_key_of_this_node_is_not_kept() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let key = channel_key(113);
+    let date = pair.newer_date();
+    pair.request_at(&key, date).await;
+    let old = pair.channel(true).unwrap();
+    pair.node.0.reset_peers(&pair.peers).unwrap();
+    let own_date = pair.with_peer(|_, peer| peer.address.channel_key_date);
+    assert!(own_date > old.own_channel_date, "the peer takes only a newer key");
+    assert!(pair.node.0.add_channel(&old, false).is_err());
+    assert!(pair.channel(true).is_none() && !pair.receiving(&old));
+
+    // The peer is forgotten and added again, but its channel is still there.
+    pair.request_at(&key, date).await;
+    let old = pair.channel(true).unwrap();
+    pair.node.0.delete_peer(pair.peers.local(), pair.peers.other()).unwrap();
+    let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
+    pair.node.0.add_peer(pair.peers.local(), &address, None, &pair.remote).unwrap().unwrap();
+    pair.request_at(&key, date).await;
+    let new = pair.channel(true).unwrap();
+    assert!(!Arc::ptr_eq(&new, &old) && pair.receiving(&new) && !pair.receiving(&old));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -331,58 +487,112 @@ impl Subscriber for Echo {
     }
 }
 
-/// Two nodes over real sockets: the request that opened their channel arrives a
-/// second time after they have used it, and the next query is still answered.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_query_is_answered_after_a_late_request() {
-    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
-    let (server, client) = (Pair::node(91).await, Pair::node(92).await);
-    server.0.start_over_udp(vec![Arc::new(Echo)]).await.unwrap();
-    client.0.start_over_udp(Vec::new()).await.unwrap();
-    let local = client.0.key_by_tag(0).unwrap();
-    let remote = server.0.key_by_tag(0).unwrap();
-    client.0.add_peer(local.id(), server.0.ip_address_adnl(), None, &remote).unwrap().unwrap();
-    let peers = AdnlPeers::with_keys(local.id().clone(), remote.id().clone());
-    let ask = || async {
+/// Two nodes over real sockets that use a channel with each other.
+struct Talk {
+    server: TestNode,
+    client: TestNode,
+    peers: AdnlPeers,
+}
+
+impl Talk {
+    async fn new() -> Self {
+        let (server, client) = (Pair::node(91).await, Pair::node(92).await);
+        server.0.start_over_udp(vec![Arc::new(Echo)]).await.unwrap();
+        client.0.start_over_udp(vec![Arc::new(Echo)]).await.unwrap();
+        let local = client.0.key_by_tag(0).unwrap();
+        let remote = server.0.key_by_tag(0).unwrap();
+        client.0.add_peer(local.id(), server.0.ip_address_adnl(), None, &remote).unwrap().unwrap();
+        let peers = AdnlPeers::with_keys(local.id().clone(), remote.id().clone());
+        let talk = Self { server, client, peers };
+        // The answers to more urgent queries than a node sends before it gives them up show that
+        // the urgent part of the channel is in use.
+        for _ in 0..30 {
+            assert!(talk.ask().await);
+        }
+        talk
+    }
+
+    async fn ask(&self) -> bool {
         let query = TaggedTlObject {
             object: rtos_api::ton::rpc::adnl::Ping { value: 7 }.into_tl_object(),
             #[cfg(feature = "telemetry")]
             tag: 0,
         };
-        client.0.query(&query, &peers, Some(1000)).await.unwrap().is_some()
+        self.client.0.query(&query, &self.peers, Some(1000)).await.unwrap().is_some()
+    }
+
+    /// The key of the client for the channel.
+    fn key(&self) -> UInt256 {
+        let peers = self.client.0.peers(self.peers.local()).unwrap();
+        let peer = peers.map_of.get(self.peers.other()).unwrap();
+        public(&peer.val().address.channel_key)
+    }
+
+    /// The server gets a request from the client that has been on the way for long.
+    async fn late_request(&self, key: UInt256, date: i32) {
+        let back = AdnlPeers::with_keys(self.peers.other().clone(), self.peers.local().clone());
+        self.server
+            .0
+            .process_message(
+                &[],
+                CreateChannel { key, date }.into_boxed(),
+                &back,
+                false,
+                &AdnlSendMethodDetailed::FastNormal,
+                &PartSource::Peer(*self.peers.local().data()),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// The request that opened the channel arrives a second time after the nodes have used it, and
+/// the next query is still answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_query_is_answered_after_a_late_request() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let talk = Talk::new().await;
+    talk.late_request(talk.key(), Version::get()).await;
+    assert!(talk.ask().await, "the query after the late request must be answered");
+}
+
+/// A request with a key that the client no longer uses arrives, and then one with the key in use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queries_are_answered_after_a_late_request_with_an_old_key() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let talk = Talk::new().await;
+    talk.late_request(public(&channel_key(103)), Version::get() - 100).await;
+    talk.late_request(talk.key(), Version::get()).await;
+    let mut answered = 0;
+    for _ in 0..12 {
+        answered += usize::from(talk.ask().await);
+    }
+    assert_eq!(answered, 12);
+}
+
+/// Requests and confirmations carry the date of the key that they bring.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn both_sides_know_the_date_of_the_key_of_the_other() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let talk = Talk::new().await;
+    let channel = |node: &TestNode, local: &Arc<KeyId>, other: &Arc<KeyId>| {
+        node.0.peers(local).unwrap().channels_send.get(other).unwrap().val().clone()
     };
-    let urgent = || {
-        let peers = client.0.peers(peers.local()).unwrap();
-        let peer = peers.map_of.get(remote.id()).unwrap();
-        peer.val().recv_state.seqno(&URGENT)
-    };
-    for _ in 0..50 {
-        assert!(ask().await);
-        if urgent() > 1 {
-            break;
+    let client = channel(&talk.client, talk.peers.local(), talk.peers.other());
+    let server = channel(&talk.server, talk.peers.other(), talk.peers.local());
+    assert_eq!(client.peer_channel_date, server.own_channel_date as u32);
+    assert_eq!(server.peer_channel_date, client.own_channel_date as u32);
+}
+
+/// A side that has reset the other gets a new channel at once, within the same second, too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queries_are_answered_after_a_reset() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let talk = Talk::new().await;
+    for _ in 0..3 {
+        talk.client.0.reset_peers(&talk.peers).unwrap();
+        for _ in 0..12 {
+            assert!(talk.ask().await);
         }
     }
-    assert!(urgent() > 1, "the channel must be in use before the late request");
-
-    let key = {
-        let peers = client.0.peers(peers.local()).unwrap();
-        let peer = peers.map_of.get(remote.id()).unwrap();
-        let key = peer.val().address.channel_key.pub_key().unwrap().try_into().unwrap();
-        UInt256::with_array(key)
-    };
-    let back = AdnlPeers::with_keys(remote.id().clone(), local.id().clone());
-    server
-        .0
-        .process_message(
-            &[],
-            CreateChannel { key, date: Version::get() }.into_boxed(),
-            &back,
-            false,
-            &AdnlSendMethodDetailed::FastNormal,
-            &PartSource::Peer(*local.id().data()),
-        )
-        .await
-        .unwrap();
-
-    assert!(ask().await, "the query after the late request must be answered");
 }
