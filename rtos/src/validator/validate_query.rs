@@ -1901,10 +1901,11 @@ impl ValidateQuery {
                     base.block_id().seq_no
                 )
             }
-            if !info.descr.fees_collected.is_zero()? {
+            // An entry of another currency is refused even if it holds nothing.
+            if info.descr.fees_collected != CurrencyCollection::default() {
                 reject_query!("newly-created shard {} has non-zero fees_collected", shard)
             }
-            if !info.descr.funds_created.is_zero()? {
+            if info.descr.funds_created != CurrencyCollection::default() {
                 reject_query!("newly-created shard {} has non-zero funds_created", shard)
             }
             cc_seqno = 0;

@@ -683,6 +683,10 @@ impl Deserializable for MsgEnvelope {
         if tag == MSG_ENVELOPE_TAG2 {
             self.emitted_lt.read_from(cell)?;
             self.metadata.read_from(cell)?;
+            // One value has one form, so that everyone who reads an envelope takes the same ones.
+            if self.emitted_lt.is_none() && self.metadata.is_none() {
+                fail!("a message envelope with nothing to add has to be of the first form")
+            }
         } else {
             self.emitted_lt = None;
             self.metadata = None;

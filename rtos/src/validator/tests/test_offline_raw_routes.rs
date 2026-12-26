@@ -7,7 +7,7 @@
 //! expected verdicts are the ones it gives.
 use super::{super::repeated_cells::with_new_shards, *};
 use rtos_block::{
-    BlockExtra, IntermediateAddress, IntermediateAddressExt, IntermediateAddressSimple,
+    BlockExtra, InMsg, IntermediateAddress, IntermediateAddressExt, IntermediateAddressSimple,
     MsgEnvelope, OutMsg,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -33,9 +33,9 @@ fn swapped(root: &Cell, of: &UInt256, with: &Cell, done: &mut HashMap<UInt256, C
 }
 
 /// The candidate with another envelope, in the block and in its new state.
-fn with_envelope(world: &World, old: &MsgEnvelope, new: &MsgEnvelope) -> World {
-    let (old, new) = (old.serialize().unwrap(), new.serialize().unwrap());
-    let swap = |root: &Cell| swapped(root, old.repr_hash(), &new, &mut HashMap::new());
+fn with_envelope(world: &World, old: &MsgEnvelope, new: &Cell) -> World {
+    let old = old.serialize().unwrap();
+    let swap = |root: &Cell| swapped(root, old.repr_hash(), new, &mut HashMap::new());
     let mut block = world.block();
     let extra = swap(&block.read_extra().unwrap().serialize().unwrap());
     block.write_extra(&BlockExtra::construct_from_cell(extra).unwrap()).unwrap();
@@ -76,8 +76,12 @@ fn routes() -> Vec<SumCase> {
     const EACH: usize = 3;
     let mut cases = vec![];
     let mut found: BTreeMap<(&str, &str), usize> = BTreeMap::new();
-    for family in ["native-v17-nonempty-candidates", TRANSITIONS, "native-cross-workchain-transit"]
-    {
+    for family in [
+        "native-v17-nonempty-candidates",
+        TRANSITIONS,
+        "native-cross-workchain-transit",
+        "native-finalized-short-dequeue",
+    ] {
         for (row, world) in accepted(family).into_iter().enumerate() {
             let messages = world.block().read_extra().unwrap().read_out_msg_descr().unwrap();
             messages
@@ -97,7 +101,7 @@ fn routes() -> Vec<SumCase> {
                         let found = found.entry((kind, which)).or_default();
                         if *found < EACH {
                             *found += 1;
-                            let world = with_envelope(&world, &envelope, &other);
+                            let world = with_envelope(&world, &envelope, &other.serialize()?);
                             let name = format!("{family}:{row}:{kind}:{which}:{key:x}");
                             cases.push(sum_case(name, world, Some(refusal)));
                         }
@@ -111,21 +115,72 @@ fn routes() -> Vec<SumCase> {
     cases
 }
 
+/// The same envelope in the form that can tell a time and an origin, and tells neither.
+fn in_the_second_form(envelope: &MsgEnvelope) -> Cell {
+    let mut cell = BuilderData::new();
+    cell.append_bits(5, 4).unwrap();
+    envelope.cur_addr().write_to(&mut cell).unwrap();
+    envelope.next_addr().write_to(&mut cell).unwrap();
+    envelope.fwd_fee_remaining().write_to(&mut cell).unwrap();
+    cell.checked_append_reference(envelope.message_cell()).unwrap();
+    cell.append_bits(0, 2).unwrap();
+    cell.into_cell().unwrap()
+}
+
+fn second_forms() -> Vec<SumCase> {
+    const FAMILY: &str = "native-roundtrip-queue";
+    let refusal = Some("has to be of the first form");
+    let mut cases = vec![];
+    for (row, world) in accepted(FAMILY).into_iter().enumerate() {
+        let messages = world.block().read_extra().unwrap().read_in_msg_descr().unwrap();
+        messages
+            .iterate_with_keys(|key: UInt256, message: InMsg| {
+                if let InMsg::Immediate(message) = &message {
+                    let envelope = message.read_envelope_message()?;
+                    let plain =
+                        envelope.metadata().is_none() && envelope.emitted_lt_opt().is_none();
+                    if plain && cases.len() < 3 {
+                        let world =
+                            with_envelope(&world, &envelope, &in_the_second_form(&envelope));
+                        cases.push(sum_case(
+                            format!("{FAMILY}:{row}:form:{key:x}"),
+                            world,
+                            refusal,
+                        ));
+                    }
+                }
+                Ok(true)
+            })
+            .unwrap();
+    }
+    assert_eq!(cases.len(), 3);
+    cases
+}
+
 /// A shard that is there for the first time has created nothing. The contract of the configuration
 /// does not know the new workchain here, so that a block with a right shard is refused later.
 fn new_shards() -> Vec<SumCase> {
     let nothing = CurrencyCollection::default();
     let some = CurrencyCollection::with_coins(1);
+    let mut empty_entry = nothing.clone();
+    empty_entry.set_other(7, 0).unwrap();
+    let funds = Some("non-zero funds_created");
     let later = Some("different from that stored in the persistent data");
     vec![
         sum_case("new_shard:nothing", with_new_shards(None, &nothing), later),
-        sum_case("new_shard:funds", with_new_shards(None, &some), Some("non-zero funds_created")),
+        sum_case("new_shard:funds", with_new_shards(None, &some), funds),
+        sum_case("new_shard:entry_of_nothing", with_new_shards(None, &empty_entry), funds),
     ]
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_numbers_of_the_routing_are_taken() {
     check_sums(routes()).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_envelope_has_one_form() {
+    check_sums(second_forms()).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -138,7 +193,9 @@ async fn a_new_shard_has_created_nothing() {
 async fn export_raw_route_contexts() {
     let out = std::env::var("RAW_ROUTE_CONTEXTS").unwrap();
     let (mut contexts, mut names) = (String::new(), String::new());
-    for SumCase { name, world, refusal } in routes().into_iter().chain(new_shards()) {
+    for SumCase { name, world, refusal } in
+        routes().into_iter().chain(second_forms()).chain(new_shards())
+    {
         contexts.push_str(&format!("{}\n", world.0));
         names.push_str(&format!("{name} {}\n", refusal.is_none()));
     }
