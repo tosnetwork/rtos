@@ -194,6 +194,10 @@ mod new_state_value_tests;
 mod value_flow_tests;
 
 #[cfg(test)]
+#[path = "tests/test_offline_created_fees.rs"]
+mod created_fees_tests;
+
+#[cfg(test)]
 #[path = "tests/test_offline_descr_records.rs"]
 mod descr_records_tests;
 

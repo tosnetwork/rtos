@@ -6,6 +6,7 @@ use crate::{
     config::CollatorConfig,
     engine_traits::{EngineAlloc, EngineOperations},
     shard_state::ShardStateStuff,
+    types::top_block_descr::TopBlockDescrStuff,
     validator::{
         collator::{CollateResult, Collator},
         state_resolver_cache::StateResolverCache,
@@ -29,6 +30,7 @@ struct Collating {
     now_ms: u64,
     externals: Vec<(Arc<Message>, UInt256)>,
     config: CollatorConfig,
+    shard_blocks: Vec<Arc<TopBlockDescrStuff>>,
 }
 
 #[async_trait::async_trait]
@@ -72,6 +74,13 @@ impl EngineOperations for Collating {
     }
     fn collator_config_mc(&self) -> &CollatorConfig {
         &self.config
+    }
+    async fn get_shard_blocks(
+        &self,
+        _: &Arc<ShardStateStuff>,
+        _: Option<&mut u32>,
+    ) -> rtos_block::Result<Vec<Arc<TopBlockDescrStuff>>> {
+        Ok(self.shard_blocks.clone())
     }
     fn get_external_messages_iterator(
         &self,
@@ -125,6 +134,18 @@ pub(super) async fn collate_with(
     externals: Vec<(Arc<Message>, UInt256)>,
     config: CollatorConfig,
 ) -> rtos_block::Result<CollateResult> {
+    collate_on(request, now_ms, rand_seed, externals, config, vec![]).await
+}
+
+/// `collate_with` for a masterchain block that is offered these shard blocks.
+pub(super) async fn collate_on(
+    request: &Request,
+    now_ms: u64,
+    rand_seed: UInt256,
+    externals: Vec<(Arc<Message>, UInt256)>,
+    config: CollatorConfig,
+    shard_blocks: Vec<Arc<TopBlockDescrStuff>>,
+) -> rtos_block::Result<CollateResult> {
     let mut roots = HashMap::new();
     for (id, root) in &request.states {
         roots.insert(id.clone(), root.clone());
@@ -139,11 +160,16 @@ pub(super) async fn collate_with(
         split_queues: Mutex::default(),
     });
     let engine: Arc<dyn EngineOperations> =
-        Arc::new(Collating { inner: provider, now_ms, externals, config });
+        Arc::new(Collating { inner: provider, now_ms, externals, config, shard_blocks });
     let shard = request.candidate.block_id.shard().clone();
     let mc_state = engine.load_state(&request.top_masterchain).await?;
     let config = mc_state.config_params()?;
-    let cc = mc_state.shard_state_extra()?.shards.calc_shard_cc_seqno(&shard)?;
+    let extra = mc_state.shard_state_extra()?;
+    let cc = if shard.is_masterchain() {
+        extra.validator_info.catchain_seqno
+    } else {
+        extra.shards.calc_shard_cc_seqno(&shard)?
+    };
     let validators = config.compute_validator_set_cc(&shard, cc, &mut 0)?;
     let history = PrevBlockHistory::with_prevs(&shard, request.prev.clone());
     let min_mc_seqno = engine.load_state(&request.prev[0]).await?.state()?.min_ref_mc_seqno();
