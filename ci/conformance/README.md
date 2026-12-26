@@ -175,6 +175,11 @@ pass are unchanged. For blocks, the probe also prints both descriptor passes
 under `in_msg_descr` and `out_msg_descr`, and the ignored test
 `print_descr_passes` prints the Rust ones in the same shape.
 
+`native-shard-top-time-rtos-collated` holds masterchain blocks this node
+collated one second before a new shard block, in the same second and one second
+after it, at protocol versions 12, 13 and 17: from version 13 on a shard block of
+the same second is registered.
+
 `validate_ref_gaps_reference.py` builds `validate_ref_gaps_reference.cpp`
 the same way and runs the single-value checks of the native validator on
 `<kind>_*.boc` cells: collated-data roots as `extract_collated_data_from`
@@ -186,10 +191,6 @@ real workchain candidate (exactness, duplicates, short and unknown roots,
 lone block proofs, descriptor sets at 10,000 and 10,001 visits), and
 `native-new-state-value-mutants` changes currency values and the new
 previous-blocks leaf in the new state of a real masterchain candidate.
-`native-shard-top-time-rtos-collated` holds masterchain blocks this node
-collated one second before a new shard block, in the same second and one second
-after it, at protocol versions 12, 13 and 17: from version 13 on a shard block of
-the same second is registered.
 The same probe checks single values with their own budgets: `account_*`
 cells with `tlb ShardAccount.validate_csr(10000)`, `accblock_*` with the
 generated and handwritten `AccountBlock.validate_upto(1000000)`,

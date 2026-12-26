@@ -12,5 +12,5 @@
     "generator": "cargo test -p rtos --lib write_shard_top_time_contexts -- --ignored, with SHARD_TOP_TIME_CONTEXTS as the output"
   },
   "creation": "conformance.py create --reference conformance-ref-cli --harness validate --family native-shard-top-time-rtos-collated --source replay",
-  "contexts_sha256": "fe51a129ce5649f46f336edcf2580b00c07ad77655c7db5c3a7ff7203a552c52"
+  "contexts_sha256": "556b7dc16e854c873f284f4958a80aa30552df2a7d85a56630d4d39318c226ae"
 }
