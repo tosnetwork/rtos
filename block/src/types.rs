@@ -1271,14 +1271,13 @@ impl ExtraCurrencyCollection {
         let Some(root) = self.root() else {
             return true;
         };
-        let Some(leaves) =
-            crate::config_params::config_param_schema::dictionary_leaves(root.clone(), 32)
-        else {
+        let Some(leaves) = crate::config_params::config_param_schema::dictionary_leaves_within(
+            root.clone(),
+            32,
+            budget,
+        ) else {
             return false;
         };
-        if leaves.len().saturating_mul(2).saturating_sub(1) > budget {
-            return false;
-        }
         leaves.into_iter().all(|(_, mut leaf)| {
             let Ok(len) = leaf.get_next_int(5) else {
                 return false;
@@ -1355,6 +1354,9 @@ impl AddSub for CurrencyCollection {
     }
 }
 
+/// Extra currencies written out in a message.
+const SHOWN_CURRENCIES: usize = 256;
+
 impl fmt::Display for CurrencyCollection {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", self.coins)?;
@@ -1363,6 +1365,12 @@ impl fmt::Display for CurrencyCollection {
             write!(f, ", other: {{")?;
             self.other
                 .iterate_with_keys(|key: u32, value| {
+                    // The dictionary may come from a block that is about to be refused, and a few
+                    // cells can stand for any number of entries.
+                    if len == SHOWN_CURRENCIES {
+                        write!(f, " ...")?;
+                        return Ok(false);
+                    }
                     len += 1;
                     write!(f, " {} => {},", key, value.0)?;
                     Ok(true)

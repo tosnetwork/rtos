@@ -254,9 +254,9 @@ fn write_queue_account_fixtures() {
 fn expected_refusal(name: &str) -> &'static str {
     match name {
         "account_extra_zero_amount" | "account_extra_leading_zero_byte" => {
-            "failed to pass hand-written validity checks for ShardAccount"
+            "invalid ShardAccounts dictionary in the new state"
         }
-        "enqueued_fee_leading_zero_byte" => "failed to pass hand-written validity checks",
+        "enqueued_fee_leading_zero_byte" => "invalid OutMsgQueue dictionary in the new state",
         other => panic!("unexpected case {other}"),
     }
 }

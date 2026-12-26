@@ -314,9 +314,11 @@ impl World {
     }
 
     pub(super) async fn verdict(&self) -> Result<(), String> {
-        match super::run(request(&self.0, &serde_json::Map::new())).await.unwrap() {
-            Outcome::Accepted(_) => Ok(()),
-            Outcome::Failed(e) => Err(format!("{e:#}")),
+        match super::run(request(&self.0, &serde_json::Map::new())).await {
+            Ok(Outcome::Accepted(_)) => Ok(()),
+            Ok(Outcome::Failed(e)) => Err(format!("{e:#}")),
+            // A state that cannot be read ends the validation before it starts.
+            Err(e) => Err(format!("cannot start: {e:#}")),
         }
     }
 }
@@ -719,3 +721,12 @@ async fn export_inbound_queue_contexts() {
     std::fs::write(&out, contexts).unwrap();
     std::fs::write(format!("{out}.names"), names).unwrap();
 }
+
+#[path = "test_offline_processed_record_form.rs"]
+mod processed_record_form;
+
+#[path = "test_offline_state_cells.rs"]
+mod state_cells;
+
+#[path = "test_offline_repeated_cells.rs"]
+mod repeated_cells;

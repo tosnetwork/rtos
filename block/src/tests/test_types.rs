@@ -12,7 +12,7 @@ use super::*;
 use crate::{
     base64_decode, base64_encode,
     cell::{Cell, CellType},
-    ed25519_generate_private_key, ed25519_sign_with_secret, write_read_and_assert,
+    ed25519_generate_private_key, ed25519_sign_with_secret, hm_label, write_read_and_assert,
     Ed25519KeyOption, ZeroizingBytes,
 };
 use num::{CheckedAdd, CheckedSub};
@@ -868,4 +868,36 @@ fn extra_currency_values_match_reference_validators() {
             "{id}"
         );
     }
+}
+
+/// 2^20 currencies in 21 cells.
+#[test]
+fn many_currencies_in_a_few_cells_are_neither_checked_nor_shown_one_by_one() {
+    let depth = 20;
+    let rest = 32 - depth;
+    let zeros = BuilderData::with_raw(vec![0; 2], rest).unwrap();
+    let mut node = hm_label(&SliceData::load_bitstring(zeros).unwrap(), rest).unwrap();
+    VarUInteger32::from(7u32).write_to(&mut node).unwrap();
+    let mut node = node.into_cell().unwrap();
+    for _ in 0..depth {
+        let mut fork = BuilderData::new();
+        fork.append_bits(0, 2).unwrap();
+        fork.checked_append_reference(node.clone()).unwrap();
+        fork.checked_append_reference(node).unwrap();
+        node = fork.into_cell().unwrap();
+    }
+    let mut currencies = CurrencyCollection::with_coins(1);
+    currencies.other = ExtraCurrencyCollection::with_hashmap(Some(node.clone()));
+    let leaves = |budget| {
+        crate::config_params::config_param_schema::dictionary_leaves_within(
+            node.clone(),
+            32,
+            budget,
+        )
+    };
+    assert_eq!(leaves((2 << depth) - 1).unwrap().len(), 1 << depth);
+    assert!(leaves((2 << depth) - 2).is_none());
+    assert!(!currencies.other.values_are_valid(ExtraCurrencyEncoding::Strict, 1024));
+    let text = currencies.to_string();
+    assert!(text.ends_with("... count: 256 }"), "{text}");
 }

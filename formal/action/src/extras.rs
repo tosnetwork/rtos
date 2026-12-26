@@ -44,9 +44,15 @@ impl<'a> ExtraCurrencyCollection<'a> {
 
 pub(super) mod config_param_schema {
     use super::Walk;
-    pub(super) fn dictionary_leaves(rows: Walk<'_>, key_bits: usize) -> Walk<'_> {
+    /// The walk ends without a result when it has to visit more nodes than the budget. One with n
+    /// leaves has 2n - 1 nodes.
+    pub(super) fn dictionary_leaves_within(
+        rows: Walk<'_>,
+        key_bits: usize,
+        budget: usize,
+    ) -> Walk<'_> {
         assert_eq!(key_bits, 32);
-        rows
+        rows.filter(|rows| rows.len() * 2 - 1 <= budget)
     }
 }
 
