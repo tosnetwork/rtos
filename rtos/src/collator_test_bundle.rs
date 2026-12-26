@@ -2111,3 +2111,7 @@ mod collator_state_budget_tests;
 #[cfg(test)]
 #[path = "tests/test_workchain_execution_callers.rs"]
 mod workchain_execution_callers;
+
+#[cfg(test)]
+#[path = "validator/tests/test_collator_seed_and_fees.rs"]
+mod collator_seed_and_fees_tests;
