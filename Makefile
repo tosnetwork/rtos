@@ -99,11 +99,15 @@ test-consensus-common:
 
 # The node binaries are a sibling prerequisite rather than this target's own
 # recipe: under `make -k` a failed package must not skip them.
-test-rtos: test-storage test-catchain test-consensus-common test-simplex test-validator_session test-rtos-bins
+test-rtos: test-storage test-catchain test-consensus-common test-simplex test-validator_session test-rtos-bins test-rtos-lib
 	@:
 
 test-rtos-bins:
 	@cargo test $(what) $(config) --bins --features "ci_run" -- --nocapture
+
+# The library has tests that the node binary does not have. Only these are run here, the others run with the binary.
+test-rtos-lib:
+	@bash ci/run_library_only_tests.sh "$(what)" $(config) --package rtos --features "ci_run"
 
 test-rtosctl:
 	$(MAKE) -C rtosctl test what=$(what) config=$(config)
