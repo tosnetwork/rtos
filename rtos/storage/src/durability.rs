@@ -87,6 +87,8 @@ pub fn crash_point(point: &str) {
 ///
 /// `RTOS_SLOW_SYNC_FILE=<path>` names a file with the delay in milliseconds; it
 /// is read before each synchronization, so a test can start and stop the delay.
+/// With the word `state` after the number, only the commit of each new state is
+/// delayed, once per block, and the synchronizations are not.
 /// A synchronization with no write since the previous one costs nothing on a
 /// real disk, so it is not delayed.
 /// The consensus database, which holds this node's own votes, is a separate
@@ -105,16 +107,18 @@ pub(crate) mod slow_sync {
     /// Latest write sequence number covered by a synchronization.
     static SYNCED: AtomicU64 = AtomicU64::new(0);
 
-    fn delay() -> Option<Duration> {
+    fn delay(only_state: bool) -> Option<Duration> {
         static CONTROL: OnceLock<Option<PathBuf>> = OnceLock::new();
         let control =
             CONTROL.get_or_init(|| std::env::var_os("RTOS_SLOW_SYNC_FILE").map(PathBuf::from));
-        let ms = std::fs::read_to_string(control.as_ref()?).ok()?.trim().parse::<u64>().ok()?;
-        (ms > 0).then(|| Duration::from_millis(ms))
+        let text = std::fs::read_to_string(control.as_ref()?).ok()?;
+        let mut words = text.split_whitespace();
+        let ms = words.next()?.parse::<u64>().ok()?;
+        (ms > 0 && (words.next() == Some("state")) == only_state).then(|| Duration::from_millis(ms))
     }
 
     fn pause(kind: &str, sequence: u64) {
-        if let Some(delay) = delay() {
+        if let Some(delay) = delay(false) {
             log::info!("SLOW_SYNC kind={kind} sequence={sequence} ms={}", delay.as_millis());
             std::thread::sleep(delay);
         }
@@ -125,6 +129,14 @@ pub(crate) mod slow_sync {
         if sequence > SYNCED.load(Ordering::Acquire) {
             pause("flush", sequence);
             SYNCED.fetch_max(sequence, Ordering::AcqRel);
+        }
+    }
+
+    /// After the write of a new state, before it is reported as stored.
+    pub async fn state_commit() {
+        if let Some(delay) = delay(true) {
+            log::info!("SLOW_SYNC kind=state ms={}", delay.as_millis());
+            tokio::time::sleep(delay).await;
         }
     }
 

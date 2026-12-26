@@ -1359,6 +1359,8 @@ impl ShardStateDb {
                                     continue;
                                 }
                                 Ok(saved_root) => {
+                                    #[cfg(feature = "slow-sync-injection")]
+                                    crate::durability::slow_sync::state_commit().await;
                                     *cell = saved_root;
                                 }
                             }
