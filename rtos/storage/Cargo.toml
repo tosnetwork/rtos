@@ -49,6 +49,7 @@ zip = '2.2'
 [features]
 default = []
 integration-test-support = []
+slow-sync-injection = []
 telemetry = []
 
 [[bench]]

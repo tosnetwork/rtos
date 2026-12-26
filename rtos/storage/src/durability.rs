@@ -81,3 +81,53 @@ pub fn crash_point(point: &str) {
     #[cfg(not(any(test, feature = "integration-test-support")))]
     let _ = point;
 }
+
+/// Test-only slow disk: a delay before each synchronization of the node
+/// database that has something to write.
+///
+/// `RTOS_SLOW_SYNC_MS=<n>` sets the delay. A synchronization with no write
+/// since the previous one costs nothing on a real disk, so it is not delayed.
+/// The consensus database, which holds this node's own votes, is a separate
+/// store and is never delayed.
+#[cfg(feature = "slow-sync-injection")]
+pub(crate) mod slow_sync {
+    use std::{
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            OnceLock,
+        },
+        time::Duration,
+    };
+
+    /// Latest write sequence number covered by a synchronization.
+    static SYNCED: AtomicU64 = AtomicU64::new(0);
+
+    fn delay() -> Option<Duration> {
+        static DELAY: OnceLock<Option<Duration>> = OnceLock::new();
+        *DELAY.get_or_init(|| {
+            let ms = std::env::var("RTOS_SLOW_SYNC_MS").ok()?.parse::<u64>().ok()?;
+            (ms > 0).then(|| Duration::from_millis(ms))
+        })
+    }
+
+    fn pause(kind: &str, sequence: u64) {
+        if let Some(delay) = delay() {
+            log::info!("SLOW_SYNC kind={kind} sequence={sequence} ms={}", delay.as_millis());
+            std::thread::sleep(delay);
+        }
+    }
+
+    /// Before a WAL synchronization of the node database.
+    pub fn before_flush(sequence: u64) {
+        if sequence > SYNCED.load(Ordering::Acquire) {
+            pause("flush", sequence);
+            SYNCED.fetch_max(sequence, Ordering::AcqRel);
+        }
+    }
+
+    /// Before a synchronized write, which also covers every earlier write.
+    pub fn before_write(sequence: u64) {
+        pause("write", sequence);
+        SYNCED.fetch_max(sequence, Ordering::AcqRel);
+    }
+}

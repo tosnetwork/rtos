@@ -163,6 +163,7 @@ fn release_profile_uses_only_release_features() -> Result<(), String> {
         "isolated-consensus-signing",
         "interop-publication-capture",
         "wire-fault-injection",
+        "slow-sync-injection",
     ] {
         assert!(matches!(recorded.get(name).map(String::as_str), Some("experimental" | "test")));
     }

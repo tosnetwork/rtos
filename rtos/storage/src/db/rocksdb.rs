@@ -375,8 +375,24 @@ impl RocksDb {
         observer: Option<&crate::durability::SyncObserver>,
     ) -> Result<()> {
         crate::durability::before(observer, crate::durability::SyncPoint::Wal, self.db().path())?;
+        #[cfg(feature = "slow-sync-injection")]
+        if self.is_node_db() {
+            crate::durability::slow_sync::before_flush(self.db().latest_sequence_number());
+        }
         self.db().flush_wal(true)?;
         Ok(())
+    }
+
+    #[cfg(feature = "slow-sync-injection")]
+    fn is_node_db(&self) -> bool {
+        self.db().path().file_name().is_some_and(|name| name == NODE_DB_NAME)
+    }
+
+    #[cfg(feature = "slow-sync-injection")]
+    fn slow_synced_write(&self) {
+        if self.is_node_db() {
+            crate::durability::slow_sync::before_write(self.db().latest_sequence_number());
+        }
     }
 
     pub fn db(&self) -> &DBWithThreadMode<MultiThreaded> {
@@ -564,6 +580,8 @@ impl RocksDb {
         let mut options = WriteOptions::default();
         options.disable_wal(false);
         options.set_sync(true);
+        #[cfg(feature = "slow-sync-injection")]
+        self.slow_synced_write();
         self.db().write_opt(batch, &options)?;
         Ok(())
     }
@@ -758,6 +776,8 @@ impl<K: DbKey + Send + Sync> RocksDbTable<K> {
                     let mut options = WriteOptions::default();
                     options.disable_wal(false);
                     options.set_sync(true);
+                    #[cfg(feature = "slow-sync-injection")]
+                    self.db.slow_synced_write();
                     self.db.write_opt(batch, &options)?;
                     Ok(())
                 })();
@@ -801,6 +821,8 @@ impl<K: DbKey + Send + Sync> RocksDbTable<K> {
                     let mut options = WriteOptions::default();
                     options.disable_wal(false);
                     options.set_sync(true);
+                    #[cfg(feature = "slow-sync-injection")]
+                    self.db.slow_synced_write();
                     self.db.put_cf_opt(&self.cf()?, key, value, &options)?;
                     Ok(())
                 })();

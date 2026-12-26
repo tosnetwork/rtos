@@ -45,6 +45,7 @@ Every feature is compiled in or out; none can be switched on at run time.
 | `isolated-consensus-signing` | `test` | enables the isolated consensus-signing harness and its test-control hooks | not a release signer |
 | `interop-publication-capture` | `test` | `isolated-consensus-signing` plus capture of published finality records for interop tests | not a release node |
 | `wire-fault-injection` | `test` | `isolated-consensus-signing` plus crafted defective two-step FEC broadcasts for interop fault tests | not a release node |
+| `slow-sync-injection` | `test` | `isolated-consensus-signing` plus a delay before each synchronization of the node database | not a release node |
 | `mirrornet` | `experimental` | reads temporary validator sets (config params 33 and 37) first and adds a `--timeshift` clock offset | changes validator sets and time |
 | `xp25` | `experimental` | inter-shard block references and longer unregistered chains | changes block contents and validation |
 <!-- rtos-features:end -->
