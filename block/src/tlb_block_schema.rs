@@ -76,7 +76,7 @@ impl Walker {
                 let Some(key_block) = bool_bit(slice) else {
                     return false;
                 };
-                self.hashmap_e(slice, 32, Leaf::Typed(ShardDescrTreeRef, generated))
+                self.typed(ShardHashes, generated, slice)
                     && self.generated_aug_hashmap_e(slice, 96, CurrencyPair, CurrencyPair)
                     && self.block_ref(slice, McBlockExtraAux)
                     && (!key_block

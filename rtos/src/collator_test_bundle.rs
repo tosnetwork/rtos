@@ -2112,5 +2112,9 @@ pub async fn try_validate(
 mod auth_policy_tests;
 
 #[cfg(test)]
+#[path = "validator/tests/test_collator_state_budgets.rs"]
+mod collator_state_budget_tests;
+
+#[cfg(test)]
 #[path = "tests/test_workchain_execution_callers.rs"]
 mod workchain_execution_callers;
