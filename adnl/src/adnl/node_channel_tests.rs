@@ -3,6 +3,7 @@
 //! channel exists, so requests for one channel arrive late and more than once.
 //! A repeated request or confirmation must leave the channel in use as it is.
 use super::*;
+use rtos_api::AnyBoxedSerialize;
 use std::net::UdpSocket;
 
 const URGENT: AdnlSendMethodDetailed = AdnlSendMethodDetailed::FastUrgent;
@@ -22,12 +23,12 @@ struct Pair {
 }
 
 impl Pair {
-    async fn new() -> Self {
+    async fn node(seed: u8) -> TestNode {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = socket.local_addr().unwrap().port();
         let (_, config) = AdnlNodeConfig::from_ip_address_and_private_keys(
             &format!("127.0.0.1:{port}"),
-            vec![([81; 32], 0)],
+            vec![([seed; 32], 0)],
         )
         .unwrap();
         let node = AdnlNode::with_config(
@@ -37,13 +38,18 @@ impl Pair {
         )
         .await
         .unwrap();
-        let local = node.key_by_tag(0).unwrap();
+        TestNode(node)
+    }
+
+    async fn new() -> Self {
+        let node = Self::node(81).await;
+        let local = node.0.key_by_tag(0).unwrap();
         let remote: Arc<dyn KeyOption> =
             Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[82; 32]).unwrap();
         let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
-        node.add_peer(local.id(), &address, None, &remote).unwrap().unwrap();
+        node.0.add_peer(local.id(), &address, None, &remote).unwrap().unwrap();
         let peers = AdnlPeers::with_keys(local.id().clone(), remote.id().clone());
-        Self { node: TestNode(node), peers, remote }
+        Self { node, peers, remote }
     }
 
     async fn receive(&self, msg: AdnlMessage) {
@@ -98,10 +104,10 @@ impl Pair {
     /// What the first packet on a channel does: the channel becomes usable for
     /// sending, and packets are counted in both directions.
     async fn use_channel(&self) {
-        let peers = self.node.0.peers(self.peers.local()).unwrap();
-        if let Some(waiting) = peers.channels_wait.remove(self.peers.other()) {
-            peers.channels_send.reinsert(waiting);
+        if let Some(waiting) = self.channel(true) {
+            self.packet_on(&waiting);
         }
+        let peers = self.node.0.peers(self.peers.local()).unwrap();
         let peer = peers.map_of.get(self.peers.other()).unwrap();
         for method in [&URGENT, &STREAM] {
             for seqno in 1..=3 {
@@ -109,6 +115,15 @@ impl Pair {
                 assert!(peer.val().recv_state.save_seqno(seqno, method).await.unwrap());
             }
         }
+    }
+
+    /// A packet that the remote side encrypted on this channel arrives.
+    fn packet_on(&self, channel: &Arc<AdnlChannel>) {
+        let mut remote = [AdnlNode::gen_rand(), AdnlNode::gen_rand()].concat();
+        let side = &channel.recv.normal;
+        AdnlChannel::encrypt(&mut remote, side, Default::default()).unwrap();
+        let method = AdnlSendMethodDetailed::FastNormal;
+        self.node.0.decrypt_packet_from_channel(&mut remote, channel, &method).unwrap();
     }
 
     fn counters(&self) -> [u64; 4] {
@@ -175,4 +190,115 @@ async fn a_request_with_another_key_replaces_the_channel() {
     assert!(pair.channel(false).is_none());
     assert!(!pair.receiving(&old) && pair.receiving(&new));
     assert_eq!(pair.counters(), [0; 4], "a new channel counts its packets from the start");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_packet_on_an_old_channel_leaves_the_new_one_waiting() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    pair.request(&channel_key(87)).await;
+    let old = pair.channel(true).unwrap();
+    let key = channel_key(88);
+    pair.request(&key).await;
+    let new = pair.channel(true).unwrap();
+
+    pair.packet_on(&old);
+
+    assert!(pair.channel(false).is_none(), "the peer has not shown that it has the new channel");
+    pair.request(&key).await;
+    assert!(pair.channel(true).is_some_and(|waiting| Arc::ptr_eq(&waiting, &new)));
+    pair.packet_on(&new);
+    assert!(pair.channel(false).is_some_and(|used| Arc::ptr_eq(&used, &new)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_confirmation_of_an_old_key_does_not_strand_the_channel() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let key = channel_key(89);
+    pair.request(&key).await;
+    pair.use_channel().await;
+    let live = pair.channel(false).unwrap();
+
+    pair.confirm(&channel_key(90)).await;
+    assert!(!pair.receiving(&live), "a replaced channel is not received on");
+    pair.request(&key).await;
+
+    let again = pair.channel(true).unwrap();
+    assert!(again.send.normal.id == live.send.normal.id && pair.receiving(&again));
+    assert!(pair.channel(false).is_none(), "nothing is sent on the old channel any more");
+}
+
+struct Echo;
+
+#[async_trait::async_trait]
+impl Subscriber for Echo {
+    async fn try_consume_raw_query(
+        &self,
+        _: &[u8],
+        _: &AdnlPeers,
+    ) -> Result<Option<crate::common::QueryAnswer>> {
+        let answer = crate::common::TaggedByteVec {
+            object: serialize_boxed(&rtos_api::ton::adnl::pong::Pong { value: 7 }.into_boxed())?,
+            #[cfg(feature = "telemetry")]
+            tag: 0,
+        };
+        Ok(Some(crate::common::QueryAnswer::Ready(Some(crate::common::Answer::Raw(answer)))))
+    }
+}
+
+/// Two nodes over real sockets: the request that opened their channel arrives a
+/// second time after they have used it, and the next query is still answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_query_is_answered_after_a_late_request() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let (server, client) = (Pair::node(91).await, Pair::node(92).await);
+    server.0.start_over_udp(vec![Arc::new(Echo)]).await.unwrap();
+    client.0.start_over_udp(Vec::new()).await.unwrap();
+    let local = client.0.key_by_tag(0).unwrap();
+    let remote = server.0.key_by_tag(0).unwrap();
+    client.0.add_peer(local.id(), server.0.ip_address_adnl(), None, &remote).unwrap().unwrap();
+    let peers = AdnlPeers::with_keys(local.id().clone(), remote.id().clone());
+    let ask = || async {
+        let query = TaggedTlObject {
+            object: rtos_api::ton::rpc::adnl::Ping { value: 7 }.into_tl_object(),
+            #[cfg(feature = "telemetry")]
+            tag: 0,
+        };
+        client.0.query(&query, &peers, Some(1000)).await.unwrap().is_some()
+    };
+    let urgent = || {
+        let peers = client.0.peers(peers.local()).unwrap();
+        let peer = peers.map_of.get(remote.id()).unwrap();
+        peer.val().recv_state.seqno(&URGENT)
+    };
+    for _ in 0..50 {
+        assert!(ask().await);
+        if urgent() > 1 {
+            break;
+        }
+    }
+    assert!(urgent() > 1, "the channel must be in use before the late request");
+
+    let key = {
+        let peers = client.0.peers(peers.local()).unwrap();
+        let peer = peers.map_of.get(remote.id()).unwrap();
+        let key = peer.val().address.channel_key.pub_key().unwrap().try_into().unwrap();
+        UInt256::with_array(key)
+    };
+    let back = AdnlPeers::with_keys(remote.id().clone(), local.id().clone());
+    server
+        .0
+        .process_message(
+            &[],
+            CreateChannel { key, date: Version::get() }.into_boxed(),
+            &back,
+            false,
+            &AdnlSendMethodDetailed::FastNormal,
+            &PartSource::Peer(*local.id().data()),
+        )
+        .await
+        .unwrap();
+
+    assert!(ask().await, "the query after the late request must be answered");
 }
