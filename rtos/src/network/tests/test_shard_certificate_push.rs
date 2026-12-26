@@ -12,6 +12,7 @@ use crate::{
     validator::validator_manager::emulator_network_bootstrap::EmulatorNetworkBootstrap,
 };
 use adnl::{node::AdnlNodeConfig, OverlayCertificate, MAX_FEC_BROADCAST_SIZE};
+use futures::FutureExt;
 use rtos_api::ton::{
     engine::validator::keyhash::KeyHash, rpc::engine::validator::ImportShardOverlayCertificate,
 };
@@ -216,53 +217,68 @@ async fn build_node(
         ),
     )
     .await?;
-    if validator {
-        // The configuration loads the validator transport key concurrently;
-        // start the transport only once it is registered.
-        let transport = bootstrap.validators[0].adnl_key.id().clone();
-        step("validator key registration", async {
-            while network.context().stack.adnl.key_by_id(&transport).is_err() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Ok(())
-        })
-        .await?;
-    }
-    step("network start", network.start()).await?;
-    let custody = validator.then(|| {
-        let mut custody = rtos_pq_consensus::PqConsensusCustody::default();
-        custody.install(UInt256::from(MEMBER_ID), member_store(), 0, 0).unwrap();
-        Arc::new(crate::pq_consensus_config::PqCustodyShared::new(
-            UInt256::from(MEMBER_ID),
+    // A network that is not stopped keeps the runtime of the test alive for
+    // ever, so a failure from here on would hang instead of being reported.
+    let built = std::panic::AssertUnwindSafe(async {
+        if validator {
+            // The configuration loads the validator transport key concurrently;
+            // start the transport only once it is registered.
+            let transport = bootstrap.validators[0].adnl_key.id().clone();
+            step("validator key registration", async {
+                while network.context().stack.adnl.key_by_id(&transport).is_err() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        step("network start", network.start()).await?;
+        let custody = validator.then(|| {
+            let mut custody = rtos_pq_consensus::PqConsensusCustody::default();
+            custody.install(UInt256::from(MEMBER_ID), member_store(), 0, 0).unwrap();
+            Arc::new(crate::pq_consensus_config::PqCustodyShared::new(
+                UInt256::from(MEMBER_ID),
+                custody,
+            ))
+        });
+        let engine = Arc::new(PushEngine {
             custody,
-        ))
-    });
-    let engine = Arc::new(PushEngine {
-        custody,
-        zero: bootstrap.zerostate_id.clone(),
-        allocated,
-        #[cfg(feature = "telemetry")]
-        telemetry,
-        #[cfg(feature = "telemetry")]
-        service_telemetry: crate::network::telemetry::FullNodeNetworkTelemetry::new_service(),
-        applied: std::sync::RwLock::new(Some(state.clone())),
-    });
-    let local = network.context().stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY)?;
-    for peer in known {
-        network.context().stack.adnl.add_peer(
-            local.id(),
-            peer.network().context().stack.adnl.ip_address_adnl(),
-            None,
-            &peer.full_node,
-        )?;
+            zero: bootstrap.zerostate_id.clone(),
+            allocated,
+            #[cfg(feature = "telemetry")]
+            telemetry,
+            #[cfg(feature = "telemetry")]
+            service_telemetry: crate::network::telemetry::FullNodeNetworkTelemetry::new_service(),
+            applied: std::sync::RwLock::new(Some(state.clone())),
+        });
+        let local = network.context().stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY)?;
+        for peer in known {
+            network.context().stack.adnl.add_peer(
+                local.id(),
+                peer.network().context().stack.adnl.ip_address_adnl(),
+                None,
+                &peer.full_node,
+            )?;
+        }
+        let router =
+            FullNodeOverlaysRouter::create(engine, network.clone(), DhtSearchPolicy::default())?;
+        // Requests are not served before the full node is initialized.
+        assert!(router.network.shard_certificate_endpoint().serving_router().is_err());
+        step("full node initialization", router.initialize()).await?;
+        assert!(router.network.shard_certificate_endpoint().serving_router().is_ok());
+        let full_node = router.full_node_adnl_key()?;
+        assert_eq!(full_node.id(), seed_key(seed + 1).id());
+        let built: Result<_> = Ok((router, full_node));
+        built
+    })
+    .catch_unwind()
+    .await;
+    if !matches!(built, Ok(Ok(_))) {
+        if let Err(error) = step("network stop", network.stop_adnl()).await {
+            println!("a node that was not completed: {error}");
+        }
     }
-    let router = FullNodeOverlaysRouter::create(engine, network, DhtSearchPolicy::default())?;
-    // Requests are not served before the full node is initialized.
-    assert!(router.network.shard_certificate_endpoint().serving_router().is_err());
-    step("full node initialization", router.initialize()).await?;
-    assert!(router.network.shard_certificate_endpoint().serving_router().is_ok());
-    let full_node = router.full_node_adnl_key()?;
-    assert_eq!(full_node.id(), seed_key(seed + 1).id());
+    let (router, full_node) = built.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
     Ok(Node { router, full_node, _dir: dir })
 }
 

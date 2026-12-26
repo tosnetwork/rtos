@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::network::node_build_record::{reading::Reading, CLIENT_RUST};
+use std::panic::AssertUnwindSafe;
 
 fn reading(node: &Node) -> Reading {
     node.router.node_build_records().unwrap().reading()
@@ -36,18 +37,22 @@ async fn connect(a: &Node, b: &Node) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_validator_reports_its_build_to_another_node() -> Result<()> {
-    let bootstrap = EmulatorNetworkBootstrap::build(1)?;
-    let (state, _) = applied_state(&bootstrap)?;
-    let policy = ShardOverlayCertificatePolicy::default;
-    let validator = node(&bootstrap, 10, true, policy(), &state, &[]).await?;
-    let observer = node(&bootstrap, 21, false, policy(), &state, &[&validator]).await?;
-    knows(&validator, &observer);
+/// What the two nodes held at the end.
+struct Outcome {
+    /// Whether the place of the consumer was taken on the masterchain's overlay
+    /// and on the one of the basic workchain.
+    attached: Vec<bool>,
+    arrived: bool,
+    /// Of the observer and of the validator.
+    readings: [Reading; 2],
+}
+
+async fn exchange(validator: &Node, observer: &Node) -> Result<Outcome> {
+    knows(validator, observer);
     // The transport key comes from the validator entry alone, as consensus
     // takes it: an explicit binding is not needed to report.
     assert!(validator.network().config_handler().consensus_transport_bindings()?.is_empty());
-    for node in [&validator, &observer] {
+    for node in [validator, observer] {
         assert!(reading(node).sets.is_none());
         // The records take their seats from the applied state even if the
         // private overlays of this fixture cannot be built from it.
@@ -60,8 +65,8 @@ async fn a_validator_reports_its_build_to_another_node() -> Result<()> {
     }
     let mut arrived = false;
     for _ in 0..240 {
-        connect(&validator, &observer).await?;
-        arrived = has_record(&observer) && has_record(&validator);
+        connect(validator, observer).await?;
+        arrived = has_record(observer) && has_record(validator);
         if arrived {
             break;
         }
@@ -75,15 +80,43 @@ async fn a_validator_reports_its_build_to_another_node() -> Result<()> {
         let records = observer.router.node_build_records()?;
         attached.push(client.overlay_client().set_simple_broadcast_consumer(records).is_err());
     }
-    let (seen, own) = (reading(&observer), reading(&validator));
-    validator.stop().await;
-    observer.stop().await;
+    Ok(Outcome { attached, arrived, readings: [reading(observer), reading(validator)] })
+}
+
+/// Stop both nodes whatever became of the test, and only then report it. A node
+/// left running keeps the runtime alive, and a failure would hang the test.
+async fn stop_all<T>(nodes: &[&Node], outcome: std::thread::Result<Result<T>>) -> Result<T> {
+    let stops = nodes.iter().map(|node| AssertUnwindSafe(node.stop()).catch_unwind());
+    let stopped = futures::future::join_all(stops).await;
+    let outcome = outcome.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+    for result in stopped {
+        result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
+    Ok(outcome)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_validator_reports_its_build_to_another_node() -> Result<()> {
+    let bootstrap = EmulatorNetworkBootstrap::build(1)?;
+    let (state, _) = applied_state(&bootstrap)?;
+    let policy = ShardOverlayCertificatePolicy::default;
+    let validator = node(&bootstrap, 10, true, policy(), &state, &[]).await?;
+    let known = [&validator];
+    let observer =
+        AssertUnwindSafe(node(&bootstrap, 21, false, policy(), &state, &known)).catch_unwind();
+    let observer = match observer.await {
+        Ok(Ok(observer)) => observer,
+        failed => return stop_all(&[&validator], failed).await.map(drop),
+    };
+    let outcome = AssertUnwindSafe(exchange(&validator, &observer)).catch_unwind().await;
+    let Outcome { attached, arrived, readings } =
+        stop_all(&[&validator, &observer], outcome).await?;
 
     // Checked first: records that are read from the wrong overlay do not
     // arrive either, and the cause is worth more than that symptom.
     assert_eq!(attached, [true, false], "only the masterchain's overlay feeds the records");
     assert!(arrived, "the record of the validator reaches both caches");
-    for reading in [seen, own] {
+    for reading in readings {
         assert_eq!(&reading.zero_state_file_hash, bootstrap.zerostate_id.file_hash().as_array());
         let seat = reading.sets.unwrap().current.remove(0);
         assert_eq!(seat.member.pair.validator_id, [20; 32]);
