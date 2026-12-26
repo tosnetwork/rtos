@@ -1645,7 +1645,12 @@ impl Collator {
             }
         }
 
-        let rand_seed = rand_seed.unwrap_or_else(|| secure_256_bits().into());
+        // Every validator refuses a zero seed, so one that is given counts as none.
+        let rand_seed =
+            rand_seed.filter(|seed| !seed.is_zero()).unwrap_or_else(|| secure_256_bits().into());
+        if rand_seed.is_zero() {
+            fail!("the random seed of a new block is zero")
+        }
 
         Ok(Self {
             new_block_id_part: BlockIdExt {

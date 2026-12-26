@@ -973,6 +973,10 @@ impl ValidateQuery {
             Err(e) => reject_query!("cannot unpack block header : {e}"),
         };
 
+        // Contracts draw their random numbers from the seed, so one that was left out is refused.
+        if base.extra.rand_seed().is_zero() {
+            reject_query!("block candidate {} has zero rand seed", base.block_id())
+        }
         if &base.created_by != base.extra.created_by() {
             reject_query!(
                 "block candidate {} has creator {:x} \
