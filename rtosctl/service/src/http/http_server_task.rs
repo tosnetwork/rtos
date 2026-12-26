@@ -319,6 +319,11 @@ impl AppError {
         }
     }
 
+    /// The config was not saved; the answer names every cause.
+    pub(crate) fn save_failed(error: anyhow::Error) -> Self {
+        Self::internal(format!("{error:#}"))
+    }
+
     pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self {
             status: axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -553,7 +558,7 @@ pub async fn v1_elections_exclude_handler(
                 }
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
 
     let task = state.elections_task.clone();
     tokio::spawn(async move {
@@ -626,7 +631,7 @@ pub async fn v1_elections_include_handler(
                 }
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
 
     let task = state.elections_task.clone();
     tokio::spawn(async move {

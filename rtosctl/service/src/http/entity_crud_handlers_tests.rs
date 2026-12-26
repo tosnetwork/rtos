@@ -881,6 +881,24 @@ async fn bindings_delete_not_found() {
 
 // --- Config persisted to disk ---
 
+/// The answer to a request that could not be saved names the cause.
+#[tokio::test]
+async fn a_failed_save_names_its_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, node) = idle_binding_cfg("unsaved");
+    let app = routes(false, app_state_with_path(cfg, dir.path().join("missing/cfg.json")).await);
+    for request in
+        [post_json("/v1/nodes", &node_add_json("other")), delete(&format!("/v1/bindings/{node}"))]
+    {
+        let uri = request.uri().clone();
+        let resp = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(resp.status(), 500, "{uri}");
+        let v = json(resp).await;
+        let message = v["error"]["message"].as_str().unwrap();
+        assert!(message.contains("No such file or directory"), "{uri}: {message}");
+    }
+}
+
 #[tokio::test]
 async fn mutation_persists_config_to_disk() {
     let dir = tempfile::tempdir().unwrap();

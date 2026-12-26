@@ -1145,7 +1145,7 @@ fn binding_definition(cfg: &AppConfig, node: &str) -> serde_json::Value {
 fn map_try_update_save(err: TryUpdateSaveError) -> AppError {
     match err {
         TryUpdateSaveError::Rejected(msg) => AppError::bad_request(msg),
-        TryUpdateSaveError::Persist(e) => AppError::internal(e.to_string()),
+        TryUpdateSaveError::Persist(e) => AppError::save_failed(e),
     }
 }
 
@@ -1537,7 +1537,7 @@ pub async fn v1_voting_proposals_add_handler(
                 v.proposals.push(hash_hex.clone());
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -1595,7 +1595,7 @@ pub async fn v1_voting_proposals_rm_handler(
                 v.proposals.retain(|h| !h.eq_ignore_ascii_case(&hash_hex));
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -1668,7 +1668,7 @@ pub async fn v1_nodes_add_handler(
         .update_and_save(|cfg| {
             cfg.nodes.insert(name, adnl_config);
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -1784,7 +1784,7 @@ pub async fn v1_wallets_add_handler(
         .update_and_save(|cfg| {
             cfg.wallets.insert(name, wallet_config);
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -1909,7 +1909,7 @@ pub async fn v1_pools_add_handler(
         .update_and_save(|cfg| {
             cfg.pools.insert(name, pool_config);
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -2055,7 +2055,7 @@ pub async fn v1_pools_add_core_handler(
                 }
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -2545,7 +2545,7 @@ pub async fn v1_ton_http_api_handler(
                 cfg.ton_http_api.api_key = api_key;
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     let endpoints = state.runtime_cfg.get().ton_http_api.endpoints();
@@ -2654,7 +2654,7 @@ pub async fn v1_log_set_handler(
                 log.max_files = f;
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
 
     let after = state.runtime_cfg.get().log.clone().unwrap_or_default();
     let mut changes = Vec::new();
@@ -2771,7 +2771,7 @@ pub async fn v1_elections_static_adnl_handler(
             // Rotation re-enables the static ADNL default if it was previously opted out.
             elections.static_adnl_disabled.remove(&node);
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -2825,7 +2825,7 @@ pub async fn v1_elections_static_adnl_disable_handler(
             elections.static_adnls.remove(&node);
             elections.static_adnl_disabled.insert(node);
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
