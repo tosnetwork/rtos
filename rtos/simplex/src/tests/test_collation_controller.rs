@@ -2177,7 +2177,6 @@ fn restart_collation_reuses_pinned_deadlines_across_clock_advance() {
     let parent_block = make_block_id(41, 0x20);
     let mut backend = FakeCollationBackend::new(slot, WindowIndex::new(0))
         .with_received(make_candidate_id(3, 0x20), make_received(3, parent_block, Some(0)));
-    backend.available_parents.insert(slot, parent);
 
     // The original attempt's pinned budget, intentionally unrelated to `now + budget`.
     let pinned = CollationDeadlineContext {
@@ -2189,7 +2188,7 @@ fn restart_collation_reuses_pinned_deadlines_across_clock_advance() {
     // The clock advances well past the original soft window before the restart fires:
     // a recomputed budget would land ~20s later, so reuse is observable.
     description.set_time(now + Duration::from_secs(20));
-    ctrl.restart_collation(&mut backend, slot, Some(pinned));
+    ctrl.restart_collation(&mut backend, slot, Some(parent), Some(pinned));
 
     let active = ctrl.block_generation_active.as_ref().expect("restart must re-dispatch a real");
     assert_eq!(
@@ -2575,8 +2574,12 @@ struct PacingRun {
     collator: Vec<(u32, Collator)>,
     /// Requests seen: slot, start time.
     requests: Vec<(u32, u64)>,
+    /// The parent of each request.
+    parents: Vec<Option<CandidateParentInfo>>,
     seen_request: Option<u32>,
-    answers: Vec<(u64, SlotIndex, u32, bool)>,
+    /// Answers to come: time, slot, request, whether it is a block and, for a
+    /// request without a parent, the first block of the session.
+    answers: Vec<(u64, SlotIndex, u32, bool, bool)>,
     /// Published candidates: slot, time, empty.
     candidates: Vec<(u32, u64, bool)>,
     tip_seqno: u32,
@@ -2608,6 +2611,7 @@ impl PacingRun {
         // Finality is recent and close to the tip unless a test says otherwise.
         backend.last_consensus_finalized_seqno = Some(1000);
         backend.last_mc_finalized_seqno = Some(1000);
+        backend.session_start_prev_blocks = vec![make_block_id(0, 0x01)];
         Self::with_backend(description, backend, collator, 7)
     }
 
@@ -2638,6 +2642,7 @@ impl PacingRun {
             now_ms: 0,
             collator,
             requests: Vec::new(),
+            parents: Vec::new(),
             seen_request: None,
             answers: Vec::new(),
             candidates: Vec::new(),
@@ -2656,9 +2661,9 @@ impl PacingRun {
             self.record();
         }
         while let Some(index) = self.answers.iter().position(|a| a.0 <= self.now_ms) {
-            let (_, slot, request_id, ok) = self.answers.remove(index);
+            let (_, slot, request_id, ok, first) = self.answers.remove(index);
             if ok {
-                let result = self.block();
+                let result = self.block(first);
                 self.ctrl.on_collation_complete(&mut self.backend, slot, request_id, result);
             } else {
                 let error = rtos_block::error!("collation error");
@@ -2692,8 +2697,10 @@ impl PacingRun {
         }
     }
 
-    fn block(&self) -> CollationResult {
-        let mut id = make_block_id(self.tip_seqno + 1, 0x77);
+    fn block(&self, first: bool) -> CollationResult {
+        let seqno =
+            if first { self.description.get_initial_block_seqno() } else { self.tip_seqno + 1 };
+        let mut id = make_block_id(seqno, 0x77);
         id.shard_id = self.description.get_shard().clone();
         let boc =
             rtos_block::write_boc(&rtos_block::BuilderData::new().into_cell().unwrap()).unwrap();
@@ -2721,6 +2728,9 @@ impl PacingRun {
         self.seen_request = Some(active.request_id);
         let slot = active.slot_dispatched;
         self.requests.push((slot.0, self.now_ms));
+        let parent = self.ctrl.precollated(slot).expect("requested slot").parent.clone();
+        let first = parent.is_none();
+        self.parents.push(parent);
         let answer = self
             .collator
             .iter()
@@ -2732,7 +2742,7 @@ impl PacingRun {
             Collator::BlockAfter(ms) => (ms, true),
             Collator::ErrorAfter(ms) => (ms, false),
         };
-        self.answers.push((self.now_ms + after, slot, active.request_id, ok));
+        self.answers.push((self.now_ms + after, slot, active.request_id, ok, first));
     }
 
     /// Run until `end_ms`, exclusive.
@@ -3132,4 +3142,189 @@ fn the_first_slot_starts_a_target_rate_after_its_parent() {
         run.candidates,
         vec![(4, 250, BLOCK), (5, 650, BLOCK), (6, 1050, BLOCK), (7, 1450, BLOCK)]
     );
+}
+
+/// The published candidates: slot, the slot of the parent and what makes two
+/// candidates of a slot different.
+fn published(run: &PacingRun) -> Vec<(u32, Option<u32>, String)> {
+    use rtos_api::ton::consensus::CandidateParent;
+    let published = run.backend.published.borrow();
+    let decoded = published.iter().map(|bytes| {
+        let candidate: CandidateData =
+            rtos_api::deserialize_boxed(bytes).unwrap().downcast().unwrap();
+        let slot = *candidate.slot() as u32;
+        match candidate {
+            CandidateData::Consensus_Empty(empty) => (
+                slot,
+                Some(*empty.parent.slot() as u32),
+                format!("{:?} {:?}", empty.parent, empty.block),
+            ),
+            CandidateData::Consensus_Block(block) => (
+                slot,
+                match &block.parent {
+                    CandidateParent::Consensus_CandidateParent(p) => Some(*p.id.slot() as u32),
+                    CandidateParent::Consensus_CandidateWithoutParents => None,
+                },
+                format!("{:?} {:?}", block.parent, block.candidate),
+            ),
+        }
+    });
+    decoded.collect()
+}
+
+/// The collation of slot 5 fails while finality is too old for an empty candidate and
+/// the parent, this leader's own candidate of slot 4, is not notarized yet. The retry
+/// is for the same parent; it used to have none and to start the session anew.
+#[test]
+fn a_retry_keeps_a_parent_that_is_not_notarized() {
+    for shard in [true, false] {
+        let collator = vec![(0, Collator::BlockAfter(100)), (5, Collator::ErrorAfter(20))];
+        let mut run = PacingRun::new(shard, collator);
+        run.backend.last_consensus_finalized_seqno = None;
+        run.progress_after = None;
+        run.run_until(450);
+        assert!(!run.backend.has_available_parent(SlotIndex::new(5)));
+        run.collator = vec![(0, Collator::BlockAfter(20))];
+        run.run_until(3000);
+        let retried: Vec<_> = run
+            .requests
+            .iter()
+            .zip(&run.parents)
+            .filter(|((slot, _), _)| *slot == 5)
+            .map(|(_, parent)| parent.as_ref().map(|parent| parent.slot.0))
+            .collect();
+        assert!(retried.len() > 1, "shard={shard}: slot 5 was not tried again");
+        assert!(retried.iter().all(|parent| *parent == Some(4)), "shard={shard}: {retried:?}");
+        let chain: Vec<_> = published(&run).into_iter().map(|(slot, p, _)| (slot, p)).collect();
+        assert_eq!(
+            chain,
+            [(4, Some(3)), (5, Some(4)), (6, Some(5)), (7, Some(6))],
+            "shard={shard}"
+        );
+    }
+}
+
+/// Another base for the slot appears between the failure and the retry: the candidate
+/// still stands on the parent it was begun with.
+#[test]
+fn a_retry_does_not_change_to_another_base() {
+    let collator = vec![(0, Collator::BlockAfter(100)), (5, Collator::ErrorAfter(20))];
+    let mut run = PacingRun::new(true, collator);
+    run.backend.last_consensus_finalized_seqno = None;
+    run.progress_after = None;
+    run.run_until(450);
+    run.backend
+        .received
+        .insert(make_candidate_id(3, 0xD7), make_received(3, make_block_id(8, 0xD7), None));
+    run.backend.available_parents.insert(SlotIndex::new(5), make_parent_info(3, 0xD7));
+    run.collator = vec![(0, Collator::BlockAfter(20))];
+    run.run_until(3000);
+    let chain: Vec<_> = published(&run).into_iter().map(|(slot, p, _)| (slot, p)).collect();
+    assert_eq!(chain, [(4, Some(3)), (5, Some(4)), (6, Some(5)), (7, Some(6))]);
+}
+
+/// The first block of a session has no parent to repeat: it is a normal block even where
+/// the policy asks for an empty one, at the first try and at every other.
+#[test]
+fn the_first_block_of_a_session_is_never_empty() {
+    let description = Arc::new(make_description_with_opts(
+        1,
+        ShardIdent::with_tagged_prefix(0, 0x8000_0000_0000_0000).unwrap(),
+        SessionOptions {
+            slots_per_leader_window: 4,
+            target_rate: PACING_RATE,
+            ..SessionOptions::default()
+        },
+    ));
+    let slot = SlotIndex::new(0);
+    let mut backend = FakeCollationBackend::new(slot, WindowIndex::new(0));
+    backend.genesis_slot = Some(slot);
+    backend.session_start_prev_blocks = vec![make_block_id(0, 0x01)];
+    backend.finalized_head_before_split = true;
+    let collator = vec![(0, Collator::ErrorAfter(20))];
+    let mut run = PacingRun::with_backend(description, backend, collator, 0);
+    run.run_until(100);
+    assert!(run.candidates.is_empty());
+    run.collator = vec![(0, Collator::BlockAfter(20))];
+    run.run_until(700);
+    assert_eq!(run.parents[..2], [None, None], "{:?}", run.requests);
+    let first = &published(&run)[0];
+    assert_eq!((first.0, first.1), (0, None));
+    assert_eq!(run.candidates[0].2, BLOCK);
+}
+
+/// Answers of the collator, stalls of the session, jumps of the cursor, changes of the
+/// window and of finality in random order, the same in every run. Whatever happens, a
+/// slot has one candidate, slots only go up and, as every window here has a base, each
+/// candidate has a parent.
+#[test]
+fn random_schedules_keep_the_chain_of_a_window() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let (mut retried, mut full, mut empty) = (0, 0, 0);
+    for case in 0..500 {
+        let shard = random(2) == 0;
+        let plan: Vec<_> = (0..16)
+            .map(|slot| {
+                let after = [5, 100, 390, 401, 650, 900, 1700, 5000][random(8) as usize];
+                let fails = random(4) == 0;
+                (
+                    slot,
+                    if fails { Collator::ErrorAfter(after) } else { Collator::BlockAfter(after) },
+                )
+            })
+            .collect();
+        let mut run = PacingRun::new(shard, plan);
+        run.progress_after = [Some(5), Some(50), Some(300), Some(900)][random(4) as usize];
+        if random(3) == 0 {
+            run.backend.last_consensus_finalized_seqno = None;
+        }
+        let base = || make_parent_info(3, 0xC1);
+        let mut second_window = false;
+        while run.now_ms < 6000 {
+            run.step();
+            run.now_ms += 1;
+            if random(900) == 0 {
+                run.now_ms += random(1500);
+            }
+            if random(1500) == 0 {
+                let slot = run.backend.first_non_progressed_slot.0 + 1;
+                if slot < if second_window { 12 } else { 8 } {
+                    run.move_cursor(slot);
+                    let parents = &mut run.backend.available_parents;
+                    parents.entry(SlotIndex::new(slot)).or_insert_with(base);
+                }
+            }
+            if random(1200) == 0 {
+                run.backend.finalized_head_before_split = !run.backend.finalized_head_before_split;
+            }
+            if !second_window && run.now_ms > 2500 && random(300) == 0 {
+                second_window = true;
+                run.backend.current_leader_window_idx = WindowIndex::new(2);
+                run.backend.first_non_progressed_slot = SlotIndex::new(8);
+                run.backend.available_parents.insert(SlotIndex::new(8), base());
+                run.tip_seqno = 7;
+            }
+        }
+        let place = format!("case {case}, shard={shard}, requests {:?}", run.requests);
+        assert!(run.parents.iter().all(Option::is_some), "{place}: a request has no parent");
+        let slots: Vec<_> = run.candidates.iter().map(|(slot, ..)| *slot).collect();
+        assert!(slots.windows(2).all(|two| two[0] < two[1]), "{place}: slots {slots:?}");
+        let mut by_slot = HashMap::new();
+        for (slot, parent, body) in published(&run) {
+            assert!(parent.is_some_and(|parent| parent < slot), "{place}: {slot} on {parent:?}");
+            let known = by_slot.entry(slot).or_insert_with(|| body.clone());
+            assert_eq!(*known, body, "{place}: two candidates of slot {slot}");
+        }
+        assert!(run.posted() < 400, "{place}: {} tasks", run.posted());
+        retried += run.requests.windows(2).filter(|two| two[0].0 == two[1].0).count();
+        empty += run.candidates.iter().filter(|(.., is_empty)| *is_empty).count();
+        full += run.candidates.iter().filter(|(.., is_empty)| !*is_empty).count();
+    }
+    assert!(retried > 100 && full > 500 && empty > 500, "{retried} {full} {empty}");
 }
