@@ -246,6 +246,8 @@ first, then the body, and nothing else.
   A skipped refusal returns 1 with its fine. None preserves all fields.
   CI requires witnesses for third-attempt success, exhaustion, skip,
   total-size refusal and an excluded send with a negative counter.
+  Two witnesses require a handled balance and a successful debit at
+  or above 2^120 respectively. The message still uses 120-bit amounts.
   Three additional witnesses exercise the caller contract. They require
   a sent message with positive debit and fee and a reserve above the
   initial balance, a hard 37 with a fine and a skipped 40 with a fine.
@@ -265,7 +267,8 @@ root. A refusal or fallback ends the loop. Two additional witnesses require a re
 with the state moved refusing before packing and a successful third attempt with both parts.
 
 The proof starts at `plain_send::apply` after validation. It models native
-accessors, numeric fee totals (absent and zero coincide), 120-bit Coins,
+accessors, numeric fee totals (absent and zero coincide), 120-bit serialized Coins,
+121-bit transient balances and debits,
 48-bit size fields (VarUInteger 7), and a successful round trip of message fields with
 the chosen layout on retry. Traversal supplies arbitrary u64 counts and
 u32 depth. Root length ranges from 0 to 1023 bits. The allowance and
@@ -326,8 +329,8 @@ the caller's references. Distinct message tokens detect stale publication.
 Net, remaining forwarding fee and size are immaterial to these fields
 and fixed to zero here. The debit and any refusal fine must fit the
 balance. A reserved fine can exceed it and must be capped on rollback.
-Balances, charges and fines are below 2^120. The incoming remainder
-and the state-limit decision vary independently.
+The balance and debit are below 2^121. Charges and fines are below 2^120.
+The incoming remainder and the state-limit decision vary independently.
 
 Checks cover the skip and created counters, no-funds flag, result argument,
 code, bounce, final balance, charged fees, incoming remainder and whether
