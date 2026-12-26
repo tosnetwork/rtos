@@ -48,26 +48,28 @@ impl MsgEnvelope {
         &self.0.left
     }
 }
-struct Record(Letter);
-impl Record {
-    fn envelope(&self) -> Result<MsgEnvelope> {
-        if self.0.whole {
-            Ok(MsgEnvelope(self.0))
-        } else {
-            Err(Error)
-        }
+/// The envelope in which a message came and the one in which it goes. A record that has one of them gives another
+/// one in place of the other here, and no result may depend on that.
+struct Record(Letter, Letter);
+fn envelope(letter: Letter) -> Result<MsgEnvelope> {
+    if letter.whole {
+        Ok(MsgEnvelope(letter))
+    } else {
+        Err(Error)
     }
+}
+impl Record {
     fn read_envelope_message(&self) -> Result<MsgEnvelope> {
-        self.envelope()
+        envelope(self.0)
     }
     fn read_in_message(&self) -> Result<MsgEnvelope> {
-        self.envelope()
+        envelope(self.0)
     }
     fn read_in_envelope_message(&self) -> Result<MsgEnvelope> {
-        self.envelope()
+        envelope(self.0)
     }
     fn read_out_message(&self) -> Result<MsgEnvelope> {
-        self.envelope()
+        envelope(self.1)
     }
     fn fwd_fee(&self) -> &Coins {
         &self.0.fee
@@ -133,18 +135,18 @@ mod proofs {
 
     #[kani::proof]
     fn a_message_that_came() {
-        let m = letter();
+        let (m, goes) = (letter(), letter());
         let kind: u8 = kani::any();
         kani::assume(kind < 7);
         // 0 from outside, 1 sent in this block, 2 delivered from a queue, 3 passing through.
         let (record, way) = match kind {
-            0 => (InMsg::External(Record(m)), 0),
-            1 => (InMsg::Immediate(Record(m)), 1),
-            2 => (InMsg::Final(Record(m)), 2),
-            3 => (InMsg::DeferredFinal(Record(m)), 2),
-            4 => (InMsg::Transit(Record(m)), 3),
-            5 => (InMsg::DeferredTransit(Record(m)), 3),
-            _ => (InMsg::IHR(Record(m)), 4),
+            0 => (InMsg::External(Record(m, goes)), 0),
+            1 => (InMsg::Immediate(Record(m, goes)), 1),
+            2 => (InMsg::Final(Record(m, goes)), 2),
+            3 => (InMsg::DeferredFinal(Record(m, goes)), 2),
+            4 => (InMsg::Transit(Record(m, goes)), 3),
+            5 => (InMsg::DeferredTransit(Record(m, goes)), 3),
+            _ => (InMsg::IHR(Record(m, goes)), 4),
         };
         let counted = import_fees(&record, version()).ok().flatten();
         // One that was held back and goes on pays nothing for it. One that is delivered pays all that is left.
@@ -179,20 +181,20 @@ mod proofs {
 
     #[kani::proof]
     fn a_message_that_went() {
-        let m = letter();
+        let (came, m) = (letter(), letter());
         let kind: u8 = kani::any();
         kani::assume(kind < 10);
         let record = match kind {
-            0 => OutMsg::New(Record(m)),
-            1 => OutMsg::Transit(Record(m)),
-            2 => OutMsg::TransitRequeued(Record(m)),
-            3 => OutMsg::NewDefer(Record(m)),
-            4 => OutMsg::DeferredTransit(Record(m)),
-            5 => OutMsg::External(Record(m)),
-            6 => OutMsg::Immediate(Record(m)),
-            7 => OutMsg::DequeueImmediate(Record(m)),
-            8 => OutMsg::Dequeue(Record(m)),
-            _ => OutMsg::DequeueShort(Record(m)),
+            0 => OutMsg::New(Record(came, m)),
+            1 => OutMsg::Transit(Record(came, m)),
+            2 => OutMsg::TransitRequeued(Record(came, m)),
+            3 => OutMsg::NewDefer(Record(came, m)),
+            4 => OutMsg::DeferredTransit(Record(came, m)),
+            5 => OutMsg::External(Record(came, m)),
+            6 => OutMsg::Immediate(Record(came, m)),
+            7 => OutMsg::DequeueImmediate(Record(came, m)),
+            8 => OutMsg::Dequeue(Record(came, m)),
+            _ => OutMsg::DequeueShort(Record(came, m)),
         };
         let queued = kind < 5;
         let counted = export_value(&record, version()).ok().flatten();
