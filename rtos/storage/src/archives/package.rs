@@ -178,22 +178,25 @@ impl std::fmt::Display for UnusablePackage {
 impl std::error::Error for UnusablePackage {}
 
 /// Checks a package before anything may change it, with the access that its
-/// use needs. `committed` is the size that the index has for it. A file that is
-/// missing, or that has nothing committed and no header yet, is not refused.
-/// A shorter file is: an append is synced before the index has its size, and
-/// opening the file would fill the missing part with zeros.
-pub(super) async fn check_package(path: &Path, committed: u64, writable: bool) -> Result<()> {
+/// use needs. `committed` is the size that the index has for it. Returns false
+/// if the file has yet to be created or to get its header, which is possible
+/// only as long as nothing is committed: a new package is made durable before
+/// the index names data in it, and an append is synced before the index has its
+/// size. Opening a missing or shorter file would fill it with zeros.
+pub(super) async fn check_package(path: &Path, committed: u64, writable: bool) -> Result<bool> {
     let file_path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let opened = std::fs::OpenOptions::new().read(true).write(writable).open(&file_path);
         let mut file = match opened {
             Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && committed == 0 => {
+                return Ok(false);
+            }
             Err(e) => return Err(e.into()),
         };
         let size = file.metadata()?.len();
         if size < PKG_HEADER_SIZE as u64 && committed == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let needed = committed
             .checked_add(PKG_HEADER_SIZE as u64)
@@ -201,7 +204,8 @@ pub(super) async fn check_package(path: &Path, committed: u64, writable: bool) -
         if size < needed {
             fail!("Package file is too short: it has {size} bytes, not {needed}");
         }
-        read_header_sync(&mut file)
+        read_header_sync(&mut file)?;
+        Ok(true)
     })
     .await
     .map_err(|e| error!("Package check task failed: {e}"))?

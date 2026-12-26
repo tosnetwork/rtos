@@ -1397,24 +1397,21 @@ impl ArchiveSlice {
                     .await
                     .map_err(unusable);
                 }
-                check_package(&path, size, !self.finalized).await?;
+                let exists = check_package(&path, size, !self.finalized).await?;
                 let package = Package::open(
                     self.view.clone(),
                     &operation,
                     path.clone(),
-                    self.finalized,
+                    self.finalized && exists,
                     true,
                 )
                 .await
-                .map_err(|e| {
-                    let missing = e
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-                    if missing {
-                        return error!("Failed to open archive {}: {e}", path.display());
-                    }
-                    unusable(e)
-                })?;
+                .map_err(unusable)?;
+                if !exists {
+                    // The file and its name must last before the index names
+                    // data in it, or a power loss could make it look lost.
+                    package.sync_durable(None).await.map_err(unusable)?;
+                }
                 if !self.finalized && (version >= DEFAULT_PKG_VERSION) {
                     package.truncate_in(&operation, size).await.map_err(unusable)?;
                 }

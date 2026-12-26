@@ -12,13 +12,22 @@ enum Damage {
     Half,
     Cut,
     Empty,
+    Missing,
     NoAccess,
     ReadOnly,
 }
 
-const DAMAGED: [Damage; 4] = [Damage::Header, Damage::Half, Damage::Cut, Damage::Empty];
-const ALL: [Damage; 6] =
-    [Damage::Header, Damage::Half, Damage::Cut, Damage::Empty, Damage::NoAccess, Damage::ReadOnly];
+const DAMAGED: [Damage; 5] =
+    [Damage::Header, Damage::Half, Damage::Cut, Damage::Empty, Damage::Missing];
+const ALL: [Damage; 7] = [
+    Damage::Header,
+    Damage::Half,
+    Damage::Cut,
+    Damage::Empty,
+    Damage::Missing,
+    Damage::NoAccess,
+    Damage::ReadOnly,
+];
 
 /// Returns false if the damage has no effect: root can open any file.
 fn damage(path: &Path, kind: Damage) -> bool {
@@ -36,6 +45,10 @@ fn damage(path: &Path, kind: Damage) -> bool {
         Damage::ReadOnly => {
             set_mode(path, 0o444);
             std::fs::OpenOptions::new().write(true).open(path).is_err()
+        }
+        Damage::Missing => {
+            std::fs::remove_file(path).unwrap();
+            true
         }
         Damage::Half | Damage::Cut | Damage::Empty => {
             let bytes = std::fs::read(path).unwrap();
@@ -295,4 +308,30 @@ fn error_of_the_system_is_not_called_damage() {
             assert_eq!(e.to_string().contains("Fix the cause"), !damaged, "{e}");
         }
     }
+}
+
+/// A finalized slice may hold a package that never got data. If its file is
+/// missing or has no header, nothing is lost and the slice opens.
+#[tokio::test]
+async fn finalized_slice_opens_with_a_package_that_had_no_data() -> Result<()> {
+    for content in [None, Some(&b""[..]), Some(&b"\x1e\x8f"[..])] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (manager, db) = open(root, 0).await?;
+        let saved = archive_all(&manager, &db, &[1, 101, SLICE + 1]).await?;
+        drop(manager);
+        uncommit(&db, 0)?;
+        finalize(&db, 0)?;
+        drop(db);
+        match content {
+            Some(bytes) => std::fs::write(pack(root, 1), bytes)?,
+            None => std::fs::remove_file(pack(root, 1))?,
+        }
+        for _ in 0..2 {
+            let (manager, _db) = open(root, 0).await?;
+            assert_readable(&manager, &saved[1]).await;
+            assert_readable(&manager, &saved[2]).await;
+        }
+    }
+    Ok(())
 }

@@ -118,38 +118,6 @@ async fn unreadable_slice_of_the_cutoff_is_not_removed() -> Result<()> {
     Ok(())
 }
 
-/// One missing file does not cost a finalized slice its other files.
-#[tokio::test]
-async fn missing_file_does_not_destroy_the_slice_of_the_cutoff() -> Result<()> {
-    let needed = 3 * SLICE / 4 + 1;
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    let (manager, db) = open(root, 0).await?;
-    let saved = archive_all(&manager, &db, &[1, needed, SLICE + 1]).await?;
-    drop(manager);
-    let row = PackageIndexEntry::with_data(false, true, &lockfree::map::Map::new());
-    let cf = db.db().cf_handle("files").unwrap();
-    db.db().put_cf(&cf, 0u32.to_le_bytes(), serde_cbor::to_vec(&row)?)?;
-    drop(cf);
-    drop(db);
-    let missing = pack(root, 1);
-    std::fs::rename(&missing, missing.with_extension("aside"))?;
-
-    let (manager, db) = open(root, SLICE / 2).await?;
-    assert!(readable(&manager, &saved[1]).await.is_err(), "the slice was not damaged");
-    assert!(pack(root, needed).exists(), "a file of a live slice was deleted");
-    assert_eq!(slice_tables(&db, 0), 4, "tables of a live slice were dropped");
-    assert!(index_keys(&db).contains(&0), "a live slice left the index");
-    drop((manager, db));
-
-    std::fs::rename(missing.with_extension("aside"), &missing)?;
-    let (manager, _db) = open(root, SLICE / 2).await?;
-    for handle in &saved {
-        assert_readable(&manager, handle).await;
-    }
-    Ok(())
-}
-
 /// A slice ends where the next one starts, which can be at any key block.
 #[tokio::test]
 async fn slice_ends_at_the_start_of_the_next_one() -> Result<()> {
