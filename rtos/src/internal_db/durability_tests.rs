@@ -129,9 +129,11 @@ async fn archive_gc_waits_for_durable_authority_before_deleting() -> Result<()> 
 async fn archive_gc_refuses_after_a_failed_write() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = open_db(dir.path()).await?;
+    let handle = db.create_test_block_handle(&mc(5))?;
+    db.block_handle_storage.sync_pending().await?;
     db.recovery_node_db.drop_table(storage::block_handle_db::BLOCK_HANDLE_DB_NAME)?;
-    let handle = db.create_test_block_handle(&mc(5));
-    assert!(handle.is_ok(), "admission succeeds; the commit fails");
+    let queued = db.block_handle_storage.save_handle(&handle, None);
+    assert!(queued.is_ok(), "admission succeeds; the commit fails");
     assert!(db.archive_gc(&mc(30)).await.is_err());
     assert!(db.full_node_state_db.try_get_raw(LAST_UNNEEDED_KEY_BLOCK.as_bytes())?.is_none());
     let _ = db.stop_storage().await;
@@ -285,8 +287,10 @@ async fn interrupted_recovery_keeps_its_beacon_and_is_repeated() -> Result<()> {
         let db = open_db(&root).await?;
         std::fs::write(root.join("ton_node.running"), b"")?;
         // Poison the ordered writer: its next commit fails.
+        let handle = db.create_test_block_handle(&mc(3))?;
+        db.block_handle_storage.sync_pending().await?;
         db.recovery_node_db.drop_table(storage::block_handle_db::BLOCK_HANDLE_DB_NAME)?;
-        db.create_test_block_handle(&mc(3))?;
+        db.block_handle_storage.save_handle(&handle, None)?;
         let interrupted = restore::check_db(&db, 0, true, false, &|| Ok(()), None).await;
         assert!(interrupted.is_err(), "recovery completed over a failed metadata barrier");
         assert!(beacon.exists(), "recovery beacon removed before its metadata was durable");
