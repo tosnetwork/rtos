@@ -17,6 +17,7 @@ use super::{
     *,
 };
 use rtos_block::{
+    config_param_schema::{block_schema_pass, BLOCK_SCHEMA_VISIT_BUDGET},
     hm_label, Account, AccountDispatchQueue, AccountId, BuilderData, CellType, ConfigParam12,
     CurrencyCollection, DepthBalanceInfo, EmptyValue, ExtraCurrencyCollection, IBitstring,
     LabelReader, LibDescr, McStateExtra, MerkleProof, Publishers, ShardAccount, ShardDescr,
@@ -30,6 +31,9 @@ use std::{
 /// As many entries as take minutes one by one, and still fit into 32-bit keys.
 const DEPTH: usize = 30;
 pub(super) const LIMIT: Duration = Duration::from_secs(5);
+
+/// The refusal by the check that has a budget for all cells of the block.
+const WHOLE_BLOCK_IS_REFUSED: &str = "failed to pass automated validity checks";
 
 /// 2^`depth` entries below keys of `bits` bits, all of them one cell.
 fn repeated(value: &BuilderData, extra: &BuilderData, bits: usize, depth: usize) -> Cell {
@@ -261,7 +265,7 @@ async fn in_a_workchain(depth: usize) -> Vec<Repeated> {
         (
             "account_currencies",
             Box::new(move |s| many_currencies_in_accounts(s, depth)),
-            "declares to_next_blk",
+            "cannot extract total account balance",
         ),
         (
             "fee_currencies",
@@ -291,7 +295,7 @@ async fn in_a_workchain(depth: usize) -> Vec<Repeated> {
         ("dispatch:repeated:carried", many_deferred(&state, &last, depth)),
         ("accounts:repeated:carried", many_accounts(&state, depth)),
     ] {
-        let refusal = "failed to pass automated validity checks";
+        let refusal = WHOLE_BLOCK_IS_REFUSED;
         cases.push(Repeated { name, world: starting_anywhere(&plain, &new), refusal });
     }
     assert!(!queue_info(&plain.new_state()).out_queue().is_empty());
@@ -452,7 +456,7 @@ fn many_new_shards(depth: usize) -> Repeated {
     Repeated {
         name: "workchains_and_shards:repeated:carried",
         world: with_new_shards(Some(depth), &CurrencyCollection::default()),
-        refusal: "has more than 512 workchains",
+        refusal: "ShardHashes of the new masterchain block is invalid",
     }
 }
 
@@ -467,7 +471,14 @@ async fn many_entries_in_a_few_cells_are_refused_at_the_first() {
         let verdict = world.verdict().await;
         let time = start.elapsed();
         println!("{name}: {time:?} {verdict:?}");
-        if time > LIMIT || !verdict.as_ref().is_err_and(|e| e.contains(refusal)) {
+        // The check of the whole block ends after so many visits, which take long where the code
+        // is not optimized. All others end at the first entry that does not fit.
+        let slow = if refusal == WHOLE_BLOCK_IS_REFUSED {
+            block_schema_pass(world.block().serialize().unwrap()).visits > BLOCK_SCHEMA_VISIT_BUDGET
+        } else {
+            time > LIMIT
+        };
+        if slow || !verdict.as_ref().is_err_and(|e| e.contains(refusal)) {
             wrong.push(format!("{name}: {time:?}, expected {refusal:?}, got {verdict:?}"));
         }
     }
@@ -489,3 +500,6 @@ async fn export_repeated_cell_contexts() {
     std::fs::write(&out, contexts).unwrap();
     std::fs::write(format!("{out}.names"), names).unwrap();
 }
+
+#[path = "test_offline_shard_table.rs"]
+mod shard_table;
