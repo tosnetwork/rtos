@@ -26,6 +26,8 @@ use std::{
 
 #[path = "test_damaged_package.rs"]
 mod damaged_package;
+#[path = "test_import_interrupted.rs"]
+mod import_interrupted;
 #[path = "test_startup_cleanup.rs"]
 mod startup_cleanup;
 
