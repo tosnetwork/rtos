@@ -3004,6 +3004,61 @@ fn a_slot_with_a_candidate_from_before_a_restart_is_not_collated_again() {
     assert_eq!(run.candidates.iter().map(|c| c.0).collect::<Vec<_>>(), vec![5, 7]);
 }
 
+/// Before a restart this node made candidates for slots 4 and 6, but not for 5, and
+/// the collation of slot 5 now outlasts its slot. Whatever follows it would belong
+/// to slot 6, which must not get a second candidate. The request ends, nothing
+/// keeps trying, and slot 7 is collated once consensus has passed slot 6.
+fn run_into_a_slot_with_an_old_candidate(answer: Collator, recent_finality: bool) {
+    let mut run = PacingRun::new(true, vec![(0, answer), (7, Collator::BlockAfter(100))]);
+    run.backend.generated = vec![SlotIndex::new(4), SlotIndex::new(6)];
+    run.move_cursor(5);
+    run.backend.available_parents.insert(SlotIndex::new(5), make_parent_info(3, 0xC1));
+    run.progress_after = None;
+    run.run_until(450);
+    assert_eq!(run.candidates, vec![(5, 400, EMPTY)]);
+    if !recent_finality {
+        run.ctrl.last_consensus_finalized_at = None;
+        run.backend.last_consensus_finalized_seqno = None;
+    }
+
+    run.run_until(850);
+    assert_eq!(run.candidates, vec![(5, 400, EMPTY)], "slot 6 keeps its old candidate");
+    assert_eq!(run.requests, vec![(5, 0)]);
+    assert!(run.ctrl.block_generation_active.is_none(), "the request has ended");
+    assert!(run.ctrl.precollated_is_empty(), "no entry is left behind");
+    assert!(run.ctrl.waiting_empty.is_none());
+    assert_eq!(run.ctrl.local_chain_head().map(|head| head.slot), Some(SlotIndex::new(5)));
+    let posted = run.posted();
+    run.run_until(900);
+    assert_eq!(run.posted(), posted, "nothing is tried again for slot 6");
+    assert!(run.queue.tasks.lock().unwrap().is_empty());
+
+    run.move_cursor(7);
+    run.run_until(3000);
+    assert_eq!(run.requests, vec![(5, 0), (7, 900)]);
+    assert_eq!(run.candidates, vec![(5, 400, EMPTY), (7, 1000, BLOCK)]);
+}
+
+#[test]
+fn an_empty_filler_does_not_take_a_slot_with_an_old_candidate() {
+    run_into_a_slot_with_an_old_candidate(Collator::BlockAfter(1000), true);
+}
+
+#[test]
+fn a_late_block_does_not_take_a_slot_with_an_old_candidate() {
+    run_into_a_slot_with_an_old_candidate(Collator::BlockAfter(500), true);
+}
+
+#[test]
+fn an_empty_after_an_error_does_not_take_a_slot_with_an_old_candidate() {
+    run_into_a_slot_with_an_old_candidate(Collator::ErrorAfter(500), true);
+}
+
+#[test]
+fn a_retry_does_not_take_a_slot_with_an_old_candidate() {
+    run_into_a_slot_with_an_old_candidate(Collator::ErrorAfter(500), false);
+}
+
 /// The other nodes skip a slot whose block still waits here. The slot keeps its
 /// candidate, as in C++, and the later slots keep their times.
 #[test]
