@@ -4711,3 +4711,117 @@ async fn the_run_loop_checks_obligations_while_elections_are_closed() {
         assert_eq!(*seen.lock().unwrap(), Some(expected));
     }
 }
+
+/// A runner for an open election whose node keeps the keys and addresses
+/// created on it, like a real one.
+async fn runner_with_stateful_node(
+    configure: impl FnOnce(&mut MockElectionsProviderImpl, Arc<std::sync::Mutex<ValidatorConfig>>),
+) -> (ElectionRunner, Arc<std::sync::Mutex<ValidatorConfig>>) {
+    let (mut harness, _) = TestHarness::new().with_persist_capture();
+    setup_default_elector(&mut harness.elector_mock, ELECTION_ID, 0);
+    let keys = Arc::new(std::sync::Mutex::new(ValidatorConfig::new()));
+    let p = &mut harness.provider_mock;
+    configure(p, keys.clone());
+    p.expect_election_parameters().returning(|| Ok(default_cfg15()));
+    let config = keys.clone();
+    p.expect_validator_config().returning(move || Ok(config.lock().unwrap().clone()));
+    let config = keys.clone();
+    // The node replaces nothing: a second key for one election is an error.
+    p.expect_new_validator_key().returning(move |election_id, until| {
+        let entry = ValidatorEntry {
+            key_id: KEY_ID.to_vec(),
+            public_key: vec![],
+            adnl_addrs: vec![],
+            expired_at: until,
+        };
+        let previous = config.lock().unwrap().keys.insert(election_id, entry);
+        anyhow::ensure!(previous.is_none(), "the election already has a key");
+        Ok((KEY_ID.to_vec(), PUB_KEY.to_vec()))
+    });
+    p.expect_export_public_key().returning(|_| Ok(PUB_KEY.to_vec()));
+    p.expect_sign().returning(|_, _| Ok(SIGNATURE.to_vec()));
+    p.expect_account().returning(|_| Ok(fake_account(WALLET_BALANCE)));
+    p.expect_send_boc().returning(|_| Ok(()));
+    p.expect_config_param_16().returning(|| Ok(default_cfg16()));
+    p.expect_config_param_17().returning(|| Ok(default_cfg17()));
+    setup_wallet(&mut harness.wallet_mock);
+    harness.wallet_mock.expect_message().returning(|_, _, _| Ok(dummy_cell()));
+    (harness.build("node-1").await, keys)
+}
+
+/// Adds `address` to every key of the node.
+fn attach_adnl(keys: &std::sync::Mutex<ValidatorConfig>, address: &[u8], until: u64) {
+    for entry in keys.lock().unwrap().keys.values_mut() {
+        entry.adnl_addrs = vec![(address.to_vec(), until)];
+    }
+}
+
+async fn staking_tick(runner: &mut ElectionRunner) -> usize {
+    runner.refresh_validator_configs().await;
+    runner.run().await.unwrap();
+    runner.nodes["node-1"].stake_submissions.len()
+}
+
+/// While the ADNL address cannot be saved no key is created, so the election
+/// is not spoiled: the next successful save is followed by the stake.
+#[tokio::test]
+async fn a_refused_adnl_save_does_not_cost_the_election() {
+    let (mut runner, keys) = runner_with_stateful_node(|p, keys| {
+        // Once: the address is kept for the next save, not created anew.
+        p.expect_generate_adnl_addr().times(1).returning(|| Ok(ADNL_ADDR.to_vec()));
+        p.expect_register_adnl_addr().returning(move |address, _, until| {
+            attach_adnl(&keys, &address, until);
+            Ok(())
+        });
+    })
+    .await;
+    let refused = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let refuse = refused.clone();
+    runner.persist_static_adnls = Some(Arc::new(move |_| {
+        anyhow::ensure!(!refuse.load(std::sync::atomic::Ordering::SeqCst), "changed on disk");
+        Ok(())
+    }));
+    assert_eq!(staking_tick(&mut runner).await, 0);
+    assert!(keys.lock().unwrap().keys.is_empty(), "a key was created without an address");
+    let error = runner.nodes["node-1"].last_error.clone().unwrap();
+    assert!(error.contains("ADNL"), "{error}");
+
+    refused.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(staking_tick(&mut runner).await, 1);
+    let participant = runner.nodes["node-1"].participant.clone().unwrap();
+    assert_eq!(participant.adnl_addr, ADNL_ADDR);
+}
+
+/// A key that was left without an address gets one on a later tick, both for a
+/// static address and for one that is new in each election.
+#[tokio::test]
+async fn a_key_without_an_adnl_address_is_completed() {
+    for ephemeral in [false, true] {
+        let (mut runner, keys) = runner_with_stateful_node(|p, keys| {
+            p.expect_generate_adnl_addr().returning(|| Ok(ADNL_ADDR.to_vec()));
+            let mut calls = 0;
+            let config = keys.clone();
+            p.expect_register_adnl_addr().returning(move |address, _, until| {
+                calls += 1;
+                anyhow::ensure!(calls > 1, "connection lost");
+                attach_adnl(&config, &address, until);
+                Ok(())
+            });
+            let mut calls = 0;
+            p.expect_new_adnl_addr().returning(move |_, until| {
+                calls += 1;
+                anyhow::ensure!(calls > 1, "connection lost");
+                attach_adnl(&keys, &ADNL_ADDR, until);
+                Ok(ADNL_ADDR.to_vec())
+            });
+        })
+        .await;
+        runner.nodes.get_mut("node-1").unwrap().static_adnl_disabled = ephemeral;
+        assert_eq!(staking_tick(&mut runner).await, 0);
+        assert_eq!(keys.lock().unwrap().keys.len(), 1);
+        assert_eq!(staking_tick(&mut runner).await, 1, "ephemeral={ephemeral}");
+        let participant = runner.nodes["node-1"].participant.clone().unwrap();
+        assert_eq!(participant.adnl_addr, ADNL_ADDR);
+        assert_eq!(participant.pub_key, PUB_KEY);
+    }
+}

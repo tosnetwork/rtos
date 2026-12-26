@@ -158,6 +158,8 @@ struct Node {
     /// Pre-generated static ADNL address (32-byte key hash).
     /// When set, this address is re-registered each election instead of generating a fresh one.
     static_adnl_addr: Option<Vec<u8>>,
+    /// A static ADNL address that was created on the node but not saved yet.
+    unsaved_static_adnl: Option<Vec<u8>>,
     /// Opt-out: when true, the runner generates a fresh ephemeral ADNL address every cycle
     /// for this node instead of using a static one.
     static_adnl_disabled: bool,
@@ -232,8 +234,12 @@ impl Node {
                 self.api.register_adnl_addr(key_id.clone(), perm_key_id, until).await?;
                 Ok(key_id.clone())
             }
-            None => anyhow::bail!("static ADNL address not yet generated; will retry next tick"),
+            None => Err(Self::adnl_not_ready()),
         }
+    }
+
+    fn adnl_not_ready() -> anyhow::Error {
+        anyhow::anyhow!("static ADNL address not yet saved; will retry next tick")
     }
 
     fn report_unknown_obligations(&mut self, node_id: &str, error: &anyhow::Error) {
@@ -472,6 +478,7 @@ impl ElectionRunner {
                     pool: node_pools,
                     pool_addr_cache: None,
                     static_adnl_addr: static_adnl,
+                    unsaved_static_adnl: None,
                     static_adnl_disabled,
                     excluded,
                     stake_policy,
@@ -950,15 +957,19 @@ impl ElectionRunner {
             node.participant = match (participant.as_ref(), validator_key.as_ref()) {
                 (Some(p), _) => Some(p.clone()),
                 (None, Some(v)) => {
-                    let adnl_addr = v
-                        .adnl_addr()
-                        .ok_or_else(|| anyhow::anyhow!("validator has no adnl address"))?;
-                    if adnl_addr.is_empty() {
-                        anyhow::bail!("validator adnl address is empty");
-                    }
                     if v.public_key.is_empty() {
                         anyhow::bail!("validator public key is empty");
                     }
+                    let adnl_addr = match v.adnl_addr().filter(|addr| !addr.is_empty()) {
+                        Some(adnl_addr) => adnl_addr,
+                        // An earlier tick made the key and failed before it could
+                        // attach an address. Finish that instead of losing the
+                        // election.
+                        None => node
+                            .resolve_adnl_addr(v.key_id.clone(), v.expired_at)
+                            .await
+                            .context("validator key has no adnl address")?,
+                    };
                     Some(Participant {
                         stake_message_boc: None,
                         pub_key: v.public_key.clone(),
@@ -1028,6 +1039,10 @@ impl ElectionRunner {
 
         match validator_key {
             None => {
+                // A key made now would stay without an address, so wait for it.
+                if !node.static_adnl_disabled && node.static_adnl_addr.is_none() {
+                    return Err(Node::adnl_not_ready());
+                }
                 tracing::warn!(
                     "node [{}] validator key not found: election_id={}",
                     node_id,
@@ -1741,6 +1756,11 @@ impl ElectionRunner {
             if node.static_adnl_disabled || node.static_adnl_addr.is_some() {
                 continue;
             }
+            // The save failed on an earlier tick; the address is still good.
+            if let Some(key_id) = &node.unsaved_static_adnl {
+                generated.insert(node_id.clone(), key_id.clone());
+                continue;
+            }
             match node.api.generate_adnl_addr().await {
                 Ok(key_id) => {
                     tracing::info!(
@@ -1748,6 +1768,7 @@ impl ElectionRunner {
                         node_id,
                         base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &key_id,)
                     );
+                    node.unsaved_static_adnl = Some(key_id.clone());
                     generated.insert(node_id.clone(), key_id);
                 }
                 Err(e) => {
@@ -1784,6 +1805,7 @@ impl ElectionRunner {
         for (node_id, key_id) in generated {
             if let Some(node) = self.nodes.get_mut(&node_id) {
                 node.static_adnl_addr = Some(key_id);
+                node.unsaved_static_adnl = None;
             }
         }
     }
