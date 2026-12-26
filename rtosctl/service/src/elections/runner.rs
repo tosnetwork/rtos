@@ -11,6 +11,7 @@ use super::{
     adaptive_strategy,
     election_emulator::ParticipantStake,
     providers::{ElectionsProvider, ValidatorConfig, ValidatorEntry},
+    stakes_in_flight::StakesInFlight,
 };
 use crate::audit::{
     AuditEvent, ElectionsStakeSubmittedParams, StakeSkipReason, log::AuditLog,
@@ -34,7 +35,8 @@ use common::{
 };
 use contracts::{
     ElectionsInfo, ElectorWrapper, NominatorWrapper, Participant, PoolKind, TonWallet,
-    elector::PastElections, nominator,
+    elector::{ElectorSnapshot, PastElections},
+    nominator,
 };
 use rtos_block::{
     Cell, ConfigParam15, MsgAddressInt, UnixTime, ValidatorDescr, ValidatorSet,
@@ -49,7 +51,7 @@ use std::{
 
 #[cfg(test)]
 #[path = "runner_tests.rs"]
-mod runner_tests;
+pub(super) mod runner_tests;
 
 const EXPIRED_LAG: u64 = 300; // 5 minutes
 /// Value in nanotons required by elector to execute stake or recover operations.
@@ -86,7 +88,8 @@ fn withdraw_process_batch_and_gas(queue_len: u32) -> (u8, u64) {
     (batch, gas)
 }
 
-type OnStatusChange = Arc<dyn Fn(HashMap<String, BindingStatus>) + Send + Sync>;
+pub(crate) type OnStatusChange =
+    Arc<dyn Fn(&HashMap<String, BindingStatus>) -> anyhow::Result<()> + Send + Sync>;
 
 /// Stake balance guard failed: `available` nanotons are below `required`.
 /// Carried as a typed [`anyhow::Error`] root cause so audit producers read structured
@@ -113,6 +116,14 @@ struct StakeSubmissionRecord {
     stake: u64,
     max_factor: u32,
     submission_time: u64,
+}
+
+/// Where a stake goes, and the election it is sent to.
+struct StakeRoute<'a> {
+    to_addr: MsgAddressInt,
+    elections: &'a ElectionsInfo,
+    in_flight: &'a StakesInFlight,
+    now: u64,
 }
 
 /// Maximum number of stake submissions to keep per election cycle.
@@ -156,6 +167,8 @@ struct Node {
     /// Pre-generated static ADNL address (32-byte key hash).
     /// When set, this address is re-registered each election instead of generating a fresh one.
     static_adnl_addr: Option<Vec<u8>>,
+    /// A static ADNL address that was created on the node but not saved yet.
+    unsaved_static_adnl: Option<Vec<u8>>,
     /// Opt-out: when true, the runner generates a fresh ephemeral ADNL address every cycle
     /// for this node instead of using a static one.
     static_adnl_disabled: bool,
@@ -165,10 +178,15 @@ struct Node {
     stake_policy: StakePolicy,
     /// Last validator config.
     validator_config: ValidatorConfig,
+    /// The last read of `validator_config` failed, so its keys are unknown.
+    validator_config_read_failed: bool,
     /// Current binding lifecycle status, computed each tick.
     binding_status: BindingStatus,
-    /// Amount to recover from elector, computed each tick.
-    last_recover_amount: u64,
+    /// What the elector held for this node at the last successful read,
+    /// refreshed on every tick, including closed elections.
+    obligations: StakeObligations,
+    /// `obligations` is not confirmed by the last read.
+    obligations_unknown: bool,
 }
 
 impl Node {
@@ -199,6 +217,12 @@ impl Node {
         })
     }
 
+    /// Every account this node stakes from: the pool contracts (both of a
+    /// two-pool setup, which take turns between terms) or the wallet.
+    async fn staking_accounts(&self) -> anyhow::Result<Vec<[u8; 32]>> {
+        staking_accounts(&self.wallet, self.pool.as_ref()).await
+    }
+
     /// Resolve the ADNL address for this election cycle.
     /// Precedence:
     /// 1. Opt-out (`static_adnl_disabled = true`) → fresh ephemeral ADNL.
@@ -219,8 +243,18 @@ impl Node {
                 self.api.register_adnl_addr(key_id.clone(), perm_key_id, until).await?;
                 Ok(key_id.clone())
             }
-            None => anyhow::bail!("static ADNL address not yet generated; will retry next tick"),
+            None => Err(Self::adnl_not_ready()),
         }
+    }
+
+    fn adnl_not_ready() -> anyhow::Error {
+        anyhow::anyhow!("static ADNL address not yet saved; will retry next tick")
+    }
+
+    fn report_unknown_obligations(&mut self, node_id: &str, error: &anyhow::Error) {
+        let message = format!("stake held by the elector is unknown: {error:#}");
+        tracing::warn!("node [{node_id}] {message}");
+        self.last_error.get_or_insert(message);
     }
 
     fn reset_participation(&mut self) {
@@ -297,6 +331,8 @@ pub(crate) struct ElectionRunner {
     persist_static_adnls: Option<PersistStaticAdnls>,
     audit: Arc<dyn AuditLog>,
     clock: Arc<dyn Clock>,
+    /// Shared with the removal of bindings, and kept over a restart of the task.
+    stakes_in_flight: Arc<StakesInFlight>,
 }
 
 /// The next validator set (configuration parameter 36) as the nodes last
@@ -453,6 +489,7 @@ impl ElectionRunner {
                     pool: node_pools,
                     pool_addr_cache: None,
                     static_adnl_addr: static_adnl,
+                    unsaved_static_adnl: None,
                     static_adnl_disabled,
                     excluded,
                     stake_policy,
@@ -467,7 +504,9 @@ impl ElectionRunner {
                     last_error: None,
                     validator_config: ValidatorConfig::new(),
                     binding_status,
-                    last_recover_amount: 0,
+                    validator_config_read_failed: false,
+                    obligations: StakeObligations::default(),
+                    obligations_unknown: true,
                     withdraw_requests_pending: false,
                 },
             );
@@ -477,7 +516,15 @@ impl ElectionRunner {
             default_stake_policy: elections_config.policy.clone(),
             nodes,
             elector,
-            snapshot_cache: SnapshotCache::default(),
+            // Compare with the saved statuses, so that the first status after
+            // a restart is reported even when it is idle.
+            snapshot_cache: SnapshotCache {
+                last_binding_statuses: bindings
+                    .iter()
+                    .map(|(node_id, binding)| (node_id.clone(), binding.status))
+                    .collect(),
+                ..Default::default()
+            },
             past_elections: vec![],
             past_elections_cache_id: 0,
             cache_refreshed_at: 0,
@@ -488,7 +535,13 @@ impl ElectionRunner {
             persist_static_adnls,
             audit,
             clock: Arc::new(SystemClock),
+            stakes_in_flight: Arc::new(StakesInFlight::from_saved(bindings)),
         }
+    }
+
+    /// Uses the records of the whole service instead of its own.
+    pub(crate) fn share_stakes_in_flight(&mut self, stakes: Arc<StakesInFlight>) {
+        self.stakes_in_flight = stakes;
     }
 
     #[cfg(test)]
@@ -523,17 +576,13 @@ impl ElectionRunner {
                     if let Err(e) = self.run().await {
                         tracing::error!("runner tick error: {:#}", e);
                     }
+                    // Read-only and after the tick, so that it does not delay stakes.
+                    self.refresh_obligations().await;
 
                     // Publish snapshot after each tick (also computes binding statuses).
                     self.publish_snapshot(&store).await;
 
-                    // Report binding status changes if callback provided.
-                    if let Some(callback) = &on_status_change {
-                        let statuses = self.take_binding_status_changes();
-                        if !statuses.is_empty() {
-                            callback(statuses);
-                        }
-                    }
+                    self.report_binding_statuses(on_status_change.as_ref());
 
                     tracing::info!("SLEEP");
                 }
@@ -925,15 +974,19 @@ impl ElectionRunner {
             node.participant = match (participant.as_ref(), validator_key.as_ref()) {
                 (Some(p), _) => Some(p.clone()),
                 (None, Some(v)) => {
-                    let adnl_addr = v
-                        .adnl_addr()
-                        .ok_or_else(|| anyhow::anyhow!("validator has no adnl address"))?;
-                    if adnl_addr.is_empty() {
-                        anyhow::bail!("validator adnl address is empty");
-                    }
                     if v.public_key.is_empty() {
                         anyhow::bail!("validator public key is empty");
                     }
+                    let adnl_addr = match v.adnl_addr().filter(|addr| !addr.is_empty()) {
+                        Some(adnl_addr) => adnl_addr,
+                        // An earlier tick made the key and failed before it could
+                        // attach an address. Finish that instead of losing the
+                        // election.
+                        None => node
+                            .resolve_adnl_addr(v.key_id.clone(), v.expired_at)
+                            .await
+                            .context("validator key has no adnl address")?,
+                    };
                     Some(Participant {
                         stake_message_boc: None,
                         pub_key: v.public_key.clone(),
@@ -1001,8 +1054,18 @@ impl ElectionRunner {
             serde_json::to_string(&node.stake_policy).unwrap_or_default()
         );
 
+        let route = StakeRoute {
+            to_addr,
+            elections: params.elections_info,
+            in_flight: &self.stakes_in_flight,
+            now: self.clock.now(),
+        };
         match validator_key {
             None => {
+                // A key made now would stay without an address, so wait for it.
+                if !node.static_adnl_disabled && node.static_adnl_addr.is_none() {
+                    return Err(Node::adnl_not_ready());
+                }
                 tracing::warn!(
                     "node [{}] validator key not found: election_id={}",
                     node_id,
@@ -1056,9 +1119,7 @@ impl ElectionRunner {
                         Some(pubkey_hex),
                     ))
                     .await;
-                if let Err(e) = Self::send_stake(node_id, node, stake, to_addr).await {
-                    return Err(e);
-                }
+                Self::send_stake(node_id, node, stake, route).await?;
                 elections_audit_stake_submitted(&audit, node_id, node, stake).await;
                 Ok(())
             }
@@ -1085,9 +1146,7 @@ impl ElectionRunner {
                                 nanotons_to_tons_f64(old_stake + stake),
                                 nanotons_to_tons_f64(stake),
                             );
-                            if let Err(e) = Self::send_stake(node_id, node, stake, to_addr).await {
-                                return Err(e);
-                            }
+                            Self::send_stake(node_id, node, stake, route).await?;
                             node.participant.as_mut().map(|p| p.stake += stake);
                             elections_audit_stake_submitted(&audit, node_id, node, stake).await;
                         }
@@ -1097,9 +1156,7 @@ impl ElectionRunner {
                         if let Some(p) = node.participant.as_mut() {
                             p.stake = stake;
                         }
-                        if let Err(e) = Self::send_stake(node_id, node, stake, to_addr).await {
-                            return Err(e);
-                        }
+                        Self::send_stake(node_id, node, stake, route).await?;
                         elections_audit_stake_submitted(&audit, node_id, node, stake).await;
                     }
                 }
@@ -1112,7 +1169,7 @@ impl ElectionRunner {
         node_id: &str,
         node: &mut Node,
         stake: u64,
-        to_addr: MsgAddressInt,
+        route: StakeRoute<'_>,
     ) -> anyhow::Result<()> {
         tracing::info!("node [{}] build stake message", node_id);
         let payload = Self::build_new_stake_payload(node_id, node, stake).await?;
@@ -1132,9 +1189,11 @@ impl ElectionRunner {
         }
 
         let send_value = node.pool.as_ref().map(|_| fee).unwrap_or(stake + fee);
-        let msg_boc = write_boc(&node.wallet.message(to_addr, send_value, payload).await?)?;
+        let msg_boc = write_boc(&node.wallet.message(route.to_addr, send_value, payload).await?)?;
         tracing::debug!("wallet external message: boc={}", hex::encode(&msg_boc));
         tracing::info!("node [{}] send stake", node_id);
+        // Before the send, because a failed send may still have delivered it.
+        route.in_flight.sent(node_id, route.elections, route.now);
         node.api.send_boc(&msg_boc).await?;
         let submission_time = time_format::now();
         let max_factor = node.participant.as_ref().map(|p| p.max_factor).unwrap_or(0);
@@ -1318,7 +1377,6 @@ impl ElectionRunner {
         let node = self.nodes.get_mut(node_id).expect("node not found");
 
         let amount = self.elector.compute_returned_stake(&node.stake_addr().await?).await?;
-        node.last_recover_amount = amount;
         if amount > 0 {
             tracing::info!(
                 "node [{}] send recover stake: amount={} TOS",
@@ -1658,13 +1716,58 @@ impl ElectionRunner {
     async fn refresh_validator_configs(&mut self) {
         tracing::trace!("fetch validator configs");
         for (node_id, node) in self.nodes.iter_mut() {
-            node.validator_config = match node.api.validator_config().await {
+            let config = node.api.validator_config().await;
+            node.validator_config_read_failed = config.is_err();
+            node.validator_config = match config {
                 Ok(cfg) => cfg,
                 Err(e) => {
                     tracing::error!("node [{}] get validator config error: {}", node_id, e);
                     ValidatorConfig::new()
                 }
             };
+        }
+    }
+
+    /// Reads what the elector holds for every node, whether or not an election
+    /// is open. A failed read keeps the last values and marks them unknown.
+    async fn refresh_obligations(&mut self) {
+        let mut accounts = HashMap::new();
+        for (node_id, node) in self.nodes.iter_mut() {
+            node.obligations_unknown = true;
+            match node.staking_accounts().await {
+                Ok(node_accounts) => {
+                    accounts.insert(node_id.clone(), node_accounts);
+                }
+                Err(e) => node.report_unknown_obligations(node_id, &e),
+            }
+        }
+        if accounts.is_empty() {
+            return;
+        }
+        let requested = accounts.values().flatten().copied().collect::<Vec<_>>();
+        let snapshot = self.elector.snapshot(&requested).await;
+        let now = self.clock.now();
+        for (node_id, node_accounts) in &accounts {
+            let Some(node) = self.nodes.get_mut(node_id) else { continue };
+            let obligations = match &snapshot {
+                Ok(snapshot) => stake_obligations(snapshot, node_accounts),
+                Err(e) => Err(anyhow::anyhow!("{e:#}")),
+            };
+            match obligations {
+                Ok(obligations) => {
+                    if let Ok(snapshot) = &snapshot {
+                        self.stakes_in_flight.observe(
+                            node_id,
+                            &snapshot.elections,
+                            obligations.submitted,
+                            now,
+                        );
+                    }
+                    node.obligations = obligations;
+                    node.obligations_unknown = false;
+                }
+                Err(e) => node.report_unknown_obligations(node_id, &e),
+            }
         }
     }
 
@@ -1681,6 +1784,11 @@ impl ElectionRunner {
             if node.static_adnl_disabled || node.static_adnl_addr.is_some() {
                 continue;
             }
+            // The save failed on an earlier tick; the address is still good.
+            if let Some(key_id) = &node.unsaved_static_adnl {
+                generated.insert(node_id.clone(), key_id.clone());
+                continue;
+            }
             match node.api.generate_adnl_addr().await {
                 Ok(key_id) => {
                     tracing::info!(
@@ -1688,6 +1796,7 @@ impl ElectionRunner {
                         node_id,
                         base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &key_id,)
                     );
+                    node.unsaved_static_adnl = Some(key_id.clone());
                     generated.insert(node_id.clone(), key_id);
                 }
                 Err(e) => {
@@ -1715,7 +1824,7 @@ impl ElectionRunner {
                 .collect();
             if let Err(e) = persist(payload) {
                 tracing::error!(
-                    "static-adnl: persist failed, dropping generated addresses (will retry next tick): {:#}",
+                    "static-adnl: persist failed, no stake is sent without it (will retry next tick): {:#}",
                     e
                 );
                 return;
@@ -1724,6 +1833,7 @@ impl ElectionRunner {
         for (node_id, key_id) in generated {
             if let Some(node) = self.nodes.get_mut(&node_id) {
                 node.static_adnl_addr = Some(key_id);
+                node.unsaved_static_adnl = None;
             }
         }
     }
@@ -1740,19 +1850,38 @@ impl ElectionRunner {
                 NextValidatorSet::Present(vset) => Some(vset),
                 NextValidatorSet::Absent | NextValidatorSet::Unknown => None,
             };
-            let (validator_entry, is_next_validator) = find_validator_entries(
-                node,
-                self.snapshot_cache.last_validator_set.as_ref(),
-                next_vset,
-            )
-            .await
-            .map_err(|e| {
-                let error =
-                    anyhow::anyhow!("node [{}] find validator entry error: {:#}", node_id, e);
-                tracing::error!("{:#}", error);
-                node.last_error = Some(format!("{:#}", error))
-            })
-            .unwrap_or((None, false));
+            let membership = match node.staking_accounts().await {
+                Ok(accounts) => {
+                    find_validator_entries(
+                        node.api.as_mut(),
+                        &node.validator_config,
+                        &accounts,
+                        self.snapshot_cache.last_validator_set.as_ref(),
+                        next_vset,
+                    )
+                    .await
+                }
+                Err(e) => Err(e),
+            };
+            // Without every answer "not a member" is not established, and the
+            // binding must not become idle.
+            let membership_unknown = membership.is_err()
+                || self.snapshot_cache.last_validator_set.is_none()
+                || matches!(self.snapshot_cache.next_validator_set, NextValidatorSet::Unknown)
+                || (node.validator_config_read_failed
+                    && has_ed25519_member(
+                        self.snapshot_cache.last_validator_set.as_ref(),
+                        next_vset,
+                    ));
+            let (validator_entry, is_next_validator) = match membership {
+                Ok(membership) => membership,
+                Err(e) => {
+                    let error = format!("node [{node_id}] find validator entry error: {e:#}");
+                    tracing::error!("{error}");
+                    node.last_error = Some(error);
+                    (None, false)
+                }
+            };
 
             let is_validator = validator_entry.is_some();
             node.is_validator = is_validator;
@@ -1782,32 +1911,39 @@ impl ElectionRunner {
                     entry.adnl_addr.as_ref().map(|x| x.as_slice().as_slice())
                 })
                 .map(|x| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, x));
-            let key_id = validator_entry.as_ref().map(|(.., matched_entry)| {
+            // The election key registered on the node; a post-quantum member
+            // is matched by its account and has none here.
+            let election_key = validator_entry.as_ref().and_then(|(.., key)| key.as_ref());
+            let key_id = election_key.map(|(_, matched_entry)| {
                 base64::Engine::encode(
                     &base64::engine::general_purpose::STANDARD,
                     &matched_entry.key_id,
                 )
             });
-            let (key_election_id, key_expires_at, key_expires_at_utc, is_key_active) =
-                validator_entry
-                    .as_ref()
-                    .map(|(_, _, matched_election_id, matched_entry)| {
-                        let expires = matched_entry.expired_at;
-                        let now = time_format::now();
-                        (
-                            Some(*matched_election_id),
-                            Some(expires),
-                            Some(time_format::format_ts(expires)),
-                            Some(expires > now),
-                        )
-                    })
-                    .unwrap_or((None, None, None, None));
+            let (key_election_id, key_expires_at, key_expires_at_utc, is_key_active) = election_key
+                .map(|(matched_election_id, matched_entry)| {
+                    let expires = matched_entry.expired_at;
+                    let now = time_format::now();
+                    (
+                        Some(*matched_election_id),
+                        Some(expires),
+                        Some(time_format::format_ts(expires)),
+                        Some(expires > now),
+                    )
+                })
+                .unwrap_or((None, None, None, None));
+            let term = self.snapshot_cache.last_validator_set.as_ref().map(|v| v.utime_since());
             let stake = validator_entry.as_ref().and_then(|(_, vd, ..)| {
-                let mut pubkey = [0u8; 32];
-                pubkey.copy_from_slice(vd.public_key().ok()?.as_slice());
+                // An account keys its frozen stake in every term, so a
+                // post-quantum member is looked up in the current term only.
+                let (key, term) = match vd.pq_key() {
+                    Some(_) => (vd.validator_id().ok()?.inner(), Some(u64::from(term?))),
+                    None => (*vd.public_key().ok()?.as_slice(), None),
+                };
                 self.past_elections
                     .iter()
-                    .find_map(|pe| pe.frozen_map.get(&pubkey))
+                    .filter(|pe| term.is_none_or(|term| pe.election_id == term))
+                    .find_map(|pe| pe.frozen_map.get(&key))
                     .map(|frozen| nanotons_to_dec_string(frozen.stake))
             });
 
@@ -1815,11 +1951,20 @@ impl ElectionRunner {
             let weight = validator_entry.as_ref().map(|(_, entry, ..)| entry.weight);
 
             // Compute and update binding status
-            let is_participating = node.participant.is_some();
+            // The local participant exists before its stake is sent, so it is no
+            // evidence of participation; a stake that was sent is.
+            let in_flight = self.stakes_in_flight.is_pending(&node_id, self.clock.now());
+            let is_participating = node.obligations.submitted
+                || node.is_next_validator
+                || (in_flight && !node.obligations_unknown);
+            let pending = node.obligations.pending()
+                || node.obligations_unknown
+                || membership_unknown
+                || in_flight;
             let new_status = Self::compute_node_status(
                 node.excluded,
                 is_validator,
-                node.last_recover_amount > 0,
+                pending || node.is_next_validator,
                 is_participating,
             );
             if new_status != node.binding_status {
@@ -2012,7 +2157,7 @@ impl ElectionRunner {
     pub(crate) fn compute_node_status(
         excluded: bool,
         is_validator: bool,
-        has_recover: bool,
+        pending: bool,
         is_participating: bool,
     ) -> BindingStatus {
         if is_validator {
@@ -2020,30 +2165,42 @@ impl ElectionRunner {
         }
 
         if excluded {
-            if has_recover { BindingStatus::Draining } else { BindingStatus::Idle }
+            if pending { BindingStatus::Draining } else { BindingStatus::Idle }
         } else if is_participating {
             BindingStatus::Participating
-        } else if has_recover {
+        } else if pending {
             BindingStatus::Draining
         } else {
             BindingStatus::Idle
         }
     }
 
-    /// Returns a map of node_id → new BindingStatus for nodes whose status
-    /// changed during the last tick. Called after `publish_snapshot`.
-    pub(crate) fn take_binding_status_changes(&mut self) -> HashMap<String, BindingStatus> {
-        let mut changes = HashMap::new();
-        let last_binding_statuses = &mut self.snapshot_cache.last_binding_statuses;
-        for (node_id, node) in self.nodes.iter() {
-            let last_status = last_binding_statuses
-                .insert(node_id.clone(), node.binding_status)
-                .unwrap_or(BindingStatus::Idle);
-            if node.binding_status != last_status {
-                changes.insert(node_id.clone(), node.binding_status);
+    /// Hands the statuses that differ from the last saved ones to `callback`.
+    /// A status counts as saved only after the callback succeeded, so that a
+    /// failed write is repeated on the next tick.
+    fn report_binding_statuses(&mut self, callback: Option<&OnStatusChange>) {
+        let Some(callback) = callback else { return };
+        let last = &mut self.snapshot_cache.last_binding_statuses;
+        let changes = self
+            .nodes
+            .iter()
+            .filter(|(node_id, node)| last.get(*node_id) != Some(&node.binding_status))
+            .map(|(node_id, node)| (node_id.clone(), node.binding_status))
+            .collect::<HashMap<_, _>>();
+        if changes.is_empty() {
+            return;
+        }
+        match callback(&changes) {
+            Ok(()) => last.extend(changes),
+            Err(e) => {
+                // The write may have happened in part, so nothing is known to
+                // be saved for these nodes.
+                for node_id in changes.keys() {
+                    last.remove(node_id);
+                }
+                tracing::error!("cannot save binding statuses, retry on the next tick: {e:#}");
             }
         }
-        changes
     }
 }
 
@@ -2112,53 +2269,146 @@ async fn elections_audit_stake_submitted(
         .await;
 }
 
-async fn find_validator_entries(
-    node: &mut Node,
+/// What the elector holds for the staking accounts of one binding.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StakeObligations {
+    /// Stake returned by the elector and not collected yet, in nanotons.
+    credit: u64,
+    /// Stake frozen in any past election.
+    frozen: bool,
+    /// Stake accepted in the current election.
+    submitted: bool,
+}
+
+impl StakeObligations {
+    pub(crate) fn pending(&self) -> bool {
+        self.credit > 0 || self.frozen || self.submitted
+    }
+}
+
+/// The accounts a binding stakes from. A router names its pool contracts; a
+/// pool without inner contracts, and a wallet without a pool, is the account.
+pub(crate) async fn staking_accounts(
+    wallet: &Arc<dyn TonWallet>,
+    pool: Option<&Arc<dyn NominatorWrapper>>,
+) -> anyhow::Result<Vec<[u8; 32]>> {
+    let mut addresses = Vec::new();
+    match pool {
+        None => addresses.push(wallet.address().await?),
+        Some(pool) => {
+            for inner in pool.inner_pools() {
+                addresses.push(inner.address().await?);
+            }
+            if addresses.is_empty() {
+                addresses.push(pool.address().await?);
+            }
+        }
+    }
+    addresses
+        .iter()
+        .map(|address| {
+            <[u8; 32]>::try_from(address.address().get_bytestring(0).as_slice())
+                .map_err(|_| anyhow::anyhow!("staking account {address} is not 256 bits"))
+        })
+        .collect()
+}
+
+pub(crate) fn stake_obligations(
+    snapshot: &ElectorSnapshot,
+    accounts: &[[u8; 32]],
+) -> anyhow::Result<StakeObligations> {
+    anyhow::ensure!(!accounts.is_empty(), "the binding has no staking account");
+    let mut obligations = StakeObligations::default();
+    for account in accounts {
+        let (_, credit) = snapshot
+            .returned
+            .iter()
+            .find(|(id, _)| id == account)
+            .context("the elector snapshot has no returned stake for the binding")?;
+        obligations.credit =
+            obligations.credit.checked_add(*credit).context("returned stake overflow")?;
+        // A member is named either by its election key, with the account in the
+        // address field, or by the account itself, with the consensus key
+        // identity in the address field. Accept the account in both places.
+        obligations.submitted |= snapshot
+            .elections
+            .participants
+            .iter()
+            .any(|p| p.wallet_addr == account || p.pub_key == account);
+        obligations.frozen |= snapshot.past_elections.iter().any(|term| {
+            term.frozen_map
+                .iter()
+                .any(|(id, f)| (id == account || f.wallet_addr == *account) && f.stake > 0)
+        });
+    }
+    Ok(obligations)
+}
+
+/// A member of a validator set: its index, its descriptor and, for an Ed25519
+/// member, the election key of the node that matched it.
+pub(crate) type ValidatorMember = (u16, ValidatorDescr, Option<(u64, ValidatorEntry)>);
+
+/// Whether either set has a member that is named by an Ed25519 key. Only such a
+/// member can be told apart by nothing but the keys on the node.
+pub(crate) fn has_ed25519_member(
     current_vset: Option<&ValidatorSet>,
     next_vset: Option<&ValidatorSet>,
-) -> anyhow::Result<(Option<(u16, ValidatorDescr, u64, ValidatorEntry)>, bool)> {
-    let config = &node.validator_config;
+) -> bool {
+    current_vset
+        .into_iter()
+        .chain(next_vset)
+        .any(|vset| vset.list().iter().any(|item| item.pq_key().is_none()))
+}
 
-    let mut election_ids = config.keys.keys().cloned().collect::<Vec<_>>();
-    election_ids.sort();
+/// The member of `current_vset` that belongs to the binding, and whether
+/// `next_vset` has one.
+///
+/// A post-quantum member carries its staking account, which stays the same
+/// when its consensus key changes, so it is matched against `accounts` and
+/// needs no key on the node. An Ed25519 member is matched by the election keys
+/// registered on the node.
+pub(crate) async fn find_validator_entries(
+    api: &mut dyn ElectionsProvider,
+    config: &ValidatorConfig,
+    accounts: &[[u8; 32]],
+    current_vset: Option<&ValidatorSet>,
+    next_vset: Option<&ValidatorSet>,
+) -> anyhow::Result<(Option<ValidatorMember>, bool)> {
+    let is_ours = |item: &ValidatorDescr| {
+        item.pq_key().is_some()
+            && item.validator_id().is_ok_and(|id| accounts.iter().any(|a| a == id.as_slice()))
+    };
+    let mut current_entry: Option<ValidatorMember> = None;
+    if let Some(vset) = current_vset
+        && let Some(idx) = vset.list().iter().position(is_ours)
+    {
+        current_entry = Some((u16::try_from(idx)?, vset.list()[idx].clone(), None));
+    }
+    let mut is_in_next = next_vset.is_some_and(|vset| vset.list().iter().any(is_ours));
 
-    let mut current_entry: Option<(u16, ValidatorDescr, u64, ValidatorEntry)> = None;
-    let mut is_in_next = false;
+    if !has_ed25519_member(current_vset, next_vset) {
+        return Ok((current_entry, is_in_next));
+    }
 
-    for election_id in &election_ids[election_ids.len().saturating_sub(3)..] {
-        let entry = config
-            .keys
-            .get(election_id)
-            .ok_or_else(|| anyhow::anyhow!("validator entry not found"))?;
-
-        let public_key = node.api.export_public_key(&entry.key_id).await?;
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&public_key);
-
-        if current_entry.is_none()
-            && let Some(vset) = current_vset
-            && let Some(idx) = vset
-                .list()
-                .iter()
-                .position(|item| item.public_key().is_ok_and(|pk| pk.as_slice() == &key))
-        {
-            current_entry =
-                Some((u16::try_from(idx)?, vset.list()[idx].clone(), *election_id, entry.clone()));
-        }
-
-        if !is_in_next
-            && let Some(vset) = next_vset
-            && vset
-                .list()
-                .iter()
-                .any(|item| item.public_key().is_ok_and(|pk| pk.as_slice() == &key))
-        {
-            is_in_next = true;
-        }
-
+    let mut election_keys = config.keys.iter().collect::<Vec<_>>();
+    election_keys.sort_unstable_by_key(|(election_id, _)| **election_id);
+    for (election_id, entry) in &election_keys[election_keys.len().saturating_sub(3)..] {
         if current_entry.is_some() && is_in_next {
             break;
         }
+        let key = api.export_public_key(&entry.key_id).await?;
+        anyhow::ensure!(key.len() == 32, "invalid election public key");
+        let has_key =
+            |item: &ValidatorDescr| item.public_key().is_ok_and(|pk| pk.as_slice() == &key[..]);
+
+        if current_entry.is_none()
+            && let Some(vset) = current_vset
+            && let Some(idx) = vset.list().iter().position(has_key)
+        {
+            let election_key = Some((**election_id, (*entry).clone()));
+            current_entry = Some((u16::try_from(idx)?, vset.list()[idx].clone(), election_key));
+        }
+        is_in_next |= next_vset.is_some_and(|vset| vset.list().iter().any(has_key));
     }
 
     Ok((current_entry, is_in_next))

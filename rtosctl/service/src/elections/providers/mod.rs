@@ -11,7 +11,10 @@ mod proven_elector;
 mod traits;
 
 pub use default::DefaultElectionsProvider;
+#[cfg(test)]
+pub(crate) use proven_elector::tests::fixture_state;
 pub use proven_elector::{
-    LocalGetMethod, ProvenContractProvider, reference_stack_text, run_get_method_locally,
+    FixedStateProvider, LocalGetMethod, ProvenContractProvider, reference_stack_text,
+    run_get_method_locally,
 };
 pub use traits::*;
