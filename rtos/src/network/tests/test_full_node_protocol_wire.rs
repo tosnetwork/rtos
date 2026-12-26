@@ -674,8 +674,14 @@ async fn wire_batch_replies_and_admission_refusals() {
             cpp_value(CPP_ADM, "refusalAnswer.downloadNextBlocksFull")
         );
         // Unlisted queries are not limited.
-        let caps: Option<rtos_api::ton::ton_node::Capabilities> =
-            query_adnl(b, a, GetCapabilities.into_tl_object()).await.unwrap();
+        // This transport may lose a datagram; a limit would refuse every attempt.
+        let mut caps: Option<rtos_api::ton::ton_node::Capabilities> = None;
+        for _ in 0..3 {
+            caps = query_adnl(b, a, GetCapabilities.into_tl_object()).await.unwrap();
+            if caps.is_some() {
+                break;
+            }
+        }
         let caps = caps.unwrap();
         assert_eq!((*caps.version_major(), *caps.version_minor()), (3, 2));
     })

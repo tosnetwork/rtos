@@ -1,6 +1,6 @@
 # Config vars
 clippy                     = rtos_block rtos_block_json emulator rtos_api
-simple                     = adnl block block_json emulator rtosctl rtos secrets-vault tl
+simple                     = adnl assembler block block_json emulator lockfree pq_consensus pq_crypto raptorq rtosctl rtos secrets-vault tl
 ci_run                     = block executor vm
 perf_cmd                   = "record -F 997 --call-graph dwarf,16384 -g -o ./target/perf.data"
 check                      =
@@ -76,7 +76,7 @@ test-%:
 # Multi-command test targets are split into one target per command, so that
 # `make -k test` still runs the later commands after an earlier one fails. The
 # aggregate targets keep an empty recipe so the `test-%` pattern does not apply.
-test-adnl: test-adnl-adnl test-adnl-overlay test-adnl-rldp test-adnl-quic
+test-adnl: test-adnl-adnl test-adnl-overlay test-adnl-rldp test-adnl-quic test-adnl-others
 	@:
 
 test-adnl-adnl:
@@ -91,6 +91,17 @@ test-adnl-rldp:
 test-adnl-quic:
 	@cargo test test_quic_$(what) $(config) --package adnl --features "client,server,node,telemetry" -- --nocapture
 
+# The tests of the directory `tests` that the names above leave out. Those of the library run in the conformance job.
+test-adnl-others:
+	@cargo test $(what) $(config) --package adnl --test '*' --features "client,server,node,telemetry" -- --nocapture \
+		--skip test_adnl_ --skip test_overlay_ --skip test_rldp_ --skip test_quic_
+
+test-lockfree:
+	@cargo test $(what) $(config) --package lockfree -- --nocapture
+
+test-raptorq:
+	@cargo test $(what) $(config) --package raptorq -- --nocapture
+
 test-catchain:
 	@cargo test $(what) $(config) --package catchain -- --nocapture
 
@@ -99,11 +110,18 @@ test-consensus-common:
 
 # The node binaries are a sibling prerequisite rather than this target's own
 # recipe: under `make -k` a failed package must not skip them.
-test-rtos: test-storage test-catchain test-consensus-common test-simplex test-validator_session test-rtos-bins
+test-rtos: test-storage test-catchain test-consensus-common test-simplex test-validator_session test-rtos-bins test-rtos-lib test-rtos-process
 	@:
 
 test-rtos-bins:
 	@cargo test $(what) $(config) --bins --features "ci_run" -- --nocapture
+
+# The library has tests that the node binary does not have. Only these are run here, the others run with the binary.
+test-rtos-lib:
+	@bash ci/run_library_only_tests.sh "$(what)" $(config) --features "ci_run"
+
+test-rtos-process:
+	@cargo test $(what) $(config) --test exit_codes --test release_profile --features "ci_run" -- --nocapture
 
 test-rtosctl:
 	$(MAKE) -C rtosctl test what=$(what) config=$(config)
