@@ -1274,6 +1274,9 @@ async fn resolve_peer_ips(
 #[cfg(test)]
 mod warning_budget_tests {
     use super::*;
+    use crate::network::node_build_record::{CONSTRUCTOR, RECORD_SIZE};
+    use futures::FutureExt;
+    use std::panic::{resume_unwind, AssertUnwindSafe};
 
     #[test]
     fn a_flood_gives_one_warning_per_period_with_its_count() {
@@ -1285,5 +1288,67 @@ mod warning_budget_tests {
         }
         assert_eq!(budget.admit(start + WarningBudget::PERIOD), Some(1000));
         assert_eq!(budget.admit(start + WarningBudget::PERIOD * 2), Some(0));
+    }
+    /// Every validator may send a record on any overlay. Where nothing reads it,
+    /// it is dropped without a warning, and without using up the one a minute
+    /// that a broadcast nobody can decode is given.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_record_on_another_overlay_is_dropped_without_a_warning() {
+        let network = crate::test_helper::create_network(
+            None,
+            Some("record_on_another_overlay"),
+            "127.0.0.1:4007",
+        )
+        .await
+        .unwrap();
+        // The network is stopped on every path: one left running would hang the
+        // test instead of letting it fail.
+        let outcome = AssertUnwindSafe(async {
+            network.start().await.unwrap();
+            let context = network.context().clone();
+            let (workchain, shard) = (0, 0x8000000000000000u64 as i64);
+            let client = OverlayClient::new_public(
+                context.stack.overlay.calc_overlay_short_id(workchain, shard).unwrap(),
+                context.stack.overlay.calc_overlay_id(workchain, shard).unwrap(),
+                context.clone(),
+                network.cancellation_token().clone(),
+                DhtSearchPolicy::default(),
+                None,
+                Arc::new(OwnedTasks::new(network.cancellation_token().child_token())),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            let mut subscription = client.subscribe_broadcast().unwrap();
+            // The overlay queues broadcasts from the first wait for them on.
+            let _ = tokio::time::timeout(Duration::from_millis(1), subscription.recv()).await;
+            let last = Broadcast::TonNode_ExternalMessageBroadcast(Default::default());
+            let mut record = CONSTRUCTOR.to_le_bytes().to_vec();
+            record.resize(RECORD_SIZE, 1);
+            let mut encoded = Vec::new();
+            context.stack.overlay.wire_profile().serialize_append(&mut encoded, &last).unwrap();
+            for data in [record, vec![0xff; 64], encoded] {
+                let data = TaggedByteSlice {
+                    object: &data,
+                    #[cfg(feature = "telemetry")]
+                    tag: 0,
+                };
+                client.broadcast(&data, None, 0, AdnlSendMethod::Fast).await.unwrap();
+            }
+            // Returns with the last one, so the others were handled before it.
+            tokio::time::timeout(Duration::from_secs(10), client.wait_broadcast(&mut subscription))
+                .await
+                .expect("the decodable broadcast arrives")
+                .unwrap()
+                .expect("a broadcast");
+            let (warned, not_warned) = *client.ctx.undecodable_warnings.state.lock();
+            (warned.is_some(), not_warned)
+        })
+        .catch_unwind()
+        .await;
+        network.stop_adnl().await.unwrap();
+        // One warning for the undecodable one, and nothing counted besides it.
+        assert_eq!(outcome.unwrap_or_else(|panic| resume_unwind(panic)), (true, 0));
     }
 }
