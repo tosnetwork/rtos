@@ -183,6 +183,41 @@ fn test_contains_processed_up_to() {
     assert!(put_new.already_processed(&enq).unwrap());
 }
 
+/// A shard that sent a message to itself has processed it, even if no masterchain block names the
+/// shard's block yet. The two hops decide that, and not where the message came from: on its way
+/// inside the workchain of its destination, a message from another workchain is no exception.
+#[cfg(not(feature = "xp25"))]
+#[test]
+fn a_message_between_two_places_of_a_shard_is_processed_wherever_it_came_from() {
+    let (lt, end) = (10_000_002, 9_000_000);
+    let queued = |from: i8, cur: u8, next: u8| {
+        let src = MsgAddressInt::with_standart(None, from, [0x11; 32].into()).unwrap();
+        let dst = MsgAddressInt::with_standart(None, 1, [0x77; 32].into()).unwrap();
+        let value = CurrencyCollection::with_coins(1_000_000_000);
+        let hdr = InternalMessageHeader::with_addresses_and_bounce(src, dst, value, false);
+        let mut msg = Message::with_int_header(hdr);
+        msg.set_at_and_lt(1600000000, lt);
+        let hop = |bits| IntermediateAddress::use_dest_bits(bits).unwrap();
+        let msg = ChildCell::with_cell(msg.serialize().unwrap());
+        let env = MsgEnvelope::with_routing(msg, Coins::zero(), hop(cur), hop(next), 0, None);
+        MsgEnqueueStuff::from_enqueue(EnqueuedMsg::with_param(lt, &env).unwrap(), 0).unwrap()
+    };
+    let mut record = ProcessedUptoStuff::with_params(SHARD_FULL, 5, lt, [0xff; 32].into());
+    record.mc_end_lt = end;
+    record.ref_shards = Some(ShardHashes::default());
+
+    // From another workchain, now between two places of workchain 1.
+    let enq = queued(0, 32, 36);
+    assert_eq!((enq.cur_prefix().workchain_id, enq.next_prefix().workchain_id), (1, 1));
+    assert!(record.already_processed(&enq).unwrap());
+    // Always inside workchain 1.
+    assert!(record.already_processed(&queued(1, 32, 36)).unwrap());
+    // Still in the other workchain: this shard did not send it.
+    let enq = queued(-1, 0, 96);
+    assert_eq!((enq.cur_prefix().workchain_id, enq.next_prefix().workchain_id), (-1, 1));
+    assert!(!record.already_processed(&enq).unwrap());
+}
+
 #[derive(Clone, Eq, PartialEq)]
 pub struct NewMessageTest {
     lt_hash: (u64, UInt256),
