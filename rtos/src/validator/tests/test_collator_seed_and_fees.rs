@@ -4,6 +4,23 @@
 use super::*;
 use rtos_block::CurrencyCollection;
 
+/// A frozen candidate that was recorded with a zero seed, now with one that is accepted, so that
+/// it is refused for the reason it was made for. Any other candidate is left as it is.
+pub(super) fn with_seed(mut candidate: BlockCandidate) -> Result<BlockCandidate> {
+    let mut block = rtos_block::Block::construct_from_bytes(&candidate.data)?;
+    let mut extra = block.read_extra()?;
+    if !extra.rand_seed().is_zero() {
+        return Ok(candidate);
+    }
+    *extra.rand_seed_mut() = UInt256::from([1; 32]);
+    block.write_extra(&extra)?;
+    let root = block.serialize()?;
+    candidate.data = rtos_block::write_boc(&root)?;
+    candidate.block_id.root_hash = root.repr_hash().clone();
+    candidate.block_id.file_hash = UInt256::calc_file_hash(&candidate.data);
+    Ok(candidate)
+}
+
 /// The next masterchain block over the zero state after this change.
 async fn collate_over(
     seed: Option<UInt256>,
