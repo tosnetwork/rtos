@@ -19,8 +19,8 @@ use super::{
 use rtos_block::{
     hm_label, Account, AccountDispatchQueue, AccountId, BuilderData, CellType, ConfigParam12,
     CurrencyCollection, DepthBalanceInfo, EmptyValue, ExtraCurrencyCollection, IBitstring,
-    LabelReader, LibDescr, McStateExtra, MerkleProof, Publishers, ShardAccount, ShardHashes,
-    SliceData, VarUInteger32, Workchains,
+    LabelReader, LibDescr, McStateExtra, MerkleProof, Publishers, ShardAccount, ShardDescr,
+    ShardHashes, SliceData, VarUInteger32, Workchains,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -386,9 +386,9 @@ fn in_the_masterchain(depth: usize) -> Vec<Repeated> {
     cases
 }
 
-/// Many workchains that become active, each with its new shard. Every shard is right, so that the
-/// scan of the shards finds nothing to refuse. The block carries the cells itself.
-fn many_new_shards(depth: usize) -> Repeated {
+/// Workchains that become active, one or with a depth many, each with its new shard that says it
+/// has created these funds. The block carries the cells itself.
+pub(super) fn with_new_shards(depth: Option<usize>, funds: &CurrencyCollection) -> World {
     let (rows, blobs) = family_rows("native-v17-nonempty-candidates");
     let row = rows.iter().find(|row| row["metadata"]["fixture_id"] == "mc-62").unwrap();
     let archived = World(resolve(&row["context"], &blobs));
@@ -404,8 +404,10 @@ fn many_new_shards(depth: usize) -> Repeated {
     // Its entry must not be the same cell as that of workchain 0, which stays as it is.
     started.zerostate_file_hash = UInt256::from([9; 32]);
     workchains.set(&key, &started).unwrap();
-    let many = with_many(workchains.root().unwrap(), bits.clone(), &EmptyValue, depth);
-    let workchains = Workchains::with_hashmap(Some(many));
+    if let Some(depth) = depth {
+        let many = with_many(workchains.root().unwrap(), bits.clone(), &EmptyValue, depth);
+        workchains = Workchains::with_hashmap(Some(many));
+    }
     config.set_config(ConfigParamEnum::ConfigParam12(ConfigParam12 { workchains })).unwrap();
 
     let mut block = archived.block();
@@ -414,8 +416,16 @@ fn many_new_shards(depth: usize) -> Repeated {
     let mut custom = extra.read_custom().unwrap().unwrap();
     let (root, file) = (started.zerostate_root_hash, started.zerostate_file_hash);
     custom.shards_mut().add_workchain(key, seqno, root, file).unwrap();
-    let many = with_many(custom.shards().root().unwrap(), bits, &EmptyValue, depth);
-    *custom.shards_mut() = ShardHashes::with_hashmap(Some(many));
+    let shard = ShardIdent::with_workchain_id(key).unwrap();
+    let created = |mut descr: ShardDescr| {
+        descr.funds_created = funds.clone();
+        Ok(descr)
+    };
+    custom.shards_mut().update_shard(&shard, created).unwrap();
+    if let Some(depth) = depth {
+        let many = with_many(custom.shards().root().unwrap(), bits, &EmptyValue, depth);
+        *custom.shards_mut() = ShardHashes::with_hashmap(Some(many));
+    }
     let shards = custom.shards().clone();
     extra.write_custom(&custom).unwrap();
     block.write_extra(&extra).unwrap();
@@ -434,9 +444,14 @@ fn many_new_shards(depth: usize) -> Repeated {
     };
     let request = request(&archived.0, &serde_json::Map::new());
     let (_, before) = request.states.iter().find(|(id, _)| *id == request.prev[0]).unwrap();
+    with_update_of(&archived.with_block(&block), before, &update)
+}
+
+/// Every shard is right, so that the scan of the shards finds nothing to refuse.
+fn many_new_shards(depth: usize) -> Repeated {
     Repeated {
         name: "workchains_and_shards:repeated:carried",
-        world: with_update_of(&archived.with_block(&block), before, &update),
+        world: with_new_shards(Some(depth), &CurrencyCollection::default()),
         refusal: "has more than 512 workchains",
     }
 }

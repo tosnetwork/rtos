@@ -34,6 +34,28 @@ fn native_envelope_preserves_emission_time_presence() -> Result<()> {
     Ok(())
 }
 
+/// The second form is for an envelope with a time of emission, with metadata or with both.
+#[test]
+fn an_envelope_of_the_second_form_has_something_to_add() {
+    let message = Message::default().serialize().unwrap();
+    let read = |form: usize, additions: Option<&[u8]>| {
+        let mut cell = BuilderData::new();
+        cell.append_bits(form, 4).unwrap();
+        IntermediateAddress::full_src().write_to(&mut cell).unwrap();
+        IntermediateAddress::full_dest().write_to(&mut cell).unwrap();
+        Coins::zero().write_to(&mut cell).unwrap();
+        cell.checked_append_reference(message.clone()).unwrap();
+        if let Some(additions) = additions {
+            cell.append_raw(additions, additions.len() * 8 - 6).unwrap();
+        }
+        MsgEnvelope::construct_from_cell(cell.into_cell().unwrap())
+    };
+    assert!(read(4, None).is_ok());
+    // One bit for each of the two, with the time zero after the first.
+    assert_eq!(read(5, Some(&[0x80, 0, 0, 0, 0, 0, 0, 0, 0])).unwrap().emitted_lt_opt(), Some(0));
+    assert!(read(5, Some(&[0])).is_err());
+}
+
 fn check_serialize<T: Debug + Default + Deserializable + PartialEq + Serializable>(src: &T) {
     let mut b = BuilderData::new();
     src.write_to(&mut b).unwrap();
