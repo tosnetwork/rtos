@@ -11,8 +11,15 @@
 //! therefore given to the caller as soon as it is reached, before the rest is read, and the sum of
 //! a fork is taken only when everything below it was accepted. A caller that refuses an entry that
 //! does not fit its key ends the walk at the first repetition.
-use super::{Augmentable, LabelReader};
+use super::{hm_label, Augmentable, LabelReader};
 use crate::{error, fail, BuilderData, Cell, Error, ExceptionCode, IBitstring, Result, SliceData};
+
+/// What is checked beside the entries and the sums of the nodes that are new.
+#[derive(Clone, Copy, Default)]
+pub struct NodeChecks {
+    /// The labels of the new nodes are written as the writer of a dictionary writes them.
+    pub canonical_labels: bool,
+}
 
 /// A node whose label starts `skip` bits before the place that is compared.
 struct Node {
@@ -73,13 +80,28 @@ fn is_missing_cell(e: &Error) -> bool {
     matches!(e.downcast_ref(), Some(ExceptionCode::PrunedCellAccess))
 }
 
+/// Whether the label at the start of this node is written in the shortest form.
+fn has_canonical_label(cell: &Cell, bits: usize) -> Result<bool> {
+    let (label, body) = read_node(cell, bits)?;
+    let written = SliceData::load_builder(hm_label(&label, bits)?)?;
+    let mut whole = SliceData::load_cell_ref(cell)?;
+    let size = whole
+        .remaining_bits()
+        .checked_sub(body.remaining_bits())
+        .ok_or_else(|| error!("too long label"))?;
+    Ok(whole.get_next_slice(size)? == written)
+}
+
 impl Node {
     fn root(cell: &Cell) -> Self {
         Self { cell: cell.clone(), skip: 0 }
     }
 
-    fn read(&self, bits: usize) -> Result<Content> {
+    fn read(&self, bits: usize, canonical: bool) -> Result<Content> {
         let total = bits.checked_add(self.skip).ok_or_else(|| error!("too long key"))?;
+        if canonical && !has_canonical_label(&self.cell, total)? {
+            fail!("node label is not canonical")
+        }
         let (mut label, body) = read_node(&self.cell, total)?;
         label.move_by(self.skip)?;
         Ok(Content { label, body })
@@ -109,11 +131,12 @@ fn common_bits(a: &SliceData, b: &SliceData) -> usize {
 
 /// Calls `entry` with the key and the two values, each with its extra first, wherever one of the
 /// dictionaries has an entry that the other does not have in the same node, and checks the sum in
-/// every fork that `new` has made. Stops at the first error.
+/// every fork that `new` has made, and what `checks` asks for. Stops at the first error.
 pub(super) fn compare_changed_nodes<Y: Augmentable>(
     old: Option<&Cell>,
     new: Option<&Cell>,
     bits: usize,
+    checks: NodeChecks,
     mut entry: impl FnMut(SliceData, Option<SliceData>, Option<SliceData>) -> Result<()>,
 ) -> Result<()> {
     let (old, new) = (old.map(Node::root), new.map(Node::root));
@@ -133,8 +156,9 @@ pub(super) fn compare_changed_nodes<Y: Augmentable>(
         {
             continue;
         }
-        let old_content = old.as_ref().map(|node| node.read(bits)).transpose()?;
-        let new_content = new.as_ref().map(|node| node.read(bits)).transpose()?;
+        let old_content = old.as_ref().map(|node| node.read(bits, false)).transpose()?;
+        let new_content =
+            new.as_ref().map(|node| node.read(bits, checks.canonical_labels)).transpose()?;
         let (label, common) = match (&old_content, &new_content) {
             (Some(old), Some(new)) => (&new.label, common_bits(&old.label, &new.label)),
             (Some(only), None) | (None, Some(only)) => (&only.label, only.label.remaining_bits()),

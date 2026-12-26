@@ -52,10 +52,10 @@ use rtos_block::{
     GasLimitsPrices, GlobalCapabilities, HashmapAugType, HashmapType, InMsg, InMsgDescr,
     InternalMessageHeader, KeyExtBlkRef, KeyMaxLt, LibDescr, Libraries, McBlockExtra,
     McShardRecord, McStateExtra, MerkleProof, MerkleUpdate, Message, MsgAddressInt, MsgEnvelope,
-    MsgMetadata, OutMsg, OutMsgDescr, OutMsgQueueKey, Result, Serializable, ShardAccount,
-    ShardAccountBlocks, ShardAccounts, ShardFeeCreated, ShardHashes, ShardIdent, ShardStateUnsplit,
-    SizeLimitsConfig, SliceData, StateInitLib, TopBlockDescrSet, TrComputePhase, Transaction,
-    TransactionDescr, UInt15, UInt256, ValidatorSet, ValueFlow, WcSplitMergeTimings,
+    MsgMetadata, NodeChecks, OutMsg, OutMsgDescr, OutMsgQueueKey, Result, Serializable,
+    ShardAccount, ShardAccountBlocks, ShardAccounts, ShardFeeCreated, ShardHashes, ShardIdent,
+    ShardStateUnsplit, SizeLimitsConfig, SliceData, StateInitLib, TopBlockDescrSet, TrComputePhase,
+    Transaction, TransactionDescr, UInt15, UInt256, ValidatorSet, ValueFlow, WcSplitMergeTimings,
     WorkchainDescr, INVALID_WORKCHAIN_ID, MASTERCHAIN_ID, MAX_SPLIT_DEPTH,
 };
 #[cfg(feature = "xp25")]
@@ -3718,22 +3718,25 @@ impl ValidateQuery {
         };
         let mut expected_out_msg_queue_size = old_size;
         let mut cleanup_count = 0;
-        let result = prev_out_queue.check_changes(next_out_queue, |key, val1, val2| {
-            let cleanup = Self::precheck_one_message_queue_update(
-                &base,
-                &mut expected_out_msg_queue_size,
-                &key,
-                val1,
-                val2,
-            )?;
-            if cleanup {
-                if old_size.is_some_and(|size| cleanup_count >= size) {
-                    reject_query!("cleanup count exceeds old outbound queue size");
+        // The reference asks for this in the dictionary of queued messages alone.
+        let checks = NodeChecks { canonical_labels: true };
+        let result =
+            prev_out_queue.check_changes_with(next_out_queue, checks, |key, val1, val2| {
+                let cleanup = Self::precheck_one_message_queue_update(
+                    &base,
+                    &mut expected_out_msg_queue_size,
+                    &key,
+                    val1,
+                    val2,
+                )?;
+                if cleanup {
+                    if old_size.is_some_and(|size| cleanup_count >= size) {
+                        reject_query!("cleanup count exceeds old outbound queue size");
+                    }
+                    cleanup_count += 1;
                 }
-                cleanup_count += 1;
-            }
-            Ok(())
-        });
+                Ok(())
+            });
         if let Err(err) = result {
             reject_query!("invalid OutMsgQueue dictionary in the new state: {err:?}")
         }

@@ -8,6 +8,7 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
+pub use super::changed_nodes::NodeChecks;
 use super::changed_nodes::{compare_changed_nodes, node_extra};
 use crate::{
     error::BlockError, fail, BuilderData, Cell, Deserializable, ExceptionCode, HashmapType,
@@ -25,11 +26,12 @@ pub trait Augmentation<Y: Augmentable> {
 }
 pub type AugResult<Y> = Result<(Option<SliceData>, Y)>;
 
-/// `check_changes` of a dictionary with values `X`, each given with the extra beside it.
+/// `check_changes_with` of a dictionary with values `X`, each given with the extra beside it.
 pub fn check_dictionary_changes<X, Y>(
     (old, old_extra): (Option<&Cell>, &Y),
     (new, new_extra): (Option<&Cell>, &Y),
     bits: usize,
+    checks: NodeChecks,
     mut op: impl FnMut(SliceData, Option<(X, Y)>, Option<(X, Y)>) -> Result<()>,
 ) -> Result<()>
 where
@@ -50,7 +52,7 @@ where
         let kept = Y::construct_from(&mut entry)?;
         Ok((X::construct_from_full_slice(entry)?, kept))
     };
-    compare_changed_nodes::<Y>(old, new, bits, |key, old, new| {
+    compare_changed_nodes::<Y>(old, new, bits, checks, |key, old, new| {
         let same = old == new;
         let new = new.map(read).transpose()?;
         if let Some((value, kept)) = &new {
@@ -342,7 +344,23 @@ macro_rules! define_HashmapAugE {
             /// Everything is done in one walk that ends at the first error. `op` has to refuse
             /// a new entry that does not belong to its key: a few cells that are used again and
             /// again can stand for any number of entries.
-            pub fn check_changes<F>(&self, new: &Self, mut op: F) -> Result<()>
+            pub fn check_changes<F>(&self, new: &Self, op: F) -> Result<()>
+            where
+                F: FnMut(
+                    $k_type,
+                    Option<($x_type, $y_type)>,
+                    Option<($x_type, $y_type)>,
+                ) -> Result<()>,
+            {
+                self.check_changes_with(new, $crate::hashmapaug::NodeChecks::default(), op)
+            }
+            /// `check_changes` that checks more of the nodes.
+            pub fn check_changes_with<F>(
+                &self,
+                new: &Self,
+                checks: $crate::hashmapaug::NodeChecks,
+                mut op: F,
+            ) -> Result<()>
             where
                 F: FnMut(
                     $k_type,
@@ -354,6 +372,7 @@ macro_rules! define_HashmapAugE {
                     (self.data.as_ref(), &self.extra),
                     (new.data.as_ref(), &new.extra),
                     $bit_len,
+                    checks,
                     |mut key, old, new| op(<$k_type>::construct_from(&mut key)?, old, new),
                 )
             }
