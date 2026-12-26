@@ -1,6 +1,6 @@
 # Config vars
 clippy                     = rtos_block rtos_block_json emulator rtos_api
-simple                     = adnl block block_json emulator rtosctl rtos secrets-vault tl
+simple                     = adnl assembler block block_json emulator lockfree pq_consensus pq_crypto raptorq rtosctl rtos secrets-vault tl
 ci_run                     = block executor vm
 perf_cmd                   = "record -F 997 --call-graph dwarf,16384 -g -o ./target/perf.data"
 check                      =
@@ -76,7 +76,7 @@ test-%:
 # Multi-command test targets are split into one target per command, so that
 # `make -k test` still runs the later commands after an earlier one fails. The
 # aggregate targets keep an empty recipe so the `test-%` pattern does not apply.
-test-adnl: test-adnl-adnl test-adnl-overlay test-adnl-rldp test-adnl-quic
+test-adnl: test-adnl-adnl test-adnl-overlay test-adnl-rldp test-adnl-quic test-adnl-others
 	@:
 
 test-adnl-adnl:
@@ -90,6 +90,17 @@ test-adnl-rldp:
 
 test-adnl-quic:
 	@cargo test test_quic_$(what) $(config) --package adnl --features "client,server,node,telemetry" -- --nocapture
+
+# The tests of the directory `tests` that the names above leave out. Those of the library run in the conformance job.
+test-adnl-others:
+	@cargo test $(what) $(config) --package adnl --test '*' --features "client,server,node,telemetry" -- --nocapture \
+		--skip test_adnl_ --skip test_overlay_ --skip test_rldp_ --skip test_quic_
+
+test-lockfree:
+	@cargo test $(what) $(config) --package lockfree -- --nocapture
+
+test-raptorq:
+	@cargo test $(what) $(config) --package raptorq -- --nocapture
 
 test-catchain:
 	@cargo test $(what) $(config) --package catchain -- --nocapture
