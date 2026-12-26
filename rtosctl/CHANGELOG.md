@@ -9,16 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Binding removal checks the chain** — `DELETE /v1/bindings/{node}` and `config bind rm` now require the binding to be disabled as well as `idle`, and read the elector and both validator sets again at one recent block. A binding in use is refused with `400`; when its state cannot be established the request is refused with `503`.
+- **Binding removal checks the chain** — `DELETE /v1/bindings/{node}` and `config bind rm` now require the binding to be disabled as well as `idle`, and read the elector and both validator sets again at one recent block. A binding in use is refused with `400`; when its state cannot be established the request is refused with `503`. The chain is read from the bound node or, when it does not answer, from another configured node. The keys of the bound node are needed only while a validator in one of the sets has an Ed25519 key.
+- **A sent stake counts before the elector shows it** — the binding is `participating`, or `draining` when disabled, and cannot be removed until the elector shows the stake, its election is over, or the stake counts as lost.
 - **`draining` covers every stake in the elector** — a binding stays `draining` while the elector holds submitted stake, frozen stake or uncollected credit for it, also when no election is open, and while this cannot be checked.
-- **Saving never overwrites an external edit** — when the config file was edited and the edit is not loaded yet, a save fails and nothing is written. Binding statuses are saved again on the next tick.
-- **An invalid config edit no longer becomes live in part** — when the wallets or pools of an edited config cannot be opened, the previous config stays in use. Bindings that the edit disables stop taking part in elections at once.
+- **Saving never overwrites an external edit** — when the config file was edited and the edit is not loaded yet, a save fails and nothing is written. The elections task repeats the save of binding statuses and of new static ADNL addresses on its next tick. A REST request that fails this way is not repeated; send it again after the edit is loaded.
+- **Saving replaces the config file in one step** — a save that fails, for example on a full disk, leaves the old file. The service now needs write access to the folder of the config file.
+- **An invalid config edit no longer becomes live in part** — when the wallets or pools of an edited config cannot be opened, the previous config stays in use. Bindings that the edit disables stop taking part in elections at once. Restoring the file before the edit is loaded in full enables them again.
 
 ### Fixed
 
 - **Validators with a post-quantum key were shown as `idle`** — such a validator is now recognised in the current and the next validator set by its staking account. Before, its binding could be removed while it validated.
-- **First status after a restart was not saved** when it was `idle`, and a failed save was not repeated.
-- **Two simultaneous requests could both add a binding for one node**; the second now fails.
+- **First status after a restart was not saved** when it was `idle`, and the elections task did not repeat a failed save of a status.
+- **An election could be missed when its ADNL address was not saved** — the election key is now created only when the static ADNL address is saved, and a key that was left without an address gets one on the next tick.
+- **Two simultaneous requests could both add a binding for one node**; the second now fails. Removing a node, wallet or pool while a binding for it is added no longer leaves a binding without it.
 
 ## [0.6.0] - 2026-06-19
 
