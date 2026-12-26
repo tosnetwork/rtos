@@ -20,12 +20,23 @@ use std::{
     sync::{atomic::AtomicU8, Arc},
 };
 
+#[path = "test_startup_cleanup.rs"]
+mod startup_cleanup;
+
 /// The first two slices are unneeded; the third one stays.
 const SEQNOS: [u32; 3] = [1, ARCHIVE_SLICE_SIZE + 1, 2 * ARCHIVE_SLICE_SIZE + 1];
 
 async fn open(root: &Path, last_unneeded: u32) -> Result<(ArchiveManager, Arc<RocksDb>)> {
-    let path = root.join("db");
     let db = RocksDb::new(root, "db", None, AccessType::ReadWrite)?;
+    open_with(root, db, last_unneeded).await
+}
+
+async fn open_with(
+    root: &Path,
+    db: Arc<RocksDb>,
+    last_unneeded: u32,
+) -> Result<(ArchiveManager, Arc<RocksDb>)> {
+    let path = root.join("db");
     let binding = db.bind_archive_domain(crate::archives::context::ArchiveDomain::new())?;
     let startup = binding.view()?.enter()?;
     let path = Arc::new(path);
@@ -75,10 +86,18 @@ async fn unarchived_handle(
     db: &Arc<RocksDb>,
     seqno: u32,
 ) -> Result<Arc<BlockHandle>> {
+    unarchived_handle_with(manager, db, seqno, BlockMeta::with_data(0, 0, 0, 0, 0)).await
+}
+
+async fn unarchived_handle_with(
+    manager: &ArchiveManager,
+    db: &Arc<RocksDb>,
+    seqno: u32,
+    meta: BlockMeta,
+) -> Result<Arc<BlockHandle>> {
     let (handles, _) = create_block_handle_storage(db.clone());
     let id = block(seqno);
-    let handle =
-        handles.create_handle(id.clone(), BlockMeta::with_data(0, 0, 0, 0, 0), None)?.unwrap();
+    let handle = handles.create_handle(id.clone(), meta, None)?.unwrap();
     manager.add_file(&PackageEntryId::Proof(&id), &seqno.to_le_bytes()).await?;
     handle.set_proof();
     handle.set_block_applied();

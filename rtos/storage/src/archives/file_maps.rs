@@ -23,7 +23,7 @@ use crate::{
         package_entry_meta_db::PackageEntryInfo,
         package_id::{PackageId, PackageType},
         package_index_db::{PackageIndexDb, PackageIndexEntry},
-        slice_removal::SliceRemoval,
+        slice_removal::{slice_packages, SliceRemoval},
     },
     block_handle_db::BlockHandle,
     db::{rocksdb::RocksDb, DbKey, U32Key},
@@ -289,7 +289,8 @@ impl FileMap {
 
         let mut elements = Vec::new();
         let mut removals = BTreeMap::new();
-        for (key, value) in index_pairs {
+        let keys: Vec<_> = index_pairs.iter().map(|pair| pair.0).collect();
+        for (position, (key, value)) in index_pairs.into_iter().enumerate() {
             if let Some(packages) = value.removing()? {
                 let Some(resolved) = db_provider.resolve_for_read(startup, key).await? else {
                     log::warn!(target: TARGET, "No provider for removed archive slice {key}");
@@ -312,7 +313,10 @@ impl FileMap {
                 continue;
             }
             let protected = protection.archive_range(key, None);
-            let unneeded = key < last_unneeded_key_block && !protected;
+            let next = position.checked_add(1).and_then(|next| keys.get(next)).copied();
+            let end = slice_end(key, next);
+            // The slice that contains the last unneeded key block is needed.
+            let unneeded = end <= last_unneeded_key_block && !protected;
             let finalized = value.finalized() && Some(key) != last;
             log::info!(
                 target: TARGET,
@@ -332,7 +336,6 @@ impl FileMap {
                 key,
                 package_type,
                 finalized,
-                unneeded,
                 #[cfg(feature = "telemetry")]
                 telemetry.clone(),
                 allocated.clone(),
@@ -351,16 +354,29 @@ impl FileMap {
                     }
                     log::warn!(target: TARGET, "Can't read archive slice {key}: {e}");
                     if unneeded {
-                        match storage.delete(&key.into()) {
-                            Ok(_) => {
-                                log::info!(target: TARGET, "Deleted archive slice from index {key}")
+                        // Its tables may be unusable, so the files are found by name.
+                        let marked = slice_packages(&resolved.root_path, package_type, key, end)
+                            .and_then(|packages| {
+                                let mark = PackageIndexEntry::for_removal(&packages);
+                                storage.put_value_sync(key, &mark)?;
+                                Ok(packages)
+                            });
+                        match marked {
+                            Ok(packages) => {
+                                let removal = SliceRemoval {
+                                    archive_id: key,
+                                    package_type,
+                                    provider: resolved.provider,
+                                    db_root_path: resolved.root_path,
+                                    packages,
+                                };
+                                removals.insert(key, Arc::new(removal));
                             }
-                            Err(e) => {
-                                log::info!(
-                                    target: TARGET,
-                                    "Can't delete archive slice from index {key}: {e}"
-                                )
-                            }
+                            // The entry stays, so the next start tries again.
+                            Err(e) => log::warn!(
+                                target: TARGET,
+                                "Can't remove unneeded archive slice {key}: {e}"
+                            ),
                         }
                     }
                     continue;
@@ -439,17 +455,12 @@ impl FileMap {
         let elements = self.elements.read().await;
         let mut marked_packages = Vec::new();
 
-        for i in 0..elements.len() {
-            let next_id = if i == elements.len() - 1 {
-                elements[i].value.archive_slice.archive_id() + ARCHIVE_SLICE_SIZE
-            } else {
-                elements[i + 1].value.archive_slice.archive_id()
-            };
-
-            if elements[i].value.archive_slice.package_type() == PackageType::Blocks
-                && next_id <= last_unneeded_key_block.seq_no()
+        for (i, element) in elements.iter().enumerate() {
+            let next = i.checked_add(1).and_then(|next| elements.get(next)).map(|next| next.key);
+            if element.value.archive_slice.package_type() == PackageType::Blocks
+                && slice_end(element.key, next) <= last_unneeded_key_block.seq_no()
             {
-                marked_packages.push(elements[i].key);
+                marked_packages.push(element.key);
             }
         }
         marked_packages
@@ -676,6 +687,12 @@ impl FileMap {
         self.storage.put_value(&entry.key.into(), &PackageIndexEntry::new())?;
         fd.trunc(selection).await
     }
+}
+
+/// The first masterchain seqno after the slice `key`: the start of the next
+/// slice, or the most the last slice can hold.
+pub(crate) fn slice_end(key: u32, next: Option<u32>) -> u32 {
+    next.unwrap_or_else(|| key.saturating_add(ARCHIVE_SLICE_SIZE))
 }
 
 pub struct FileMaps {

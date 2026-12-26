@@ -115,33 +115,25 @@ async fn constructor_case(mode: &str) {
             let files = package_bytes(&root);
             match mode {
                 "with_data" => {
-                    for cleanup in [false, true] {
-                        typed(
-                            ArchiveSlice::with_data(
-                                db.repair_protection().clone(),
-                                db.test_archive_provider().unwrap(),
-                                &db.test_archive_provider()
-                                    .unwrap()
-                                    .view()
-                                    .unwrap()
-                                    .enter()
-                                    .unwrap(),
-                                root.clone(),
-                                0,
-                                kind,
-                                false,
-                                cleanup,
-                                #[cfg(feature = "telemetry")]
-                                Arc::new(crate::StorageTelemetry::default()),
-                                Arc::new(StorageAlloc::default()),
-                            )
-                            .await
-                            .err()
-                            .expect("startup must refuse"),
-                        );
-                        assert_eq!(snapshot(&db), before);
-                        assert_eq!(package_bytes(&root), files);
-                    }
+                    typed(
+                        ArchiveSlice::with_data(
+                            db.repair_protection().clone(),
+                            db.test_archive_provider().unwrap(),
+                            &db.test_archive_provider().unwrap().view().unwrap().enter().unwrap(),
+                            root.clone(),
+                            0,
+                            kind,
+                            false,
+                            #[cfg(feature = "telemetry")]
+                            Arc::new(crate::StorageTelemetry::default()),
+                            Arc::new(StorageAlloc::default()),
+                        )
+                        .await
+                        .err()
+                        .expect("startup must refuse"),
+                    );
+                    assert_eq!(snapshot(&db), before);
+                    assert_eq!(package_bytes(&root), files);
                 }
                 "new_empty" => typed(
                     ArchiveSlice::new_empty(
@@ -247,7 +239,7 @@ async fn file_map_preserves_live_index_for_main_and_epoch_providers() {
                     &provider,
                     name,
                     kind,
-                    if unneeded { 100 } else { 0 },
+                    if unneeded { crate::archives::ARCHIVE_SLICE_SIZE } else { 0 },
                     #[cfg(feature = "telemetry")]
                     &Arc::new(crate::StorageTelemetry::default()),
                     &Arc::new(StorageAlloc::default()),
@@ -276,7 +268,7 @@ async fn legacy_cleanup_preserves_unresolved_inputs_and_clean_control_drops() {
         db.db().create_cf(NODE_STATE_DB_NAME, &Options::default()).unwrap();
         let id = BlockIdExt::with_params(
             ShardIdent::masterchain(),
-            100,
+            crate::archives::ARCHIVE_SLICE_SIZE,
             UInt256::default(),
             UInt256::default(),
         );
@@ -343,7 +335,7 @@ async fn dangling_package_ancestors_preserve_cleanup_inputs() {
         }
         let id = BlockIdExt::with_params(
             ShardIdent::masterchain(),
-            100,
+            crate::archives::ARCHIVE_SLICE_SIZE,
             UInt256::default(),
             UInt256::default(),
         );
@@ -399,7 +391,6 @@ async fn all_slice_constructors_refuse_failed_context_before_deletion_lock_or_ch
                         0,
                         PackageType::Blocks,
                         false,
-                        true,
                         #[cfg(feature = "telemetry")]
                         Arc::new(crate::StorageTelemetry::default()),
                         Arc::new(StorageAlloc::default()),

@@ -322,7 +322,6 @@ impl ArchiveSlice {
         archive_id: u32,
         package_type: PackageType,
         finalized: bool,
-        cleanup_if_broken: bool,
         #[cfg(feature = "telemetry")] telemetry: Arc<StorageTelemetry>,
         allocated: Arc<StorageAlloc>,
     ) -> Result<Self> {
@@ -401,15 +400,6 @@ impl ArchiveSlice {
                         if e.is::<ArchiveContextError>() {
                             return Err(e);
                         }
-                        if cleanup_if_broken && matches!(mode, PackageOpenMode::RecoverOrCreate) {
-                            match ret.destroy_broken().await {
-                                Ok(_) => (),
-                                Err(e) => log::error!(
-                                    target: TARGET,
-                                    "Can't destroy broken slice #{i} of archive {archive_id}: {e}"
-                                ),
-                            }
-                        }
                         fail!("Can't read archive {archive_id} slice #{i}: {e}. Stopped reading")
                     }
                 }
@@ -470,63 +460,6 @@ impl ArchiveSlice {
         }
         self.destroy_dbs()?;
         Ok(())
-    }
-
-    pub async fn destroy_broken(&mut self) -> Result<()> {
-        let operation = self.view.enter()?;
-        if self.sliced_mode {
-            let mut count =
-                self.package_status_db.get_value::<u32>(&PackageStatusKey::TotalSlices)?;
-            let mut index = 0;
-            let mut shards = vec![ShardIdent::masterchain()];
-            if self.shard_separated {
-                for shard in 0..1 << self.shard_split_depth {
-                    let shard = ShardIdent::with_prefix_len(
-                        self.shard_split_depth,
-                        BASE_WORKCHAIN_ID,
-                        if self.shard_split_depth == 0 {
-                            0
-                        } else {
-                            (shard as u64) << (64 - self.shard_split_depth)
-                        },
-                    )?;
-                    shards.push(shard)
-                }
-            }
-            while count > 0 {
-                let seq_no = self.archive_id + self.slice_size * index;
-                index += 1;
-                let package_id = PackageId::with_values(seq_no, self.package_type);
-                for shard in shards.iter() {
-                    if count == 0 {
-                        break;
-                    }
-                    let path = package_id.full_path(self.db_root_path.as_path(), shard)?;
-                    match Package::remove_by_path(&self.view, &operation, &path).await {
-                        Ok(_) => {
-                            log::info!(
-                                target: TARGET,
-                                "destroy_packages: removed package {seq_no} {shard}"
-                            );
-                            count -= 1;
-                        }
-                        Err(e) => {
-                            // Preserve remaining packages and tables once a
-                            // deletion fails; retrying indefinitely cannot heal
-                            // the now-failed archive domain.
-                            return Err(
-                                e.context(format!("Cannot remove package {seq_no} {shard}"))
-                            );
-                        }
-                    }
-                }
-            }
-        } else {
-            let size = self.package_status_db.get_value::<u64>(&PackageStatusKey::NonSlicedSize)?;
-            let entry = self.get_base_entry_info();
-            self.new_package(entry, Some(0), size, 0).await?;
-        }
-        self.destroy_dbs()
     }
 
     pub fn package_type(&self) -> PackageType {

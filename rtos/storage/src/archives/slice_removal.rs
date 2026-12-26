@@ -7,10 +7,16 @@ use super::{
     package::{remove_file_native, sync_directory_native},
     package_entry_meta_db::PackageEntryInfo,
     package_id::{PackageId, PackageType},
+    ARCHIVE_SLICE_SIZE,
 };
 use crate::TARGET;
-use rtos_block::{error, Result};
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use rtos_block::{error, Result, ShardIdent};
+use std::{
+    collections::BTreeSet,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// Names of the tables of a slice, in the order a removal drops them.
 pub(super) fn slice_tables(package_type: PackageType, archive_id: u32) -> [String; 4] {
@@ -20,6 +26,57 @@ pub(super) fn slice_tables(package_type: PackageType, archive_id: u32) -> [Strin
     };
     ["entry_meta", "offsets", "status", "block_index"]
         .map(|table| format!("{table}_{prefix}db_{archive_id}"))
+}
+
+/// The package files on disk that belong to the slice with the masterchain
+/// seqnos from `archive_id` up to `end`. For a slice whose tables, which name
+/// its files, are gone or cannot be read.
+pub(super) fn slice_packages(
+    db_root_path: &Path,
+    package_type: PackageType,
+    archive_id: u32,
+    end: u32,
+) -> Result<Vec<PackageEntryInfo>> {
+    let directory_of =
+        |seqno| db_root_path.join(PackageId::with_values(seqno, package_type).path());
+    let prefix = match package_type {
+        PackageType::Blocks => "archive.",
+        PackageType::KeyBlocks => "key.archive.",
+    };
+    let mut packages = Vec::new();
+    // A slice is smaller than a directory, so it has files in two at most.
+    let end = end.min(archive_id.saturating_add(ARCHIVE_SLICE_SIZE));
+    let directories =
+        BTreeSet::from([directory_of(archive_id), directory_of(end.saturating_sub(1))]);
+    for directory in directories {
+        let entries = match std::fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(error!("Cannot list {}: {e}", directory.display())),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            let Some(name) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix(prefix))
+                .and_then(|name| name.strip_suffix(".pack"))
+            else {
+                continue;
+            };
+            let (seqno, shard) = match name.split_once('.') {
+                Some((seqno, shard)) => (seqno, shard.parse().ok()),
+                None => (name, Some(ShardIdent::masterchain())),
+            };
+            let (Ok(seqno), Some(shard)) = (seqno.parse::<u32>(), shard) else { continue };
+            // Only a name that leads back to this very file is a package.
+            let named = PackageId::with_values(seqno, package_type).full_path(db_root_path, &shard);
+            if (archive_id..end).contains(&seqno) && named.is_ok_and(|named| named == path) {
+                packages.push(PackageEntryInfo { seqno, shard });
+            }
+        }
+    }
+    Ok(packages)
 }
 
 pub(super) struct SliceRemoval {

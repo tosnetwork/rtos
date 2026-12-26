@@ -123,7 +123,6 @@ async fn open(
             0,
             mode,
             false,
-            false,
             #[cfg(feature = "telemetry")]
             Arc::new(StorageTelemetry::default()),
             Arc::new(StorageAlloc::default()),
@@ -651,7 +650,6 @@ async fn archive_key_protected_length_mismatch_refuses_without_file_mutation() {
         Arc::new(path.path().join("pack_root")),
         0,
         PackageType::KeyBlocks,
-        false,
         false,
         #[cfg(feature = "telemetry")]
         Arc::new(StorageTelemetry::default()),

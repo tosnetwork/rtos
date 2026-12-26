@@ -457,37 +457,28 @@ fn queued_remove_cancellation_preserves_writer_and_path_through_drain() -> Resul
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        for path_only in [false, true] {
-            let (dir, view, operation) = package_fixture_context()?;
-            let path = dir.path().join("remove.pack");
-            let package =
-                Package::open(view.clone(), &operation, path.clone(), false, true).await?;
-            let original = std::fs::read(&path)?;
-            let (started_tx, started_rx) = std::sync::mpsc::channel();
-            let (release_tx, release_rx) = std::sync::mpsc::channel();
-            let blocker = tokio::task::spawn_blocking(move || {
-                started_tx.send(()).unwrap();
-                release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-            });
-            started_rx.recv_timeout(Duration::from_secs(10))?;
-            let mut removal = Box::pin(async {
-                if path_only {
-                    Package::remove_by_path(&view, &operation, &path).await
-                } else {
-                    package.remove().await
-                }
-            });
-            assert!(futures::poll!(&mut removal).is_pending());
-            drop(removal);
-            let closed = view.binding().domain().close(view.epoch())?;
-            drop(operation);
-            release_tx.send(())?;
-            blocker.await?;
-            tokio::time::timeout(Duration::from_secs(10), closed.wait()).await?;
-            assert_eq!(std::fs::read(&path)?, original);
-            assert!(package.lock_writer().await.is_some());
-            assert!(!view.binding().domain().recovery_required());
-        }
+        let (dir, view, operation) = package_fixture_context()?;
+        let path = dir.path().join("remove.pack");
+        let package = Package::open(view.clone(), &operation, path.clone(), false, true).await?;
+        let original = std::fs::read(&path)?;
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let blocker = tokio::task::spawn_blocking(move || {
+            started_tx.send(()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+        started_rx.recv_timeout(Duration::from_secs(10))?;
+        let mut removal = Box::pin(package.remove());
+        assert!(futures::poll!(&mut removal).is_pending());
+        drop(removal);
+        let closed = view.binding().domain().close(view.epoch())?;
+        drop(operation);
+        release_tx.send(())?;
+        blocker.await?;
+        tokio::time::timeout(Duration::from_secs(10), closed.wait()).await?;
+        assert_eq!(std::fs::read(&path)?, original);
+        assert!(package.lock_writer().await.is_some());
+        assert!(!view.binding().domain().recovery_required());
         Ok(())
     })
 }
@@ -501,12 +492,13 @@ async fn native_remove_success_missing_and_filesystem_error() -> Result<()> {
     assert!(!path.exists());
     assert!(package.lock_writer().await.is_none());
     package.remove().await?;
-    Package::remove_by_path(&view, &operation, &path).await?;
     assert!(!view.binding().domain().recovery_required());
     let directory = dir.path().join("not-a-package");
+    let package = Package::open(view.clone(), &operation, directory.clone(), false, true).await?;
+    std::fs::remove_file(&directory)?;
     std::fs::create_dir(&directory)?;
     std::fs::write(directory.join("retained"), b"keep")?;
-    assert!(Package::remove_by_path(&view, &operation, &directory).await.is_err());
+    assert!(package.remove().await.is_err());
     assert_eq!(std::fs::read(directory.join("retained"))?, b"keep");
     assert!(view.binding().domain().recovery_required());
     Ok(())

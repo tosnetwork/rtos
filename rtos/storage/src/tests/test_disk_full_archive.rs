@@ -65,7 +65,6 @@ async fn reopen(db: &Arc<RocksDb>, root: Arc<PathBuf>) -> ArchiveSlice {
         0,
         PackageType::Blocks,
         false,
-        false,
         #[cfg(feature = "telemetry")]
         Arc::new(StorageTelemetry::default()),
         Arc::new(StorageAlloc::default()),

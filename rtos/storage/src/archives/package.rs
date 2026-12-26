@@ -333,27 +333,6 @@ impl Package {
         Ok(())
     }
 
-    pub(crate) async fn remove_by_path(
-        view: &ArchiveView,
-        parent: &ArchiveOperation,
-        path: &Path,
-    ) -> Result<()> {
-        let operation = view.inherit(parent)?;
-        let (phase, mut job) = operation.mutation_phase();
-        let path = path.to_path_buf();
-        let handoff = tokio::task::spawn_blocking(move || {
-            job.start()?;
-            remove_file_native(&path)?;
-            Ok::<_, anyhow::Error>(job.handoff(()))
-        })
-        .await
-        .map_err(|e| error!("Native package path remove task failed: {e}"))??;
-        phase.check_completion()?;
-        handoff.consume(|_| Ok(()))?;
-        phase.complete();
-        Ok(())
-    }
-
     /// File and directory entries are separate durability obligations.
     pub async fn sync_durable(&self, observer: crate::durability::SyncObservation) -> Result<()> {
         let operation = self.enter_operation()?;
