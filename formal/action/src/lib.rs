@@ -33,6 +33,14 @@ impl Coins {
         self.0
     }
 }
+// Mirror the fixed-width addition in block/src/types.rs. The executor
+// starts at zero when storing a transient amount, so addition cannot wrap.
+impl std::ops::Add<u128> for Coins {
+    type Output = Self;
+    fn add(self, rhs: u128) -> Self {
+        Self(self.0 + rhs)
+    }
+}
 impl TryFrom<u128> for Coins {
     type Error = ();
     fn try_from(x: u128) -> Result<Self, ()> {
@@ -403,7 +411,7 @@ fn publish() {
     PARTS.set((original.init, original.body));
     PARAMS.set(Some(original.params));
     let count = 2 + u8::from(large_init());
-    let funds = CurrencyCollection::from_coins(coin());
+    let funds = CurrencyCollection::from_coins(Coins(any::<u128>() >> 7));
     let start = TrActionPhase { tot_actions: 1, ..Default::default() };
     let (mut phase, mut msg, mut balance, mut held) = (start, original, funds, Coins(0));
     let result =
@@ -484,7 +492,7 @@ fn publish() {
                 (Reason::TooMuch, a.reserve)
             }
         };
-        if fine > funds.coins.0 {
+        if fine >= limit || fine > funds.coins.0 {
             return None;
         }
         projected = Some(settlement::End::Refused { why, fine });
@@ -501,6 +509,8 @@ fn publish() {
     assert!(msg == sent);
     assert!(held == reserve);
     assert!(balance == remaining);
+    kani::cover!(result.is_some() && balance.coins.0 >= limit, "wide balance retained");
+    kani::cover!(matches!(result, Some(Ok(debit)) if debit.coins.0 >= limit), "wide debit");
     kani::cover!(
         tries == 2
             && large_init()

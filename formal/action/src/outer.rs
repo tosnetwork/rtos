@@ -199,7 +199,7 @@ fn action_tail() {
     let mode: u8 = any();
     let reason: u8 = any();
     let limits_ok: bool = any();
-    kani::assume(balance < 1 << 120 && incoming < 1 << 120 && mode < 4);
+    kani::assume(balance < 1 << 121 && incoming < 1 << 120 && mode < 4);
     kani::assume(spent <= balance && charge < 1 << 120 && fine < 1 << 120);
     kani::assume(matches!(reason, 0 | 37 | 40 | 47));
     let sent = reason == 0;
@@ -294,14 +294,14 @@ pub(super) fn check_projection(
     remaining: crate::CurrencyCollection,
     held: crate::Coins,
 ) {
-    assert!(mode < 4 && initial < 1 << 120);
+    assert!(mode < 4 && initial < 1 << 121);
     match end {
         End::Sent(a) => {
             assert!(a.debit <= initial && a.mine < 1 << 120 && a.reserve < 1 << 120);
             kani::cover!(a.debit > 0 && a.mine > 0 && a.reserve > initial);
         }
         End::Refused { why, fine } => {
-            assert!(fine <= initial);
+            assert!(fine <= initial && fine < 1 << 120);
             kani::cover!(why == Reason::Unpaid && mode < 2 && fine > 0);
             kani::cover!(why == Reason::TooBig && mode >= 2 && fine > 0);
         }
