@@ -12,6 +12,7 @@
 use crate::{
     audit::{AuditActorBuilder, AuditEventBuffer, InMemoryAuditLog, NoopAuditLog, log::AuditLog},
     auth::{jwt::JwtAuth, user_store::UserStore},
+    elections::binding_check::{BindingCheck, BindingUse},
     http::{http_server_task::AppState, login_rate_limiter::LoginRateLimiter},
     runtime_config::{RuntimeConfig, RuntimeConfigStore},
     task::task_manager::{ServiceTask, TaskController},
@@ -20,6 +21,16 @@ use common::{app_config::AppConfig, snapshot::SnapshotStore, task_cancellation::
 use std::sync::Arc;
 
 pub const TEST_JWT_SECRET: &str = "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio="; // [42u8; 32]
+
+/// A chain check with a fixed answer; `None` is a check that fails.
+pub struct FixedBindingCheck(pub(crate) Option<BindingUse>);
+
+#[async_trait::async_trait]
+impl BindingCheck for FixedBindingCheck {
+    async fn binding_use(&self, _: &AppConfig, _: &str) -> anyhow::Result<BindingUse> {
+        self.0.ok_or_else(|| anyhow::anyhow!("node offline"))
+    }
+}
 
 pub struct NoopTask;
 
@@ -69,6 +80,7 @@ pub async fn build_app_state_with(
         audit,
         actor_builder: Arc::new(AuditActorBuilder::new(runtime_cfg)),
         audit_ring: AuditEventBuffer::new(0),
+        binding_check: Arc::new(FixedBindingCheck(Some(BindingUse::Clear))),
     }
 }
 
