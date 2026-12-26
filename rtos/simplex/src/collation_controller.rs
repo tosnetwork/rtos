@@ -1933,10 +1933,12 @@ impl CollationController {
         }
 
         // A restarted collation belongs to the next free slot, which fillers may
-        // have moved past `slot`. Nothing is left to do once they used up the window.
+        // have moved past `slot`. Nothing is left to do once they used up the window,
+        // or when that slot has a candidate from before a restart.
         let publication_slot = self.publication_slot(slot);
         if self.description.get_window_idx(publication_slot)
             != self.description.get_window_idx(slot)
+            || backend.is_generated(publication_slot)
         {
             if clear_pending_generate_on_not_ready {
                 backend.set_pending_generate(slot, false);
@@ -2355,6 +2357,23 @@ impl CollationController {
             return;
         }
 
+        // The slot has a candidate from before a restart, and this collation could
+        // only have been published there. End it, so that it neither wakes again
+        // for the same slot nor keeps the next one from being collated.
+        if backend.is_generated(loop_slot) {
+            log::warn!(
+                "Session {} on_slot_deadline: slot {} already has a candidate of this node, \
+                ending the collation for slot {} (request_id={})",
+                &self.session_id().to_hex_string()[..8],
+                loop_slot,
+                slot_dispatched,
+                request_id
+            );
+            self.drop_block_generation(backend, "slot_already_has_candidate");
+            self.precollate_block(backend, loop_slot + 1);
+            return;
+        }
+
         // C++ block-producer.cpp generate_candidates: finality is checked at the
         // top of every slot iteration; behind ends the window.
         if self.suppress_window_if_finality_behind(backend, active_window, "on_slot_deadline") {
@@ -2586,16 +2605,22 @@ impl CollationController {
             stale_request_id,
         );
 
-        // Cancel the pending AsyncRequest so the collator stops and its (now stale)
-        // completion/failure callback is a no-op for the superseded window, then drop the
-        // precollation entry and its self-collation telemetry like `reset()` does.
-        if let Some(precollated) = self.precollated(stale_slot) {
+        self.drop_block_generation(backend, "stale_window_block_generation_cleared");
+        true
+    }
+
+    /// Cancel the real collation in flight: its request, so that the collator stops
+    /// and a late answer is ignored, its precollation entry and its telemetry.
+    fn drop_block_generation(&mut self, backend: &dyn CollationBackend, reason: &str) {
+        let Some(active) = self.block_generation_active.take() else {
+            return;
+        };
+        let slot = active.slot_dispatched;
+        if let Some(precollated) = self.precollated(slot) {
             precollated.request.cancel();
         }
-        self.remove_precollated_block(stale_slot);
-        backend.forget_self_collation_tracking(stale_slot, "stale_window_block_generation_cleared");
-        self.block_generation_active = None;
-        true
+        self.remove_precollated_block(slot);
+        backend.forget_self_collation_tracking(slot, reason);
     }
 
     fn owns_collation_request(&self, slot: SlotIndex, request_id: u32) -> bool {
@@ -3279,6 +3304,28 @@ impl CollationController {
                 self.now(),
             );
             self.invalidate_local_chain_head();
+            return;
+        }
+
+        // The slot already has a candidate of this node, one from before a restart.
+        // The signing journal would refuse a second one and stop signing for the
+        // session. The candidate is dropped; the next slot of the window is
+        // collated as soon as consensus has a parent for it. The chain head stays:
+        // what this node published itself is unchanged.
+        if backend.is_generated(slot) {
+            log::warn!(
+                "Session {} generated_block: slot {} already has a candidate of this node, \
+                dropping another one",
+                &self.session_id().to_hex_string()[..8],
+                slot,
+            );
+            if let Some(tc) = &self.trace_collector {
+                tc.record_collate_failed(self.session_id(), slot, "slot_already_has_candidate");
+            }
+            if let Some(request_slot) = self_collation_funnel_slot {
+                backend.forget_self_collation_tracking(request_slot, "slot_already_has_candidate");
+            }
+            backend.set_pending_generate(slot, false);
             return;
         }
 
