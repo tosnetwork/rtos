@@ -76,7 +76,7 @@ fn proof_declaring(proof: &Cell, created: &CurrencyCollection) -> (Cell, UInt256
 }
 
 /// The collated data's roots and the only new shard block they describe.
-fn described(context: &Value) -> (Vec<Cell>, usize, TopBlockDescr) {
+pub(super) fn described(context: &Value) -> (Vec<Cell>, usize, TopBlockDescr) {
     let data = base64_decode(context["collated_data"].as_str().unwrap()).unwrap();
     let roots = read_boc(data).unwrap().roots;
     let (index, set) = roots

@@ -2879,6 +2879,7 @@ impl Collator {
         #[cfg(feature = "xp25")]
         let mut cancelled = false;
         let mut new_shard_descrs = collator_data.shards()?.clone();
+        let allow_same_timestamp = self.allow_same_timestamp(mc_data);
 
         let lt_limit =
             prev_data.prev_state_lt() + collator_data.config.raw_config().get_max_lt_growth();
@@ -2942,14 +2943,13 @@ impl Collator {
                     continue;
                 }
             };
-            let wrong_time;
-            #[cfg(feature = "xp25")]
-            {
-                wrong_time = sh_bd.gen_utime() > collator_data.gen_utime
-            };
-            #[cfg(not(feature = "xp25"))]
-            {
-                wrong_time = sh_bd.gen_utime() >= collator_data.gen_utime
+            // As for the previous blocks: from the version that allows it, the shard block may
+            // be of the same second. Otherwise shards that keep to the pace of the masterchain
+            // are left out as long as each new top is of the current second.
+            let wrong_time = if allow_same_timestamp {
+                sh_bd.gen_utime() > collator_data.gen_utime
+            } else {
+                sh_bd.gen_utime() >= collator_data.gen_utime
             };
             if wrong_time {
                 log::debug!(
