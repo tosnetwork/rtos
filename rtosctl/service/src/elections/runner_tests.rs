@@ -96,7 +96,7 @@ fn dummy_cell() -> Cell {
 
 const ELECTION_ID: u64 = 1_700_000_000;
 const KEY_ID: [u8; 32] = [0x01u8; 32];
-const PUB_KEY: [u8; 32] = [0x02u8; 32];
+pub(crate) const PUB_KEY: [u8; 32] = [0x02u8; 32];
 const ADNL_ADDR: [u8; 32] = [0x03u8; 32];
 const SIGNATURE: [u8; 64] = [0x04u8; 64];
 
@@ -107,7 +107,7 @@ const POOL_BALANCE: u64 = 100_000_000_000_000; // 100 000 TOS
 // ---- Mock: ElectionsProvider ----
 
 mock! {
-    ElectionsProviderImpl {}
+    pub(crate) ElectionsProviderImpl {}
 
     #[async_trait::async_trait]
     impl ElectionsProvider for ElectionsProviderImpl {
@@ -4239,7 +4239,7 @@ const OTHER_ACCOUNT: [u8; 32] = [0x44u8; 32];
 
 /// A validator set whose only member is the staking account `account`, with a
 /// post-quantum consensus key of the suite `algorithm_id`.
-fn pq_vset(account: [u8; 32], algorithm_id: u16) -> ValidatorSet {
+pub(crate) fn pq_vset(account: [u8; 32], algorithm_id: u16) -> ValidatorSet {
     let public_key = vec![7; rtos_block::consensus_public_key_bytes(algorithm_id).unwrap()];
     let key_id = rtos_block::derive_consensus_key_id(algorithm_id, &public_key);
     let key = rtos_block::PqConsensusKey { algorithm_id, key_id, public_key };
@@ -4312,13 +4312,13 @@ async fn binding_of_a_pq_member_is_recognised_and_not_removable() {
 }
 
 /// A validator set whose only member has the Ed25519 election key `PUB_KEY`.
-fn ed25519_vset() -> ValidatorSet {
+pub(crate) fn ed25519_vset() -> ValidatorSet {
     let now = time_format::now() as u32;
     make_vset_with_validator(now - 600, now + 3600, &PUB_KEY, &ADNL_VSET)
 }
 
 /// A node that holds one election key, `KEY_ID`.
-fn vset_validator_config() -> ValidatorConfig {
+pub(crate) fn vset_validator_config() -> ValidatorConfig {
     let entry = ValidatorEntry {
         key_id: KEY_ID.to_vec(),
         public_key: vec![],

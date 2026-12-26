@@ -17,6 +17,10 @@ use rtos_api::ton::tvm::StackEntry;
 use rtos_block::{Coins, Deserializable, HashmapE, HashmapType, MsgAddressInt};
 use std::{collections::HashMap, sync::Arc};
 
+/// The address of the elector contract.
+pub const ELECTOR_ADDRESS: &str =
+    "-1:3333333333333333333333333333333333333333333333333333333333333333";
+
 pub struct ElectorWrapperImpl {
     provider: Arc<dyn ContractProvider>,
     elector_addr: String,
@@ -24,11 +28,7 @@ pub struct ElectorWrapperImpl {
 
 impl ElectorWrapperImpl {
     pub fn new(provider: Arc<dyn ContractProvider>) -> Self {
-        Self {
-            provider,
-            elector_addr: "-1:3333333333333333333333333333333333333333333333333333333333333333"
-                .to_owned(),
-        }
+        Self { provider, elector_addr: ELECTOR_ADDRESS.to_owned() }
     }
 }
 

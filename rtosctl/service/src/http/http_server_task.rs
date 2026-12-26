@@ -31,6 +31,7 @@ use crate::{
         middleware,
         user_store::{UserStore, validate_username},
     },
+    elections::binding_check::{BindingCheck, ChainBindingCheck},
     runtime_config::{RuntimeConfig, RuntimeConfigStore},
     task::task_manager::{TaskController, TaskStatus},
 };
@@ -60,6 +61,8 @@ pub struct AppState {
     /// In-memory ring buffer for the REST read-path (e.g. GET /v1/elections).
     /// Never read from disk on the hot path.
     pub audit_ring: Arc<AuditEventBuffer>,
+    /// Asks the chain whether a binding can be removed.
+    pub(crate) binding_check: Arc<dyn BindingCheck>,
 }
 
 pub async fn run(
@@ -120,7 +123,10 @@ pub async fn run(
 
     let login_rate_limiter = Arc::new(tokio::sync::Mutex::new(LoginRateLimiter::default()));
     let actor_builder = Arc::new(AuditActorBuilder::new(runtime_cfg.clone()));
+    let binding_check =
+        Arc::new(ChainBindingCheck::new(runtime_cfg.clone() as Arc<dyn RuntimeConfig>));
     let state = AppState {
+        binding_check,
         store,
         runtime_cfg,
         elections_task,

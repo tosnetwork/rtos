@@ -13,6 +13,10 @@ use crate::{
     runtime_config::{RuntimeConfig, RuntimeConfigStore},
     task::task_manager::{ServiceTask, TaskController},
 };
+use crate::{
+    elections::binding_check::{BindingCheck, BindingUse},
+    http::test_support::FixedBindingCheck,
+};
 use adnl::common::Timeouts;
 use axum::body::Body;
 use common::{
@@ -142,6 +146,7 @@ async fn app_state(cfg: AppConfig) -> AppState {
         audit: Arc::new(crate::audit::log::NoopAuditLog),
         actor_builder: Arc::new(crate::audit::AuditActorBuilder::new(rt.clone())),
         audit_ring: crate::audit::AuditEventBuffer::new(0),
+        binding_check: Arc::new(FixedBindingCheck(Some(BindingUse::Clear))),
     }
 }
 
@@ -163,6 +168,7 @@ async fn app_state_with_path(cfg: AppConfig, path: std::path::PathBuf) -> AppSta
         audit: Arc::new(crate::audit::log::NoopAuditLog),
         actor_builder: Arc::new(crate::audit::AuditActorBuilder::new(rt)),
         audit_ring: crate::audit::AuditEventBuffer::new(0),
+        binding_check: Arc::new(FixedBindingCheck(Some(BindingUse::Clear))),
     }
 }
 
@@ -659,6 +665,150 @@ async fn bindings_delete_rejected_when_non_idle() {
     assert_eq!(resp.status(), 400);
     let v = json(resp).await;
     assert!(v["error"]["message"].as_str().unwrap().contains("must be 'idle'"));
+}
+
+/// A config whose only binding `node` is disabled and idle.
+fn idle_binding_cfg(suffix: &str) -> (AppConfig, String) {
+    let mut cfg = empty_app_cfg();
+    let (node, node_cfg) = sample_node_adnl(suffix);
+    cfg.nodes.insert(node.clone(), node_cfg);
+    let (wallet, wallet_cfg) = sample_wallet("w");
+    cfg.wallets.insert(wallet.clone(), wallet_cfg);
+    let (pool, pool_cfg) = sample_snp_pool("p");
+    cfg.pools.insert(pool.clone(), pool_cfg);
+    let status = BindingStatus::Idle;
+    let binding = NodeBinding { wallet, pool: Some(pool), enable: false, status };
+    cfg.bindings.insert(node.clone(), binding);
+    (cfg, node)
+}
+
+/// An enabled binding can stake at any moment, so idle alone is not enough.
+#[tokio::test]
+async fn bindings_delete_rejected_when_enabled() {
+    let (mut cfg, node) = idle_binding_cfg("enabled");
+    cfg.bindings.get_mut(&node).unwrap().enable = true;
+    let st = app_state(cfg).await;
+    let runtime_cfg = st.runtime_cfg.clone();
+    let resp = routes(false, st).oneshot(delete(&format!("/v1/bindings/{node}"))).await.unwrap();
+    assert_eq!(resp.status(), 400);
+    let v = json(resp).await;
+    assert!(v["error"]["message"].as_str().unwrap().contains("it is enabled"));
+    assert!(runtime_cfg.get().bindings.contains_key(&node));
+}
+
+/// The chain decides over a saved idle status; a check that fails refuses.
+#[tokio::test]
+async fn bindings_delete_asks_the_chain() {
+    for (answer, status, message) in [
+        (Some(BindingUse::Clear), 200, ""),
+        (Some(BindingUse::Stake), 400, "still holds its stake"),
+        (Some(BindingUse::Validator), 400, "validator set"),
+        (None, 503, "node offline"),
+    ] {
+        let (cfg, node) = idle_binding_cfg("chain");
+        let mut st = app_state(cfg).await;
+        st.binding_check = Arc::new(FixedBindingCheck(answer));
+        let runtime_cfg = st.runtime_cfg.clone();
+        let resp =
+            routes(false, st).oneshot(delete(&format!("/v1/bindings/{node}"))).await.unwrap();
+        assert_eq!(resp.status(), status, "{answer:?}");
+        assert_eq!(runtime_cfg.get().bindings.contains_key(&node), status != 200, "{answer:?}");
+        if status != 200 {
+            let v = json(resp).await;
+            let text = v["error"]["message"].as_str().unwrap();
+            assert!(text.contains(message), "{text}");
+        }
+    }
+}
+
+/// A check that finds the binding clear, while `edit` changes the config.
+struct EditDuringCheck {
+    runtime_cfg: Arc<RuntimeConfigStore>,
+    edit: fn(&mut AppConfig, &str),
+}
+
+#[async_trait::async_trait]
+impl BindingCheck for EditDuringCheck {
+    async fn binding_use(&self, _: &AppConfig, node: &str) -> anyhow::Result<BindingUse> {
+        self.runtime_cfg.update_with(|cfg| (self.edit)(cfg, node))?;
+        Ok(BindingUse::Clear)
+    }
+}
+
+/// The answer of the chain is about the checked definition only.
+#[tokio::test]
+async fn bindings_delete_rejected_when_the_config_changes_during_the_check() {
+    let edits: [(&str, fn(&mut AppConfig, &str)); 6] = [
+        ("enable", |cfg, node| cfg.bindings.get_mut(node).unwrap().enable = true),
+        ("status", |cfg, node| {
+            cfg.bindings.get_mut(node).unwrap().status = BindingStatus::Draining
+        }),
+        ("pool name", |cfg, node| cfg.bindings.get_mut(node).unwrap().pool = None),
+        ("wallet", |cfg, _| cfg.wallets.get_mut("w").unwrap().subwallet_id += 1),
+        ("pool", |cfg, _| {
+            cfg.pools.insert("p".into(), PoolConfig::SNP { address: None, owner: None });
+        }),
+        ("node", |cfg, node| {
+            cfg.nodes.get_mut(node).unwrap().server_address = "127.0.0.1:1".into()
+        }),
+    ];
+    for (name, edit) in edits {
+        let (cfg, node) = idle_binding_cfg("edited");
+        let mut st = app_state(cfg).await;
+        let runtime_cfg = st.runtime_cfg.clone();
+        st.binding_check = Arc::new(EditDuringCheck { runtime_cfg: runtime_cfg.clone(), edit });
+        let resp =
+            routes(false, st).oneshot(delete(&format!("/v1/bindings/{node}"))).await.unwrap();
+        assert_eq!(resp.status(), 400, "{name}");
+        let v = json(resp).await;
+        assert!(v["error"]["message"].as_str().unwrap().contains("changed during"), "{name}");
+        assert!(runtime_cfg.get().bindings.contains_key(&node), "{name}");
+    }
+
+    // An edit of something else does not get in the way.
+    let (cfg, node) = idle_binding_cfg("unrelated");
+    let mut st = app_state(cfg).await;
+    let runtime_cfg = st.runtime_cfg.clone();
+    st.binding_check = Arc::new(EditDuringCheck {
+        runtime_cfg: runtime_cfg.clone(),
+        edit: |cfg, _| cfg.tick_interval += 1,
+    });
+    let resp = routes(false, st).oneshot(delete(&format!("/v1/bindings/{node}"))).await.unwrap();
+    assert_eq!(resp.status(), 200);
+}
+
+/// Of many simultaneous requests for one node exactly one adds the binding,
+/// and the binding is that of the accepted request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn bindings_post_adds_a_name_once_under_concurrency() {
+    for _ in 0..20 {
+        let mut cfg = empty_app_cfg();
+        let (node, node_cfg) = sample_node_adnl("race");
+        cfg.nodes.insert(node.clone(), node_cfg);
+        for i in 0..8 {
+            let (wallet, wallet_cfg) = sample_wallet(&format!("w{i}"));
+            cfg.wallets.insert(wallet, wallet_cfg);
+        }
+        let st = app_state(cfg).await;
+        let runtime_cfg = st.runtime_cfg.clone();
+        let app = routes(false, st);
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let mut requests = tokio::task::JoinSet::new();
+        for i in 0..8 {
+            let (app, node, barrier) = (app.clone(), node.clone(), barrier.clone());
+            requests.spawn(async move {
+                let wallet = format!("w{i}");
+                let body = binding_add_json(&node, &wallet, None);
+                barrier.wait().await;
+                let resp = app.oneshot(post_json("/v1/bindings", &body)).await.unwrap();
+                (wallet, resp.status().as_u16())
+            });
+        }
+        let answers = requests.join_all().await;
+        let added = answers.iter().filter(|(_, status)| *status == 200).collect::<Vec<_>>();
+        assert_eq!(added.len(), 1, "{answers:?}");
+        assert_eq!(runtime_cfg.get().bindings[&node].wallet, added[0].0);
+    }
 }
 
 #[tokio::test]

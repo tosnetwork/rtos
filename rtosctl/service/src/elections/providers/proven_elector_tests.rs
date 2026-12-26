@@ -56,6 +56,11 @@ fn proven_state(config: &[u8]) -> anyhow::Result<GetMethodState> {
     .require_proof()?)
 }
 
+/// The proven elector and masterchain state of the fixture block.
+pub(crate) fn fixture_state() -> GetMethodState {
+    proven_state(CONFIG).unwrap()
+}
+
 fn number(text: &str) -> StackEntry {
     StackEntry::Tvm_StackEntryNumber(StackEntryNumber {
         number: Number::Tvm_NumberDecimal(NumberDecimal { number: text.to_string().into() }),

@@ -368,4 +368,4 @@ impl ContractProvider for ProvenContractProvider {
 
 #[cfg(test)]
 #[path = "proven_elector_tests.rs"]
-mod tests;
+pub(super) mod tests;

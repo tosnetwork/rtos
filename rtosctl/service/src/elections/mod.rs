@@ -7,6 +7,7 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 pub(crate) mod adaptive_strategy;
+pub(crate) mod binding_check;
 pub mod election_emulator;
 pub mod election_task;
 pub mod providers;

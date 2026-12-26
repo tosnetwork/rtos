@@ -50,7 +50,7 @@ use std::{
 
 #[cfg(test)]
 #[path = "runner_tests.rs"]
-mod runner_tests;
+pub(super) mod runner_tests;
 
 const EXPIRED_LAG: u64 = 300; // 5 minutes
 /// Value in nanotons required by elector to execute stake or recover operations.
@@ -2211,7 +2211,7 @@ async fn elections_audit_stake_submitted(
 
 /// What the elector holds for the staking accounts of one binding.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct StakeObligations {
+pub(crate) struct StakeObligations {
     /// Stake returned by the elector and not collected yet, in nanotons.
     credit: u64,
     /// Stake frozen in any past election.
@@ -2221,7 +2221,7 @@ struct StakeObligations {
 }
 
 impl StakeObligations {
-    fn pending(&self) -> bool {
+    pub(crate) fn pending(&self) -> bool {
         self.credit > 0 || self.frozen || self.submitted
     }
 }
@@ -2253,7 +2253,7 @@ pub(crate) async fn staking_accounts(
         .collect()
 }
 
-fn stake_obligations(
+pub(crate) fn stake_obligations(
     snapshot: &ElectorSnapshot,
     accounts: &[[u8; 32]],
 ) -> anyhow::Result<StakeObligations> {
@@ -2286,7 +2286,7 @@ fn stake_obligations(
 
 /// A member of a validator set: its index, its descriptor and, for an Ed25519
 /// member, the election key of the node that matched it.
-type ValidatorMember = (u16, ValidatorDescr, Option<(u64, ValidatorEntry)>);
+pub(crate) type ValidatorMember = (u16, ValidatorDescr, Option<(u64, ValidatorEntry)>);
 
 /// The member of `current_vset` that belongs to the binding, and whether
 /// `next_vset` has one.
@@ -2295,7 +2295,7 @@ type ValidatorMember = (u16, ValidatorDescr, Option<(u64, ValidatorEntry)>);
 /// when its consensus key changes, so it is matched against `accounts` and
 /// needs no key on the node. An Ed25519 member is matched by the election keys
 /// registered on the node.
-async fn find_validator_entries(
+pub(crate) async fn find_validator_entries(
     api: &mut dyn ElectionsProvider,
     config: &ValidatorConfig,
     accounts: &[[u8; 32]],
