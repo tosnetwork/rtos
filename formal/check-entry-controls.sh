@@ -471,9 +471,9 @@ for harness, mutations, count, target in [
     ("outer::decode_completion", decode_adapter, 4, Path("src/outer.rs")),
     ("outer::action_tail", dispatch, 5, source),
     ("outer::pair::paired_sends", paired, 10, source),
-    ("publish", traversal, 9, Path("../../executor/src/plain_send.rs")),
-    ("publish", layouts, 9, source),
-    ("publish", projection, 9, Path("src/handler.in")),
+    ("publish", traversal, 11, Path("../../executor/src/plain_send.rs")),
+    ("publish", layouts, 11, source),
+    ("publish", projection, 11, Path("src/handler.in")),
 ]:
     original = target.read_text()
     start, stop = 0, len(original)
