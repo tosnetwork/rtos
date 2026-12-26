@@ -436,3 +436,57 @@ fn state_init_and_shared_body_retries() {
         }
     }
 }
+
+#[test]
+fn transient_send_balance() {
+    let mut cfg = common::custom_config(Some(17), None);
+    cfg.send_fixture(8192, 1 << 21, 8192, 0);
+    let src = MsgAddressInt::with_standart(None, 0, [0; 32].into()).unwrap();
+    let dst = MsgAddressInt::with_standart(None, 0, [0xff; 32].into()).unwrap();
+    let fee = cfg.get_fwd_prices(false).lump_price as u128;
+    assert!(fee > 0);
+    let limit = 1u128 << 120;
+    // Only the root is packed, so the fee is exactly the lump price. Mode 0
+    // leaves a 121-bit balance. Mode 1 spends a 121-bit amount including fees.
+    let mut layouts = Vec::new();
+    for (mode, value, debit, remaining) in
+        [(0, fee + 1, fee + 1, limit), (1, limit - fee, limit, 1)]
+    {
+        let mut header = InternalMessageHeader::with_addresses(
+            src.clone(),
+            dst.clone(),
+            CurrencyCollection::from_coins(Coins::try_from(value).unwrap()),
+        );
+        header.ihr_disabled = true;
+        header.created_lt = 1001;
+        header.created_at = 100;
+        let mut balance = CurrencyCollection::new();
+        balance.coins += debit + remaining;
+        assert!(balance.coins.serialize().is_err());
+        let mut routed = State {
+            phase: TrActionPhase { tot_actions: 1, ..Default::default() },
+            balance,
+            incoming: CurrencyCollection::with_coins(99),
+            msg: Message::with_int_header(header),
+            deleted: false,
+            reserve: Coins::zero(),
+        };
+        let mut legacy = routed.clone();
+        plain_send::LAYOUT.set(None);
+        plain_send::STOP.set(Some(6));
+        let expected = original(&mut legacy, mode, &cfg, &src).unwrap();
+        plain_send::STOP.set(None);
+        assert_eq!(plain_send::LAYOUT.get(), None);
+        let spent = original(&mut routed, mode, &cfg, &src).unwrap();
+        layouts.push(plain_send::LAYOUT.get());
+        assert_eq!(spent, expected);
+        assert_eq!(routed, legacy);
+        assert_eq!(spent.coins.as_u128(), debit);
+        assert_eq!(routed.balance.coins.as_u128(), remaining);
+        assert_eq!(spent.coins.serialize().is_err(), mode == 1);
+        assert_eq!(routed.balance.coins.serialize().is_err(), mode == 0);
+        assert_eq!(routed.msg.serialize().unwrap(), legacy.msg.serialize().unwrap());
+        assert_eq!(routed.msg.int_header().unwrap().value.coins.as_u128(), debit - fee);
+    }
+    assert_eq!(layouts, [Some(0), Some(0)]);
+}
