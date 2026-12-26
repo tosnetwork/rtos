@@ -29,9 +29,6 @@ impl MsgEnqueueStuff {
     fn enqueued_lt(&self) -> u64 {
         self.queued
     }
-    fn same_workchain(&self) -> bool {
-        self.now.workchain_id == self.next.workchain_id
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]

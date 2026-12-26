@@ -7,7 +7,7 @@ set -euo pipefail
 tmp=$(realpath "${1:?an empty directory for the copy}")
 test -z "$(ls -A "$tmp")"
 cd "$(dirname "$0")/.."
-inputs=(formal block/src rtos/src/validator)
+inputs=(formal block/src rtos/src/validator rtos/src/types)
 git diff --quiet HEAD -- "${inputs[@]}"
 git archive HEAD "${inputs[@]}" | tar -xf - -C "$tmp"
 export CARGO_TARGET_DIR="$tmp/target"
@@ -25,6 +25,7 @@ TYPES = "block/src/types.rs"
 PRICES = "block/src/config_params.rs"
 SHARD = "block/src/shard.rs"
 QUEUE = "rtos/src/validator/out_msg_queue.rs"
+MESSAGE = "rtos/src/types/messages.rs"
 REFUSED = "a block that is accepted has the flow of the rules"
 HONEST = "a block with the flow of the rules is not refused"
 # What is planted, the crate and the proof that must fail, on what, and where.
@@ -85,6 +86,8 @@ CONTROLS = [
      "        let x = Self::lower_bits(parent);\n        ((parent ^ child)", "        let x = Self::lower_bits(parent) << 1;\n        ((parent ^ child)"),
     ("a message at the last time counts", "queue", "one_record", "what a record counts", QUEUE,
      "        if enq.lt() > self.last_msg_lt {", "        if enq.lt() > self.last_msg_lt && enq.lt() > 1 {"),
+    ("a message counts by its place in another workchain", "queue", "one_record", "what a record counts", MESSAGE,
+     "self.cur_prefix().workchain_id == self.next_prefix().workchain_id", "true"),
     ("a record covers one of a later block", "queue", "one_record", "what a record covers", QUEUE,
      "            && self.seqno >= other.seqno\n", ""),
     ("a message for elsewhere counts", "queue", "some_record", "what a shard has processed", QUEUE,

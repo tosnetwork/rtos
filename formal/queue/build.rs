@@ -51,6 +51,12 @@ fn main() {
             "    fn already_processed(&self, enq: &MsgEnqueueStuff) -> Result<bool> {",
         ],
     );
+    let messages = read("../../rtos/src/types/messages.rs");
+    let near = pick(
+        &messages,
+        "\nimpl MsgEnqueueStuff {",
+        &["    pub fn same_workchain(&self) -> bool {"],
+    );
     let info = "\nimpl OutMsgQueueInfoStuff {";
     let some = pick(
         &queue,
@@ -109,7 +115,7 @@ fn main() {
     fs::write(to.join("message.rs"), message).unwrap();
     fs::write(to.join("walk.rs"), walk).unwrap();
     fs::write(to.join("shard.rs"), shards).unwrap();
-    fs::write(to.join("records.rs"), one + &some).unwrap();
+    fs::write(to.join("records.rs"), one + &some + &near).unwrap();
     fs::write(to.join("lists.rs"), lists).unwrap();
     fs::write(to.join("parts.rs"), parts).unwrap();
 }

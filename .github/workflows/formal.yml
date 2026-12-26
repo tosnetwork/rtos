@@ -9,6 +9,7 @@ on:
       - rtos/simplex/src/decision_rule.rs
       - rtos/simplex/src/parent_rule.rs
       - rtos/src/validator/**
+      - rtos/src/types/messages.rs
       - block/**
       - vm/**
       - executor/**
