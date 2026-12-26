@@ -153,9 +153,9 @@ was heard yet. This node creates its public overlays anew when the set of
 authorised validator keys changes, that is when the union of the previous, the
 current and the next validator set does, and the 660 seconds begin again then:
 `cache_warm` is false for that time after such a change as well as after a start,
-although the records already held stay. `incomplete` says that some members of the sets are in no list.
-The summary weighs the seats of one set; its figures are never added across
-sets. The method ignores parameters, reads memory only, and refuses rather than
+although the records of the seats that remain are kept. `incomplete` says that
+some members of the sets are in no list. The summary weighs the seats of one set;
+its figures are never added across sets. The method ignores parameters, reads memory only, and refuses rather than
 cuts: a set above the protocol ceiling or a sum that does not fit receives
 `RESOURCE_LIMIT`, a node that is not in sync `UPSTREAM_UNAVAILABLE`.
 
