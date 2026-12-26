@@ -23,6 +23,26 @@ const SENTINEL_TABLE: &str = "recovery_wal_tail";
 const SENTINEL_KEY: &[u8] = b"after-counter-merge";
 const SENTINEL_VALUE: &[u8] = b"must-survive-the-entire-wal";
 
+impl InternalDb {
+    // Inspect the fixture after the actual node refused a truncation. Running
+    // startup recovery here would change the evidence under inspection.
+    pub(crate) async fn inspect_refused_truncation(config: InternalDbConfig) -> Result<Self> {
+        assert!(std::path::Path::new(&config.db_directory).join("ton_node.restoring").is_file());
+        let db = Self::construct(
+            config,
+            false,
+            Arc::new(AtomicU8::new(0)),
+            None,
+            #[cfg(feature = "telemetry")]
+            create_engine_telemetry(),
+            create_engine_allocated(),
+        )
+        .await?;
+        assert_eq!(db.load_db_version()?, CURRENT_DB_VERSION);
+        Ok(db)
+    }
+}
+
 fn small_config() -> CellsDbConfig {
     let mut config = CellsDbConfig::default();
     config.cells_cache_size_bytes = 1 << 20;
@@ -650,6 +670,7 @@ async fn node_executable_restarts_after_cleaned_recovery_with_consistent_data() 
             "ip_address_quic": "127.0.0.1:0",
             "boot_from_zerostate": true,
             "restore_db": true,
+            "sync_by_archives": false,
             "workchain": 0,
             "cells_db_config": small_config()
         }))?,
@@ -657,8 +678,10 @@ async fn node_executable_restarts_after_cleaned_recovery_with_consistent_data() 
     fs::write(root.join("node-log.yml"),
         "appenders:\n  console:\n    kind: console\n    encoder:\n      pattern: '{m}{n}'\nroot:\n  level: info\n  appenders: [console]\n".replace("\\n", "\n"))?;
 
-    for attempt in 0..2 {
-        let log_path = root.join(format!("node-{attempt}.log"));
+    // The first invocation creates the config and exits before opening the DB.
+    // Neither of the two recovery attempts may exit before starting services.
+    for stage in ["config-init", "node-0", "node-1"] {
+        let log_path = root.join(format!("{stage}.log"));
         let log = fs::File::create(&log_path)?;
         let mut node = KillOnDrop(
             Command::new(&binary)
@@ -674,22 +697,38 @@ async fn node_executable_restarts_after_cleaned_recovery_with_consistent_data() 
                 .spawn()?,
         );
         let deadline = Instant::now() + Duration::from_secs(60);
+        if stage == "config-init" {
+            while node.0.try_wait()?.is_none() {
+                if Instant::now() >= deadline {
+                    fail!("Node config initialization timeout");
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let output = fs::read_to_string(&log_path)?;
+            assert!(node.0.wait()?.success(), "{output}");
+            assert!(output.contains("created config file"), "{output}");
+            assert!(!output.contains("Node services started."), "{output}");
+            let config: serde_json::Value =
+                serde_json::from_slice(&fs::read(root.join("config.json"))?)?;
+            assert_eq!(config["sync_by_archives"], false);
+            continue;
+        }
         loop {
             let output = fs::read_to_string(&log_path)?;
             if let Some(status) = node.0.try_wait()? {
-                fail!("Actual node exited before boot, attempt {attempt}, {status}: {output}");
+                fail!("Actual node exited before boot, {stage}, {status}: {output}");
             }
             if output.contains("Node services started.") {
                 break;
             }
             if Instant::now() >= deadline {
-                fail!("Actual node boot timeout, attempt {attempt}: {output}");
+                fail!("Actual node boot timeout, {stage}: {output}");
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         node.0.kill()?;
         assert!(!node.0.wait()?.success());
-        eprintln!("Actual node attempt {attempt}: services started, then SIGKILL");
+        eprintln!("Actual node {stage}: services started, then SIGKILL");
     }
     // No inspection opens the DB between the two node processes: the second
     // node itself must replay the WAL and handle its unclean-shutdown beacon.
