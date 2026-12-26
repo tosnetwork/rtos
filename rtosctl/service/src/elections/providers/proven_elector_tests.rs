@@ -56,6 +56,11 @@ fn proven_state(config: &[u8]) -> anyhow::Result<GetMethodState> {
     .require_proof()?)
 }
 
+/// The proven elector and masterchain state of the fixture block.
+pub(crate) fn fixture_state() -> GetMethodState {
+    proven_state(CONFIG).unwrap()
+}
+
 fn number(text: &str) -> StackEntry {
     StackEntry::Tvm_StackEntryNumber(StackEntryNumber {
         number: Number::Tvm_NumberDecimal(NumberDecimal { number: text.to_string().into() }),
@@ -220,4 +225,55 @@ fn reference_text_matches_the_lite_client_forms() {
 #[test]
 fn a_provider_needs_a_node() {
     assert!(ProvenContractProvider::new(Vec::new()).is_err());
+}
+
+/// The one-block snapshot holds what the separate reads give at that block.
+#[tokio::test]
+async fn an_elector_snapshot_equals_the_separate_reads() {
+    let provider = || FixedStateProvider::new(ELECTOR.to_string(), proven_state(CONFIG).unwrap());
+    let elector = ElectorWrapperImpl::new(Arc::new(provider()));
+    let info = elector.elections_info().await.unwrap();
+    let mut accounts = info
+        .participants
+        .iter()
+        .map(|p| <[u8; 32]>::try_from(p.pub_key.as_slice()).unwrap())
+        .collect::<Vec<_>>();
+    accounts.push([7; 32]);
+    let snapshot = elector.snapshot(&accounts).await.unwrap();
+    assert_eq!(snapshot.elections.election_id, info.election_id);
+    assert_eq!(snapshot.elections.participants.len(), info.participants.len());
+    let past = elector.past_elections().await.unwrap();
+    assert_eq!(snapshot.past_elections.len(), past.len());
+    for (ours, theirs) in snapshot.past_elections.iter().zip(&past) {
+        assert_eq!(ours.election_id, theirs.election_id);
+        assert_eq!(ours.frozen_map.len(), theirs.frozen_map.len());
+        // The accounts that take part now are the ones frozen by account.
+        assert!(info.participants.iter().any(|p| ours.frozen_map.contains_key(&p.pub_key[..])));
+    }
+    let ids = snapshot.returned.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    assert_eq!(ids, accounts);
+    for (id, credit) in &snapshot.returned {
+        assert_eq!(*credit, elector.compute_returned_stake(id).await.unwrap());
+    }
+    assert!(elector.snapshot(&[]).await.unwrap().returned.is_empty());
+
+    // The held state answers only for its own contract.
+    let other = "-1:5555555555555555555555555555555555555555555555555555555555555555";
+    let provider = provider();
+    assert!(provider.get_methods(other.to_string(), vec![]).await.is_err());
+    assert!(provider.get_method(other.to_string(), "past_elections", vec![]).await.is_err());
+    assert!(provider.balance(&MsgAddressInt::from_str(other).unwrap()).await.is_err());
+    assert!(provider.balance(&MsgAddressInt::from_str(ELECTOR).unwrap()).await.unwrap() > 0);
+}
+
+/// A provider that cannot fix the block refuses the snapshot, and one failed
+/// method fails all of it.
+#[tokio::test]
+async fn an_elector_snapshot_is_all_or_nothing() {
+    let elector = ElectorWrapperImpl::new(Arc::new(FixtureProvider(proven_state(CONFIG).unwrap())));
+    let error = elector.snapshot(&[[7; 32]]).await.err().unwrap();
+    assert!(format!("{error:#}").contains("at one block"), "{error:#}");
+    let provider = FixedStateProvider::new(ELECTOR.to_string(), proven_state(CONFIG).unwrap());
+    let calls = vec![("past_elections", vec![]), ("no_such_method", vec![])];
+    assert!(provider.get_methods(ELECTOR.to_string(), calls).await.is_err());
 }

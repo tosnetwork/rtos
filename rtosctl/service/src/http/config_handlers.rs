@@ -13,7 +13,10 @@ use super::{
 };
 use crate::{
     auth::Claims,
-    elections::providers::{DefaultElectionsProvider, ElectionsProvider},
+    elections::{
+        binding_check::BindingUse,
+        providers::{DefaultElectionsProvider, ElectionsProvider},
+    },
     runtime_config::{RuntimeConfig, TryUpdateSaveError, open_wallet},
 };
 use adnl::common::Timeouts;
@@ -21,13 +24,14 @@ use base64::Engine;
 use common::{
     TonWalletVersion,
     app_config::{
-        AdnlConfig, BindingStatus, ContractsAutomationConfig, DEFAULT_TOSCORE_MAX_NOMINATORS,
-        DEFAULT_TOSCORE_MIN_NOMINATOR_STAKE, DEFAULT_TOSCORE_MIN_VALIDATOR_STAKE, ElectionsConfig,
-        EndpointEntry, KeyConfig, LogConfig, LogOutput, LogRotation, NodeBinding, PoolConfig,
-        StakePolicy, TimeoutVariant, TonCoreDeployMode, TonCoreInitParams, TonCorePoolConfig,
-        VotingConfig, WalletConfig,
+        AdnlConfig, AppConfig, BindingStatus, ContractsAutomationConfig,
+        DEFAULT_TOSCORE_MAX_NOMINATORS, DEFAULT_TOSCORE_MIN_NOMINATOR_STAKE,
+        DEFAULT_TOSCORE_MIN_VALIDATOR_STAKE, ElectionsConfig, EndpointEntry, KeyConfig, LogConfig,
+        LogOutput, LogRotation, NodeBinding, PoolConfig, StakePolicy, TimeoutVariant,
+        TonCoreDeployMode, TonCoreInitParams, TonCorePoolConfig, VotingConfig, WalletConfig,
     },
     auth_level::Leveled,
+    time_format,
     ton_utils::{extract_max_factor, normalize_ton_address},
 };
 use contracts::{
@@ -1126,10 +1130,22 @@ pub async fn v1_contracts_automation_settings_handler(
     axum::Json(ContractsAutomationSettingsResponse { ok: true, result: config.automation.clone() })
 }
 
+/// A binding with the node, wallet and pool it names, to notice a change of any
+/// of them.
+fn binding_definition(cfg: &AppConfig, node: &str) -> serde_json::Value {
+    let binding = cfg.bindings.get(node);
+    serde_json::json!({
+        "binding": binding,
+        "node": cfg.nodes.get(node),
+        "wallet": binding.and_then(|b| cfg.wallets.get(&b.wallet)),
+        "pool": binding.and_then(|b| b.pool.as_ref()).and_then(|name| cfg.pools.get(name)),
+    })
+}
+
 fn map_try_update_save(err: TryUpdateSaveError) -> AppError {
     match err {
         TryUpdateSaveError::Rejected(msg) => AppError::bad_request(msg),
-        TryUpdateSaveError::Persist(e) => AppError::internal(e.to_string()),
+        TryUpdateSaveError::Persist(e) => AppError::save_failed(e),
     }
 }
 
@@ -1521,7 +1537,7 @@ pub async fn v1_voting_proposals_add_handler(
                 v.proposals.push(hash_hex.clone());
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -1579,7 +1595,7 @@ pub async fn v1_voting_proposals_rm_handler(
                 v.proposals.retain(|h| !h.eq_ignore_ascii_case(&hash_hex));
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -1652,7 +1668,7 @@ pub async fn v1_nodes_add_handler(
         .update_and_save(|cfg| {
             cfg.nodes.insert(name, adnl_config);
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -1693,18 +1709,18 @@ pub async fn v1_nodes_rm_handler(
     if !cfg.nodes.contains_key(&name) {
         return Err(AppError::not_found(format!("node '{name}' not found")));
     }
-    if cfg.bindings.contains_key(&name) {
-        return Err(AppError::bad_request(format!(
-            "cannot remove node '{name}': referenced by a binding"
-        )));
-    }
+    // Checked under the config lock, so that no binding is added in between.
     let target = name.clone();
     state
         .runtime_cfg
-        .update_and_save(|cfg| {
+        .try_update_and_save(|cfg| {
+            if cfg.bindings.contains_key(&target) {
+                return Err(format!("cannot remove node '{target}': referenced by a binding"));
+            }
             cfg.nodes.remove(&target);
+            Ok(())
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(map_try_update_save)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -1768,7 +1784,7 @@ pub async fn v1_wallets_add_handler(
         .update_and_save(|cfg| {
             cfg.wallets.insert(name, wallet_config);
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -1814,18 +1830,19 @@ pub async fn v1_wallets_rm_handler(
     if !cfg.wallets.contains_key(&name) {
         return Err(AppError::not_found(format!("wallet '{name}' not found")));
     }
-    if let Some((node, _)) = cfg.bindings.iter().find(|(_, b)| b.wallet == name) {
-        return Err(AppError::bad_request(format!(
-            "cannot remove wallet '{name}': referenced by binding for node '{node}'"
-        )));
-    }
     let target = name.clone();
     state
         .runtime_cfg
-        .update_and_save(|cfg| {
+        .try_update_and_save(|cfg| {
+            if let Some((node, _)) = cfg.bindings.iter().find(|(_, b)| b.wallet == target) {
+                return Err(format!(
+                    "cannot remove wallet '{target}': referenced by binding for node '{node}'"
+                ));
+            }
             cfg.wallets.remove(&target);
+            Ok(())
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(map_try_update_save)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -1892,7 +1909,7 @@ pub async fn v1_pools_add_handler(
         .update_and_save(|cfg| {
             cfg.pools.insert(name, pool_config);
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -2038,7 +2055,7 @@ pub async fn v1_pools_add_core_handler(
                 }
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -2080,20 +2097,21 @@ pub async fn v1_pools_rm_handler(
     if !cfg.pools.contains_key(&name) {
         return Err(AppError::not_found(format!("pool '{name}' not found")));
     }
-    if let Some((node, _)) =
-        cfg.bindings.iter().find(|(_, b)| b.pool.as_deref() == Some(name.as_str()))
-    {
-        return Err(AppError::bad_request(format!(
-            "cannot remove pool '{name}': referenced by binding for node '{node}'"
-        )));
-    }
     let target = name.clone();
     state
         .runtime_cfg
-        .update_and_save(|cfg| {
+        .try_update_and_save(|cfg| {
+            if let Some((node, _)) =
+                cfg.bindings.iter().find(|(_, b)| b.pool.as_ref() == Some(&target))
+            {
+                return Err(format!(
+                    "cannot remove pool '{target}': referenced by binding for node '{node}'"
+                ));
+            }
             cfg.pools.remove(&target);
+            Ok(())
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(map_try_update_save)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -2132,32 +2150,6 @@ pub async fn v1_bindings_add_handler(
 ) -> Result<axum::Json<EntityRefResponse>, AppError> {
     let req = req.0;
 
-    let cfg = state.runtime_cfg.get();
-    if cfg.bindings.contains_key(&req.node) {
-        return Err(AppError::bad_request(format!(
-            "binding for node '{}' already exists",
-            req.node
-        )));
-    }
-    if !cfg.nodes.contains_key(&req.node) {
-        return Err(AppError::bad_request(format!("node '{}' not found", req.node)));
-    }
-    if !cfg.wallets.contains_key(&req.wallet) {
-        return Err(AppError::bad_request(format!("wallet '{}' not found", req.wallet)));
-    }
-    if let Some(pool_name) = &req.pool {
-        if !cfg.pools.contains_key(pool_name) {
-            return Err(AppError::bad_request(format!("pool '{pool_name}' not found")));
-        }
-        // A pool may be bound to at most one node.
-        if let Some((other_node, _)) =
-            cfg.bindings.iter().find(|(_, b)| b.pool.as_deref() == Some(pool_name))
-        {
-            return Err(AppError::bad_request(format!(
-                "pool '{pool_name}' is already bound to node '{other_node}'"
-            )));
-        }
-    }
     let binding = NodeBinding {
         wallet: req.wallet,
         pool: req.pool,
@@ -2165,13 +2157,38 @@ pub async fn v1_bindings_add_handler(
         status: BindingStatus::default(),
     };
 
+    // Checked under the config lock: of two requests for one node, the second
+    // must not replace the binding of the first.
     let node = req.node.clone();
     state
         .runtime_cfg
-        .update_and_save(|cfg| {
+        .try_update_and_save(|cfg| {
+            if cfg.bindings.contains_key(&node) {
+                return Err(format!("binding for node '{node}' already exists"));
+            }
+            if !cfg.nodes.contains_key(&node) {
+                return Err(format!("node '{node}' not found"));
+            }
+            if !cfg.wallets.contains_key(&binding.wallet) {
+                return Err(format!("wallet '{}' not found", binding.wallet));
+            }
+            if let Some(pool_name) = &binding.pool {
+                if !cfg.pools.contains_key(pool_name) {
+                    return Err(format!("pool '{pool_name}' not found"));
+                }
+                // A pool may be bound to at most one node.
+                if let Some((other_node, _)) =
+                    cfg.bindings.iter().find(|(_, b)| b.pool.as_deref() == Some(pool_name))
+                {
+                    return Err(format!(
+                        "pool '{pool_name}' is already bound to node '{other_node}'"
+                    ));
+                }
+            }
             cfg.bindings.insert(node, binding);
+            Ok(())
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(map_try_update_save)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -2195,11 +2212,12 @@ pub async fn v1_bindings_add_handler(
     params(("node" = String, Path, description = "Bound node name")),
     responses(
         (status = 200, description = "Binding removed", body = EntityRefResponse),
-        (status = 400, description = "Binding is not idle", body = ApiErrorResponse),
+        (status = 400, description = "Binding is enabled, not idle, or in use on chain", body = ApiErrorResponse),
         (status = 401, description = "Not authenticated", body = ApiErrorResponse),
         (status = 403, description = "Insufficient permissions", body = ApiErrorResponse),
         (status = 404, description = "Binding not found", body = ApiErrorResponse),
-        (status = 500, description = "Internal error", body = ApiErrorResponse)
+        (status = 500, description = "Internal error", body = ApiErrorResponse),
+        (status = 503, description = "State on chain cannot be established", body = ApiErrorResponse)
     ),
     security(("bearerAuth" = []))
 )]
@@ -2214,6 +2232,12 @@ pub async fn v1_bindings_rm_handler(
         .bindings
         .get(&node)
         .ok_or_else(|| AppError::not_found(format!("binding for node '{node}' not found")))?;
+    if binding.enable {
+        return Err(AppError::bad_request(format!(
+            "cannot remove binding for node '{node}': it is enabled. \
+             Disable elections first and wait for stake recovery to complete."
+        )));
+    }
     if binding.status != BindingStatus::Idle {
         return Err(AppError::bad_request(format!(
             "cannot remove binding for node '{node}': status is '{}', must be 'idle'. \
@@ -2221,13 +2245,51 @@ pub async fn v1_bindings_rm_handler(
             binding.status
         )));
     }
+    // The saved status can be old, so ask the chain now.
+    match state.binding_check.binding_use(&cfg, &node).await {
+        Ok(BindingUse::Clear) => {}
+        Ok(BindingUse::Stake) => {
+            return Err(AppError::bad_request(format!(
+                "cannot remove binding for node '{node}': the elector still holds its stake. \
+                 Wait for stake recovery to complete."
+            )));
+        }
+        Ok(BindingUse::Validator) => {
+            return Err(AppError::bad_request(format!(
+                "cannot remove binding for node '{node}': it is in the current or next \
+                 validator set."
+            )));
+        }
+        Err(e) => {
+            tracing::warn!("node [{node}] binding removal check failed: {e:#}");
+            return Err(AppError::service_unavailable(format!(
+                "cannot remove binding for node '{node}': its state on chain is unknown: {e:#}"
+            )));
+        }
+    }
+    let checked = binding_definition(&cfg, &node);
+    let stakes_in_flight = state.runtime_cfg.stakes_in_flight();
     let target = node.clone();
     state
         .runtime_cfg
-        .update_and_save(|cfg| {
+        .try_update_and_save(|cfg| {
+            if stakes_in_flight.is_pending(&target, time_format::now()) {
+                return Err(format!(
+                    "cannot remove binding for node '{target}': a stake was sent and the \
+                     elector does not show it yet. Try again when it is settled, at the \
+                     latest shortly after the planned start of the term."
+                ));
+            }
+            if binding_definition(cfg, &target) != checked {
+                return Err(format!(
+                    "cannot remove binding for node '{target}': \
+                     its configuration changed during the check, try again"
+                ));
+            }
             cfg.bindings.remove(&target);
+            Ok(())
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(map_try_update_save)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -2483,7 +2545,7 @@ pub async fn v1_ton_http_api_handler(
                 cfg.ton_http_api.api_key = api_key;
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     let endpoints = state.runtime_cfg.get().ton_http_api.endpoints();
@@ -2592,7 +2654,7 @@ pub async fn v1_log_set_handler(
                 log.max_files = f;
             }
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
 
     let after = state.runtime_cfg.get().log.clone().unwrap_or_default();
     let mut changes = Vec::new();
@@ -2709,7 +2771,7 @@ pub async fn v1_elections_static_adnl_handler(
             // Rotation re-enables the static ADNL default if it was previously opted out.
             elections.static_adnl_disabled.remove(&node);
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(
@@ -2763,7 +2825,7 @@ pub async fn v1_elections_static_adnl_disable_handler(
             elections.static_adnls.remove(&node);
             elections.static_adnl_disabled.insert(node);
         })
-        .map_err(|e| AppError::internal(e.to_string()))?;
+        .map_err(AppError::save_failed)?;
     state.config_changed.notify_one();
 
     rest_audit::record_entity_mutation(

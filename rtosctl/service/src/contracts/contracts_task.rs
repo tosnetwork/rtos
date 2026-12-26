@@ -672,6 +672,9 @@ mod tests {
     struct CfgRuntime(Arc<AppConfig>);
 
     impl RuntimeConfig for CfgRuntime {
+        fn stakes_in_flight(&self) -> Arc<crate::elections::stakes_in_flight::StakesInFlight> {
+            Arc::default()
+        }
         fn get(&self) -> Arc<AppConfig> {
             self.0.clone()
         }

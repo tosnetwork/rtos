@@ -209,6 +209,9 @@ mod tests {
     }
 
     impl RuntimeConfig for NoopRuntimeConfig {
+        fn stakes_in_flight(&self) -> Arc<crate::elections::stakes_in_flight::StakesInFlight> {
+            Arc::default()
+        }
         fn get(&self) -> Arc<AppConfig> {
             self.app_config.clone()
         }
