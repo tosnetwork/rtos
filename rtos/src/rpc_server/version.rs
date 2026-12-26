@@ -5,6 +5,10 @@ use rtos_block::Result;
 use serde::Serialize;
 use serde_json::Value;
 
+/// The set of operator methods served: 2 stands for both `getBlockProduction`
+/// and `getValidatorNodeInfos`. A server without one of them states none.
+const RPC_API: u32 = 2;
+
 #[derive(Serialize)]
 struct Version<'a> {
     client: &'static str,
@@ -26,7 +30,7 @@ fn valid_date(date: &str) -> bool {
         })
 }
 
-fn render(commit: Option<&str>, commit_date: Option<&str>, has_production: bool) -> Result<String> {
+fn render(commit: Option<&str>, commit_date: Option<&str>, serves_all: bool) -> Result<String> {
     let commit = commit.filter(|commit| {
         commit.len() == 40
             && commit.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -35,7 +39,7 @@ fn render(commit: Option<&str>, commit_date: Option<&str>, has_production: bool)
         client: "rtos",
         commit,
         commit_date: commit_date.filter(|date| valid_date(date)),
-        rpc_api: has_production.then_some(1),
+        rpc_api: serves_all.then_some(RPC_API),
         role: "node",
     })?)
 }
@@ -44,7 +48,7 @@ pub(super) async fn get(_params: Value, ctx: Ctx) -> Result<String> {
     render(
         option_env!("BUILD_GIT_COMMIT"),
         option_env!("BUILD_GIT_DATE"),
-        ctx.block_production_served,
+        ctx.block_production_served && ctx.node_infos_served,
     )
 }
 
@@ -58,7 +62,7 @@ mod tests {
         let date = "2026-01-02 03:04:05 +0800";
         assert_eq!(
             render(Some(commit), Some(date), true)?,
-            r#"{"client":"rtos","commit":"0123456789abcdef0123456789abcdef01234567","commit_date":"2026-01-02 03:04:05 +0800","rpc_api":1,"role":"node"}"#,
+            r#"{"client":"rtos","commit":"0123456789abcdef0123456789abcdef01234567","commit_date":"2026-01-02 03:04:05 +0800","rpc_api":2,"role":"node"}"#,
         );
         assert_eq!(
             render(Some("UNKNOWN"), Some("2026-01-02T03:04:05Z"), false)?,

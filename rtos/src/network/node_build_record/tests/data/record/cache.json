@@ -1,0 +1,1078 @@
+{
+  "capacity": 63,
+  "scenarios": [
+    {
+      "name": "next-set-shares-a-transport-key",
+      "note": "key 1 serves validator 1 in the current set and validator 2 in the next set; each record belongs to the seat its validator_id names and to no other",
+      "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "steps": [
+        {
+          "op": "set_members",
+          "note": "both sets are known",
+          "current": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "10"},
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "5"}
+          ],
+          "next": [
+            {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "7"},
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "5"}
+          ],
+          "previous": [],
+          "seats": 3,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 0
+        },
+        {
+          "op": "offer",
+          "note": "the record of validator 1, sent with key 1",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761602,
+          "verdict": "accept"
+        },
+        {
+          "op": "seats",
+          "note": "the current seat of key 1 has it",
+          "set": "current",
+          "now": 1798761610,
+          "seats": [
+            {
+              "validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "10",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 16, "received_at": 1798761602}
+            },
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "5", "state": "none", "record": null}
+          ],
+          "summary": {
+            "total": {"seats": 2, "weight": "15"},
+            "none": {"seats": 1, "weight": "5"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [
+              {"supported_version": 16, "seats": 1, "weight": "10"}
+            ],
+            "by_build": [
+              {"client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "seats": 1, "weight": "10"}
+            ]
+          }
+        },
+        {
+          "op": "seats",
+          "note": "the next seat of key 1 does not",
+          "set": "next",
+          "now": 1798761610,
+          "seats": [
+            {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "7", "state": "none", "record": null},
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "5", "state": "none", "record": null}
+          ],
+          "summary": {
+            "total": {"seats": 2, "weight": "12"},
+            "none": {"seats": 2, "weight": "12"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [],
+            "by_build": []
+          }
+        },
+        {
+          "op": "offer",
+          "note": "the record of validator 2, sent with the same key and the same issued_at",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b0200000022232425262728292a2b2c2d2e2f30313233343500000000000000000000000011000000",
+          "now": 1798761603,
+          "verdict": "accept"
+        },
+        {
+          "op": "seats",
+          "note": "each seat keeps its own record",
+          "set": "current",
+          "now": 1798761610,
+          "seats": [
+            {
+              "validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "10",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 16, "received_at": 1798761602}
+            },
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "5", "state": "none", "record": null}
+          ],
+          "summary": {
+            "total": {"seats": 2, "weight": "15"},
+            "none": {"seats": 1, "weight": "5"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [
+              {"supported_version": 16, "seats": 1, "weight": "10"}
+            ],
+            "by_build": [
+              {"client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "seats": 1, "weight": "10"}
+            ]
+          }
+        },
+        {
+          "op": "seats",
+          "note": "the next seat now has the record of validator 2",
+          "set": "next",
+          "now": 1798761610,
+          "seats": [
+            {
+              "validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "7",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 2, "commit": "22232425262728292a2b2c2d2e2f303132333435", "supported_version": 17, "received_at": 1798761603}
+            },
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "5", "state": "none", "record": null}
+          ],
+          "summary": {
+            "total": {"seats": 2, "weight": "12"},
+            "none": {"seats": 1, "weight": "5"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [
+              {"supported_version": 17, "seats": 1, "weight": "7"}
+            ],
+            "by_build": [
+              {"client": 2, "commit": "22232425262728292a2b2c2d2e2f303132333435", "seats": 1, "weight": "7"}
+            ]
+          }
+        },
+        {
+          "op": "offer",
+          "note": "key 1 cannot speak for validator 3, a member on another key",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f85ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761605,
+          "verdict": "unknown_member_pair"
+        },
+        {
+          "op": "offer",
+          "note": "key 3 cannot speak for validator 1",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f85ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761605,
+          "verdict": "unknown_member_pair"
+        }
+      ]
+    },
+    {
+      "name": "handover-and-late-record",
+      "note": "validator 1 hands key 1 over to validator 2 at a key block; a late record of validator 1 returns to the previous seat and never to the current one",
+      "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "steps": [
+        {
+          "op": "set_members",
+          "note": "validator 1 is current, validator 2 is next, on the same key",
+          "current": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "10"}
+          ],
+          "next": [
+            {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "10"}
+          ],
+          "previous": [],
+          "seats": 2,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 0
+        },
+        {
+          "op": "offer",
+          "note": "validator 1 reports",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761601,
+          "verdict": "accept"
+        },
+        {
+          "op": "offer",
+          "note": "validator 2 reports",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fd8ee366b0100000022232425262728292a2b2c2d2e2f30313233343500000000000000000000000011000000",
+          "now": 1798762201,
+          "verdict": "accept"
+        },
+        {
+          "op": "set_members",
+          "note": "the key block: validator 1 becomes previous, validator 2 current, the next set is not decided",
+          "current": [
+            {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "10"}
+          ],
+          "next": null,
+          "previous": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "10"}
+          ],
+          "seats": 2,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 2
+        },
+        {
+          "op": "seats",
+          "note": "the current seat holds the record of validator 2",
+          "set": "current",
+          "now": 1798762210,
+          "seats": [
+            {
+              "validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "10",
+              "state": "fresh",
+              "record": {"issued_at": 1798762200, "client": 1, "commit": "22232425262728292a2b2c2d2e2f303132333435", "supported_version": 17, "received_at": 1798762201}
+            }
+          ],
+          "summary": {
+            "total": {"seats": 1, "weight": "10"},
+            "none": {"seats": 0, "weight": "0"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [
+              {"supported_version": 17, "seats": 1, "weight": "10"}
+            ],
+            "by_build": [
+              {"client": 1, "commit": "22232425262728292a2b2c2d2e2f303132333435", "seats": 1, "weight": "10"}
+            ]
+          }
+        },
+        {"op": "seats", "note": "an undecided next set is absent, not empty", "set": "next", "now": 1798762210, "seats": null, "summary": null},
+        {
+          "op": "offer",
+          "note": "a record validator 1 issued before the key block arrives late",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fceee366b01000000333435363738393a3b3c3d3e3f4041424344454600000000000000000000000012000000",
+          "now": 1798762240,
+          "verdict": "accept"
+        },
+        {
+          "op": "seats",
+          "note": "the current seat is untouched by it",
+          "set": "current",
+          "now": 1798762240,
+          "seats": [
+            {
+              "validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "10",
+              "state": "fresh",
+              "record": {"issued_at": 1798762200, "client": 1, "commit": "22232425262728292a2b2c2d2e2f303132333435", "supported_version": 17, "received_at": 1798762201}
+            }
+          ],
+          "summary": {
+            "total": {"seats": 1, "weight": "10"},
+            "none": {"seats": 0, "weight": "0"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [
+              {"supported_version": 17, "seats": 1, "weight": "10"}
+            ],
+            "by_build": [
+              {"client": 1, "commit": "22232425262728292a2b2c2d2e2f303132333435", "seats": 1, "weight": "10"}
+            ]
+          }
+        },
+        {
+          "op": "offer",
+          "note": "an older record of validator 2 arrives late",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fd7ee366b010000004445464748494a4b4c4d4e4f50515253545556570000000000000000000000000f000000",
+          "now": 1798762241,
+          "verdict": "not_newer"
+        },
+        {
+          "op": "set_members",
+          "note": "the following key block: validator 1 is in no set any more",
+          "current": [
+            {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "10"}
+          ],
+          "next": null,
+          "previous": [
+            {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "10"}
+          ],
+          "seats": 2,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 1
+        },
+        {
+          "op": "offer",
+          "note": "a record of validator 1 is no longer a member's",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f30f1366b01000000333435363738393a3b3c3d3e3f4041424344454600000000000000000000000012000000",
+          "now": 1798762800,
+          "verdict": "unknown_member_pair"
+        },
+        {
+          "op": "set_members",
+          "note": "validator 1 is elected again; its earlier record is gone",
+          "current": [
+            {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "10"}
+          ],
+          "next": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "10"}
+          ],
+          "previous": [
+            {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "10"}
+          ],
+          "seats": 3,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 1
+        },
+        {
+          "op": "seats",
+          "note": "the returning seat starts without a record",
+          "set": "next",
+          "now": 1798762810,
+          "seats": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "10", "state": "none", "record": null}
+          ],
+          "summary": {
+            "total": {"seats": 1, "weight": "10"},
+            "none": {"seats": 1, "weight": "10"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [],
+            "by_build": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "cold-start",
+      "note": "a cache that has just started knows nothing and says so",
+      "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "steps": [
+        {
+          "op": "seats",
+          "note": "no set has been given yet",
+          "set": "current",
+          "now": 1798761600,
+          "seats": [],
+          "summary": {
+            "total": {"seats": 0, "weight": "0"},
+            "none": {"seats": 0, "weight": "0"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [],
+            "by_build": []
+          }
+        },
+        {"op": "seats", "note": "nor a next set", "set": "next", "now": 1798761600, "seats": null, "summary": null},
+        {
+          "op": "offer",
+          "note": "without sets nobody is a member",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761600,
+          "verdict": "unknown_member_pair"
+        },
+        {
+          "op": "set_members",
+          "note": "the sets arrive",
+          "current": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "3"},
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "4"}
+          ],
+          "next": null,
+          "previous": [],
+          "seats": 2,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 0
+        },
+        {
+          "op": "seats",
+          "note": "every seat is none and no version or build is listed",
+          "set": "current",
+          "now": 1798761600,
+          "seats": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "3", "state": "none", "record": null},
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "4", "state": "none", "record": null}
+          ],
+          "summary": {
+            "total": {"seats": 2, "weight": "7"},
+            "none": {"seats": 2, "weight": "7"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [],
+            "by_build": []
+          }
+        },
+        {
+          "op": "offer",
+          "note": "the first record to arrive is not the sender's latest; nothing is held, so it is accepted",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f76ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761601,
+          "verdict": "accept"
+        },
+        {
+          "op": "offer",
+          "note": "the sender's later record arrives next and replaces it",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f7bec366b0100000022232425262728292a2b2c2d2e2f30313233343500000000000000000000000011000000",
+          "now": 1798761602,
+          "verdict": "accept"
+        },
+        {
+          "op": "offer",
+          "note": "the earlier record arrives again",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f76ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761603,
+          "verdict": "not_newer"
+        },
+        {
+          "op": "seats",
+          "note": "the seat shows the later record",
+          "set": "current",
+          "now": 1798761603,
+          "seats": [
+            {
+              "validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "3",
+              "state": "fresh",
+              "record": {"issued_at": 1798761595, "client": 1, "commit": "22232425262728292a2b2c2d2e2f303132333435", "supported_version": 17, "received_at": 1798761602}
+            },
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "4", "state": "none", "record": null}
+          ],
+          "summary": {
+            "total": {"seats": 2, "weight": "7"},
+            "none": {"seats": 1, "weight": "4"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [
+              {"supported_version": 17, "seats": 1, "weight": "3"}
+            ],
+            "by_build": [
+              {"client": 1, "commit": "22232425262728292a2b2c2d2e2f303132333435", "seats": 1, "weight": "3"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "same-pair-continues",
+      "note": "a validator that keeps its seat and its key across sets keeps its record",
+      "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "steps": [
+        {
+          "op": "set_members",
+          "note": "validator 1 is current",
+          "current": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "6"}
+          ],
+          "next": null,
+          "previous": [],
+          "seats": 1,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 0
+        },
+        {
+          "op": "offer",
+          "note": "it reports",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761600,
+          "verdict": "accept"
+        },
+        {
+          "op": "set_members",
+          "note": "it is elected again with another weight: previous, current and next all list the pair",
+          "current": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "6"}
+          ],
+          "next": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "9"}
+          ],
+          "previous": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "6"}
+          ],
+          "seats": 1,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 1
+        },
+        {
+          "op": "seats",
+          "note": "the next seat shows the same record under the next set's weight",
+          "set": "next",
+          "now": 1798761700,
+          "seats": [
+            {
+              "validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "9",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 16, "received_at": 1798761600}
+            }
+          ],
+          "summary": {
+            "total": {"seats": 1, "weight": "9"},
+            "none": {"seats": 0, "weight": "0"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [
+              {"supported_version": 16, "seats": 1, "weight": "9"}
+            ],
+            "by_build": [
+              {"client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "seats": 1, "weight": "9"}
+            ]
+          }
+        },
+        {
+          "op": "offer",
+          "note": "the same record again",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761630,
+          "verdict": "not_newer"
+        },
+        {
+          "op": "offer",
+          "note": "its next record",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fd8ee366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798762200,
+          "verdict": "accept"
+        },
+        {
+          "op": "set_members",
+          "note": "the key block",
+          "current": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "9"}
+          ],
+          "next": null,
+          "previous": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "6"}
+          ],
+          "seats": 1,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 1
+        },
+        {
+          "op": "seats",
+          "note": "the record went with the seat",
+          "set": "current",
+          "now": 1798762300,
+          "seats": [
+            {
+              "validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "9",
+              "state": "fresh",
+              "record": {"issued_at": 1798762200, "client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 16, "received_at": 1798762200}
+            }
+          ],
+          "summary": {
+            "total": {"seats": 1, "weight": "9"},
+            "none": {"seats": 0, "weight": "0"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [
+              {"supported_version": 16, "seats": 1, "weight": "9"}
+            ],
+            "by_build": [
+              {"client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "seats": 1, "weight": "9"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "fresh-until-1800-stale-from-1801",
+      "note": "a record is fresh up to and including issued_at + 1800 and stale from issued_at + 1801",
+      "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "steps": [
+        {
+          "op": "set_members",
+          "note": "one seat",
+          "current": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "8"}
+          ],
+          "next": null,
+          "previous": [],
+          "seats": 1,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 0
+        },
+        {
+          "op": "offer",
+          "note": "the record is received 40 seconds after it was issued",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b020000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761640,
+          "verdict": "accept"
+        },
+        {
+          "op": "seats",
+          "note": "read by a clock behind issued_at",
+          "set": "current",
+          "now": 1798761570,
+          "seats": [
+            {
+              "validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "8",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 2, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 16, "received_at": 1798761640}
+            }
+          ],
+          "summary": {
+            "total": {"seats": 1, "weight": "8"},
+            "none": {"seats": 0, "weight": "0"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [
+              {"supported_version": 16, "seats": 1, "weight": "8"}
+            ],
+            "by_build": [
+              {"client": 2, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "seats": 1, "weight": "8"}
+            ]
+          }
+        },
+        {
+          "op": "seats",
+          "note": "at issued_at + 1800",
+          "set": "current",
+          "now": 1798763400,
+          "seats": [
+            {
+              "validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "8",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 2, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 16, "received_at": 1798761640}
+            }
+          ],
+          "summary": {
+            "total": {"seats": 1, "weight": "8"},
+            "none": {"seats": 0, "weight": "0"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [
+              {"supported_version": 16, "seats": 1, "weight": "8"}
+            ],
+            "by_build": [
+              {"client": 2, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "seats": 1, "weight": "8"}
+            ]
+          }
+        },
+        {
+          "op": "seats",
+          "note": "at issued_at + 1801: counted as stale, under no version and no build",
+          "set": "current",
+          "now": 1798763401,
+          "seats": [
+            {
+              "validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "8",
+              "state": "stale",
+              "record": {"issued_at": 1798761600, "client": 2, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 16, "received_at": 1798761640}
+            }
+          ],
+          "summary": {
+            "total": {"seats": 1, "weight": "8"},
+            "none": {"seats": 0, "weight": "0"},
+            "stale": {"seats": 1, "weight": "8"},
+            "by_supported_version": [],
+            "by_build": []
+          }
+        },
+        {
+          "op": "seats",
+          "note": "at received_at + 1800, which is not what counts",
+          "set": "current",
+          "now": 1798763440,
+          "seats": [
+            {
+              "validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "8",
+              "state": "stale",
+              "record": {"issued_at": 1798761600, "client": 2, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 16, "received_at": 1798761640}
+            }
+          ],
+          "summary": {
+            "total": {"seats": 1, "weight": "8"},
+            "none": {"seats": 0, "weight": "0"},
+            "stale": {"seats": 1, "weight": "8"},
+            "by_supported_version": [],
+            "by_build": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "summary-buckets",
+      "note": "five seats of weights 4, 1, 1, 1, 1: seats and weight are counted side by side, and a seat that is stale or none adds to no version and to no build",
+      "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "steps": [
+        {
+          "op": "set_members",
+          "note": "five current seats",
+          "current": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "4"},
+            {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+          ],
+          "next": null,
+          "previous": [],
+          "seats": 5,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 0
+        },
+        {
+          "op": "offer",
+          "note": "seat 1: version 17, first build",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000011000000",
+          "now": 1798761600,
+          "verdict": "accept"
+        },
+        {
+          "op": "offer",
+          "note": "seat 2: version 17, second build",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b0100000022232425262728292a2b2c2d2e2f30313233343500000000000000000000000011000000",
+          "now": 1798761600,
+          "verdict": "accept"
+        },
+        {
+          "op": "offer",
+          "note": "seat 3: version 16, a build that does not know its commit",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b02000000000000000000000000000000000000000000000000000000000000000000000010000000",
+          "now": 1798761600,
+          "verdict": "accept"
+        },
+        {
+          "op": "offer",
+          "note": "seat 4: the first build, issued 1800 seconds earlier",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f78e5366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000011000000",
+          "now": 1798759800,
+          "verdict": "accept"
+        },
+        {
+          "op": "seats",
+          "note": "at the last second seat 4 is fresh",
+          "set": "current",
+          "now": 1798761600,
+          "seats": [
+            {
+              "validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "4",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 17, "received_at": 1798761600}
+            },
+            {
+              "validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "1",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 1, "commit": "22232425262728292a2b2c2d2e2f303132333435", "supported_version": 17, "received_at": 1798761600}
+            },
+            {
+              "validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "1",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 2, "commit": "0000000000000000000000000000000000000000", "supported_version": 16, "received_at": 1798761600}
+            },
+            {
+              "validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "1",
+              "state": "fresh",
+              "record": {"issued_at": 1798759800, "client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 17, "received_at": 1798759800}
+            },
+            {"validator_id": "a00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1", "state": "none", "record": null}
+          ],
+          "summary": {
+            "total": {"seats": 5, "weight": "8"},
+            "none": {"seats": 1, "weight": "1"},
+            "stale": {"seats": 0, "weight": "0"},
+            "by_supported_version": [
+              {"supported_version": 16, "seats": 1, "weight": "1"},
+              {"supported_version": 17, "seats": 3, "weight": "6"}
+            ],
+            "by_build": [
+              {"client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "seats": 2, "weight": "5"},
+              {"client": 1, "commit": "22232425262728292a2b2c2d2e2f303132333435", "seats": 1, "weight": "1"},
+              {"client": 2, "commit": "0000000000000000000000000000000000000000", "seats": 1, "weight": "1"}
+            ]
+          }
+        },
+        {
+          "op": "seats",
+          "note": "one second later seat 4 is stale",
+          "set": "current",
+          "now": 1798761601,
+          "seats": [
+            {
+              "validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "4",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 17, "received_at": 1798761600}
+            },
+            {
+              "validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "1",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 1, "commit": "22232425262728292a2b2c2d2e2f303132333435", "supported_version": 17, "received_at": 1798761600}
+            },
+            {
+              "validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "1",
+              "state": "fresh",
+              "record": {"issued_at": 1798761600, "client": 2, "commit": "0000000000000000000000000000000000000000", "supported_version": 16, "received_at": 1798761600}
+            },
+            {
+              "validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+              "weight": "1",
+              "state": "stale",
+              "record": {"issued_at": 1798759800, "client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "supported_version": 17, "received_at": 1798759800}
+            },
+            {"validator_id": "a00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1", "state": "none", "record": null}
+          ],
+          "summary": {
+            "total": {"seats": 5, "weight": "8"},
+            "none": {"seats": 1, "weight": "1"},
+            "stale": {"seats": 1, "weight": "1"},
+            "by_supported_version": [
+              {"supported_version": 16, "seats": 1, "weight": "1"},
+              {"supported_version": 17, "seats": 2, "weight": "5"}
+            ],
+            "by_build": [
+              {"client": 1, "commit": "1112131415161718191a1b1c1d1e1f2021222324", "seats": 1, "weight": "4"},
+              {"client": 1, "commit": "22232425262728292a2b2c2d2e2f303132333435", "seats": 1, "weight": "1"},
+              {"client": 2, "commit": "0000000000000000000000000000000000000000", "seats": 1, "weight": "1"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "one-seat-too-many",
+      "note": "64 different pairs for 63 seats: the sets are admitted in the order current, next, previous, the last previous member is left out, and its record is refused",
+      "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "steps": [
+        {
+          "op": "set_members",
+          "note": "the three sets",
+          "current": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+          ],
+          "next": [
+            {"validator_id": "a01f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+          ],
+          "previous": [
+            {"validator_id": "a03d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a05002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c05002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a05102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c05102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a05202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c05202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+          ],
+          "seats": 63,
+          "left_out": 1,
+          "incomplete": true,
+          "records": 0
+        },
+        {
+          "op": "offer",
+          "note": "the first previous member is a seat",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c03d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa03d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761600,
+          "verdict": "accept"
+        },
+        {
+          "op": "offer",
+          "note": "the 21st previous member is the last seat",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c05102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa05102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761600,
+          "verdict": "accept"
+        },
+        {
+          "op": "offer",
+          "note": "the 22nd previous member was left out",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c05202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa05202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761600,
+          "verdict": "unknown_member_pair"
+        },
+        {
+          "op": "offer",
+          "note": "the last next member is a seat",
+          "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+          "sender": "c03302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+          "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa03302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+          "now": 1798761600,
+          "verdict": "accept"
+        },
+        {
+          "op": "set_members",
+          "note": "one member fewer: everything fits and nothing held is lost",
+          "current": [
+            {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a00f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a01502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+          ],
+          "next": [
+            {"validator_id": "a01f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c01f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a02f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c02f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+          ],
+          "previous": [
+            {"validator_id": "a03d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a03f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c03f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04602030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04702030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04802030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04a02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04b02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04c02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04d02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04e02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a04f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c04f02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a05002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c05002030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+            {"validator_id": "a05102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c05102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+          ],
+          "seats": 63,
+          "left_out": 0,
+          "incomplete": false,
+          "records": 3
+        }
+      ]
+    }
+  ]
+}
