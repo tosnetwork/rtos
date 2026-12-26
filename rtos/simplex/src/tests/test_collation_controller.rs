@@ -2956,6 +2956,54 @@ fn a_retry_starts_the_slot_again() {
     );
 }
 
+/// Empty candidates took slots 5 and 6, then the collation fails without recent
+/// finality and is retried, and the retry finds that the policy asks for an empty
+/// candidate. It belongs behind the other two, not into slot 5 again.
+#[test]
+fn a_policy_empty_after_fillers_takes_the_next_free_slot() {
+    let mut run =
+        PacingRun::new(true, vec![(0, Collator::BlockAfter(100)), (5, Collator::ErrorAfter(1200))]);
+    run.run_until(200);
+    // Consensus stays at slot 5, so the retry is not dropped as passed.
+    run.progress_after = None;
+    run.run_until(1250);
+    assert_eq!(run.candidates, vec![(4, 100, BLOCK), (5, 800, EMPTY), (6, 1200, EMPTY)]);
+    let last_filler = run.ctrl.local_chain_head().unwrap().parent_info.clone();
+    let filled = run.ctrl.resolve_parent_block_id(&last_filler, &run.backend).unwrap();
+
+    run.ctrl.last_consensus_finalized_at = None;
+    run.backend.last_mc_finalized_seqno = Some(0);
+    run.run_until(3000);
+    assert_eq!(
+        run.candidates,
+        vec![(4, 100, BLOCK), (5, 800, EMPTY), (6, 1200, EMPTY), (7, 1400, EMPTY)]
+    );
+    // All three name the block of slot 4.
+    let head = run.ctrl.local_chain_head().unwrap().parent_info.clone();
+    assert_eq!(head.slot, SlotIndex::new(7));
+    assert_eq!(run.ctrl.resolve_parent_block_id(&head, &run.backend), Some(filled));
+}
+
+/// Before a restart this node made candidates for slots 4 and 6, but not for 5.
+/// Consensus is at slot 5: it gets its block, and slot 6 is not collated again.
+#[test]
+fn a_slot_with_a_candidate_from_before_a_restart_is_not_collated_again() {
+    let mut run = PacingRun::new(true, vec![(0, Collator::BlockAfter(100))]);
+    run.backend.generated = vec![SlotIndex::new(4), SlotIndex::new(6)];
+    run.move_cursor(5);
+    run.backend.available_parents.insert(SlotIndex::new(5), make_parent_info(3, 0xC1));
+    run.progress_after = None;
+    run.run_until(1000);
+    assert_eq!(run.candidates, vec![(5, 100, BLOCK)]);
+    assert_eq!(run.requests, vec![(5, 0)]);
+
+    // Consensus passes slot 6 with the old candidate or a skip; slot 7 follows.
+    run.move_cursor(7);
+    run.run_until(3000);
+    assert_eq!(run.requests.iter().map(|r| r.0).collect::<Vec<_>>(), vec![5, 7]);
+    assert_eq!(run.candidates.iter().map(|c| c.0).collect::<Vec<_>>(), vec![5, 7]);
+}
+
 /// The other nodes skip a slot whose block still waits here. The slot keeps its
 /// candidate, as in C++, and the later slots keep their times.
 #[test]
