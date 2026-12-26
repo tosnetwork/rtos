@@ -160,7 +160,8 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     # Upstream uses the ton-large runner group for this workload. Budget the
-    # standard hosted runner without removing any tests from make test.
+    # standard hosted runner. All of make test runs; the load test of the message
+    # pool at its full size needs more memory and is run by hand.
     env:
       CARGO_BUILD_JOBS: "2"
       RUST_TEST_THREADS: "1"
@@ -206,7 +207,8 @@ jobs:
       - name: Reserve swap for memory-intensive tests
         run: |
           set -euo pipefail
-          # The full-size message pool test alone needs about 21 GiB RSS.
+          # A margin: in a measured run no test used swap but the load test of the
+          # message pool at its full size, which is now run by hand.
           # Keep 20 GiB of disk headroom after allocating 32 GiB of swap.
           task_swap_file=/rtos-ci.swap
           test ! -e "$task_swap_file"

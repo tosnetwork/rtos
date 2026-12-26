@@ -90,11 +90,11 @@ modules. Both expected assertions must fail. A compilation error fails the job.
   the source of these phases. Nor are covered: signatures, the virtual machine, storage and
   networking.
 
-### The money of a block
+### The money of a block and messages between shards
 
-A small crate takes text of the validator and of the cells, unchanged, and holds it to rules that the reference
-repository proves things of, `rules/block.rs`. Its `build.rs` names every
-function; one that is missing or not unique fails the build. There run `cargo kani`.
+Two small crates take text of the validator and of the cells, unchanged, and hold it to rules that the reference
+repository proves things of: `rules/block.rs` and `rules/queue.rs`. Their `build.rs` names every
+function; one that is missing or not unique fails the build. In each directory run `cargo kani`.
 
 - `block/`: what each kind of message counts, what part of a fee is burned, and that a block of the masterchain or
   of a shard is accepted exactly if its declared flow is the one of the rules and holds no entry of nothing. The
@@ -105,9 +105,19 @@ function; one that is missing or not unique fails the build. There run `cargo ka
   The transaction fees, the old debt to the validators and what is to be minted are taken without an entry of nothing; the node
   checked the first two before.
   Amounts are below 2^116, and messages are of version 12 and later. The two records of discarded messages, which the node
-  refuses, are not run, and that a value holds no entry of nothing is asked by a model of that test.
+  refuses, are not run, and that a value holds no entry of nothing is asked by a model of that test. Two values are the
+  same if they have the same amounts; the node compares the cells of the other currencies.
+- `queue/`: which addresses a shard has, what the records of processed messages count and cover, how records are left
+  out and updated, what becomes of a record when a shard is split or two are merged, what is asked of each message in the
+  queue of a neighbour, and that the walk over the queues accepts a block exactly if it brought each message that the merger
+  gives out and that newly counts, and no other. For up to three records and three messages. The merger is a model: that it
+  gives out every message of each neighbour that is not disabled, that it does so in order, and that no two messages have one time and one hash
+  is taken over. When the last known block of a shard ended is any time, one for the shard of one place and one for all others:
+  how the node looks it up is not covered. Which records of a block count as imports is the text of the node, for the two kinds that do. The lists of records are
+  proved over any relation of covering in which a record covers itself and all that is covered by one that it covers;
+  that the rule for one record is such a relation is a theorem of the reference repository.
 
-From a clean commit `formal/check-state-controls.sh` with an empty directory plants twenty-two errors one at a time; each must fail
+From a clean commit `formal/check-state-controls.sh` with an empty directory plants forty-eight errors one at a time; each must fail
 the named proof on the named assertion.
 
 ### Dispatch of a single internal send
