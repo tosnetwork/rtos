@@ -20,7 +20,7 @@ use crate::{
     archives::{
         archive_slice::ArchiveSlice,
         db_provider::{ArchiveDbProvider, SingleDbProvider},
-        package::DamagedPackage,
+        package::UnusablePackage,
         package_entry_meta_db::PackageEntryInfo,
         package_id::{PackageId, PackageType},
         package_index_db::{PackageIndexDb, PackageIndexEntry},
@@ -352,7 +352,7 @@ impl FileMap {
                     }
                     // Without a slice whose package is damaged, the next blocks
                     // could be written over what is left of it.
-                    if protected || (e.is::<DamagedPackage>() && !unneeded) {
+                    if protected || (e.is::<UnusablePackage>() && !unneeded) {
                         return Err(e);
                     }
                     log::warn!(target: TARGET, "Can't read archive slice {key}: {e}");

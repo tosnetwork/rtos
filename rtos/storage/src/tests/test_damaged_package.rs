@@ -8,8 +8,17 @@ const SLICE: u32 = ARCHIVE_SLICE_SIZE;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Damage {
     Header,
+    /// A copy that ends early, at a place where the header is intact.
+    Half,
+    Cut,
+    Empty,
     NoAccess,
+    ReadOnly,
 }
+
+const DAMAGED: [Damage; 4] = [Damage::Header, Damage::Half, Damage::Cut, Damage::Empty];
+const ALL: [Damage; 6] =
+    [Damage::Header, Damage::Half, Damage::Cut, Damage::Empty, Damage::NoAccess, Damage::ReadOnly];
 
 /// Returns false if the damage has no effect: root can open any file.
 fn damage(path: &Path, kind: Damage) -> bool {
@@ -24,7 +33,30 @@ fn damage(path: &Path, kind: Damage) -> bool {
             set_mode(path, 0);
             std::fs::File::open(path).is_err()
         }
+        Damage::ReadOnly => {
+            set_mode(path, 0o444);
+            std::fs::OpenOptions::new().write(true).open(path).is_err()
+        }
+        Damage::Half | Damage::Cut | Damage::Empty => {
+            let bytes = std::fs::read(path).unwrap();
+            let left = match kind {
+                Damage::Half => bytes.len() / 2,
+                Damage::Cut => 3,
+                _ => 0,
+            };
+            std::fs::write(path, &bytes[..left]).unwrap();
+            true
+        }
     }
+}
+
+/// The message names the file. It calls for a copy only if the content is bad.
+fn assert_names(message: &str, path: &Path, kind: Damage) {
+    assert!(message.contains(&path.display().to_string()), "{kind:?}: {message}");
+    assert!(message.contains("committed bytes"), "{kind:?}: {message}");
+    let damaged = DAMAGED.contains(&kind);
+    assert_eq!(message.contains("Put back an intact copy"), damaged, "{kind:?}: {message}");
+    assert_eq!(message.contains("Fix the cause"), !damaged, "{kind:?}: {message}");
 }
 
 fn set_mode(path: &Path, mode: u32) {
@@ -64,7 +96,7 @@ async fn every_start_refuses_a_damaged_package_and_keeps_it() -> Result<()> {
         (1, &[1, 301, SLICE + 1][..], 0),
         (1, &[1, 301, SLICE + 1][..], SLICE / 2),
     ];
-    for kind in [Damage::Header, Damage::NoAccess] {
+    for kind in ALL {
         for (damaged, seqnos, cutoff) in cases {
             let dir = tempfile::tempdir()?;
             let root = dir.path();
@@ -80,9 +112,7 @@ async fn every_start_refuses_a_damaged_package_and_keeps_it() -> Result<()> {
             for start in 1..=2 {
                 let message = refusal(root, cutoff).await;
                 assert_eq!(content(&path), left, "{kind:?}, start {start}: {message}");
-                let name = path.display().to_string();
-                assert!(message.contains(&name), "{kind:?}, start {start}: {message}");
-                assert!(message.contains("committed"), "{kind:?}, start {start}: {message}");
+                assert_names(&message, &path, kind);
             }
             restore(&path, &original);
             let (manager, _db) = open(root, cutoff).await?;
@@ -97,7 +127,8 @@ async fn every_start_refuses_a_damaged_package_and_keeps_it() -> Result<()> {
 /// A finalized slice has no writer, but the same rule.
 #[tokio::test]
 async fn finalized_slice_keeps_a_damaged_package() -> Result<()> {
-    for kind in [Damage::Header, Damage::NoAccess] {
+    // A finalized package is only read, so it may be read-only.
+    for kind in ALL.into_iter().filter(|kind| *kind != Damage::ReadOnly) {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let (manager, db) = open(root, 0).await?;
@@ -113,7 +144,7 @@ async fn finalized_slice_keeps_a_damaged_package() -> Result<()> {
         let left = content(&path);
         for _ in 0..2 {
             let message = refusal(root, SLICE / 2).await;
-            assert!(message.contains(&path.display().to_string()), "{message}");
+            assert_names(&message, &path, kind);
             assert_eq!(content(&path), left);
             assert!(pack(root, 301).exists(), "a file of a live slice was deleted");
         }
@@ -130,7 +161,7 @@ async fn finalized_slice_keeps_a_damaged_package() -> Result<()> {
 /// and does not stop the start.
 #[tokio::test]
 async fn damaged_package_of_an_unneeded_slice_is_removed() -> Result<()> {
-    for kind in [Damage::Header, Damage::NoAccess] {
+    for kind in ALL {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let (manager, db) = open(root, 0).await?;
@@ -215,4 +246,53 @@ async fn new_package_does_not_replace_a_foreign_file() -> Result<()> {
     handle.set_archived();
     assert_readable(&manager, &handle).await;
     Ok(())
+}
+
+/// The key archive has the same rule. It is opened last, so that no later step
+/// would notice.
+#[tokio::test]
+async fn key_archive_with_an_unusable_package_is_refused() -> Result<()> {
+    for kind in ALL {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let (manager, db) = open(root, 0).await?;
+        let meta = BlockMeta::with_data(crate::block_handle_db::FLAG_KEY_BLOCK, 0, 0, 0, 0);
+        let handle = unarchived_handle_with(&manager, &db, 1, meta).await?;
+        manager.move_to_archive(&handle, || Ok(())).await?;
+        handle.set_archived();
+        drop((manager, db));
+        let path =
+            PackageId::for_key_block(0).full_path(root.join("db"), &ShardIdent::masterchain())?;
+        let original = std::fs::read(&path)?;
+        assert!(original.len() > 4, "the key archive has no data");
+        if !damage(&path, kind) {
+            continue;
+        }
+        let left = content(&path);
+        for _ in 0..2 {
+            assert_names(&refusal(root, 0).await, &path, kind);
+            assert_eq!(content(&path), left);
+        }
+        restore(&path, &original);
+        let (manager, _db) = open(root, 0).await?;
+        assert_readable(&manager, &handle).await;
+    }
+    Ok(())
+}
+
+#[test]
+fn error_of_the_system_is_not_called_damage() {
+    use crate::archives::package::UnusablePackage;
+    for (code, damaged) in [(13, false), (24, false), (5, false), (2, true)] {
+        let io = std::io::Error::from_raw_os_error(code);
+        // With a context, as the open of a protected package gives it.
+        for reason in [
+            anyhow::Error::from(std::io::Error::from_raw_os_error(code)),
+            anyhow::Error::new(io).context("open failed"),
+        ] {
+            let e = UnusablePackage { path: "some.pack".into(), committed: 9, reason };
+            assert_eq!(e.to_string().contains("Put back an intact copy"), damaged, "{e}");
+            assert_eq!(e.to_string().contains("Fix the cause"), !damaged, "{e}");
+        }
+    }
 }
