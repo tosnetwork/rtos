@@ -26,6 +26,7 @@ use crate::{
         package_offsets_db::PackageOffsetsDb,
         package_status_db::PackageStatusDb,
         package_status_key::PackageStatusKey,
+        slice_removal::{slice_tables, SliceRemoval},
         ARCHIVE_PACKAGE_SIZE, KEY_ARCHIVE_PACKAGE_SIZE,
     },
     block_handle_db::BlockHandle,
@@ -443,6 +444,21 @@ impl ArchiveSlice {
             ret.open_package(&operation, entry, None, size, version, mode).await?;
         }
         Ok(ret)
+    }
+
+    /// What a removal of this slice has to delete.
+    pub(super) fn removal(&self) -> SliceRemoval {
+        SliceRemoval {
+            archive_id: self.archive_id,
+            package_type: self.package_type,
+            provider: self.view.binding().clone(),
+            db_root_path: self.db_root_path.clone(),
+            packages: self.package_index.iter().map(|entry| entry.val().clone()).collect(),
+        }
+    }
+
+    pub(super) fn has_package(&self, entry: &PackageEntryInfo) -> bool {
+        self.package_store.get(entry).is_some()
     }
 
     pub async fn destroy(&mut self) -> Result<()> {
@@ -1285,11 +1301,12 @@ impl ArchiveSlice {
         tokio::fs::create_dir_all(&packages_path).await.map_err(|e| {
             error!("Cannot create archive packages directory {}: {e}", packages_path.display())
         })?;
-        let (prefix, slice_size, sliced_mode) = if package_type == PackageType::KeyBlocks {
+        let [entry_meta, offsets, status, block_index] = slice_tables(package_type, archive_id);
+        let (slice_size, sliced_mode) = if package_type == PackageType::KeyBlocks {
             shard_split_depth = 0;
-            ("key_", KEY_ARCHIVE_PACKAGE_SIZE, false)
+            (KEY_ARCHIVE_PACKAGE_SIZE, false)
         } else {
-            ("", ARCHIVE_PACKAGE_SIZE, true)
+            (ARCHIVE_PACKAGE_SIZE, true)
         };
         let ret = Self {
             view,
@@ -1304,26 +1321,10 @@ impl ArchiveSlice {
             shard_split_depth,
             sliced_mode,
             slice_size,
-            entry_db: PackageEntryMetaDb::with_db(
-                db.clone(),
-                format!("entry_meta_{prefix}db_{archive_id}"),
-                create_if_not_exist,
-            )?,
-            block_index_db: BlockIndexDb::with_db(
-                db.clone(),
-                format!("block_index_{prefix}db_{archive_id}"),
-                create_if_not_exist,
-            )?,
-            offsets_db: PackageOffsetsDb::with_db(
-                db.clone(),
-                format!("offsets_{prefix}db_{archive_id}"),
-                create_if_not_exist,
-            )?,
-            package_status_db: PackageStatusDb::with_db(
-                db,
-                format!("status_{prefix}db_{archive_id}"),
-                create_if_not_exist,
-            )?,
+            entry_db: PackageEntryMetaDb::with_db(db.clone(), entry_meta, create_if_not_exist)?,
+            block_index_db: BlockIndexDb::with_db(db.clone(), block_index, create_if_not_exist)?,
+            offsets_db: PackageOffsetsDb::with_db(db.clone(), offsets, create_if_not_exist)?,
+            package_status_db: PackageStatusDb::with_db(db, status, create_if_not_exist)?,
             #[cfg(feature = "telemetry")]
             telemetry,
             #[cfg(test)]

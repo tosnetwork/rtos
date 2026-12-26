@@ -435,6 +435,21 @@ impl RocksDb {
         fail!("Attempt to drop already dropped table {}", name)
     }
 
+    /// Drops a table that nobody uses; one that is gone already is fine. A
+    /// native drop that fails takes the handle away but not the table. The
+    /// lock then stays taken, so that a repeated call does not report success.
+    pub(crate) fn drop_table_if_present(&self, name: &str) -> Result<()> {
+        if self.db().cf_handle(name).is_some() {
+            add_unbound_object_to_map(&self.locks, name.to_string(), || Ok(AtomicI32::new(0)))?;
+        } else if self.locks.get(name).is_none() {
+            return Ok(());
+        }
+        if !self.drop_table(name)? {
+            fail!("Table {name} is in use or could not be dropped before")
+        }
+        Ok(())
+    }
+
     pub fn drop_table_force(&self, name: &str) -> Result<()> {
         if self.drop_table(name).is_err() {
             self.db().drop_cf(name)?;

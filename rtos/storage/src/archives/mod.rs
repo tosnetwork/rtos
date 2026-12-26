@@ -29,6 +29,7 @@ mod package_info;
 mod package_offsets_db;
 mod package_status_db;
 mod package_status_key;
+mod slice_removal;
 
 pub const ARCHIVE_SIZE: u32 = 100_000;
 pub const ARCHIVE_SLICE_SIZE: u32 = 20_000;

@@ -678,9 +678,18 @@ mod tests;
 
 // Missing files are already removed. Other errors must reach the mutation
 // owner; a failed existence probe must never turn into apparent success.
-fn remove_file_native(path: &Path) -> Result<()> {
+pub(super) fn remove_file_native(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Makes deletions in `directory` durable. A missing directory has no entries.
+pub(super) fn sync_directory_native(directory: &Path) -> Result<()> {
+    match std::fs::File::open(directory) {
+        Ok(file) => Ok(file.sync_all()?),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }
