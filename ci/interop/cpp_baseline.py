@@ -2,19 +2,21 @@
 
 PREVIOUS_CPP_REVISION = "881240331ee48a291b96d73f8b8b93bae005ace0"
 ACTIVE_CPP_REVISION = "ae2f4f74cfd86293900e36b982a892ad5f9debe4"
-V17_CPP_REVISION = "59ee9e7ae46a555149181bd5edd7b6f3f1cb98c6"
-# The previous v17 pin. Its C++ node differs from V17_CPP_REVISION only in the
-# QUIC default inbound allowance (see ci/conformance/reference-equivalence.json),
-# which no conformance vector, fixture or Genesis depends on.
-V17_PREVIOUS_CPP_REVISION = "36126bf18bffe93ff892749833298bb172984bf2"
-# The v17 pin before V17_PREVIOUS_CPP_REVISION; the same node sources.
-V17_EARLIER_CPP_REVISION = "298be03e35034100f0fa155f99f80365347f639b"
+V17_CPP_REVISION = "cd460036ed4e4bfcf47fc14d6ceb3e1c01d2163c"
+# The previous v17 pin. ci/conformance/reference-equivalence.json lists every
+# path that differs from V17_CPP_REVISION and what that means for the evidence
+# captured with it.
+V17_PREVIOUS_CPP_REVISION = "59ee9e7ae46a555149181bd5edd7b6f3f1cb98c6"
+# The v17 pin before V17_PREVIOUS_CPP_REVISION. Its C++ node differs from that
+# one only in the QUIC default inbound allowance.
+V17_EARLIER_CPP_REVISION = "36126bf18bffe93ff892749833298bb172984bf2"
 # v17 revisions whose frozen suite profiles stay replayable.
 V17_CPP_REVISIONS = frozenset(
     {
         V17_CPP_REVISION,
         V17_PREVIOUS_CPP_REVISION,
         V17_EARLIER_CPP_REVISION,
+        "298be03e35034100f0fa155f99f80365347f639b",
         "5e1418b62a5663e28269bf7139fba97f408789d2",
     }
 )
@@ -27,6 +29,7 @@ HISTORICAL_CPP_REVISIONS = frozenset(
         "5af405dcb1f523be0ff3b812e9f6945275c4945b",
         "8f083dc06bff16705710a01de15eb3123d5d696b",
         "5e1418b62a5663e28269bf7139fba97f408789d2",
+        "298be03e35034100f0fa155f99f80365347f639b",
         V17_PREVIOUS_CPP_REVISION,
         V17_EARLIER_CPP_REVISION,
     }
@@ -55,6 +58,7 @@ def configure_auth_namespace(config, profile):
         PREVIOUS_ACTIVE_CPP_REVISION,
         "ed8e0a80bdafede324d97b041fa4174e0a5dce33",
         "5af405dcb1f523be0ff3b812e9f6945275c4945b",
+        "298be03e35034100f0fa155f99f80365347f639b",
         "5e1418b62a5663e28269bf7139fba97f408789d2",
     }:
         return
