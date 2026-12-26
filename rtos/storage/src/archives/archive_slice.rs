@@ -123,6 +123,27 @@ pub struct ArchiveSlice {
     allocated: Arc<StorageAlloc>,
 }
 
+/// Refuses to create a slice over tables that still hold data. The tables of a
+/// creation that did not finish are empty and can be used.
+fn ensure_no_data(db: &RocksDb, package_type: PackageType, archive_id: u32) -> Result<()> {
+    let [entries, offsets, _, block_index] = slice_tables(package_type, archive_id);
+    for table in [entries.as_str(), offsets.as_str(), block_index.as_str()] {
+        let Some(cf) = db.db().cf_handle(table) else { continue };
+        for row in db.db().iterator_cf(&cf, rocksdb::IteratorMode::Start) {
+            let (_, value) = row?;
+            if table != entries
+                || serde_cbor::from_slice::<PackageEntryMeta>(&value)?.entry_size() > 0
+            {
+                fail!(
+                    "Cannot create archive slice {archive_id}: it is not in use, \
+                    but its table {table} still holds data"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 impl ArchiveSlice {
     pub async fn new_empty(
         binding: ArchiveProvider,
@@ -142,6 +163,7 @@ impl ArchiveSlice {
             archive_id,
             matches!(package_type, PackageType::KeyBlocks),
         )?;
+        ensure_no_data(&db, package_type, archive_id)?;
         let mut ret = Self::create(
             operation.view(),
             db,
@@ -225,6 +247,7 @@ impl ArchiveSlice {
             archive_id,
             matches!(package_type, PackageType::KeyBlocks),
         )?;
+        ensure_no_data(&db, package_type, archive_id)?;
         let mut ret = Self::create(
             operation.view(),
             db,

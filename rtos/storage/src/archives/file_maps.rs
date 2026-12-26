@@ -259,6 +259,8 @@ pub struct FileMap {
     elements: tokio::sync::RwLock<Vec<FileMapEntry>>, // new FileMapEntry every key_block
     // Slices marked in the index as being removed; readers do not see them.
     removals: std::sync::Mutex<BTreeMap<u32, Arc<SliceRemoval>>>,
+    // Slices in the index that could not be read at the start.
+    unreadable: BTreeSet<u32>,
 }
 
 impl FileMap {
@@ -290,6 +292,7 @@ impl FileMap {
 
         let mut elements = Vec::new();
         let mut removals = BTreeMap::new();
+        let mut unreadable = BTreeSet::new();
         let keys: Vec<_> = index_pairs.iter().map(|pair| pair.0).collect();
         for (position, (key, value)) in index_pairs.into_iter().enumerate() {
             if let Some(packages) = value.removing()? {
@@ -376,11 +379,16 @@ impl FileMap {
                                 removals.insert(key, Arc::new(removal));
                             }
                             // The entry stays, so the next start tries again.
-                            Err(e) => log::warn!(
-                                target: TARGET,
-                                "Can't remove unneeded archive slice {key}: {e}"
-                            ),
+                            Err(e) => {
+                                log::warn!(
+                                    target: TARGET,
+                                    "Can't remove unneeded archive slice {key}: {e}"
+                                );
+                                unreadable.insert(key);
+                            }
                         }
+                    } else {
+                        unreadable.insert(key);
                     }
                     continue;
                 }
@@ -414,6 +422,7 @@ impl FileMap {
             storage,
             elements: tokio::sync::RwLock::new(elements),
             removals: std::sync::Mutex::new(removals),
+            unreadable,
             #[cfg(any(test, feature = "integration-test-support"))]
             test_gc_selection: Default::default(),
         };
@@ -591,6 +600,19 @@ impl FileMap {
     pub fn ensure_not_removing(&self, key: u32) -> Result<()> {
         if self.removals()?.contains_key(&key) {
             fail!("Archive slice {key} is still being removed");
+        }
+        Ok(())
+    }
+
+    /// Refuses a block of `mc_seq_no` that was assigned to the slice `key` when
+    /// it belongs to a slice that could not be read: creating that slice anew
+    /// would overwrite it, and an earlier slice is the wrong place.
+    pub fn ensure_readable(&self, key: u32, mc_seq_no: u32) -> Result<()> {
+        if let Some(hidden) = self.unreadable.range(key..=mc_seq_no.max(key)).next() {
+            fail!(
+                "Archive slice {hidden} is in the index but could not be read at the start. \
+                Nothing is archived in its range until it is repaired"
+            );
         }
         Ok(())
     }

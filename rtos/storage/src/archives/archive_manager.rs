@@ -957,7 +957,7 @@ impl ArchiveManager {
                 || format!("get_package_id_force mc={mc_seq_no} key_arch={key_archive}"),
                 30
             );
-            self.get_package_id_force(mc_seq_no, key_archive, is_key).await
+            self.get_package_id_force(mc_seq_no, key_archive, is_key).await?
         };
         log::debug!(
             target: TARGET,
@@ -1137,25 +1137,25 @@ impl ArchiveManager {
         mc_seq_no: u32,
         key_archive: bool,
         is_key: bool,
-    ) -> PackageId {
+    ) -> Result<PackageId> {
         let current = self.snapshot();
-        if is_key {
-            if key_archive {
-                PackageId::for_key_block(mc_seq_no / KEY_ARCHIVE_PACKAGE_SIZE)
-            } else {
-                PackageId::for_block(mc_seq_no)
-            }
-        } else {
-            let mut package_id = mc_seq_no - (mc_seq_no % ARCHIVE_SLICE_SIZE);
-            if let Some(found_package_id) =
-                current.file_maps.files().get_closest_id(mc_seq_no).await
-            {
+        if is_key && key_archive {
+            let id = mc_seq_no / KEY_ARCHIVE_PACKAGE_SIZE;
+            current.file_maps.key_files().ensure_readable(id, id)?;
+            return Ok(PackageId::for_key_block(id));
+        }
+        let files = current.file_maps.files();
+        let mut package_id = mc_seq_no;
+        if !is_key {
+            package_id -= mc_seq_no % ARCHIVE_SLICE_SIZE;
+            if let Some(found_package_id) = files.get_closest_id(mc_seq_no).await {
                 if package_id < found_package_id {
                     package_id = found_package_id;
                 }
             }
-            PackageId::for_block(package_id)
         }
+        files.ensure_readable(package_id, mc_seq_no)?;
+        Ok(PackageId::for_block(package_id))
     }
 
     /// Register the authenticated group's slice before its MC and shard packages
@@ -1173,7 +1173,7 @@ impl ArchiveManager {
         if self.db.repair_protection().archive_range(0, None) {
             fail!("Archive regrouping conflicts with repair custody");
         }
-        let slice_id = self.get_package_id_force(archive_id, false, starts_with_key_block).await;
+        let slice_id = self.get_package_id_force(archive_id, false, starts_with_key_block).await?;
         self.get_or_create_import_desc(&slice_id, ShardIdent::masterchain().prefix_len()).await?;
         Ok(())
     }
@@ -1193,7 +1193,7 @@ impl ArchiveManager {
         if self.db.repair_protection().archive_range(0, None) {
             fail!("Archive package replacement conflicts with persistent repair custody");
         }
-        let slice_id = self.get_package_id_force(archive_id, false, contains_key_block).await;
+        let slice_id = self.get_package_id_force(archive_id, false, contains_key_block).await?;
         let fd = self.get_or_create_import_desc(&slice_id, shard.prefix_len()).await?;
 
         let pkg_id = PackageId::for_block(archive_id);

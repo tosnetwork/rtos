@@ -30,6 +30,8 @@ mod damaged_package;
 mod import_interrupted;
 #[path = "test_startup_cleanup.rs"]
 mod startup_cleanup;
+#[path = "test_unreadable_slice.rs"]
+mod unreadable_slice;
 
 /// The first two slices are unneeded; the third one stays.
 const SEQNOS: [u32; 3] = [1, ARCHIVE_SLICE_SIZE + 1, 2 * ARCHIVE_SLICE_SIZE + 1];
