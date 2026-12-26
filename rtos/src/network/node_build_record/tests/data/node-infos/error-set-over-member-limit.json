@@ -1,0 +1,42 @@
+{
+  "description": "The current set lists 22 seats, one more than the limit. The method answers an error; the list is never cut.",
+  "request": {"jsonrpc":"2.0","id":1,"method":"getValidatorNodeInfos","params":{}},
+  "query": "liteServer.getNodeBuildRecords",
+  "answer": {
+    "bytes": "FsdjdwEAAABOTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk4BAQBoMWsAAAAAtXVymblKBgAAAAAAAAAAABYAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAAEBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAAgEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQADAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAAQBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEABQEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQAGAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAAcBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEACAEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQAJAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAAoBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEACwEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQAMAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAA0BAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEADgEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQAPAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhABABAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAEQEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQASAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhABMBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAFAEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQAVAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhABYBAAAAAAAAAA==",
+    "fields": {
+      "zero_state_file_hash": "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e0101",
+      "now": 1798400000,
+      "cache_warm": true,
+      "sets_seqno": 412345,
+      "left_out": 0,
+      "unlisted": 0,
+      "current": [
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10001","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10002","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10003","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10004","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10005","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10006","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10007","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10008","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10009","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1000a","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1000b","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1000c","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1000d","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1000e","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1000f","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10010","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10011","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10012","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10013","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10014","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10015","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10016","weight":"1","record":null}
+      ],
+      "next": null
+    }
+  },
+  "error": {"reason":"RESOURCE_LIMIT","code":-32603,"retryable":false}
+}

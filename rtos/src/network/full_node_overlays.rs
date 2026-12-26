@@ -20,6 +20,7 @@
 ///               NodeNetwork                   <- low level node components
 ///                    v
 ///            network protocols
+mod build_records;
 mod propagation;
 use crate::{
     block_proof::BootstrapAuthority,
@@ -157,6 +158,8 @@ pub struct FullNodeOverlaysRouter {
     this: std::sync::Weak<Self>,
     pub(crate) receive_relays: parking_lot::Mutex<crate::network::overlay_relay::ReceiveRelays>,
     pub(crate) public_rebroadcast: bool,
+    build_records:
+        parking_lot::Mutex<Option<Arc<super::node_build_record::service::NodeBuildRecords>>>,
 }
 
 /// What a public shard broadcast carries; it decides the wire flags.
@@ -265,6 +268,7 @@ impl FullNodeOverlaysRouter {
             ext_messages_broadcast_disabled,
             receive_relays: Default::default(),
             public_rebroadcast,
+            build_records: Default::default(),
         });
         endpoint.bind(&router)?;
         Ok(router)
@@ -695,7 +699,10 @@ impl FullNodeOverlaysRouter {
                 .await
             {
                 Err(error) if error.is::<RetryFastSyncRefresh>() => continue,
-                result => return result,
+                result => {
+                    self.update_build_record_seats(&state);
+                    return result;
+                }
             }
         }
     }
@@ -1378,7 +1385,9 @@ impl FullNodeOverlaysRouter {
             messages,
             Box::new(move || overlay.upgrade().is_some_and(|overlay| overlay.is_active())),
             self.network.context().stack.overlay.wire_profile(),
-        ))))
+        ))))?;
+        self.attach_build_records(client);
+        Ok(())
     }
 
     fn shard_ext_messages(&self, shard: &ShardIdent) -> Result<Arc<ShardExtMessages>> {

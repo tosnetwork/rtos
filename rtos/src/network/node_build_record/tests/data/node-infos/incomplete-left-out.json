@@ -1,0 +1,63 @@
+{
+  "description": "The current and the next set are each at the limit of 21 seats and the previous set has 22 members, so one member of the previous set finds no room in the cache. incomplete is true and left_out is 1. Both listed sets are whole.",
+  "request": {"jsonrpc":"2.0","id":1,"method":"getValidatorNodeInfos","params":{}},
+  "query": "liteServer.getNodeBuildRecords",
+  "answer": {
+    "bytes": "FsdjdwMAAABOTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk4BAQBoMWsAAAAAtXVymblKBgABAAAAAAAAABUAAAABAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAGQBAAAAAAAAAAEAAABZ7p565GpVUUkYG9Xt17bz8cuYxgAAAAAAAAAAAAAAABEAAAD5ZzFr+2cxawAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAGUBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAZgEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQBnAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAGgBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAaQEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQBqAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAGsBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAbAEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQBtAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAG4BAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAbwEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQBwAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAHEBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAcgEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQBzAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAHQBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAdQEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQB2AQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAHcBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAeAEAAAAAAAAAFQAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAyAEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQDJAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAMoBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAywEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQDMAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAM0BAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEAzgEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQDPAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhANABAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEA0QEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQDSAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhANMBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEA1AEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQDVAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhANYBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEA1wEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQDYAQAAAAAAAAAAAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhANkBAAAAAAAAAAAAAAChoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaEA2gEAAAAAAAAAAAAAAKGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoQDbAQAAAAAAAAABAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhANwBAAAAAAAAAAIAAADieNMAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAABIAAAD3ZzFr+WcxawAAAAA=",
+    "fields": {
+      "zero_state_file_hash": "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e0101",
+      "now": 1798400000,
+      "cache_warm": true,
+      "sets_seqno": 412345,
+      "left_out": 1,
+      "unlisted": 0,
+      "current": [
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10064","weight":"1","record":{"client":1,"commit":"59ee9e7ae46a555149181bd5edd7b6f3f1cb98c6","supported_version":17,"issued_at":1798399993,"received_at":1798399995}},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10065","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10066","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10067","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10068","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10069","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1006a","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1006b","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1006c","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1006d","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1006e","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1006f","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10070","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10071","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10072","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10073","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10074","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10075","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10076","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10077","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10078","weight":"1","record":null}
+      ],
+      "next": [
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100c8","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100c9","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100ca","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100cb","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100cc","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100cd","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100ce","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100cf","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100d0","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100d1","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100d2","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100d3","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100d4","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100d5","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100d6","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100d7","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100d8","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100d9","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100da","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100db","weight":"1","record":null},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a100dc","weight":"1","record":{"client":2,"commit":"e278d30000000000000000000000000000000002","supported_version":18,"issued_at":1798399991,"received_at":1798399993}}
+      ]
+    }
+  },
+  "result_file": "incomplete-left-out.result.json"
+}

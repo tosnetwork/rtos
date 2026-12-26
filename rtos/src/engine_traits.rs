@@ -291,6 +291,14 @@ pub trait EngineOperations: Sync + Send {
         unimplemented!()
     }
 
+    /// The build records this node holds, as the lite server answers them. An
+    /// error of type `NotReady` means that they can be read later.
+    fn node_build_records(
+        &self,
+    ) -> Result<rtos_api::ton::lite_server::nodebuildrecords::NodeBuildRecords> {
+        rtos_block::fail!("Node build records are not served")
+    }
+
     fn set_will_validate(&self, will_validate: bool) {
         unimplemented!()
     }

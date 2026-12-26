@@ -730,3 +730,6 @@ mod state_cells;
 
 #[path = "test_offline_repeated_cells.rs"]
 mod repeated_cells;
+
+#[path = "test_offline_state_sums.rs"]
+mod state_sums;

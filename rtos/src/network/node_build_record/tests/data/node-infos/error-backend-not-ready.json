@@ -1,0 +1,10 @@
+{
+  "description": "The node behind the server is not in sync and refuses queries. The method answers a retryable error.",
+  "request": {"jsonrpc":"2.0","id":1,"method":"getValidatorNodeInfos","params":{}},
+  "query": "liteServer.getNodeBuildRecords",
+  "answer": {
+    "bytes": "SOGpu4sCAAAPbm9kZSBub3Qgc3luY2Vk",
+    "error": {"code": 651, "message": "node not synced"}
+  },
+  "error": {"reason":"UPSTREAM_UNAVAILABLE","code":-32603,"retryable":true}
+}
