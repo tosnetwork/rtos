@@ -85,13 +85,16 @@ pub fn crash_point(point: &str) {
 /// Test-only slow disk: a delay before each synchronization of the node
 /// database that has something to write.
 ///
-/// `RTOS_SLOW_SYNC_MS=<n>` sets the delay. A synchronization with no write
-/// since the previous one costs nothing on a real disk, so it is not delayed.
+/// `RTOS_SLOW_SYNC_FILE=<path>` names a file with the delay in milliseconds; it
+/// is read before each synchronization, so a test can start and stop the delay.
+/// A synchronization with no write since the previous one costs nothing on a
+/// real disk, so it is not delayed.
 /// The consensus database, which holds this node's own votes, is a separate
 /// store and is never delayed.
 #[cfg(feature = "slow-sync-injection")]
 pub(crate) mod slow_sync {
     use std::{
+        path::PathBuf,
         sync::{
             atomic::{AtomicU64, Ordering},
             OnceLock,
@@ -103,11 +106,11 @@ pub(crate) mod slow_sync {
     static SYNCED: AtomicU64 = AtomicU64::new(0);
 
     fn delay() -> Option<Duration> {
-        static DELAY: OnceLock<Option<Duration>> = OnceLock::new();
-        *DELAY.get_or_init(|| {
-            let ms = std::env::var("RTOS_SLOW_SYNC_MS").ok()?.parse::<u64>().ok()?;
-            (ms > 0).then(|| Duration::from_millis(ms))
-        })
+        static CONTROL: OnceLock<Option<PathBuf>> = OnceLock::new();
+        let control =
+            CONTROL.get_or_init(|| std::env::var_os("RTOS_SLOW_SYNC_FILE").map(PathBuf::from));
+        let ms = std::fs::read_to_string(control.as_ref()?).ok()?.trim().parse::<u64>().ok()?;
+        (ms > 0).then(|| Duration::from_millis(ms))
     }
 
     fn pause(kind: &str, sequence: u64) {
