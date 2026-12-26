@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub mod members;
 pub mod reading;
 pub mod receiver;
+pub mod sender;
 pub mod service;
 
 #[cfg(test)]

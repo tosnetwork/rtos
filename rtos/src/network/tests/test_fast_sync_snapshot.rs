@@ -138,6 +138,7 @@ impl Fixture {
             build_records: parking_lot::Mutex::new(Some(
                 super::super::node_build_record::service::NodeBuildRecords::new(
                     *bootstrap.zerostate_id.file_hash().as_array(),
+                    super::super::node_build_record::sender::LocalBuild::new(None, 0),
                     Arc::new(super::super::node_build_record::service::NodeClock::default()),
                 )
                 .0,

@@ -2105,6 +2105,13 @@ impl OverlayNode {
             .map_err(|_| error!("Overlay {overlay_id} already has a simple broadcast consumer"))
     }
 
+    /// The number of peers a broadcast of this overlay can choose its targets
+    /// from at this moment.
+    pub fn broadcast_neighbour_count(&self, overlay_id: &Arc<OverlayShortId>) -> Result<u32> {
+        let overlay = self.get_overlay(overlay_id, "Counting neighbours of unknown overlay")?;
+        Ok(overlay.neighbours.count())
+    }
+
     /// Add overlay for other workchain
     pub fn add_other_workchain_overlay(&self, mut params: OverlayParams) -> Result<bool> {
         params.flags |= Overlay::FLAG_OVERLAY_OTHER_WORKCHAIN;

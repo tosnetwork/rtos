@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
-use crate::network::node_build_record::{BuildRecord, CLIENT_RUST};
+use crate::network::node_build_record::{members::LocalTransport, BuildRecord, CLIENT_RUST};
 use rtos_block::{
     derive_consensus_key_id, KeyId, PqConsensusKey, UInt256, ValidatorDescr, ValidatorKey,
 };
@@ -27,15 +27,43 @@ impl RecordClock for FakeClock {
 
 struct FakeOverlay {
     receives: AtomicBool,
+    neighbours: Option<u32>,
+    sent: tokio::sync::mpsc::UnboundedSender<(Id, Vec<u8>)>,
 }
 
-fn overlay() -> Arc<FakeOverlay> {
-    Arc::new(FakeOverlay { receives: AtomicBool::new(true) })
+type Sent = tokio::sync::mpsc::UnboundedReceiver<(Id, Vec<u8>)>;
+
+fn overlay(neighbours: Option<u32>) -> (Arc<FakeOverlay>, Sent) {
+    let (sent, receiver) = tokio::sync::mpsc::unbounded_channel();
+    (Arc::new(FakeOverlay { receives: AtomicBool::new(true), neighbours, sent }), receiver)
 }
 
+#[async_trait::async_trait]
 impl RecordOverlay for FakeOverlay {
     fn receives(&self) -> bool {
         self.receives.load(Ordering::Relaxed)
+    }
+    fn neighbours(&self) -> Option<u32> {
+        self.neighbours
+    }
+    async fn send(&self, source: &Id, payload: &[u8]) -> Result<()> {
+        self.sent.send((*source, payload.to_vec()))?;
+        Ok(())
+    }
+}
+
+/// The validator `id` with its key of `pq_descriptor(id, _)`.
+fn local(id: u8, transports: &[(u8, bool)]) -> LocalValidator {
+    LocalValidator {
+        validator_id: [id; 32],
+        key_ids: vec![*derive_consensus_key_id(1, &vec![id; 1312]).as_array()],
+        transports: transports
+            .iter()
+            .map(|(adnl, registered)| LocalTransport {
+                adnl_id: [*adnl; 32],
+                registered: *registered,
+            })
+            .collect(),
     }
 }
 
@@ -87,7 +115,8 @@ fn offer(records: &NodeBuildRecords, adnl: u8, data: &[u8]) -> bool {
 fn service() -> (Arc<NodeBuildRecords>, PendingDeliveries, Arc<FakeClock>) {
     let clock = Arc::new(FakeClock::default());
     clock.system.store(NOW, Ordering::Relaxed);
-    let (records, pending) = NodeBuildRecords::new(NETWORK, clock.clone());
+    let (records, pending) =
+        NodeBuildRecords::new(NETWORK, LocalBuild::new(None, 17), clock.clone());
     (records, pending, clock)
 }
 
@@ -183,7 +212,7 @@ fn a_replaced_or_silent_overlay_restarts_the_warm_time() {
     let current = set(vec![pq_descriptor(1, 101)]);
     records.set_validator_sets(1, &empty, &current, &empty);
     assert!(!warm(10_000));
-    let first = overlay();
+    let (first, _) = overlay(None);
     clock.monotonic.store(10, Ordering::Relaxed);
     records.set_overlay(first.clone());
     assert!(!warm(669));
@@ -196,7 +225,101 @@ fn a_replaced_or_silent_overlay_restarts_the_warm_time() {
     records.set_validator_sets(1, &empty, &current, &empty);
     assert!(warm(1360));
     clock.monotonic.store(1300, Ordering::Relaxed);
-    records.set_overlay(overlay());
+    records.set_overlay(overlay(None).0);
     assert!(!warm(1959));
     assert!(warm(1960));
+}
+
+fn seconds(clock: &FakeClock, at: u64) {
+    clock.monotonic.store(at, Ordering::Relaxed);
+    clock.system.store(NOW + at as i64, Ordering::Relaxed);
+}
+
+/// Only the node's own seats, only of the current and the next set, and only
+/// with the transport key loaded.
+#[test]
+fn the_records_due_are_those_of_the_own_seats() {
+    let (records, _pending, clock) = service();
+    let (overlay, _sent) = overlay(Some(1));
+    records.set_overlay(overlay);
+    let set = |list| set(list);
+    records.set_validator_sets(
+        1,
+        &set(vec![pq_descriptor(1, 90)]),
+        &set(vec![pq_descriptor(1, 101), pq_descriptor(2, 102)]),
+        &set(vec![pq_descriptor(1, 111), pq_descriptor(3, 103)]),
+    );
+    let due = |at: u64, validator: Option<LocalValidator>| -> Vec<Id> {
+        seconds(&clock, at);
+        records.due(validator).records.iter().map(|record| record.pair.adnl_id).collect()
+    };
+    let all = [(90, true), (101, true), (102, true), (103, true), (111, true)];
+    assert!(due(0, Some(local(1, &all))).is_empty());
+    assert_eq!(due(10, Some(local(1, &all))), [[101; 32], [111; 32]]);
+    // A key that is not loaded, or is no longer held, sends nothing.
+    assert_eq!(due(70, Some(local(1, &[(101, true), (111, false)]))), [[101; 32]]);
+    let sender = |result| records.state.lock().sender.total(result);
+    assert_eq!(sender(SendResult::KeyNotRegistered), 1);
+    let without_key = LocalValidator { key_ids: Vec::new(), ..local(1, &all) };
+    assert!(due(130, Some(without_key)).is_empty());
+    assert!(due(730, None).is_empty());
+    assert_eq!(sender(SendResult::HandedOver), 3);
+    assert_eq!(sender(SendResult::NoEligiblePair), 2);
+}
+
+#[test]
+fn a_node_without_an_overlay_or_a_neighbour_waits() {
+    let (records, _pending, clock) = service();
+    let empty = ValidatorSet::default();
+    records.set_validator_sets(1, &empty, &set(vec![pq_descriptor(1, 101)]), &empty);
+    let poll = |at: u64| {
+        seconds(&clock, at);
+        let due = records.due(Some(local(1, &[(101, true)])));
+        (due.records.len(), due.wait)
+    };
+    assert_eq!(poll(0), (0, RECHECK));
+    assert_eq!(poll(10), (0, RECHECK));
+    records.set_overlay(overlay(Some(0)).0);
+    assert_eq!(poll(20), (0, RECHECK));
+    records.set_overlay(overlay(Some(2)).0);
+    assert_eq!(poll(30), (1, RECHECK));
+    let total = |result| records.state.lock().sender.total(result);
+    assert_eq!(total(SendResult::OverlayNotReady), 1);
+    assert_eq!(total(SendResult::NoNeighbour), 1);
+}
+
+/// The running task, with the timer's time standing in for both clocks.
+#[tokio::test(start_paused = true)]
+async fn the_sending_task_hands_the_record_to_the_overlay() {
+    struct TimerClock(tokio::time::Instant);
+    impl RecordClock for TimerClock {
+        fn monotonic(&self) -> Duration {
+            self.0.elapsed()
+        }
+        fn system(&self) -> i64 {
+            NOW + self.0.elapsed().as_secs() as i64
+        }
+    }
+    struct Own;
+    impl LocalNode for Own {
+        fn validator(&self) -> Option<LocalValidator> {
+            Some(local(1, &[(101, true)]))
+        }
+    }
+    let clock = Arc::new(TimerClock(tokio::time::Instant::now()));
+    let build = LocalBuild::new(None, 17);
+    let (records, _pending) = NodeBuildRecords::new(NETWORK, build, clock.clone());
+    let empty = ValidatorSet::default();
+    records.set_validator_sets(1, &empty, &set(vec![pq_descriptor(1, 101)]), &empty);
+    let (overlay, mut sent) = overlay(Some(1));
+    records.set_overlay(overlay);
+    let task = tokio::spawn(records.clone().send(Own));
+    for expected in [10, 70, 130, 730] {
+        let (source, payload) = sent.recv().await.unwrap();
+        assert_eq!(source, [101; 32]);
+        assert_eq!(clock.monotonic().as_secs(), expected);
+        let record = BuildRecord::decode(&payload).unwrap();
+        assert_eq!(i64::from(record.issued_at), NOW + expected as i64);
+    }
+    task.abort();
 }

@@ -51,3 +51,53 @@ pub fn member_sets(
         unlisted,
     }
 }
+
+/// A seat together with the consensus key its descriptor names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyedSeat {
+    pub pair: MemberPair,
+    pub key_id: Id,
+}
+
+/// The seats of post-quantum descriptors. Only those can be this node's: a
+/// classical descriptor has no consensus key held in custody.
+pub fn keyed_seats(descriptors: &[ValidatorDescr]) -> Vec<KeyedSeat> {
+    descriptors
+        .iter()
+        .filter_map(|descriptor| match &descriptor.key {
+            ValidatorKey::Pq(key) => {
+                seat_of(descriptor).map(|pair| KeyedSeat { pair, key_id: *key.key_id.as_array() })
+            }
+            ValidatorKey::Ed25519(_) => None,
+        })
+        .collect()
+}
+
+/// A transport key bound to the validator of this node.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LocalTransport {
+    pub adnl_id: Id,
+    /// Whether the node has loaded the key, so that it can sign with it.
+    pub registered: bool,
+}
+
+/// The validator this node is configured for, with what it holds now.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LocalValidator {
+    pub validator_id: Id,
+    /// The consensus keys usable now; several during a rotation.
+    pub key_ids: Vec<Id>,
+    pub transports: Vec<LocalTransport>,
+}
+
+impl LocalValidator {
+    /// The transport key of a seat, if the seat is this node's: it names this
+    /// validator, a consensus key the node may use and a transport key bound to
+    /// it. Any two of the three are not enough.
+    pub fn transport_of(&self, seat: &KeyedSeat) -> Option<&LocalTransport> {
+        if seat.pair.validator_id != self.validator_id || !self.key_ids.contains(&seat.key_id) {
+            return None;
+        }
+        self.transports.iter().find(|transport| transport.adnl_id == seat.pair.adnl_id)
+    }
+}

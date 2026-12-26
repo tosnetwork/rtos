@@ -8,13 +8,14 @@
 
 use super::{
     has_record_shape,
-    members::member_sets,
+    members::{keyed_seats, member_sets, KeyedSeat, LocalValidator},
     reading::Reading,
     receiver::{BuildRecordReceiver, Delivery},
+    sender::{BuildRecordSender, Eligibility, LocalBuild, Outgoing, SendResult, RECHECK},
     Id, Verdict,
 };
 use adnl::{SimpleBroadcastConsumer, SimpleBroadcastFacts};
-use rtos_block::{UnixTime, ValidatorSet};
+use rtos_block::{Result, UnixTime, ValidatorSet};
 use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -33,6 +34,13 @@ mod tests;
 /// take a fixed amount of memory however fast they arrive.
 pub const MAX_PENDING_DELIVERIES: usize = 256;
 
+/// The longest the node waits for its overlay to take one record.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The shortest pause between two looks at the schedule.
+const MIN_WAIT: Duration = Duration::from_millis(100);
+
+const SENT_TOTAL: &str = "rtos_node_build_record_sent_total";
 const RECEIVED_TOTAL: &str = "rtos_node_build_record_received_total";
 const DROPPED_COLD: &str = "dropped_cold";
 const DROPPED_QUEUE_FULL: &str = "dropped_queue_full";
@@ -81,10 +89,21 @@ impl RecordClock for NodeClock {
 }
 
 /// The masterchain's public overlay, as far as build records need it.
+#[async_trait::async_trait]
 pub trait RecordOverlay: Send + Sync {
     /// Whether broadcasts of the validators arrive on it: it is registered, and
     /// the receive rules of an applied validator set are in force.
     fn receives(&self) -> bool;
+    /// How many peers a broadcast could go to; `None` if it cannot be sent.
+    fn neighbours(&self) -> Option<u32>;
+    /// Send a simple broadcast signed with the transport key `source`.
+    async fn send(&self, source: &Id, payload: &[u8]) -> Result<()>;
+}
+
+/// What this node holds as a validator, read afresh whenever it is asked.
+pub trait LocalNode: Send + Sync {
+    /// `None` if the node is no validator.
+    fn validator(&self) -> Option<LocalValidator>;
 }
 
 /// One overlay of the masterchain; a recreated overlay is another one.
@@ -101,6 +120,9 @@ struct Counters {
 
 struct State {
     receiver: BuildRecordReceiver,
+    /// The seats of the current and the next set that could be this node's.
+    keyed_seats: Vec<KeyedSeat>,
+    sender: BuildRecordSender,
     overlay: Option<CurrentOverlay>,
     overlays_seen: u64,
 }
@@ -118,6 +140,7 @@ pub struct PendingDeliveries(mpsc::Receiver<Delivery>);
 impl NodeBuildRecords {
     pub fn new(
         zero_state_file_hash: Id,
+        build: LocalBuild,
         clock: Arc<dyn RecordClock>,
     ) -> (Arc<Self>, PendingDeliveries) {
         // Every result exists from the start, so that a rate over the first
@@ -127,11 +150,15 @@ impl NodeBuildRecords {
         {
             metrics::counter!(RECEIVED_TOTAL, "result" => name).increment(0);
         }
+        let sender = BuildRecordSender::new(zero_state_file_hash, build, clock.monotonic());
+        publish_sender(&sender);
         let (deliveries, pending) = mpsc::channel(MAX_PENDING_DELIVERIES);
         let records = Arc::new(Self {
             clock,
             state: parking_lot::Mutex::new(State {
                 receiver: BuildRecordReceiver::new(zero_state_file_hash),
+                keyed_seats: Vec::new(),
+                sender,
                 overlay: None,
                 overlays_seen: 0,
             }),
@@ -176,6 +203,8 @@ impl NodeBuildRecords {
         next: &ValidatorSet,
     ) {
         let sets = member_sets(previous.list(), current.list(), next.list());
+        let mut keyed = keyed_seats(current.list());
+        keyed.extend(keyed_seats(next.list()));
         let mut state = self.state.lock();
         let known = state.receiver.sets_seqno();
         if !state.receiver.set_members(key_block_seqno, sets) {
@@ -185,6 +214,7 @@ impl NodeBuildRecords {
             );
             return;
         }
+        state.keyed_seats = keyed;
         self.observe(&mut state);
         self.publish_cache(&state.receiver);
         let cache = state.receiver.cache();
@@ -196,6 +226,54 @@ impl NodeBuildRecords {
                 cache.unlisted()
             );
         }
+    }
+
+    /// Send this node's records when they are due, until the node stops.
+    ///
+    /// This is a task of its own: nothing waits for it, and it waits for the
+    /// overlay for a bounded time only.
+    pub async fn send(self: Arc<Self>, node: impl LocalNode) {
+        loop {
+            let due = self.due(node.validator());
+            if let Some(overlay) = due.overlay {
+                for record in &due.records {
+                    let sending = overlay.send(&record.pair.adnl_id, &record.payload);
+                    // The next round follows in any case, so a failure is not
+                    // worth more than a line for whoever looks for it.
+                    match tokio::time::timeout(SEND_TIMEOUT, sending).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => log::debug!("Node build record not sent: {error}"),
+                        Err(_) => log::debug!("Node build record not sent in time"),
+                    }
+                }
+            }
+            tokio::time::sleep(due.wait).await;
+        }
+    }
+
+    /// The records due now, with the overlay whose neighbours were counted for
+    /// them: they go through that one or not at all.
+    fn due(&self, validator: Option<LocalValidator>) -> Due {
+        let now = self.clock.monotonic();
+        let mut state = self.state.lock();
+        // Nobody reports an overlay that stops receiving, so it is looked at
+        // here, whether or not this node has anything to send.
+        self.observe(&mut state);
+        let eligibility = match &validator {
+            Some(validator) => eligibility(validator, &state),
+            None => Eligibility::default(),
+        };
+        let overlay = state.overlay.as_ref().map(|current| current.overlay.clone());
+        let sender = &mut state.sender;
+        sender.set_eligibility(eligibility, now);
+        let records = sender.poll(now, self.clock.system(), || {
+            overlay.as_ref().and_then(|overlay| overlay.neighbours())
+        });
+        publish_sender(sender);
+        // The seats, the keys held and the keys loaded change without a word to
+        // this task, so it looks at them again even if nothing is due.
+        let wait = sender.next_wakeup().saturating_sub(now).min(RECHECK);
+        Due { overlay, records, wait: wait.max(MIN_WAIT) }
     }
 
     /// Name the overlay records arrive on from now on.
@@ -234,6 +312,42 @@ impl NodeBuildRecords {
         metrics::gauge!("rtos_node_build_record_cache_incomplete")
             .set(gauge(usize::from(cache.incomplete())));
     }
+}
+
+struct Due {
+    overlay: Option<Arc<dyn RecordOverlay>>,
+    records: Vec<Outgoing>,
+    wait: Duration,
+}
+
+/// The node's own seats among those it would report of others: only a seat of
+/// the current or the next set, and only with its transport key loaded.
+fn eligibility(validator: &LocalValidator, state: &State) -> Eligibility {
+    let mut eligible = Eligibility::default();
+    let mut missing = std::collections::BTreeSet::new();
+    let cache = state.receiver.cache();
+    for seat in &state.keyed_seats {
+        match validator.transport_of(seat) {
+            Some(transport) if cache.is_reported_seat(&seat.pair) => {
+                if transport.registered {
+                    eligible.pairs.insert(seat.pair);
+                } else {
+                    missing.insert(seat.pair);
+                }
+            }
+            Some(_) | None => {}
+        }
+    }
+    eligible.key_not_registered = missing.len().try_into().unwrap_or(u64::MAX);
+    eligible
+}
+
+fn publish_sender(sender: &BuildRecordSender) {
+    for result in SendResult::ALL {
+        metrics::counter!(SENT_TOTAL, "result" => result.name()).absolute(sender.total(result));
+    }
+    let pairs = u32::try_from(sender.eligible_pairs()).map_or(f64::MAX, f64::from);
+    metrics::gauge!("rtos_node_build_record_send_eligible_pairs").set(pairs);
 }
 
 impl SimpleBroadcastConsumer for NodeBuildRecords {

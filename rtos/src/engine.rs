@@ -4430,6 +4430,14 @@ pub fn init_prometheus_recorder(
         "rtos_node_build_record_received_total",
         "Node build records received, by result"
     );
+    metrics::describe_counter!(
+        "rtos_node_build_record_sent_total",
+        "Attempts to send this node's build records, by result"
+    );
+    metrics::describe_gauge!(
+        "rtos_node_build_record_send_eligible_pairs",
+        "Seats this node sends its build record for"
+    );
     metrics::describe_gauge!(
         "rtos_node_build_record_cache_warm",
         "1 once the validator sets have been read"

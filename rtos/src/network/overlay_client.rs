@@ -539,6 +539,11 @@ impl OverlayClient {
         self.ctx.overlay_node().broadcast(&self.ctx.id, data, source, flags, method).await
     }
 
+    /// The number of peers a broadcast could go to now.
+    pub fn broadcast_neighbour_count(&self) -> Result<u32> {
+        self.ctx.overlay_node().broadcast_neighbour_count(&self.ctx.id)
+    }
+
     pub async fn broadcast_twostep(
         &self,
         data: &TaggedByteSlice<'_>,

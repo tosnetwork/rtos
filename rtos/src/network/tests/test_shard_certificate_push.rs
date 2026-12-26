@@ -15,16 +15,27 @@ use adnl::{node::AdnlNodeConfig, OverlayCertificate, MAX_FEC_BROADCAST_SIZE};
 use rtos_api::ton::{
     engine::validator::keyhash::KeyHash, rpc::engine::validator::ImportShardOverlayCertificate,
 };
-use rtos_block::{
-    ConfigParam34, ConfigParamEnum, Ed25519KeyOption, PqConsensusKey, UInt256, ZeroizingBytes,
-};
+use rtos_block::{ConfigParam34, ConfigParamEnum, Ed25519KeyOption, UInt256, ZeroizingBytes};
 use std::time::Duration;
 
+#[path = "test_node_build_records.rs"]
+mod node_build_records;
+
+/// The consensus key of the one member of the applied state's validator set.
+fn member_store() -> Arc<rtos_pq_consensus::ConsensusKeyStore> {
+    Arc::new(rtos_pq_consensus::ConsensusKeyStore::from_seed(&[40; 32], 0).unwrap())
+}
+
+const MEMBER_ID: [u8; 32] = [20; 32];
+
 struct PushEngine {
+    custody: Option<Arc<crate::pq_consensus_config::PqCustodyShared>>,
     zero: BlockIdExt,
     allocated: Arc<crate::engine_traits::EngineAlloc>,
     #[cfg(feature = "telemetry")]
     telemetry: Arc<crate::engine_traits::EngineTelemetry>,
+    #[cfg(feature = "telemetry")]
+    service_telemetry: crate::network::telemetry::FullNodeNetworkTelemetry,
     applied: std::sync::RwLock<Option<Arc<crate::shard_state::ShardStateStuff>>>,
 }
 
@@ -36,6 +47,9 @@ impl EngineOperations for PushEngine {
     fn check_stop(&self) -> bool {
         false
     }
+    fn pq_consensus_custody(&self) -> Option<Arc<crate::pq_consensus_config::PqCustodyShared>> {
+        self.custody.clone()
+    }
     fn get_monitor_min_split(&self) -> u8 {
         0
     }
@@ -45,6 +59,10 @@ impl EngineOperations for PushEngine {
     #[cfg(feature = "telemetry")]
     fn engine_telemetry(&self) -> &Arc<crate::engine_traits::EngineTelemetry> {
         &self.telemetry
+    }
+    #[cfg(feature = "telemetry")]
+    fn full_node_service_telemetry(&self) -> &crate::network::telemetry::FullNodeNetworkTelemetry {
+        &self.service_telemetry
     }
     fn load_last_applied_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
         Ok(self.applied.read().unwrap().as_ref().map(|state| Arc::new(state.block_id().clone())))
@@ -170,6 +188,10 @@ async fn build_node(
         for entry in config["validator_keys"].as_array_mut().unwrap() {
             entry["election_id"] = (entry["election_id"].as_i64().unwrap() + 1000).into();
         }
+        config["consensus_transport_bindings"] = serde_json::json!([{
+            "validator_id": rtos_block::base64_encode(MEMBER_ID),
+            "adnl_key_id": rtos_block::base64_encode(bootstrap.validators[0].adnl_key.id().data()),
+        }]);
     } else {
         config["validator_keys"] = serde_json::json!([]);
         config["validator_key_ring"] = serde_json::json!({});
@@ -211,11 +233,22 @@ async fn build_node(
         .await?;
     }
     step("network start", network.start()).await?;
+    let custody = validator.then(|| {
+        let mut custody = rtos_pq_consensus::PqConsensusCustody::default();
+        custody.install(UInt256::from(MEMBER_ID), member_store(), 0, 0).unwrap();
+        Arc::new(crate::pq_consensus_config::PqCustodyShared::new(
+            UInt256::from(MEMBER_ID),
+            custody,
+        ))
+    });
     let engine = Arc::new(PushEngine {
+        custody,
         zero: bootstrap.zerostate_id.clone(),
         allocated,
         #[cfg(feature = "telemetry")]
         telemetry,
+        #[cfg(feature = "telemetry")]
+        service_telemetry: crate::network::telemetry::FullNodeNetworkTelemetry::new_service(),
         applied: std::sync::RwLock::new(Some(state.clone())),
     });
     let local = network.context().stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY)?;
@@ -242,12 +275,8 @@ fn applied_state(
 ) -> Result<(Arc<crate::shard_state::ShardStateStuff>, Vec<Arc<KeyId>>)> {
     use rtos_block::{McStateExtra, Serializable, ShardStateUnsplit};
     let member = ValidatorDescr::with_pq_params(
-        UInt256::from([20; 32]),
-        PqConsensusKey {
-            algorithm_id: 1,
-            key_id: rtos_block::derive_consensus_key_id(1, &vec![40; 1312]),
-            public_key: vec![40; 1312],
-        },
+        UInt256::from(MEMBER_ID),
+        member_store().consensus_key().clone(),
         1,
         UInt256::from(*bootstrap.validators[0].adnl_key.id().data()),
     );
@@ -261,6 +290,7 @@ fn applied_state(
     state.set_gen_time(rtos_block::UnixTime::now() as u32);
     let mut extra = McStateExtra::default();
     extra.config = config;
+    extra.after_key_block = true;
     state.write_custom(Some(&extra))?;
     let root = state.serialize()?;
     let id = BlockIdExt::with_params(
