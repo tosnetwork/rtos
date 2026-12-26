@@ -1212,33 +1212,39 @@ fn test_metric() {
         5,
         vec![TelemetryItem::MetricBuilder(builder.clone())],
     );
+    // Each time counts from the start: what one sleep takes too long does not move the ones after it.
+    let mut next = Instant::now();
+    let mut wait = |time: Duration| {
+        next += time;
+        sleep(next.saturating_duration_since(Instant::now()))
+    };
     for i in 0..39 {
         if i % 3 == 0 {
-            sleep(Duration::from_millis(500));
+            wait(Duration::from_millis(500));
             builder.update(1);
-            sleep(Duration::from_millis(500));
+            wait(Duration::from_millis(500));
         } else if i % 3 == 1 {
-            sleep(Duration::from_millis(100));
+            wait(Duration::from_millis(100));
             builder.update(1);
-            sleep(Duration::from_millis(300));
+            wait(Duration::from_millis(300));
             builder.update(1);
-            sleep(Duration::from_millis(300));
+            wait(Duration::from_millis(300));
             builder.update(2);
-            sleep(Duration::from_millis(200));
+            wait(Duration::from_millis(200));
             builder.update(1);
-            sleep(Duration::from_millis(100));
+            wait(Duration::from_millis(100));
         } else {
-            sleep(Duration::from_millis(100));
+            wait(Duration::from_millis(100));
             builder.update(1);
-            sleep(Duration::from_millis(200));
+            wait(Duration::from_millis(200));
             builder.update(1);
-            sleep(Duration::from_millis(300));
+            wait(Duration::from_millis(300));
             builder.update(1);
-            sleep(Duration::from_millis(200));
+            wait(Duration::from_millis(200));
             builder.update(1);
-            sleep(Duration::from_millis(100));
+            wait(Duration::from_millis(100));
             builder.update(2);
-            sleep(Duration::from_millis(100));
+            wait(Duration::from_millis(100));
         }
         printer.try_print();
         if i > PERIOD {

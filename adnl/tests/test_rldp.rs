@@ -288,7 +288,7 @@ async fn send_rldp_query(
 }
 
 #[test]
-#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding"]
+#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding and needs outside peers"]
 fn rldp_compatibility() {
     let (mut ctx_test, adnl, rldp) = init_rldp_compatibility_test("0.0.0.0:1");
     let mut overlay_peers = Vec::new();

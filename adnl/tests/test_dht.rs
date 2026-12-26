@@ -100,7 +100,7 @@ async fn run_test<F: Future<Output = Result<bool>>>(f: impl Fn() -> F) -> bool {
 }
 
 #[test]
-#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding"]
+#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding and needs outside peers"]
 fn dht_compatibility() {
     let ctx = init_testnet_test("0.0.0.0:1");
     ctx.rt.block_on(async move {
@@ -125,7 +125,7 @@ fn dht_compatibility() {
 }
 
 #[test]
-#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding"]
+#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding and needs outside peers"]
 fn dht_multitask() {
     const THREADS: usize = 200;
     let ctx = init_testnet_test("0.0.0.0:1");
@@ -200,21 +200,21 @@ fn find_overlay_nodes(ctx: &TestContext) {
 }
 
 #[test]
-#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding"]
+#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding and needs outside peers"]
 fn find_overlay_nodes_testnet() {
     let ctx = init_testnet_test("0.0.0.0:1");
     find_overlay_nodes(&ctx)
 }
 
 #[test]
-#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding"]
+#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding and needs outside peers"]
 fn find_overlay_nodes_mainnet() {
     let ctx = init_mainnet_test("0.0.0.0:1");
     find_overlay_nodes(&ctx)
 }
 
 #[test]
-#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding"]
+#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding and needs outside peers"]
 fn dht_response_mainnet() {
     let ctx = init_mainnet_test("0.0.0.0:1");
     ctx.rt.block_on(async move {
@@ -225,7 +225,7 @@ fn dht_response_mainnet() {
 }
 
 #[test]
-#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding"]
+#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding and needs outside peers"]
 fn adnl_reset_channel() {
     let ctx = init_testnet_test("0.0.0.0:1");
     ctx.rt.block_on(async move {
@@ -278,7 +278,7 @@ fn dht_session() {
 }
 
 #[test]
-#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding"]
+#[ignore = "unsupported: resolves the host external IP address through public HTTP services before binding and needs outside peers"]
 fn dht_store_testnet() {
     let ctx = init_testnet_test("0.0.0.0:1");
     ctx.rt.block_on(async move {
