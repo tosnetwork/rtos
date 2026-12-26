@@ -47,8 +47,7 @@ fn state_with(current: ValidatorSet, next: Option<ValidatorSet>) -> GetMethodSta
 }
 
 async fn check(state: GetMethodState, account: [u8; 32]) -> anyhow::Result<BindingUse> {
-    let now = u64::from(state.gen_utime);
-    binding_use_at(&mut node(), &[account], state, now).await
+    binding_use_at(&mut node(), &[account], state).await
 }
 
 /// The validators of the block, by the accounts their descriptors name.
@@ -87,8 +86,8 @@ async fn a_member_of_either_set_is_in_use_without_stake() {
     }
 }
 
-#[tokio::test]
-async fn only_a_recent_block_is_accepted() {
+#[test]
+fn only_a_recent_block_is_accepted() {
     let created = u64::from(fixture_state().gen_utime);
     for (now, accepted) in [
         (created, true),
@@ -97,9 +96,8 @@ async fn only_a_recent_block_is_accepted() {
         (created + MAX_CHECKPOINT_AGE + 1, false),
         (created - MAX_CHECKPOINT_AGE - 1, false),
     ] {
-        let result = binding_use_at(&mut node(), &[ACCOUNT], fixture_state(), now).await;
-        match result {
-            Ok(answer) => assert!(accepted && answer == BindingUse::Clear, "{now}"),
+        match ensure_recent(&fixture_state(), now) {
+            Ok(()) => assert!(accepted, "{now}"),
             Err(e) => assert!(!accepted && format!("{e:#}").contains("not recent"), "{e:#}"),
         }
     }
@@ -108,18 +106,22 @@ async fn only_a_recent_block_is_accepted() {
 /// Each part that cannot be read makes the check fail instead of answering.
 #[tokio::test]
 async fn an_unavailable_part_is_an_error() {
-    let now = u64::from(fixture_state().gen_utime);
     let mut offline = MockElectionsProviderImpl::new();
     offline.expect_validator_config().returning(|| Err(anyhow::anyhow!("node offline")));
-    assert!(binding_use_at(&mut offline, &[ACCOUNT], fixture_state(), now).await.is_err());
+    for state in
+        [state_with(ed25519_vset(), None), state_with(pq_vset(ACCOUNT, 1), Some(ed25519_vset()))]
+    {
+        let error = binding_use_at(&mut offline, &[ACCOUNT], state).await.unwrap_err();
+        assert!(format!("{error:#}").contains("node offline"), "{error:#}");
+    }
 
     let mut no_export = MockElectionsProviderImpl::new();
     no_export.expect_validator_config().returning(|| Ok(vset_validator_config()));
     no_export.expect_export_public_key().returning(|_| Err(anyhow::anyhow!("node offline")));
     let state = state_with(ed25519_vset(), None);
-    assert!(binding_use_at(&mut no_export, &[ACCOUNT], state, now).await.is_err());
+    assert!(binding_use_at(&mut no_export, &[ACCOUNT], state).await.is_err());
 
-    assert!(binding_use_at(&mut node(), &[], fixture_state(), now).await.is_err());
+    assert!(binding_use_at(&mut node(), &[], fixture_state()).await.is_err());
 
     let mut no_elector = fixture_state();
     no_elector.account = Default::default();
@@ -128,6 +130,66 @@ async fn an_unavailable_part_is_an_error() {
     let mut no_state = fixture_state();
     no_state.mc_state = Default::default();
     assert!(check(no_state, ACCOUNT).await.is_err());
+}
+
+/// Between post-quantum validators the keys of the bound node are not needed,
+/// so a binding of a dead node can be removed.
+#[tokio::test]
+async fn a_dead_node_does_not_matter_between_pq_members() {
+    // No expectation: any call to the node fails the test.
+    let mut dead = MockElectionsProviderImpl::new();
+    let clear = binding_use_at(&mut dead, &[ACCOUNT], fixture_state()).await.unwrap();
+    assert_eq!(clear, BindingUse::Clear);
+    let state = state_with(pq_vset(OTHER_ACCOUNT, 1), Some(pq_vset(ACCOUNT, 1)));
+    let member = binding_use_at(&mut dead, &[ACCOUNT], state).await.unwrap();
+    assert_eq!(member, BindingUse::Validator);
+}
+
+/// A node that gives its state, or fails, and counts the reads.
+struct FakeNode(Option<GetMethodState>, Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait::async_trait]
+impl ElectorState for FakeNode {
+    async fn read(&mut self) -> anyhow::Result<GetMethodState> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.take().context("connection refused")
+    }
+    async fn close(&mut self) {}
+}
+
+/// The chain is read from the bound node first, and from the next one when a
+/// node is dead, misconfigured or behind.
+#[tokio::test]
+async fn the_state_comes_from_the_first_node_with_a_recent_block() {
+    let now = u64::from(fixture_state().gen_utime);
+    let mut old = fixture_state();
+    old.gen_utime -= 61;
+    let mut other = fixture_state();
+    other.gen_lt += 1;
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let node = |state: Option<&GetMethodState>| -> anyhow::Result<Box<dyn ElectorState>> {
+        Ok(Box::new(FakeNode(state.cloned(), reads.clone())))
+    };
+    let named = |nodes: Vec<anyhow::Result<Box<dyn ElectorState>>>| {
+        nodes.into_iter().enumerate().map(|(i, node)| (format!("n{i}"), node)).collect::<Vec<_>>()
+    };
+    let nodes = named(vec![
+        node(None),
+        Err(anyhow::anyhow!("wrong key")),
+        node(Some(&old)),
+        node(Some(&other)),
+        node(Some(&fixture_state())),
+    ]);
+    let state = recent_state(nodes, || now).await.unwrap();
+    assert_eq!(state.gen_lt, other.gen_lt);
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 3, "the last is not asked");
+
+    let nodes = named(vec![node(None), Err(anyhow::anyhow!("wrong key")), node(Some(&old))]);
+    let error = format!("{:#}", recent_state(nodes, || now).await.unwrap_err());
+    for part in ["[n0] connection refused", "[n1] wrong key", "[n2]", "not recent"] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert!(recent_state(vec![], || now).await.is_err());
 }
 
 /// The check over a node that cannot be reached, and over a config that does
@@ -156,6 +218,13 @@ async fn the_chain_check_fails_without_a_node_or_a_definition() {
     assert_eq!(check.accounts(&config, "n").await.unwrap().len(), 1);
     let error = check.binding_use(&config, "n").await.unwrap_err();
     assert!(format!("{error:#}").contains("Control Server"), "{error:#}");
+    let mut several = config.clone();
+    for name in ["a", "z"] {
+        several.nodes.insert(name.to_string(), config.nodes["n"].clone());
+    }
+    assert_eq!(state_nodes(&several, "n"), ["n", "a", "z"]);
+    let error = format!("{:#}", check.binding_use(&several, "n").await.unwrap_err());
+    assert!(["[n]", "[a]", "[z]"].iter().all(|name| error.contains(name)), "{error}");
     let edits: [(&str, fn(&mut AppConfig)); 4] = [
         ("binding not found", |cfg| cfg.bindings.clear()),
         ("wallet 'w' not found", |cfg| cfg.wallets.clear()),

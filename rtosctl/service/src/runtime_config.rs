@@ -7,6 +7,7 @@
  *
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
+use crate::elections::stakes_in_flight::StakesInFlight;
 use anyhow::Context;
 use common::{
     app_config::{AppConfig, BindingStatus, ElectionsConfig, KeyConfig, PoolConfig, WalletConfig},
@@ -47,6 +48,8 @@ pub struct RuntimeConfigStore {
     config_path: Option<String>,
     /// What is known about the config file, to detect external changes.
     file: Mutex<FileState>,
+    /// Stakes that were sent and that the elector does not show yet.
+    stakes_in_flight: Arc<StakesInFlight>,
 }
 
 /// How the live config relates to the config file.
@@ -135,6 +138,8 @@ pub trait RuntimeConfig: Send + Sync {
     fn wallets(&self) -> Arc<HashMap<String, Arc<dyn TonWallet>>>;
     fn rpc_client(&self) -> Arc<ClientJsonRpc>;
     fn vault(&self) -> Option<Arc<SecretVault>>;
+    /// Stakes that were sent and that the elector does not show yet.
+    fn stakes_in_flight(&self) -> Arc<StakesInFlight>;
     /// Atomically applies the mutation and persists the resulting config.
     /// Disk write happens before the in-memory swap, so a persistence failure
     /// leaves the live runtime state unchanged.
@@ -155,6 +160,7 @@ impl RuntimeConfigStore {
         loaded_revision: Option<u64>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
+            stakes_in_flight: Arc::new(StakesInFlight::from_saved(&app_cfg.bindings)),
             state: RwLock::new(Arc::new(Self::build_state(app_cfg).await?)),
             updated_at: AtomicU64::new(time_format::now()),
             config_path: Some(config_path),
@@ -286,6 +292,7 @@ impl RuntimeConfigStore {
             updated_at: AtomicU64::new(time_format::now()),
             config_path: None,
             file: Mutex::default(),
+            stakes_in_flight: Arc::default(),
         }
     }
 
@@ -703,6 +710,10 @@ impl RuntimeConfig for RuntimeConfigStore {
     fn vault(&self) -> Option<Arc<SecretVault>> {
         let state = self.state.read().expect("Runtime state poisoned (read)");
         state.vault.clone()
+    }
+
+    fn stakes_in_flight(&self) -> Arc<StakesInFlight> {
+        self.stakes_in_flight.clone()
     }
 
     fn update_and_save(&self, f: Box<dyn FnOnce(&mut AppConfig) + Send>) -> anyhow::Result<()> {

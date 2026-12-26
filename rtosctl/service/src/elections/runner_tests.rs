@@ -615,6 +615,11 @@ fn setup_default_elector(
     elector.expect_compute_returned_stake().returning(move |_addr| Ok(returned_stake));
     elector.expect_snapshot().returning(move |accounts| {
         Ok(ElectorSnapshot {
+            elections: ElectionsInfo {
+                election_id,
+                elect_close: election_id - 300,
+                ..Default::default()
+            },
             returned: accounts.iter().map(|account| (*account, returned_stake)).collect(),
             ..Default::default()
         })
@@ -4382,6 +4387,8 @@ async fn binding_is_idle_only_when_every_check_answered() {
     assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining, "next set unknown");
     runner.snapshot_cache.next_validator_set = NextValidatorSet::Absent;
 
+    // An Ed25519 member can only be told apart by the keys of the node.
+    runner.snapshot_cache.last_validator_set = Some(ed25519_vset());
     let node = runner.nodes.get_mut("node-1").unwrap();
     node.validator_config_read_failed = true;
     assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining, "node keys unknown");
@@ -4712,6 +4719,35 @@ async fn the_run_loop_checks_obligations_while_elections_are_closed() {
     }
 }
 
+/// Post-quantum members are named by their account, so the keys of the node
+/// do not matter and a dead node does not keep its binding out of idle.
+#[tokio::test]
+async fn unreadable_node_keys_do_not_matter_between_pq_members() {
+    let mut runner = unbound_runner(empty_snapshot).await;
+    runner.snapshot_cache.next_validator_set = NextValidatorSet::Present(pq_vset(OTHER_ACCOUNT, 1));
+    runner.nodes.get_mut("node-1").unwrap().validator_config_read_failed = true;
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Idle);
+
+    // One Ed25519 member in either set is enough to need them.
+    runner.snapshot_cache.next_validator_set = NextValidatorSet::Present(ed25519_vset());
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining);
+}
+
+/// A member of the next set alone has a duty, although the elector holds
+/// nothing for it and it is not in the current set.
+#[tokio::test]
+async fn a_member_of_the_next_set_alone_is_not_idle() {
+    for (excluded, expected) in
+        [(true, BindingStatus::Draining), (false, BindingStatus::Participating)]
+    {
+        let mut runner = unbound_runner(empty_snapshot).await;
+        runner.nodes.get_mut("node-1").unwrap().excluded = excluded;
+        runner.snapshot_cache.next_validator_set =
+            NextValidatorSet::Present(pq_vset(WALLET_ADDR, 1));
+        assert_eq!(observed_status(&mut runner).await, expected);
+    }
+}
+
 /// A runner for an open election whose node keeps the keys and addresses
 /// created on it, like a real one.
 async fn runner_with_stateful_node(
@@ -4824,4 +4860,58 @@ async fn a_key_without_an_adnl_address_is_completed() {
         assert_eq!(participant.adnl_addr, ADNL_ADDR);
         assert_eq!(participant.pub_key, PUB_KEY);
     }
+}
+
+/// A stake that was just sent is not in the elector yet, but it is not
+/// nothing either.
+#[tokio::test]
+async fn a_sent_stake_is_not_idle_before_the_elector_shows_it() {
+    let mut harness = TestHarness::new();
+    setup_default_elector(&mut harness.elector_mock, ELECTION_ID, 0);
+    setup_default_provider(&mut harness.provider_mock, WALLET_BALANCE, None);
+    setup_wallet(&mut harness.wallet_mock);
+    harness.wallet_mock.expect_message().returning(|_, _, _| Ok(dummy_cell()));
+    let mut runner = harness.build("node-1").await;
+    runner.snapshot_cache.last_validator_set = Some(pq_vset(OTHER_ACCOUNT, 1));
+    runner.snapshot_cache.next_validator_set = NextValidatorSet::Absent;
+    assert_eq!(staking_tick(&mut runner).await, 1);
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Participating);
+}
+
+/// The records of sent stakes outlive the runner: disabling a binding makes a
+/// new one, and the stake sent by the one before is still on its way.
+#[tokio::test]
+async fn a_sent_stake_is_not_forgotten_when_the_task_restarts() {
+    let stakes = Arc::new(StakesInFlight::default());
+    let election = |finished| ElectionsInfo {
+        election_id: ELECTION_ID,
+        elect_close: ELECTION_ID - 300,
+        finished,
+        ..Default::default()
+    };
+    stakes.sent("node-1", &election(false), time_format::now());
+
+    let mut runner = unbound_runner(|accounts| {
+        let mut snapshot = empty_snapshot(accounts)?;
+        snapshot.elections.election_id = ELECTION_ID;
+        snapshot.elections.elect_close = ELECTION_ID - 300;
+        Ok(snapshot)
+    })
+    .await;
+    runner.share_stakes_in_flight(stakes.clone());
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Draining, "disabled");
+    runner.nodes.get_mut("node-1").unwrap().excluded = false;
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Participating);
+
+    // The election ended without the stake, so it was returned or lost.
+    let mut runner = unbound_runner(|accounts| {
+        let mut snapshot = empty_snapshot(accounts)?;
+        snapshot.elections.election_id = ELECTION_ID;
+        snapshot.elections.finished = true;
+        Ok(snapshot)
+    })
+    .await;
+    runner.share_stakes_in_flight(stakes.clone());
+    assert_eq!(observed_status(&mut runner).await, BindingStatus::Idle);
+    assert!(!stakes.is_pending("node-1", time_format::now()));
 }

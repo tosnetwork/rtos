@@ -12,3 +12,4 @@ pub mod election_emulator;
 pub mod election_task;
 pub mod providers;
 pub(crate) mod runner;
+pub mod stakes_in_flight;

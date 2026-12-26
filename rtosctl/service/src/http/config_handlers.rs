@@ -31,6 +31,7 @@ use common::{
         TonCoreDeployMode, TonCoreInitParams, TonCorePoolConfig, VotingConfig, WalletConfig,
     },
     auth_level::Leveled,
+    time_format,
     ton_utils::{extract_max_factor, normalize_ton_address},
 };
 use contracts::{
@@ -2265,10 +2266,18 @@ pub async fn v1_bindings_rm_handler(
         }
     }
     let checked = binding_definition(&cfg, &node);
+    let stakes_in_flight = state.runtime_cfg.stakes_in_flight();
     let target = node.clone();
     state
         .runtime_cfg
         .try_update_and_save(|cfg| {
+            if stakes_in_flight.is_pending(&target, time_format::now()) {
+                return Err(format!(
+                    "cannot remove binding for node '{target}': a stake was sent and the \
+                     elector does not show it yet. Try again when it is settled, at the \
+                     latest shortly after the planned start of the term."
+                ));
+            }
             if binding_definition(cfg, &target) != checked {
                 return Err(format!(
                     "cannot remove binding for node '{target}': \

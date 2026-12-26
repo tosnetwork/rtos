@@ -109,6 +109,7 @@ pub async fn run(
         Some(persist_static_adnls),
         audit,
     );
+    runner.share_stakes_in_flight(runtime_cfg.stakes_in_flight());
     let on_status_change = on_status_change.map(|callback| {
         let source = app_config.clone();
         let report: OnStatusChange = Arc::new(move |statuses| callback(&source, statuses));

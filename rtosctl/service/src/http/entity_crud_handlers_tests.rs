@@ -777,6 +777,33 @@ async fn bindings_delete_rejected_when_the_config_changes_during_the_check() {
     assert_eq!(resp.status(), 200);
 }
 
+/// The chain does not show a stake that is on its way, so its record decides.
+#[tokio::test]
+async fn bindings_delete_rejected_while_a_stake_is_in_flight() {
+    let (cfg, node) = idle_binding_cfg("flight");
+    let st = app_state(cfg).await;
+    let runtime_cfg = st.runtime_cfg.clone();
+    let now = common::time_format::now();
+    let mut elections = contracts::ElectionsInfo {
+        election_id: now + 600,
+        elect_close: now + 300,
+        ..Default::default()
+    };
+    let stakes = runtime_cfg.stakes_in_flight();
+    stakes.sent(&node, &elections, now);
+    let app = routes(false, st);
+    let uri = format!("/v1/bindings/{node}");
+    let resp = app.clone().oneshot(delete(&uri)).await.unwrap();
+    assert_eq!(resp.status(), 400);
+    let v = json(resp).await;
+    assert!(v["error"]["message"].as_str().unwrap().contains("a stake was sent"));
+    assert!(runtime_cfg.get().bindings.contains_key(&node));
+
+    elections.finished = true;
+    stakes.observe(&node, &elections, false, now);
+    assert_eq!(app.oneshot(delete(&uri)).await.unwrap().status(), 200);
+}
+
 /// Of many simultaneous requests for one node exactly one adds the binding,
 /// and the binding is that of the accepted request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
