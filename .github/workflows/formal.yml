@@ -72,19 +72,18 @@ jobs:
             else if ($0 ~ /[*][*] 15 of 15 cover properties satisfied$/) image++
             else if ($0 ~ /[*][*] 3 of 3 cover properties satisfied$/) short_append++
             else if ($0 ~ /[*][*] 18 of 18 cover properties satisfied$/) append++
-            else if ($0 ~ /[*][*] 9 of 9 cover properties satisfied$/) admitted++
             else if ($0 ~ /[*][*] 4 of 4 cover properties satisfied$/) completion++
             else if ($0 ~ /[*][*] 5 of 5 cover properties satisfied$/) outer++
             else if ($0 ~ /[*][*] 31 of 31 cover properties satisfied$/) validated++
             else if ($0 ~ /[*][*] 8 of 8 cover properties satisfied$/) decoded++
             else if ($0 ~ /[*][*] 7 of 7 cover properties satisfied$/) preprocessed++
             else if ($0 ~ /[*][*] 10 of 10 cover properties satisfied$/) paired++
-            else if ($0 ~ /[*][*] 11 of 11 cover properties satisfied$/) wire++
+            else if ($0 ~ /[*][*] 11 of 11 cover properties satisfied$/) wire_or_publish++
             else if ($0 ~ /[*][*] 12 of 12 cover properties satisfied$/) windows++
             else if ($0 ~ /[*][*] 14 of 14 cover properties satisfied$/) rebuild++
             else if ($0 ~ /[*][*] 13 of 13 cover properties satisfied$/) copies++
             else bad = 1
-          } END { exit (bad || extras != 1 || destination != 1 || libraries != 1 || layout != 1 || storage != 1 || image != 1 || short_image != 1 || rebuild != 1 || append != 1 || short_append != 1 || copies != 1 || windows != 1 || wire != 1 || excluded != 1 || admitted != 1 || outer != 1 || validated != 1 || decoded != 1 || preprocessed != 1 || completion != 1 || paired != 1) }' "$RUNNER_TEMP/action.log"
+          } END { exit (bad || extras != 1 || destination != 1 || libraries != 1 || layout != 1 || storage != 1 || image != 1 || short_image != 1 || rebuild != 1 || append != 1 || short_append != 1 || copies != 1 || windows != 1 || wire_or_publish != 2 || excluded != 1 || outer != 1 || validated != 1 || decoded != 1 || preprocessed != 1 || completion != 1 || paired != 1) }' "$RUNNER_TEMP/action.log"
 
       - name: Reject incorrect validation and handoff behavior
         run: bash formal/check-entry-controls.sh
