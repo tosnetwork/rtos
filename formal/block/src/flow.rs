@@ -58,8 +58,9 @@ impl Extras {
     fn get(&self, key: &u32) -> Result<Option<Amount>> {
         Ok(self.0[*key as usize])
     }
+    /// The dictionary holds an amount without its sign.
     fn set(&mut self, key: &u32, amount: &Amount) -> Result<()> {
-        self.0[*key as usize] = Some(*amount);
+        self.0[*key as usize] = Some(Amount(amount.0.abs()));
         Ok(())
     }
     fn iterate_with_keys(&self, mut p: impl FnMut(u32, Amount) -> Result<bool>) -> Result<bool> {

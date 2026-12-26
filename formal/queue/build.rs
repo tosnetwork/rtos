@@ -103,13 +103,14 @@ fn main() {
         let rest = &validator[validator.find(start).unwrap()..];
         rest[..rest.find(stop).unwrap()].to_owned()
     };
-    let all = "total_imported_msgs.fetch_add(";
+    let all = "total_imported_msgs";
     let arms = counted(
         "            // msg_import_fin$100 in_msg:^MsgEnvelope transaction:^Transaction fwd_fee:Coins\n            // importing and processing",
         "            // msg_import_ihr$010",
     );
     let elsewhere = validator.matches(all).count() - arms.matches(all).count();
-    assert_eq!(elsewhere, 0, "review what else is counted as an import");
+    // Where it is declared and where it is read.
+    assert_eq!(elsewhere, 2, "review what else is counted as an import");
     let walk = format!(
         "{walk}impl ValidateQuery {{\n    fn count(base: &ValidateBase, in_msg: &InMsg) -> u64 {{\n        let fwd_fee;\n        \
          match in_msg {{\n{arms}            InMsg::Other => return 0,\n        }}\n        fwd_fee\n    }}\n}}\n"
