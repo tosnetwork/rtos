@@ -13,6 +13,7 @@ use rtos_block::{fail, Result, PQ_LAUNCH_MAX_TOTAL_VALIDATORS};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod members;
+pub mod reading;
 pub mod receiver;
 pub mod service;
 

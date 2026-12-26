@@ -189,7 +189,7 @@ fn a_replaced_or_silent_overlay_restarts_the_warm_time() {
     assert!(!warm(669));
     assert!(warm(670));
     first.receives.store(false, Ordering::Relaxed);
-    records.observe(&mut records.state.lock());
+    records.reading();
     assert!(!warm(10_000));
     first.receives.store(true, Ordering::Relaxed);
     clock.monotonic.store(700, Ordering::Relaxed);

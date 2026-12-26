@@ -9,6 +9,7 @@
 use super::{
     has_record_shape,
     members::member_sets,
+    reading::Reading,
     receiver::{BuildRecordReceiver, Delivery},
     Id, Verdict,
 };
@@ -203,6 +204,13 @@ impl NodeBuildRecords {
         state.overlays_seen = state.overlays_seen.saturating_add(1);
         state.overlay = Some(CurrentOverlay { number: state.overlays_seen, overlay });
         self.observe(&mut state);
+    }
+
+    /// What is held now. The whole reading is of one moment.
+    pub fn reading(&self) -> Reading {
+        let mut state = self.state.lock();
+        self.observe(&mut state);
+        Reading::of(&state.receiver, self.clock.system(), self.clock.monotonic())
     }
 
     fn observe(&self, state: &mut State) {

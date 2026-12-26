@@ -16,7 +16,7 @@ use crate::{
     },
     engine_traits::{EngineOperations, Stoppable},
     error::NodeError,
-    network::lite_frame,
+    network::{lite_frame, node_build_record::reading::NotReady},
     shard_states_keeper::PinnedShardStateGuard,
     types::awaiters_pool::AwaitersPool,
     validating_utils::UNREGISTERED_CHAIN_MAX_LEN,
@@ -39,24 +39,25 @@ use rtos_api::{
             libraryentry::LibraryEntry, libraryresult::LibraryResult,
             libraryresultwithproof::LibraryResultWithProof, lookupblockresult::LookupBlockResult,
             masterchaininfo::MasterchainInfo, masterchaininfoext::MasterchainInfoExt,
-            outmsgqueuesize::OutMsgQueueSize, outmsgqueuesizes::OutMsgQueueSizes,
-            partialblockproof::PartialBlockProof, runmethodresult::RunMethodResult,
-            sendmsgstatus::SendMsgStatus, shardblocklink::ShardBlockLink,
-            shardblockproof::ShardBlockProof, shardinfo::ShardInfo, transactionid::TransactionId,
-            transactionid3::TransactionId3, transactioninfo::TransactionInfo,
-            transactionlist::TransactionList, transactionmetadata::TransactionMetadata,
-            validatorstats::ValidatorStats, version::Version, BlockTransactions as BlockTxEnum,
+            nodebuildrecords::NodeBuildRecords, outmsgqueuesize::OutMsgQueueSize,
+            outmsgqueuesizes::OutMsgQueueSizes, partialblockproof::PartialBlockProof,
+            runmethodresult::RunMethodResult, sendmsgstatus::SendMsgStatus,
+            shardblocklink::ShardBlockLink, shardblockproof::ShardBlockProof, shardinfo::ShardInfo,
+            transactionid::TransactionId, transactionid3::TransactionId3,
+            transactioninfo::TransactionInfo, transactionlist::TransactionList,
+            transactionmetadata::TransactionMetadata, validatorstats::ValidatorStats,
+            version::Version, BlockTransactions as BlockTxEnum,
             BlockTransactionsExt as BlockTxExtEnum, Error as ErrorEnum,
         },
         rpc::lite_server::{
             GetAccountState, GetAccountStatePrunned, GetAllShardsInfo, GetBlock, GetBlockHeader,
             GetBlockOutMsgQueueSize, GetBlockProof, GetConfigAll, GetConfigParams,
             GetDispatchQueueInfo, GetDispatchQueueMessages, GetLibraries, GetLibrariesWithProof,
-            GetMasterchainInfo, GetMasterchainInfoExt, GetOneTransaction, GetOutMsgQueueSizes,
-            GetShardBlockProof, GetShardInfo, GetState, GetTime, GetTransactions,
-            GetValidatorStats, GetVersion, ListBlockTransactions, ListBlockTransactionsExt,
-            LookupBlock, LookupBlockWithProof, Query, QueryPrefix, RunSmcMethod, SendMessage,
-            WaitMasterchainSeqno,
+            GetMasterchainInfo, GetMasterchainInfoExt, GetNodeBuildRecords, GetOneTransaction,
+            GetOutMsgQueueSizes, GetShardBlockProof, GetShardInfo, GetState, GetTime,
+            GetTransactions, GetValidatorStats, GetVersion, ListBlockTransactions,
+            ListBlockTransactionsExt, LookupBlock, LookupBlockWithProof, Query, QueryPrefix,
+            RunSmcMethod, SendMessage, WaitMasterchainSeqno,
         },
         ton_node::{blockid::BlockId, zerostateidext::ZeroStateIdExt},
     },
@@ -2573,6 +2574,15 @@ impl LiteServerQuerySubscriber {
         Ok(Version { mode: 0, version: LS_VERSION, capabilities: LS_CAPABILITIES, now })
     }
 
+    async fn get_node_build_records(
+        engine: &Arc<dyn EngineOperations>,
+    ) -> Result<NodeBuildRecords> {
+        engine.node_build_records().map_err(|error| match error.downcast_ref::<NotReady>() {
+            Some(NotReady(message)) => transaction_query_error(WAIT_NOT_READY, *message),
+            None => error,
+        })
+    }
+
     async fn list_block_transactions_internal(
         engine: &Arc<dyn EngineOperations>,
         id: BlockIdExt,
@@ -3246,6 +3256,8 @@ impl LiteServerQuerySubscriber {
                     q.start_after,
                     q.modified_after
                 ),
+            GetNodeBuildRecords =>
+                |_q| Self::get_node_build_records(engine),
             GetVersion =>
                 |_q| Self::get_version(engine),
             ListBlockTransactions =>
@@ -3604,6 +3616,7 @@ impl LiteServerQuerySubscriber {
                 || query.is::<GetMasterchainInfo>()
                 || query.is::<GetMasterchainInfoExt>()
                 || query.is::<GetTime>()
+                || query.is::<GetNodeBuildRecords>()
                 || query.is::<GetVersion>()
                 || query.is::<LookupBlock>()
                 || query.is::<SendMessage>());
