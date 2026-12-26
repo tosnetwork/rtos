@@ -362,3 +362,42 @@ async fn storage_shutdown_joins_held_metadata_writer_before_reopen() -> Result<(
     assert!(pending, "storage shutdown returned with a callback still held");
     Ok(())
 }
+
+/// While a repair replaces the files of an archived block, another task saves
+/// the handle and the process ends. The stored record must still lead to the
+/// intact archived body, and an uninterrupted repair must end the routing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn save_during_artifact_repair_keeps_the_archived_body() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = open_db(dir.path()).await?;
+    let id = mc(0);
+    let block = crate::block::BlockStuff::fake_block(id.clone(), None, false)?;
+    let proof = crate::block_proof::BlockProofStuff::fake(&id)?;
+    let handle = db.store_block_data(&block, None).await?.to_any();
+    db.store_block_proof(&id, Some(handle.clone()), &proof, None).await?;
+    db.archive_block(&id, None).await?;
+    let body = PackageEntryId::Block(&id);
+
+    // The lease stops the repair in front of its first file. Polled here, the
+    // repair cannot get further than that between two statements of this test.
+    let lease = db.repair_leases.protection().registration()?;
+    let mut repair =
+        Box::pin(db.replace_block_artifacts(&handle, block.data(), proof.data(), proof.is_link()));
+    assert!(futures::poll!(&mut repair).is_pending());
+    assert!(handle.proof_file_lock().try_read().is_err(), "the repair has not started");
+    db.store_persistent_state_flag(&handle).await?;
+    let stored = stored_handle(&db, &id)?.ok_or_else(|| error!("no record"))?;
+    let read = db.archive_manager.get_file(&stored, &body).await;
+    assert_eq!(read.expect("the record lost an intact archived body"), block.data());
+
+    drop(lease);
+    repair.await?;
+    assert!(!handle.is_archived(), "the repaired block still leads to the archive");
+    db.sync_publication_metadata(&handle).await?;
+    let stored = stored_handle(&db, &id)?.ok_or_else(|| error!("no record"))?;
+    assert!(!stored.is_archived());
+    assert_eq!(db.archive_manager.get_file(&stored, &body).await?, block.data());
+    let proof_id = PackageEntryId::Proof(&id);
+    assert_eq!(db.archive_manager.get_file(&stored, &proof_id).await?, proof.data());
+    db.stop_states_db().await
+}

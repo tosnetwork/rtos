@@ -534,11 +534,14 @@ enum Target {
 /// One admitted write that is not finished: a queued write until the writer
 /// commits or refuses it, a direct write until it returns. Dropping the ticket
 /// takes the admission lock, so it must not happen while that lock is held.
-struct PendingWrite(Arc<WriteSerializer>);
+struct PendingWrite {
+    serializer: Arc<WriteSerializer>,
+    sequence: u64,
+}
 
 impl Drop for PendingWrite {
     fn drop(&mut self) {
-        self.0.release();
+        self.serializer.release(self.sequence);
     }
 }
 
@@ -549,8 +552,7 @@ struct WriteOp {
     target: Target,
     key: Vec<u8>,
     value: Option<Vec<u8>>,
-    sequence: u64,
-    _pending: PendingWrite,
+    pending: PendingWrite,
 }
 
 impl WriteOp {
@@ -559,16 +561,40 @@ impl WriteOp {
     }
 }
 
+/// The last direct write of a key that was stored.
+#[derive(Clone, Copy)]
+struct DirectlyStored {
+    sequence: u64,
+    synced: bool,
+}
+
 /// Order of all writes to the tables of the ordered writer.
 #[derive(Default)]
 struct Admission {
     /// Number of the last admitted write.
     sequence: u64,
-    pending: usize,
-    /// Per key, the number of the last direct write that was stored. Queued
-    /// writes of that key admitted before it are not written any more. Kept
-    /// only while a write is pending.
-    stored_directly: std::collections::HashMap<(Target, Vec<u8>), u64>,
+    /// Numbers of the writes that are not finished.
+    pending: std::collections::BTreeSet<u64>,
+    /// Per key, the last stored direct write. Queued writes of that key
+    /// admitted before it are not written any more.
+    stored_directly: std::collections::HashMap<(Target, Vec<u8>), DirectlyStored>,
+    /// Keys of `stored_directly` in the order of their direct writes. An entry
+    /// goes when no older write is pending.
+    direct_order: std::collections::VecDeque<(u64, Target, Vec<u8>)>,
+}
+
+impl Admission {
+    fn forget_direct_writes(&mut self) {
+        let oldest = self.pending.first().copied().unwrap_or(u64::MAX);
+        while self.direct_order.front().is_some_and(|(sequence, _, _)| *sequence <= oldest) {
+            let Some((sequence, target, key)) = self.direct_order.pop_front() else { return };
+            let key = (target, key);
+            // A later direct write of the key has its own entry.
+            if self.stored_directly.get(&key).is_some_and(|stored| stored.sequence == sequence) {
+                self.stored_directly.remove(&key);
+            }
+        }
+    }
 }
 
 /// Decides which of several writes of one key is the last one.
@@ -581,7 +607,8 @@ struct Admission {
 /// either before the direct write was admitted, or after it was stored, when
 /// the numbers tell whether it is older.
 ///
-/// Locks are taken in the order `commit`, `admission`, queue sender. No database
+/// Locks are taken in the order `commit`, `admission`, queue sender. A thread
+/// that holds a `loading` lock takes only the last two. No database
 /// is accessed and no caller's lock is taken under `admission`, so queueing a
 /// write never waits for a disk.
 #[derive(Default)]
@@ -604,6 +631,8 @@ struct TestSteps {
     direct_captured: TestStep,
     /// A node state was read from the table and is not cached.
     state_read: TestStep,
+    /// A handle record was read from the table and is not cached.
+    handle_read: TestStep,
     /// The next direct write fails.
     fail_direct: std::sync::atomic::AtomicBool,
 }
@@ -626,45 +655,50 @@ impl WriteSerializer {
     }
 
     /// Admits one write whose value was captured under the same lock.
-    fn admit(self: &Arc<Self>, admission: &mut Admission) -> Result<(u64, PendingWrite)> {
+    fn admit(self: &Arc<Self>, admission: &mut Admission) -> Result<PendingWrite> {
         let sequence = admission
             .sequence
             .checked_add(1)
             .ok_or_else(|| error!("Handle write sequence overflow"))?;
-        admission.pending = admission
-            .pending
-            .checked_add(1)
-            .ok_or_else(|| error!("Handle write queue overflow"))?;
         admission.sequence = sequence;
-        Ok((sequence, PendingWrite(self.clone())))
+        admission.pending.insert(sequence);
+        Ok(PendingWrite { serializer: self.clone(), sequence })
     }
 
-    fn release(&self) {
+    fn release(&self, sequence: u64) {
         if let Ok(mut admission) = self.admission.lock() {
-            admission.pending = admission.pending.saturating_sub(1);
-            if admission.pending == 0 {
-                admission.stored_directly.clear();
-            }
+            admission.pending.remove(&sequence);
+            admission.forget_direct_writes();
         }
     }
 
     /// Records that a direct write admitted as `sequence` was stored. Caller
     /// holds `commit`. A write that failed is not recorded: the queued writes
     /// it would have replaced are still acknowledged and must be stored.
-    fn stored_directly(&self, writes: &[DirectWrite<'_>], sequence: u64) -> Result<()> {
+    fn stored_directly(
+        &self,
+        writes: &[DirectWrite<'_>],
+        sequence: u64,
+        synced: bool,
+    ) -> Result<()> {
         let mut admission = self.admission()?;
+        if admission.pending.first().is_none_or(|oldest| *oldest >= sequence) {
+            return Ok(());
+        }
         for (target, key, _) in writes {
-            admission.stored_directly.insert((*target, key.to_vec()), sequence);
+            let stored = DirectlyStored { sequence, synced };
+            admission.stored_directly.insert((*target, key.to_vec()), stored);
+            admission.direct_order.push_back((sequence, *target, key.to_vec()));
         }
         Ok(())
     }
 
-    /// Whether a later direct write replaced this queued write. Caller holds
-    /// `commit`.
-    fn superseded(&self, op: &WriteOp) -> Result<bool> {
+    /// The later direct write that replaced this queued write, if any. Caller
+    /// holds `commit`.
+    fn superseded(&self, op: &WriteOp) -> Result<Option<DirectlyStored>> {
         let admission = self.admission()?;
-        let stored = admission.stored_directly.get(&(op.target, op.key.clone()));
-        Ok(stored.is_some_and(|stored| op.sequence < *stored))
+        let stored = admission.stored_directly.get(&(op.target, op.key.clone())).copied();
+        Ok(stored.filter(|stored| op.pending.sequence < stored.sequence))
     }
 }
 
@@ -743,13 +777,22 @@ impl HandleTables {
             if let Some(db) = physical {
                 let run = || -> Result<()> {
                     let mut batch = rocksdb::WriteBatch::default();
+                    let mut unsynced = false;
                     for op in jobs[index..end].iter().flatten() {
-                        if !serializer.superseded(op)? {
-                            self.add(&mut batch, op.target, &op.key, op.value.as_deref())?;
+                        match serializer.superseded(op)? {
+                            Some(stored) => unsynced |= !stored.synced,
+                            None => {
+                                self.add(&mut batch, op.target, &op.key, op.value.as_deref())?
+                            }
                         }
                     }
+                    // The jobs are acknowledged as durable. A synchronized
+                    // batch also covers the direct writes that replaced some of
+                    // them; without a batch an unsynchronized one needs its own.
                     if !batch.is_empty() {
                         db.write_batch_synced(batch)?;
+                    } else if unsynced {
+                        db.sync_wal()?;
                     }
                     Ok(())
                 };
@@ -786,7 +829,7 @@ impl HandleTables {
         }
         let _commit = serializer.commit()?;
         let mut batch = rocksdb::WriteBatch::default();
-        let (sequence, _pending) = {
+        let pending = {
             let mut admission = serializer.admission()?;
             for (target, key, value) in writes {
                 match value {
@@ -812,7 +855,7 @@ impl HandleTables {
         } else {
             physical.db().write(batch)?;
         }
-        serializer.stored_directly(writes, sequence)
+        serializer.stored_directly(writes, pending.sequence, synced)
     }
 }
 
@@ -834,6 +877,9 @@ enum HandleCommand {
         Option<crate::archives::io_owners::ArchiveIoTicket>,
     ),
 }
+
+/// Handles are loaded one at a time per lock, chosen by the root hash.
+const LOADING_LOCKS: usize = 256;
 
 /// Bounds of one group commit of the ordered writer.
 const MAX_BATCH_COMMANDS: usize = 1024;
@@ -864,6 +910,10 @@ pub struct BlockHandleStorage {
     full_node_state_db: Arc<NodeStateDb>,
     validator_state_db: Arc<NodeStateDb>,
     state_cache: lockfree::map::Map<String, Arc<BlockIdExt>>,
+    // Held, by key, from a miss in `handle_cache` until the handle is cached.
+    // Otherwise another task could load, change, save and drop the handle in
+    // between, and the record read before that would be cached and saved again.
+    loading: [std::sync::Mutex<()>; LOADING_LOCKS],
     tables: HandleTables,
     serializer: Arc<WriteSerializer>,
     // First failure of the ordered writer, shared with direct durable writes.
@@ -907,6 +957,7 @@ impl BlockHandleStorage {
             full_node_state_db: full_node_state_db.clone(),
             validator_state_db: validator_state_db.clone(),
             state_cache: lockfree::map::Map::new(),
+            loading: std::array::from_fn(|_| Default::default()),
             tables: tables.clone(),
             serializer: serializer.clone(),
             writer_failure,
@@ -1138,6 +1189,7 @@ impl BlockHandleStorage {
         self.no_cache = true;
     }
 
+    /// Creates the handle of a block that has none, or returns `None`.
     pub fn create_handle(
         &self,
         id: BlockIdExt,
@@ -1145,7 +1197,25 @@ impl BlockHandleStorage {
         callback: Option<Arc<dyn Callback>>,
     ) -> Result<Option<Arc<BlockHandle>>> {
         meta.set_flags(FLAG_HAS_FULL_ID);
+        if self.no_cache {
+            return self.create_handle_and_store(id, meta, callback, true);
+        }
+        let _loading = self.loading(id.root_hash())?;
+        // The handle may have been created, saved and dropped since the caller
+        // looked for it: a new one would erase that record.
+        if self.handle_db.try_get_raw(id.root_hash().as_slice())?.is_some() {
+            return Ok(None);
+        }
         self.create_handle_and_store(id, meta, callback, true)
+    }
+
+    fn loading(&self, root_hash: &UInt256) -> Result<std::sync::MutexGuard<'_, ()>> {
+        let index = usize::from(root_hash.as_slice()[0]) % LOADING_LOCKS;
+        self.serializer.lock(&self.loading[index])
+    }
+
+    fn cached_handle(&self, root_hash: &UInt256) -> Option<Arc<BlockHandle>> {
+        self.handle_cache.get(root_hash).and_then(|weak| weak.val().object.upgrade())
     }
 
     pub fn drop_validator_state(&self, key: String) -> Result<()> {
@@ -1271,12 +1341,14 @@ impl BlockHandleStorage {
     }
 
     /// Writes the handle with one synchronized write and returns once that
-    /// record is durable. The record holds every flag set before this call; a
-    /// flag set by another task during the call may be included. Every save of
-    /// this handle queued before the record was taken is older and cannot
-    /// overwrite it, every later one is newer and stays. The synchronization
-    /// also covers everything written earlier to the same WAL. It does not wait for unrelated queued work or for writer
-    /// callbacks. It is refused once the ordered writer has failed.
+    /// record is durable. The record is the handle at one moment during this
+    /// call, as every save stores it: flags set before the call are in it
+    /// unless they were reset meanwhile, and flags that other tasks set during
+    /// the call may be. A save of this handle queued before that moment is older
+    /// and cannot overwrite the record; a later one is newer and stays. The
+    /// synchronization also covers everything written earlier to the same WAL.
+    /// It does not wait for queued work or for writer callbacks. It is refused
+    /// once the ordered writer has failed.
     pub async fn save_handle_durable(&self, handle: &Arc<BlockHandle>) -> Result<()> {
         if let Some(reason) = self
             .writer_failure
@@ -1537,8 +1609,8 @@ impl BlockHandleStorage {
                 | StoreJob::DropFullNodeState(_)
                 | StoreJob::DropValidatorState(_) => None,
             };
-            let (sequence, _pending) = self.serializer.admit(&mut admission)?;
-            let ops = vec![WriteOp { target, key, value, sequence, _pending }];
+            let pending = self.serializer.admit(&mut admission)?;
+            let ops = vec![WriteOp { target, key, value, pending }];
             let work = QueuedWork { job, ops, callback, custody, ack };
             let refused = self.offer_command(HandleCommand::Work(work));
             if refused.is_none() {
@@ -1652,10 +1724,13 @@ impl BlockHandleStorage {
             } else {
                 None
             }
+        } else if let Some(handle) = self.cached_handle(id.root_hash()) {
+            Some(handle)
         } else {
+            let _loading = self.loading(id.root_hash())?;
+            // Repeats only until a dropped handle has left the cache.
             loop {
-                let weak = self.handle_cache.get(id.root_hash());
-                if let Some(Some(handle)) = weak.map(|weak| weak.val().object.upgrade()) {
+                if let Some(handle) = self.cached_handle(id.root_hash()) {
                     break Some(handle);
                 }
                 if let Some(data) = self.handle_db.try_get_raw(id.root_hash().as_slice())? {
@@ -1666,6 +1741,8 @@ impl BlockHandleStorage {
                         meta.set_flags(FLAG_HAS_FULL_ID);
                         meta
                     };
+                    #[cfg(test)]
+                    self.serializer.steps.handle_read.reach();
                     let handle = self.create_handle_and_store(id.clone(), meta, None, false)?;
                     if let Some(handle) = handle {
                         break Some(handle);
@@ -1685,7 +1762,7 @@ impl BlockHandleStorage {
         }
         let before = {
             let admission = self.serializer.admission()?;
-            (admission.pending == 0).then_some(admission.sequence)
+            admission.pending.is_empty().then_some(admission.sequence)
         };
         let Some(db_slice) = db.try_get_raw(key.as_bytes())? else { return Ok(None) };
         let id = Arc::new(BlockIdExt::deserialize(db_slice.as_ref())?);

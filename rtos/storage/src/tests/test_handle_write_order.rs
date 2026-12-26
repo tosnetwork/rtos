@@ -335,7 +335,97 @@ async fn refused_write_leaves_the_state_as_it_was() {
     assert!(!refused.recv_timeout(WAIT).expect("a refused write did not return"));
     assert_eq!(fixture.state(), Some(id(1)));
     assert_eq!(fixture.stored_state(), Some(id(1)));
-    assert_eq!(fixture.storage.serializer.admission.lock().unwrap().pending, 0);
+    assert_eq!(fixture.storage.serializer.admission.lock().unwrap().pending.len(), 0);
+}
+
+/// Another task loads, changes, saves and drops the handle between a loader's
+/// read and its insert. The loader must not cache the record it read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handle_load_overtaken_by_a_complete_save() {
+    let fixture = Fixture::new(false);
+    drop(fixture.handle(1));
+    fixture.storage.sync_pending().await.unwrap();
+    let runtime = tokio::runtime::Handle::current();
+    let (done, second_done) = finished();
+    fixture.storage.serializer.steps.handle_read.arm(fixture.overtaken_by(move |storage| {
+        let handle = storage.load_handle_by_id(&id(1)).unwrap().unwrap();
+        assert!(handle.set_archived());
+        runtime.block_on(storage.save_handle_durable(&handle)).unwrap();
+        drop(handle);
+        done.send(()).unwrap();
+    }));
+    let loaded = fixture.storage.load_handle_by_id(&id(1)).unwrap().unwrap();
+    second_done.wait();
+    assert!(loaded.is_archived(), "cached a record that was replaced");
+    loaded.set_block_applied();
+    fixture.storage.save_handle_durable(&loaded).await.unwrap();
+    fixture.assert_stored(&loaded, "save after the load");
+}
+
+/// The same between a lookup that found nothing and the creation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handle_creation_overtaken_by_a_complete_save() {
+    let fixture = Fixture::new(false);
+    assert!(fixture.storage.load_handle_by_id(&id(1)).unwrap().is_none());
+    let other = fixture.handle(1);
+    other.set_archived();
+    fixture.storage.save_handle_durable(&other).await.unwrap();
+    drop(other);
+    fixture.storage.sync_pending().await.unwrap();
+    let created = fixture.storage.create_handle(id(1), BlockMeta::default(), None).unwrap();
+    assert!(created.is_none(), "created a second handle over a stored record");
+    fixture.storage.sync_pending().await.unwrap();
+    let loaded = fixture.storage.load_handle_by_id(&id(1)).unwrap().unwrap();
+    assert!(loaded.is_archived(), "the stored record was erased");
+}
+
+/// A queued write is acknowledged as durable. If an unsynchronized direct write
+/// replaced it, that one has to be synchronized first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replacement_of_a_queued_write_is_synchronized() {
+    let fixture = Fixture::new(true);
+    let handle = fixture.handle(1);
+    let pause = || Arc::new(Pause { entered: Default::default(), release: Default::default() });
+    let (paused, replaced) = (pause(), pause());
+    fixture.storage.drop_handle(id(2), Some(paused.clone())).unwrap();
+    tokio::time::timeout(WAIT, paused.entered.notified()).await.unwrap();
+    fixture.storage.drop_handle(id(1), Some(replaced.clone())).unwrap();
+    handle.set_data();
+    fixture.storage.save_handle(&handle, None).unwrap();
+    let before = fixture.db.wal_synced_count().unwrap();
+    paused.release.notify_one();
+    // The callback checks the acknowledgement.
+    tokio::time::timeout(WAIT, replaced.entered.notified()).await.unwrap();
+    let after = fixture.db.wal_synced_count().unwrap();
+    replaced.release.notify_one();
+    fixture.assert_stored(&handle, "direct write after a queued drop");
+    assert!(after > before, "acknowledged as durable without a synchronization");
+}
+
+/// Direct writes are remembered only while an older write is pending.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn direct_writes_are_forgotten_with_the_oldest_pending_write() {
+    let fixture = Fixture::new(false);
+    let serializer = fixture.storage.serializer.clone();
+    let admit = || serializer.admit(&mut serializer.admission().unwrap()).unwrap();
+    let remembered = || {
+        let admission = serializer.admission().unwrap();
+        assert_eq!(admission.stored_directly.len(), admission.direct_order.len());
+        admission.stored_directly.len()
+    };
+    let write = |n: u32| fixture.storage.save_validator_state_raw(&format!("k{n}"), &[1]).unwrap();
+    write(0);
+    assert_eq!(remembered(), 0);
+    let first = admit();
+    write(1);
+    write(2);
+    let second = admit();
+    write(3);
+    assert_eq!(remembered(), 3);
+    drop(first);
+    assert_eq!(remembered(), 1);
+    drop(second);
+    assert_eq!(remembered(), 0);
 }
 
 /// What a lost archived flag does: the loose files are removed once the flag

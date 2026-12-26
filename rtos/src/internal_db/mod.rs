@@ -1133,6 +1133,35 @@ impl InternalDb {
             .map_err(publication_durability_failure)
     }
 
+    /// Replaces the body and the proof of a block by loose files and only then
+    /// ends the archive routing of both. Another task may save the handle at any
+    /// moment: until the files are durable its record must still lead to the
+    /// archive, which may hold one of them intact. Readers wait for the file
+    /// locks and see either the archive or both new files.
+    async fn replace_block_artifacts(
+        &self,
+        handle: &BlockHandle,
+        body: &[u8],
+        proof: &[u8],
+        is_link: bool,
+    ) -> Result<()> {
+        let id = handle.id();
+        let proof_id =
+            if is_link { PackageEntryId::ProofLink(id) } else { PackageEntryId::Proof(id) };
+        let _body = handle.block_file_lock().write().await;
+        let _proof = handle.proof_file_lock().write().await;
+        self.archive_manager.replace_file_durable(&PackageEntryId::Block(id), body).await?;
+        self.archive_manager.replace_file_durable(&proof_id, proof).await?;
+        handle.reset_archived();
+        handle.set_data();
+        if is_link {
+            handle.set_proof_link();
+        } else {
+            handle.set_proof();
+        }
+        Ok(())
+    }
+
     /// Read physical artifacts despite handle flags; repair a missing body/link
     /// from authenticated evidence. Preserve an existing Final proof on Approval.
     /// Repair-only exact-byte persistence. No old proof parser or ordinary apply.
@@ -1186,21 +1215,9 @@ impl InternalDb {
         }
         #[cfg(test)]
         self.test_note_read_refusal_effect(1);
-        {
-            let _body = handle.block_file_lock().write().await;
-            let _proof = handle.proof_file_lock().write().await;
-            handle.reset_archived();
-            self.archive_manager
-                .replace_file_durable(&body_id, block.data())
-                .await
-                .map_err(publication_durability_failure)?;
-            self.archive_manager
-                .replace_file_durable(&proof_id, proof.data())
-                .await
-                .map_err(publication_durability_failure)?;
-            handle.set_data();
-            handle.set_proof();
-        }
+        self.replace_block_artifacts(&handle, block.data(), proof.data(), false)
+            .await
+            .map_err(publication_durability_failure)?;
         self.archive_manager
             .sync_file(&handle, &body_id, self.publication_sync_observer())
             .await
@@ -1305,19 +1322,8 @@ impl InternalDb {
             let body =
                 BlockStuff::deserialize_block_bounded(proof.id().clone(), Arc::new(body), budget)?;
             body.verify_expected_id(proof.id())?;
-            let _body = handle.block_file_lock().write().await;
-            let _proof = handle.proof_file_lock().write().await;
-            self.archive_manager
-                .replace_file_durable(&PackageEntryId::Block(proof.id()), body.data())
+            self.replace_block_artifacts(&handle, body.data(), proof.data(), proof.is_link())
                 .await?;
-            self.archive_manager.replace_file_durable(&entry, proof.data()).await?;
-            handle.reset_archived();
-            handle.set_data();
-            if proof.is_link() {
-                handle.set_proof_link();
-            } else {
-                handle.set_proof();
-            }
         }
         self.archive_manager.sync_file(&handle, &entry, self.publication_sync_observer()).await?;
         self.sync_publication_metadata(&handle).await
@@ -1436,23 +1442,9 @@ impl InternalDb {
         // Rewriting both artifacts when leaving a damaged archive prevents an
         // archived flag reset from orphaning the other still-valid artifact.
         if !body_ok || !proof_ok {
-            let _body = handle.block_file_lock().write().await;
-            let _proof = handle.proof_file_lock().write().await;
-            handle.reset_archived();
-            self.archive_manager
-                .replace_file_durable(&body_id, block.data())
+            self.replace_block_artifacts(&handle, block.data(), selected.data(), is_link)
                 .await
                 .map_err(publication_durability_failure)?;
-            self.archive_manager
-                .replace_file_durable(&proof_id, selected.data())
-                .await
-                .map_err(publication_durability_failure)?;
-            handle.set_data();
-            if is_link {
-                handle.set_proof_link();
-            } else {
-                handle.set_proof();
-            }
         }
         self.archive_manager
             .sync_block_artifacts(&handle, selected.is_link(), observer)
@@ -2337,9 +2329,10 @@ impl InternalDb {
         }
     }
 
-    /// Like `store_block_applied`, but returns only after the applied flag and
-    /// every earlier queued write are durable. An apply that reports success
-    /// through this cannot lose its applied flag in a crash.
+    /// Like `store_block_applied`, but returns only after the applied flag is
+    /// durable, so an apply that reports success through this cannot lose it in
+    /// a crash. It does not wait for other queued writes;
+    /// `sync_publication_metadata` does.
     pub async fn store_block_applied_durable(&self, handle: &Arc<BlockHandle>) -> Result<bool> {
         let _tc = time_checker!(|| format!("store_block_applied_durable {}", handle.id()), 30);
         let newly = handle.set_block_applied();
