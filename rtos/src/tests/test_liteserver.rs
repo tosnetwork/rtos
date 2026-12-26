@@ -386,6 +386,7 @@ struct LiteServerTestEngine {
     mock_states: HashMap<BlockIdExt, MockShardState>,
     mock_states_ready: HashMap<BlockIdExt, Arc<ShardStateStuff>>,
     state_delay_ms: AtomicU64,
+    node_build_records: Option<NodeBuildRecords>,
     zerostate_id: BlockIdExt,
     #[cfg(feature = "telemetry")]
     telemetry: Arc<EngineTelemetry>,
@@ -466,6 +467,7 @@ impl LiteServerTestEngine {
             mock_states,
             mock_states_ready: HashMap::new(),
             state_delay_ms: AtomicU64::new(0),
+            node_build_records: None,
             #[cfg(feature = "telemetry")]
             telemetry: create_engine_telemetry(),
             allocated: create_engine_allocated(),
@@ -572,6 +574,10 @@ impl EngineOperations for LiteServerTestEngine {
 
     fn now(&self) -> u32 {
         self.current_time
+    }
+
+    fn node_build_records(&self) -> Result<NodeBuildRecords> {
+        self.node_build_records.clone().ok_or_else(|| NotReady("not attached").into())
     }
 
     fn load_shard_client_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
@@ -718,6 +724,25 @@ async fn test_lite_server_creation() -> Result<()> {
 
     lite_server.shutdown().await;
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_get_node_build_records() -> Result<()> {
+    let mut engine = LiteServerTestEngine::new().await;
+    let held = NodeBuildRecords { mode: 1, now: 7, sets_seqno: Some(3), ..Default::default() };
+    engine.node_build_records = Some(held.clone());
+    let query = || GetNodeBuildRecords.into_tl_object();
+    let answer = send_query(Arc::new(engine), query(), "getNodeBuildRecords").await?;
+    let answer =
+        answer.downcast::<rtos_api::ton::lite_server::NodeBuildRecords>().expect("an answer");
+    assert_eq!(answer.only(), held);
+
+    // Not attached yet: a refusal that tells the client to ask again.
+    let engine = Arc::new(LiteServerTestEngine::new().await);
+    let answer = send_query(engine, query(), "getNodeBuildRecords").await?;
+    let error = answer.downcast::<ErrorEnum>().expect("a refusal").only();
+    assert_eq!((error.code, error.message.to_string()), (651, "not attached".to_string()));
     Ok(())
 }
 

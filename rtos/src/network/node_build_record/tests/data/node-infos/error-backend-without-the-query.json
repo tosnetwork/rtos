@@ -1,0 +1,10 @@
+{
+  "description": "The node behind the server does not know the query, as a node of an earlier build does not: it answers the query with an error. The method answers an error, never an empty success.",
+  "request": {"jsonrpc":"2.0","id":1,"method":"getValidatorNodeInfos","params":{}},
+  "query": "liteServer.getNodeBuildRecords",
+  "answer": {
+    "bytes": "SOGpuwAAAAAkVW5rbm93biBjb25zdHJ1Y3RvciBmb3VuZCAweGVhYzJlYWFkAAAA",
+    "error": {"code": 0, "message": "Unknown constructor found 0xeac2eaad"}
+  },
+  "error": {"reason":"INTERNAL_ERROR","code":-32603,"retryable":false}
+}
