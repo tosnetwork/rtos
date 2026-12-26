@@ -9,6 +9,7 @@ on:
       - rtos/simplex/src/decision_rule.rs
       - rtos/simplex/src/parent_rule.rs
       - rtos/src/validator/**
+      - rtos/src/types/messages.rs
       - block/**
       - vm/**
       - executor/**
@@ -143,6 +144,7 @@ jobs:
               <(grep -o '[*][*] [0-9]* of [0-9]* cover properties.*' "$RUNNER_TEMP/$1.log")
           }
           check block 6
+          check queue 10
 
       - name: Require every planted error to be caught
         run: |
@@ -164,7 +166,7 @@ jobs:
         run: |
           commit="$(cat formal/SOURCE)"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          for file in vectors/{decision-log,quorum,fees,settlement,attempts}.txt rules/{settlement,receive,rent,returned,kept,block}.rs transfer/{cases,results}.json; do
+          for file in vectors/{decision-log,quorum,fees,settlement,attempts}.txt rules/{settlement,receive,rent,returned,kept,block,queue}.rs transfer/{cases,results}.json; do
             curl -fsSL --retry 5 "https://raw.githubusercontent.com/tosnetwork/tos/$commit/formal/$file" | cmp - "formal/$file"
           done
 

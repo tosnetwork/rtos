@@ -74,23 +74,27 @@ fn import_config(dir: &Path, archives_path: PathBuf) -> ImportConfig {
     }
 }
 
-async fn open_db(dir: &Path) -> Result<InternalDb> {
+fn archive_db_config(dir: &Path) -> InternalDbConfig {
     let db_dir = dir.join("node_db");
     let epochs_path = dir.join("epochs");
-    InternalDb::with_update(
-        InternalDbConfig {
-            db_directory: db_dir.to_string_lossy().to_string(),
-            archival_mode: if dir.join("dynamic-state-fixture").exists() {
-                None
-            } else {
-                Some(ArchivalModeConfig {
-                    epoch_size: 20_000,
-                    new_epochs_path: epochs_path,
-                    existing_epochs: vec![],
-                })
-            },
-            ..Default::default()
+    InternalDbConfig {
+        db_directory: db_dir.to_string_lossy().to_string(),
+        archival_mode: if dir.join("dynamic-state-fixture").exists() {
+            None
+        } else {
+            Some(ArchivalModeConfig {
+                epoch_size: 20_000,
+                new_epochs_path: epochs_path,
+                existing_epochs: vec![],
+            })
         },
+        ..Default::default()
+    }
+}
+
+async fn open_db(dir: &Path) -> Result<InternalDb> {
+    InternalDb::with_update(
+        archive_db_config(dir),
         false,
         false,
         false,

@@ -78,7 +78,16 @@ pub(crate) async fn prepare_dynamic(root: &Path, fixture: &Fixture) -> Result<()
         let callback = SsNotificationCallback::new();
         db.store_shard_state_dynamic(&handle, &state, None, Some(callback.clone()), true).await?;
         tokio::time::timeout(Duration::from_secs(30), callback.wait()).await??;
-        if id.seq_no > 0 {
+        if id.seq_no == 0 {
+            // The dynamic state may have a different encoding. Publish the
+            // exact zero BOC authenticated by the original import.
+            let file = if id.is_masterchain() {
+                "authenticated-mc-zero.boc"
+            } else {
+                "authenticated-wc-zero.boc"
+            };
+            db.store_shard_state_persistent_raw(&handle, &fs::read(root.join(file))?, None).await?;
+        } else {
             let prev = fixture.id(id.seq_no - 1, !id.is_masterchain());
             db.store_block_prev1(&handle, &prev, None)?;
             db.store_block_next1(&db.load_block_handle(&prev)?.unwrap(), &id, None)?;
@@ -104,6 +113,13 @@ pub(crate) async fn prepare_dynamic(root: &Path, fixture: &Fixture) -> Result<()
 
 struct OnlyTarget(rtos_block::BlockIdExt);
 impl AllowStateGcResolver for OnlyTarget {
+    // The collector scans the eligible prefix in insertion order. Model
+    // older states as held within that prefix so the worker reaches MC3.
+    // Only the target may actually be deleted.
+    fn state_gc_eligible(&self, id: &rtos_block::BlockIdExt) -> Result<bool> {
+        Ok(id.seq_no < self.0.seq_no || id == &self.0)
+    }
+
     fn allow_state_gc(&self, id: &rtos_block::BlockIdExt, _: u64, _: u64) -> Result<bool> {
         Ok(id == &self.0)
     }
@@ -145,8 +161,11 @@ async fn state_child() -> Result<()> {
     db.sync_publication_state().await?;
     let absent = rows(&db)?;
     assert_ne!(original, absent, "GC must physically change the target state graph");
-    db.stop_states_db().await?;
+    let (physical, catchain) = db.sst_databases_for_test();
+    drop(catchain);
+    db.stop_storage().await?;
     drop(db);
+    tokio::time::timeout(Duration::from_secs(30), wait_for_db_release(physical)).await?;
     // Reopen without the fixture GC policy before restoring the actual MC3 state.
     let db = open_db(&root).await?;
     assert!(!db.test_contains_dynamic_state_record(&id)?);
@@ -167,18 +186,21 @@ async fn state_child() -> Result<()> {
     let (_, queued) =
         db.store_shard_state_dynamic(&handle, &state, None, Some(callback.clone()), true).await?;
     assert!(queued);
-    tokio::time::timeout(Duration::from_secs(30), callback.wait()).await??;
-    // Completion of put alone is not the publication durability contract.
-    let sync = db.sync_publication_state().await;
+    // SsCallback durably saves the handle before reporting completion.
+    // A second sync after its refusal would change the interrupted fixture.
+    let completion = tokio::time::timeout(Duration::from_secs(30), callback.wait()).await?;
     if unconfirmed {
         let proof = fs::read_to_string(root.join("state-sync-fault.reached"))?;
         assert_eq!(proof.lines().count(), 1);
         assert!(proof.starts_with(&format!("state WAL sync EIO: {}/node_db/db/", root.display())));
         assert!(proof.trim_end().ends_with(".log"));
-        let error = sync.expect_err("State publication acknowledged a failed WAL sync");
-        assert!(format!("{error:#}").contains("Input/output error"));
+        let error = completion.expect_err("State publication acknowledged a failed WAL sync");
+        let message = format!("{error:#}");
+        assert!(message.contains(&format!("Saved state flag of {id} is not durable")), "{message}");
+        assert!(message.contains("Input/output error"), "{message}");
     } else {
-        sync?;
+        completion?;
+        db.sync_publication_state().await?;
     }
     if std::env::var("RTOS_TEST_OMIT_MANIFEST_SYNC_FILE").as_deref() == Ok("state-wal") {
         let marker = fs::read_to_string(std::env::var("RTOS_TEST_OMIT_MANIFEST_SYNC_MARKER")?)?;

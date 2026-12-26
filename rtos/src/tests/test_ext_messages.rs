@@ -722,12 +722,23 @@ fn test_external_messages_maximum_queue_length() {
     mp.new_message(&id, m, 0).unwrap_err();
 }
 
+/// A pool with 300,000 messages, which take about two gigabytes.
 #[test]
 fn test_external_messages_big_load() {
+    check_big_load(3_000)
+}
+
+/// Three million messages, for `cargo test --release -p rtos --lib full_load -- --ignored`.
+#[test]
+#[ignore = "needs about 21 GiB of memory"]
+fn test_external_messages_full_load() {
+    check_big_load(30_000)
+}
+
+fn check_big_load(rate_per_second: u32) {
     let now = UnixTime::now() as u32 - MESSAGE_LIFETIME - 1;
     let limit = 100; // milliseconds
     let mp = Arc::new(MessagesPool::new(now, None).0);
-    let rate_per_second = 30_000;
     let queue_seconds = min(MESSAGE_LIFETIME, 100);
     for i in 0..queue_seconds {
         for j in 0..rate_per_second {
@@ -754,7 +765,7 @@ fn test_external_messages_big_load() {
     // With newest-first iteration, non-expired messages are found quickly.
     // The pool contains messages from ~502 to ~601 seconds ago;
     // those within MESSAGE_LIFETIME (600s) are valid and returned.
-    assert!(count <= 100);
+    assert_eq!(count, 100);
     assert!((n as u64) < limit * 3);
 }
 
