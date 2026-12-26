@@ -43,7 +43,7 @@ use adnl::common::add_unbound_object_to_map_with_update;
 #[cfg(test)]
 use rtos_block::{base64_encode, write_boc, UsageTree};
 use rtos_block::{
-    config_param_schema::{tlb_slice_pass, tlb_type_is_valid, TlbProfile, TlbType},
+    config_param_schema::{tlb_slice_pass, tlb_type_is_valid, SchemaPass, TlbProfile, TlbType},
     fail, read_boc, Account, AccountBlock, AccountDispatchQueue, AccountId, AccountIdPrefixFull,
     AccountStatus, AddSub, Augmentation, Block, BlockCreateStats, BlockExtra, BlockIdExt,
     BlockInfo, BlockLimits, Cell, CellType, Coins, ConfigParamEnum, ConfigParams,
@@ -123,6 +123,19 @@ const DEFAULT_VISIT_BUDGET: u32 = 1024;
 /// of `n` entries has `2n - 1` nodes.
 const MAX_CONFIGURED_WORKCHAINS: u32 = DEFAULT_VISIT_BUDGET / 2;
 
+/// Visits the reference allows the check of the table of shards in a masterchain block. It is a
+/// rule of the network: a table with more is refused, and must not be written.
+const SHARD_TABLE_VISIT_BUDGET: u32 = 10_000;
+
+/// Whether the table of shards has its schema and is read within its budget. A cell counts each
+/// time it is reached, as a few cells that are used again and again can stand for any number of
+/// shards or currencies.
+pub(super) fn shard_table_pass(shards: &ShardHashes) -> Result<SchemaPass> {
+    let slice = SliceData::load_cell(shards.serialize()?)?;
+    let profile = TlbProfile::Generated;
+    Ok(tlb_slice_pass(TlbType::ShardHashes, profile, slice, SHARD_TABLE_VISIT_BUDGET, false))
+}
+
 /// Visits the reference allows the handwritten check of a new account state.
 const SHARD_ACCOUNT_VISIT_BUDGET: u32 = 10_000;
 
@@ -172,7 +185,7 @@ const CURRENCY_VISIT_BUDGET: usize = 1024;
 /// it: the coins decoder already refuses a non-minimal amount, so only the
 /// extra currencies remain, each a positive amount in minimal encoding, with
 /// the whole dictionary within the visit budget.
-fn currency_is_valid(value: &CurrencyCollection) -> bool {
+pub(super) fn currency_is_valid(value: &CurrencyCollection) -> bool {
     value.other.values_are_valid(ExtraCurrencyEncoding::Strict, CURRENCY_VISIT_BUDGET)
 }
 
@@ -995,6 +1008,11 @@ impl ValidateQuery {
             }
             base.recover_create_msg = base.mc_extra.read_recover_create_msg()?;
             base.mint_msg = base.mc_extra.read_mint_msg()?;
+            // The shards are followed long before the whole block is checked against its schema,
+            // and that check has a budget a thousand times as large.
+            if !shard_table_pass(base.mc_extra.shards())?.accepted {
+                reject_query!("ShardHashes of the new masterchain block is invalid")
+            }
         } else if base.extra.is_masterchain() {
             reject_query!("non-masterchain block cannot have McBlockExtra")
         }
@@ -1543,7 +1561,15 @@ impl ValidateQuery {
                 base.info.vert_seq_no()
             )
         }
-        base.next_state_accounts = next_state.read_accounts()?;
+        let next_state_accounts = next_state.read_accounts()?;
+        // It is compared with the value flow and named in the refusal, so it is bounded first.
+        if !currency_is_valid(next_state_accounts.full_balance()) {
+            reject_query!(
+                "cannot extract total account balance from the accounts of the new state of {}",
+                next_state.id()
+            )
+        }
+        base.next_state_accounts = next_state_accounts;
         // ...
         Ok(())
     }
