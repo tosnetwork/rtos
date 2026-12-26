@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A sent stake counts before the elector shows it** — the binding is `participating`, or `draining` when disabled, and cannot be removed until the elector shows the stake, its election is over, or the stake counts as lost.
 - **`draining` covers every stake in the elector** — a binding stays `draining` while the elector holds submitted stake, frozen stake or uncollected credit for it, also when no election is open, and while this cannot be checked.
 - **Saving never overwrites an external edit** — when the config file was edited and the edit is not loaded yet, a save fails and nothing is written. The elections task repeats the save of binding statuses and of new static ADNL addresses on its next tick. A REST request that fails this way is not repeated; send it again after the edit is loaded.
-- **Saving replaces the config file in one step** — a save that fails, for example on a full disk, leaves the old file. The service now needs write access to the folder of the config file.
+- **Saving replaces the config file in one step** — a save that fails, for example on a full disk, leaves the old file. A file that cannot be replaced, such as a single file mounted into a container or a file in a folder without write access, is written in place as before; a failed write is now undone, or repaired by the next save.
 - **An invalid config edit no longer becomes live in part** — when the wallets or pools of an edited config cannot be opened, the previous config stays in use. Bindings that the edit disables stop taking part in elections at once. Restoring the file before the edit is loaded in full enables them again.
 
 ### Fixed

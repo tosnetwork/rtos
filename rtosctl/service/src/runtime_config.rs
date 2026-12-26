@@ -382,8 +382,18 @@ impl RuntimeConfigStore {
         if Some(current_hash) == file.revision {
             return Ok(());
         }
-        write_atomic(path, json.as_bytes())
-            .with_context(|| format!("save config error: path='{}'", path.display()))?;
+        if let Err(failed) = write_config(path, json.as_bytes()) {
+            // What is in the file now is not an edit of the operator. Know it as
+            // the last content, so that it is not loaded and the next save
+            // repairs it.
+            if failed.is_damaged
+                && let Some(left) = Self::hash_file(path)
+            {
+                self.set_file_state(FileState { revision: Some(left), must_reload: false })?;
+            }
+            return Err(failed.error)
+                .with_context(|| format!("save config error: path='{}'", path.display()));
+        }
         tracing::debug!("config saved to '{}'", path.display());
         // Update the file hash so we don't treat our own write as an external change.
         self.set_file_state(FileState { revision: Some(current_hash), must_reload: false })
@@ -721,45 +731,145 @@ impl RuntimeConfig for RuntimeConfigStore {
     }
 }
 
-/// Replaces the content of `path` in one step: a failure at any point leaves
-/// the old content. Needs write access to the folder. The file keeps its
-/// permissions and owner, and a symbolic link keeps pointing to it.
-fn write_atomic(path: &Path, data: &[u8]) -> anyhow::Result<()> {
-    use std::io::{ErrorKind, Write};
+/// A save of the config file that failed.
+#[derive(Debug)]
+struct WriteFailed {
+    error: anyhow::Error,
+    /// The file holds neither the old nor the new content.
+    is_damaged: bool,
+}
+
+impl From<anyhow::Error> for WriteFailed {
+    fn from(error: anyhow::Error) -> Self {
+        Self { error, is_damaged: false }
+    }
+}
+
+/// Writes `data` to the config file at `path`; a symbolic link keeps pointing to
+/// the file. The file is replaced in one step where that is possible, and
+/// written in place where it is not, such as a single file that is mounted into
+/// a container.
+fn write_config(path: &Path, data: &[u8]) -> Result<(), WriteFailed> {
+    use std::io::ErrorKind;
 
     let target = match std::fs::symlink_metadata(path) {
         Ok(_) => std::fs::canonicalize(path).context("resolve the config path")?,
         Err(e) if e.kind() == ErrorKind::NotFound => path.to_path_buf(),
-        Err(e) => return Err(e).context("read the config path"),
+        Err(e) => return Err(anyhow::Error::new(e).context("read the config path").into()),
+    };
+    match replace_file(&target, data)? {
+        None => Ok(()),
+        Some(reason) => {
+            tracing::debug!("write '{}' in place: {reason}", target.display());
+            write_in_place(&target, data).map_err(|failed| WriteFailed {
+                error: failed.error.context(format!(
+                    "write in place, because the file cannot be replaced ({reason})"
+                )),
+                ..failed
+            })
+        }
+    }
+}
+
+/// Replaces `target` in one step: a failure at any point leaves the old content.
+/// The file keeps its permissions and owner. Returns the reason when the file
+/// system does not let this process replace the file; nothing is changed then.
+fn replace_file(target: &Path, data: &[u8]) -> anyhow::Result<Option<std::io::Error>> {
+    use std::io::{ErrorKind, Write};
+
+    // A full disk is not among these: writing in place would fail as well, and
+    // could damage the file.
+    let is_not_allowed = |e: &std::io::Error| {
+        matches!(
+            e.kind(),
+            ErrorKind::PermissionDenied
+                | ErrorKind::ReadOnlyFilesystem
+                | ErrorKind::ResourceBusy
+                | ErrorKind::CrossesDevices
+        )
     };
     let folder = match target.parent() {
         Some(folder) if !folder.as_os_str().is_empty() => folder,
         _ => Path::new("."),
     };
     // Readable by the owner only, and removed when it is not renamed below.
-    let mut file = tempfile::Builder::new()
-        .prefix(".rtosctl-config-")
-        .tempfile_in(folder)
-        .with_context(|| format!("create a file in '{}'", folder.display()))?;
-    file.write_all(data).context("write")?;
-    match std::fs::metadata(&target) {
+    let mut file = match tempfile::Builder::new().prefix(".rtosctl-config-").tempfile_in(folder) {
+        Ok(file) => file,
+        Err(e) if is_not_allowed(&e) => return Ok(Some(e)),
+        Err(e) => {
+            return Err(e).with_context(|| format!("create a file in '{}'", folder.display()));
+        }
+    };
+    file.write_all(data).context("write a temporary file")?;
+    match std::fs::metadata(target) {
         Ok(old) => keep_owner_and_mode(file.as_file(), &old)?,
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e).context("read the permissions of the config file"),
     }
     file.as_file().sync_all().context("sync")?;
-    file.persist(&target).context("rename")?;
+    match file.persist(target) {
+        Ok(_) => {}
+        Err(e) if is_not_allowed(&e.error) => return Ok(Some(e.error)),
+        Err(e) => return Err(e.error).context("rename"),
+    }
     // The new content is in place already, so this cannot fail the save.
     if let Err(e) = std::fs::File::open(folder).and_then(|folder| folder.sync_all()) {
         tracing::warn!("cannot sync the folder '{}': {e}", folder.display());
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Overwrites the existing file `target`, and puts the old content back when
+/// that fails.
+fn write_in_place(target: &Path, data: &[u8]) -> Result<(), WriteFailed> {
+    let old = std::fs::read(target).context("read the old content")?;
+    let file = std::fs::OpenOptions::new().write(true).open(target).context("open")?;
+    let Err(e) = overwrite(&file, data) else { return Ok(()) };
+    let error = anyhow::Error::new(e);
+    let restored = overwrite(&file, &old);
+    // An error of the way back does not matter when the old content is there.
+    if std::fs::read(target).is_ok_and(|left| left == old) {
+        return Err(error.into());
+    }
+    let error = match restored {
+        Ok(()) => error,
+        Err(e) => error.context(format!("the old content cannot be put back: {e}")),
+    };
+    tracing::error!("the config file '{}' is incomplete until the next save", target.display());
+    Err(WriteFailed { error, is_damaged: true })
+}
+
+/// Makes `data` the content of `file`. What goes beyond the present end is
+/// written first: only that needs room on the disk, and nothing is lost yet when
+/// there is none.
+fn overwrite(file: &std::fs::File, data: &[u8]) -> std::io::Result<()> {
+    let end = file.metadata()?.len();
+    let (head, tail) = data.split_at(usize::try_from(end).unwrap_or(usize::MAX).min(data.len()));
+    if !tail.is_empty() {
+        write_at(file, tail, end)?;
+        file.sync_data()?;
+    }
+    write_at(file, head, 0)?;
+    file.set_len(data.len() as u64)?;
+    file.sync_all()
+}
+
+fn write_at(file: &std::fs::File, data: &[u8], offset: u64) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+
+    #[cfg(test)]
+    if let Some(room) = tests::room_for(data.len()) {
+        file.write_all_at(&data[..room], offset)?;
+        return Err(std::io::ErrorKind::StorageFull.into());
+    }
+    file.write_all_at(data, offset)
 }
 
 fn keep_owner_and_mode(file: &std::fs::File, old: &std::fs::Metadata) -> anyhow::Result<()> {
-    use std::os::unix::fs::{MetadataExt, fchown};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
 
     let new = file.metadata().context("read the permissions of the new file")?;
+    let mut permissions = old.permissions();
     if (new.uid(), new.gid()) != (old.uid(), old.gid())
         && let Err(e) = fchown(file, Some(old.uid()), Some(old.gid()))
     {
@@ -767,10 +877,12 @@ fn keep_owner_and_mode(file: &std::fs::File, old: &std::fs::Metadata) -> anyhow:
         // owner, so keep at least the group when that is allowed.
         tracing::warn!("cannot keep the owner of the config file: {e}");
         if let Err(e) = fchown(file, None, Some(old.gid())) {
+            // The rights of the old group are not for the group of this process.
             tracing::warn!("cannot keep the group of the config file: {e}");
+            permissions.set_mode(permissions.mode() & !0o070);
         }
     }
-    file.set_permissions(old.permissions()).context("keep the permissions of the config file")
+    file.set_permissions(permissions).context("keep the permissions of the config file")
 }
 
 pub(crate) async fn open_wallet(
@@ -1121,7 +1233,7 @@ pub(crate) mod tests {
             std::fs::write(&real, "old").unwrap();
             std::fs::set_permissions(&real, PermissionsExt::from_mode(mode)).unwrap();
             let owner = std::fs::metadata(&real).map(|m| (m.uid(), m.gid())).unwrap();
-            write_atomic(&link, b"new").unwrap();
+            write_config(&link, b"new").unwrap();
             assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
             assert_eq!(std::fs::read(&real).unwrap(), b"new");
             let meta = std::fs::metadata(&real).unwrap();
@@ -1133,12 +1245,176 @@ pub(crate) mod tests {
 
         // A new file is private: the config can hold secrets.
         let new = dir.path().join("new.json");
-        write_atomic(&new, b"new").unwrap();
+        write_config(&new, b"new").unwrap();
         assert_eq!(std::fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
         // A link to nothing, and a folder that does not exist.
         symlink("nowhere", folder.join("broken")).unwrap();
-        assert!(write_atomic(&folder.join("broken"), b"new").is_err());
-        assert!(write_atomic(&dir.path().join("no/cfg.json"), b"new").is_err());
+        assert!(write_config(&folder.join("broken"), b"new").is_err());
+        assert!(write_config(&dir.path().join("no/cfg.json"), b"new").is_err());
+    }
+
+    thread_local! {
+        /// The bytes that can still be written in place, and how many writes fail
+        /// once they are used up.
+        static ROOM: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    }
+
+    /// How much of a write of `len` bytes gets through when it is to fail.
+    pub(super) fn room_for(len: usize) -> Option<usize> {
+        ROOM.with(|cell| match cell.get() {
+            (_, 0) => None,
+            (room, failures) if room < len => {
+                cell.set((0, failures - 1));
+                Some(room)
+            }
+            (room, failures) => {
+                cell.set((room - len, failures));
+                None
+            }
+        })
+    }
+
+    fn content(path: &str) -> Vec<u8> {
+        std::fs::read(path).unwrap()
+    }
+
+    /// An edit of the operator is never saved over.
+    fn assert_edit_is_kept(store: &RuntimeConfigStore, path: &str) {
+        write(path, &config(77));
+        let edit = content(path);
+        let error = store.update_and_save(|cfg| cfg.tick_interval = 78).unwrap_err();
+        assert!(format!("{error:#}").contains("changed on disk"), "{error:#}");
+        assert_eq!(content(path), edit);
+    }
+
+    /// Limits the size of the files this process writes.
+    fn limit_file_size(limit: &str) {
+        let status = std::process::Command::new("prlimit")
+            .args([format!("--pid={}", std::process::id()), format!("--fsize={limit}:")])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    /// The config is a single file mounted into a container. It cannot be
+    /// replaced, neither in a writable folder nor in a read-only one. The mounts
+    /// are real, so the test runs itself again in a mount namespace.
+    #[test]
+    fn a_mounted_config_file_is_saved_in_place() {
+        const CONFIG: &str = "RTOSCTL_TEST_MOUNTED_CONFIG";
+        const NAME: &str = "runtime_config::tests::a_mounted_config_file_is_saved_in_place";
+        if let Ok(path) = std::env::var(CONFIG) {
+            let store = RuntimeConfigStore::from_app_config(Arc::new(config(1))).with_path(&path);
+            store.set_revision(&path);
+            for tick_interval in [100, 2] {
+                store.update_and_save(|cfg| cfg.tick_interval = tick_interval).unwrap();
+                let saved = AppConfig::load(Path::new(&path)).unwrap();
+                assert_eq!(saved.tick_interval, tick_interval);
+            }
+            let before = content(&path);
+            limit_file_size("512");
+            let error = store.update_and_save(|cfg| cfg.tick_interval = 1000).unwrap_err();
+            limit_file_size("unlimited");
+            assert_eq!(content(&path), before, "the config was damaged");
+            // Too little room is no reason to give up on the temporary file.
+            let is_in_place = std::env::var("RTOSCTL_TEST_READ_ONLY").is_ok();
+            let error = format!("{error:#}");
+            assert_eq!(error.contains("in place"), is_in_place, "{error}");
+            store.update_and_save(|cfg| cfg.tick_interval = 1000).unwrap();
+            assert_edit_is_kept(&store, &path);
+            return;
+        }
+        let run = |script: &str, args: &[&std::ffi::OsStr]| {
+            std::process::Command::new("unshare")
+                .args(["-rm", "sh", "-c", script])
+                .args(args)
+                .output()
+        };
+        let allowed = run("mount --bind /tmp /tmp", &[]);
+        if !allowed.is_ok_and(|output| output.status.success()) {
+            eprintln!("skipped: mount namespaces are not allowed here");
+            return;
+        }
+        for read_only in ["", "mount --bind \"$F\" \"$F\"; mount -o remount,ro,bind \"$F\";"] {
+            let host = tempfile::tempdir().unwrap();
+            let container = tempfile::tempdir().unwrap();
+            let (_, source) = loaded_store(&host);
+            let target = container.path().join("cfg.json");
+            std::fs::write(&target, "").unwrap();
+            let export = if read_only.is_empty() { "" } else { "export RTOSCTL_TEST_READ_ONLY=1;" };
+            let script = format!(
+                "set -e; F=$(dirname \"$3\"); {read_only} {export} mount --bind \"$2\" \"$3\"; \
+                 trap '' XFSZ; export {CONFIG}=\"$3\"; exec \"$0\" --exact \"$1\" --nocapture"
+            );
+            let exe = std::env::current_exe().unwrap();
+            let args = [exe.as_os_str(), NAME.as_ref(), source.as_ref(), target.as_os_str()];
+            let output = run(&script, &args).unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned()
+                + &String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success() && text.contains("1 passed"), "{read_only} {text}");
+            // Written through the mount, with nothing left next to it.
+            assert_eq!(AppConfig::load(Path::new(&source)).unwrap().tick_interval, 77);
+            assert_eq!(std::fs::read_dir(container.path()).unwrap().count(), 1, "file left");
+            assert_eq!(std::fs::read_dir(host.path()).unwrap().count(), 1, "file left");
+        }
+    }
+
+    /// A write in place that fails is undone. When that fails as well, the rest
+    /// is known to be ours: it is not loaded, and the next save repairs it.
+    #[tokio::test]
+    async fn a_failed_write_in_place_is_undone_or_repaired() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let closed = |mode| {
+            std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(mode)).unwrap();
+        };
+        let (_, path) = loaded_store(&dir);
+        closed(0o555);
+        if tempfile::tempfile_in(dir.path()).is_ok() {
+            eprintln!("skipped: this user can write to every folder");
+            return;
+        }
+        let shorter = |cfg: &mut AppConfig| drop(cfg.bindings.remove("b"));
+        let longer = |cfg: &mut AppConfig| {
+            let binding = cfg.bindings["a"].clone();
+            cfg.bindings.insert("c".repeat(300), binding);
+        };
+        let mut damaged = 0;
+        for change in [&shorter as &(dyn Fn(&mut AppConfig) + Sync), &longer] {
+            for (room, failures) in
+                (0..2_000).step_by(100).flat_map(|room| [(room, 1), (room, 2), (room, 3)])
+            {
+                write(&path, &config(1));
+                let store =
+                    RuntimeConfigStore::from_app_config(Arc::new(config(1))).with_path(&path);
+                store.set_revision(&path);
+                let before = content(&path);
+                ROOM.set((room, failures));
+                let saved = store.update_and_save(change);
+                ROOM.set((0, 0));
+                if saved.is_err() {
+                    assert_eq!(store.get().bindings.len(), 2, "not live either");
+                    if failures == 1 {
+                        assert_eq!(content(&path), before, "not undone, room {room}");
+                    }
+                    if AppConfig::load(Path::new(&path)).is_err() {
+                        damaged += 1;
+                        assert_eq!(store.reload_from_file().await, ReloadScope::None);
+                        if damaged % 5 == 0 {
+                            assert_edit_is_kept(&store, &path);
+                            continue;
+                        }
+                    }
+                    store.update_and_save(change).unwrap();
+                }
+                let bindings = AppConfig::load(Path::new(&path)).unwrap().bindings.len();
+                assert_eq!(bindings, store.get().bindings.len(), "room {room}");
+                assert_ne!(bindings, 2, "room {room}");
+            }
+        }
+        closed(0o755);
+        assert!(damaged >= 5, "only {damaged} writes left a damaged file");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "a file was left behind");
     }
 
     /// An edit that was applied in part leaves a config that is neither the old
