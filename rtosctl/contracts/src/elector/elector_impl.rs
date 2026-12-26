@@ -306,4 +306,36 @@ mod tests {
         assert_eq!(frozen.stake, participant.stake);
         assert_eq!(frozen.banned, participant.banned);
     }
+
+    fn past_elections_stack(stake: Coins) -> TvmStackParser {
+        let mut value = BuilderData::new();
+        value.append_raw(&[0x11; 32], 256).unwrap();
+        value.append_u64(1).unwrap();
+        stake.write_to(&mut value).unwrap();
+        value.append_bit_bool(false).unwrap();
+        let mut frozen = HashmapE::with_bit_len(256);
+        let key = SliceData::load_builder(BuilderData::with_bytes(&[0xF1; 32]).unwrap()).unwrap();
+        frozen.set_builder(key, &value).unwrap();
+        let number = || create_number_entry("1");
+        let hash = "0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20";
+        TvmStackParser::new(vec![create_list_entry(vec![create_tuple_entry(vec![
+            number(),
+            number(),
+            number(),
+            create_number_entry(hash),
+            create_cell_entry(frozen.data().unwrap()),
+            number(),
+            number(),
+        ])])])
+    }
+
+    /// A frozen stake that does not fit is an error, not a stake of zero.
+    #[test]
+    fn an_unrepresentable_frozen_stake_is_refused() {
+        let max = parse_past_elections_stack(&past_elections_stack(Coins::from(u64::MAX))).unwrap();
+        assert_eq!(max[0].frozen_map[&[0xF1; 32]].stake, u64::MAX);
+        let over = Coins::try_from(u128::from(u64::MAX) + 1).unwrap();
+        let error = parse_past_elections_stack(&past_elections_stack(over)).err().unwrap();
+        assert!(format!("{error:#}").contains("does not fit"), "{error:#}");
+    }
 }
