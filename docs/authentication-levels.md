@@ -130,7 +130,8 @@ These consumers call `require_proof`. An unproven value is refused with
   parameter 34;
 - the check before a binding is removed in
   `rtosctl/service/src/elections/binding_check.rs`, for the elector account and
-  the masterchain state its get-methods read;
+  the masterchain state that its get-methods and the validator sets are read
+  from. It asks the configured nodes in turn itself;
 - the proven elector provider in
   `rtosctl/service/src/elections/providers/proven_elector.rs`, for the elector
   account and the masterchain state its get-methods read. The elections runner

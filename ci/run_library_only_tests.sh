@@ -3,14 +3,15 @@
 # left out and none is run twice. The first argument filters by name; the others are given to cargo.
 set -euo pipefail
 
-name=${1-}
+name=${1?"the first argument is a part of a name or empty"}
 shift
 
 listed() {
     cargo test "$@" -- --list | sed -n 's/: test$//p' | LC_ALL=C sort
 }
 
-library=$(listed --lib "$@")
+library=$(listed --lib --package rtos "$@")
+# Without the package, as `make test-rtos-bins` builds it: the features differ and it would be built again.
 binary=$(listed --bin rtos "$@")
 only=$(LC_ALL=C comm -23 <(printf '%s\n' "$library") <(printf '%s\n' "$binary"))
 if [[ -z "$library" || -z "$binary" || -z "$only" ]]; then
@@ -22,4 +23,4 @@ if [[ -n "$name" ]]; then
 fi
 mapfile -t tests <<<"$only"
 echo "${#tests[@]} tests are in the library alone"
-exec cargo test --lib "$@" -- --exact --nocapture "${tests[@]}"
+exec cargo test --lib --package rtos "$@" -- --exact --nocapture "${tests[@]}"
