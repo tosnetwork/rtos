@@ -3,8 +3,10 @@
 
 `run` starts a fresh isolated four-member network, one or more members in
 Rust, and delays the storage of the last member's node database.
-The node must be built with the `slow-sync-injection` test feature. The delay
-is on for the measured window, then off for a recovery window.
+The scopes `all` and `state` need a node built with the `slow-sync-injection`
+test feature. The scopes `disk` and `disk-every` slow down every file, directory
+and database of any node binary, through the preloaded library `slow_disk.c`,
+and leave one line per synchronization in `slow-disk.trace`. The delay is for the measured window, then off for a recovery window.
 
 `analyze` reads the logs of a finished run. Every time stamp is a clock of
 the same host. For each chain it reports, over the slots whose finalize
@@ -23,6 +25,7 @@ import bisect
 import hashlib
 import json
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -44,6 +47,8 @@ LOGGERS = {
     "rtos::full_node::apply_block": "debug",
 }
 CHAINS = {-1: "masterchain", 0: "basechain"}
+# Scopes of the preloaded library slow_disk.c; the others are hooks in the node.
+DISK_SCOPES = ("disk", "disk-every")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 STAMP = r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+)"
 CERTIFICATE = re.compile(
@@ -176,6 +181,20 @@ async def run(args, root):
         )
         delay_file = root / "slow-sync-ms"
         delay_file.write_text("0")
+        slow_env = {"RTOS_SLOW_SYNC_FILE": str(delay_file)}
+        if args.scope in DISK_SCOPES:
+            library = root / "slow-disk.so"
+            source = Path(__file__).with_name("slow_disk.c")
+            subprocess.run(
+                ["cc", "-shared", "-fPIC", "-O2", "-Wall", "-Werror"]
+                + ["-o", str(library), str(source), "-ldl", "-pthread"],
+                check=True,
+            )
+            slow_env = {
+                "LD_PRELOAD": str(library),
+                "RTOS_SLOW_DISK_CONTROL": str(delay_file),
+                "RTOS_SLOW_DISK_TRACE": str(root / "slow-disk.trace"),
+            }
         samples = []
         window = {}
         try:
@@ -185,7 +204,7 @@ async def run(args, root):
                     args, directory, i, network, global_config, used, used
                 )
                 configure_rust(directory, directory / "session-logs")
-                extra = {"RTOS_SLOW_SYNC_FILE": str(delay_file)} if i == slow else {}
+                extra = slow_env if i == slow else {}
                 process, _ = await mm.launch_rust(args, directory, i, extra_env=extra)
                 rust_nodes.append({"index": i, "directory": directory, "process": process})
                 endpoints.append("http://" + address + "/jsonRPC")
@@ -386,9 +405,11 @@ def main():
     start.add_argument("--delay-ms", type=int, required=True)
     start.add_argument(
         "--scope",
-        choices=("all", "state"),
+        choices=("all", "state", *DISK_SCOPES),
         default="all",
-        help="delay every synchronization of the node database, or one state commit per block",
+        help="all: every synchronization of the node database that has something to write; "
+        "state: one state commit per block; disk: every file, directory and database that "
+        "has something to write; disk-every: each call, also with nothing to write",
     )
     start.add_argument("--rust-count", type=int, choices=range(1, 5), default=1)
     start.add_argument("--seconds", type=float, default=65)
