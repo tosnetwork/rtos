@@ -1138,6 +1138,11 @@ impl InternalDb {
     /// moment: until the files are durable its record must still lead to the
     /// archive, which may hold one of them intact. Readers wait for the file
     /// locks and see either the archive or both new files.
+    ///
+    /// The routing lock keeps a migration of the same block from deleting the
+    /// new files. The repair protection gate would do so too, but some callers
+    /// hold it already, and the publication worker may be awaited by a holder:
+    /// a read of the gate behind a waiting migration would not end there.
     async fn replace_block_artifacts(
         &self,
         handle: &BlockHandle,
@@ -1148,6 +1153,7 @@ impl InternalDb {
         let id = handle.id();
         let proof_id =
             if is_link { PackageEntryId::ProofLink(id) } else { PackageEntryId::Proof(id) };
+        let _routing = handle.archive_routing_lock().lock().await;
         let _body = handle.block_file_lock().write().await;
         let _proof = handle.proof_file_lock().write().await;
         self.archive_manager.replace_file_durable(&PackageEntryId::Block(id), body).await?;

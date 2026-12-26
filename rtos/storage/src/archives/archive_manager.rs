@@ -580,6 +580,7 @@ impl ArchiveManager {
         Fut: std::future::Future<Output = Result<()>>,
     {
         let _migration = self.db.repair_protection().deletion().await;
+        let _routing = handle.archive_routing_lock().lock().await;
         if handle.is_archived() {
             return Ok(());
         }

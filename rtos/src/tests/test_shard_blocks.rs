@@ -43,17 +43,17 @@ struct TestEngine {
 #[async_trait::async_trait]
 impl EngineOperations for TestEngine {
     fn load_block_handle(&self, id: &BlockIdExt) -> Result<Option<Arc<BlockHandle>>> {
-        self.block_handle_storage.create_handle(
-            id.clone(),
-            BlockMeta::with_data(
-                0,
-                self.last_applied_mc_block_utime.load(Ordering::Relaxed),
-                0,
-                id.seq_no(),
-                0,
-            ),
-            None,
-        )
+        let meta = BlockMeta::with_data(
+            0,
+            self.last_applied_mc_block_utime.load(Ordering::Relaxed),
+            0,
+            id.seq_no(),
+            0,
+        );
+        match self.block_handle_storage.create_handle(id.clone(), meta, None)? {
+            Some(handle) => Ok(Some(handle)),
+            None => self.block_handle_storage.load_handle_by_id(id),
+        }
     }
 
     fn load_last_applied_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {

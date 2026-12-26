@@ -87,6 +87,7 @@ pub struct BlockHandle {
     meta: BlockMeta,
     block_file_lock: tokio::sync::RwLock<()>,
     proof_file_lock: tokio::sync::RwLock<()>,
+    archive_routing_lock: tokio::sync::Mutex<()>,
     saving_state_lock: tokio::sync::Mutex<()>,
     block_handle_cache: Arc<BlockHandleCache>,
     #[cfg(feature = "telemetry")]
@@ -118,6 +119,7 @@ impl BlockHandle {
             meta,
             block_file_lock: tokio::sync::RwLock::new(()),
             proof_file_lock: tokio::sync::RwLock::new(()),
+            archive_routing_lock: tokio::sync::Mutex::new(()),
             saving_state_lock: tokio::sync::Mutex::new(()),
             block_handle_cache,
             #[cfg(feature = "telemetry")]
@@ -453,6 +455,15 @@ impl BlockHandle {
 
     pub fn proof_file_lock(&self) -> &tokio::sync::RwLock<()> {
         &self.proof_file_lock
+    }
+
+    /// Excludes a migration of this block into the archive while its files are
+    /// replaced, and the reverse: a migration copies the loose files, switches
+    /// the routing to the archive and deletes them in separate steps. Taken
+    /// before the file locks, and after the repair protection gate by a
+    /// migration. Its holder must not wait for that gate.
+    pub fn archive_routing_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.archive_routing_lock
     }
 
     pub fn saving_state_lock(&self) -> &tokio::sync::Mutex<()> {
