@@ -4280,7 +4280,7 @@ fn test_update_collation_pacing_sets_earliest_time() {
 
     assert!(fixture.processor.collation.earliest_collation_time().is_none());
 
-    fixture.processor.collation.update_collation_pacing();
+    fixture.processor.collation.update_collation_pacing(SlotIndex::new(0));
 
     let target_rate = fixture.description.opts().target_rate;
     assert_eq!(
@@ -4297,7 +4297,7 @@ fn test_update_collation_pacing_advances_on_repeated_calls() {
 
     let target_rate = fixture.description.opts().target_rate;
 
-    fixture.processor.collation.update_collation_pacing();
+    fixture.processor.collation.update_collation_pacing(SlotIndex::new(0));
     assert_eq!(
         fixture.processor.collation.earliest_collation_time(),
         Some(base_time + target_rate)
@@ -4305,7 +4305,7 @@ fn test_update_collation_pacing_advances_on_repeated_calls() {
 
     // Advance time by half the target_rate and pace again
     fixture.advance_time(target_rate / 2);
-    fixture.processor.collation.update_collation_pacing();
+    fixture.processor.collation.update_collation_pacing(SlotIndex::new(0));
     assert_eq!(
         fixture.processor.collation.earliest_collation_time(),
         Some(base_time + target_rate / 2 + target_rate),

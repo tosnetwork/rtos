@@ -1,6 +1,7 @@
 {
-  "reference_commit": "36126bf18bffe93ff892749833298bb172984bf2",
-  "reference_build": "/tos/build/mixed-36126bf18-operator (clean 36126bf18, operator flags)",
+  "reference_commit": "cd460036ed4e4bfcf47fc14d6ceb3e1c01d2163c",
+  "reference_build": "/tos/build/reference-cd460036 (clean cd460036, Release, clang)",
+  "regenerated": "The contexts were first judged at 36126bf18, which gave the two changed accounts no class of their own (\"unclassified\"). The newer reference names the refusal account_update_invalid; the outcomes are the same.",
   "filler": {
     "command": "QUEUE_ACCOUNT_CONTEXTS=CONTEXTS.jsonl cargo test --release -p rtos --lib -- --ignored --exact validator::offline::queue_account_tests::write_queue_account_fixtures, then the shared runner create --harness validate --family native-queue-account-mutants --source authored",
     "source": "rtos/src/validator/tests/test_offline_queue_accounts.rs"

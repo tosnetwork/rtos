@@ -1,0 +1,9 @@
+{
+  "reference_commit": "59ee9e7ae46a555149181bd5edd7b6f3f1cb98c6",
+  "reference_build": "clean 59ee9e7ae, operator flags; the reference at cd460036 gives the same verdicts",
+  "filler": {
+    "command": "SEED_AND_FEE_CONTEXTS=CONTEXTS.jsonl cargo test --release -p rtos --lib -- --ignored --exact validator::offline::inbound_queue_tests::seed_and_fees::export_seed_and_fee_contexts, then each line as the context of a row with the name in CONTEXTS.jsonl.names as its fixture_id, then the shared runner create --harness validate --family native-seed-and-validator-fees --source authored",
+    "source": "rtos/src/validator/tests/test_offline_seed_and_fees.rs"
+  },
+  "source_family": "native-current-history-and-mutants (mc-2), native-v17-nonempty-candidates (mc-7 and mc-62) and native-first-merge-rtos-collated (rtos-collated-wc218)"
+}
