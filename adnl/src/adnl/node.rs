@@ -3793,6 +3793,32 @@ impl AdnlNode {
             error!("Cannot add subchannels to unknown peer {}", channel.other_key)
         })?;
         let peer = peer.val();
+        // Several requests for one channel can be on the way at once, and a late
+        // one may arrive when the channel is already in use. The same pair of keys
+        // is the same channel: keep it, because counting its packets from zero
+        // again would make each side refuse the packets of the other.
+        let known = match self.channels_recv.get(&channel.recv.normal.id) {
+            Some(found) => match found.val() {
+                Subchannel::Normal(known) if known.other_key == channel.other_key => {
+                    Some(known.clone())
+                }
+                _ => None,
+            },
+            None => None,
+        };
+        if let Some(known) = known {
+            if !wait {
+                // The peer confirms that it has the channel, so it can be sent on.
+                peers.channels_wait.remove_with(&known.other_key, |(_, waiting)| {
+                    waiting.send.normal.id == known.send.normal.id
+                });
+                peers.channels_send.insert(known.other_key.clone(), known.clone());
+            }
+            while known.flags.load(Ordering::Relaxed) & AdnlChannel::SEQNO_RESET == 0 {
+                tokio::task::yield_now().await
+            }
+            return Ok(());
+        }
         let added = if wait {
             let mut prev = None;
             let added = add_counted_object_to_map_with_update(
@@ -5234,6 +5260,10 @@ impl Drop for AdnlStartupGuard {
 #[cfg(test)]
 #[path = "node_shutdown_tests.rs"]
 mod shutdown_tests;
+
+#[cfg(test)]
+#[path = "node_channel_tests.rs"]
+mod channel_tests;
 
 #[cfg(test)]
 #[path = "node_packet_signature_tests.rs"]
