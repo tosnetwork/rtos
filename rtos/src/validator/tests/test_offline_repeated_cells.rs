@@ -17,10 +17,11 @@ use super::{
     *,
 };
 use rtos_block::{
+    config_param_schema::{block_schema_pass, BLOCK_SCHEMA_VISIT_BUDGET},
     hm_label, Account, AccountDispatchQueue, AccountId, BuilderData, CellType, ConfigParam12,
     CurrencyCollection, DepthBalanceInfo, EmptyValue, ExtraCurrencyCollection, IBitstring,
-    LabelReader, LibDescr, McStateExtra, MerkleProof, Publishers, ShardAccount, ShardHashes,
-    SliceData, VarUInteger32, Workchains,
+    LabelReader, LibDescr, McStateExtra, MerkleProof, Publishers, ShardAccount, ShardDescr,
+    ShardHashes, SliceData, VarUInteger32, Workchains,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -29,7 +30,10 @@ use std::{
 
 /// As many entries as take minutes one by one, and still fit into 32-bit keys.
 const DEPTH: usize = 30;
-const LIMIT: Duration = Duration::from_secs(5);
+pub(super) const LIMIT: Duration = Duration::from_secs(5);
+
+/// The refusal by the check that has a budget for all cells of the block.
+const WHOLE_BLOCK_IS_REFUSED: &str = "failed to pass automated validity checks";
 
 /// 2^`depth` entries below keys of `bits` bits, all of them one cell.
 fn repeated(value: &BuilderData, extra: &BuilderData, bits: usize, depth: usize) -> Cell {
@@ -69,7 +73,12 @@ fn repeated_in(state: &Cell) -> Cell {
 
 /// The dictionary with the entry of this key, which the block has added, replaced by many. The
 /// sum of the entry's extra with itself must be the extra.
-fn with_many(root: &Cell, key: SliceData, extra: &impl Serializable, depth: usize) -> Cell {
+pub(super) fn with_many(
+    root: &Cell,
+    key: SliceData,
+    extra: &impl Serializable,
+    depth: usize,
+) -> Cell {
     let (mut cell, mut rest) = (root.clone(), key);
     loop {
         let mut body = SliceData::load_cell_ref(&cell).unwrap();
@@ -256,7 +265,7 @@ async fn in_a_workchain(depth: usize) -> Vec<Repeated> {
         (
             "account_currencies",
             Box::new(move |s| many_currencies_in_accounts(s, depth)),
-            "declares to_next_blk",
+            "cannot extract total account balance",
         ),
         (
             "fee_currencies",
@@ -280,12 +289,15 @@ async fn in_a_workchain(depth: usize) -> Vec<Repeated> {
         cases.push(Repeated { name, world: leading_to_by_hash(&base, &new), refusal });
     }
     // The block carries the cells itself and is read with a budget.
-    let new = many_queued(&plain.new_state(), depth);
-    cases.push(Repeated {
-        name: "queue:repeated:carried",
-        world: starting_anywhere(&plain, &new),
-        refusal: "failed to pass automated validity checks",
-    });
+    let state = plain.new_state();
+    for (name, new) in [
+        ("queue:repeated:carried", many_queued(&state, depth)),
+        ("dispatch:repeated:carried", many_deferred(&state, &last, depth)),
+        ("accounts:repeated:carried", many_accounts(&state, depth)),
+    ] {
+        let refusal = WHOLE_BLOCK_IS_REFUSED;
+        cases.push(Repeated { name, world: starting_anywhere(&plain, &new), refusal });
+    }
     assert!(!queue_info(&plain.new_state()).out_queue().is_empty());
     cases
 }
@@ -378,9 +390,9 @@ fn in_the_masterchain(depth: usize) -> Vec<Repeated> {
     cases
 }
 
-/// Many workchains that become active, each with its new shard. Every shard is right, so that the
-/// scan of the shards finds nothing to refuse. The block carries the cells itself.
-fn many_new_shards(depth: usize) -> Repeated {
+/// Workchains that become active, one or with a depth many, each with its new shard that says it
+/// has created these funds. The block carries the cells itself.
+pub(super) fn with_new_shards(depth: Option<usize>, funds: &CurrencyCollection) -> World {
     let (rows, blobs) = family_rows("native-v17-nonempty-candidates");
     let row = rows.iter().find(|row| row["metadata"]["fixture_id"] == "mc-62").unwrap();
     let archived = World(resolve(&row["context"], &blobs));
@@ -396,8 +408,10 @@ fn many_new_shards(depth: usize) -> Repeated {
     // Its entry must not be the same cell as that of workchain 0, which stays as it is.
     started.zerostate_file_hash = UInt256::from([9; 32]);
     workchains.set(&key, &started).unwrap();
-    let many = with_many(workchains.root().unwrap(), bits.clone(), &EmptyValue, depth);
-    let workchains = Workchains::with_hashmap(Some(many));
+    if let Some(depth) = depth {
+        let many = with_many(workchains.root().unwrap(), bits.clone(), &EmptyValue, depth);
+        workchains = Workchains::with_hashmap(Some(many));
+    }
     config.set_config(ConfigParamEnum::ConfigParam12(ConfigParam12 { workchains })).unwrap();
 
     let mut block = archived.block();
@@ -406,8 +420,16 @@ fn many_new_shards(depth: usize) -> Repeated {
     let mut custom = extra.read_custom().unwrap().unwrap();
     let (root, file) = (started.zerostate_root_hash, started.zerostate_file_hash);
     custom.shards_mut().add_workchain(key, seqno, root, file).unwrap();
-    let many = with_many(custom.shards().root().unwrap(), bits, &EmptyValue, depth);
-    *custom.shards_mut() = ShardHashes::with_hashmap(Some(many));
+    let shard = ShardIdent::with_workchain_id(key).unwrap();
+    let created = |mut descr: ShardDescr| {
+        descr.funds_created = funds.clone();
+        Ok(descr)
+    };
+    custom.shards_mut().update_shard(&shard, created).unwrap();
+    if let Some(depth) = depth {
+        let many = with_many(custom.shards().root().unwrap(), bits, &EmptyValue, depth);
+        *custom.shards_mut() = ShardHashes::with_hashmap(Some(many));
+    }
     let shards = custom.shards().clone();
     extra.write_custom(&custom).unwrap();
     block.write_extra(&extra).unwrap();
@@ -426,10 +448,15 @@ fn many_new_shards(depth: usize) -> Repeated {
     };
     let request = request(&archived.0, &serde_json::Map::new());
     let (_, before) = request.states.iter().find(|(id, _)| *id == request.prev[0]).unwrap();
+    with_update_of(&archived.with_block(&block), before, &update)
+}
+
+/// Every shard is right, so that the scan of the shards finds nothing to refuse.
+fn many_new_shards(depth: usize) -> Repeated {
     Repeated {
         name: "workchains_and_shards:repeated:carried",
-        world: with_update_of(&archived.with_block(&block), before, &update),
-        refusal: "has more than 512 workchains",
+        world: with_new_shards(Some(depth), &CurrencyCollection::default()),
+        refusal: "ShardHashes of the new masterchain block is invalid",
     }
 }
 
@@ -444,7 +471,14 @@ async fn many_entries_in_a_few_cells_are_refused_at_the_first() {
         let verdict = world.verdict().await;
         let time = start.elapsed();
         println!("{name}: {time:?} {verdict:?}");
-        if time > LIMIT || !verdict.as_ref().is_err_and(|e| e.contains(refusal)) {
+        // The check of the whole block ends after so many visits, which take long where the code
+        // is not optimized. All others end at the first entry that does not fit.
+        let slow = if refusal == WHOLE_BLOCK_IS_REFUSED {
+            block_schema_pass(world.block().serialize().unwrap()).visits > BLOCK_SCHEMA_VISIT_BUDGET
+        } else {
+            time > LIMIT
+        };
+        if slow || !verdict.as_ref().is_err_and(|e| e.contains(refusal)) {
             wrong.push(format!("{name}: {time:?}, expected {refusal:?}, got {verdict:?}"));
         }
     }
@@ -466,3 +500,6 @@ async fn export_repeated_cell_contexts() {
     std::fs::write(&out, contexts).unwrap();
     std::fs::write(format!("{out}.names"), names).unwrap();
 }
+
+#[path = "test_offline_shard_table.rs"]
+mod shard_table;

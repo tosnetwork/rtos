@@ -90,10 +90,10 @@ modules. Both expected assertions must fail. A compilation error fails the job.
   the source of these phases. Nor are covered: signatures, the virtual machine, storage and
   networking.
 
-### The money of a block and messages between shards
+### The money of a block, messages between shards, and how a state is written
 
-Two small crates take text of the validator and of the cells, unchanged, and hold it to rules that the reference
-repository proves things of: `rules/block.rs` and `rules/queue.rs`. Their `build.rs` names every
+Three small crates take text of the validator and of the cells, unchanged, and hold it to rules that the reference
+repository proves things of: `rules/block.rs`, `rules/queue.rs` and `rules/encoding.rs`. Their `build.rs` names every
 function; one that is missing or not unique fails the build. In each directory run `cargo kani`.
 
 - `block/`: what each kind of message counts, what part of a fee is burned, and that a block of the masterchain or
@@ -116,8 +116,11 @@ function; one that is missing or not unique fails the build. In each directory r
   how the node looks it up is not covered. Which records of a block count as imports is the text of the node, for the two kinds that do. The lists of records are
   proved over any relation of covering in which a record covers itself and all that is covered by one that it covers;
   that the rule for one record is such a relation is a theorem of the reference repository.
+- `written/`: the label of an edge of a dictionary up to 1023 bits, the three kinds of amounts in
+  a state (of other currencies those of up to fifteen bytes), the data of a cell filled up to whole
+  bytes, and the text that a cell is hashed as if it holds no pruned one. The order of the fields of a state is not in it.
 
-From a clean commit `formal/check-state-controls.sh` with an empty directory plants forty-eight errors one at a time; each must fail
+From a clean commit `formal/check-state-controls.sh` with an empty directory plants fifty-nine errors one at a time; each must fail
 the named proof on the named assertion.
 
 ### Dispatch of a single internal send
