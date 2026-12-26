@@ -9,13 +9,10 @@
 //! REST mutation tests for `/v1/nodes`, `/v1/wallets`, `/v1/pools`, `/v1/bindings`.
 use crate::{
     auth::{jwt::JwtAuth, user_store::UserStore},
-    http::http_server_task::*,
+    elections::binding_check::{BindingCheck, BindingUse},
+    http::{http_server_task::*, test_support::FixedBindingCheck},
     runtime_config::{RuntimeConfig, RuntimeConfigStore},
     task::task_manager::{ServiceTask, TaskController},
-};
-use crate::{
-    elections::binding_check::{BindingCheck, BindingUse},
-    http::test_support::FixedBindingCheck,
 };
 use adnl::common::Timeouts;
 use axum::body::Body;
