@@ -15,12 +15,10 @@ messages. Use `rtosctl` to manage the node.
 
 RTOS supports TOS protocol version 17. The repository pins the C++ reference
 for shared test vectors in [VECTOR_REFERENCE](ci/conformance/VECTOR_REFERENCE).
-The shared suites below ran against that pin,
-[reference commit cd460036e](https://github.com/tosnetwork/tos/commit/cd460036ed4e4bfcf47fc14d6ceb3e1c01d2163c).
-The live network results describe local interoperability testing against
-[reference commit 59ee9e7ae](https://github.com/tosnetwork/tos/commit/59ee9e7ae46a555149181bd5edd7b6f3f1cb98c6)
-and have not been repeated at the pin; the
-[equivalence record](ci/conformance/reference-equivalence.json) lists what differs.
+The following results describe local interoperability testing against
+[reference commit 59ee9e7ae](https://github.com/tosnetwork/tos/commit/59ee9e7ae46a555149181bd5edd7b6f3f1cb98c6),
+the previous pin. The [equivalence record](ci/conformance/reference-equivalence.json)
+lists what differs at the current pin and what was run again.
 
 | Test | What was verified |
 |---|---|
