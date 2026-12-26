@@ -125,3 +125,53 @@ pub async fn run(
         .await
         .context("elections loop error")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{audit::log::NoopAuditLog, runtime_config::RuntimeConfigStore};
+
+    /// The runner records the stakes it sends where the removal of a binding
+    /// looks for them.
+    #[tokio::test]
+    async fn the_runner_uses_the_stake_records_of_the_service() {
+        let key = |type_id: i32, field: &str| {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD.encode([5u8; 32]);
+            serde_json::json!({"type_id": type_id, field: bytes})
+        };
+        let mut config: AppConfig = serde_json::from_value(serde_json::json!({
+            "nodes": {"n": {
+                "server_address": "127.0.0.1:1",
+                "server_key": key(1209251014, "pub_key"),
+                "client_key": key(1209251014, "pvt_key"),
+                "timeouts": 1,
+            }},
+            "wallets": {}, "bindings": {},
+            "http": {}, "ton_http_api": {"urls": ["http://127.0.0.1:1/"]},
+        }))
+        .unwrap();
+        config.elections = Some(ElectionsConfig::default());
+        let config = Arc::new(config);
+        let runtime_cfg = Arc::new(RuntimeConfigStore::from_app_config(config.clone()));
+        let stakes = runtime_cfg.stakes_in_flight();
+        let users = Arc::strong_count(&stakes);
+        let task = tokio::spawn(run(
+            CancellationCtx::new(),
+            config,
+            runtime_cfg.clone(),
+            Arc::new(SnapshotStore::new()),
+            None,
+            Arc::new(NoopAuditLog),
+        ));
+        let shared = async {
+            while Arc::strong_count(&stakes) == users && !task.is_finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let shared = tokio::time::timeout(Duration::from_secs(10), shared).await;
+        assert!(shared.is_ok(), "the runner has records of its own");
+        assert!(!task.is_finished(), "the task ended");
+        task.abort();
+    }
+}
