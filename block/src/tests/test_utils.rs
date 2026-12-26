@@ -207,8 +207,9 @@ where
 {
     let cell = s.serialize().unwrap();
     let mut slice = SliceData::load_cell_ref(&cell).unwrap();
-    println!("slice: {}", slice);
-    let s2: T = T::construct_from(&mut slice).unwrap();
+    // Nothing is printed here: some tests come here thousands of times in a moment.
+    let s2 = T::construct_from(&mut slice)
+        .unwrap_or_else(|err| panic!("write_read_and_assert: {err} in {cell:#.5}"));
     let cell2 = s2.serialize().unwrap();
     pretty_assertions::assert_eq!(s, s2);
     if cell != cell2 {
