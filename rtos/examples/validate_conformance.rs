@@ -136,6 +136,8 @@ fn reason(e: &anyhow::Error) -> &'static str {
         ("claims to be transaction", "transaction_invalid"),
         ("claims that the previous transaction", "transaction_invalid"),
         ("new block contains transactions", "transaction_invalid"),
+        ("cannot extract total account balance", "new_state_mismatch"),
+        ("ShardHashes of the new masterchain block", "new_state_mismatch"),
         ("as a publisher without a transaction", "new_state_mismatch"),
         ("after_split mismatch in block header", "shard_mismatch"),
         ("invalid InMsg", "message_invalid"),
