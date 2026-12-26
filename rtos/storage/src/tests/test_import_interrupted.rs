@@ -7,7 +7,7 @@ use crate::archives::{
     package_entry::PackageEntry,
     package_entry_id::GetFileName,
 };
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const CHILD_DIR: &str = "RTOS_IMPORT_INTERRUPTED_DIR";
 const CHILD_KILLED: &str = "RTOS_IMPORT_INTERRUPTED_KILLED";
@@ -168,5 +168,35 @@ async fn moved_package_replaces_the_old_one() -> Result<()> {
         }
         assert_eq!(files_in(pack(root, 1).parent().unwrap()), ["archive.00000.pack"]);
     }
+    Ok(())
+}
+
+/// The archive must be able to use a moved file at the next start: it takes no
+/// symlink, and it writes to the file.
+#[tokio::test]
+async fn moved_package_is_a_regular_writable_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (manager, db) = open(root, 0).await?;
+    write_source(&source(root))?;
+    import(&manager, &source(root), false).await?;
+    let handle = imported_handle(root)?;
+    let mode = |path: &Path| std::fs::metadata(path).map(|meta| meta.permissions().mode());
+    let new_mode = mode(&pack(root, 1))?;
+
+    let link = root.join("link.pack");
+    std::os::unix::fs::symlink(source(root), &link)?;
+    let e = import(&manager, &link, true).await.unwrap_err();
+    assert!(format!("{e:#}").contains("not a regular file"), "{e:#}");
+    assert!(link.is_symlink() && !pack(root, 1).is_symlink());
+    import(&manager, &link, false).await?;
+    assert_imported(&manager, &handle).await;
+
+    std::fs::set_permissions(source(root), std::fs::Permissions::from_mode(0o444))?;
+    import(&manager, &source(root), true).await?;
+    assert_eq!(mode(&pack(root, 1))?, new_mode);
+    drop((manager, db));
+    let (manager, _db) = open(root, 0).await?;
+    assert_imported(&manager, &handle).await;
     Ok(())
 }

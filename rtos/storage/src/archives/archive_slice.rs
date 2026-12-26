@@ -332,6 +332,11 @@ impl ArchiveSlice {
         Ok(())
     }
 
+    /// Makes what the tables of the slice hold durable.
+    pub fn sync_index(&self) -> Result<()> {
+        self.package_status_db.sync_wal()
+    }
+
     pub fn db_root_path(&self) -> &Path {
         self.db_root_path.as_path()
     }

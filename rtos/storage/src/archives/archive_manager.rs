@@ -103,11 +103,17 @@ fn place_imported_package(
         std::fs::create_dir_all(parent).map_err(|e| failed("create the directory of", e))?;
     }
     let mut file = std::fs::File::open(source).map_err(|e| failed("open", e))?;
+    // The archive takes no symlink, so one may be copied but not moved.
+    let kind = if move_file { std::fs::symlink_metadata(source)? } else { file.metadata()? };
+    if !kind.is_file() {
+        fail!("Package {} is not a regular file", source.display());
+    }
     let length = file.metadata()?.len();
     let size = length
         .checked_sub(PKG_HEADER_SIZE as u64)
         .ok_or_else(|| error!("Package file {} is too short ({length} bytes)", source.display()))?;
-    let moved = move_file && {
+    // A file that cannot get the mode of a new package is copied.
+    let moved = move_file && set_new_file_mode(source, temporary)? && {
         file.sync_all().map_err(|e| failed("sync", e))?;
         match std::fs::rename(source, target) {
             Ok(()) => true,
@@ -145,6 +151,17 @@ fn copy_and_sync(source: &mut std::fs::File, path: &Path, length: u64) -> Result
     }
     file.sync_all()?;
     Ok(())
+}
+
+/// Gives `path` the mode that a new file gets, for which `probe` is created for
+/// a moment. Returns false if the mode cannot be changed.
+fn set_new_file_mode(path: &Path, probe: &Path) -> Result<bool> {
+    remove_if_exists(probe)?;
+    let created = std::fs::OpenOptions::new().write(true).create_new(true).open(probe)?;
+    let mode = created.metadata()?.permissions();
+    remove_if_exists(probe)?;
+    Ok(std::fs::metadata(path)?.permissions() == mode
+        || std::fs::set_permissions(path, mode).is_ok())
 }
 
 fn remove_if_exists(path: &Path) -> Result<()> {
@@ -1228,8 +1245,10 @@ impl ArchiveManager {
         if ranges_updated {
             file_map.update(fd.id().id(), &fd).await?;
         }
-
-        Ok(())
+        // A moved source is gone, so the index must last like the file. The
+        // slice may be in the database of an epoch.
+        fd.archive_slice().sync_index()?;
+        self.db.sync_wal()
     }
 
     async fn get_or_create_import_desc(
