@@ -1,9 +1,9 @@
 {
- "reference_commit": "298be03e35034100f0fa155f99f80365347f639b",
+ "reference_commit": "cd460036ed4e4bfcf47fc14d6ceb3e1c01d2163c",
  "note": "Reference combinators the RTOS T0 schema does not decode. Adding them is TL generation work; a network entry names why the wire does not need it now.",
  "reference_combinators": {
-  "tos_api": 724,
-  "lite_api": 92
+  "tos_api": 725,
+  "lite_api": 96
  },
  "gaps": {
   "lite_api/liteServer.nonfinal.getPendingShardBlocks": "network: lite-server method not served",
