@@ -160,6 +160,11 @@ async fn sums_of_accounts() -> Vec<Case> {
             let value = ShardAccount::with_params(&owner, hash, lt).unwrap();
             accounts.set(&key, &value, &owner.aug().unwrap()).unwrap();
             state.write_accounts(&accounts).unwrap();
+            // The state declares the same total, so that only the value flow is wrong. With the
+            // other sum it keeps its old total, as that one is read first.
+            if count == 512 {
+                state.set_total_balance(accounts.full_balance().clone());
+            }
         });
         Case { name, world: starting_anywhere(&plain, &new), refusal: Some(refusal) }
     })
