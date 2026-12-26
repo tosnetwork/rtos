@@ -149,7 +149,11 @@ states. A client must not decide anything about safety from it.
 A seat is `fresh` while its record was issued at most 1800 seconds ago, `stale`
 after that and `none` without a record. While `cache_warm` is false the node has
 not received for 660 seconds without a break, and `none` means only that nothing
-was heard yet. `incomplete` says that some members of the sets are in no list.
+was heard yet. This node creates its public overlays anew when the set of
+authorised validator keys changes, that is when the union of the previous, the
+current and the next validator set does, and the 660 seconds begin again then:
+`cache_warm` is false for that time after such a change as well as after a start,
+although the records already held stay. `incomplete` says that some members of the sets are in no list.
 The summary weighs the seats of one set; its figures are never added across
 sets. The method ignores parameters, reads memory only, and refuses rather than
 cuts: a set above the protocol ceiling or a sum that does not fit receives
