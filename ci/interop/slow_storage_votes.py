@@ -35,6 +35,7 @@ from pathlib import Path
 import mixed_matrix as mm
 from binary_identity import require_rust_revision
 from cpp_baseline import configure_auth_namespace
+from network_faults import require_namespace
 
 MEMBERS = 4
 LOGGERS = {
@@ -128,6 +129,16 @@ def disk_syncs(path, begin, end):
         name: {"delayed": delayed, "free": free}
         for name, (delayed, free) in sorted(counts.items(), key=lambda item: -item[1][0])
     }
+
+
+def add_latency(milliseconds):
+    """Delay every packet of the fixture's own network; the host is refused."""
+    require_namespace()
+    subprocess.run(
+        ["tc", "qdisc", "add", "dev", "lo", "root", "netem"]
+        + ["delay", f"{milliseconds}ms", "limit", "1000000"],
+        check=True,
+    )
 
 
 async def run(args, root):
@@ -259,6 +270,7 @@ async def run(args, root):
                     "command": sys.argv,
                     "delay_ms": args.delay_ms,
                     "delay_scope": args.scope,
+                    "latency_ms": args.latency_ms,
                     "rust_revision": args.rust_revision,
                     "native_revision": profile["cpp_revision"],
                     "slow_member": slow,
@@ -440,6 +452,15 @@ def main():
         "state: one state commit per block; disk: every file, directory and database that "
         "has something to write; disk-every: each call, also with nothing to write",
     )
+    start.add_argument(
+        "--latency-ms",
+        type=int,
+        choices=range(501),
+        metavar="0..500",
+        default=0,
+        help="one-way network delay between all members; without it a vote races a "
+        "certificate that needs no network time at all",
+    )
     start.add_argument("--rust-count", type=int, choices=range(1, 5), default=1)
     start.add_argument("--seconds", type=float, default=65)
     start.add_argument("--recovery-seconds", type=float, default=30)
@@ -464,6 +485,8 @@ def main():
         setattr(args, name, getattr(args, name).resolve())
     require_rust_revision(args.rust_node, args.rust_revision)
     args.output.mkdir(parents=True)
+    if args.latency_ms:
+        add_latency(args.latency_ms)
     asyncio.run(run(args, args.output))
 
 
