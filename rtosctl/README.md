@@ -476,7 +476,7 @@ rtosctl config bind ls --format json
 
 ##### `config bind rm`
 
-Remove a node binding.
+Remove a node binding. The binding must be disabled, `idle`, and not in use on chain; see [`DELETE /v1/bindings/{node}`](#delete-v1bindingsnode).
 
 | Flag | Short form | Description |
 |------|------------|-------------|
@@ -1272,7 +1272,7 @@ Role columns use the following shorthand: **P** = public (no token), **N** = `no
 | DELETE | `/v1/pools/{name}` | O | Remove a pool |
 | GET | `/v1/bindings` | N | List node bindings |
 | POST | `/v1/bindings` | O | Add a binding |
-| DELETE | `/v1/bindings/{node}` | O | Remove a binding (requires `idle` status) |
+| DELETE | `/v1/bindings/{node}` | O | Remove a binding (requires a disabled binding in `idle` status that is not in use on chain) |
 | GET | `/v1/voting/config` | N | Voting section snapshot (`proposals`, `tick_interval`) |
 | GET | `/v1/voting/proposals` | N | Active on-chain proposals with `tracked` flag |
 | GET | `/v1/voting/proposals/{hash}` | N | Single proposal details (Config contract) |
@@ -1782,7 +1782,9 @@ The node and wallet must already exist. A pool may be bound to at most one node.
 
 #### `DELETE /v1/bindings/{node}`
 
-Requires the binding to be in `idle` status. If it is `participating`, `draining`, or `validating`, disable elections first and wait for stake recovery.
+Requires the binding to be disabled and in `idle` status. If it is enabled, `participating`, `draining`, or `validating`, disable elections first and wait for stake recovery.
+
+The saved status is then checked again on chain, at one block of the bound node that is at most 60 seconds old: the binding's staking accounts must have no submitted stake, no frozen stake and no uncollected credit in the elector, and must not be in the current or the next validator set. A binding that is in use is refused with `400`. When the state cannot be established, for example because the bound node does not answer or its last block is older, the request is refused with `503`. The binding is also kept when its node, wallet or pool configuration changes during the check.
 
 ---
 
@@ -2138,7 +2140,9 @@ In service mode, rtosctl runs as a daemon, automatically executing tasks on sche
    - **Bid formation** — prepare Election Bid
    - **Stake submission** — send transaction through wallet or pool
 
-4. **Repeat** every N seconds
+4. **Update binding statuses** — for every binding, also a disabled one and also when no election is open: read its submitted stake, frozen stake and uncollected credit in the Elector at one block, and look it up in the current and the next validator set
+
+5. **Repeat** every N seconds
 
 #### Nominator Pool Support
 

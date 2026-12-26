@@ -823,9 +823,11 @@ impl Default for VotingConfig {
 /// Transitions:
 /// - `idle` → `participating`: elections enabled and elections are open
 /// - `participating` → `validating`: node appears in current validator set
-/// - `validating` → `draining`: elections disabled or node left validator set with pending recovery
-/// - `draining` → `idle`: recover stake reaches zero
-/// - `validating` → `idle`: node left validator set and recover stake is zero
+/// - `validating` → `draining`: node left the validator set and the elector still holds its stake
+/// - `draining` → `idle`: the elector holds no submitted, frozen or returned stake
+/// - `validating` → `idle`: node left the validator set and the elector holds nothing for it
+///
+/// A failed check never leads to `idle`; the status is `draining` until every check succeeds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]

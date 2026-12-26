@@ -727,10 +727,10 @@ Each binding has a `status` field that the service manages automatically. The fo
 
 | Status | Description |
 |--------|-------------|
-| **`idle`** | Default state. Elections are disabled or no activity. |
+| **`idle`** | Default state. The binding is in no validator set and the elector holds nothing for it. |
 | **`participating`** | Elections are enabled, stake has been submitted, waiting for validator set. |
 | **`validating`** | Node is in the current validator set. |
-| **`draining`** | Elections were disabled or node left the validator set; waiting for recovery stake to be returned. |
+| **`draining`** | Elections were disabled or node left the validator set, and the elector still holds stake or credit of the binding, or this could not be checked. |
 
 **Status transitions** (managed automatically by the service):
 
@@ -738,9 +738,13 @@ Each binding has a `status` field that the service manages automatically. The fo
 idle -> participating    (elections enabled, elections round is open)
 participating -> validating  (node enters the validator set)
 validating -> draining       (elections disabled, or node leaves the validator set with pending recovery)
-draining -> idle             (recovery stake fully returned)
+draining -> idle             (stake fully returned and collected)
 validating -> idle           (node leaves the validator set, no pending recovery)
 ```
+
+A validator with a post-quantum consensus key is recognised by its staking account: the pool contract of the binding (both contracts of a two-pool setup), or the wallet when there is no pool. A validator with an Ed25519 key is recognised by the election keys on its node.
+
+`idle` is set only when every check succeeded: the current and the next validator set, the keys of the node, and the submitted stake, frozen stake and uncollected credit in the elector. While any of them cannot be read, a binding that would otherwise be `idle` shows `draining`.
 
 The service updates binding statuses in the config file automatically. You can observe them via `rtosctl config elections show` or by inspecting the config file directly.
 

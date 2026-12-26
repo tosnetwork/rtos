@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Binding removal checks the chain** — `DELETE /v1/bindings/{node}` and `config bind rm` now require the binding to be disabled as well as `idle`, and read the elector and both validator sets again at one recent block. A binding in use is refused with `400`; when its state cannot be established the request is refused with `503`.
+- **`draining` covers every stake in the elector** — a binding stays `draining` while the elector holds submitted stake, frozen stake or uncollected credit for it, also when no election is open, and while this cannot be checked.
+- **Saving never overwrites an external edit** — when the config file was edited and the edit is not loaded yet, a save fails and nothing is written. Binding statuses are saved again on the next tick.
+- **An invalid config edit no longer becomes live in part** — when the wallets or pools of an edited config cannot be opened, the previous config stays in use. Bindings that the edit disables stop taking part in elections at once.
+
+### Fixed
+
+- **Validators with a post-quantum key were shown as `idle`** — such a validator is now recognised in the current and the next validator set by its staking account. Before, its binding could be removed while it validated.
+- **First status after a restart was not saved** when it was `idle`, and a failed save was not repeated.
+- **Two simultaneous requests could both add a binding for one node**; the second now fails.
+
 ## [0.6.0] - 2026-06-19
 
 ### Added
