@@ -131,7 +131,10 @@ pub(super) fn apply(
         }
         let after = finish(&book, d.ignore_errors, &end)?;
         // Complete every checked conversion before publishing any field.
-        let remaining = Coins::try_from(after.balance).ok()?;
+        // The execution balance can include a credit and the debit can
+        // include fees. Both can need 121 bits before serialization.
+        // Adding to zero preserves the full amount without overflow.
+        let remaining = Coins::default() + after.balance;
         let fine = Coins::try_from(after.fines).ok()?;
         let action = Coins::try_from(after.collected).ok()?;
         let forwarding = Coins::try_from(after.forwarding).ok()?;
@@ -140,7 +143,7 @@ pub(super) fn apply(
         let cells = after.cells.try_into().ok()?;
         let outcome = match answer(&end, d.ignore_errors) {
             Answer::Sent => Ok(CurrencyCollection::from_coins(
-                Coins::try_from(book.balance.checked_sub(after.balance)?).ok()?,
+                Coins::default() + book.balance.checked_sub(after.balance)?,
             )),
             Answer::Skipped => Err(RESULT_CODE_SKIPPED),
             Answer::Failed(why) => Err(why as i32),

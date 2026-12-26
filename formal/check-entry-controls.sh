@@ -437,9 +437,8 @@ projection = [
 extras = [
     ("return true;", "return false;", "actual == expected"),
     ("else {\n            return false;", "else {\n            return true;", "actual == expected"),
-    ("saturating_mul(2)", "saturating_mul(1)", "actual == expected"),
-    ("saturating_sub(1)", "saturating_sub(0)", "actual == expected"),
-    ("> budget", ">= budget", "actual == expected"),
+    ("            budget,\n", "            budget.saturating_add(1),\n", "actual == expected"),
+    ("            budget,\n", "            budget.saturating_sub(1),\n", "actual == expected"),
     ("into_iter().all", "into_iter().any", "actual == expected"),
     ("== ExtraCurrencyEncoding::Strict", "!= ExtraCurrencyEncoding::Strict", "actual == expected"),
     ("len == 0", "len == 1", "actual == expected"),
@@ -471,9 +470,9 @@ for harness, mutations, count, target in [
     ("outer::decode_completion", decode_adapter, 4, Path("src/outer.rs")),
     ("outer::action_tail", dispatch, 5, source),
     ("outer::pair::paired_sends", paired, 10, source),
-    ("publish", traversal, 9, Path("../../executor/src/plain_send.rs")),
-    ("publish", layouts, 9, source),
-    ("publish", projection, 9, Path("src/handler.in")),
+    ("publish", traversal, 11, Path("../../executor/src/plain_send.rs")),
+    ("publish", layouts, 11, source),
+    ("publish", projection, 11, Path("src/handler.in")),
 ]:
     original = target.read_text()
     start, stop = 0, len(original)

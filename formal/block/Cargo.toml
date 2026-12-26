@@ -1,0 +1,16 @@
+[package]
+name = 'block-proofs'
+version = '0.1.0'
+edition = '2021'
+license = 'GPL-3.0'
+description = 'The money of a whole block as the validator checks it, over the production source'
+publish = false
+
+# Its own workspace: it is built by the verifier, with the verifier's toolchain.
+[workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = 'warn', check-cfg = ['cfg(kani)'] }
+
+[package.metadata.kani.flags]
+no-assertion-reach-checks = true
