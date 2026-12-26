@@ -45,8 +45,20 @@ pub struct RuntimeConfigStore {
     /// Path to the config file on disk, used for save/reload. `None` in tests
     /// that construct an in-memory store via [`Self::from_app_config`].
     config_path: Option<String>,
-    /// Hash of the last config file content we loaded, to detect external changes.
-    last_file_hash: Mutex<Option<u64>>,
+    /// What is known about the config file, to detect external changes.
+    file: Mutex<FileState>,
+}
+
+/// How the live config relates to the config file.
+#[derive(Clone, Copy, Debug, Default)]
+struct FileState {
+    /// Hash of the content that was last loaded or saved. `None` when there was
+    /// none, and then nothing on disk can be overwritten by mistake.
+    revision: Option<u64>,
+    /// Only a part of the file was applied, so the live config equals neither
+    /// that file nor the one before it. It must be loaded in full, even if it
+    /// has the known `revision` again, and must not be saved over before.
+    must_reload: bool,
 }
 
 struct RuntimeState {
@@ -146,7 +158,7 @@ impl RuntimeConfigStore {
             state: RwLock::new(Arc::new(Self::build_state(app_cfg).await?)),
             updated_at: AtomicU64::new(time_format::now()),
             config_path: Some(config_path),
-            last_file_hash: Mutex::new(loaded_revision),
+            file: Mutex::new(FileState { revision: loaded_revision, must_reload: false }),
         })
     }
 
@@ -273,7 +285,7 @@ impl RuntimeConfigStore {
             })),
             updated_at: AtomicU64::new(time_format::now()),
             config_path: None,
-            last_file_hash: Mutex::new(None),
+            file: Mutex::default(),
         }
     }
 
@@ -351,37 +363,34 @@ impl RuntimeConfigStore {
         let json = serde_json::to_string_pretty(cfg)
             .map_err(|e| anyhow::anyhow!("serialize config error: {e}"))?;
         let current_hash = Self::hash_bytes(json.as_bytes());
-        let last_hash = self.last_file_hash()?;
+        let file = self.file_state()?;
         // The file may hold an operator edit that is not loaded yet; writing now
         // would silently undo it.
         anyhow::ensure!(
-            last_hash.is_none() || Self::hash_file(path) == last_hash,
+            !file.must_reload
+                && (file.revision.is_none() || Self::hash_file(path) == file.revision),
             "config '{}' changed on disk and is not loaded yet; nothing was saved, retry later",
             path.display()
         );
-        if Some(current_hash) == last_hash {
+        if Some(current_hash) == file.revision {
             return Ok(());
         }
-        std::fs::write(path, &json).map_err(|e| {
-            anyhow::anyhow!("save config error: path='{}' error={e}", path.display())
-        })?;
+        write_atomic(path, json.as_bytes())
+            .with_context(|| format!("save config error: path='{}'", path.display()))?;
         tracing::debug!("config saved to '{}'", path.display());
         // Update the file hash so we don't treat our own write as an external change.
-        self.set_last_file_hash(Some(current_hash))
+        self.set_file_state(FileState { revision: Some(current_hash), must_reload: false })
     }
 
-    fn last_file_hash(&self) -> anyhow::Result<Option<u64>> {
-        self.last_file_hash
+    fn file_state(&self) -> anyhow::Result<FileState> {
+        self.file
             .lock()
-            .map(|hash| *hash)
-            .map_err(|e| anyhow::anyhow!("last_file_hash lock poisoned: {e}"))
+            .map(|file| *file)
+            .map_err(|e| anyhow::anyhow!("config file lock poisoned: {e}"))
     }
 
-    fn set_last_file_hash(&self, hash: Option<u64>) -> anyhow::Result<()> {
-        *self
-            .last_file_hash
-            .lock()
-            .map_err(|e| anyhow::anyhow!("last_file_hash lock poisoned: {e}"))? = hash;
+    fn set_file_state(&self, state: FileState) -> anyhow::Result<()> {
+        *self.file.lock().map_err(|e| anyhow::anyhow!("config file lock poisoned: {e}"))? = state;
         Ok(())
     }
 
@@ -483,16 +492,23 @@ impl RuntimeConfigStore {
         let Some(path) = self.config_path.as_deref() else {
             return Ok(ReloadScope::None);
         };
-        let revision = Self::file_revision(path);
-        if revision == self.last_file_hash()? {
+        let Some(revision) = self.revision_to_load(path)? else {
             return Ok(ReloadScope::None);
-        }
+        };
         tracing::info!("config changed, reloading from '{path}'");
         let file_cfg = Arc::new(
             AppConfig::load(Path::new(path)).with_context(|| format!("load config '{path}'"))?,
         );
         let built = Self::build_state(file_cfg.clone()).await;
-        self.apply_reload(path, revision, &file_cfg, built)
+        self.apply_reload(path, Some(revision), &file_cfg, built)
+    }
+
+    /// The revision of the file at `path` when it has to be loaded.
+    fn revision_to_load(&self, path: &str) -> anyhow::Result<Option<u64>> {
+        let revision =
+            Self::file_revision(path).with_context(|| format!("config '{path}' cannot be read"))?;
+        let file = self.file_state()?;
+        Ok((file.must_reload || Some(revision) != file.revision).then_some(revision))
     }
 
     /// Makes the config read from `path` at `revision` live, with the state
@@ -515,7 +531,7 @@ impl RuntimeConfigStore {
         let scope = match built {
             Ok(built) => {
                 *guard = Arc::new(built);
-                self.set_last_file_hash(revision)?;
+                self.set_file_state(FileState { revision, must_reload: false })?;
                 ReloadScope::All
             }
             Err(e) => {
@@ -534,6 +550,7 @@ impl RuntimeConfigStore {
                 if !disabled {
                     return Ok(ReloadScope::None);
                 }
+                self.set_file_state(FileState { must_reload: true, ..self.file_state()? })?;
                 *guard = Arc::new(RuntimeState {
                     config: Arc::new(cfg),
                     vault: guard.vault.clone(),
@@ -693,6 +710,58 @@ impl RuntimeConfig for RuntimeConfigStore {
     }
 }
 
+/// Replaces the content of `path` in one step: a failure at any point leaves
+/// the old content. Needs write access to the folder. The file keeps its
+/// permissions and owner, and a symbolic link keeps pointing to it.
+fn write_atomic(path: &Path, data: &[u8]) -> anyhow::Result<()> {
+    use std::io::{ErrorKind, Write};
+
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(_) => std::fs::canonicalize(path).context("resolve the config path")?,
+        Err(e) if e.kind() == ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e).context("read the config path"),
+    };
+    let folder = match target.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    // Readable by the owner only, and removed when it is not renamed below.
+    let mut file = tempfile::Builder::new()
+        .prefix(".rtosctl-config-")
+        .tempfile_in(folder)
+        .with_context(|| format!("create a file in '{}'", folder.display()))?;
+    file.write_all(data).context("write")?;
+    match std::fs::metadata(&target) {
+        Ok(old) => keep_owner_and_mode(file.as_file(), &old)?,
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e).context("read the permissions of the config file"),
+    }
+    file.as_file().sync_all().context("sync")?;
+    file.persist(&target).context("rename")?;
+    // The new content is in place already, so this cannot fail the save.
+    if let Err(e) = std::fs::File::open(folder).and_then(|folder| folder.sync_all()) {
+        tracing::warn!("cannot sync the folder '{}': {e}", folder.display());
+    }
+    Ok(())
+}
+
+fn keep_owner_and_mode(file: &std::fs::File, old: &std::fs::Metadata) -> anyhow::Result<()> {
+    use std::os::unix::fs::{MetadataExt, fchown};
+
+    let new = file.metadata().context("read the permissions of the new file")?;
+    if (new.uid(), new.gid()) != (old.uid(), old.gid())
+        && let Err(e) = fchown(file, Some(old.uid()), Some(old.gid()))
+    {
+        // Only root may give a file away. The content matters more than the
+        // owner, so keep at least the group when that is allowed.
+        tracing::warn!("cannot keep the owner of the config file: {e}");
+        if let Err(e) = fchown(file, None, Some(old.gid())) {
+            tracing::warn!("cannot keep the group of the config file: {e}");
+        }
+    }
+    file.set_permissions(old.permissions()).context("keep the permissions of the config file")
+}
+
 pub(crate) async fn open_wallet(
     wallet_config: &WalletConfig,
     rpc_client: Arc<ClientJsonRpc>,
@@ -842,7 +911,7 @@ pub(crate) fn open_nominator_pool(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use common::app_config::NodeBinding;
 
@@ -858,16 +927,24 @@ mod tests {
         cfg
     }
 
-    fn write(path: &str, cfg: &AppConfig) {
+    impl RuntimeConfigStore {
+        /// As if the present content of `path` had been loaded.
+        fn set_revision(&self, path: &str) {
+            let revision = Self::file_revision(path);
+            self.set_file_state(FileState { revision, must_reload: false }).unwrap();
+        }
+    }
+
+    pub(crate) fn write(path: &str, cfg: &AppConfig) {
         std::fs::write(path, serde_json::to_string_pretty(cfg).unwrap()).unwrap();
     }
 
     /// A store that has loaded the config `config(1)` from a file.
-    fn loaded_store(dir: &tempfile::TempDir) -> (RuntimeConfigStore, String) {
+    pub(crate) fn loaded_store(dir: &tempfile::TempDir) -> (RuntimeConfigStore, String) {
         let path = dir.path().join("cfg.json").to_string_lossy().into_owned();
         write(&path, &config(1));
         let store = RuntimeConfigStore::from_app_config(Arc::new(config(1))).with_path(&path);
-        store.set_last_file_hash(RuntimeConfigStore::file_revision(&path)).unwrap();
+        store.set_revision(&path);
         (store, path)
     }
 
@@ -962,5 +1039,114 @@ mod tests {
         // The loaded edit no longer blocks saving.
         store.update_and_save(|cfg| cfg.tick_interval = 11).unwrap();
         assert_eq!(AppConfig::load(Path::new(&path)).unwrap().tick_interval, 11);
+    }
+
+    /// The write fails for real: the process may write no more than 512 bytes
+    /// to a file. Such a limit holds for all threads, so the test runs itself
+    /// again in a process of its own.
+    #[test]
+    fn a_write_that_fails_part_way_leaves_the_config_intact() {
+        const CONFIG: &str = "RTOSCTL_TEST_LIMITED_CONFIG";
+        const NAME: &str =
+            "runtime_config::tests::a_write_that_fails_part_way_leaves_the_config_intact";
+        let statuses = HashMap::from([("a".to_string(), BindingStatus::Idle)]);
+        if let Ok(path) = std::env::var(CONFIG) {
+            let before = std::fs::read(&path).unwrap();
+            let live = config(1);
+            let store =
+                RuntimeConfigStore::from_app_config(Arc::new(live.clone())).with_path(&path);
+            store.set_revision(&path);
+            for _ in 0..2 {
+                let error = store.save_binding_statuses(&live, &statuses).unwrap_err();
+                assert!(!format!("{error:#}").contains("changed on disk"), "{error:#}");
+                assert_eq!(std::fs::read(&path).unwrap(), before, "the config was damaged");
+                assert_eq!(store.get().bindings["a"].status, BindingStatus::Validating);
+            }
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path) = loaded_store(&dir);
+        assert!(std::fs::metadata(&path).unwrap().len() > 512);
+        let output = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" --exact \"$1\" --nocapture"])
+            .arg(std::env::current_exe().unwrap())
+            .arg(NAME)
+            .env(CONFIG, &path)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success() && text.contains("1 passed"), "{text}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "a file was left behind");
+
+        // Once there is room again, saving works.
+        store.save_binding_statuses(&config(1), &statuses).unwrap();
+        let saved = AppConfig::load(Path::new(&path)).unwrap();
+        assert_eq!(saved.bindings["a"].status, BindingStatus::Idle);
+    }
+
+    /// The file keeps its permissions, and a link to it stays a link.
+    #[test]
+    fn a_save_keeps_the_permissions_and_a_link() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.json");
+        let folder = dir.path().join("links");
+        std::fs::create_dir(&folder).unwrap();
+        let link = folder.join("cfg.json");
+        symlink("../real.json", &link).unwrap();
+        for mode in [0o600, 0o640, 0o644] {
+            std::fs::write(&real, "old").unwrap();
+            std::fs::set_permissions(&real, PermissionsExt::from_mode(mode)).unwrap();
+            let owner = std::fs::metadata(&real).map(|m| (m.uid(), m.gid())).unwrap();
+            write_atomic(&link, b"new").unwrap();
+            assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+            assert_eq!(std::fs::read(&real).unwrap(), b"new");
+            let meta = std::fs::metadata(&real).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, mode);
+            assert_eq!((meta.uid(), meta.gid()), owner);
+        }
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+
+        // A new file is private: the config can hold secrets.
+        let new = dir.path().join("new.json");
+        write_atomic(&new, b"new").unwrap();
+        assert_eq!(std::fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
+        // A link to nothing, and a folder that does not exist.
+        symlink("nowhere", folder.join("broken")).unwrap();
+        assert!(write_atomic(&folder.join("broken"), b"new").is_err());
+        assert!(write_atomic(&dir.path().join("no/cfg.json"), b"new").is_err());
+    }
+
+    /// An edit that was applied in part leaves a config that is neither the old
+    /// nor the new file. Restoring the old file must bring the old config back.
+    #[tokio::test]
+    async fn restoring_the_file_undoes_a_partly_applied_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path) = loaded_store(&dir);
+        let original = std::fs::read(&path).unwrap();
+        let mut edited = config(9);
+        edited.bindings.get_mut("a").unwrap().enable = false;
+        write(&path, &edited);
+        assert_eq!(store.reload_from_file().await, ReloadScope::Elections);
+        std::fs::write(&path, &original).unwrap();
+
+        // Until the file is loaded again nothing is written over it.
+        let statuses = HashMap::from([("b".to_string(), BindingStatus::Idle)]);
+        assert!(store.save_binding_statuses(&store.get(), &statuses).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+
+        // The test has no wallets to open, so the state is given.
+        let revision = store.revision_to_load(&path).unwrap().expect("the file must be loaded");
+        let state = built(&config(1));
+        let scope = store.apply_reload(&path, Some(revision), &config(1), Ok(state)).unwrap();
+        assert_eq!(scope, ReloadScope::All);
+        assert!(store.get().bindings["a"].enable);
+        assert!(store.revision_to_load(&path).unwrap().is_none(), "loaded once");
+        store.save_binding_statuses(&store.get(), &statuses).unwrap();
+        let saved = AppConfig::load(Path::new(&path)).unwrap();
+        assert!(saved.bindings["a"].enable);
+        assert_eq!(saved.bindings["b"].status, BindingStatus::Idle);
     }
 }

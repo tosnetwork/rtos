@@ -100,18 +100,7 @@ pub async fn run_with_config(
         )),
     );
 
-    // An edit made during the start, such as disabling a binding, must hold
-    // before the first task runs.
-    runtime_cfg.reload_from_file().await;
-    let app_cfg = runtime_cfg.get();
-
-    let _ = tasks.get("contracts").expect("contracts task").enable().await;
-    if app_cfg.elections.is_some() {
-        let _ = tasks.get("elections").expect("elections task").enable().await;
-    }
-    if app_cfg.voting.is_some() {
-        let _ = tasks.get("voting").expect("voting task").enable().await;
-    }
+    start_tasks(&runtime_cfg, &tasks).await;
 
     let config_changed = Arc::new(tokio::sync::Notify::new());
 
@@ -134,20 +123,7 @@ pub async fn run_with_config(
 
         tokio::select! {
             _ = &mut timeout => {
-                // Reload config from file if changed externally
-                match runtime_cfg.reload_from_file().await {
-                    ReloadScope::None => {}
-                    ReloadScope::Elections => {
-                        if let Some(task) = tasks.get("elections") {
-                            let _ = task.restart().await;
-                        }
-                    }
-                    ReloadScope::All => {
-                        for task in tasks.values() {
-                            let _ = task.restart().await;
-                        }
-                    }
-                }
+                reload_changed_file(&runtime_cfg, &tasks).await;
             }
             _ = config_changed.notified() => {
                 // REST mutation changed structural config — rebuild caches.
@@ -182,4 +158,119 @@ pub async fn run_with_config(
     // final batch is persisted before the process exits.
     audit.shutdown().await;
     Ok(())
+}
+
+type Tasks = HashMap<&'static str, Arc<TaskController>>;
+
+/// Starts the tasks the config asks for.
+async fn start_tasks(runtime_cfg: &RuntimeConfigStore, tasks: &Tasks) {
+    // An edit made during the start, such as disabling a binding, must hold
+    // before the first task runs.
+    runtime_cfg.reload_from_file().await;
+    let app_cfg = runtime_cfg.get();
+    for (name, wanted) in [
+        ("contracts", true),
+        ("elections", app_cfg.elections.is_some()),
+        ("voting", app_cfg.voting.is_some()),
+    ] {
+        if wanted && let Some(task) = tasks.get(name) {
+            let _ = task.enable().await;
+        }
+    }
+}
+
+/// Loads the config file if it changed externally, and restarts the tasks that
+/// still run with the config before.
+async fn reload_changed_file(runtime_cfg: &RuntimeConfigStore, tasks: &Tasks) {
+    match runtime_cfg.reload_from_file().await {
+        ReloadScope::None => {}
+        ReloadScope::Elections => {
+            if let Some(task) = tasks.get("elections") {
+                let _ = task.restart().await;
+            }
+        }
+        ReloadScope::All => {
+            for task in tasks.values() {
+                let _ = task.restart().await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        runtime_config::tests::{loaded_store, write},
+        task::task_manager::ServiceTask,
+    };
+
+    /// A task that reports whether the binding "a" was enabled when it started.
+    struct Starts(tokio::sync::mpsc::UnboundedSender<bool>);
+
+    #[async_trait::async_trait]
+    impl ServiceTask for Starts {
+        async fn run(&self, ctx: CancellationCtx, cfg: Arc<AppConfig>) -> anyhow::Result<()> {
+            self.0.send(cfg.bindings["a"].enable)?;
+            let _ = ctx.subscribe().changed().await;
+            Ok(())
+        }
+    }
+
+    type Seen = HashMap<&'static str, tokio::sync::mpsc::UnboundedReceiver<bool>>;
+
+    /// Three recording tasks, and a store with two enabled bindings.
+    fn service(dir: &tempfile::TempDir) -> (Arc<RuntimeConfigStore>, String, Tasks, Seen) {
+        let (store, path) = loaded_store(dir);
+        store.update_and_save(|cfg| cfg.elections = Some(Default::default())).unwrap();
+        let store = Arc::new(store);
+        let (mut tasks, mut seen) = (HashMap::new(), HashMap::new());
+        for name in ["contracts", "elections", "voting"] {
+            let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let task = TaskController::new(name, Starts(sender), store.clone());
+            tasks.insert(name, Arc::new(task));
+            seen.insert(name, receiver);
+        }
+        (store, path, tasks, seen)
+    }
+
+    /// Disables "a" in the file. The store cannot open the wallets of the
+    /// config, so this is all of the edit that can be applied.
+    fn disable_in_file(store: &RuntimeConfigStore, path: &str) {
+        let mut cfg = (*store.get()).clone();
+        cfg.bindings.get_mut("a").unwrap().enable = false;
+        cfg.tick_interval += 1;
+        write(path, &cfg);
+    }
+
+    async fn next(seen: &mut Seen, name: &str) -> bool {
+        let start = seen.get_mut(name).unwrap().recv();
+        tokio::time::timeout(std::time::Duration::from_secs(10), start).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_edit_during_the_start_holds_for_the_first_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path, tasks, mut seen) = service(&dir);
+        disable_in_file(&store, &path);
+        start_tasks(&store, &tasks).await;
+        assert!(!next(&mut seen, "elections").await, "started with the old config");
+        assert!(!next(&mut seen, "contracts").await);
+        assert!(seen.get_mut("voting").unwrap().try_recv().is_err(), "voting is not configured");
+    }
+
+    #[tokio::test]
+    async fn a_partly_applied_edit_restarts_the_elections_task_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, path, tasks, mut seen) = service(&dir);
+        start_tasks(&store, &tasks).await;
+        assert!(next(&mut seen, "elections").await && next(&mut seen, "contracts").await);
+        reload_changed_file(&store, &tasks).await;
+        assert!(seen.get_mut("elections").unwrap().try_recv().is_err(), "nothing changed");
+
+        disable_in_file(&store, &path);
+        reload_changed_file(&store, &tasks).await;
+        assert!(!next(&mut seen, "elections").await);
+        assert!(seen.get_mut("contracts").unwrap().try_recv().is_err());
+    }
 }
