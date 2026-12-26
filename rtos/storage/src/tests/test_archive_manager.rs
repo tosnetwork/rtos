@@ -1072,7 +1072,6 @@ async fn archive_unleased_startup_still_recovers_uncommitted_tail_and_appends() 
         0,
         PackageType::Blocks,
         false,
-        false,
         #[cfg(feature = "telemetry")]
         Arc::new(StorageTelemetry::default()),
         Arc::new(StorageAlloc::default()),
@@ -1130,7 +1129,6 @@ async fn archive_protected_key_package_append_metadata_cold_reopen() -> Result<(
             root.clone(),
             0,
             PackageType::KeyBlocks,
-            false,
             false,
             #[cfg(feature = "telemetry")]
             Arc::new(StorageTelemetry::default()),

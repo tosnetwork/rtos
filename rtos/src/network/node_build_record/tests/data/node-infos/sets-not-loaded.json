@@ -1,0 +1,19 @@
+{
+  "description": "The node has not loaded the validator sets yet. cache_warm is false, key_block_seqno and both sets are null and nothing is summarized: the answer says nothing about any validator.",
+  "request": {"jsonrpc":"2.0","id":1,"method":"getValidatorNodeInfos","params":{}},
+  "query": "liteServer.getNodeBuildRecords",
+  "answer": {
+    "bytes": "FsdjdwAAAABOTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk4BAQBoMWsAAAAAN5d5vAAAAAAAAAAAAAAAAA==",
+    "fields": {
+      "zero_state_file_hash": "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e0101",
+      "now": 1798400000,
+      "cache_warm": false,
+      "sets_seqno": null,
+      "left_out": 0,
+      "unlisted": 0,
+      "current": [],
+      "next": null
+    }
+  },
+  "result_file": "sets-not-loaded.result.json"
+}

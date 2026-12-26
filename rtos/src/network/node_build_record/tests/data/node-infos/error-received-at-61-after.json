@@ -1,0 +1,9 @@
+{
+  "description": "The answer of received-at-bounds with the receive time of seat 1 one second later: 61 seconds after the record was issued. No node stores such a record, so the answer is refused whole.",
+  "request": {"jsonrpc":"2.0","id":1,"method":"getValidatorNodeInfos","params":{}},
+  "query": "liteServer.getNodeBuildRecords",
+  "answer": {
+    "bytes": "FsdjdwEAAABOTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk4BAQBoMWsAAAAAtXVymblKBgAAAAAAAAAAAAIAAAABAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAAEBAAAAAAAAAAEAAABZ7p565GpVUUkYG9Xt17bz8cuYxgAAAAAAAAAAAAAAABEAAAA4ZzFrdWcxawAAAAABAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAAIBAAAAAAAAAAEAAABZ7p565GpVUUkYG9Xt17bz8cuYxgAAAAAAAAAAAAAAABEAAACcZzFrYGcxawAAAAA="
+  },
+  "error": {"reason":"EVIDENCE_INVALID","code":-32603,"retryable":false}
+}

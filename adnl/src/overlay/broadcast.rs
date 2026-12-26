@@ -18,7 +18,7 @@ use crate::{
     node::PeerHistory,
     overlay::{
         privacy::{
-            BroadcastCheckResult, OverlayCertificate as SourceCertificate,
+            BroadcastCheckResult, OverlayCertificate as SourceCertificate, SimpleBroadcastFacts,
             BROADCAST_FLAG_ANY_SENDER, BROADCAST_FLAG_FIXED_NEIGHBOURS, MAX_FEC_BROADCAST_SIZE,
         },
         Overlay, OverlayNode, OverlayType, TARGET, TARGET_BROADCAST, TARGET_TWOSTEP,
@@ -43,6 +43,7 @@ use rtos_api::{
             broadcast_twostep_simple::tosign::ToSign as BroadcastTwostepSimpleToSign,
             Broadcast, Certificate as OverlayCertificate,
         },
+        PublicKey,
     },
     IntoBoxed,
 };
@@ -2314,6 +2315,8 @@ impl BroadcastProtocol<BroadcastSimple> for BroadcastSimpleProtocol {
         bcast_id: &BroadcastId,
     ) -> Result<(Option<BroadcastRecvInfo>, bool)> {
         let relay = Self::relay_bytes(ctx.overlay, &bcast)?;
+        let source_key_ed25519 = matches!(bcast.src, PublicKey::Pub_Ed25519(_));
+        let (signature_length, flags) = (bcast.signature.len(), bcast.flags);
         let (info, resend) = Self::process_broadcast(bcast)?;
         if ctx.verdict != BroadcastCheckResult::Allowed {
             if let Some(info) = info {
@@ -2322,6 +2325,29 @@ impl BroadcastProtocol<BroadcastSimple> for BroadcastSimpleProtocol {
             return Ok((None, false));
         }
         ctx.data = BroadcastData::Rebuilt(relay);
+        let taken = match (&info, ctx.overlay.simple_consumer.get()) {
+            (Some(info), Some(consumer)) => consumer.take(
+                &SimpleBroadcastFacts {
+                    source: &info.recv_from,
+                    source_key_ed25519,
+                    signature_length,
+                    flags,
+                },
+                &info.data,
+            ),
+            (None, _) | (_, None) => false,
+        };
+        if taken {
+            #[cfg(feature = "xp25")]
+            let purge_flags = flags as u32;
+            // The caller schedules this only for a broadcast it queues.
+            ctx.overlay.setup_broadcast_purge(
+                *bcast_id,
+                #[cfg(feature = "xp25")]
+                purge_flags,
+            )?;
+            return Ok((None, resend));
+        }
         Ok((info, resend))
     }
 

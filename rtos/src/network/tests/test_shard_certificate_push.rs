@@ -12,19 +12,31 @@ use crate::{
     validator::validator_manager::emulator_network_bootstrap::EmulatorNetworkBootstrap,
 };
 use adnl::{node::AdnlNodeConfig, OverlayCertificate, MAX_FEC_BROADCAST_SIZE};
+use futures::FutureExt;
 use rtos_api::ton::{
     engine::validator::keyhash::KeyHash, rpc::engine::validator::ImportShardOverlayCertificate,
 };
-use rtos_block::{
-    ConfigParam34, ConfigParamEnum, Ed25519KeyOption, PqConsensusKey, UInt256, ZeroizingBytes,
-};
+use rtos_block::{ConfigParam34, ConfigParamEnum, Ed25519KeyOption, UInt256, ZeroizingBytes};
 use std::time::Duration;
 
+#[path = "test_node_build_records.rs"]
+mod node_build_records;
+
+/// The consensus key of the one member of the applied state's validator set.
+fn member_store() -> Arc<rtos_pq_consensus::ConsensusKeyStore> {
+    Arc::new(rtos_pq_consensus::ConsensusKeyStore::from_seed(&[40; 32], 0).unwrap())
+}
+
+const MEMBER_ID: [u8; 32] = [20; 32];
+
 struct PushEngine {
+    custody: Option<Arc<crate::pq_consensus_config::PqCustodyShared>>,
     zero: BlockIdExt,
     allocated: Arc<crate::engine_traits::EngineAlloc>,
     #[cfg(feature = "telemetry")]
     telemetry: Arc<crate::engine_traits::EngineTelemetry>,
+    #[cfg(feature = "telemetry")]
+    service_telemetry: crate::network::telemetry::FullNodeNetworkTelemetry,
     applied: std::sync::RwLock<Option<Arc<crate::shard_state::ShardStateStuff>>>,
 }
 
@@ -36,6 +48,9 @@ impl EngineOperations for PushEngine {
     fn check_stop(&self) -> bool {
         false
     }
+    fn pq_consensus_custody(&self) -> Option<Arc<crate::pq_consensus_config::PqCustodyShared>> {
+        self.custody.clone()
+    }
     fn get_monitor_min_split(&self) -> u8 {
         0
     }
@@ -45,6 +60,10 @@ impl EngineOperations for PushEngine {
     #[cfg(feature = "telemetry")]
     fn engine_telemetry(&self) -> &Arc<crate::engine_traits::EngineTelemetry> {
         &self.telemetry
+    }
+    #[cfg(feature = "telemetry")]
+    fn full_node_service_telemetry(&self) -> &crate::network::telemetry::FullNodeNetworkTelemetry {
+        &self.service_telemetry
     }
     fn load_last_applied_mc_block_id(&self) -> Result<Option<Arc<BlockIdExt>>> {
         Ok(self.applied.read().unwrap().as_ref().map(|state| Arc::new(state.block_id().clone())))
@@ -198,42 +217,68 @@ async fn build_node(
         ),
     )
     .await?;
-    if validator {
-        // The configuration loads the validator transport key concurrently;
-        // start the transport only once it is registered.
-        let transport = bootstrap.validators[0].adnl_key.id().clone();
-        step("validator key registration", async {
-            while network.context().stack.adnl.key_by_id(&transport).is_err() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Ok(())
-        })
-        .await?;
+    // A network that is not stopped keeps the runtime of the test alive for
+    // ever, so a failure from here on would hang instead of being reported.
+    let built = std::panic::AssertUnwindSafe(async {
+        if validator {
+            // The configuration loads the validator transport key concurrently;
+            // start the transport only once it is registered.
+            let transport = bootstrap.validators[0].adnl_key.id().clone();
+            step("validator key registration", async {
+                while network.context().stack.adnl.key_by_id(&transport).is_err() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        step("network start", network.start()).await?;
+        let custody = validator.then(|| {
+            let mut custody = rtos_pq_consensus::PqConsensusCustody::default();
+            custody.install(UInt256::from(MEMBER_ID), member_store(), 0, 0).unwrap();
+            Arc::new(crate::pq_consensus_config::PqCustodyShared::new(
+                UInt256::from(MEMBER_ID),
+                custody,
+            ))
+        });
+        let engine = Arc::new(PushEngine {
+            custody,
+            zero: bootstrap.zerostate_id.clone(),
+            allocated,
+            #[cfg(feature = "telemetry")]
+            telemetry,
+            #[cfg(feature = "telemetry")]
+            service_telemetry: crate::network::telemetry::FullNodeNetworkTelemetry::new_service(),
+            applied: std::sync::RwLock::new(Some(state.clone())),
+        });
+        let local = network.context().stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY)?;
+        for peer in known {
+            network.context().stack.adnl.add_peer(
+                local.id(),
+                peer.network().context().stack.adnl.ip_address_adnl(),
+                None,
+                &peer.full_node,
+            )?;
+        }
+        let router =
+            FullNodeOverlaysRouter::create(engine, network.clone(), DhtSearchPolicy::default())?;
+        // Requests are not served before the full node is initialized.
+        assert!(router.network.shard_certificate_endpoint().serving_router().is_err());
+        step("full node initialization", router.initialize()).await?;
+        assert!(router.network.shard_certificate_endpoint().serving_router().is_ok());
+        let full_node = router.full_node_adnl_key()?;
+        assert_eq!(full_node.id(), seed_key(seed + 1).id());
+        let built: Result<_> = Ok((router, full_node));
+        built
+    })
+    .catch_unwind()
+    .await;
+    if !matches!(built, Ok(Ok(_))) {
+        if let Err(error) = step("network stop", network.stop_adnl()).await {
+            println!("a node that was not completed: {error}");
+        }
     }
-    step("network start", network.start()).await?;
-    let engine = Arc::new(PushEngine {
-        zero: bootstrap.zerostate_id.clone(),
-        allocated,
-        #[cfg(feature = "telemetry")]
-        telemetry,
-        applied: std::sync::RwLock::new(Some(state.clone())),
-    });
-    let local = network.context().stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY)?;
-    for peer in known {
-        network.context().stack.adnl.add_peer(
-            local.id(),
-            peer.network().context().stack.adnl.ip_address_adnl(),
-            None,
-            &peer.full_node,
-        )?;
-    }
-    let router = FullNodeOverlaysRouter::create(engine, network, DhtSearchPolicy::default())?;
-    // Requests are not served before the full node is initialized.
-    assert!(router.network.shard_certificate_endpoint().serving_router().is_err());
-    step("full node initialization", router.initialize()).await?;
-    assert!(router.network.shard_certificate_endpoint().serving_router().is_ok());
-    let full_node = router.full_node_adnl_key()?;
-    assert_eq!(full_node.id(), seed_key(seed + 1).id());
+    let (router, full_node) = built.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
     Ok(Node { router, full_node, _dir: dir })
 }
 
@@ -242,12 +287,8 @@ fn applied_state(
 ) -> Result<(Arc<crate::shard_state::ShardStateStuff>, Vec<Arc<KeyId>>)> {
     use rtos_block::{McStateExtra, Serializable, ShardStateUnsplit};
     let member = ValidatorDescr::with_pq_params(
-        UInt256::from([20; 32]),
-        PqConsensusKey {
-            algorithm_id: 1,
-            key_id: rtos_block::derive_consensus_key_id(1, &vec![40; 1312]),
-            public_key: vec![40; 1312],
-        },
+        UInt256::from(MEMBER_ID),
+        member_store().consensus_key().clone(),
         1,
         UInt256::from(*bootstrap.validators[0].adnl_key.id().data()),
     );
@@ -261,6 +302,7 @@ fn applied_state(
     state.set_gen_time(rtos_block::UnixTime::now() as u32);
     let mut extra = McStateExtra::default();
     extra.config = config;
+    extra.after_key_block = true;
     state.write_custom(Some(&extra))?;
     let root = state.serialize()?;
     let id = BlockIdExt::with_params(

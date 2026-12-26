@@ -81,6 +81,11 @@ liteServer.nonfinal.candidateInfo id:liteServer.nonfinal.candidateId available:B
 liteServer.nonfinal.validatorGroupInfo next_block_id:tonNode.blockId cc_seqno:int prev:(vector tonNode.blockIdExt) candidates:(vector liteServer.nonfinal.candidateInfo) = liteServer.nonfinal.ValidatorGroupInfo;
 liteServer.nonfinal.validatorGroups groups:(vector liteServer.nonfinal.validatorGroupInfo) = liteServer.nonfinal.ValidatorGroups;
 
+liteServer.nodeBuildRecord client:int commit:int256 supported_version:int issued_at:int received_at:long = liteServer.NodeBuildRecord;
+liteServer.nodeBuildSeat mode:# validator_id:int256 weight:long record:mode.0?liteServer.nodeBuildRecord = liteServer.NodeBuildSeat;
+liteServer.nodeBuildRecords mode:# zero_state_file_hash:int256 now:long cache_warm:Bool sets_seqno:mode.0?int left_out:int unlisted:int
+    current:(vector liteServer.nodeBuildSeat) next:mode.1?(vector liteServer.nodeBuildSeat) = liteServer.NodeBuildRecords;
+
 ---functions---
 
 liteServer.getMasterchainInfo = liteServer.MasterchainInfo;
@@ -114,6 +119,8 @@ liteServer.getBlockOutMsgQueueSize mode:# id:tonNode.blockIdExt want_proof:mode.
 liteServer.getDispatchQueueInfo mode:# id:tonNode.blockIdExt after_addr:mode.1?int256 max_accounts:int want_proof:mode.0?true = liteServer.DispatchQueueInfo;
 liteServer.getDispatchQueueMessages mode:# id:tonNode.blockIdExt addr:int256 after_lt:long max_messages:int
     want_proof:mode.0?true one_account:mode.1?true messages_boc:mode.2?true = liteServer.DispatchQueueMessages;
+
+liteServer.getNodeBuildRecords = liteServer.NodeBuildRecords;
 
 liteServer.nonfinal.getValidatorGroups mode:# wc:mode.0?int shard:mode.0?long = liteServer.nonfinal.ValidatorGroups;
 liteServer.nonfinal.getCandidate id:liteServer.nonfinal.candidateId = liteServer.nonfinal.Candidate;

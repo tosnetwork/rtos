@@ -1,0 +1,22 @@
+{
+  "description": "A record is stored only if the receiver's clock is within 60 seconds of its issued_at. Seat 1 holds one received exactly 60 seconds after it was issued, seat 2 one received exactly 60 seconds before. Both are good answers; one second further on either side is not (the two error-received-at cases).",
+  "request": {"jsonrpc":"2.0","id":1,"method":"getValidatorNodeInfos","params":{}},
+  "query": "liteServer.getNodeBuildRecords",
+  "answer": {
+    "bytes": "FsdjdwEAAABOTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk5OTk4BAQBoMWsAAAAAtXVymblKBgAAAAAAAAAAAAIAAAABAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAAEBAAAAAAAAAAEAAABZ7p565GpVUUkYG9Xt17bz8cuYxgAAAAAAAAAAAAAAABEAAAA4ZzFrdGcxawAAAAABAAAAoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhAAIBAAAAAAAAAAEAAABZ7p565GpVUUkYG9Xt17bz8cuYxgAAAAAAAAAAAAAAABEAAACcZzFrYGcxawAAAAA=",
+    "fields": {
+      "zero_state_file_hash": "4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e0101",
+      "now": 1798400000,
+      "cache_warm": true,
+      "sets_seqno": 412345,
+      "left_out": 0,
+      "unlisted": 0,
+      "current": [
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10001","weight":"1","record":{"client":1,"commit":"59ee9e7ae46a555149181bd5edd7b6f3f1cb98c6","supported_version":17,"issued_at":1798399800,"received_at":1798399860}},
+        {"validator_id":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a10002","weight":"1","record":{"client":1,"commit":"59ee9e7ae46a555149181bd5edd7b6f3f1cb98c6","supported_version":17,"issued_at":1798399900,"received_at":1798399840}}
+      ],
+      "next": null
+    }
+  },
+  "result_file": "received-at-bounds.result.json"
+}

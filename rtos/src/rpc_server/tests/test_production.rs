@@ -181,6 +181,10 @@ fn operator_schema_uses_the_protocol_ceiling() -> Result<()> {
         schema["$defs"]["BlockProduction"]["properties"]["validators"]["maxItems"],
         PQ_LAUNCH_MAX_TOTAL_VALIDATORS,
     );
+    assert_eq!(
+        schema["$defs"]["NodeInfoSet"]["properties"]["validators"]["maxItems"],
+        PQ_LAUNCH_MAX_TOTAL_VALIDATORS,
+    );
     Ok(())
 }
 
@@ -531,7 +535,7 @@ async fn route_envelopes_version_and_parameters() -> Result<()> {
     let version = client.get(format!("{url}/getVersion?unused=yes")).send().await?;
     let version = version.text().await?;
     assert!(version.contains(r#""result":{"client":"rtos","commit":"#));
-    assert!(version.ends_with(r#","rpc_api":1,"role":"node"}}"#));
+    assert!(version.ends_with(r#","rpc_api":2,"role":"node"}}"#));
     let live = client.get(format!("{url}/livez")).send().await?;
     assert_eq!(live.status(), 200);
     assert_eq!(live.text().await?, "OK");

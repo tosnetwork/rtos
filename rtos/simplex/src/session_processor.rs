@@ -4661,14 +4661,20 @@ impl SessionProcessor {
         &mut self,
         parent: Option<&crate::block::CandidateParentInfo>,
     ) -> SystemTime {
-        self.with_collation_backend(|c, b| c.compute_collation_timing(parent, b).dispatch_time)
+        self.with_collation_backend(|c, b| {
+            let slot = parent.map_or(SlotIndex::new(0), |p| p.slot + 1);
+            c.compute_collation_timing(slot, parent, b).dispatch_time
+        })
     }
 
     fn compute_collation_min_gen_time(
         &mut self,
         parent: Option<&crate::block::CandidateParentInfo>,
     ) -> SystemTime {
-        self.with_collation_backend(|c, b| c.compute_collation_timing(parent, b).min_gen_time)
+        self.with_collation_backend(|c, b| {
+            let slot = parent.map_or(SlotIndex::new(0), |p| p.slot + 1);
+            c.compute_collation_timing(slot, parent, b).min_gen_time
+        })
     }
 
     /// Thin dispatch onto

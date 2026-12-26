@@ -1236,3 +1236,8 @@ liteserver.descV2T0#fbf56136 id:PublicKey ip:int port:int hostname:string slices
 
 ---types---
 engine.quicAddr#580bca07 ip:int port:int categories:(vector int) priority_categories:(vector int) = engine.Addr;
+
+---types---
+// A validator's self-reported build, broadcast for display only. Every field has a fixed
+// width, so the serialized record is exactly 112 bytes and has a single encoding.
+nodeinfo.buildRecord#e1086f93 network:int256 validator_id:int256 issued_at:int client:int commit:int256 supported_version:int = nodeinfo.BuildRecord;

@@ -31,6 +31,7 @@ use crate::{
         consensus::ResolverPurpose,
         out_msg_queue::{MsgQueueManager, OutMsgQueueInfoStuff, StatesManager},
         state_resolver_cache::{self, StateResolverCache},
+        validate_query::{currency_is_valid, shard_table_pass},
         validator_utils::{calc_subset_for_masterchain, PrevBlockHistory},
         BlockCandidate, CollatorSettings, McData,
     },
@@ -182,6 +183,15 @@ impl PrevData {
         let mut gen_lt = states[0].state()?.gen_lt();
         let mut accounts = states[0].state()?.read_accounts()?;
         let mut total_validator_fees = states[0].state()?.total_validator_fees().clone();
+        // The fees kept for the validators are coins alone, in every valid state.
+        for state in &states {
+            if !state.state()?.total_validator_fees().other.is_empty() {
+                fail!(
+                    "total_validator_fees of the previous state {} has extra currencies",
+                    state.block_id()
+                )
+            }
+        }
         let mut overload_history = 0;
         let mut underload_history = 0;
         if let Some(state) = states.get(1) {
@@ -1645,7 +1655,12 @@ impl Collator {
             }
         }
 
-        let rand_seed = rand_seed.unwrap_or_else(|| secure_256_bits().into());
+        // Every validator refuses a zero seed, so one that is given counts as none.
+        let rand_seed =
+            rand_seed.filter(|seed| !seed.is_zero()).unwrap_or_else(|| secure_256_bits().into());
+        if rand_seed.is_zero() {
+            fail!("the random seed of a new block is zero")
+        }
 
         Ok(Self {
             new_block_id_part: BlockIdExt {
@@ -2879,6 +2894,7 @@ impl Collator {
         #[cfg(feature = "xp25")]
         let mut cancelled = false;
         let mut new_shard_descrs = collator_data.shards()?.clone();
+        let allow_same_timestamp = self.allow_same_timestamp(mc_data);
 
         let lt_limit =
             prev_data.prev_state_lt() + collator_data.config.raw_config().get_max_lt_growth();
@@ -2942,14 +2958,13 @@ impl Collator {
                     continue;
                 }
             };
-            let wrong_time;
-            #[cfg(feature = "xp25")]
-            {
-                wrong_time = sh_bd.gen_utime() > collator_data.gen_utime
-            };
-            #[cfg(not(feature = "xp25"))]
-            {
-                wrong_time = sh_bd.gen_utime() >= collator_data.gen_utime
+            // As for the previous blocks: from the version that allows it, the shard block may
+            // be of the same second. Otherwise shards that keep to the pace of the masterchain
+            // are left out as long as each new top is of the current second.
+            let wrong_time = if allow_same_timestamp {
+                sh_bd.gen_utime() > collator_data.gen_utime
+            } else {
+                sh_bd.gen_utime() >= collator_data.gen_utime
             };
             if wrong_time {
                 log::debug!(
@@ -4443,6 +4458,11 @@ impl Collator {
             }
         }
 
+        // Every validator refuses a state whose accounts own more currencies than it reads.
+        if !currency_is_valid(new_accounts.full_balance()) {
+            fail!("the sum of the balances of all accounts is not a valid amount")
+        }
+
         log::debug!("{}: finalize_block: calc value flow", self.collated_block_descr);
         // calc value flow
         let mut value_flow = collator_data.value_flow.clone();
@@ -4549,6 +4569,10 @@ impl Collator {
         total_validator_fees.add(&value_flow.fees_collected)?;
         total_validator_fees.sub(&value_flow.recovered)?;
         total_validator_fees.remove_zero_currencies()?;
+        // Every validator refuses a state that keeps other currencies as fees.
+        if !total_validator_fees.other.is_empty() {
+            fail!("total_validator_fees of the new state has extra currencies")
+        }
         new_state.set_total_validator_fees(total_validator_fees);
         if self.shard.is_masterchain() {
             *new_state.libraries_mut() =
@@ -4910,6 +4934,10 @@ impl Collator {
             self.update_shard_config(collator_data, &workchains, update_shard_cc)?;
         // 3. save new shard_hashes
         // just take collator_data.shards()
+        // Every validator refuses a block with a table that is over the budget.
+        if !shard_table_pass(collator_data.shards()?)?.accepted {
+            fail!("new ShardHashes is invalid")
+        }
 
         // 4. check extension flags
         // tate_extra.flags is checked in the McStateExtra::read_from

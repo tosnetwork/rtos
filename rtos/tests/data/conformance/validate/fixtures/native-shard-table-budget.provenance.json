@@ -1,0 +1,9 @@
+{
+  "reference_commit": "cd460036ed4e4bfcf47fc14d6ceb3e1c01d2163c",
+  "reference_build": "clean cd460036, Release, clang",
+  "filler": {
+    "command": "SHARD_TABLE_CONTEXTS=CONTEXTS.jsonl cargo test --release -p rtos --lib -- --ignored --exact validator::offline::inbound_queue_tests::repeated_cells::shard_table::export_shard_table_contexts, then each line as the context of a row with the name in CONTEXTS.jsonl.names as its fixture_id, then the shared runner create --harness validate --family native-shard-table-budget --source authored",
+    "source": "rtos/src/validator/tests/test_offline_shard_table.rs"
+  },
+  "source_family": "native-current-history-and-mutants (mc-2), native-v17-nonempty-candidates (mc-62) and native-first-merge-rtos-collated (rtos-collated-wc218)"
+}

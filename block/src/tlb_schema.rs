@@ -66,6 +66,8 @@ pub enum TlbType {
     ShardDescrTree,
     #[doc(hidden)]
     ShardDescrTreeRef,
+    /// The table of the shards of all workchains.
+    ShardHashes,
     #[doc(hidden)]
     McStateExtraAux,
     #[doc(hidden)]
@@ -535,6 +537,7 @@ impl Walker {
                 Some(0x34) => self.generated_aug_hashmap_e(slice, 256, CreatorStats, Bits(32)),
                 _ => false,
             },
+            ShardHashes => self.hashmap_e(slice, 32, Leaf::Typed(ShardDescrTreeRef, profile)),
             ShardDescrTreeRef => self.push_ref(slice, Node::Typed(ShardDescrTree, profile)),
             ShardDescrTree => match bool_bit(slice) {
                 Some(false) => self.typed(ShardDescr, profile, slice),
@@ -566,7 +569,7 @@ impl Walker {
                 // generated one, including all dictionary and currency rules.
                 let generated = TlbProfile::Generated;
                 tag(slice, 16, 0xcc26)
-                    && self.hashmap_e(slice, 32, Leaf::Typed(ShardDescrTreeRef, generated))
+                    && self.typed(ShardHashes, generated, slice)
                     && skip(slice, 256)
                     && self.push_ref(slice, Node::Hashmap(32, Leaf::AnyRef))
                     && self.push_ref(slice, Node::Typed(McStateExtraAux, generated))

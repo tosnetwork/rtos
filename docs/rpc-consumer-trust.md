@@ -108,7 +108,8 @@ The node serves these interfaces on its existing JSON-RPC HTTP listener.
 has `client`, `commit`, `commit_date`, `rpc_api`, and `role`. The client is
 `rtos` and the role is `node`. Missing or malformed build fields are null.
 Build metadata is self-reported and cannot establish the integrity of a build.
-`rpc_api` is 1 when the listener registers `getBlockProduction` and null otherwise.
+`rpc_api` is 2 when the listener registers both `getBlockProduction` and
+`getValidatorNodeInfos`, and null otherwise.
 
 `getBlockProduction` fixes the block that `getMasterchainInfo` reports when
 `seqno` is absent; it can be behind the applied head. For a given height it
@@ -137,6 +138,26 @@ caller disconnects or reaches its deadline. It performs a bounded lookup
 in the historical and configuration dictionaries and one 256-bit point
 lookup per validator. The verified local root loads cells lazily under a
 deletion-coordinated state lease.
+
+`getValidatorNodeInfos` lists, for each seat of the current and the next
+validator set, the build record this node last received for it: the client, the
+commit and the highest protocol version its validator says it supports. It is
+the view of one node. A record is signed with the transport key of its seat, so
+it comes from that validator, but nothing proves that the validator runs what it
+states. A client must not decide anything about safety from it.
+
+A seat is `fresh` while its record was issued at most 1800 seconds ago, `stale`
+after that and `none` without a record. While `cache_warm` is false the node has
+not received for 660 seconds without a break, and `none` means only that nothing
+was heard yet. This node creates its public overlays anew when the set of
+authorised validator keys changes, that is when the union of the previous, the
+current and the next validator set does, and the 660 seconds begin again then:
+`cache_warm` is false for that time after such a change as well as after a start,
+although the records of the seats that remain are kept. `incomplete` says that
+some members of the sets are in no list. The summary weighs the seats of one set;
+its figures are never added across sets. The method ignores parameters, reads memory only, and refuses rather than
+cuts: a set above the protocol ceiling or a sum that does not fit receives
+`RESOURCE_LIMIT`, a node that is not in sync `UPSTREAM_UNAVAILABLE`.
 
 `/readyz` uses the existing strict 60-second default and response fields.
 Probes share one pending read and a one-second result cache. `/livez` is

@@ -25,6 +25,7 @@ use crate::{
         BlockResult, DESTROYED_VALIDATOR_SESSIONS, INITIAL_MC_BLOCK, LAST_APPLIED_MC_BLOCK,
         LAST_ROTATION_MC_BLOCK, SHARD_CLIENT_MC_BLOCK,
     },
+    network::node_build_record::reading::NotReady,
     shard_state::ShardStateStuff,
     shard_states_keeper::PinnedShardStateGuard,
     types::top_block_descr::{TopBlockDescrId, TopBlockDescrStuff},
@@ -41,7 +42,8 @@ use catchain::{
     PrivateKey,
 };
 use rtos_api::ton::{
-    engine::validator::customoverlay::CustomOverlay, ton_node::broadcast::ExternalMessageBroadcast,
+    engine::validator::customoverlay::CustomOverlay,
+    lite_server::nodebuildrecords::NodeBuildRecords, ton_node::broadcast::ExternalMessageBroadcast,
 };
 use rtos_block::{
     error, fail, AccountIdPrefixFull, BlockIdExt, BocFlags, BocWriter, Cell, CellsFactory,
@@ -267,6 +269,17 @@ impl EngineOperations for Engine {
 
     async fn check_sync(&self) -> Result<bool> {
         Engine::check_sync(self).await
+    }
+
+    fn node_build_records(&self) -> Result<NodeBuildRecords> {
+        if !Engine::startup_lite_queries_permitted(self)? {
+            return Err(NotReady("node not synced").into());
+        }
+        let router = self.overlays_router().map_err(|error| {
+            log::debug!("Node build records: {error}");
+            NotReady("node build records: the full node is not attached")
+        })?;
+        router.node_build_records()?.reading().to_answer()
     }
 
     fn set_will_validate(&self, will_validate: bool) {

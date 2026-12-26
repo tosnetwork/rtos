@@ -145,6 +145,7 @@ jobs:
           }
           check block 6
           check queue 10
+          check written 7
 
       - name: Require every planted error to be caught
         run: |
@@ -166,7 +167,7 @@ jobs:
         run: |
           commit="$(cat formal/SOURCE)"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          for file in vectors/{decision-log,quorum,fees,settlement,attempts}.txt rules/{settlement,receive,rent,returned,kept,block,queue}.rs transfer/{cases,results}.json; do
+          for file in vectors/{decision-log,quorum,fees,settlement,attempts}.txt rules/{settlement,receive,rent,returned,kept,block,queue,encoding}.rs transfer/{cases,results}.json; do
             curl -fsSL --retry 5 "https://raw.githubusercontent.com/tosnetwork/tos/$commit/formal/$file" | cmp - "formal/$file"
           done
 

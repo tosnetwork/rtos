@@ -725,8 +725,14 @@ async fn export_inbound_queue_contexts() {
 #[path = "test_offline_processed_record_form.rs"]
 mod processed_record_form;
 
+#[path = "test_offline_seed_and_fees.rs"]
+mod seed_and_fees;
+
 #[path = "test_offline_state_cells.rs"]
 mod state_cells;
 
 #[path = "test_offline_repeated_cells.rs"]
 mod repeated_cells;
+
+#[path = "test_offline_state_sums.rs"]
+mod state_sums;

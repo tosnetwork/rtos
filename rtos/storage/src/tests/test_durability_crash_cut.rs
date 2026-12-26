@@ -342,15 +342,15 @@ async fn failed_commit_refuses_later_durable_acks() {
     let dir = tempfile::tempdir().unwrap();
     let (storage, main, _catchain) = open_storage(dir.path());
     storage.save_full_node_state_durable("before".to_owned(), &block_id(1)).await.unwrap();
+    let handle = storage.create_handle(block_id(2), BlockMeta::default(), None).unwrap().unwrap();
+    storage.sync_pending().await.unwrap();
     main.drop_table("block_handles").unwrap();
-    let handle = storage.create_handle(block_id(2), BlockMeta::default(), None);
     // Admission succeeds; the physical commit fails. Wait for that failure so
     // the next write is a separate commit that would succeed on its own.
-    assert!(handle.is_ok());
+    storage.save_handle(&handle, None).unwrap();
     assert!(storage.sync_pending().await.is_err());
     let later = storage.save_full_node_state_durable("after".to_owned(), &block_id(3)).await;
     assert!(later.is_err(), "write after a failed commit was acknowledged durable");
-    let handle = handle.unwrap().unwrap();
     assert!(
         storage.save_handle_durable(&handle).await.is_err(),
         "direct durable handle write accepted after a failed commit"

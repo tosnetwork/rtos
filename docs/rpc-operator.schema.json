@@ -9,7 +9,7 @@
         "client": {"const": "rtos"},
         "commit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"},
         "commit_date": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}$"},
-        "rpc_api": {"enum": [1, null]},
+        "rpc_api": {"enum": [2, null]},
         "role": {"const": "node"}
       }
     },
@@ -66,6 +66,104 @@
       "properties": {
         "total": {"$ref": "#/$defs/DecimalCount"},
         "last_updated": {"$ref": "#/$defs/UnixSeconds"}
+      }
+    },
+    "ValidatorNodeInfos": {
+      "type": "object",
+      "required": ["zero_state_file_hash", "now", "key_block_seqno", "cache_warm", "incomplete", "left_out", "unlisted", "current", "next"],
+      "additionalProperties": false,
+      "properties": {
+        "zero_state_file_hash": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$"},
+        "now": {"type": "integer"},
+        "key_block_seqno": {"type": ["integer", "null"], "minimum": 0, "maximum": 2147483647},
+        "cache_warm": {"type": "boolean"},
+        "incomplete": {"type": "boolean"},
+        "left_out": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "unlisted": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "current": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/NodeInfoSet"}]},
+        "next": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/NodeInfoSet"}]}
+      }
+    },
+    "NodeInfoSet": {
+      "type": "object",
+      "required": ["validators", "summary"],
+      "additionalProperties": false,
+      "properties": {
+        "validators": {"type": "array", "maxItems": 21, "items": {"$ref": "#/$defs/NodeInfoSeat"}},
+        "summary": {"$ref": "#/$defs/NodeInfoSummary"}
+      }
+    },
+    "NodeInfoSeat": {
+      "type": "object",
+      "required": ["validator_id", "weight", "state", "record"],
+      "additionalProperties": false,
+      "properties": {
+        "validator_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "weight": {"$ref": "#/$defs/DecimalCount"},
+        "state": {"enum": ["fresh", "stale", "none"]},
+        "record": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/NodeBuildRecord"}]}
+      }
+    },
+    "NodeBuildRecord": {
+      "type": "object",
+      "required": ["client", "commit", "supported_version", "issued_at", "received_at"],
+      "additionalProperties": false,
+      "properties": {
+        "client": {"$ref": "#/$defs/NodeClient"},
+        "commit": {"$ref": "#/$defs/NodeCommit"},
+        "supported_version": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "issued_at": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "received_at": {"type": "integer"}
+      }
+    },
+    "NodeClient": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+    "NodeCommit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{40}$"},
+    "NodeInfoTally": {
+      "type": "object",
+      "required": ["seats", "weight"],
+      "additionalProperties": false,
+      "properties": {
+        "seats": {"type": "integer", "minimum": 0, "maximum": 21},
+        "weight": {"$ref": "#/$defs/DecimalCount"}
+      }
+    },
+    "NodeInfoSummary": {
+      "type": "object",
+      "required": ["total", "none", "stale", "by_supported_version", "by_build"],
+      "additionalProperties": false,
+      "properties": {
+        "total": {"$ref": "#/$defs/NodeInfoTally"},
+        "none": {"$ref": "#/$defs/NodeInfoTally"},
+        "stale": {"$ref": "#/$defs/NodeInfoTally"},
+        "by_supported_version": {
+          "type": "array",
+          "maxItems": 21,
+          "items": {
+            "type": "object",
+            "required": ["supported_version", "seats", "weight"],
+            "additionalProperties": false,
+            "properties": {
+              "supported_version": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+              "seats": {"type": "integer", "minimum": 1, "maximum": 21},
+              "weight": {"$ref": "#/$defs/DecimalCount"}
+            }
+          }
+        },
+        "by_build": {
+          "type": "array",
+          "maxItems": 21,
+          "items": {
+            "type": "object",
+            "required": ["client", "commit", "seats", "weight"],
+            "additionalProperties": false,
+            "properties": {
+              "client": {"$ref": "#/$defs/NodeClient"},
+              "commit": {"$ref": "#/$defs/NodeCommit"},
+              "seats": {"type": "integer", "minimum": 1, "maximum": 21},
+              "weight": {"$ref": "#/$defs/DecimalCount"}
+            }
+          }
+        }
       }
     },
     "DecimalCount": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},

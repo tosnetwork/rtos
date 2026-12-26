@@ -116,7 +116,6 @@ pub(super) async fn open(
             0,
             mode,
             false,
-            false,
             #[cfg(feature = "telemetry")]
             Arc::new(StorageTelemetry::default()),
             Arc::new(StorageAlloc::default()),

@@ -220,6 +220,7 @@ fn liteserver_frame_reader_tracks_the_network_schema() {
         GetTime.into_tl_object(),
         GetVersion.into_tl_object(),
         GetMasterchainInfo.into_tl_object(),
+        GetNodeBuildRecords.into_tl_object(),
     ];
     for object in served {
         let bytes = WireProfile::T0.serialize(&object).unwrap();

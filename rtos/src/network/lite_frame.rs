@@ -48,6 +48,7 @@ const FUNCTIONS: &[(u32, &[Field], Function)] = &[
     (0x70a6_71df, &[Mode], Query),                     // getMasterchainInfoExt
     (0x16ad_5a34, &[], Query),                         // getTime
     (0x232b_940b, &[], Query),                         // getVersion
+    (0xeac2_eaad, &[], Query),                         // getNodeBuildRecords
     (0xe6c6_14dc, &[Bare(BLOCK_ID_EXT)], Query),       // getBlock
     (0x4b3f_7d2f, &[Bare(BLOCK_ID_EXT)], Query),       // getState
     (0xb198_f8d1, &[Bare(BLOCK_ID_EXT), Mode], Query), // getBlockHeader

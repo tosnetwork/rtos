@@ -17,10 +17,11 @@ use super::{
     *,
 };
 use rtos_block::{
+    config_param_schema::{tlb_type_pass, TlbProfile, TlbType},
     hm_label, Account, AccountDispatchQueue, AccountId, BuilderData, CellType, ConfigParam12,
     CurrencyCollection, DepthBalanceInfo, EmptyValue, ExtraCurrencyCollection, IBitstring,
-    LabelReader, LibDescr, McStateExtra, MerkleProof, Publishers, ShardAccount, ShardHashes,
-    SliceData, VarUInteger32, Workchains,
+    LabelReader, LibDescr, McStateExtra, MerkleProof, Publishers, ShardAccount, ShardDescr,
+    ShardHashes, SliceData, VarUInteger32, Workchains,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -29,7 +30,21 @@ use std::{
 
 /// As many entries as take minutes one by one, and still fit into 32-bit keys.
 const DEPTH: usize = 30;
-const LIMIT: Duration = Duration::from_secs(5);
+
+/// Far more than a refusal at the first entry takes, which is milliseconds, even where the code is
+/// not optimized and the host is busy, and still less than all entries take.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// The visits after which the check of the whole block ends. This is not the constant of the
+/// validator, so that the tests see it when that one grows.
+const WHOLE_BLOCK_VISITS: u32 = 10_000_000;
+
+/// The validator may take this many times as long as the visits above take on the same host at the
+/// same time. All entries of a dictionary here are more than 200 times as many visits.
+const WHOLE_BLOCK_FACTOR: u32 = 20;
+
+/// The refusal by the check that has a budget for all cells of the block.
+pub(super) const WHOLE_BLOCK_IS_REFUSED: &str = "failed to pass automated validity checks";
 
 /// 2^`depth` entries below keys of `bits` bits, all of them one cell.
 fn repeated(value: &BuilderData, extra: &BuilderData, bits: usize, depth: usize) -> Cell {
@@ -69,7 +84,12 @@ fn repeated_in(state: &Cell) -> Cell {
 
 /// The dictionary with the entry of this key, which the block has added, replaced by many. The
 /// sum of the entry's extra with itself must be the extra.
-fn with_many(root: &Cell, key: SliceData, extra: &impl Serializable, depth: usize) -> Cell {
+pub(super) fn with_many(
+    root: &Cell,
+    key: SliceData,
+    extra: &impl Serializable,
+    depth: usize,
+) -> Cell {
     let (mut cell, mut rest) = (root.clone(), key);
     loop {
         let mut body = SliceData::load_cell_ref(&cell).unwrap();
@@ -223,6 +243,38 @@ fn many_workchains(state: &Cell, depth: usize) -> Cell {
     })
 }
 
+/// Checks that this candidate is refused for this reason, and without a walk over all entries. A
+/// validator that does walk over them is not waited for.
+pub(super) async fn check_refused_early(name: &str, world: World, refusal: &str) {
+    let limit = if refusal == WHOLE_BLOCK_IS_REFUSED {
+        let block = world.block().serialize().unwrap();
+        let start = Instant::now();
+        let pass = tlb_type_pass(TlbType::Block, TlbProfile::Generated, block, WHOLE_BLOCK_VISITS);
+        assert_eq!((pass.accepted, pass.visits), (false, WHOLE_BLOCK_VISITS), "{name}");
+        LIMIT.max(start.elapsed() * WHOLE_BLOCK_FACTOR)
+    } else {
+        LIMIT
+    };
+    // A thread of its own, as the walk never yields and the end of a runtime waits for its tasks.
+    let (send, verdict) = tokio::sync::oneshot::channel();
+    let start = Instant::now();
+    std::thread::spawn(move || {
+        let runtime =
+            tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
+        // Nobody receives a verdict that comes too late.
+        let _ = send.send(runtime.unwrap().block_on(world.verdict()));
+    });
+    let Ok(verdict) = tokio::time::timeout(limit, verdict).await else {
+        panic!("{name}: no verdict in {limit:?}, expected {refusal:?}");
+    };
+    let verdict = verdict.unwrap();
+    println!("{name}: {:?} of {limit:?} {verdict:?}", start.elapsed());
+    assert!(
+        verdict.as_ref().is_err_and(|e| e.contains(refusal)),
+        "{name}: expected {refusal:?}, got {verdict:?}"
+    );
+}
+
 struct Repeated {
     name: &'static str,
     world: World,
@@ -256,12 +308,12 @@ async fn in_a_workchain(depth: usize) -> Vec<Repeated> {
         (
             "account_currencies",
             Box::new(move |s| many_currencies_in_accounts(s, depth)),
-            "declares to_next_blk",
+            "cannot extract total account balance",
         ),
         (
             "fee_currencies",
             Box::new(move |s| many_currencies_in_fees(s, depth)),
-            "cannot unpack total_balance and total_validator_fees",
+            "cannot unpack total_validator_fees of the new state",
         ),
         (
             "processed",
@@ -280,12 +332,15 @@ async fn in_a_workchain(depth: usize) -> Vec<Repeated> {
         cases.push(Repeated { name, world: leading_to_by_hash(&base, &new), refusal });
     }
     // The block carries the cells itself and is read with a budget.
-    let new = many_queued(&plain.new_state(), depth);
-    cases.push(Repeated {
-        name: "queue:repeated:carried",
-        world: starting_anywhere(&plain, &new),
-        refusal: "failed to pass automated validity checks",
-    });
+    let state = plain.new_state();
+    for (name, new) in [
+        ("queue:repeated:carried", many_queued(&state, depth)),
+        ("dispatch:repeated:carried", many_deferred(&state, &last, depth)),
+        ("accounts:repeated:carried", many_accounts(&state, depth)),
+    ] {
+        let refusal = WHOLE_BLOCK_IS_REFUSED;
+        cases.push(Repeated { name, world: starting_anywhere(&plain, &new), refusal });
+    }
     assert!(!queue_info(&plain.new_state()).out_queue().is_empty());
     cases
 }
@@ -378,9 +433,9 @@ fn in_the_masterchain(depth: usize) -> Vec<Repeated> {
     cases
 }
 
-/// Many workchains that become active, each with its new shard. Every shard is right, so that the
-/// scan of the shards finds nothing to refuse. The block carries the cells itself.
-fn many_new_shards(depth: usize) -> Repeated {
+/// Workchains that become active, one or with a depth many, each with its new shard that says it
+/// has created these funds. The block carries the cells itself.
+pub(super) fn with_new_shards(depth: Option<usize>, funds: &CurrencyCollection) -> World {
     let (rows, blobs) = family_rows("native-v17-nonempty-candidates");
     let row = rows.iter().find(|row| row["metadata"]["fixture_id"] == "mc-62").unwrap();
     let archived = World(resolve(&row["context"], &blobs));
@@ -396,8 +451,10 @@ fn many_new_shards(depth: usize) -> Repeated {
     // Its entry must not be the same cell as that of workchain 0, which stays as it is.
     started.zerostate_file_hash = UInt256::from([9; 32]);
     workchains.set(&key, &started).unwrap();
-    let many = with_many(workchains.root().unwrap(), bits.clone(), &EmptyValue, depth);
-    let workchains = Workchains::with_hashmap(Some(many));
+    if let Some(depth) = depth {
+        let many = with_many(workchains.root().unwrap(), bits.clone(), &EmptyValue, depth);
+        workchains = Workchains::with_hashmap(Some(many));
+    }
     config.set_config(ConfigParamEnum::ConfigParam12(ConfigParam12 { workchains })).unwrap();
 
     let mut block = archived.block();
@@ -406,8 +463,16 @@ fn many_new_shards(depth: usize) -> Repeated {
     let mut custom = extra.read_custom().unwrap().unwrap();
     let (root, file) = (started.zerostate_root_hash, started.zerostate_file_hash);
     custom.shards_mut().add_workchain(key, seqno, root, file).unwrap();
-    let many = with_many(custom.shards().root().unwrap(), bits, &EmptyValue, depth);
-    *custom.shards_mut() = ShardHashes::with_hashmap(Some(many));
+    let shard = ShardIdent::with_workchain_id(key).unwrap();
+    let created = |mut descr: ShardDescr| {
+        descr.funds_created = funds.clone();
+        Ok(descr)
+    };
+    custom.shards_mut().update_shard(&shard, created).unwrap();
+    if let Some(depth) = depth {
+        let many = with_many(custom.shards().root().unwrap(), bits, &EmptyValue, depth);
+        *custom.shards_mut() = ShardHashes::with_hashmap(Some(many));
+    }
     let shards = custom.shards().clone();
     extra.write_custom(&custom).unwrap();
     block.write_extra(&extra).unwrap();
@@ -426,10 +491,15 @@ fn many_new_shards(depth: usize) -> Repeated {
     };
     let request = request(&archived.0, &serde_json::Map::new());
     let (_, before) = request.states.iter().find(|(id, _)| *id == request.prev[0]).unwrap();
+    with_update_of(&archived.with_block(&block), before, &update)
+}
+
+/// Every shard is right, so that the scan of the shards finds nothing to refuse.
+fn many_new_shards(depth: usize) -> Repeated {
     Repeated {
         name: "workchains_and_shards:repeated:carried",
-        world: with_update_of(&archived.with_block(&block), before, &update),
-        refusal: "has more than 512 workchains",
+        world: with_new_shards(Some(depth), &CurrencyCollection::default()),
+        refusal: "ShardHashes of the new masterchain block is invalid",
     }
 }
 
@@ -438,17 +508,9 @@ async fn many_entries_in_a_few_cells_are_refused_at_the_first() {
     let mut cases = in_a_workchain(DEPTH).await;
     cases.extend(in_the_masterchain(DEPTH));
     cases.push(many_new_shards(DEPTH));
-    let mut wrong = Vec::new();
     for Repeated { name, world, refusal } in cases {
-        let start = Instant::now();
-        let verdict = world.verdict().await;
-        let time = start.elapsed();
-        println!("{name}: {time:?} {verdict:?}");
-        if time > LIMIT || !verdict.as_ref().is_err_and(|e| e.contains(refusal)) {
-            wrong.push(format!("{name}: {time:?}, expected {refusal:?}, got {verdict:?}"));
-        }
+        check_refused_early(name, world, refusal).await;
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -466,3 +528,6 @@ async fn export_repeated_cell_contexts() {
     std::fs::write(&out, contexts).unwrap();
     std::fs::write(format!("{out}.names"), names).unwrap();
 }
+
+#[path = "test_offline_shard_table.rs"]
+mod shard_table;

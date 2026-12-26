@@ -20,6 +20,7 @@ pub(crate) mod heavy_request_pacer;
 mod lite_frame;
 pub mod liteserver;
 pub mod neighbours;
+pub mod node_build_record;
 pub mod node_network;
 pub mod overlay_client;
 pub mod overlay_relay;

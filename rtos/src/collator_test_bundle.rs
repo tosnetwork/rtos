@@ -569,6 +569,13 @@ impl CollatorTestBundle {
         self.collator_config.max_collate_threads = threads;
     }
 
+    /// Lets a collation take this long before it is stopped, however slow the host is.
+    #[cfg(test)]
+    pub fn set_collation_time_limit(&mut self, limit_ms: u32) {
+        self.collator_config.cutoff_timeout_ms = limit_ms;
+        self.collator_config.stop_timeout_ms = limit_ms;
+    }
+
     // returns ethalon block or desrialize it from candidate if present
     pub fn ethalon_block(&self) -> Result<Option<BlockStuff>> {
         if self.index.contains_ethalon {
@@ -1765,8 +1772,15 @@ impl EngineOperations for CollatorTestBundle {
     }
 
     fn load_block_handle(&self, id: &BlockIdExt) -> Result<Option<Arc<BlockHandle>>> {
-        let handle =
-            self.block_handle_storage.create_handle(id.clone(), BlockMeta::default(), None)?;
+        // Creation refuses a block that has a record, so load the handle then.
+        let handle = match self.block_handle_storage.create_handle(
+            id.clone(),
+            BlockMeta::default(),
+            None,
+        )? {
+            Some(handle) => Some(handle),
+            None => self.block_handle_storage.load_handle_by_id(id)?,
+        };
         if let Some(handle) = handle {
             if self.states.contains_key(id) {
                 handle.set_state();
@@ -2105,5 +2119,13 @@ pub async fn try_validate(
 mod auth_policy_tests;
 
 #[cfg(test)]
+#[path = "validator/tests/test_collator_state_budgets.rs"]
+mod collator_state_budget_tests;
+
+#[cfg(test)]
 #[path = "tests/test_workchain_execution_callers.rs"]
 mod workchain_execution_callers;
+
+#[cfg(test)]
+#[path = "validator/tests/test_collator_seed_and_fees.rs"]
+mod collator_seed_and_fees_tests;

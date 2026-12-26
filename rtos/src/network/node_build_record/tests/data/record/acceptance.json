@@ -1,0 +1,1561 @@
+{
+  "cases": [
+    {
+      "name": "baseline",
+      "note": "a current member's record through the dedicated entry",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "entry-fec",
+      "note": "the same bytes delivered by another kind of broadcast",
+      "entry": {"broadcast": "fec", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "not_simple_broadcast"
+    },
+    {
+      "name": "entry-twostep",
+      "note": "the same bytes delivered by another kind of broadcast",
+      "entry": {"broadcast": "twostep", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "not_simple_broadcast"
+    },
+    {
+      "name": "entry-plumtree",
+      "note": "the same bytes delivered by another kind of broadcast",
+      "entry": {"broadcast": "plumtree", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "not_simple_broadcast"
+    },
+    {
+      "name": "entry-key-unenc",
+      "note": "the broadcast was verified with a key that is not Ed25519",
+      "entry": {"broadcast": "simple", "source_key": "unenc", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "source_key_not_ed25519"
+    },
+    {
+      "name": "entry-key-aes",
+      "note": "the broadcast was verified with a key that is not Ed25519",
+      "entry": {"broadcast": "simple", "source_key": "aes", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "source_key_not_ed25519"
+    },
+    {
+      "name": "entry-key-overlay",
+      "note": "the broadcast was verified with a key that is not Ed25519",
+      "entry": {"broadcast": "simple", "source_key": "overlay", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "source_key_not_ed25519"
+    },
+    {
+      "name": "entry-signature-0",
+      "note": "the signature is not 64 bytes long",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 0, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "bad_signature_length"
+    },
+    {
+      "name": "entry-signature-63",
+      "note": "the signature is not 64 bytes long",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 63, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "bad_signature_length"
+    },
+    {
+      "name": "entry-signature-65",
+      "note": "the signature is not 64 bytes long",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 65, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "bad_signature_length"
+    },
+    {
+      "name": "entry-flags-1",
+      "note": "the broadcast flags are not zero",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 1},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "nonzero_flags"
+    },
+    {
+      "name": "entry-flags-2147483648",
+      "note": "the broadcast flags are not zero",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 2147483648},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "nonzero_flags"
+    },
+    {
+      "name": "entry-everything-wrong",
+      "note": "four facts are wrong; the kind is reported",
+      "entry": {"broadcast": "fec", "source_key": "unenc", "signature_length": 63, "flags": 1},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "not_simple_broadcast"
+    },
+    {
+      "name": "entry-key-before-signature",
+      "note": "three facts are wrong; the key type is reported",
+      "entry": {"broadcast": "simple", "source_key": "unenc", "signature_length": 63, "flags": 1},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "source_key_not_ed25519"
+    },
+    {
+      "name": "entry-signature-before-flags",
+      "note": "two facts are wrong; the signature length is reported",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 65, "flags": 1},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "bad_signature_length"
+    },
+    {
+      "name": "entry-before-length",
+      "note": "a wrong entry is reported before a wrong length",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 1},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f2021222324000000000000000000000000100000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "nonzero_flags"
+    },
+    {
+      "name": "length-111",
+      "note": "one byte short",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f2021222324000000000000000000000000100000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "bad_length"
+    },
+    {
+      "name": "length-113",
+      "note": "one byte long",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f20212223240000000000000000000000001000000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "bad_length"
+    },
+    {
+      "name": "length-0",
+      "note": "no bytes",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "bad_length"
+    },
+    {
+      "name": "constructor-wrong",
+      "note": "one bit of the constructor differs",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f09e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "bad_constructor"
+    },
+    {
+      "name": "constructor-before-pair",
+      "note": "a wrong constructor is reported before an unknown pair",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f09e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "bad_constructor"
+    },
+    {
+      "name": "pair-in-current-only",
+      "note": "validator 2 on key 2 is in ConfigParam 34 alone",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "pair-in-next-only",
+      "note": "validator 3 on key 3 is in ConfigParam 36 alone",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "pair-in-previous-only",
+      "note": "validator 4 on key 4 is in ConfigParam 32 alone",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "pair-unknown-sender",
+      "note": "the validator is a member, the sending key belongs to nobody",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "unknown_member_pair"
+    },
+    {
+      "name": "pair-unknown-validator",
+      "note": "the sending key is a member's, the validator id belongs to nobody",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "unknown_member_pair"
+    },
+    {
+      "name": "pair-halves-of-two-current-members",
+      "note": "validator 1 and key 2 are both current, but not of the same member",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "unknown_member_pair"
+    },
+    {
+      "name": "pair-halves-of-two-sets",
+      "note": "validator 1 is current and key 3 is next; no member has both",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "unknown_member_pair"
+    },
+    {
+      "name": "pair-no-sets",
+      "note": "all three sets are empty",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [],
+        "current": [],
+        "next": []
+      },
+      "stored_issued_at": null,
+      "verdict": "unknown_member_pair"
+    },
+    {
+      "name": "pair-zero-validator-id",
+      "note": "a zero validator id with a member's key",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000000000000000000000000000000000000000000000000000000000000000080ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "unknown_member_pair"
+    },
+    {
+      "name": "pair-before-network",
+      "note": "an unknown pair is reported before a wrong network",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00902030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "unknown_member_pair"
+    },
+    {
+      "name": "shared-key-current-seat",
+      "note": "key 1 serves validator 1 now and validator 5 next; record of 1",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "shared-key-next-seat",
+      "note": "key 1 serves validator 1 now and validator 5 next; record of 5",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "shared-key-third-validator",
+      "note": "key 1 serves validators 1 and 5; a record naming validator 2",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00502030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "unknown_member_pair"
+    },
+    {
+      "name": "network-other",
+      "note": "the record names another zero state",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "wrong_network"
+    },
+    {
+      "name": "network-last-bit",
+      "note": "the last bit of the network differs",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1ea00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "wrong_network"
+    },
+    {
+      "name": "network-zero",
+      "note": "a zero network",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e10000000000000000000000000000000000000000000000000000000000000000a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "wrong_network"
+    },
+    {
+      "name": "network-before-padding",
+      "note": "a wrong network is reported before non-zero padding",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232401000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "wrong_network"
+    },
+    {
+      "name": "network-of-the-receiver",
+      "note": "the receiver is on the other network, and so is the record",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "padding-first-byte",
+      "note": "byte 96 is not zero",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232401000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "nonzero_commit_padding"
+    },
+    {
+      "name": "padding-last-byte",
+      "note": "byte 107 is not zero",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000110000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "nonzero_commit_padding"
+    },
+    {
+      "name": "commit-unknown",
+      "note": "an all-zero commit is a build that does not know its commit",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b01000000000000000000000000000000000000000000000000000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "client-0",
+      "note": "any client value is accepted",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b000000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "client-2",
+      "note": "any client value is accepted",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b020000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "client-3",
+      "note": "any client value is accepted",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b030000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "client-2147483647",
+      "note": "any client value is accepted",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366bffffff7f1112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "client-minus-1",
+      "note": "any client value is accepted",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366bffffffff1112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "issued-at-0",
+      "note": "issued_at is outside 1..2^31-1",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00000000010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 0,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "issued_at_out_of_range"
+    },
+    {
+      "name": "issued-at-minus-1",
+      "note": "issued_at is outside 1..2^31-1",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fffffffff010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": -1,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "issued_at_out_of_range"
+    },
+    {
+      "name": "issued-at-minus-2147483648",
+      "note": "issued_at is outside 1..2^31-1",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00000080010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": -2147483648,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "issued_at_out_of_range"
+    },
+    {
+      "name": "issued-at-1",
+      "note": "the smallest issued_at, read at second 1",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f01000000010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "issued-at-largest",
+      "note": "the largest issued_at, read 60 seconds later, past 32 bits",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fffffff7f010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 2147483707,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "supported-version-minus-1",
+      "note": "supported_version is outside 0..2^31-1",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f2021222324000000000000000000000000ffffffff",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "supported_version_out_of_range"
+    },
+    {
+      "name": "supported-version-minus-2147483648",
+      "note": "supported_version is outside 0..2^31-1",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000000000080",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "supported_version_out_of_range"
+    },
+    {
+      "name": "supported-version-0",
+      "note": "an end of the supported_version range",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000000000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "supported-version-2147483647",
+      "note": "an end of the supported_version range",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f2021222324000000000000000000000000ffffff7f",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "range-before-clock",
+      "note": "a field out of range is reported before a clock difference",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f98e8366b010000001112131415161718191a1b1c1d1e1f2021222324000000000000000000000000ffffffff",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "supported_version_out_of_range"
+    },
+    {
+      "name": "clock-plus-60",
+      "note": "the receiver's clock is 60 seconds past issued_at",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761660,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "clock-plus-61",
+      "note": "the receiver's clock is 61 seconds past issued_at",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761661,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "issued_at_too_old"
+    },
+    {
+      "name": "clock-minus-60",
+      "note": "the receiver's clock is 60 seconds short of issued_at",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761540,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "accept"
+    },
+    {
+      "name": "clock-minus-61",
+      "note": "the receiver's clock is 61 seconds short of issued_at",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761539,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "issued_at_too_new"
+    },
+    {
+      "name": "clock-far-future",
+      "note": "the receiver's clock is at the top of 64 bits",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 9223372036854775807,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "issued_at_too_old"
+    },
+    {
+      "name": "clock-far-past",
+      "note": "the receiver's clock is at the bottom of 64 bits",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": -9223372036854775808,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": null,
+      "verdict": "issued_at_too_new"
+    },
+    {
+      "name": "clock-before-newer",
+      "note": "an old record is reported as old before it is compared with the held one",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761661,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": 1798761605,
+      "verdict": "issued_at_too_old"
+    },
+    {
+      "name": "clock-ahead-before-newer",
+      "note": "a record from too far ahead is reported as such before it is compared with the held one",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761539,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": 1798761600,
+      "verdict": "issued_at_too_new"
+    },
+    {
+      "name": "held-one-second-older",
+      "note": "the held record is one second older",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": 1798761599,
+      "verdict": "accept"
+    },
+    {
+      "name": "held-equal",
+      "note": "the held record has the same issued_at",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": 1798761600,
+      "verdict": "not_newer"
+    },
+    {
+      "name": "held-one-second-newer",
+      "note": "the held record is one second newer",
+      "entry": {"broadcast": "simple", "source_key": "ed25519", "signature_length": 64, "flags": 0},
+      "sender": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "payload": "936f08e15a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fa00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f80ec366b010000001112131415161718191a1b1c1d1e1f202122232400000000000000000000000010000000",
+      "view": {
+        "zero_state_file_hash": "5a0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "now": 1798761600,
+        "previous": [
+          {"validator_id": "a00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00402030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "current": [
+          {"validator_id": "a00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"},
+          {"validator_id": "a00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00202030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ],
+        "next": [
+          {"validator_id": "a00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "adnl_id": "c00302030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "weight": "1"}
+        ]
+      },
+      "stored_issued_at": 1798761601,
+      "verdict": "not_newer"
+    }
+  ]
+}

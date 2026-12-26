@@ -592,6 +592,27 @@ pub trait PublicBroadcastCheck: Send + Sync {
     async fn check_broadcast(&self, source: &Arc<KeyId>, data: &[u8]) -> Result<()>;
 }
 
+/// How an authenticated simple broadcast arrived, in fields whose size no peer
+/// chooses. The signature has been verified with the source key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SimpleBroadcastFacts<'a> {
+    pub source: &'a Arc<KeyId>,
+    pub source_key_ed25519: bool,
+    pub signature_length: usize,
+    pub flags: i32,
+}
+
+/// Takes simple broadcasts of one overlay before they enter its shared queue.
+///
+/// It runs on the overlay's receive path, so it must be quick and must bound
+/// what it keeps. It decides about local delivery only: the overlay relays a
+/// broadcast of an authorized source whether or not it was taken.
+pub trait SimpleBroadcastConsumer: Send + Sync {
+    /// Whether the payload was taken. A payload that was not taken is queued
+    /// like every other broadcast.
+    fn take(&self, facts: &SimpleBroadcastFacts<'_>, data: &[u8]) -> bool;
+}
+
 /// Outstanding application checks per overlay; further checks are refused.
 pub(crate) const MAX_PENDING_APPLICATION_CHECKS: usize = 256;
 

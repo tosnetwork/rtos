@@ -20,8 +20,10 @@ use crate::{
     archives::{
         archive_slice::ArchiveSlice,
         db_provider::{ArchiveDbProvider, SingleDbProvider},
+        package_entry_meta_db::PackageEntryInfo,
         package_id::{PackageId, PackageType},
         package_index_db::{PackageIndexDb, PackageIndexEntry},
+        slice_removal::{slice_packages, SliceRemoval},
     },
     block_handle_db::BlockHandle,
     db::{rocksdb::RocksDb, DbKey, U32Key},
@@ -33,6 +35,7 @@ use adnl::{
 };
 use rtos_block::{error, fail, BlockIdExt, Result, ShardIdent, LT_ALIGN};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fmt::Display,
     path::PathBuf,
     sync::{
@@ -253,6 +256,8 @@ pub struct FileMap {
     protection: Arc<crate::repair_protection::RepairProtection>,
     storage: PackageIndexDb,
     elements: tokio::sync::RwLock<Vec<FileMapEntry>>, // new FileMapEntry every key_block
+    // Slices marked in the index as being removed; readers do not see them.
+    removals: std::sync::Mutex<BTreeMap<u32, Arc<SliceRemoval>>>,
 }
 
 impl FileMap {
@@ -283,9 +288,35 @@ impl FileMap {
         let last = index_pairs.last().map(|pair| pair.0);
 
         let mut elements = Vec::new();
-        for (key, value) in index_pairs {
+        let mut removals = BTreeMap::new();
+        let keys: Vec<_> = index_pairs.iter().map(|pair| pair.0).collect();
+        for (position, (key, value)) in index_pairs.into_iter().enumerate() {
+            if let Some(packages) = value.removing()? {
+                let Some(resolved) = db_provider.resolve_for_read(startup, key).await? else {
+                    log::warn!(target: TARGET, "No provider for removed archive slice {key}");
+                    continue;
+                };
+                super::recovery_guard::ensure_slice_clear(
+                    resolved.provider.db().db(),
+                    &resolved.root_path,
+                    key,
+                    matches!(package_type, PackageType::KeyBlocks),
+                )?;
+                let removal = SliceRemoval {
+                    archive_id: key,
+                    package_type,
+                    provider: resolved.provider,
+                    db_root_path: resolved.root_path,
+                    packages,
+                };
+                removals.insert(key, Arc::new(removal));
+                continue;
+            }
             let protected = protection.archive_range(key, None);
-            let unneeded = key < last_unneeded_key_block && !protected;
+            let next = position.checked_add(1).and_then(|next| keys.get(next)).copied();
+            let end = slice_end(key, next);
+            // The slice that contains the last unneeded key block is needed.
+            let unneeded = end <= last_unneeded_key_block && !protected;
             let finalized = value.finalized() && Some(key) != last;
             log::info!(
                 target: TARGET,
@@ -305,7 +336,6 @@ impl FileMap {
                 key,
                 package_type,
                 finalized,
-                unneeded,
                 #[cfg(feature = "telemetry")]
                 telemetry.clone(),
                 allocated.clone(),
@@ -324,16 +354,29 @@ impl FileMap {
                     }
                     log::warn!(target: TARGET, "Can't read archive slice {key}: {e}");
                     if unneeded {
-                        match storage.delete(&key.into()) {
-                            Ok(_) => {
-                                log::info!(target: TARGET, "Deleted archive slice from index {key}")
+                        // Its tables may be unusable, so the files are found by name.
+                        let marked = slice_packages(&resolved.root_path, package_type, key, end)
+                            .and_then(|packages| {
+                                let mark = PackageIndexEntry::for_removal(&packages);
+                                storage.put_value_sync(key, &mark)?;
+                                Ok(packages)
+                            });
+                        match marked {
+                            Ok(packages) => {
+                                let removal = SliceRemoval {
+                                    archive_id: key,
+                                    package_type,
+                                    provider: resolved.provider,
+                                    db_root_path: resolved.root_path,
+                                    packages,
+                                };
+                                removals.insert(key, Arc::new(removal));
                             }
-                            Err(e) => {
-                                log::info!(
-                                    target: TARGET,
-                                    "Can't delete archive slice from index {key}: {e}"
-                                )
-                            }
+                            // The entry stays, so the next start tries again.
+                            Err(e) => log::warn!(
+                                target: TARGET,
+                                "Can't remove unneeded archive slice {key}: {e}"
+                            ),
                         }
                     }
                     continue;
@@ -363,13 +406,16 @@ impl FileMap {
             telemetry.file_entries.update(allocated.file_entries.load(Ordering::Relaxed))
         }
 
-        Ok(Self {
+        let map = Self {
             protection,
             storage,
             elements: tokio::sync::RwLock::new(elements),
+            removals: std::sync::Mutex::new(removals),
             #[cfg(any(test, feature = "integration-test-support"))]
             test_gc_selection: Default::default(),
-        })
+        };
+        map.retry_removals().await?;
+        Ok(map)
     }
 
     pub async fn put(
@@ -409,17 +455,12 @@ impl FileMap {
         let elements = self.elements.read().await;
         let mut marked_packages = Vec::new();
 
-        for i in 0..elements.len() {
-            let next_id = if i == elements.len() - 1 {
-                elements[i].value.archive_slice.archive_id() + ARCHIVE_SLICE_SIZE
-            } else {
-                elements[i + 1].value.archive_slice.archive_id()
-            };
-
-            if elements[i].value.archive_slice.package_type() == PackageType::Blocks
-                && next_id <= last_unneeded_key_block.seq_no()
+        for (i, element) in elements.iter().enumerate() {
+            let next = i.checked_add(1).and_then(|next| elements.get(next)).map(|next| next.key);
+            if element.value.archive_slice.package_type() == PackageType::Blocks
+                && slice_end(element.key, next) <= last_unneeded_key_block.seq_no()
             {
-                marked_packages.push(elements[i].key);
+                marked_packages.push(element.key);
             }
         }
         marked_packages
@@ -442,6 +483,7 @@ impl FileMap {
             target: TARGET,
             "Archives GC started, last_unneeded_key_block: {last_unneeded_key_block}"
         );
+        self.retry_removals().await?;
         let slices = self.get_unneeded_entries(last_unneeded_key_block).await;
         #[cfg(any(test, feature = "integration-test-support"))]
         {
@@ -453,17 +495,10 @@ impl FileMap {
         }
         log::info!(target: TARGET, "Archives GC: found {} unneeded slices", slices.len());
 
-        // Roll back a partial gc step on failure.
-        async fn reinsert(elements: &tokio::sync::RwLock<Vec<FileMapEntry>>, entry: FileMapEntry) {
-            let mut guard = elements.write().await;
-            let pos = guard.iter().position(|e| e.key > entry.key).unwrap_or(guard.len());
-            guard.insert(pos, entry);
-        }
-
         for key in slices {
             let _deletion = self.protection.deletion().await;
             // Skip and retry next cycle on outstanding refs.
-            let mut entry = {
+            let entry = {
                 let mut guard = self.elements.write().await;
                 let Some(pos) = guard.iter().position(|e| e.key == key) else {
                     log::error!(target: TARGET, "Archives GC: slice {key} not found");
@@ -477,32 +512,83 @@ impl FileMap {
                     log::warn!(target: TARGET, "Archives GC: outstanding refs on {key}, skip");
                     continue;
                 }
+                // The index entry is durably marked before any file is deleted,
+                // so a restart never opens a slice whose files are gone. Until
+                // the mark is stored the slice stays as it is.
+                let removal = guard[pos].value.archive_slice.removal();
+                let mark = PackageIndexEntry::for_removal(&removal.packages);
+                crate::durability::crash_point("archive_gc.before_mark");
+                if let Err(e) = self.storage.put_value_sync(key, &mark) {
+                    log::error!(target: TARGET, "Archives GC: can't mark {key} in index: {e}");
+                    continue;
+                }
+                self.removals()?.insert(key, Arc::new(removal));
                 guard.remove(pos)
             };
-
-            // Sequence: get_mut (cheap check) - storage.delete (commit point) - destroy (heavy I/O).
-            let Some(fd) = Arc::get_mut(&mut entry.value) else {
-                log::error!(target: TARGET, "Archives GC: cannot get mut ref on {key}");
-                reinsert(&self.elements, entry).await;
-                continue;
-            };
-            // The index removal is synchronized before any file is destroyed,
-            // so a restart never finds an index entry whose files are gone.
-            let index_key: U32Key = key.into();
-            if let Err(e) = self.storage.delete_raw_sync(index_key.key()) {
-                log::error!(target: TARGET, "Archives GC: can't delete {key} from index: {e}");
-                reinsert(&self.elements, entry).await;
-                continue;
-            }
-            crate::durability::crash_point("archive_gc.after_index_delete");
-            if let Err(e) = fd.destroy().await {
-                // Index entry already removed; orphan files until restart sweep.
-                log::error!(target: TARGET, "Archives GC: can't destroy archive slice {key}: {e}");
-                continue;
-            }
-            log::info!(target: TARGET, "Archives GC: collected {key}.");
+            // Closes the package files.
+            drop(entry);
+            crate::durability::crash_point("archive_gc.after_mark");
+            self.finish_removal(key).await;
         }
         log::info!(target: TARGET, "Archives GC finished.");
+        Ok(())
+    }
+
+    fn removals(&self) -> Result<std::sync::MutexGuard<'_, BTreeMap<u32, Arc<SliceRemoval>>>> {
+        self.removals.lock().map_err(|_| error!("Archive removal list is poisoned"))
+    }
+
+    /// Repeats the removals that an earlier pass or process did not finish.
+    async fn retry_removals(&self) -> Result<()> {
+        let keys: Vec<_> = self.removals()?.keys().copied().collect();
+        for key in keys {
+            let _deletion = self.protection.deletion().await;
+            self.finish_removal(key).await;
+        }
+        Ok(())
+    }
+
+    /// The caller holds the deletion side of the repair protection. After a
+    /// failure the slice stays hidden and marked, and is tried again later.
+    async fn finish_removal(&self, key: u32) {
+        match self.try_finish_removal(key).await {
+            Ok(()) => log::info!(target: TARGET, "Archives GC: collected {key}."),
+            Err(e) => log::error!(
+                target: TARGET,
+                "Archives GC: can't remove archive slice {key}, will retry: {e}"
+            ),
+        }
+    }
+
+    async fn try_finish_removal(&self, key: u32) -> Result<()> {
+        let Some(removal) = self.removals()?.get(&key).cloned() else { return Ok(()) };
+        // Imports and migrations, which create packages, wait for the caller's
+        // guard. So the set is still right when the files are deleted.
+        let in_use: BTreeSet<_> = {
+            let elements = self.elements.read().await;
+            let end = elements.iter().map(|entry| entry.key).find(|next| *next > key);
+            if self.protection.archive_range(key, end) {
+                fail!("Archive slice {key} is under repair custody");
+            }
+            let live = |package: &&PackageEntryInfo| {
+                elements.iter().any(|entry| entry.value.archive_slice.has_package(package))
+            };
+            removal.packages.iter().filter(live).cloned().collect()
+        };
+        removal.run(&in_use).await?;
+        // Last, because the entry names what is left to remove.
+        self.storage.delete_raw_sync(U32Key::from(key).key())?;
+        crate::durability::crash_point("archive_gc.after_index_delete");
+        self.removals()?.remove(&key);
+        Ok(())
+    }
+
+    /// A slice being removed still owns its files and tables. A new slice with
+    /// the same number would share them.
+    pub fn ensure_not_removing(&self, key: u32) -> Result<()> {
+        if self.removals()?.contains_key(&key) {
+            fail!("Archive slice {key} is still being removed");
+        }
         Ok(())
     }
 
@@ -601,6 +687,12 @@ impl FileMap {
         self.storage.put_value(&entry.key.into(), &PackageIndexEntry::new())?;
         fd.trunc(selection).await
     }
+}
+
+/// The first masterchain seqno after the slice `key`: the start of the next
+/// slice, or the most the last slice can hold.
+pub(crate) fn slice_end(key: u32, next: Option<u32>) -> u32 {
+    next.unwrap_or_else(|| key.saturating_add(ARCHIVE_SLICE_SIZE))
 }
 
 pub struct FileMaps {
@@ -726,3 +818,7 @@ mod empty_range_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/test_archive_removal.rs"]
+mod removal_tests;

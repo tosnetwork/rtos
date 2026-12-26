@@ -450,6 +450,12 @@ impl ShardOverlayCertificates {
         Ok(shards.values().filter_map(|source| source.install(rules)).collect())
     }
 
+    /// Whether the rules in force authorize the transport roots of an applied
+    /// validator set.
+    pub fn has_authority(&self) -> bool {
+        self.state().is_ok_and(|state| !state.roots.is_empty())
+    }
+
     /// Periodic re-signing while this node holds signing authority.
     pub fn refresh(&self, now: i32) -> Result<Vec<OverlayInstall>> {
         let mut state = self.state()?;
