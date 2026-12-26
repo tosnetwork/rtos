@@ -32,6 +32,12 @@ const VERSION: i32 = 17;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Coins(u128);
 impl Coins {
+    fn zero() -> Self {
+        Self(0)
+    }
+    fn inner(&self) -> u128 {
+        self.0
+    }
     fn as_u128(&self) -> u128 {
         self.0
     }
@@ -83,40 +89,44 @@ impl std::ops::Sub for Coins {
     }
 }
 
-/// Some extra currencies, or none.
-#[derive(Clone, Default)]
-struct Extras(bool);
+trait AddSub {
+    fn sub(&mut self, other: &Self) -> Result<bool>;
+    fn add(&mut self, other: &Self) -> Result<bool>;
+}
+/// The other currencies by their number: one, whichever it is, and one for all the rest. An entry
+/// can hold nothing, as in the dictionary of the node. What is done to them is the text of the node.
+type ExtraCurrencyCollection = Extras;
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Extras([Option<Coins>; 2]);
 impl Extras {
     fn is_empty(&self) -> bool {
-        !self.0
+        self.0 == [None, None]
+    }
+    fn get(&self, key: &u32) -> Result<Option<Coins>> {
+        Ok(self.0[*key as usize])
+    }
+    fn set(&mut self, key: &u32, amount: &Coins) -> Result<()> {
+        self.0[*key as usize] = Some(*amount);
+        Ok(())
+    }
+    fn iterate_with_keys(&self, mut p: impl FnMut(u32, Coins) -> Result<bool>) -> Result<bool> {
+        for key in 0..2 {
+            if let Some(amount) = self.0[key as usize] {
+                if !p(key, amount)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+    fn iterate(&self, mut p: impl FnMut(Coins) -> Result<bool>) -> Result<bool> {
+        self.iterate_with_keys(|_, amount| p(amount))
     }
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct CurrencyCollection {
     coins: Coins,
     other: Extras,
-}
-impl CurrencyCollection {
-    fn from(coins: Coins) -> Self {
-        Self { coins, other: Extras(false) }
-    }
-    fn add(&mut self, other: &Self) -> Result<bool> {
-        self.other.0 |= other.other.0;
-        self.coins.add(&other.coins)
-    }
-    fn sub(&mut self, other: &Self) -> Result<bool> {
-        self.coins.sub(&other.coins)
-    }
-    fn add_with_transient_coins(&mut self, other: &Self) -> Result<bool> {
-        let sum = self.coins.0.checked_add(other.coins.0);
-        Ok(sum.map(|sum| self.coins.0 = sum).is_some())
-    }
-}
-
-impl CurrencyCollection {
-    fn is_zero(&self) -> Result<bool> {
-        Ok(self.coins.is_zero() && self.other.is_empty())
-    }
 }
 impl std::ops::AddAssign for Coins {
     fn add_assign(&mut self, other: Self) {
@@ -137,7 +147,7 @@ struct Account {
     /// There is no such account; what was deleted before in the block can still owe.
     absent: bool,
     /// The message has brought it into being, with this value.
-    made_with: Option<Coins>,
+    made_with: Option<CurrencyCollection>,
     due: Option<Coins>,
     /// Before this transaction, and what it sets.
     paid_before: u32,
@@ -165,7 +175,7 @@ impl Account {
         (!self.is_none()).then_some(&())
     }
     fn uninit(_: (), balance: CurrencyCollection, _: u64, last_paid: u32) -> Self {
-        Self { made_with: Some(balance.coins), paid_at: Some(last_paid), ..Default::default() }
+        Self { made_with: Some(balance), paid_at: Some(last_paid), ..Default::default() }
     }
     /// The debt of the one before goes on. `kept.rs` has the text of the node.
     fn create(&mut self, made: Self) {
@@ -450,7 +460,7 @@ struct Config {
     remaining: Coins,
     reserved: Coins,
     delete_req: bool,
-    extras_left: bool,
+    extras_left: Extras,
     new_code: bool,
     out_msgs: u8,
     /// An external message is paid for by the account, which can still refuse it.
@@ -527,14 +537,11 @@ impl Node {
     ) -> Result<ActionPhaseResult> {
         assert!(is_special == self.config.special, "what the actions are told of the account");
         if matches!(self.config.outcome, Outcome::Outgrown | Outcome::Succeeded) {
-            let before = msg_balance.clone();
-            msg_balance.coins = Coins(any());
             return self.end_of_action_phase(
                 tr,
                 account,
                 acc_balance,
                 msg_balance,
-                before,
                 Some(()),
                 is_special,
                 had_state,
@@ -552,17 +559,16 @@ impl Node {
 struct End {
     aborted: bool,
     counted: Option<(u8, u64, u64)>,
-    balance: Coins,
-    extras: bool,
+    balance: CurrencyCollection,
     /// What the compute phase is told of the account.
     changed: bool,
     /// What the transaction says of it.
     destroyed: bool,
-    funded: Coins,
-    left_of_value: Coins,
-    fees: Coins,
+    funded: CurrencyCollection,
+    left_of_value: CurrencyCollection,
+    fees: CurrencyCollection,
     storage: TrStoragePhase,
-    credit: Option<Coins>,
+    credit: Option<CurrencyCollection>,
     bounce: Option<TrBouncePhase>,
     action: Option<TrActionPhase>,
     sent: Messages,
@@ -573,6 +579,15 @@ fn coins() -> Coins {
     let value: u128 = any();
     kani::assume(value < 1 << 120);
     Coins(value)
+}
+
+/// Any amounts of other currencies, or none. Nobody holds an entry for an amount of nothing.
+fn others() -> Extras {
+    let amount = || {
+        let some = coins();
+        (some.0 > 0).then_some(some)
+    };
+    Extras([amount(), amount()])
 }
 
 /// Where a message comes from, and to which account.
@@ -623,7 +638,7 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 4] {
             remaining: coins(),
             reserved: coins(),
             delete_req: any(),
-            extras_left: any(),
+            extras_left: others(),
             new_code: any(),
             out_msgs: any(),
             external,
@@ -638,10 +653,11 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 4] {
         if special && outcome == Outcome::Outgrown { Outcome::Succeeded } else { outcome };
     // An account that is not there has no state, holds nothing and accrues no rent.
     let absent: bool = any();
-    let (active, extras): (bool, bool) = (any(), any());
+    let active: bool = any();
+    let (had, came) = (others(), if external { Extras::default() } else { others() });
     let paid_before: u32 = any();
     kani::assume(paid_before <= node.config.now);
-    kani::assume(!absent || (!active && !extras && balance.0 == 0 && paid_before == 0));
+    kani::assume(!absent || (!active && had.is_empty() && balance.0 == 0 && paid_before == 0));
     let mut account = Account { active, absent, due, paid_before, ..Default::default() };
 
     // The rules, in the order of `Transfer.Printed.receiving`.
@@ -651,6 +667,17 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 4] {
     // Of a message that is not paid for there is nothing to say further on.
     let before = if pays { rules::left(balance.0, import) } else { 0 };
     let has = if bounce { before } else { rules::sum(before, value.0) };
+    // The value is credited before the rent if the message is not to come back.
+    let sum = |key: usize| {
+        let held = |of: &Extras| of.0[key].map_or(0, |some| some.0);
+        let all = rules::sum(held(&had), held(&came));
+        // As of the coins there is no more than an amount can hold.
+        kani::assume(all < 1 << 120);
+        assert!(rules::left(all, held(&came)) == held(&had));
+        (all > 0).then_some(Coins(all))
+    };
+    let together = Extras([sum(0), sum(1)]);
+    let extras = if bounce { !had.is_empty() } else { !together.is_empty() };
     let paid = rules::lesser(rent, has);
     let owed = rules::left(rent, paid);
     let limits = &node.config.limits[usize::from(node.config.masterchain)];
@@ -672,11 +699,15 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 4] {
     // only by a send that takes all of it.
     kani::assume(!done || node.config.gas.0 + taken + kept == funds);
     kani::assume(!done || !node.config.delete_req || kept == 0);
-    // Without an account, a message from outside brings no other currency that could be left.
-    kani::assume(!(absent && external) || !node.config.extras_left);
+    // Of another currency the actions can leave all that there is, or less.
+    kani::assume(!done || (0..2).all(|key| node.config.extras_left.0[key] <= together.0[key]));
     let gone = done && node.config.delete_req;
 
-    let end = node.receive(bounce, balance, extras, value, &mut account);
+    let end = {
+        let balance = CurrencyCollection { coins: balance, other: had.clone() };
+        let value = CurrencyCollection { coins: value, other: came.clone() };
+        node.receive(bounce, balance, value, &mut account)
+    };
     // An external message that is not paid for or not accepted makes no transaction.
     let accepted =
         outcome != Outcome::Skipped && (outcome != Outcome::Failed || node.config.accepted);
@@ -704,14 +735,15 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 4] {
     assert!((end.storage.status_change == AccStatusChange::Frozen) == freezes);
     assert!((end.storage.status_change == AccStatusChange::Deleted) == deletes);
     // Extra currencies are left behind by a send of all that there is.
-    let empty = deletes || !node.config.extras_left;
+    let empty = deletes || node.config.extras_left.is_empty();
     assert!(account.frozen == freezes && account.deleted == (deletes || (gone && empty)));
     assert!(account.emptied == (gone && !empty));
     // A message from inside brings an account into being, unless what was owed is too much.
     let made = absent && !external && !deletes;
     assert!(account.absent == (absent && !made), "whether there is an account");
     let with = if bounce { value.0 } else { rules::lesser(value.0, funds) };
-    assert!(account.made_with == made.then_some(Coins(with)), "what it is made with");
+    let with = CurrencyCollection { coins: Coins(with), other: came.clone() };
+    assert!(account.made_with == made.then_some(with), "what it is made with");
     assert!(account.active == (active && !freezes && !gone));
     assert!(account.written == done);
     assert!(account.coded == (done && node.config.new_code));
@@ -732,15 +764,25 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 4] {
     assert!(end.aborted == !done, "aborted");
     assert!(end.counted == (external && !special).then_some((7, 4, 16)), "what the contract sees");
     assert!(end.destroyed == (deletes || gone));
-    assert!(end.extras == if done { node.config.extras_left } else { extras });
+    // The rule `carried` of every other currency: all of it goes back, or it stays.
+    let stays = match done {
+        true => &node.config.extras_left,
+        false if goes_back => &had,
+        false => &together,
+    };
+    assert!(end.balance.other == *stays, "the other currencies that stay");
+    assert!(end.fees.other.is_empty(), "no fee is taken in another currency");
+    assert!(end.funded.other == together, "the other currencies that the contract has");
+    assert!(end.left_of_value.other == came, "the other currencies of the value");
     // What a special account cannot pay stays as it was; the transaction tells the rest of it.
     let owes = if special && owed > 0 { owed_before } else { owed };
     let lasts = !deletes && (!absent || made);
     assert!(account.due == (owes > 0).then_some(Coins(owes)), "what the account owes");
     assert!(account.paid_at == lasts.then_some(if special { 0 } else { node.config.now }), "when it paid");
-    assert!(end.credit == (!external).then_some(value));
-    assert!(end.funded.0 == funds);
-    assert!(end.left_of_value.0 == if bounce { value.0 } else { rules::lesser(value.0, funds) });
+    let credit = CurrencyCollection { coins: value, other: came.clone() };
+    assert!(end.credit == (!external).then_some(credit));
+    assert!(end.funded.coins.0 == funds);
+    assert!(end.left_of_value.coins.0 == if bounce { value.0 } else { rules::lesser(value.0, funds) });
 
     let mut balance_after = rules::left(funds, spent);
     let mut fees = import + paid + spent;
@@ -752,6 +794,7 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 4] {
         fees += first.0;
         assert!(end.sent.count == 1);
         assert!(end.sent.last.value.coins.0 == rules::left(back, price.0));
+        assert!(end.sent.last.value.other == came, "the other currencies that go back");
         assert!(end.sent.last.fwd_fee.0 == rules::left(price.0, first.0));
         let Some(TrBouncePhase::Ok((mine, rest))) = end.bounce else { panic!() };
         assert!(mine == first && rest.0 == price.0 - first.0);
@@ -768,8 +811,8 @@ fn holds_the_rules(outcome: Outcome, bounce: bool, kind: Kind) -> [bool; 4] {
             Some(TrBouncePhase::Ok(..)) => panic!(),
         }
     }
-    assert!(end.balance.0 == balance_after);
-    assert!(end.fees.0 == fees);
+    assert!(end.balance.coins.0 == balance_after);
+    assert!(end.fees.coins.0 == fees);
     let interesting = match (bounce, outcome) {
         (false, _) if external => import > 0 && owed > 0,
         (false, _) => value.0 > funds,
