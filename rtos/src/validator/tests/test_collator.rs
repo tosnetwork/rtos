@@ -398,9 +398,10 @@ impl TestPipelineCollatorEngine {
 #[async_trait::async_trait]
 impl EngineOperations for TestPipelineCollatorEngine {
     fn load_block_handle(&self, id: &BlockIdExt) -> Result<Option<Arc<BlockHandle>>> {
-        let handle =
-            self.block_handle_storage.create_handle(id.clone(), BlockMeta::default(), None)?;
-        Ok(handle)
+        match self.block_handle_storage.create_handle(id.clone(), BlockMeta::default(), None)? {
+            Some(handle) => Ok(Some(handle)),
+            None => self.block_handle_storage.load_handle_by_id(id),
+        }
     }
 
     async fn load_block(&self, handle: &Arc<BlockHandle>) -> Result<BlockStuff> {

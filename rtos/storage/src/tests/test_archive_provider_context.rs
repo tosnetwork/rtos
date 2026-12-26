@@ -135,7 +135,7 @@ async fn file_map_missing_epoch_preserves_index_without_creation() {
         &provider,
         "files",
         PackageType::Blocks,
-        100,
+        crate::archives::ARCHIVE_SLICE_SIZE,
         #[cfg(feature = "telemetry")]
         &Arc::new(crate::StorageTelemetry::default()),
         &Arc::new(StorageAlloc::default()),
@@ -206,7 +206,7 @@ async fn file_map_context_refusal_never_deletes_unneeded_index() {
         &provider,
         "files",
         PackageType::Blocks,
-        100,
+        crate::archives::ARCHIVE_SLICE_SIZE,
         #[cfg(feature = "telemetry")]
         &Arc::new(crate::StorageTelemetry::default()),
         &Arc::new(StorageAlloc::default()),

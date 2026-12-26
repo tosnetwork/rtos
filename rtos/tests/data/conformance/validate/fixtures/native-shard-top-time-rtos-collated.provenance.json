@@ -1,0 +1,16 @@
+{
+  "reference_commit": "cd460036ed4e4bfcf47fc14d6ceb3e1c01d2163c",
+  "collation": {
+    "collator": "RTOS Collator, full state update, native logical-time layout, Simplex settings from ConfigParam 30",
+    "sources": {
+      "v17": "native-v17-nonempty-candidates mc-62, with the states of base-100",
+      "v12 and v13": "native-governed-cp5-fee-burn mc-11, with the states of mc-8"
+    },
+    "changes": "the previous masterchain state has the protocol version of the name and a time two seconds before that of the new shard block",
+    "time": "the masterchain block is of the second before that of the shard block, of the same second or of the one after",
+    "rand_seed": "0707070707070707070707070707070707070707070707070707070707070707",
+    "generator": "cargo test -p rtos --lib write_shard_top_time_contexts -- --ignored, with SHARD_TOP_TIME_CONTEXTS as the output"
+  },
+  "creation": "conformance.py create --reference conformance-ref-cli --harness validate --family native-shard-top-time-rtos-collated --source replay",
+  "contexts_sha256": "556b7dc16e854c873f284f4958a80aa30552df2a7d85a56630d4d39318c226ae"
+}

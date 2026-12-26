@@ -1222,7 +1222,7 @@ fn repeated_roots_reference_reader_vectors() -> Result<()> {
             let flags = BocFlags::from_bits(fields[1].parse()?).unwrap();
             assert_eq!(BocWriter::with_flags(roots, flags)?.write_to_vec()?, data);
         } else {
-            // The fixed reference writer truncates root_count at 256 with a one-byte width.
+            // Bytes of an earlier reference writer, which cut root_count at 256 to one byte.
             assert!(BocReader::new().read(&data).is_err());
             assert!(BocReader::new().stream_read(&mut Cursor::new(&data)).is_err());
             assert!(BocReader::new().read_to_storage(&data, &mut CellsHMStorage::new()).is_err());
