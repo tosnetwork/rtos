@@ -456,6 +456,16 @@ pub(crate) struct RealCollationState {
 /// collation took, so a late candidate does not delay the slots after it. Only
 /// waiting for a candidate that may not be replaced by an empty one moves the
 /// start of a slot.
+///
+/// Differences from that loop:
+/// - The schedule uses the wall clock, the C++ one a monotonic clock. A clock step
+///   within a window moves its remaining slots.
+/// - This node can start in the middle of a window, at the slot consensus has
+///   reached. C++ gives up a window it had already begun before a restart.
+/// - The hard limit of a collation is the end of the window, not `slot_start`
+///   plus 60 s (see [`collation_deadlines`]).
+/// - An error for a slot that consensus has already passed is dropped. C++ still
+///   publishes an empty candidate for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SlotSchedule {
     pub(crate) window: WindowIndex,
@@ -2014,10 +2024,33 @@ impl CollationController {
                 backend.finalized_head_seqno(),
                 backend.last_mc_finalized_seqno()
             );
+            // Empty fillers may already hold `slot`. A second candidate there would
+            // equivocate, so this one follows the last filler, like the empty that
+            // replaces a failed collation.
+            let (empty_parent, parent_block_id) = match self.local_chain_head() {
+                Some(head) if publication_slot > slot => {
+                    let head_parent = head.parent_info.clone();
+                    let Some(block_id) = self.resolve_parent_block_id(&head_parent, backend) else {
+                        log::warn!(
+                            "Session {} invoke_collation: block of the last filler {} is not \
+                            resolved, no empty candidate for slot {}",
+                            self.session_id().to_hex_string(),
+                            head_parent,
+                            publication_slot,
+                        );
+                        if clear_pending_generate_on_not_ready {
+                            backend.set_pending_generate(slot, false);
+                        }
+                        return;
+                    };
+                    (Some(head_parent), block_id)
+                }
+                _ => (parent, parent_block_id),
+            };
             self.finish_empty_collation_attempt(
                 backend,
-                slot,
-                parent,
+                publication_slot,
+                empty_parent,
                 timing.min_gen_time,
                 parent_block_id,
             );
@@ -3567,6 +3600,17 @@ impl CollationController {
         if target_slot < backend.first_non_progressed_slot()
             || self.last_generated_slot().is_some_and(|last| target_slot < last)
         {
+            return;
+        }
+
+        // The slot already has a candidate, for example one from before a restart.
+        // Signing another one for it would be refused.
+        if backend.is_generated(target_slot) {
+            log::trace!(
+                "Session {} precollate_block: slot {} already has a candidate, skipping",
+                self.session_id().to_hex_string(),
+                target_slot
+            );
             return;
         }
 
