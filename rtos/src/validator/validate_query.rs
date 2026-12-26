@@ -50,13 +50,13 @@ use rtos_block::{
     ConsensusExtraData, Counters, CreatorStats, CurrencyCollection, DepthBalanceInfo,
     Deserializable, EnqueuedMsg, ExceptionCode, ExtraCurrencyEncoding, FundamentalSmcAddresses,
     GasLimitsPrices, GlobalCapabilities, HashmapAugType, HashmapType, InMsg, InMsgDescr,
-    InternalMessageHeader, KeyExtBlkRef, KeyMaxLt, LibDescr, Libraries, McBlockExtra,
-    McShardRecord, McStateExtra, MerkleProof, MerkleUpdate, Message, MsgAddressInt, MsgEnvelope,
-    MsgMetadata, NodeChecks, OutMsg, OutMsgDescr, OutMsgQueueKey, Result, Serializable,
-    ShardAccount, ShardAccountBlocks, ShardAccounts, ShardFeeCreated, ShardHashes, ShardIdent,
-    ShardStateUnsplit, SizeLimitsConfig, SliceData, StateInitLib, TopBlockDescrSet, TrComputePhase,
-    Transaction, TransactionDescr, UInt15, UInt256, ValidatorSet, ValueFlow, WcSplitMergeTimings,
-    WorkchainDescr, INVALID_WORKCHAIN_ID, MASTERCHAIN_ID, MAX_SPLIT_DEPTH,
+    IntermediateAddress, InternalMessageHeader, KeyExtBlkRef, KeyMaxLt, LibDescr, Libraries,
+    McBlockExtra, McShardRecord, McStateExtra, MerkleProof, MerkleUpdate, Message, MsgAddressInt,
+    MsgEnvelope, MsgMetadata, NodeChecks, OutMsg, OutMsgDescr, OutMsgQueueKey, Result,
+    Serializable, ShardAccount, ShardAccountBlocks, ShardAccounts, ShardFeeCreated, ShardHashes,
+    ShardIdent, ShardStateUnsplit, SizeLimitsConfig, SliceData, StateInitLib, TopBlockDescrSet,
+    TrComputePhase, Transaction, TransactionDescr, UInt15, UInt256, ValidatorSet, ValueFlow,
+    WcSplitMergeTimings, WorkchainDescr, INVALID_WORKCHAIN_ID, MASTERCHAIN_ID, MAX_SPLIT_DEPTH,
 };
 #[cfg(feature = "xp25")]
 use rtos_block::{ShardDescr, SHARD_FULL};
@@ -1903,6 +1903,9 @@ impl ValidateQuery {
             }
             if !info.descr.fees_collected.is_zero()? {
                 reject_query!("newly-created shard {} has non-zero fees_collected", shard)
+            }
+            if !info.descr.funds_created.is_zero()? {
+                reject_query!("newly-created shard {} has non-zero funds_created", shard)
             }
             cc_seqno = 0;
         } else if let Some(old) = old.clone() {
@@ -4573,6 +4576,17 @@ impl ValidateQuery {
                     new_next_prefix
                 )
             }
+            // Other numbers of bits can stand for the same places. Only those of the routing are taken.
+            if (tr_env.cur_addr(), tr_env.next_addr()) != (&route_info.0, &route_info.1) {
+                reject_query!(
+                    "InMsg for transit message with hash {key:x} has non-canonical raw route \
+                    ({:?}, {:?}), expected ({:?}, {:?})",
+                    tr_env.cur_addr(),
+                    tr_env.next_addr(),
+                    route_info.0,
+                    route_info.1
+                )
+            }
             // check that the collected transit fee with new fwd_fee_remaining equal the original fwd_fee_remaining
             // (correctness of fwd_fee itself will be checked later)
             let mut fee = *tr_env.fwd_fee_remaining();
@@ -5079,6 +5093,15 @@ impl ValidateQuery {
                             that has not been routed to its final destination"
                         )
                     }
+                    let whole = IntermediateAddress::full_dest();
+                    if env.cur_addr() != &whole || env.next_addr() != &whole {
+                        reject_query!(
+                            "msg_export_imm OutMsg record with key {key:x} has non-canonical raw \
+                            route ({:?}, {:?}), expected (96, 96)",
+                            env.cur_addr(),
+                            env.next_addr()
+                        )
+                    }
                 }
                 _ => reject_query!(
                     "cannot unpack msg_import_imm InMsg record corresponding to \
@@ -5113,6 +5136,16 @@ impl ValidateQuery {
                         routed to current address {cur_prefix}... and hext hop address \
                         {next_prefix} while the correct values dictated by hypercube routing \
                         are {new_cur_prefix}... and {new_next_prefix}..."
+                    )
+                }
+                if (env.cur_addr(), env.next_addr()) != (&route_info.0, &route_info.1) {
+                    reject_query!(
+                        "OutMsg for new message with hash {key:x} has non-canonical raw route \
+                        ({:?}, {:?}), expected ({:?}, {:?})",
+                        env.cur_addr(),
+                        env.next_addr(),
+                        route_info.0,
+                        route_info.1
                     )
                 }
                 CHECK!(base.shard().contains_full_prefix(&src_prefix));

@@ -22,6 +22,8 @@ use std::{collections::HashSet, time::Instant};
 
 #[path = "test_offline_block_sums.rs"]
 mod block_sums;
+#[path = "test_offline_raw_routes.rs"]
+mod raw_routes;
 
 const TRANSITIONS: &str = "native-shard-transitions";
 const FIVE: u64 = 5_000_000_000;

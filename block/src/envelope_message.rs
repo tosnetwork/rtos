@@ -94,11 +94,12 @@ impl IntermediateAddress {
         }
     }
 
+    /// Whether no bit of the destination is taken, as for a message that has not started yet. An
+    /// address of another form names a place, also when its prefix is zero.
     pub fn is_zero(&self) -> bool {
         match self {
-            IntermediateAddress::Simple(simple) => simple.addr_pfx() == 0,
-            IntermediateAddress::Ext(ext) => ext.addr_pfx() == 0,
             IntermediateAddress::Regular(reg) => reg.use_dest_bits == 0,
+            IntermediateAddress::Simple(_) | IntermediateAddress::Ext(_) => false,
         }
     }
 }
