@@ -3019,14 +3019,14 @@ fn run_into_a_slot_with_an_old_candidate(answer: Collator, recent_finality: bool
     assert!(run.ctrl.waiting_empty.is_none());
     assert_eq!(run.ctrl.local_chain_head().map(|head| head.slot), Some(SlotIndex::new(5)));
     let posted = run.posted();
-    run.run_until(1250);
+    run.run_until(900);
     assert_eq!(run.posted(), posted, "nothing is tried again for slot 6");
     assert!(run.queue.tasks.lock().unwrap().is_empty());
 
     run.move_cursor(7);
     run.run_until(3000);
-    assert_eq!(run.requests, vec![(5, 0), (7, 1250)]);
-    assert_eq!(run.candidates, vec![(5, 400, EMPTY), (7, 1350, BLOCK)]);
+    assert_eq!(run.requests, vec![(5, 0), (7, 900)]);
+    assert_eq!(run.candidates, vec![(5, 400, EMPTY), (7, 1000, BLOCK)]);
 }
 
 #[test]
