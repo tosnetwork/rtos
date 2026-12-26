@@ -1831,7 +1831,8 @@ impl CollationController {
     /// retry in `block-producer.cpp`). `parent` is the one of the failed attempt,
     /// as in the C++ loop, whose `--slot; continue;` keeps `state` and `parent`:
     /// the consensus state cannot name it while it is not notarized, and without a
-    /// parent the block would go on from the start of the session. Re-enters
+    /// parent the block would go on from the start of the session. The parent stays
+    /// even if consensus has skipped its slot in the meantime, as in C++. Re-enters
     /// [`Self::execute_collation_attempt`] as a normal dispatch - so it re-arms the
     /// per-slot deadline wake exactly like the initial attempt - but with the
     /// lenient flags (no pending-generate clear, no progress-slot assertion) since
