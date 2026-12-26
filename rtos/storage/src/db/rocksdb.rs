@@ -9,7 +9,14 @@
  * This file has been modified from its original version.
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
-use crate::{db::DbKey, error::StorageError, traits::Serializable, types::DbSlice, TARGET};
+use crate::{
+    archives::file_maps::{slice_end, FILES_DB_NAME},
+    db::DbKey,
+    error::StorageError,
+    traits::Serializable,
+    types::DbSlice,
+    TARGET,
+};
 use adnl::common::add_unbound_object_to_map;
 use rocksdb::{
     BoundColumnFamily, Cache, DBWithThreadMode, IteratorMode, MultiThreaded, Options,
@@ -17,7 +24,7 @@ use rocksdb::{
 };
 use rtos_block::{error, fail, BlockIdExt, Result};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt::{Debug, Formatter},
     ops::Deref,
     path::{Path, PathBuf},
@@ -338,11 +345,17 @@ impl RocksDb {
                 let id = BlockIdExt::deserialize(db_slice.as_ref())?;
                 let prefixes = ["entry_meta_db_", "offsets_db_", "status_db_"];
                 log::info!(target: TARGET, "Read last unneeded key block: {}", id.seq_no());
+                // The archives collection removes the slices in the index, with
+                // their files. Only tables that no entry leads to go here.
+                let indexed = Self::indexed_slices(db)?;
                 for cf_name in cfs {
                     for pfx in &prefixes {
-                        if cf_name.contains(pfx) {
-                            let num = cf_name.replace(pfx, "").parse::<u32>().unwrap_or(u32::MAX);
-                            if num < id.seq_no() {
+                        if let Some(num) = cf_name.strip_prefix(pfx) {
+                            let num = num.parse::<u32>().unwrap_or(u32::MAX);
+                            let next =
+                                num.checked_add(1).and_then(|next| indexed.range(next..).next());
+                            let end = slice_end(num, next.copied());
+                            if end <= id.seq_no() && !indexed.contains(&num) {
                                 log::warn!(target: TARGET, "Dropping old CF {cf_name}");
                                 let result = db.drop_cf(cf_name);
                                 log::warn!(target: TARGET, "Dropped old CF {cf_name}: {result:?}");
@@ -355,6 +368,14 @@ impl RocksDb {
             }
         }
         Ok(false)
+    }
+
+    /// The first masterchain seqnos of the slices in the archive index.
+    fn indexed_slices(db: &DBWithThreadMode<MultiThreaded>) -> Result<BTreeSet<u32>> {
+        let Some(cf) = db.cf_handle(FILES_DB_NAME) else { return Ok(BTreeSet::new()) };
+        db.iterator_cf(&cf, rocksdb::IteratorMode::Start)
+            .map(|row| Ok(u32::from_le_bytes(row?.0.as_ref().try_into()?)))
+            .collect()
     }
 
     pub fn table<K: DbKey + Send + Sync>(
@@ -433,6 +454,21 @@ impl RocksDb {
             }
         }
         fail!("Attempt to drop already dropped table {}", name)
+    }
+
+    /// Drops a table that nobody uses; one that is gone already is fine. A
+    /// native drop that fails takes the handle away but not the table. The
+    /// lock then stays taken, so that a repeated call does not report success.
+    pub(crate) fn drop_table_if_present(&self, name: &str) -> Result<()> {
+        if self.db().cf_handle(name).is_some() {
+            add_unbound_object_to_map(&self.locks, name.to_string(), || Ok(AtomicI32::new(0)))?;
+        } else if self.locks.get(name).is_none() {
+            return Ok(());
+        }
+        if !self.drop_table(name)? {
+            fail!("Table {name} is in use or could not be dropped before")
+        }
+        Ok(())
     }
 
     pub fn drop_table_force(&self, name: &str) -> Result<()> {

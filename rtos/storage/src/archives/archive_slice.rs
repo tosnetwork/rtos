@@ -26,6 +26,7 @@ use crate::{
         package_offsets_db::PackageOffsetsDb,
         package_status_db::PackageStatusDb,
         package_status_key::PackageStatusKey,
+        slice_removal::{slice_tables, SliceRemoval},
         ARCHIVE_PACKAGE_SIZE, KEY_ARCHIVE_PACKAGE_SIZE,
     },
     block_handle_db::BlockHandle,
@@ -321,7 +322,6 @@ impl ArchiveSlice {
         archive_id: u32,
         package_type: PackageType,
         finalized: bool,
-        cleanup_if_broken: bool,
         #[cfg(feature = "telemetry")] telemetry: Arc<StorageTelemetry>,
         allocated: Arc<StorageAlloc>,
     ) -> Result<Self> {
@@ -400,15 +400,6 @@ impl ArchiveSlice {
                         if e.is::<ArchiveContextError>() {
                             return Err(e);
                         }
-                        if cleanup_if_broken && matches!(mode, PackageOpenMode::RecoverOrCreate) {
-                            match ret.destroy_broken().await {
-                                Ok(_) => (),
-                                Err(e) => log::error!(
-                                    target: TARGET,
-                                    "Can't destroy broken slice #{i} of archive {archive_id}: {e}"
-                                ),
-                            }
-                        }
                         fail!("Can't read archive {archive_id} slice #{i}: {e}. Stopped reading")
                     }
                 }
@@ -445,6 +436,21 @@ impl ArchiveSlice {
         Ok(ret)
     }
 
+    /// What a removal of this slice has to delete.
+    pub(super) fn removal(&self) -> SliceRemoval {
+        SliceRemoval {
+            archive_id: self.archive_id,
+            package_type: self.package_type,
+            provider: self.view.binding().clone(),
+            db_root_path: self.db_root_path.clone(),
+            packages: self.package_index.iter().map(|entry| entry.val().clone()).collect(),
+        }
+    }
+
+    pub(super) fn has_package(&self, entry: &PackageEntryInfo) -> bool {
+        self.package_store.get(entry).is_some()
+    }
+
     pub async fn destroy(&mut self) -> Result<()> {
         let mut to_drop = 0;
         while self.package_count.load(Ordering::Relaxed) > 0 {
@@ -454,63 +460,6 @@ impl ArchiveSlice {
         }
         self.destroy_dbs()?;
         Ok(())
-    }
-
-    pub async fn destroy_broken(&mut self) -> Result<()> {
-        let operation = self.view.enter()?;
-        if self.sliced_mode {
-            let mut count =
-                self.package_status_db.get_value::<u32>(&PackageStatusKey::TotalSlices)?;
-            let mut index = 0;
-            let mut shards = vec![ShardIdent::masterchain()];
-            if self.shard_separated {
-                for shard in 0..1 << self.shard_split_depth {
-                    let shard = ShardIdent::with_prefix_len(
-                        self.shard_split_depth,
-                        BASE_WORKCHAIN_ID,
-                        if self.shard_split_depth == 0 {
-                            0
-                        } else {
-                            (shard as u64) << (64 - self.shard_split_depth)
-                        },
-                    )?;
-                    shards.push(shard)
-                }
-            }
-            while count > 0 {
-                let seq_no = self.archive_id + self.slice_size * index;
-                index += 1;
-                let package_id = PackageId::with_values(seq_no, self.package_type);
-                for shard in shards.iter() {
-                    if count == 0 {
-                        break;
-                    }
-                    let path = package_id.full_path(self.db_root_path.as_path(), shard)?;
-                    match Package::remove_by_path(&self.view, &operation, &path).await {
-                        Ok(_) => {
-                            log::info!(
-                                target: TARGET,
-                                "destroy_packages: removed package {seq_no} {shard}"
-                            );
-                            count -= 1;
-                        }
-                        Err(e) => {
-                            // Preserve remaining packages and tables once a
-                            // deletion fails; retrying indefinitely cannot heal
-                            // the now-failed archive domain.
-                            return Err(
-                                e.context(format!("Cannot remove package {seq_no} {shard}"))
-                            );
-                        }
-                    }
-                }
-            }
-        } else {
-            let size = self.package_status_db.get_value::<u64>(&PackageStatusKey::NonSlicedSize)?;
-            let entry = self.get_base_entry_info();
-            self.new_package(entry, Some(0), size, 0).await?;
-        }
-        self.destroy_dbs()
     }
 
     pub fn package_type(&self) -> PackageType {
@@ -1285,11 +1234,12 @@ impl ArchiveSlice {
         tokio::fs::create_dir_all(&packages_path).await.map_err(|e| {
             error!("Cannot create archive packages directory {}: {e}", packages_path.display())
         })?;
-        let (prefix, slice_size, sliced_mode) = if package_type == PackageType::KeyBlocks {
+        let [entry_meta, offsets, status, block_index] = slice_tables(package_type, archive_id);
+        let (slice_size, sliced_mode) = if package_type == PackageType::KeyBlocks {
             shard_split_depth = 0;
-            ("key_", KEY_ARCHIVE_PACKAGE_SIZE, false)
+            (KEY_ARCHIVE_PACKAGE_SIZE, false)
         } else {
-            ("", ARCHIVE_PACKAGE_SIZE, true)
+            (ARCHIVE_PACKAGE_SIZE, true)
         };
         let ret = Self {
             view,
@@ -1304,26 +1254,10 @@ impl ArchiveSlice {
             shard_split_depth,
             sliced_mode,
             slice_size,
-            entry_db: PackageEntryMetaDb::with_db(
-                db.clone(),
-                format!("entry_meta_{prefix}db_{archive_id}"),
-                create_if_not_exist,
-            )?,
-            block_index_db: BlockIndexDb::with_db(
-                db.clone(),
-                format!("block_index_{prefix}db_{archive_id}"),
-                create_if_not_exist,
-            )?,
-            offsets_db: PackageOffsetsDb::with_db(
-                db.clone(),
-                format!("offsets_{prefix}db_{archive_id}"),
-                create_if_not_exist,
-            )?,
-            package_status_db: PackageStatusDb::with_db(
-                db,
-                format!("status_{prefix}db_{archive_id}"),
-                create_if_not_exist,
-            )?,
+            entry_db: PackageEntryMetaDb::with_db(db.clone(), entry_meta, create_if_not_exist)?,
+            block_index_db: BlockIndexDb::with_db(db.clone(), block_index, create_if_not_exist)?,
+            offsets_db: PackageOffsetsDb::with_db(db.clone(), offsets, create_if_not_exist)?,
+            package_status_db: PackageStatusDb::with_db(db, status, create_if_not_exist)?,
             #[cfg(feature = "telemetry")]
             telemetry,
             #[cfg(test)]
