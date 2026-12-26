@@ -286,7 +286,7 @@ fn with_long_labels(cell: &Cell, bits: usize) -> Cell {
 
 #[test]
 fn labels_are_compared_with_those_of_the_writer_on_request() {
-    let canonical = NodeChecks { canonical_labels: true };
+    let canonical = NodeChecks { canonical_labels: true, ..Default::default() };
     let check = |old: &Sums, new: &Sums| old.check_changes_with(new, canonical, |_, _, _| Ok(()));
     let empty = Sums::default();
     // Labels of all forms: none, short, long and with the same bit again and again.
@@ -359,6 +359,23 @@ fn labels_are_compared_with_those_of_the_writer_on_request() {
         check(&written, &honest).unwrap();
         empty.check_changes(&written, |_, _, _| Ok(())).unwrap();
     }
+}
+
+#[test]
+fn the_sums_of_replaced_nodes_are_checked_on_request() {
+    let checks = NodeChecks { old_sums: true, ..Default::default() };
+    let check = |old: &Sums, new: &Sums| old.check_changes_with(new, checks, |_, _, _| Ok(()));
+    let honest = dictionary(&entries(&[(0x10, 3), (0x90, 4)]));
+    let mut later = honest.clone();
+    later.set(&0x10, &5, &Coins::new(5)).unwrap();
+    check(&honest, &later).unwrap();
+    let forged = with_root(with_fork(&honest, 8, &[]), 8);
+    forged.check_changes(&later, |_, _, _| Ok(())).unwrap();
+    assert!(check(&forged, &later).is_err());
+    let mut beside = honest.clone();
+    beside.set(&0x10, &3, &Coins::new(4)).unwrap();
+    beside.check_changes(&later, |_, _, _| Ok(())).unwrap();
+    assert!(check(&beside, &later).is_err());
 }
 
 /// 2^`depth` entries of 64-bit keys in `depth + 1` cells.

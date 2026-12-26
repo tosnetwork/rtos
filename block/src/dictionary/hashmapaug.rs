@@ -54,16 +54,23 @@ where
     };
     compare_changed_nodes::<Y>(old, new, bits, checks, |key, old, new| {
         let same = old == new;
-        let new = new.map(read).transpose()?;
-        if let Some((value, kept)) = &new {
-            if value.aug()? != *kept {
+        let checked = |entry: SliceData| {
+            let (value, kept) = read(entry)?;
+            if value.aug()? != kept {
                 fail!("a value kept beside an entry is not that of the entry")
             }
-        }
+            Ok((value, kept))
+        };
+        let new = new.map(checked).transpose()?;
         if same {
             return Ok(());
         }
-        op(key, old.map(read).transpose()?, new)
+        let old = if checks.old_sums {
+            old.map(checked).transpose()?
+        } else {
+            old.map(read).transpose()?
+        };
+        op(key, old, new)
     })
 }
 

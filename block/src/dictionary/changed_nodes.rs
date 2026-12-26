@@ -19,6 +19,8 @@ use crate::{error, fail, BuilderData, Cell, Error, ExceptionCode, IBitstring, Re
 pub struct NodeChecks {
     /// The labels of the new nodes are written as the writer of a dictionary writes them.
     pub canonical_labels: bool,
+    /// The nodes that are gone in the new dictionary hold the right sums, too.
+    pub old_sums: bool,
 }
 
 /// A node whose label starts `skip` bits before the place that is compared.
@@ -36,7 +38,7 @@ struct Content {
 enum Step {
     /// The two sides at the place with this key, with so many bits of the key left.
     Compare { old: Option<Node>, new: Option<Node>, key: BuilderData, bits: usize },
-    /// A fork of the new dictionary whose children, with keys of so many bits, were accepted.
+    /// A fork whose children, with keys of so many bits, were accepted.
     Sum { left: Cell, right: Cell, kept: SliceData, below: usize },
 }
 
@@ -190,7 +192,8 @@ pub(super) fn compare_changed_nodes<Y: Augmentable>(
             )?;
             continue;
         };
-        if let Some(Content { label, body }) = &new_content {
+        let replaced = if checks.old_sums { &old_content } else { &None };
+        for Content { label, body } in [replaced, &new_content].into_iter().flatten() {
             if label.remaining_bits() == common {
                 let mut kept = body.clone();
                 let left = kept.checked_drain_reference()?;
