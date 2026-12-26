@@ -381,6 +381,11 @@ def analyze(root):
                     len(rows),
                 ),
                 "votes_never_cast": sum(r.get("sent") is None for r in rows),
+                "missed_at_seconds": [
+                    round(r["certificate"] - begin, 1)
+                    for r in rows
+                    if r.get("sent") is None or r["sent"] >= r["certificate"]
+                ],
                 "native_certificates_with_slow_signature": share(
                     sum(any(b[position] == "V" for _, b in r["native"]) for r in certified),
                     len(certified),
