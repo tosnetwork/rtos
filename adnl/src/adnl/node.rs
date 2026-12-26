@@ -3797,115 +3797,84 @@ impl AdnlNode {
         // one may arrive when the channel is already in use. The same pair of keys
         // is the same channel: keep it, because counting its packets from zero
         // again would make each side refuse the packets of the other.
-        let known = match self.channels_recv.get(&channel.recv.normal.id) {
-            Some(found) => match found.val() {
-                Subchannel::Normal(known)
-                    if known.local_key == channel.local_key
-                        && known.other_key == channel.other_key =>
-                {
-                    Some(known.clone())
-                }
+        let same = |other: &Arc<AdnlChannel>| {
+            (other.recv.normal.id == channel.recv.normal.id
+                && other.local_key == channel.local_key
+                && other.other_key == channel.other_key)
+                .then(|| other.clone())
+        };
+        let known =
+            self.channels_recv.get(&channel.recv.normal.id).and_then(|found| match found.val() {
+                Subchannel::Normal(known) => same(known),
                 _ => None,
-            },
-            None => None,
-        };
-        if let Some(known) = known {
-            // Nothing may be sent on the channel before its counters are set.
-            while known.flags.load(Ordering::Relaxed) & AdnlChannel::SEQNO_RESET == 0 {
-                tokio::task::yield_now().await
+            });
+        let ready = if let Some(known) = known {
+            known
+        } else if self.add_waiting_channel(&peers, &channel)? {
+            self.channels_recv
+                .insert(channel.recv.normal.id.clone(), Subchannel::Normal(channel.clone()));
+            self.channels_recv
+                .insert(channel.recv.stream.id.clone(), Subchannel::Stream(channel.clone()));
+            self.channels_recv
+                .insert(channel.recv.urgent.id.clone(), Subchannel::Urgent(channel.clone()));
+            peer.send_state.stream_history.reset(0).await?;
+            peer.recv_state.stream_history.reset(0).await?;
+            peer.send_state.urgent_history.reset(0).await?;
+            peer.recv_state.urgent_history.reset(0).await?;
+            let flags = channel.flags.fetch_or(AdnlChannel::SEQNO_RESET, Ordering::Relaxed);
+            if flags & AdnlChannel::SEQNO_RESET != 0 {
+                fail!("INTERNAL ERROR: mismatch in channel seqno reset")
             }
-            if !wait {
-                // The peer confirms that it has the channel, so it can be sent on.
-                Self::take_waiting_channel(&peers, &known);
-                self.use_channel_for_sending(&peers, &known);
-            }
-            return Ok(());
-        }
-        let added = if wait {
-            let mut prev = None;
-            let added = add_counted_object_to_map_with_update(
-                &peers.channels_wait,
-                channel.other_key.clone(),
-                |found| {
-                    prev = if let Some(found) = found {
-                        if found.send.normal.id == channel.send.normal.id {
-                            return Ok(None);
-                        }
-                        Some(found.clone())
-                    } else {
-                        None
-                    };
-                    Ok(Some(channel.clone()))
-                },
-            )?;
-            if added {
-                prev.or_else(|| {
-                    peers
-                        .channels_send
-                        .remove(&channel.other_key)
-                        .map(|removed| removed.val().clone())
-                })
-                .and_then(|removed| {
-                    self.drop_receive_subchannels(&removed);
-                    Some(())
-                });
-            }
-            added
+            channel.clone()
         } else {
-            let mut prev = None;
-            let added = add_counted_object_to_map_with_update(
-                &peers.channels_send,
-                channel.other_key.clone(),
-                |found| {
-                    prev = if let Some(found) = found {
-                        if found.send.normal.id == channel.send.normal.id {
-                            return Ok(None);
-                        }
-                        Some(found.clone())
-                    } else {
-                        None
-                    };
-                    Ok(Some(channel.clone()))
-                },
-            )?;
-            if added {
-                if let Some(replaced) = prev {
-                    self.drop_receive_subchannels(&replaced);
-                }
-            }
-            added
+            // Another packet with the same key is adding this channel right now
+            [&peers.channels_wait, &peers.channels_send]
+                .iter()
+                .find_map(|channels| {
+                    channels.get(&channel.other_key).and_then(|found| same(found.val()))
+                })
+                .ok_or_else(|| error!("INTERNAL ERROR: mismatch in channel adding"))?
         };
-        if !added {
-            let ch = if wait {
-                peers.channels_wait.get(&channel.other_key)
-            } else {
-                peers.channels_send.get(&channel.other_key)
-            };
-            if let Some(ch) = ch {
-                let ch = ch.val();
-                while ch.flags.load(Ordering::Relaxed) & AdnlChannel::SEQNO_RESET == 0 {
-                    tokio::task::yield_now().await
-                }
-                return Ok(());
-            } else {
-                fail!("INTERNAL ERROR: mismatch in channel adding")
-            }
+        // Nothing may be sent on the channel before its counters are set
+        while ready.flags.load(Ordering::Relaxed) & AdnlChannel::SEQNO_RESET == 0 {
+            tokio::task::yield_now().await
         }
-        self.channels_recv
-            .insert(channel.recv.normal.id.clone(), Subchannel::Normal(channel.clone()));
-        self.channels_recv
-            .insert(channel.recv.stream.id.clone(), Subchannel::Stream(channel.clone()));
-        self.channels_recv
-            .insert(channel.recv.urgent.id.clone(), Subchannel::Urgent(channel.clone()));
-        peer.send_state.stream_history.reset(0).await?;
-        peer.recv_state.stream_history.reset(0).await?;
-        peer.send_state.urgent_history.reset(0).await?;
-        peer.recv_state.urgent_history.reset(0).await?;
-        let flags = channel.flags.fetch_or(AdnlChannel::SEQNO_RESET, Ordering::Relaxed);
-        if flags & AdnlChannel::SEQNO_RESET != 0 {
-            fail!("INTERNAL ERROR: mismatch in channel seqno reset")
+        if !wait {
+            // The peer confirms that it has the channel, so it can be sent on
+            Self::take_waiting_channel(&peers, &ready);
+            self.use_channel_for_sending(&peers, &ready);
         }
         Ok(())
+    }
+
+    /// Let a new channel wait until the peer shows that it has it. It takes the
+    /// place of every channel with this peer. False if it is waiting already.
+    fn add_waiting_channel(&self, peers: &Peers, channel: &Arc<AdnlChannel>) -> Result<bool> {
+        let mut prev = None;
+        let added = add_counted_object_to_map_with_update(
+            &peers.channels_wait,
+            channel.other_key.clone(),
+            |found| {
+                prev = if let Some(found) = found {
+                    if found.send.normal.id == channel.send.normal.id {
+                        return Ok(None);
+                    }
+                    Some(found.clone())
+                } else {
+                    None
+                };
+                Ok(Some(channel.clone()))
+            },
+        )?;
+        if added {
+            if let Some(waiting) = prev {
+                self.drop_receive_subchannels(&waiting);
+            }
+            if let Some(used) = peers.channels_send.remove(&channel.other_key) {
+                self.drop_receive_subchannels(used.val());
+            }
+        }
+        Ok(added)
     }
 
     fn can_send_loopback_message(&self, peers: &AdnlPeers) -> bool {

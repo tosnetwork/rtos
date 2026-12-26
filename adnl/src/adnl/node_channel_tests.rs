@@ -229,6 +229,42 @@ async fn a_late_confirmation_of_an_old_key_does_not_strand_the_channel() {
     assert!(pair.channel(false).is_none(), "nothing is sent on the old channel any more");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_request_replaces_the_waiting_and_the_used_channel() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let mut old = Vec::new();
+    pair.request(&channel_key(93)).await;
+    old.extend(pair.channel(true));
+    pair.confirm(&channel_key(94)).await;
+    old.extend(pair.channel(false));
+    assert_eq!(old.len(), 2);
+
+    pair.request(&channel_key(95)).await;
+
+    let new = pair.channel(true).unwrap();
+    assert!(pair.channel(false).is_none(), "the answer must not go out on an old channel");
+    assert!(old.iter().all(|channel| !pair.receiving(channel)) && pair.receiving(&new));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reset_drops_the_waiting_and_the_used_channel() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    pair.request(&channel_key(96)).await;
+    pair.use_channel().await;
+    let used = pair.channel(false).unwrap();
+    // The two can only be there together when packets race with each other.
+    let peers = pair.node.0.peers(pair.peers.local()).unwrap();
+    peers.channels_wait.insert(pair.peers.other().clone(), used.clone());
+
+    pair.node.0.reset_peers(&pair.peers).unwrap();
+
+    assert!(pair.channel(true).is_none() && pair.channel(false).is_none());
+    assert!(!pair.receiving(&used));
+    assert_eq!(pair.counters(), [0; 4]);
+}
+
 struct Echo;
 
 #[async_trait::async_trait]
