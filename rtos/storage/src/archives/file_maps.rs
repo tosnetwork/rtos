@@ -44,6 +44,7 @@ use std::{
         Arc,
     },
 };
+use tokio::sync::OwnedRwLockWriteGuard;
 
 pub const FILES_DB_NAME: &str = "files";
 pub const KEY_FILES_DB_NAME: &str = "key_files";
@@ -508,7 +509,7 @@ impl FileMap {
         log::info!(target: TARGET, "Archives GC: found {} unneeded slices", slices.len());
 
         for key in slices {
-            let _deletion = self.protection.deletion().await;
+            let deletion = self.protection.deletion().await;
             // Skip and retry next cycle on outstanding refs.
             let entry = {
                 let mut guard = self.elements.write().await;
@@ -540,7 +541,7 @@ impl FileMap {
             // Closes the package files.
             drop(entry);
             crate::durability::crash_point("archive_gc.after_mark");
-            self.finish_removal(key).await;
+            self.finish_removal(key, deletion).await;
         }
         log::info!(target: TARGET, "Archives GC finished.");
         Ok(())
@@ -554,16 +555,16 @@ impl FileMap {
     async fn retry_removals(&self) -> Result<()> {
         let keys: Vec<_> = self.removals()?.keys().copied().collect();
         for key in keys {
-            let _deletion = self.protection.deletion().await;
-            self.finish_removal(key).await;
+            let deletion = self.protection.deletion().await;
+            self.finish_removal(key, deletion).await;
         }
         Ok(())
     }
 
-    /// The caller holds the deletion side of the repair protection. After a
+    /// `deletion` is the deletion side of the repair protection. After a
     /// failure the slice stays hidden and marked, and is tried again later.
-    async fn finish_removal(&self, key: u32) {
-        match self.try_finish_removal(key).await {
+    async fn finish_removal(&self, key: u32, deletion: OwnedRwLockWriteGuard<()>) {
+        match self.try_finish_removal(key, deletion).await {
             Ok(()) => log::info!(target: TARGET, "Archives GC: collected {key}."),
             Err(e) => log::error!(
                 target: TARGET,
@@ -572,9 +573,13 @@ impl FileMap {
         }
     }
 
-    async fn try_finish_removal(&self, key: u32) -> Result<()> {
+    async fn try_finish_removal(
+        &self,
+        key: u32,
+        deletion: OwnedRwLockWriteGuard<()>,
+    ) -> Result<()> {
         let Some(removal) = self.removals()?.get(&key).cloned() else { return Ok(()) };
-        // Imports and migrations, which create packages, wait for the caller's
+        // Imports and migrations, which create packages, wait for the
         // guard. So the set is still right when the files are deleted.
         let in_use: BTreeSet<_> = {
             let elements = self.elements.read().await;
@@ -587,7 +592,7 @@ impl FileMap {
             };
             removal.packages.iter().filter(live).cloned().collect()
         };
-        removal.run(&in_use).await?;
+        let _deletion = removal.run(&in_use, deletion).await?;
         // Last, because the entry names what is left to remove.
         self.storage.delete_raw_sync(U32Key::from(key).key())?;
         crate::durability::crash_point("archive_gc.after_index_delete");

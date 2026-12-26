@@ -17,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use tokio::sync::OwnedRwLockWriteGuard;
 
 /// Names of the tables of a slice, in the order a removal drops them.
 pub(super) fn slice_tables(package_type: PackageType, archive_id: u32) -> [String; 4] {
@@ -79,6 +80,20 @@ pub(super) fn slice_packages(
     Ok(packages)
 }
 
+/// Lets a test hold a removal right before it deletes the file of this path.
+#[cfg(test)]
+pub(super) type Stop = (PathBuf, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+#[cfg(test)]
+pub(super) static STOP: std::sync::Mutex<Option<Stop>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+fn stop_at(path: &Path) {
+    let stop = STOP.lock().unwrap().take_if(|(at, ..)| at == path);
+    if let Some((_, reached, go_on)) = stop {
+        reached.send(()).unwrap();
+        go_on.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+    }
+}
+
 pub(super) struct SliceRemoval {
     pub archive_id: u32,
     pub package_type: PackageType,
@@ -92,8 +107,13 @@ impl SliceRemoval {
     /// then the tables. A file that cannot be deleted does not stop the others
     /// from being deleted, but it keeps the tables and fails the removal. It
     /// says nothing about the rest of the archive, which stays open: the slice
-    /// has no readers and no writers left.
-    pub async fn run(&self, in_use: &BTreeSet<PackageEntryInfo>) -> Result<()> {
+    /// has no readers and no writers left. The guard, from the deletion side of
+    /// the repair protection, comes back after a success.
+    pub async fn run(
+        &self,
+        in_use: &BTreeSet<PackageEntryInfo>,
+        deletion: OwnedRwLockWriteGuard<()>,
+    ) -> Result<OwnedRwLockWriteGuard<()>> {
         let mut paths = Vec::new();
         for package in &self.packages {
             if in_use.contains(package) {
@@ -110,7 +130,9 @@ impl SliceRemoval {
             );
         }
         let tables = slice_tables(self.package_type, self.archive_id);
-        // The job may outlive a caller that is cancelled, so it owns its admission.
+        // The job may outlive a caller that is cancelled, so it owns its admission
+        // and the guard. Without the guard another pass could end this removal,
+        // and the job would delete the files of a new slice.
         let operation = self.provider.view()?.enter()?;
         let db = self.provider.db().clone();
         tokio::task::spawn_blocking(move || {
@@ -118,6 +140,8 @@ impl SliceRemoval {
             let mut failed = 0usize;
             let mut first = None;
             for path in &paths {
+                #[cfg(test)]
+                stop_at(path);
                 if let Err(e) = remove_file_native(path) {
                     failed = failed.saturating_add(1);
                     first.get_or_insert_with(|| error!("{}: {e}", path.display()));
@@ -137,7 +161,7 @@ impl SliceRemoval {
                 db.drop_table_if_present(table)?;
                 crate::durability::crash_point("slice_removal.after_table");
             }
-            Ok(())
+            Ok(deletion)
         })
         .await
         .map_err(|e| error!("Archive slice removal task failed: {e}"))?
