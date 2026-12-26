@@ -790,7 +790,9 @@ Run `cargo kani -Z stubbing --harness extras::extra_values` and
 `cargo test --offline --test extras` in `formal/action`. The extracted
 `ExtraCurrencyCollection::values_are_valid` checks the result of a
 32-bit dictionary walk. Missing roots are valid and failed walks are
-invalid. A successful walk with n leaves needs 2n − 1 cell visits.
+invalid. A walk with n leaves needs 2n − 1 cell visits and fails when the budget is
+smaller. The model of the walk takes that count over; a unit test of `block` checks it
+on the walk itself, for a dictionary whose entries share cells.
 Each value consumes exactly five length bits and the stated number of
 whole bytes, with no remaining references. Strict encoding also requires
 a nonempty amount and a nonzero first byte.
@@ -884,11 +886,11 @@ This proof starts inside the handler. It excludes action decoding, external
 messages and the implementation of the fallback path.
 
 From a clean checkout run `bash formal/check-entry-controls.sh`. The workflow
-requires eleven extra currency edits, thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seventeen validation
+requires ten extra currency edits, thirteen destination edits, fourteen native library edits, eleven layout edits, seven native storage edits, eight cell construction edits, nine rebuild edits, eleven append edits, five copy edits, one raw-builder edit, seven window edits, six field reader edits, six decoder edits, seventeen validation
 edits, six preprocessing
 edits, six decode failure edits, three edits to the order of layouts, two decoder adapter edits, six caller edits,
 five paired-send edits, five traversal edits and three edits to
-the handler contract to fail at specific assertions. The extra currency edits change root handling, visit arithmetic, leaf aggregation, strict encoding or exact consumption. Destination edits change the allowed lengths,
+the handler contract to fail at specific assertions. The extra currency edits change root handling, the budget handed to the walk, leaf aggregation, strict encoding or exact consumption. Destination edits change the allowed lengths,
 step alignment, workchain admission, anycast rejection, signed range,
 error category and payload preservation. Validation edits change encoding mode, visit allowance and hard refusal, skip or
 duplicate the rewrite, drop its result or change the admission and

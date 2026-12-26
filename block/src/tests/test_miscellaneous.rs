@@ -133,3 +133,23 @@ fn test_find_shards_by_routing_custom() {
     assert!(found_shard.is_some());
     assert_eq!(found_shard.unwrap().shard(), &shard_dst);
 }
+
+#[test]
+fn test_processed_upto_is_a_whole_value() {
+    let hash = UInt256::from([22; 32]);
+    for shard in [None, Some(0xc000_0000_0000_0000)] {
+        write_read_and_assert(ProcessedUpto::with_params(123475628374, hash.clone(), shard));
+    }
+    let exact = ProcessedUpto::with_params(123475628374, hash, None).write_to_new_cell().unwrap();
+    for (extra, bits, cells) in
+        [(0, 0, 1), (0, 1, 0), (0x80, 1, 0), (0, 63, 0), (0, 64, 1), (0, 65, 0), (0x80, 65, 0)]
+    {
+        let mut value = exact.clone();
+        value.append_raw(&[extra, 0, 0, 0, 0, 0, 0, 0, 0], bits).unwrap();
+        for _ in 0..cells {
+            value.checked_append_reference(Cell::default()).unwrap();
+        }
+        let mut value = SliceData::load_builder(value).unwrap();
+        assert!(ProcessedUpto::construct_from(&mut value).is_err(), "{bits} bits, {cells} cells");
+    }
+}

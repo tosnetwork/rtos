@@ -19,7 +19,7 @@ use super::{
 use rtos_block::{
     base64_decode, base64_encode, config_param_schema::block_schema_pass, read_single_root_boc,
     write_boc, Block, BuilderData, Cell, CellType, CurrencyCollection, Deserializable,
-    HashmapAugType, HashmapType, IBitstring, McStateExtra, MerkleUpdate, Serializable,
+    HashmapAugType, HashmapType, IBitstring, LabelReader, McStateExtra, MerkleUpdate, Serializable,
     ShardStateUnsplit, SliceData, UInt256,
 };
 use serde_json::{json, Map, Value};
@@ -320,5 +320,108 @@ fn schema_pass_refuses_a_trailing_bit_in_the_new_previous_blocks_leaf() {
     for (name, root) in blocks() {
         let pass = block_schema_pass(root);
         assert_eq!(pass.accepted, name != "prev_blocks_leaf_trailing_bit", "{name}");
+    }
+}
+
+/// The previous blocks with another time beside the entry of this key, the latest one, and in all
+/// forks above it.
+fn with_another_time(node: &Cell, mut key: SliceData) -> Cell {
+    let mut body = SliceData::load_cell_ref(node).unwrap();
+    let label = LabelReader::read_label(&mut body, key.remaining_bits()).unwrap();
+    key.move_by(label.remaining_bits()).unwrap();
+    let start = node.bit_length() - body.remaining_bits();
+    let mut node = node.clone();
+    if key.remaining_bits() > 0 {
+        let next = usize::from(key.get_next_bit().unwrap());
+        let mut fork = BuilderData::from_cell(&node).unwrap();
+        fork.replace_reference_cell(next, with_another_time(&node.reference(next).unwrap(), key));
+        node = fork.into_cell().unwrap();
+    }
+    // A flag stands before the 64 bits of the time.
+    rewrite(&node, |bits| bits[start + 64] = !bits[start + 64])
+}
+
+/// Blocks whose dictionary of previous blocks does not hold the latest time of its entries.
+fn wrong_previous_block_sums() -> Vec<(&'static str, Value)> {
+    let edit = |change: fn(&mut McStateExtra)| {
+        with_new_state(&source_block(), |root| {
+            let mut state = ShardStateUnsplit::construct_from_cell(root.clone()).unwrap();
+            let mut extra: McStateExtra = state.read_custom().unwrap().unwrap();
+            change(&mut extra);
+            state.write_custom(Some(&extra)).unwrap();
+            state.serialize().unwrap()
+        })
+    };
+    let later = |extra: &mut McStateExtra| {
+        let mut sum = extra.prev_blocks.root_extra().clone();
+        sum.max_end_lt += 1;
+        extra.prev_blocks.set_root_extra(sum);
+    };
+    // The time stands at the end of a fork.
+    let fork = |extra: &mut McStateExtra| {
+        let node = extra.prev_blocks.data().unwrap().clone();
+        assert_eq!(node.references_count(), 2);
+        *extra.prev_blocks.data_mut() = Some(rewrite(&node, |bits| {
+            let last = bits.last_mut().unwrap();
+            *last = !*last;
+        }));
+        let mut sum = extra.prev_blocks.root_extra().clone();
+        sum.max_end_lt ^= 1;
+        extra.prev_blocks.set_root_extra(sum);
+    };
+    // The time beside the new entry is not that of its block, and all forks agree with it.
+    let entry = |extra: &mut McStateExtra| {
+        let (latest, _) = extra.prev_blocks.get_max(false).unwrap().unwrap();
+        let root = extra.prev_blocks.data().unwrap().clone();
+        *extra.prev_blocks.data_mut() =
+            Some(with_another_time(&root, latest.write_to_bitstring().unwrap()));
+        let mut sum = extra.prev_blocks.root_extra().clone();
+        sum.max_end_lt ^= 1;
+        extra.prev_blocks.set_root_extra(sum);
+    };
+    [("prev_blocks:same", edit(|_| ())), ("prev_blocks:total", edit(later))]
+        .into_iter()
+        .chain([("prev_blocks:fork", edit(fork)), ("prev_blocks:entry", edit(entry))])
+        .map(|(name, root)| {
+            let boc = write_boc(&root).unwrap();
+            let mut changed = source_context(SOURCE_ID);
+            changed["block"] = json!(base64_encode(&boc));
+            changed["block_id"]["root_hash"] =
+                json!(root.repr_hash().to_hex_string().to_uppercase());
+            changed["block_id"]["file_hash"] =
+                json!(UInt256::calc_file_hash(&boc).to_hex_string().to_uppercase());
+            (name, changed)
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_previous_blocks_dictionary_with_a_wrong_sum_is_refused() {
+    let mut contexts = String::new();
+    let mut names = String::new();
+    for (name, context) in wrong_previous_block_sums() {
+        let accepted = name == "prev_blocks:same";
+        contexts.push_str(&format!("{context}\n"));
+        names.push_str(&format!("{name} {accepted}\n"));
+        match run(super::tests::request(&context, &Map::new())).await.unwrap() {
+            Outcome::Accepted(_) => assert!(accepted, "{name}"),
+            Outcome::Failed(e) => {
+                let e = e.to_string();
+                let reason = match name {
+                    "prev_blocks:total" => "extra of a dictionary is not that of its root",
+                    "prev_blocks:fork" => "a fork does not hold exactly the sum of its children",
+                    _ => "a value kept beside an entry is not that of the entry",
+                };
+                assert!(
+                    !accepted && e.contains("previous block dictionary") && e.contains(reason),
+                    "{name}: {e}"
+                )
+            }
+        }
+    }
+    // For the reference validator, on request.
+    if let Ok(out) = std::env::var("PREVIOUS_BLOCK_CONTEXTS") {
+        fs::write(&out, contexts).unwrap();
+        fs::write(format!("{out}.names"), names).unwrap();
     }
 }

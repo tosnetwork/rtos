@@ -324,13 +324,13 @@ pub trait Deserializable: Default {
         }
     }
     fn construct_from_full_cell(cell: Cell) -> Result<Self> {
-        let mut slice = SliceData::load_cell(cell)?;
+        Self::construct_from_full_slice(SliceData::load_cell(cell)?)
+    }
+    /// Reads a value that must be all that the slice holds.
+    fn construct_from_full_slice(mut slice: SliceData) -> Result<Self> {
         let obj = Self::construct_from(&mut slice)?;
         if slice.remaining_bits() != 0 || slice.remaining_references() != 0 {
-            fail!(
-                "cell is not empty after deserializing {}",
-                std::any::type_name::<Self>().to_string()
-            )
+            fail!("cell is not empty after deserializing {}", std::any::type_name::<Self>())
         }
         Ok(obj)
     }
