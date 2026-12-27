@@ -84,7 +84,7 @@ fn overlay_value(name: u8, nodes: Vec<OverlayNodeV1>) -> DhtValue {
             signature: Default::default(),
             update_rule: UpdateRule::Dht_UpdateRule_OverlayNodes,
         },
-        ttl: Version::get() + 600,
+        ttl: Version::get() + 3600,
         signature: Default::default(),
         value: serialize_boxed(&OverlayNodesV1 { nodes: nodes.into() }.into_boxed())
             .unwrap()
@@ -289,6 +289,23 @@ async fn an_address_from_a_liar_is_not_used() {
     node.adnl.stop().await;
     liar.adnl.stop().await;
     assert_eq!(found, [Some(9), None]);
+}
+
+#[tokio::test]
+async fn our_own_values_live_for_an_hour() {
+    let node = dht_at(4278, 178).await;
+    let overlay_id = [9; 32];
+    let name = Overlay { name: overlay_id.to_vec().into() };
+    let short_id = OverlayShortId::from_data(hash(name).unwrap());
+    let ours = overlay_node(&short_id, 178, Version::get());
+    // No other node is known, but the values are in our own store.
+    let _ = node.store_ip_address(node.key()).await;
+    let _ = node.store_overlay_node(&overlay_id, &ours).await;
+    for (id, name) in [(node.key().id(), "address"), (&short_id, "nodes")] {
+        let key = hash(DhtNode::dht_key_from_key_id(id, name)).unwrap();
+        let lifetime = node.network.search_dht_key(&key).unwrap().ttl - Version::get();
+        assert!((3590..=3600).contains(&lifetime), "{name}: {lifetime} s");
+    }
 }
 
 /// Send values to a node. Tells for each whether the node confirmed that it is stored.

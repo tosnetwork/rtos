@@ -380,7 +380,9 @@ impl DhtNode {
     const MAX_PEERS: u32 = 65536;
     const MAX_TASKS: u8 = 5;
     const MAX_VALUES: usize = 100_000;
-    const TIMEOUT_VALUE: i32 = 600; // Seconds
+    /// Seconds that our own values live. They are stored again much more often, but when a store
+    /// is full, those that expire first go first.
+    const TIMEOUT_VALUE: i32 = 3600;
 
     /// Nodes that one answer names at most, whatever the query asks for
     const MAX_NODES_IN_ANSWER: u32 = 10;
