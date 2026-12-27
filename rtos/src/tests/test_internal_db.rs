@@ -1833,3 +1833,168 @@ async fn failed_construction_releases_node_db_before_returning() -> Result<()> {
     db.stop_storage().await?;
     Ok(())
 }
+
+/// A database with archived masterchain blocks in two archive slices.
+struct ArchivedBlocks {
+    dir: tempfile::TempDir,
+    ids: Vec<BlockIdExt>,
+}
+impl ArchivedBlocks {
+    async fn new(seqnos: &[u32]) -> Result<Self> {
+        let ids = seqnos.iter().map(|s| gen_block_id_ext(ShardIdent::masterchain(), *s));
+        let this = Self { dir: tempfile::tempdir()?, ids: ids.collect() };
+        let db = this.open().await?;
+        for id in &this.ids {
+            let handle = store_block(&db, id, None).await?;
+            db.archive_block(id, None).await?;
+            db.store_block_applied(&handle, None)?;
+        }
+        db.sync_node_state().await?;
+        Self::close(db).await?;
+        Ok(this)
+    }
+
+    async fn open(&self) -> Result<InternalDb> {
+        let config = InternalDbConfig {
+            db_directory: self.dir.path().join("node_db").to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        InternalDb::with_update(
+            config,
+            false,
+            false,
+            false,
+            None,
+            &|| Ok(()),
+            None,
+            Arc::new(AtomicU8::new(0)),
+            None,
+            #[cfg(feature = "telemetry")]
+            create_engine_telemetry(),
+            create_engine_allocated(),
+        )
+        .await
+    }
+
+    async fn close(db: InternalDb) -> Result<()> {
+        stop_db(&db).await;
+        db.stop_handle_writer().await
+    }
+
+    /// The package with the first blocks.
+    fn package(&self) -> std::path::PathBuf {
+        let path = self.dir.path().join("node_db/archive/packages/arch0000/archive.00000.pack");
+        assert!(path.exists(), "the first package is elsewhere");
+        path
+    }
+}
+
+/// A read of a block in a closed archive slice changes nothing: with the file
+/// back, every block is read again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_in_a_closed_slice_does_not_lose_the_block() -> Result<()> {
+    // Block 101 is in another package of the same slice, which is intact.
+    let blocks = ArchivedBlocks::new(&[1, 101, 201, 20_001]).await?;
+    let package = blocks.package();
+    let away = blocks.dir.path().join("away");
+    std::fs::rename(&package, &away)?;
+    let db = blocks.open().await?;
+    for id in &blocks.ids[..2] {
+        for _ in 0..2 {
+            let handle = db.load_block_handle(id)?.unwrap();
+            for read in [
+                db.load_block_data_raw(&handle).await,
+                db.load_block_proof_raw(&handle, false).await,
+            ] {
+                let e = read.unwrap_err();
+                assert!(
+                    e.is::<storage::archives::bounded_read::ArchiveSliceClosed>(),
+                    "block {}: {e:#}",
+                    id.seq_no()
+                );
+            }
+            assert!(handle.is_archived() && handle.has_data() && handle.has_proof());
+        }
+    }
+    check_block(&db, &blocks.ids[3]).await;
+    ArchivedBlocks::close(db).await?;
+    std::fs::rename(&away, &package)?;
+    let db = blocks.open().await?;
+    for id in &blocks.ids {
+        check_block(&db, id).await;
+    }
+    ArchivedBlocks::close(db).await
+}
+
+/// A file that cannot be accessed for now does not lose its blocks. A file that
+/// is gone does, so that they can be stored again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn access_error_does_not_lose_the_block() -> Result<()> {
+    for lost in [false, true] {
+        for proof in [false, true] {
+            let blocks = ArchivedBlocks::new(&[1]).await?;
+            let db = blocks.open().await?;
+            let package = blocks.package();
+            std::fs::rename(&package, blocks.dir.path().join("away"))?;
+            if !lost {
+                // It opens, but the system refuses to read it.
+                std::fs::create_dir(&package)?;
+            }
+            let handle = db.load_block_handle(&blocks.ids[0])?.unwrap();
+            let read = if proof {
+                db.load_block_proof_raw(&handle, false).await
+            } else {
+                db.load_block_data_raw(&handle).await
+            };
+            assert!(read.is_err());
+            assert_eq!(handle.is_archived(), !lost);
+            assert_eq!(handle.has_proof(), !(lost && proof));
+            assert_eq!(handle.has_data(), !lost || proof);
+            if !lost {
+                std::fs::remove_dir(&package)?;
+                std::fs::rename(blocks.dir.path().join("away"), &package)?;
+                check_block(&db, &blocks.ids[0]).await;
+            }
+            ArchivedBlocks::close(db).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A block that is replaced while a read of its lost archive file fails is not
+/// marked as lost by that read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_read_does_not_lose_a_block_that_was_replaced() -> Result<()> {
+    for proof in [false, true] {
+        let blocks = ArchivedBlocks::new(&[1]).await?;
+        let db = Arc::new(blocks.open().await?);
+        let id = blocks.ids[0].clone();
+        let handle = db.load_block_handle(&id)?.unwrap();
+        std::fs::remove_file(blocks.package())?;
+        // What a replacement of the block does, with the lock held all along.
+        let routing = handle.archive_routing_lock().lock().await;
+        let mut read = tokio::spawn({
+            let (db, handle) = (db.clone(), handle.clone());
+            async move {
+                if proof {
+                    db.load_block_proof_raw(&handle, false).await
+                } else {
+                    db.load_block_data_raw(&handle).await
+                }
+            }
+        });
+        let early = tokio::time::timeout(Duration::from_secs(2), &mut read).await;
+        assert!(early.is_err(), "the read did not wait for the replacement");
+        use storage::archives::package_entry_id::PackageEntryId;
+        for entry in [PackageEntryId::Block(&id), PackageEntryId::Proof(&id)] {
+            db.archive_manager.replace_file_durable(&entry, b"replaced").await?;
+        }
+        handle.reset_archived();
+        drop(routing);
+        assert_eq!(read.await??, b"replaced");
+        assert!(handle.has_data() && handle.has_proof());
+        let db = Arc::try_unwrap(db).ok().expect("the database is still in use");
+        ArchivedBlocks::close(db).await?;
+    }
+    Ok(())
+}

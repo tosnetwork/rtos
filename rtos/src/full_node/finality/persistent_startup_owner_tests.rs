@@ -303,3 +303,66 @@ async fn cli_truncation_interrupted_before_deletion_is_finished_on_restart() {
     close(engine).await;
     run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
+
+/// With an older archive slice closed a truncation is refused before a cursor
+/// moves. With the file back the same request is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn truncation_with_a_closed_slice_moves_no_cursor() {
+    let Fixture { dir, engine, parent, target, .. } = fixture(false).await;
+    // A block in a newer slice, so that the slice of the fixture is an old one.
+    let newer = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        20_001,
+        UInt256::from([7; 32]),
+        UInt256::from([8; 32]),
+    );
+    let block = BlockStuff::fake_block(newer.clone(), None, false).unwrap();
+    let handle = engine.db().store_block_data(&block, None).await.unwrap().to_any();
+    let proof = BlockProofStuff::fake(&newer).unwrap();
+    engine.db().store_block_proof(&newer, Some(handle), &proof, None).await.unwrap();
+    engine.db().archive_block(&newer, None).await.unwrap();
+    let root = PathBuf::from(engine.db_root_dir().unwrap());
+    close(engine).await;
+    let package = root.join("archive/packages/arch0000/archive.00000.pack");
+    std::fs::rename(&package, dir.path().join("away")).unwrap();
+
+    let engine = open_engine(dir.path()).await;
+    let run = std::panic::AssertUnwindSafe(async {
+        let cursors = || {
+            (
+                engine.load_last_applied_mc_block_id().unwrap(),
+                engine.load_shard_client_mc_block_id().unwrap(),
+                engine.load_pss_keeper_mc_block_id().unwrap(),
+                engine.load_last_rotation_block_id().unwrap(),
+                engine.load_archives_gc_mc_block_id().unwrap(),
+            )
+        };
+        // The first request finds that the head is ahead of this cursor.
+        engine.save_last_applied_mc_block_id(parent.id()).unwrap();
+        let before = cursors();
+        for error in [
+            engine.truncate_database_to_top(parent.id().seq_no()).await.unwrap_err(),
+            engine.truncate_database(target.id().seq_no()).await.unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("Archive slice 0 is in the index"), "{error:#}");
+            assert_eq!(cursors(), before);
+            assert!(engine.load_block_handle(target.id()).unwrap().is_some());
+        }
+    })
+    .catch_unwind()
+    .await;
+    close(engine).await;
+    run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+
+    std::fs::rename(dir.path().join("away"), &package).unwrap();
+    let engine = open_engine(dir.path()).await;
+    let run = std::panic::AssertUnwindSafe(async {
+        engine.truncate_database_to_top(parent.id().seq_no()).await.unwrap();
+        assert_eq!(engine.load_last_applied_mc_block_id().unwrap().as_deref(), Some(parent.id()));
+        assert!(engine.load_block_handle(target.id()).unwrap().is_none());
+    })
+    .catch_unwind()
+    .await;
+    close(engine).await;
+    run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}

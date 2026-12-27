@@ -3353,6 +3353,9 @@ impl Engine {
         // The reference asserts the GC block lies at or below N; refused
         // here before any write.
         self.db().check_truncation_above_cleanup_floor(mc_seq_no)?;
+        if mc_seq_no < head.seq_no() {
+            self.db().check_truncation_of_archive()?;
+        }
         if self.load_last_applied_mc_block_id()?.as_deref() != Some(&head) {
             self.save_last_applied_mc_block_id(&head)?;
         }
@@ -3369,6 +3372,7 @@ impl Engine {
 
     pub async fn truncate_database(&self, mc_seq_no: u32) -> Result<()> {
         log::warn!("Truncate database at master block seqno {}", mc_seq_no);
+        self.db().check_truncation_of_archive()?;
         let mc_state = self.load_last_applied_mc_state().await?;
         let block_id = mc_state.find_block_id(mc_seq_no)?;
         let prev_block_id = self.load_block_prev1(&block_id)?;

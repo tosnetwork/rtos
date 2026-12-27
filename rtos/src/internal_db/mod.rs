@@ -1530,20 +1530,35 @@ impl InternalDb {
             fail!("This block is not stored yet: {handle:?}");
         }
         let entry_id = PackageEntryId::Block(handle.id());
-        match self.archive_manager.get_file(handle, &entry_id).await {
-            Ok(data) => Ok(data),
-            Err(e) if handle.is_archived() => {
-                let id = handle.id();
-                log::error!(
-                    "Archive corrupted for block {id}: {e}. \
-                    Resetting data/archived flags for retry."
-                );
-                handle.reset_data();
+        self.load_artifact_raw(handle, &entry_id, || handle.reset_data()).await
+    }
+
+    /// A block that the archive has lost is marked as not stored, so that it
+    /// can be stored again. If its data may be intact, nothing is changed: with
+    /// the cause gone, the block is read again.
+    async fn load_artifact_raw(
+        &self,
+        handle: &Arc<BlockHandle>,
+        entry_id: &PackageEntryId<&BlockIdExt>,
+        reset: impl FnOnce(),
+    ) -> Result<Vec<u8>> {
+        use storage::archives::bounded_read::may_be_intact;
+        match self.archive_manager.get_file(handle, entry_id).await {
+            Err(e) if handle.is_archived() && !may_be_intact(&e) => (),
+            result => return result,
+        }
+        // The block can have been replaced or moved during the read. The lock
+        // excludes both, so what fails now is what the flags stand for.
+        let _routing = handle.archive_routing_lock().lock().await;
+        match self.archive_manager.get_file(handle, entry_id).await {
+            Err(e) if handle.is_archived() && !may_be_intact(&e) => {
+                log::error!("Archive corrupted for {entry_id}: {e}. Resetting flags for retry.");
+                reset();
                 handle.reset_archived();
                 self.store_block_handle(handle, None)?;
                 Err(e)
             }
-            Err(e) => Err(e),
+            result => result,
         }
     }
 
@@ -1676,25 +1691,14 @@ impl InternalDb {
             let suffix = if is_link { "link" } else { "" };
             fail!("This proof{suffix} is not in the archive: {handle:?}");
         }
-        match self.archive_manager.get_file(handle, &entry_id).await {
-            Ok(data) => Ok(data),
-            Err(e) if handle.is_archived() => {
-                let id = handle.id();
-                let kind = if is_link { "proof link" } else { "proof" };
-                log::error!(
-                    "Archive corrupted for {kind} of {id}: {e}. Resetting flags for retry."
-                );
-                if is_link {
-                    handle.reset_proof_link();
-                } else {
-                    handle.reset_proof();
-                }
-                handle.reset_archived();
-                self.store_block_handle(handle, None)?;
-                Err(e)
+        let reset = || {
+            if is_link {
+                handle.reset_proof_link();
+            } else {
+                handle.reset_proof();
             }
-            Err(e) => Err(e),
-        }
+        };
+        self.load_artifact_raw(handle, &entry_id, reset).await
     }
 
     pub(crate) async fn import_verified_pss(
@@ -2773,6 +2777,12 @@ impl InternalDb {
     pub fn adjust_states_gc_interval(&self, interval_ms: u32) {
         let prev = self.cells_gc_interval.swap(interval_ms, Ordering::Relaxed);
         log::info!("Adjusted states gc interval {} -> {}", prev, interval_ms);
+    }
+
+    /// Refuses a truncation that the archive cannot do. Asked before the first
+    /// write of a truncation.
+    pub fn check_truncation_of_archive(&self) -> Result<()> {
+        self.archive_manager.check_truncation()
     }
 
     pub async fn truncate_database(&self, mc_block_id: &BlockIdExt) -> Result<()> {
