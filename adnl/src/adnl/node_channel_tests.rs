@@ -409,15 +409,53 @@ async fn a_channel_with_an_earlier_key_of_this_node_is_not_kept() {
     assert!(pair.node.0.add_channel(&old, false).is_err());
     assert!(pair.channel(true).is_none() && !pair.receiving(&old));
 
-    // The peer is forgotten and added again, but its channel is still there.
+    // The peer is removed and added again, and its key is still the same.
     pair.request_at(&key, date).await;
     let old = pair.channel(true).unwrap();
     pair.node.0.delete_peer(pair.peers.local(), pair.peers.other()).unwrap();
     let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
     pair.node.0.add_peer(pair.peers.local(), &address, None, &pair.remote).unwrap().unwrap();
+    assert!(pair.node.0.add_channel(&old, false).is_err());
     pair.request_at(&key, date).await;
     let new = pair.channel(true).unwrap();
     assert!(!Arc::ptr_eq(&new, &old) && pair.receiving(&new) && !pair.receiving(&old));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_peer_leaves_no_channel() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let other: Arc<dyn KeyOption> =
+        Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[83; 32]).unwrap();
+    let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
+    let add = |key| pair.node.0.add_peer(pair.peers.local(), &address, None, key).unwrap();
+    add(&other).unwrap();
+    let others = AdnlPeers::with_keys(pair.peers.local().clone(), other.id().clone());
+    let key = channel_key(115);
+    let kept = Arc::clone(&pair.node.0)
+        .create_channel(&others, None, public(&key).as_slice(), 1, "test")
+        .unwrap();
+    assert!(pair.node.0.add_channel(&kept, true).unwrap());
+
+    for used in [false, true] {
+        pair.request(&channel_key(116)).await;
+        if used {
+            pair.use_channel().await;
+        }
+        let old = pair.channel(!used).unwrap();
+        assert!(pair.receiving(&old));
+
+        assert!(pair.node.0.delete_peer(pair.peers.local(), pair.peers.other()).unwrap());
+
+        assert!(pair.channel(true).is_none() && pair.channel(false).is_none());
+        assert!(!pair.receiving(&old));
+        assert!(!pair.node.0.delete_peer(pair.peers.local(), pair.peers.other()).unwrap());
+        add(&pair.remote).unwrap();
+    }
+
+    assert!(pair.receiving(&kept), "the channel with another peer must stay");
+    assert!(pair.node.0.delete_key(pair.peers.local(), 0).unwrap());
+    assert_eq!(pair.node.0.channels_recv.iter().count(), 0);
 }
 
 /// The peer compares only dates, so a key must have a later one than every key before it, however

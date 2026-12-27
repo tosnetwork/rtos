@@ -3138,10 +3138,6 @@ impl AdnlNode {
                 continue;
             }
             let key = peer.key().clone();
-            {
-                let _change = peers.change_channels();
-                self.drop_channels(peers, &key);
-            }
             if self.delete_peer_from_peers(peers, &key)? {
                 evicted += 1;
             }
@@ -3857,11 +3853,8 @@ impl AdnlNode {
             if known.recv.normal.id == channel.recv.normal.id {
                 return Ok(Some(known.clone()));
             }
-            // A late message may also bring a key that the peer no longer uses. A channel
-            // with an earlier key of this node is of no use, whatever its date.
-            if known.own_channel_key == own_key
-                && channel.peer_channel_date <= known.peer_channel_date
-            {
+            // A late message may also bring a key that the peer no longer uses.
+            if channel.peer_channel_date <= known.peer_channel_date {
                 return Ok(None);
             }
         }
@@ -4217,8 +4210,13 @@ impl AdnlNode {
         Ok(version)
     }
 
+    /// The channels go together with the peer. If the peer is added again, it gets a new key and
+    /// counts its packets anew, so an old channel would be of no use to either side.
     fn delete_peer_from_peers(&self, peers: &Arc<Peers>, peer_key: &Arc<KeyId>) -> Result<bool> {
+        let change = peers.change_channels();
         let Some(_removed) = peers.map_of.remove(peer_key) else { return Ok(false) };
+        self.drop_channels(peers, peer_key);
+        drop(change);
         if _removed.val().inbound.swap(false, Ordering::Relaxed) {
             release_count(&peers.inbound);
         }
