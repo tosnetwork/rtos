@@ -1,0 +1,377 @@
+// Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
+//! Bad values are neither stored nor believed when another node answers with them.
+use super::{
+    querying_peer_tests::{dht_at, key},
+    *,
+};
+use futures::future::join_all;
+use rtos_api::ton::{
+    adnl::address::address::Udp,
+    overlay::{membercertificate::MemberCertificate, node::tosign::ToSign},
+    pub_::publickey::Unenc,
+};
+use std::sync::Mutex;
+
+/// Answers each query for a value with the one that it was given.
+struct Answers(Mutex<Option<DhtValue>>);
+
+#[async_trait::async_trait]
+impl Subscriber for Answers {
+    async fn try_consume_query(&self, object: TLObject, _: &AdnlPeers) -> Result<QueryResult> {
+        let Some(value) = self.0.lock().unwrap().clone() else {
+            return Ok(QueryResult::Rejected(object));
+        };
+        match object.downcast::<FindValue>() {
+            Ok(_) => QueryResult::consume_boxed(
+                ValueFound { value: value.into_boxed() }.into_boxed(),
+                #[cfg(feature = "telemetry")]
+                None,
+            ),
+            Err(object) => Ok(QueryResult::Rejected(object)),
+        }
+    }
+}
+
+/// Sign a value again after a change, with the key of its owner or with another one.
+fn signed(mut value: DhtValue, key: &Arc<dyn KeyOption>) -> DhtValue {
+    value.signature = Default::default();
+    value.key.signature = Default::default();
+    value.key = value.key.sign(key).unwrap();
+    value.sign(key).unwrap()
+}
+
+fn address_value(owner: &Arc<dyn KeyOption>, port: i32) -> DhtValue {
+    let list = rtos_api::ton::adnl::addresslist::AddressList {
+        addrs: vec![Udp { ip: 0x7f000001, port }.into_boxed()].into(),
+        version: Version::get(),
+        ..Default::default()
+    };
+    let list = serialize_boxed(&list.into_boxed()).unwrap();
+    DhtNode::sign_value("address", list, owner).unwrap()
+}
+
+fn overlay(name: u8) -> (PublicKey, Arc<OverlayShortId>) {
+    let id = Overlay { name: vec![name; 32].into() }.into_boxed();
+    let short_id = OverlayShortId::from_data(hash_boxed(&id).unwrap());
+    (id, short_id)
+}
+
+fn overlay_node(overlay_id: &Arc<OverlayShortId>, seed: u8, version: i32) -> OverlayNodeV1 {
+    let key = key(seed);
+    let overlay = UInt256::with_array(*overlay_id.data());
+    let to_sign = ToSign {
+        id: rtos_api::ton::adnl::id::short::Short { id: UInt256::with_array(*key.id().data()) },
+        overlay: overlay.clone(),
+        flags: 0,
+        version,
+    };
+    OverlayNodeV1 {
+        id: (&key).try_into().unwrap(),
+        overlay,
+        flags: 0,
+        version,
+        signature: key.sign(&serialize_boxed(&to_sign.into_boxed()).unwrap()).unwrap().into(),
+        certificate: Default::default(),
+    }
+}
+
+fn overlay_value(name: u8, nodes: Vec<OverlayNodeV1>) -> DhtValue {
+    let (id, short_id) = overlay(name);
+    DhtValue {
+        key: DhtKeyDescription {
+            id,
+            key: DhtNode::dht_key_from_key_id(&short_id, "nodes"),
+            signature: Default::default(),
+            update_rule: UpdateRule::Dht_UpdateRule_OverlayNodes,
+        },
+        ttl: Version::get() + 600,
+        signature: Default::default(),
+        value: serialize_boxed(&OverlayNodesV1 { nodes: nodes.into() }.into_boxed())
+            .unwrap()
+            .into(),
+    }
+}
+
+fn from_anybody(id: PublicKey) -> DhtValue {
+    let owner = KeyId::from_data(hash_boxed(&id).unwrap());
+    DhtValue {
+        key: DhtKeyDescription {
+            id,
+            key: DhtNode::dht_key_from_key_id(&owner, "address"),
+            signature: Default::default(),
+            update_rule: UpdateRule::Dht_UpdateRule_Anybody,
+        },
+        signature: Default::default(),
+        ..address_value(&key(221), 9)
+    }
+}
+
+fn key_id(value: &DhtValue) -> DhtKeyId {
+    hash(value.key.key.clone()).unwrap()
+}
+
+/// Good values, each with the bad ones made from it.
+fn cases() -> Vec<(DhtValue, Vec<(&'static str, DhtValue)>)> {
+    let (owner, other) = (key(221), key(222));
+    let good = address_value(&owner, 9);
+    let change = |change: &dyn Fn(&mut DhtValue)| {
+        let mut value = good.clone();
+        change(&mut value);
+        value
+    };
+    // Only the signature of the key is wrong, the one of the value fits.
+    let with_key_signature = |signature| {
+        let mut value = good.clone();
+        value.key.signature = signature;
+        value.signature = Default::default();
+        value.sign(&owner).unwrap()
+    };
+    let addresses = vec![
+        ("no signature of the value", change(&|v| v.signature = Default::default())),
+        ("no signature of the key", with_key_signature(Default::default())),
+        ("changed after it was signed", change(&|v| v.ttl += 1)),
+        ("signed by another key", signed(good.clone(), &other)),
+        (
+            "key signed by another key",
+            with_key_signature(signed(good.clone(), &other).key.signature),
+        ),
+        ("another owner", signed(change(&|v| v.key.id = (&other).try_into().unwrap()), &other)),
+        ("expired", signed(change(&|v| v.ttl = Version::get()), &owner)),
+        ("too long", signed(change(&|v| v.value = vec![0; 769].into()), &owner)),
+        (
+            "taken for one from anybody",
+            change(&|v| {
+                v.key.update_rule = UpdateRule::Dht_UpdateRule_Anybody;
+                v.signature = Default::default();
+            }),
+        ),
+    ];
+    let mut long_name = good.clone();
+    long_name.key.key.name = vec![b'a'; 127].into();
+    let long_name = signed(long_name, &owner);
+    let mut bad_name = long_name.clone();
+    bad_name.key.key.name = vec![b'a'; 128].into();
+    let mut last_index = good.clone();
+    last_index.key.key.idx = 15;
+    let last_index = signed(last_index, &owner);
+    let mut bad_index = last_index.clone();
+    bad_index.key.key.idx = 16;
+
+    let (_, id) = overlay(1);
+    let now = Version::get();
+    let good_node = overlay_node(&id, 223, now);
+    let nodes = |node: OverlayNodeV1| overlay_value(1, vec![good_node.clone(), node]);
+    let good_nodes = overlay_value(1, vec![good_node.clone()]);
+    let mut changed = overlay_node(&id, 224, now);
+    changed.version += 1;
+    let mut certified = overlay_node(&id, 224, now);
+    certified.certificate = MemberCertificate::default().into_boxed();
+    let mut signed_nodes = good_nodes.clone();
+    signed_nodes.signature = vec![1; 64].into();
+    let mut signed_key = good_nodes.clone();
+    signed_key.key.signature = vec![1; 64].into();
+    let mut old_nodes = good_nodes.clone();
+    old_nodes.ttl = now;
+    let mut other_owner = good_nodes.clone();
+    other_owner.key.id = overlay(2).0;
+    let mut not_an_overlay = from_anybody((&owner).try_into().unwrap());
+    not_an_overlay.key.update_rule = UpdateRule::Dht_UpdateRule_OverlayNodes;
+    not_an_overlay.value = good_nodes.value.clone();
+    let mut too_many = good_nodes.clone();
+    let many: Vec<_> = (0..8).map(|n| overlay_node(&id, 230 + n, now)).collect();
+    too_many.value = overlay_value(1, many).value;
+    let overlays = vec![
+        ("one node changed after it was signed", nodes(changed)),
+        ("one node of another overlay", nodes(overlay_node(&overlay(2).1, 224, now))),
+        ("one node with a certificate", nodes(certified)),
+        ("nodes with a signature", signed_nodes),
+        ("nodes with a signed key", signed_key),
+        ("expired nodes", old_nodes),
+        ("nodes of another owner", other_owner),
+        ("nodes of a key that is no overlay", not_an_overlay),
+        ("no nodes", overlay_value(1, vec![])),
+        ("too many nodes", too_many),
+    ];
+
+    let open = from_anybody(Unenc { data: vec![1].into() }.into_boxed());
+    let mut signed_open = open.clone();
+    signed_open.signature = vec![1; 64].into();
+    vec![
+        (good, addresses),
+        (long_name, vec![("too long name", signed(bad_name, &owner))]),
+        (last_index, vec![("too high index", signed(bad_index, &owner))]),
+        (good_nodes, overlays),
+        (
+            open,
+            vec![
+                ("signed one from anybody", signed_open),
+                ("one from anybody of an overlay", from_anybody(overlay(1).0)),
+            ],
+        ),
+    ]
+}
+
+/// Look for a value, all of them or the first one.
+async fn find(dht: &Arc<DhtNode>, value: &DhtValue, all: bool) -> Vec<DhtKeyDescription> {
+    let key_id = Arc::new(key_id(value));
+    let policy = DhtSearchPolicy::default();
+    let found = dht.find_value(&key_id, |_| true, &policy, all, &mut None).await.unwrap();
+    found.into_iter().map(|(key, _)| key).collect()
+}
+
+async fn serve(port: u16, seed: u8) -> (Arc<DhtNode>, Arc<Answers>) {
+    let dht = dht_at(port, seed).await;
+    let answers = Arc::new(Answers(Mutex::new(None)));
+    dht.adnl.start_over_udp(vec![answers.clone()]).await.unwrap();
+    (dht, answers)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lookup_passes_over_bad_values() {
+    let node = dht_at(4206, 206).await;
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    let (liar, lies) = serve(4207, 207).await;
+    let (honest, truth) = serve(4208, 208).await;
+    node.add_peer(&liar.get_signed_node().unwrap()).unwrap().unwrap();
+    let mut wrong = Vec::new();
+    let mut only_lies = Vec::new();
+    for (good, bad) in cases() {
+        *lies.0.lock().unwrap() = Some(good.clone());
+        if find(&node, &good, false).await != [good.key.clone()] {
+            wrong.push("a good value is not found")
+        }
+        for (name, value) in bad {
+            *lies.0.lock().unwrap() = Some(value.clone());
+            if !find(&node, &value, false).await.is_empty() {
+                wrong.push(name)
+            }
+            only_lies.push((good.clone(), name, value));
+        }
+        // A value that is good, but not the one that was asked for
+        *lies.0.lock().unwrap() = Some(address_value(&key(225), 9));
+        if !find(&node, &good, false).await.is_empty() {
+            wrong.push("a value of another key")
+        }
+    }
+    // With a node that has the good value the lookup goes on to it.
+    node.add_peer(&honest.get_signed_node().unwrap()).unwrap().unwrap();
+    for (good, name, value) in only_lies {
+        *lies.0.lock().unwrap() = Some(value);
+        *truth.0.lock().unwrap() = Some(good.clone());
+        for all in [false, true] {
+            if find(&node, &good, all).await != [good.key.clone()] {
+                wrong.push(name)
+            }
+        }
+    }
+    for dht in [&node, &liar, &honest] {
+        dht.adnl.stop().await;
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_address_from_a_liar_is_not_used() {
+    let node = dht_at(4209, 209).await;
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    let (liar, lies) = serve(4210, 210).await;
+    node.add_peer(&liar.get_signed_node().unwrap()).unwrap().unwrap();
+    let owner = key(221);
+    let mut found = Vec::new();
+    for value in [address_value(&owner, 9), signed(address_value(&owner, 10), &key(222))] {
+        *lies.0.lock().unwrap() = Some(value);
+        let mut context =
+            AddressSearchContext::with_params(owner.id(), DhtSearchPolicy::default()).unwrap();
+        found.push(node.find_address(&mut context).await.unwrap().map(|(ip, _, _)| ip.port()));
+    }
+    node.adnl.stop().await;
+    liar.adnl.stop().await;
+    assert_eq!(found, [Some(9), None]);
+}
+
+/// Send values to a node. Tells for each whether the node confirmed that it is stored.
+async fn store(from: &DhtNode, to: &Arc<KeyId>, values: Vec<DhtValue>) -> Vec<Result<bool>> {
+    let peers = AdnlPeers::with_keys(from.key().id().clone(), to.clone());
+    let stores = values.into_iter().map(|value| {
+        let (from, peers) = (&from, &peers);
+        async move {
+            let query = Store { value }.into_tl_object().into();
+            Ok(from.adnl.query(&query, peers, None).await?.is_some())
+        }
+    });
+    join_all(stores).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bad_values_are_not_stored() {
+    let node = dht_at(4211, 211).await;
+    let client = dht_at(4212, 212).await;
+    for dht in [&node, &client] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    let to = client.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+    let mut names = Vec::new();
+    let mut bad = Vec::new();
+    let mut good = Vec::new();
+    for (value, others) in cases() {
+        // Values that anybody may change are not kept at all.
+        if value.key.update_rule != UpdateRule::Dht_UpdateRule_Anybody {
+            good.push(value)
+        }
+        for (name, value) in others {
+            names.push(name);
+            bad.push(value);
+        }
+    }
+    let keys: Vec<_> = bad.iter().map(key_id).collect();
+    // The channel is there before the values come.
+    let ready = client.ping(&to).await;
+    let stored = store(&client, &to, bad).await;
+    let kept: Vec<_> = keys.iter().map(|key| node.network.search_dht_key(key).is_some()).collect();
+    let good_keys: Vec<_> = good.iter().map(key_id).collect();
+    let good_stored = store(&client, &to, good.clone()).await;
+    let good_kept: Vec<_> = good_keys.iter().map(|key| node.network.search_dht_key(key)).collect();
+    client.adnl.stop().await;
+    node.adnl.stop().await;
+    assert!(ready.unwrap());
+    for ((name, stored), kept) in names.iter().zip(stored).zip(kept) {
+        assert!(!stored.unwrap() && !kept, "{name}");
+    }
+    assert!(good_stored.into_iter().all(|stored| stored.unwrap()));
+    assert_eq!(good_kept, good.into_iter().map(Some).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn overlay_nodes_are_merged_up_to_the_size_of_a_value() {
+    let dht = dht_at(4213, 213).await;
+    let (_, id) = overlay(1);
+    let now = Version::get();
+    let store = |nodes: Vec<OverlayNodeV1>, ttl: i32| {
+        let mut value = overlay_value(1, nodes);
+        value.ttl = now + ttl;
+        let key_id = key_id(&value);
+        dht.process_store(&dht.network, Store { value }).unwrap();
+        let value = dht.network.search_dht_key(&key_id).unwrap();
+        values::check(&key_id, &value, now).unwrap();
+        let mut nodes = DhtNode::deserialize_overlay_nodes(&value.value).unwrap();
+        nodes.sort_by_key(|node| node.version);
+        (nodes, value.ttl - now)
+    };
+    let (first, second) = (overlay_node(&id, 223, now - 9), overlay_node(&id, 224, now - 8));
+    assert_eq!(store(vec![first.clone()], 600), (vec![first.clone()], 600));
+    // A value that ends earlier adds its nodes and does not shorten the life of the others.
+    assert_eq!(store(vec![second.clone()], 300), (vec![first.clone(), second.clone()], 600));
+    // The same record stored again lives longer.
+    assert_eq!(store(vec![first.clone()], 700), (vec![first.clone(), second.clone()], 700));
+    let renewed = overlay_node(&id, 223, now);
+    assert_eq!(store(vec![renewed.clone()], 700), (vec![second.clone(), renewed.clone()], 700));
+    assert_eq!(store(vec![first], 700), (vec![second, renewed], 700));
+
+    let mut most = 0;
+    for n in 0..20 {
+        let (nodes, _) = store(vec![overlay_node(&id, 230 + n, now)], 600);
+        most = most.max(nodes.len());
+        assert!(nodes.len() + 1 >= most, "only what does not fit is left out");
+    }
+    assert!((3..20).contains(&most), "{most}");
+}

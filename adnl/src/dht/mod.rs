@@ -65,6 +65,8 @@ use std::{
 #[cfg(feature = "telemetry")]
 use std::{sync::atomic::Ordering, time::Instant};
 
+mod values;
+
 pub const TARGET: &str = "dht";
 
 pub struct DhtIterator {
@@ -1058,9 +1060,6 @@ impl DhtNode {
 
     fn process_store(&self, network: &Arc<DhtNetwork>, query: Store) -> Result<Stored> {
         let dht_key_id = hash(query.value.key.key.clone())?;
-        if query.value.ttl <= Version::get() {
-            fail!("Ignore expired DHT value with key {}", base64_encode(&dht_key_id))
-        }
         match query.value.key.update_rule {
             UpdateRule::Dht_UpdateRule_Signature => {
                 self.process_store_signed_value(network, dht_key_id, query.value)?
@@ -1080,75 +1079,27 @@ impl DhtNode {
         value: DhtValue,
     ) -> Result<bool> {
         log::trace!(target: TARGET, "Process Store Overlay Nodes {value:?}");
-        if !value.signature.is_empty() {
-            fail!("Wrong value signature for OverlayNodes")
-        }
-        if !value.key.signature.is_empty() {
-            fail!("Wrong key signature for OverlayNodes")
-        }
-        let overlay_short_id = match value.key.id {
-            PublicKey::Pub_Overlay(_) => OverlayShortId::from_data(hash_boxed(&value.key.id)?),
-            _ => fail!("Wrong key description format for OverlayNodes"),
-        };
+        values::check(&dht_key_id, &value, Version::get())?;
+        let overlay_short_id = OverlayShortId::from_data(*value.key.key.id.as_slice());
         if Self::dht_key_from_key_id(&overlay_short_id, "nodes") != value.key.key {
             fail!("Wrong DHT key for OverlayNodes")
         }
-        let mut nodes_list = Self::deserialize_overlay_nodes(&value.value)?;
-        let mut nodes = Vec::new();
-        while let Some(node) = nodes_list.pop() {
-            if let Err(e) = OverlayUtils::verify_node(&overlay_short_id, &node) {
-                log::warn!(target: TARGET, "Bad overlay node {node:?}: {e}")
-            } else {
-                nodes.push(node)
-            }
-        }
-        if nodes.is_empty() {
-            fail!("Empty overlay nodes list")
-        }
+        let nodes = Self::deserialize_overlay_nodes(&value.value)?;
         add_counted_object_to_map_with_update(&network.storage, dht_key_id, |old_value| {
-            let old_value = if let Some(old_value) = old_value {
-                if old_value.object.ttl < Version::get() {
-                    None
-                } else if old_value.object.ttl > value.ttl {
+            let old_value = old_value.map(|old| &old.object).filter(|old| old.ttl > Version::get());
+            let mut object = value.clone();
+            if let Some(old_value) = old_value {
+                let old_nodes = Self::deserialize_overlay_nodes(&old_value.value)?;
+                object.value = values::merge_overlay_nodes(old_nodes, nodes.clone())?.into();
+                object.ttl = object.ttl.max(old_value.ttl);
+                if &object == old_value {
                     return Ok(None);
-                } else {
-                    Some(&old_value.object.value)
-                }
-            } else {
-                None
-            };
-            let mut old_nodes = if let Some(old_value) = old_value {
-                Self::deserialize_overlay_nodes(old_value)?
-            } else {
-                Vec::new()
-            };
-            for node in nodes.iter() {
-                let mut found = false;
-                for old_node in old_nodes.iter_mut() {
-                    if node.id == old_node.id {
-                        if node.version > old_node.version {
-                            *old_node = node.clone()
-                        } else {
-                            return Ok(None);
-                        }
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    old_nodes.push(node.clone())
                 }
             }
-            let nodes = OverlayNodesV1 { nodes: old_nodes.into() }.into_boxed();
-            let mut ret = ValueObject {
-                object: value.clone(),
-                counter: self.allocated.values.clone().into(),
-            };
             #[cfg(feature = "telemetry")]
             self.telemetry.values.update(self.allocated.values.load(Ordering::Relaxed));
-            ret.object.value = serialize_boxed(&nodes)?.into();
-            log::trace!(target: TARGET, "Store Overlay Nodes result {:?}", ret.object);
-            Ok(Some(ret))
+            log::trace!(target: TARGET, "Store Overlay Nodes result {object:?}");
+            Ok(Some(ValueObject { object, counter: self.allocated.values.clone().into() }))
         })
     }
 
@@ -1156,9 +1107,9 @@ impl DhtNode {
         &self,
         network: &Arc<DhtNetwork>,
         dht_key_id: DhtKeyId,
-        mut value: DhtValue,
+        value: DhtValue,
     ) -> Result<bool> {
-        Self::verify_value(&mut value)?;
+        values::check(&dht_key_id, &value, Version::get())?;
         add_counted_object_to_map_with_update(&network.storage, dht_key_id, |old_value| {
             if let Some(old_value) = old_value {
                 if old_value.object.ttl >= value.ttl {
@@ -1365,6 +1316,10 @@ impl DhtNode {
                         "Found value for DHT key ID {}: {:?} / {:?}",
                         base64_encode(&key[..]), value.key, value.value
                     );
+                    if let Err(e) = values::check(key, &value, Version::get()) {
+                        log::warn!(target: TARGET, "Bad DHT value from {peer}: {e}");
+                        return Ok(None);
+                    }
                     let object = deserialize_boxed(&value.value)?;
                     if check(&object) {
                         return Ok(Some((value.key, object)));
@@ -1401,12 +1356,6 @@ impl DhtNode {
         let other_key: Arc<dyn KeyOption> = (&node.id).try_into()?;
         let mut node = node.clone();
         node.verify(&other_key)
-    }
-
-    fn verify_value(value: &mut DhtValue) -> Result<()> {
-        let other_key: Arc<dyn KeyOption> = (&value.key.id).try_into()?;
-        value.verify(&other_key)?;
-        value.key.verify(&other_key)
     }
 }
 
@@ -1449,3 +1398,6 @@ impl Subscriber for DhtNode {
 #[cfg(test)]
 #[path = "querying_peer_tests.rs"]
 mod querying_peer_tests;
+#[cfg(test)]
+#[path = "values_tests.rs"]
+mod values_tests;
