@@ -58,7 +58,7 @@ use std::{
     convert::TryInto,
     sync::{
         atomic::{AtomicU32, AtomicU64, Ordering},
-        Arc, Mutex, PoisonError, Weak,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
     },
     time::Instant,
 };
@@ -250,6 +250,8 @@ pub struct DhtNode {
     adnl: Arc<AdnlNode>,
     /// Second in which the nodes to ping were last looked for
     last_ping_check: AtomicU32,
+    /// Peers that are pinged now because they stored a value and their address is not proven
+    asked_for_proof: Mutex<VecDeque<Arc<KeyId>>>,
     network: Arc<DhtNetwork>,
     #[cfg(feature = "telemetry")]
     telemetry: DhtTelemetry,
@@ -262,6 +264,7 @@ impl DhtNode {
     const MAX_PEERS: u32 = 65536;
     const MAX_TASKS: u8 = 5;
     const MAX_VALUES: usize = 100_000;
+    const MAX_ASKED_FOR_PROOF: usize = 1000;
     /// Seconds that our own values live. They are stored again much more often, but when a store
     /// is full, those that expire first go first.
     const TIMEOUT_VALUE: i32 = 3600;
@@ -286,6 +289,7 @@ impl DhtNode {
             this: this.clone(),
             adnl,
             last_ping_check: AtomicU32::new(u32::MAX),
+            asked_for_proof: Mutex::new(VecDeque::new()),
             network,
             #[cfg(feature = "telemetry")]
             telemetry,
@@ -1181,9 +1185,42 @@ impl DhtNode {
         Ok(false)
     }
 
+    /// Who stores a value here. If the address is not proven, the sender is asked for a proof, so
+    /// that its next values count for the address.
     fn sender(&self, peers: &AdnlPeers) -> Result<Sender> {
-        let address = self.adnl.proven_ip_address(peers)?;
-        Ok(address.map_or(Sender::Unproven, Sender::Address))
+        if let Some(address) = self.adnl.proven_ip_address(peers)? {
+            return Ok(Sender::Address(address));
+        }
+        self.ask_for_proof(peers.other());
+        Ok(Sender::Unproven)
+    }
+
+    /// Ping a peer whose address is not proven. The ping may go to somebody who has never sent
+    /// anything, so that there is one at a time for each peer. If too many are asked, the one that
+    /// waits for the longest time may be asked again, but nobody is left out.
+    fn ask_for_proof(&self, peer: &Arc<KeyId>) {
+        let Some(dht) = self.this.upgrade() else { return };
+        {
+            let mut asked = self.asked_for_proof();
+            if asked.contains(peer) {
+                return;
+            }
+            if asked.len() >= Self::MAX_ASKED_FOR_PROOF {
+                asked.pop_front();
+            }
+            asked.push_back(peer.clone());
+        }
+        let peer = peer.clone();
+        self.adnl.tasks().spawn_cancelable("DHT proof of address", async move {
+            if let Err(e) = dht.ping(&peer).await {
+                log::debug!(target: TARGET, "Ping of DHT sender {peer}: {e}")
+            }
+            dht.asked_for_proof().retain(|asked| asked != &peer);
+        });
+    }
+
+    fn asked_for_proof(&self) -> MutexGuard<'_, VecDeque<Arc<KeyId>>> {
+        self.asked_for_proof.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn try_process_query(

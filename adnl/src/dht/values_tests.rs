@@ -758,12 +758,102 @@ async fn a_sender_counts_by_an_address_only_if_it_is_proven() {
         node.adnl.add_peer(peers.local(), &address, None, &other.key()).unwrap();
         moved.push(node.sender(&peers).unwrap());
     }
+    // It really is at the last one and answers there. Nobody has answered at the other one.
+    let mut again = Vec::new();
+    while again.last() != Some(&proven) && again.len() < 100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        again.push(node.sender(&peers).unwrap());
+    }
     node.adnl.stop().await;
     other.adnl.stop().await;
     assert!(ready.unwrap());
     assert_eq!([unknown, named], [Sender::Unproven; 2]);
     assert_eq!(proven, Sender::Address(0x7f000002));
     assert_eq!(moved, [Sender::Unproven; 2]);
+    assert_eq!(again.pop(), Some(proven));
+    assert!(again.into_iter().all(|sender| sender == Sender::Unproven));
+}
+
+/// Only a real answer proves the new address, and only as long as the peer does not move on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moved_sender_proves_its_new_address() {
+    let node = dht_at(4293, 193).await;
+    let old = dht_at_ip("127.0.0.2:4294", 194).await;
+    let peers = AdnlPeers::with_keys(node.key().id().clone(), old.key().id().clone());
+    let move_to = |ip: &str, later: i32| {
+        let address = IpAddress::from_versioned_string(ip, Some(Version::get() + later)).unwrap();
+        node.adnl.add_peer(peers.local(), &address, None, &old.key()).unwrap();
+    };
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    old.adnl.start_over_udp(vec![old.clone()]).await.unwrap();
+    move_to("127.0.0.2:4294", 0);
+    let mut answers = vec![node.ping(peers.other()).await];
+    let mut senders = vec![node.sender(&peers).unwrap()];
+    old.adnl.stop().await;
+
+    // It starts again elsewhere, with a later start date.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let new = dht_at_ip("127.0.0.3:4294", 194).await;
+    new.adnl.start_over_udp(vec![new.clone()]).await.unwrap();
+    move_to("127.0.0.3:4294", 10);
+    senders.push(node.sender(&peers).unwrap());
+    // It knows nothing of the old channel, and a ping on that is lost.
+    for _ in 0..4 {
+        answers.push(node.ping(peers.other()).await);
+        senders.push(node.sender(&peers).unwrap());
+        if senders.last() != Some(&Sender::Unproven) {
+            break;
+        }
+        let to_node = new.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+        let _ = new.ping(&to_node).await;
+    }
+    let found = senders.last().copied();
+    move_to("127.0.0.9:4294", 20);
+    let moved_on = node.sender(&peers).unwrap();
+    for dht in [&node, &new] {
+        dht.adnl.stop().await;
+    }
+    assert!(answers.remove(0).unwrap());
+    assert_eq!(senders[..2], [Sender::Address(0x7f000002), Sender::Unproven]);
+    assert_eq!(found, Some(Sender::Address(0x7f000003)), "{answers:?} {senders:?}");
+    assert_eq!(moved_on, Sender::Unproven);
+}
+
+/// The pings may go to somebody who has never sent anything, and somebody may cause many of them.
+/// That must not keep others from proving their address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_sender_without_a_proof_is_asked_once_at_a_time() {
+    let node = dht_at(4295, 195).await;
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    let silent = tokio::net::UdpSocket::bind("127.0.0.9:4296").await.unwrap();
+    let senders = 20;
+    for seed in 0..senders {
+        let address = IpAddress::from_versioned_string("127.0.0.9:4296", Some(1)).unwrap();
+        node.adnl.add_peer(node.key().id(), &address, None, &key(seed)).unwrap();
+        let peers = AdnlPeers::with_keys(node.key().id().clone(), key(seed).id().clone());
+        for _ in 0..3 {
+            assert_eq!(node.sender(&peers).unwrap(), Sender::Unproven);
+        }
+    }
+    let mut sizes = Vec::new();
+    let mut buf = [0; 2048];
+    let wait = std::time::Duration::from_secs(1);
+    while let Ok(size) = tokio::time::timeout(wait, silent.recv(&mut buf)).await {
+        sizes.push(size.unwrap());
+    }
+    let asked = node.asked_for_proof().len();
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    let left = node.asked_for_proof().len();
+
+    // Others wait for answers that never come, as many as are remembered.
+    let (kept, new) = (key(100).id().clone(), key(101).id().clone());
+    node.asked_for_proof().extend((0..DhtNode::MAX_ASKED_FOR_PROOF).map(|_| kept.clone()));
+    node.ask_for_proof(&new);
+    let last = node.asked_for_proof().back().cloned();
+    let after = (node.asked_for_proof().len(), last);
+    node.adnl.stop().await;
+    assert_eq!((sizes.len(), asked, left), (senders as usize, senders as usize, 0));
+    assert_eq!(after, (DhtNode::MAX_ASKED_FOR_PROOF, Some(new)));
 }
 
 #[test]

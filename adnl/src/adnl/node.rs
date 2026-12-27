@@ -652,9 +652,11 @@ struct AdnlNodeAddress {
     channel_key_date: i32,
     ip_version_address_adnl: AtomicPair,
     ip_version_address_quic: AtomicPair,
-    // The IP address that the peer had first, and whether it had another one since.
+    // The IP address that the peer had first, and how often it has changed since.
     first_ip: u32,
-    has_moved: AtomicBool,
+    moves: AtomicU64,
+    // The IP address to which the last answered query went, and how often it had changed by then.
+    answered: AtomicPair,
     key: Arc<dyn KeyOption>,
 }
 
@@ -677,7 +679,8 @@ impl AdnlNodeAddress {
                 None => AtomicPair::new(0, 0),
             },
             first_ip: ip_address_adnl.ip(),
-            has_moved: AtomicBool::new(false),
+            moves: AtomicU64::new(0),
+            answered: AtomicPair::new(u64::MAX, 0),
             key: key.clone(),
         };
         Ok(ret)
@@ -691,15 +694,46 @@ impl AdnlNodeAddress {
                 |old_version, new_version| old_version < new_version,
             );
         }
+        let old_ip = self.ip();
         let updated = self.ip_version_address_adnl.update(
             ip_address_adnl.version as u64,
             ip_address_adnl.address,
             |old_version, new_version| old_version < new_version,
         );
-        if updated && ip_address_adnl.ip() != self.first_ip {
-            self.has_moved.store(true, Ordering::Relaxed);
+        if updated && ip_address_adnl.ip() != old_ip {
+            self.moves.fetch_add(1, Ordering::Relaxed);
         }
         updated
+    }
+
+    fn ip(&self) -> u32 {
+        let (version, address) = self.ip_version_address_adnl.get();
+        IpAddress { version: version as i32, address }.ip()
+    }
+
+    /// Where a query that is sent now goes to
+    fn destination(&self) -> (u64, u32) {
+        (self.moves.load(Ordering::Relaxed), self.ip())
+    }
+
+    /// Nobody can answer a query without having received it.
+    fn query_answered(&self, (moves, ip): (u64, u32)) {
+        if self.moves.load(Ordering::Relaxed) == moves {
+            self.answered.update(moves, ip as u64, |_, _| true);
+        }
+    }
+
+    /// The IP address if it is certain that packets reach the peer there. The peer names its
+    /// address itself. It proves one with the answer to a query, or if it uses a channel, because
+    /// it needs our key for that. If the address has changed, it is not known to which one the key
+    /// went.
+    fn proven_ip(&self, has_channel: bool) -> Option<u32> {
+        let moves = self.moves.load(Ordering::Relaxed);
+        let (answered, ip) = self.answered.get();
+        if answered == moves {
+            return Some(ip as u32);
+        }
+        (moves == 0 && has_channel).then_some(self.first_ip)
     }
 }
 
@@ -1700,6 +1734,7 @@ struct QuerySendContext {
     channel: Option<Arc<AdnlChannel>>,
     method: AdnlSendMethodDetailed,
     query_id: QueryId,
+    destination: Option<(u64, u32)>,
     repeat: MessageRepeat,
     reply_ping: Arc<tokio::sync::Barrier>,
 }
@@ -3559,16 +3594,12 @@ impl AdnlNode {
         Ok(Some((adnl_addr, quic_addr)))
     }
 
-    /// The IP address of a peer if it is certain that packets reach the peer there. A peer names
-    /// its address itself, but it can use a channel only after it received our key for it. If the
-    /// address has changed, it is not known to which one the key went.
+    /// The IP address of a peer if it is certain that packets reach the peer there
     pub(crate) fn proven_ip_address(&self, peers: &AdnlPeers) -> Result<Option<u32>> {
         let known = self.peers(peers.local())?;
         let Some(peer) = known.map_of.get(peers.other()) else { return Ok(None) };
-        let address = &peer.val().address;
-        let is_proven = !address.has_moved.load(Ordering::Relaxed)
-            && known.channels_send.get(peers.other()).is_some();
-        Ok(is_proven.then_some(address.first_ip))
+        let has_channel = known.channels_send.get(peers.other()).is_some();
+        Ok(peer.val().address.proven_ip(has_channel))
     }
 
     /// Send query
@@ -4888,6 +4919,11 @@ impl AdnlNode {
             context.get_query_print_id(peers.other())
         );
         if let Some(removed) = self.queries.remove(&context.query_id) {
+            if let (Query::Received(_), Some(destination)) = (removed.val(), context.destination) {
+                if let Some(peer) = self.peers(peers.local())?.map_of.get(peers.other()) {
+                    peer.val().address.query_answered(destination)
+                }
+            }
             let reply = match removed.val() {
                 Query::Received(answer) => Some(match context.profile {
                     rtos_api::WireProfile::Legacy => deserialize_boxed(answer)?,
@@ -5264,7 +5300,13 @@ impl AdnlNode {
             "Send {}",
             Self::get_query_print_id(&query_id, peers.other(), &method)
         );
-        let sent = if self.can_send_loopback_message(peers) {
+        let is_loopback = self.can_send_loopback_message(peers);
+        let mut destination = None;
+        if !is_loopback {
+            let known = self.peers(peers.local())?;
+            destination = known.map_of.get(peers.other()).map(|p| p.val().address.destination());
+        }
+        let sent = if is_loopback {
             self.queue_send_loopback_packets
                 .send(LoopbackData::Message((msg.object, peers.clone())))
                 .map(|_| (None, MessageRepeat::Unapplicable))
@@ -5278,7 +5320,16 @@ impl AdnlNode {
         })?;
         self.queue_monitor_queries
             .push((timeout_ms.unwrap_or(Self::TIMEOUT_QUERY_MAX_MS), query_id));
-        let ret = QuerySendContext { channel, method, query_id, repeat, reply_ping: ping, profile };
+        let reply_ping = ping;
+        let ret = QuerySendContext {
+            channel,
+            method,
+            query_id,
+            destination,
+            repeat,
+            reply_ping,
+            profile,
+        };
         Ok(Arc::new(ret))
     }
 
