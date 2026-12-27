@@ -269,7 +269,7 @@ impl Talk {
                 channels,
                 date: peer.send_state.reinit_date(),
                 numbers: [&peer.send_state, &peer.recv_state].map(|s| s.normal_history.seqno()),
-                seen: peer.last_recv_sec.load(Ordering::Relaxed),
+                seen: peer.last_used_sec.load(Ordering::Relaxed),
             }
         })
     }
@@ -278,7 +278,7 @@ impl Talk {
     async fn quiet(&mut self) {
         tokio::time::sleep(Duration::from_millis(300)).await;
         while self.witnessed.try_recv().is_ok() {}
-        self.with_peer(|_, peer| peer.last_recv_sec.store(Self::NOT_SEEN, Ordering::Relaxed));
+        self.with_peer(|_, peer| peer.last_used_sec.store(Self::NOT_SEEN, Ordering::Relaxed));
     }
 
     /// The dates in a packet that the client itself would send now.

@@ -1152,8 +1152,9 @@ declare_counted!(
         // Created by a received packet, not added by this node; counted
         // against the inbound peer ceiling and evictable when idle.
         inbound: AtomicBool,
-        // Node-relative second of the last packet from this peer.
-        last_recv_sec: AtomicU32,
+        // Node-relative second when a packet of this peer last arrived, one was sent to it or
+        // its address was asked for.
+        last_used_sec: AtomicU32,
     }
 );
 
@@ -1589,7 +1590,7 @@ struct Peers {
     map_of: lockfree::map::Map<Arc<KeyId>, Peer>,
     /// Peers in `map_of` that received packets created.
     inbound: AtomicUsize,
-    /// Node-relative second of the last idle-peer eviction scan.
+    /// Node-relative second of the last scan for idle peers at the ceiling.
     eviction_scan_sec: AtomicU32,
 }
 
@@ -2548,6 +2549,7 @@ impl AdnlNode {
     const TIMEOUT_ADDRESS_SEC: i32 = 1000;
     const TIMEOUT_QUERY_MIN_MS: u64 = 500;
     const TIMEOUT_QUERY_MAX_MS: u64 = 5000;
+    const PERIOD_EVICTION_SEC: u32 = 10;
     const TIMEOUT_QUERY_STOP_MS: u64 = 1;
     const TIMEOUT_TRANSFER_SEC: u64 = 5;
 
@@ -2784,9 +2786,17 @@ impl AdnlNode {
         let node = self.clone();
         self.tasks.spawn_cancelable("monitor watchdog", async move {
             let mut check = 0;
+            let mut last_eviction = 0;
             loop {
                 if node.stop.is_stopped() {
                     break;
+                }
+                if node.elapsed_sec().saturating_sub(last_eviction) >= Self::PERIOD_EVICTION_SEC {
+                    last_eviction = node.elapsed_sec();
+                    let keep = node.admission.limits().max_idle_inbound_peers;
+                    for peers in node.peers.iter() {
+                        node.evict_idle_inbound_peers(peers.val(), peers.key(), keep);
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(Self::TIMEOUT_QUERY_STOP_MS)).await;
                 check += Self::TIMEOUT_QUERY_STOP_MS;
@@ -3159,11 +3169,11 @@ impl AdnlNode {
         self.add_peer_with_origin(local_key, peer_ip_address, peer_ip_address_quic, peer_key, false)
     }
 
-    /// Add a peer a received packet introduced. Such peers are bounded per
+    /// Add a peer that a received packet introduced. Such peers are bounded per
     /// local identity by `IngressLimits::max_inbound_peers`, as the reference
     /// node bounds its peer pairs. When the ceiling is reached, peers created
-    /// this way that have been idle for `inbound_peer_idle_sec` make room;
-    /// peers this node added itself are never evicted or refused.
+    /// this way that have been idle for `inbound_peer_idle_sec` make room.
+    /// Peers this node added itself are never evicted or refused.
     fn add_inbound_peer(
         &self,
         local_key: &Arc<KeyId>,
@@ -3174,13 +3184,9 @@ impl AdnlNode {
         self.add_peer_with_origin(local_key, peer_ip_address, peer_ip_address_quic, peer_key, true)
     }
 
-    /// Delete idle packet-created peers of one local identity, at most once
-    /// a second. Returns how many were deleted.
-    fn evict_idle_inbound_peers(
-        &self,
-        peers: &Arc<Peers>,
-        local_key: &Arc<KeyId>,
-    ) -> Result<usize> {
+    /// Make room at the ceiling: delete all idle packet-created peers of one
+    /// local identity, at most once a second.
+    fn make_room_for_inbound_peers(&self, peers: &Peers, local_key: &Arc<KeyId>) {
         let now = self.elapsed_sec();
         let last = peers.eviction_scan_sec.load(Ordering::Relaxed);
         if last == now && now != 0
@@ -3189,26 +3195,40 @@ impl AdnlNode {
                 .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
                 .is_err()
         {
-            return Ok(0);
+            return;
         }
-        let idle = self.admission.limits().inbound_peer_idle_sec;
-        let mut evicted = 0;
-        for peer in peers.map_of.iter() {
-            let state = peer.val();
-            if !state.inbound.load(Ordering::Relaxed)
-                || now.saturating_sub(state.last_recv_sec.load(Ordering::Relaxed)) < idle
-            {
-                continue;
-            }
-            let key = peer.key().clone();
-            if self.delete_peer_from_peers(peers, local_key, &key)? {
-                evicted += 1;
-            }
+        self.evict_idle_inbound_peers(peers, local_key, 0);
+    }
+
+    /// Delete idle packet-created peers of one local identity, those that are
+    /// idle for the longest time first, until `keep` idle ones are left.
+    fn evict_idle_inbound_peers(&self, peers: &Peers, local_key: &Arc<KeyId>, keep: usize) {
+        if peers.inbound.load(Ordering::Relaxed) <= keep {
+            return;
         }
+        let now = self.elapsed_sec();
+        let idle_sec = self.admission.limits().inbound_peer_idle_sec;
+        let is_idle = |peer: &Peer| {
+            peer.inbound.load(Ordering::Relaxed)
+                && now.saturating_sub(peer.last_used_sec.load(Ordering::Relaxed)) >= idle_sec
+        };
+        let mut idle: Vec<_> = peers
+            .map_of
+            .iter()
+            .filter(|peer| is_idle(peer.val()))
+            .map(|peer| (peer.val().last_used_sec.load(Ordering::Relaxed), peer.key().clone()))
+            .collect();
+        let excess = idle.len().saturating_sub(keep);
+        idle.sort_unstable_by_key(|(last_used, _)| *last_used);
+        // A peer may have been used, or added by this node itself, since it was found idle.
+        let evicted = idle
+            .iter()
+            .take(excess)
+            .filter(|(_, key)| self.delete_peer_if(peers, local_key, key, is_idle))
+            .count();
         if evicted > 0 {
-            log::info!(target: TARGET, "Evicted {evicted} idle inbound ADNL peers");
+            log::info!(target: TARGET, "Evicted {evicted} idle inbound ADNL peers of {local_key}");
         }
-        Ok(evicted)
     }
 
     fn add_peer_with_origin(
@@ -3228,7 +3248,7 @@ impl AdnlNode {
         let reserved = if inbound && peers.map_of.get(peer_key.id()).is_none() {
             let limit = self.admission.limits().max_inbound_peers;
             if !reserve_count(&peers.inbound, limit) {
-                self.evict_idle_inbound_peers(&peers, local_key)?;
+                self.make_room_for_inbound_peers(&peers, local_key);
                 if !reserve_count(&peers.inbound, limit) {
                     self.admission.refused_inbound_peers.fetch_add(1, Ordering::Relaxed);
                     fail!("Inbound ADNL peer limit of {limit} reached for {local_key}")
@@ -3285,7 +3305,7 @@ impl AdnlNode {
                                 None,
                             ),
                             inbound: AtomicBool::new(inbound),
-                            last_recv_sec: AtomicU32::new(self.elapsed_sec()),
+                            last_used_sec: AtomicU32::new(self.elapsed_sec()),
                             counter: self.allocated.peers.clone().into(),
                         };
                         #[cfg(feature = "telemetry")]
@@ -3369,7 +3389,7 @@ impl AdnlNode {
         if let Some(removed) = self.peers.remove(key) {
             let removed = removed.val();
             for peer in removed.map_of.iter() {
-                ret = self.delete_peer_from_peers(removed, key, peer.key())? || ret;
+                ret = self.delete_peer_if(removed, key, peer.key(), |_| true) || ret;
             }
         }
         ret = self.config.delete_key(key, tag)? || ret;
@@ -3381,7 +3401,7 @@ impl AdnlNode {
         let peers = self.peers.get(local_key).ok_or_else(|| {
             error!("Try to remove peer {} from unknown local key {}", peer_key, local_key)
         })?;
-        self.delete_peer_from_peers(peers.val(), local_key, peer_key)
+        Ok(self.delete_peer_if(peers.val(), local_key, peer_key, |_| true))
     }
 
     /// Number of seconds elapsed since node start
@@ -3519,6 +3539,7 @@ impl AdnlNode {
         let Some(peer) = peers.map_of.get(peer_key) else {
             return Ok(None);
         };
+        peer.val().last_used_sec.store(self.elapsed_sec(), Ordering::Relaxed);
         let (_, adnl_address) = peer.val().address.ip_version_address_adnl.get();
         if adnl_address == 0 {
             return Ok(None);
@@ -3784,7 +3805,7 @@ impl AdnlNode {
                     Some(peer.send_state.telemetry.clone()),
                 ),
                 inbound: AtomicBool::new(peer.inbound.load(Ordering::Relaxed)),
-                last_recv_sec: AtomicU32::new(peer.last_recv_sec.load(Ordering::Relaxed)),
+                last_used_sec: AtomicU32::new(peer.last_used_sec.load(Ordering::Relaxed)),
                 counter: self.allocated.peers.clone().into(),
             };
             #[cfg(feature = "telemetry")]
@@ -4097,7 +4118,7 @@ impl AdnlNode {
             // verified before anything kept about the peer changes.
             check_signature(packet, &peer.address.key, channel.is_none())?
         }
-        peer.last_recv_sec.store(self.elapsed_sec(), Ordering::Relaxed);
+        peer.last_used_sec.store(self.elapsed_sec(), Ordering::Relaxed);
         if let (Some(dst_reinit_date), Some(reinit_date)) = (dst_reinit_date, reinit_date) {
             let local_reinit_date = peer.recv_state.reinit_date();
             let cmp_dst = dst_reinit_date.cmp(&local_reinit_date);
@@ -4308,17 +4329,22 @@ impl AdnlNode {
 
     /// The channels go together with the peer. If the peer is added again, it gets a new key and
     /// counts its packets anew, so an old channel would be of no use to either side. The other
-    /// side learns that from a later start date, as after a reset.
-    fn delete_peer_from_peers(
+    /// side learns that from a later start date, as after a reset. The condition is checked under
+    /// the lock that is also held while a peer is added.
+    fn delete_peer_if(
         &self,
-        peers: &Arc<Peers>,
+        peers: &Peers,
         local_key: &Arc<KeyId>,
         peer_key: &Arc<KeyId>,
-    ) -> Result<bool> {
+        condition: impl FnOnce(&Peer) -> bool,
+    ) -> bool {
         let change = peers.change_channels();
-        let Some(peer) = peers.map_of.get(peer_key) else { return Ok(false) };
+        let Some(peer) = peers.map_of.get(peer_key) else { return false };
+        if !condition(peer.val()) {
+            return false;
+        }
         self.start_dates().remove(local_key, peer_key, peer.val().recv_state.reinit_date());
-        let Some(_removed) = peers.map_of.remove(peer_key) else { return Ok(false) };
+        let Some(_removed) = peers.map_of.remove(peer_key) else { return false };
         self.drop_channels(peers, peer_key);
         drop(change);
         if _removed.val().inbound.swap(false, Ordering::Relaxed) {
@@ -4334,7 +4360,7 @@ impl AdnlNode {
                 self.telemetry.printer.delete_metric(&item.metric().name())
             }
         }
-        Ok(true)
+        true
     }
 
     /// Send on this channel from now on, if it is the one that waits. A packet on
@@ -4992,6 +5018,7 @@ impl AdnlNode {
         }
 
         let peer = peer.val();
+        peer.last_used_sec.store(self.elapsed_sec(), Ordering::Relaxed);
         let src = self.key_by_id(src)?;
         let create_channel_msg = if channel.is_none() && peers.channels_wait.get(dst).is_none() {
             log::debug!(target: TARGET, "Create channel {} -> {}", src.id(), dst);

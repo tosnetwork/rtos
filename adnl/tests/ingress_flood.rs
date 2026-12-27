@@ -575,3 +575,36 @@ async fn many_inbound_peers_take_no_protected_memory() {
     assert!(receiver_reset.is_ok() && served_after_receiver_reset);
     assert!(sender_reset.is_ok() && served_after_sender_reset);
 }
+
+/// Idle peers are removed without a new one that needs their place, except a few.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_inbound_peers_go_without_new_ones() {
+    let _serial = SERIAL.lock().await;
+    let run = "idle_inbound_peers";
+    let limits = IngressLimits {
+        max_idle_inbound_peers: 10,
+        inbound_peer_idle_sec: 2,
+        ..IngressLimits::default()
+    };
+    let rig = Rig::new(47170, limits).await;
+    let mut attacker = Attacker::new(attacker_ip(60));
+    for _ in 0..40 {
+        attacker.key = Attacker::fresh_key();
+        attacker.seqno = 0;
+        attacker.send(&rig.receiver_key, rig.receiver_addr, Message::Adnl_Message_Nop);
+        pace().await;
+    }
+    let before = rig.settle().await;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while rig.receiver.ingress_stats().inbound_peers > 10 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let after = rig.receiver.ingress_stats();
+    evidence(run, "inbound_peers_after_idle", after.inbound_peers);
+    let served = rig.honest_delivery().await;
+    rig.stop().await;
+    assert_eq!(before.inbound_peers, 40);
+    assert_eq!(after.inbound_peers, 10);
+    assert_eq!(after.refused_inbound_peers, 0);
+    assert!(served, "the node's own peer is still there");
+}
