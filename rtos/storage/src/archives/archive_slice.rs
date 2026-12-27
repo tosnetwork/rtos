@@ -17,7 +17,7 @@ use crate::{
         archive_manager::{ArchiveManager, ImportEntry},
         block_index_db::{BlockIndexDb, LookupResult, RepackOffsets},
         get_mc_seq_no,
-        package::Package,
+        package::{check_package, Package, UnusablePackage},
         package_entry::PackageEntry,
         package_entry_id::{GetFileName, PackageEntryId},
         package_entry_meta_db::{PackageEntryInfo, PackageEntryMeta, PackageEntryMetaDb},
@@ -397,7 +397,7 @@ impl ArchiveSlice {
                 {
                     Ok(_) => (),
                     Err(e) => {
-                        if e.is::<ArchiveContextError>() {
+                        if e.is::<ArchiveContextError>() || e.is::<UnusablePackage>() {
                             return Err(e);
                         }
                         fail!("Can't read archive {archive_id} slice #{i}: {e}. Stopped reading")
@@ -1357,6 +1357,12 @@ impl ArchiveSlice {
                         gate();
                     }
                 }
+                let unusable = |reason: anyhow::Error| {
+                    if reason.is::<ArchiveContextError>() {
+                        return reason;
+                    }
+                    UnusablePackage { path: path.clone(), committed: size, reason }.into()
+                };
                 if matches!(mode, PackageOpenMode::PreserveExisting) {
                     return Package::open_existing_exact(
                         self.view.clone(),
@@ -1365,9 +1371,11 @@ impl ArchiveSlice {
                         self.finalized,
                         size,
                     )
-                    .await;
+                    .await
+                    .map_err(unusable);
                 }
-                let package = match Package::open(
+                check_package(&path, size, !self.finalized).await?;
+                let package = Package::open(
                     self.view.clone(),
                     &operation,
                     path.clone(),
@@ -1375,24 +1383,17 @@ impl ArchiveSlice {
                     true,
                 )
                 .await
-                {
-                    Ok(p) => p,
-                    Err(e) if e.is::<ArchiveContextError>() => return Err(e),
-                    Err(e) => match tokio::fs::remove_file(path.as_path()).await {
-                        Ok(_) => fail!(
-                            "Failed to open or create archive {}: {e}. \
-                            Archive file was cleaned up",
-                            path.display()
-                        ),
-                        Err(e2) => fail!(
-                            "Failed to open or create archive {}: {e}. \
-                            Error cleaning archive file: {e2}",
-                            path.display()
-                        ),
-                    },
-                };
+                .map_err(|e| {
+                    let missing = e
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                    if missing {
+                        return error!("Failed to open archive {}: {e}", path.display());
+                    }
+                    unusable(e)
+                })?;
                 if !self.finalized && (version >= DEFAULT_PKG_VERSION) {
-                    package.truncate_in(&operation, size).await?;
+                    package.truncate_in(&operation, size).await.map_err(unusable)?;
                 }
                 Ok(package)
             };

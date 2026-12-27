@@ -129,6 +129,85 @@ fn read_header_sync(reader: &mut impl std::io::Read) -> Result<()> {
     Ok(())
 }
 
+/// A package file that cannot be used as it is. Nothing deletes or replaces
+/// the file for this reason, so every open fails until it is dealt with.
+#[derive(Debug)]
+pub(super) struct UnusablePackage {
+    pub path: PathBuf,
+    pub committed: u64,
+    pub reason: anyhow::Error,
+}
+impl UnusablePackage {
+    /// The system could not give access to the file. That says nothing about
+    /// its content, unlike a file that is not there or ends too early.
+    fn is_access_error(&self) -> bool {
+        use std::io::ErrorKind::{NotFound, UnexpectedEof};
+        self.reason
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| !matches!(e.kind(), NotFound | UnexpectedEof))
+    }
+}
+impl std::fmt::Display for UnusablePackage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { path, committed, reason } = self;
+        write!(
+            f,
+            "Cannot use archive package {}, which has {committed} committed bytes: {reason}. ",
+            path.display()
+        )?;
+        if self.is_access_error() {
+            return f.write_str(
+                "The file could not be accessed. This does not show that it is damaged, and \
+                no committed data was removed. Fix the cause, such as the limit of open files, \
+                the permissions or the disk, and start again",
+            );
+        }
+        f.write_str("The file was not changed. ")?;
+        if *committed == 0 {
+            return f.write_str("The index names no data in it: move it away and start again");
+        }
+        write!(
+            f,
+            "Put back an intact copy of this node's own file, of at least {} bytes (the file \
+            of another node has other offsets), or restore the whole database: the node cannot \
+            download blocks into it before the archive opens",
+            committed.saturating_add(PKG_HEADER_SIZE as u64)
+        )
+    }
+}
+impl std::error::Error for UnusablePackage {}
+
+/// Checks a package before anything may change it, with the access that its
+/// use needs. `committed` is the size that the index has for it. A file that is
+/// missing, or that has nothing committed and no header yet, is not refused.
+/// A shorter file is: an append is synced before the index has its size, and
+/// opening the file would fill the missing part with zeros.
+pub(super) async fn check_package(path: &Path, committed: u64, writable: bool) -> Result<()> {
+    let file_path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let opened = std::fs::OpenOptions::new().read(true).write(writable).open(&file_path);
+        let mut file = match opened {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let size = file.metadata()?.len();
+        if size < PKG_HEADER_SIZE as u64 && committed == 0 {
+            return Ok(());
+        }
+        let needed = committed
+            .checked_add(PKG_HEADER_SIZE as u64)
+            .ok_or_else(|| error!("Committed package size overflow"))?;
+        if size < needed {
+            fail!("Package file is too short: it has {size} bytes, not {needed}");
+        }
+        read_header_sync(&mut file)
+    })
+    .await
+    .map_err(|e| error!("Package check task failed: {e}"))?
+    .map_err(|reason| UnusablePackage { path: path.to_path_buf(), committed, reason }.into())
+}
+
 impl Package {
     fn ensure_active(&self) -> Result<()> {
         if self.state.retired.load(Ordering::Acquire) {
@@ -268,7 +347,12 @@ impl Package {
                 .write(!read_only)
                 .open(&native_path)
                 .map_err(|error| {
-                    error!("Existing package open failed for {}: {error}", native_path.display())
+                    let message = format!(
+                        "Existing package open failed for {}: {error}",
+                        native_path.display()
+                    );
+                    // The cause stays available to the caller.
+                    anyhow::Error::new(error).context(message)
                 })?;
             let size = file.metadata()?.len();
             if expected.is_some_and(|expected| expected != size) || size < PKG_HEADER_SIZE as u64 {

@@ -271,11 +271,13 @@ async fn test_import_package_entries_refreshes_existing_size() -> Result<()> {
     let entry = PackageEntryInfo { seqno: archive_id, shard: shard.clone() };
 
     // import_package_entries() expects the .pack file to already be on disk (placed by
-    // import_package() before the call). Create a dummy one (header-sized is enough —
-    // read-only open only checks the file length).
+    // import_package() before the call). Create a dummy one (its header and
+    // its length are checked).
     let pack_dir = slice.db_root_path().join(ARCHIVE_PATH);
     std::fs::create_dir_all(&pack_dir)?;
-    std::fs::write(pack_dir.join("archive.00000.pack"), vec![0u8; 64])?;
+    let mut dummy = vec![0u8; 1004];
+    dummy[..4].copy_from_slice(&crate::archives::package::PKG_HEADER_MAGIC.to_le_bytes());
+    std::fs::write(pack_dir.join("archive.00000.pack"), dummy)?;
 
     // First import creates the package with size1.
     let size1 = 1000u64;
