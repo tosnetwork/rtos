@@ -515,6 +515,7 @@ async fn mc_live_repair_missing_artifacts_without_peer_defers_without_custody() 
             0,
             "cold receiver must have no supplied peer routes"
         );
+        pair.receiver.db().test_reset_read_refusal_effects();
         let failure = tokio::time::timeout(
             Duration::from_secs(40),
             repair_mc_final(pair.receiver.clone(), expected),
@@ -522,6 +523,11 @@ async fn mc_live_repair_missing_artifacts_without_peer_defers_without_custody() 
         .await
         .expect("owned read deadline must terminate");
         assert!(failure.is_err(), "no peer cannot yield a custody receipt");
+        assert_eq!(
+            pair.receiver.db().test_read_refusal_effects(),
+            [1, 0],
+            "the repair must try to fetch the block, and store nothing"
+        );
         let body = root
             .join("archive/unapplied")
             .join(PackageEntryId::Block(pair.master.id()).filename_short());
