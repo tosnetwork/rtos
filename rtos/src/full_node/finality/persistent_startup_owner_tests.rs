@@ -303,3 +303,54 @@ async fn cli_truncation_interrupted_before_deletion_is_finished_on_restart() {
     close(engine).await;
     run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
+
+/// With an older archive slice closed a truncation is refused before a cursor
+/// moves. With the slice repaired the same request is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn truncation_with_a_closed_slice_moves_no_cursor() {
+    let Fixture { dir, engine, parent, target, .. } = fixture(false).await;
+    archive_block_of_a_newer_slice(&engine).await;
+    let root = PathBuf::from(engine.db_root_dir().unwrap());
+    close(engine).await;
+    let row = first_row_of_the_first_slice(&root, None);
+
+    let engine = open_engine(dir.path()).await;
+    let run = std::panic::AssertUnwindSafe(async {
+        let cursors = || {
+            (
+                engine.load_last_applied_mc_block_id().unwrap(),
+                engine.load_shard_client_mc_block_id().unwrap(),
+                engine.load_pss_keeper_mc_block_id().unwrap(),
+                engine.load_last_rotation_block_id().unwrap(),
+                engine.load_archives_gc_mc_block_id().unwrap(),
+            )
+        };
+        // The first request finds that the head is ahead of this cursor.
+        engine.save_last_applied_mc_block_id(parent.id()).unwrap();
+        let before = cursors();
+        for error in [
+            engine.truncate_database_to_top(parent.id().seq_no()).await.unwrap_err(),
+            engine.truncate_database(target.id().seq_no()).await.unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("Archive slice 0 is in the index"), "{error:#}");
+            assert_eq!(cursors(), before);
+            assert!(engine.load_block_handle(target.id()).unwrap().is_some());
+        }
+    })
+    .catch_unwind()
+    .await;
+    close(engine).await;
+    run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+
+    first_row_of_the_first_slice(&root, Some(&row));
+    let engine = open_engine(dir.path()).await;
+    let run = std::panic::AssertUnwindSafe(async {
+        engine.truncate_database_to_top(parent.id().seq_no()).await.unwrap();
+        assert_eq!(engine.load_last_applied_mc_block_id().unwrap().as_deref(), Some(parent.id()));
+        assert!(engine.load_block_handle(target.id()).unwrap().is_none());
+    })
+    .catch_unwind()
+    .await;
+    close(engine).await;
+    run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}

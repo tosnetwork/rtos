@@ -123,6 +123,35 @@ pub struct ArchiveSlice {
     allocated: Arc<StorageAlloc>,
 }
 
+/// Whether the tables of a slice describe any block. Those of a creation that
+/// did not finish do not.
+pub(super) fn tables_hold_data(
+    db: &RocksDb,
+    package_type: PackageType,
+    archive_id: u32,
+) -> Result<bool> {
+    let [entries, offsets, _, block_index] = slice_tables(package_type, archive_id);
+    for table in [entries.as_str(), offsets.as_str(), block_index.as_str()] {
+        let Some(cf) = db.db().cf_handle(table) else { continue };
+        for row in db.db().iterator_cf(&cf, rocksdb::IteratorMode::Start) {
+            let (_, value) = row?;
+            if table != entries
+                || serde_cbor::from_slice::<PackageEntryMeta>(&value)?.entry_size() > 0
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn ensure_no_data(db: &RocksDb, package_type: PackageType, archive_id: u32) -> Result<()> {
+    if tables_hold_data(db, package_type, archive_id)? {
+        fail!("Cannot create archive slice {archive_id}: its tables still hold data");
+    }
+    Ok(())
+}
+
 impl ArchiveSlice {
     pub async fn new_empty(
         binding: ArchiveProvider,
@@ -142,6 +171,7 @@ impl ArchiveSlice {
             archive_id,
             matches!(package_type, PackageType::KeyBlocks),
         )?;
+        ensure_no_data(&db, package_type, archive_id)?;
         let mut ret = Self::create(
             operation.view(),
             db,
@@ -225,6 +255,7 @@ impl ArchiveSlice {
             archive_id,
             matches!(package_type, PackageType::KeyBlocks),
         )?;
+        ensure_no_data(&db, package_type, archive_id)?;
         let mut ret = Self::create(
             operation.view(),
             db,
@@ -309,6 +340,11 @@ impl ArchiveSlice {
         Ok(())
     }
 
+    /// Makes what the tables of the slice hold durable.
+    pub fn sync_index(&self) -> Result<()> {
+        self.package_status_db.sync_wal()
+    }
+
     pub fn db_root_path(&self) -> &Path {
         self.db_root_path.as_path()
     }
@@ -325,9 +361,40 @@ impl ArchiveSlice {
         #[cfg(feature = "telemetry")] telemetry: Arc<StorageTelemetry>,
         allocated: Arc<StorageAlloc>,
     ) -> Result<Self> {
+        // A failed context is refused before the wait for the lock.
+        let _admission = parent.inherit(&binding)?;
+        let _startup = protection.deletion().await;
+        Self::open_existing(
+            &protection,
+            binding,
+            parent,
+            db_root_path,
+            archive_id,
+            package_type,
+            finalized,
+            #[cfg(feature = "telemetry")]
+            telemetry,
+            allocated,
+        )
+        .await
+    }
+
+    /// Opens a slice from its tables. The caller holds a lock of the repair
+    /// protection that keeps its ranges as they are.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn open_existing(
+        protection: &crate::repair_protection::RepairProtection,
+        binding: ArchiveProvider,
+        parent: &ArchiveOperation,
+        db_root_path: Arc<PathBuf>,
+        archive_id: u32,
+        package_type: PackageType,
+        finalized: bool,
+        #[cfg(feature = "telemetry")] telemetry: Arc<StorageTelemetry>,
+        allocated: Arc<StorageAlloc>,
+    ) -> Result<Self> {
         let operation = parent.inherit(&binding)?;
         let db = binding.db().clone();
-        let _startup = protection.deletion().await;
         super::recovery_guard::ensure_slice_clear(
             db.db(),
             &db_root_path,
@@ -384,6 +451,14 @@ impl ArchiveSlice {
                 let meta = ret.entry_db.get_value(&i.into())?;
                 log::debug!(target: TARGET, "Read slice #{i} metadata: {meta:?}");
                 let entry = if let Some(entry) = &mut entry_info {
+                    // Without the split depth the packages would be matched to
+                    // the wrong files, and these would be cut.
+                    if meta.get_info()?.is_some() {
+                        fail!(
+                            "Slice #{i} names its package, but the status has no {}",
+                            PackageStatusKey::ShardSplitDepth.as_ref()
+                        )
+                    }
                     entry.seqno = archive_id + i * ret.slice_size;
                     entry.clone()
                 } else if let Some(entry) = meta.get_info()? {
@@ -1374,24 +1449,23 @@ impl ArchiveSlice {
                     .await
                     .map_err(unusable);
                 }
-                check_package(&path, size, !self.finalized).await?;
+                let exists = check_package(&path, size, !self.finalized).await?;
                 let package = Package::open(
                     self.view.clone(),
                     &operation,
                     path.clone(),
-                    self.finalized,
+                    self.finalized && exists,
                     true,
                 )
                 .await
-                .map_err(|e| {
-                    let missing = e
-                        .downcast_ref::<std::io::Error>()
-                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-                    if missing {
-                        return error!("Failed to open archive {}: {e}", path.display());
-                    }
-                    unusable(e)
-                })?;
+                .map_err(unusable)?;
+                if !exists || (size == 0 && !self.finalized) {
+                    // The file and its name must last before the index names
+                    // data in it, or a power loss could make it look lost. A
+                    // file without data can be from a creation that was cut off
+                    // before this.
+                    package.sync_durable_in(&operation, None).await.map_err(unusable)?;
+                }
                 if !self.finalized && (version >= DEFAULT_PKG_VERSION) {
                     package.truncate_in(&operation, size).await.map_err(unusable)?;
                 }

@@ -17,11 +17,11 @@ use super::{
 use crate::StorageTelemetry;
 use crate::{
     archives::{
-        archive_slice::ArchiveSlice,
+        archive_slice::{tables_hold_data, ArchiveSlice},
         db_provider::ArchiveDbProvider,
-        file_maps::{BlockRanges, FileDescription, FileMaps},
+        file_maps::{BlockRanges, FileDescription, FileMap, FileMaps},
         get_mc_seq_no,
-        package::PKG_HEADER_SIZE,
+        package::{sync_directory_and_parents, PKG_HEADER_SIZE},
         package_entry::PackageEntry,
         package_entry_id::{parse_short_filename, GetFileName, PackageEntryId},
         package_id::{PackageId, PackageType},
@@ -103,11 +103,17 @@ fn place_imported_package(
         std::fs::create_dir_all(parent).map_err(|e| failed("create the directory of", e))?;
     }
     let mut file = std::fs::File::open(source).map_err(|e| failed("open", e))?;
+    // The archive takes no symlink, so one may be copied but not moved.
+    let kind = if move_file { std::fs::symlink_metadata(source)? } else { file.metadata()? };
+    if !kind.is_file() {
+        fail!("Package {} is not a regular file", source.display());
+    }
     let length = file.metadata()?.len();
     let size = length
         .checked_sub(PKG_HEADER_SIZE as u64)
         .ok_or_else(|| error!("Package file {} is too short ({length} bytes)", source.display()))?;
-    let moved = move_file && {
+    // A file that cannot get the mode of a new package is copied.
+    let moved = move_file && set_new_file_mode(source, temporary)? && {
         file.sync_all().map_err(|e| failed("sync", e))?;
         match std::fs::rename(source, target) {
             Ok(()) => true,
@@ -126,8 +132,8 @@ fn place_imported_package(
             fail!("Failed to copy {} to {}: {e}", source.display(), target.display());
         }
     }
-    for directory in target.ancestors().skip(1).filter(|path| !path.as_os_str().is_empty()) {
-        std::fs::File::open(directory)?.sync_all()?;
+    if let Some(directory) = target.parent() {
+        sync_directory_and_parents(directory)?;
     }
     if move_file && !moved {
         if let Err(e) = std::fs::remove_file(source) {
@@ -145,6 +151,17 @@ fn copy_and_sync(source: &mut std::fs::File, path: &Path, length: u64) -> Result
     }
     file.sync_all()?;
     Ok(())
+}
+
+/// Gives `path` the mode that a new file gets, for which `probe` is created for
+/// a moment. Returns false if the mode cannot be changed.
+fn set_new_file_mode(path: &Path, probe: &Path) -> Result<bool> {
+    remove_if_exists(probe)?;
+    let created = std::fs::OpenOptions::new().write(true).create_new(true).open(probe)?;
+    let mode = created.metadata()?.permissions();
+    remove_if_exists(probe)?;
+    Ok(std::fs::metadata(path)?.permissions() == mode
+        || std::fs::set_permissions(path, mode).is_ok())
 }
 
 fn remove_if_exists(path: &Path) -> Result<()> {
@@ -565,6 +582,8 @@ impl ArchiveManager {
             let package_id = if handle.is_key_block()? {
                 PackageId::for_key_block(get_mc_seq_no(handle) / KEY_ARCHIVE_PACKAGE_SIZE)
             } else {
+                // If the slice of the block is closed, another one is found.
+                // It does not have the entry, so that is missing as well.
                 let found = current.file_maps.files().get_closest_id(get_mc_seq_no(handle)).await;
                 let _checked = current.view.inherit(&operation)?;
                 let id = found.ok_or_else(|| {
@@ -793,6 +812,11 @@ impl ArchiveManager {
 
     pub async fn get_archive_id(&self, mc_seq_no: u32, shard: &ShardIdent) -> Option<u64> {
         let current = self.snapshot();
+        if let Err(e) = current.file_maps.files().ensure_open(mc_seq_no).await {
+            // Neither another slice nor the key archive has the blocks.
+            log::warn!(target: TARGET, "No archive for {mc_seq_no}: {e}");
+            return None;
+        }
         if let Some(id) = current.file_maps.files().get_closest_archive_id(mc_seq_no, shard).await {
             Some(id)
         } else if shard.is_masterchain() {
@@ -815,6 +839,8 @@ impl ArchiveManager {
             u64::from(limit),
             super::bounded_read::ARCHIVE_RANGE_MAX_BYTES,
         )?;
+        let slice = archive_id as u32;
+        current.file_maps.files().ensure_readable(slice, slice)?;
         let fd = match self
             .get_file_desc_in(&operation, &PackageId::for_block(archive_id as u32))
             .await?
@@ -958,7 +984,7 @@ impl ArchiveManager {
                 || format!("get_package_id_force mc={mc_seq_no} key_arch={key_archive}"),
                 30
             );
-            self.get_package_id_force(mc_seq_no, key_archive, is_key).await
+            self.get_package_id_force(mc_seq_no, key_archive, is_key).await?
         };
         log::debug!(
             target: TARGET,
@@ -1088,6 +1114,9 @@ impl ArchiveManager {
         )?;
         let dir = slice_root_path.join(id.path());
         tokio::fs::create_dir_all(&dir).await?;
+        if let Some(slice) = self.open_unindexed_slice(&resolved, id, false).await? {
+            return self.register_slice(file_map, id, slice).await;
+        }
         let archive_slice = ArchiveSlice::new_empty(
             resolved.provider.clone(),
             &resolved.operation,
@@ -1100,12 +1129,58 @@ impl ArchiveManager {
             self.allocated.clone(),
         )
         .await?;
-        let fd = Arc::new(FileDescription::with_data(
-            id.clone(),
-            archive_slice,
-            false,
-            lockfree::map::Map::new(),
-        ));
+        self.register_slice(file_map, id, archive_slice).await
+    }
+
+    /// The tables of a slice can be in another database than its index entry, so
+    /// a power loss may take the entry alone. The slice is then used as it is,
+    /// under the same checks as at a start: its tables describe its packages.
+    async fn open_unindexed_slice(
+        &self,
+        resolved: &super::db_provider::ResolvedArchive,
+        id: &PackageId,
+        finalized: bool,
+    ) -> Result<Option<ArchiveSlice>> {
+        if !tables_hold_data(resolved.provider.db(), id.package_type(), id.id())? {
+            return Ok(None);
+        }
+        log::warn!(
+            target: TARGET,
+            "Archive slice {} has data but no index entry. It is put back into the index",
+            id.id()
+        );
+        ArchiveSlice::open_existing(
+            self.db.repair_protection(),
+            resolved.provider.clone(),
+            &resolved.operation,
+            resolved.root_path.clone(),
+            id.id(),
+            id.package_type(),
+            finalized,
+            #[cfg(feature = "telemetry")]
+            self.telemetry.clone(),
+            self.allocated.clone(),
+        )
+        .await
+        .map(Some)
+        .map_err(|e| {
+            let message = format!("Archive slice {} has data but no index entry: {e}", id.id());
+            e.context(message)
+        })
+    }
+
+    /// Puts a slice into the index. What its tables hold is made durable first
+    /// and the entry before any data, because they can be in two databases: an
+    /// entry without tables, or data without an entry, would block the slice.
+    async fn register_slice(
+        &self,
+        file_map: &FileMap,
+        id: &PackageId,
+        slice: ArchiveSlice,
+    ) -> Result<Arc<FileDescription>> {
+        slice.sync_index()?;
+        let ranges = slice.rebuild_block_ranges()?;
+        let fd = Arc::new(FileDescription::with_data(id.clone(), slice, false, ranges));
         file_map
             .put(
                 id.id(),
@@ -1121,8 +1196,11 @@ impl ArchiveManager {
     async fn get_package_id(&self, mc_seq_no: u32, is_key: bool) -> Result<PackageId> {
         let current = self.snapshot();
         if is_key {
-            Ok(PackageId::for_key_block(mc_seq_no / KEY_ARCHIVE_PACKAGE_SIZE))
+            let id = mc_seq_no / KEY_ARCHIVE_PACKAGE_SIZE;
+            current.file_maps.key_files().ensure_readable(id, id)?;
+            Ok(PackageId::for_key_block(id))
         } else {
+            current.file_maps.files().ensure_open(mc_seq_no).await?;
             let package_id = current
                 .file_maps
                 .files()
@@ -1138,25 +1216,25 @@ impl ArchiveManager {
         mc_seq_no: u32,
         key_archive: bool,
         is_key: bool,
-    ) -> PackageId {
+    ) -> Result<PackageId> {
         let current = self.snapshot();
-        if is_key {
-            if key_archive {
-                PackageId::for_key_block(mc_seq_no / KEY_ARCHIVE_PACKAGE_SIZE)
-            } else {
-                PackageId::for_block(mc_seq_no)
-            }
-        } else {
-            let mut package_id = mc_seq_no - (mc_seq_no % ARCHIVE_SLICE_SIZE);
-            if let Some(found_package_id) =
-                current.file_maps.files().get_closest_id(mc_seq_no).await
-            {
+        if is_key && key_archive {
+            let id = mc_seq_no / KEY_ARCHIVE_PACKAGE_SIZE;
+            current.file_maps.key_files().ensure_readable(id, id)?;
+            return Ok(PackageId::for_key_block(id));
+        }
+        let files = current.file_maps.files();
+        let mut package_id = mc_seq_no;
+        if !is_key {
+            package_id -= mc_seq_no % ARCHIVE_SLICE_SIZE;
+            if let Some(found_package_id) = files.get_closest_id(mc_seq_no).await {
                 if package_id < found_package_id {
                     package_id = found_package_id;
                 }
             }
-            PackageId::for_block(package_id)
         }
+        files.ensure_readable(package_id, mc_seq_no)?;
+        Ok(PackageId::for_block(package_id))
     }
 
     /// Register the authenticated group's slice before its MC and shard packages
@@ -1174,7 +1252,7 @@ impl ArchiveManager {
         if self.db.repair_protection().archive_range(0, None) {
             fail!("Archive regrouping conflicts with repair custody");
         }
-        let slice_id = self.get_package_id_force(archive_id, false, starts_with_key_block).await;
+        let slice_id = self.get_package_id_force(archive_id, false, starts_with_key_block).await?;
         self.get_or_create_import_desc(&slice_id, ShardIdent::masterchain().prefix_len()).await?;
         Ok(())
     }
@@ -1194,7 +1272,7 @@ impl ArchiveManager {
         if self.db.repair_protection().archive_range(0, None) {
             fail!("Archive package replacement conflicts with persistent repair custody");
         }
-        let slice_id = self.get_package_id_force(archive_id, false, contains_key_block).await;
+        let slice_id = self.get_package_id_force(archive_id, false, contains_key_block).await?;
         let fd = self.get_or_create_import_desc(&slice_id, shard.prefix_len()).await?;
 
         let pkg_id = PackageId::for_block(archive_id);
@@ -1228,8 +1306,10 @@ impl ArchiveManager {
         if ranges_updated {
             file_map.update(fd.id().id(), &fd).await?;
         }
-
-        Ok(())
+        // A moved source is gone, so the index must last like the file. The
+        // slice may be in the database of an epoch.
+        fd.archive_slice().sync_index()?;
+        self.db.sync_wal()
     }
 
     async fn get_or_create_import_desc(
@@ -1279,6 +1359,10 @@ impl ArchiveManager {
         )?;
         let dir = slice_root_path.join(id.path());
         tokio::fs::create_dir_all(&dir).await?;
+        // Finalized like a new one, so no imported package is cut.
+        if let Some(slice) = self.open_unindexed_slice(&resolved, id, true).await? {
+            return self.register_slice(file_map, id, slice).await;
+        }
         let archive_slice = ArchiveSlice::new_for_import(
             resolved.provider.clone(),
             &resolved.operation,
@@ -1291,22 +1375,22 @@ impl ArchiveManager {
             self.allocated.clone(),
         )
         .await?;
-        let fd = Arc::new(FileDescription::with_data(
-            id.clone(),
-            archive_slice,
-            false,
-            lockfree::map::Map::new(),
-        ));
-        file_map
-            .put(
-                id.id(),
-                Arc::clone(&fd),
-                #[cfg(feature = "telemetry")]
-                &self.telemetry,
-                &self.allocated,
-            )
-            .await?;
-        Ok(fd)
+        self.register_slice(file_map, id, archive_slice).await
+    }
+
+    /// A truncation rewrites the archive and needs every file of it. So it is
+    /// refused, before anything changes, while a slice is closed.
+    pub fn check_truncation(&self) -> Result<()> {
+        let current = self.snapshot();
+        for files in [current.file_maps.files(), current.file_maps.key_files()] {
+            files.ensure_all_open().map_err(|e| {
+                error!(
+                    "Cannot truncate the archive: {e}. The log of the start names the cause. If \
+                    rows of its tables are lost, restore the whole database"
+                )
+            })?;
+        }
+        Ok(())
     }
 
     pub async fn trunc(&self, selection: Arc<TruncationSelection>) -> Result<()> {
@@ -1318,6 +1402,7 @@ impl ArchiveManager {
         #[cfg(target_os = "linux")]
         {
             let _serial = self.recovery_mutex.lock().await;
+            self.check_truncation()?;
             let current = self.snapshot();
             let protection = self.db.repair_protection().clone();
             {
@@ -1393,7 +1478,7 @@ impl ArchiveManager {
         seqno: u32,
     ) -> Result<Option<(BlockIdExt, Vec<u8>)>> {
         if let Some(fd) =
-            self.lookup_file_descr_by(prefix, &mut |br| br.compare_seqno(&seqno)).await
+            self.lookup_file_descr_by(prefix, &mut |br| br.compare_seqno(&seqno)).await?
         {
             return fd.archive_slice().lookup_block_by_seqno(prefix, seqno).await;
         }
@@ -1405,7 +1490,7 @@ impl ArchiveManager {
         prefix: &AccountIdPrefixFull,
         lt: u64,
     ) -> Result<Option<(BlockIdExt, Vec<u8>)>> {
-        if let Some(fd) = self.lookup_file_descr_by(prefix, &mut |br| br.compare_lt(&lt)).await {
+        if let Some(fd) = self.lookup_file_descr_by(prefix, &mut |br| br.compare_lt(&lt)).await? {
             return fd.archive_slice().lookup_block_by_lt(prefix, lt).await;
         }
         Ok(None)
@@ -1418,7 +1503,7 @@ impl ArchiveManager {
         f: Box<dyn FnMut(BlockIdExt, Vec<u8>) -> Result<bool> + Send + 'a>,
     ) -> Result<()> {
         if let Some(fd) =
-            self.lookup_file_descr_by(prefix, &mut |br| br.compare_utime(&utime)).await
+            self.lookup_file_descr_by(prefix, &mut |br| br.compare_utime(&utime)).await?
         {
             return fd.archive_slice().lookup_blocks_by_utime(prefix, utime, f).await;
         }
@@ -1445,7 +1530,7 @@ impl ArchiveManager {
         seqno: u32,
     ) -> Result<Option<(BlockIdExt, Vec<u8>)>> {
         if let Some(fd) =
-            self.lookup_file_descr_by(prefix, &mut |br| br.compare_seqno(&seqno)).await
+            self.lookup_file_descr_by(prefix, &mut |br| br.compare_seqno(&seqno)).await?
         {
             return fd.archive_slice().lookup_proof_by_seqno(prefix, seqno).await;
         }
@@ -1456,7 +1541,7 @@ impl ArchiveManager {
         &self,
         prefix: &AccountIdPrefixFull,
         compare: &mut F,
-    ) -> Option<Arc<FileDescription>>
+    ) -> Result<Option<Arc<FileDescription>>>
     where
         F: FnMut(&BlockRanges) -> std::cmp::Ordering + Send,
     {
@@ -1464,8 +1549,7 @@ impl ArchiveManager {
         current
             .file_maps
             .files()
-            .get_closest_by(|entry| {
-                let blocks_ranges = entry.value().blocks_ranges();
+            .get_closest_by(|blocks_ranges| {
                 let mut result = std::cmp::Ordering::Less;
                 if prefix.workchain_id == MASTERCHAIN_ID {
                     if let Some(g) = blocks_ranges.get(&ShardIdent::masterchain()) {

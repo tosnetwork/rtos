@@ -9,6 +9,7 @@
  */
 use super::{
     context::{ArchiveOperation, ArchiveProvider, ArchiveView},
+    package::sync_directory_and_parents,
     recovery_participant::{Anchor, Identity, Provider},
 };
 use crate::{
@@ -43,9 +44,18 @@ pub(crate) async fn write_epoch_meta(epoch_path: &Path, meta: &EpochMeta) -> Res
     let meta_path = epoch_path.join(EPOCH_META_FILENAME);
     let data = serde_json::to_string_pretty(meta)
         .map_err(|e| error!("Cannot serialize epoch meta: {}", e))?;
-    tokio::fs::write(&meta_path, data.as_bytes())
-        .await
-        .map_err(|e| error!("Cannot write {}: {}", meta_path.display(), e))
+    // In one step, because a start refuses an epoch whose file is cut off.
+    let temporary = epoch_path.join("epoch_meta.tmp");
+    let path = meta_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut file = std::fs::File::create(&temporary)?;
+        std::io::Write::write_all(&mut file, data.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, &path)
+    })
+    .await
+    .map_err(|e| error!("Epoch meta task failed: {e}"))?
+    .map_err(|e| error!("Cannot write {}: {}", meta_path.display(), e))
 }
 
 /// Configuration for a single existing epoch directory
@@ -347,6 +357,9 @@ impl EpochRouter {
         write_epoch_meta(&epoch_dir, &meta).await?;
 
         let db = RocksDb::new(&epoch_dir, "archive_db", None, AccessType::ReadWrite)?;
+        // The index of the main database will name slices of this epoch, and a
+        // start refuses an entry whose epoch is not there.
+        sync_directory_and_parents(&epoch_dir)?;
         let recovery = Provider::epoch(
             &epoch_dir,
             &self.new_epochs_path,

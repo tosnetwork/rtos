@@ -66,6 +66,28 @@ impl std::fmt::Display for ArchiveArtifactMissing {
 }
 impl std::error::Error for ArchiveArtifactMissing {}
 
+/// The block belongs to an archive slice that is in the index but could not be
+/// read at the start. Another slice that is found in its place does not have
+/// the block.
+#[derive(Debug)]
+pub struct ArchiveSliceClosed(u32);
+impl ArchiveSliceClosed {
+    pub(super) fn new(slice: u32) -> Self {
+        Self(slice)
+    }
+}
+impl std::fmt::Display for ArchiveSliceClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Archive slice {} is in the index but could not be read at the start. Its blocks \
+            are not available, and nothing is archived in its range, until it is repaired",
+            self.0
+        )
+    }
+}
+impl std::error::Error for ArchiveSliceClosed {}
+
 pub fn check_length(resource: &'static str, requested: u64, limit: usize) -> Result<usize> {
     if requested > limit as u64 {
         return Err(ArchiveReadLimitExceeded { resource, requested, limit }.into());

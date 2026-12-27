@@ -1833,3 +1833,145 @@ async fn failed_construction_releases_node_db_before_returning() -> Result<()> {
     db.stop_storage().await?;
     Ok(())
 }
+
+/// A database with archived masterchain blocks in two archive slices.
+struct ArchivedBlocks {
+    dir: tempfile::TempDir,
+    ids: Vec<BlockIdExt>,
+}
+impl ArchivedBlocks {
+    async fn new(seqnos: &[u32]) -> Result<Self> {
+        let ids = seqnos.iter().map(|s| gen_block_id_ext(ShardIdent::masterchain(), *s));
+        let this = Self { dir: tempfile::tempdir()?, ids: ids.collect() };
+        let db = this.open().await?;
+        for id in &this.ids {
+            let handle = store_block(&db, id, None).await?;
+            db.archive_block(id, None).await?;
+            db.store_block_applied(&handle, None)?;
+        }
+        db.sync_node_state().await?;
+        Self::close(db).await?;
+        Ok(this)
+    }
+
+    async fn open(&self) -> Result<InternalDb> {
+        let config = InternalDbConfig {
+            db_directory: self.dir.path().join("node_db").to_string_lossy().to_string(),
+            ..Default::default()
+        };
+        InternalDb::with_update(
+            config,
+            false,
+            false,
+            false,
+            None,
+            &|| Ok(()),
+            None,
+            Arc::new(AtomicU8::new(0)),
+            None,
+            #[cfg(feature = "telemetry")]
+            create_engine_telemetry(),
+            create_engine_allocated(),
+        )
+        .await
+    }
+
+    async fn close(db: InternalDb) -> Result<()> {
+        stop_db(&db).await;
+        db.stop_handle_writer().await
+    }
+
+    /// The package with the first blocks.
+    fn package(&self) -> std::path::PathBuf {
+        let path = self.dir.path().join("node_db/archive/packages/arch0000/archive.00000.pack");
+        assert!(path.exists(), "the first package is elsewhere");
+        path
+    }
+}
+
+/// Whatever keeps the archive from giving a block, a read of it marks the block
+/// as not stored. It can then be fetched, stored and read again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unreadable_block_can_be_stored_again() -> Result<()> {
+    for cause in ["gone", "access error", "closed slice"] {
+        for proof in [false, true] {
+            let blocks = ArchivedBlocks::new(&[1, 20_001]).await?;
+            let mut db = blocks.open().await?;
+            if cause == "closed slice" {
+                let node_db = db.recovery_node_db.clone();
+                let rows = node_db.db().cf_handle("entry_meta_db_0").unwrap();
+                node_db.db().delete_cf(&rows, 0u32.to_le_bytes())?;
+                drop(rows);
+                drop(node_db);
+                ArchivedBlocks::close(db).await?;
+                db = blocks.open().await?;
+            } else {
+                let package = blocks.package();
+                std::fs::remove_file(&package)?;
+                if cause == "access error" {
+                    // It opens, but the system refuses to read it.
+                    std::fs::create_dir(&package)?;
+                }
+            }
+            let id = &blocks.ids[0];
+            let handle = db.load_block_handle(id)?.unwrap();
+            let read = if proof {
+                db.load_block_proof_raw(&handle, false).await
+            } else {
+                db.load_block_data_raw(&handle).await
+            };
+            let e = read.expect_err(cause);
+            assert_eq!(
+                e.is::<storage::archives::bounded_read::ArchiveSliceClosed>(),
+                cause == "closed slice",
+                "{e:#}"
+            );
+            assert!(!handle.is_archived(), "{cause}");
+            assert_eq!([handle.has_data(), handle.has_proof()], [proof, !proof], "{cause}");
+            store_block(&db, id, None).await?;
+            db.load_block_data_raw(&handle).await?;
+            db.load_block_proof_raw(&handle, false).await?;
+            check_block(&db, &blocks.ids[1]).await;
+            ArchivedBlocks::close(db).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A block that is replaced while a read of its lost archive file fails is not
+/// marked as lost by that read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_read_does_not_lose_a_block_that_was_replaced() -> Result<()> {
+    for proof in [false, true] {
+        let blocks = ArchivedBlocks::new(&[1]).await?;
+        let db = Arc::new(blocks.open().await?);
+        let id = blocks.ids[0].clone();
+        let handle = db.load_block_handle(&id)?.unwrap();
+        std::fs::remove_file(blocks.package())?;
+        // What a replacement of the block does, with the lock held all along.
+        let routing = handle.archive_routing_lock().lock().await;
+        let mut read = tokio::spawn({
+            let (db, handle) = (db.clone(), handle.clone());
+            async move {
+                if proof {
+                    db.load_block_proof_raw(&handle, false).await
+                } else {
+                    db.load_block_data_raw(&handle).await
+                }
+            }
+        });
+        let early = tokio::time::timeout(Duration::from_secs(2), &mut read).await;
+        assert!(early.is_err(), "the read did not wait for the replacement");
+        use storage::archives::package_entry_id::PackageEntryId;
+        for entry in [PackageEntryId::Block(&id), PackageEntryId::Proof(&id)] {
+            db.archive_manager.replace_file_durable(&entry, b"replaced").await?;
+        }
+        handle.reset_archived();
+        drop(routing);
+        assert_eq!(read.await??, b"replaced");
+        assert!(handle.has_data() && handle.has_proof());
+        let db = Arc::try_unwrap(db).ok().expect("the database is still in use");
+        ArchivedBlocks::close(db).await?;
+    }
+    Ok(())
+}

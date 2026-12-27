@@ -1259,7 +1259,10 @@ async fn advance_warm_boot_position(
     Ok(block_id)
 }
 
-async fn ensure_block_chain_for_state(engine: &Arc<Engine>, start: &BlockIdExt) -> Result<()> {
+pub(crate) async fn ensure_block_chain_for_state(
+    engine: &Arc<Engine>,
+    start: &BlockIdExt,
+) -> Result<()> {
     let mut id = start.clone();
     if !id.shard().is_masterchain_ext() {
         fail!("Recovery source is not masterchain");

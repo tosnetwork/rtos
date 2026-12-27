@@ -359,7 +359,7 @@ fn cells(root: &Cell) -> HashMap<UInt256, Cell> {
 
 // Raw fault injection must replay the same merge operands as production.
 // Opening with default CF options can stop WAL recovery at a counter Merge.
-fn open_cells_for_fault_injection(root: &Path) -> Arc<RocksDb> {
+pub(super) fn open_cells_for_fault_injection(root: &Path) -> Arc<RocksDb> {
     use storage::{dynamic_boc_rc_db::DynamicBocDb, shardstate_db_async::CellsDbConfig};
     let config = CellsDbConfig::default();
     let (cells, cells_cache) = DynamicBocDb::build_cells_cf_options(&config);

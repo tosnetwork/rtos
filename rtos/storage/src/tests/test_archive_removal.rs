@@ -28,8 +28,12 @@ use std::{
 mod damaged_package;
 #[path = "test_import_interrupted.rs"]
 mod import_interrupted;
+#[path = "test_slice_power_loss.rs"]
+mod slice_power_loss;
 #[path = "test_startup_cleanup.rs"]
 mod startup_cleanup;
+#[path = "test_unreadable_slice.rs"]
+mod unreadable_slice;
 
 /// The first two slices are unneeded; the third one stays.
 const SEQNOS: [u32; 3] = [1, ARCHIVE_SLICE_SIZE + 1, 2 * ARCHIVE_SLICE_SIZE + 1];
@@ -44,10 +48,18 @@ async fn open_with(
     db: Arc<RocksDb>,
     last_unneeded: u32,
 ) -> Result<(ArchiveManager, Arc<RocksDb>)> {
-    let path = root.join("db");
+    open_at(&root.join("db"), db, last_unneeded).await
+}
+
+/// With the package files below `files`.
+async fn open_at(
+    files: &Path,
+    db: Arc<RocksDb>,
+    last_unneeded: u32,
+) -> Result<(ArchiveManager, Arc<RocksDb>)> {
     let binding = db.bind_archive_domain(crate::archives::context::ArchiveDomain::new())?;
     let startup = binding.view()?.enter()?;
-    let path = Arc::new(path);
+    let path = Arc::new(files.to_path_buf());
     let manager = ArchiveManager::with_data(
         binding.clone(),
         &startup,
@@ -449,5 +461,42 @@ async fn removal_continues_after_a_crash_at_every_step() -> Result<()> {
         assert_readable(&manager, &handles[3]).await;
         eprintln!("REMOVAL_CRASH {cut} ok");
     }
+    Ok(())
+}
+
+/// A pass is cancelled while its job deletes files. The job goes on, and the
+/// next pass waits for it, so the slice number is not free before the job ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn next_pass_waits_for_the_job_of_a_cancelled_one() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (manager, db) = open(root, 0).await?;
+    let manager = Arc::new(manager);
+    let handles = archive_all(&manager, &db, &SEQNOS).await?;
+    let pass = || {
+        let manager = manager.clone();
+        tokio::spawn(async move { manager.gc(&cutoff()).await })
+    };
+    let (reached, stopped) = std::sync::mpsc::channel();
+    let (go_on, wait) = std::sync::mpsc::channel();
+    *crate::archives::slice_removal::STOP.lock().unwrap() = Some((pack(root, 1), reached, wait));
+
+    let first = pass();
+    tokio::task::spawn_blocking(move || stopped.recv_timeout(std::time::Duration::from_secs(60)))
+        .await??;
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+
+    let mut second = pass();
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(1), &mut second).await;
+    assert!(waited.is_err(), "the next pass did not wait for the job");
+    assert!(db.repair_protection().try_deletion().is_none(), "the job has no guard");
+    assert!(pack(root, 1).exists(), "the job was not stopped");
+    assert!(index_keys(&db).contains(&0), "the slice number is free");
+
+    go_on.send(())?;
+    second.await?;
+    assert_removed(root, &db, &SEQNOS[..2]);
+    assert_readable(&manager, &handles[2]).await;
     Ok(())
 }

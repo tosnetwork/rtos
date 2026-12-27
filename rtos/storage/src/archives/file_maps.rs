@@ -10,6 +10,7 @@
  * This software is provided "AS IS", WITHOUT WARRANTY OF ANY KIND.
  */
 use super::{
+    bounded_read::ArchiveSliceClosed,
     context::{ArchiveContextError, ArchiveOperation},
     truncation_selection::TruncationSelection,
     ARCHIVE_SLICE_SIZE,
@@ -24,7 +25,7 @@ use crate::{
         package_entry_meta_db::PackageEntryInfo,
         package_id::{PackageId, PackageType},
         package_index_db::{PackageIndexDb, PackageIndexEntry},
-        slice_removal::{slice_packages, SliceRemoval},
+        slice_removal::{slice_packages, unwritten_slice, SliceRemoval},
     },
     block_handle_db::BlockHandle,
     db::{rocksdb::RocksDb, DbKey, U32Key},
@@ -44,9 +45,12 @@ use std::{
         Arc,
     },
 };
+use tokio::sync::OwnedRwLockWriteGuard;
 
 pub const FILES_DB_NAME: &str = "files";
 pub const KEY_FILES_DB_NAME: &str = "key_files";
+
+pub type BlocksRanges = lockfree::map::Map<ShardIdent, BlockRanges>;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct BlockRanges {
@@ -242,11 +246,6 @@ declare_counted!(
         value: Arc<FileDescription>,
     }
 );
-impl FileMapEntry {
-    pub fn value(&self) -> &FileDescription {
-        &self.value
-    }
-}
 
 #[cfg(any(test, feature = "integration-test-support"))]
 type GcSelectionPause = (tokio::sync::oneshot::Sender<Vec<u32>>, Arc<tokio::sync::Notify>);
@@ -259,6 +258,9 @@ pub struct FileMap {
     elements: tokio::sync::RwLock<Vec<FileMapEntry>>, // new FileMapEntry every key_block
     // Slices marked in the index as being removed; readers do not see them.
     removals: std::sync::Mutex<BTreeMap<u32, Arc<SliceRemoval>>>,
+    // Slices in the index that could not be read at the start, with the ranges
+    // of blocks that the index has for them.
+    unreadable: BTreeMap<u32, BlocksRanges>,
 }
 
 impl FileMap {
@@ -286,11 +288,48 @@ impl FileMap {
         })?;
 
         index_pairs.sort_by_key(|pair| pair.0);
-        let last = index_pairs.last().map(|pair| pair.0);
+        let keys: Vec<_> = index_pairs.iter().map(|pair| pair.0).collect();
+        let end_of = |position: usize, key| {
+            slice_end(key, position.checked_add(1).and_then(|next| keys.get(next)).copied())
+        };
+        // Only a slice that was being created can have lost all its rows, so
+        // nothing before the newest slice with rows is looked at.
+        let mut unwritten = BTreeMap::new();
+        let mut unchecked = None;
+        for (position, (key, value)) in index_pairs.iter().enumerate().rev() {
+            if value.removing()?.is_some() {
+                continue;
+            }
+            if protection.archive_range(*key, None) {
+                break;
+            }
+            let Some(resolved) = db_provider.resolve_for_read(startup, *key).await? else {
+                break;
+            };
+            let (db, root) = (resolved.provider.db(), &resolved.root_path);
+            match unwritten_slice(db, root, package_type, *key, end_of(position, *key)) {
+                Ok(Some(packages)) => {
+                    unwritten.insert(*key, packages);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    log::error!(target: TARGET, "Can't use archive slice {key}: {e}");
+                    unchecked = Some((*key, e));
+                    break;
+                }
+            }
+        }
+        let mut last = None;
+        for (key, value) in index_pairs.iter().rev() {
+            if !unwritten.contains_key(key) && value.removing()?.is_none() {
+                last = Some(*key);
+                break;
+            }
+        }
 
         let mut elements = Vec::new();
         let mut removals = BTreeMap::new();
-        let keys: Vec<_> = index_pairs.iter().map(|pair| pair.0).collect();
+        let mut unreadable = BTreeMap::new();
         for (position, (key, value)) in index_pairs.into_iter().enumerate() {
             if let Some(packages) = value.removing()? {
                 let Some(resolved) = db_provider.resolve_for_read(startup, key).await? else {
@@ -314,8 +353,7 @@ impl FileMap {
                 continue;
             }
             let protected = protection.archive_range(key, None);
-            let next = position.checked_add(1).and_then(|next| keys.get(next)).copied();
-            let end = slice_end(key, next);
+            let end = end_of(position, key);
             // The slice that contains the last unneeded key block is needed.
             let unneeded = end <= last_unneeded_key_block && !protected;
             let finalized = value.finalized() && Some(key) != last;
@@ -328,6 +366,24 @@ impl FileMap {
                 .resolve_for_read(startup, key)
                 .await?
                 .ok_or_else(|| error!("Indexed archive {key} has no existing epoch provider"))?;
+            if let Some(packages) = unwritten.remove(&key) {
+                log::warn!(
+                    target: TARGET,
+                    "Archive slice {key} is in the index but has no data. It is removed, \
+                    and created anew with its next block"
+                );
+                let mark = PackageIndexEntry::for_removal(&packages);
+                storage.put_value_sync(key, &mark)?;
+                let removal = SliceRemoval {
+                    archive_id: key,
+                    package_type,
+                    provider: resolved.provider,
+                    db_root_path: resolved.root_path,
+                    packages,
+                };
+                removals.insert(key, Arc::new(removal));
+                continue;
+            }
             let slice_root_path = resolved.root_path.clone();
             let archive_slice = match ArchiveSlice::with_data(
                 protection.clone(),
@@ -350,13 +406,26 @@ impl FileMap {
                     {
                         return Err(e);
                     }
-                    // Without a slice whose package is damaged, the next blocks
-                    // could be written over what is left of it.
-                    if protected || (e.is::<UnusablePackage>() && !unneeded) {
+                    // A package that the index needs can be put back. Without
+                    // it, the next blocks could be written over what is left.
+                    let package = e.is::<UnusablePackage>();
+                    if protected || (package && !unneeded) {
                         return Err(e);
                     }
-                    log::warn!(target: TARGET, "Can't read archive slice {key}: {e}");
+                    // Without the newest slice no block can be applied. An
+                    // older one with lost rows stays closed.
+                    if Some(key) == last && !unneeded {
+                        let advice = match &unchecked {
+                            Some((checked, reason)) if *checked == key => reason.to_string(),
+                            _ => "Restore the whole database".to_owned(),
+                        };
+                        fail!(
+                            "Cannot open archive slice {key}, which is needed to start: {e}. \
+                            Its files and tables were not changed. {advice}"
+                        );
+                    }
                     if unneeded {
+                        log::warn!(target: TARGET, "Can't read archive slice {key}: {e}");
                         // Its tables may be unusable, so the files are found by name.
                         let marked = slice_packages(&resolved.root_path, package_type, key, end)
                             .and_then(|packages| {
@@ -376,11 +445,22 @@ impl FileMap {
                                 removals.insert(key, Arc::new(removal));
                             }
                             // The entry stays, so the next start tries again.
-                            Err(e) => log::warn!(
-                                target: TARGET,
-                                "Can't remove unneeded archive slice {key}: {e}"
-                            ),
+                            Err(e) => {
+                                log::error!(
+                                    target: TARGET,
+                                    "Can't remove unneeded archive slice {key}: {e}. \
+                                    Archiving in its range fails until this is repaired"
+                                );
+                                unreadable.insert(key, value.blocks_ranges()?);
+                            }
                         }
+                    } else {
+                        log::error!(
+                            target: TARGET,
+                            "Can't read archive slice {key}: {e}. Its blocks are not available, \
+                            and archiving in its range fails until it is repaired"
+                        );
+                        unreadable.insert(key, value.blocks_ranges()?);
                     }
                     continue;
                 }
@@ -414,6 +494,7 @@ impl FileMap {
             storage,
             elements: tokio::sync::RwLock::new(elements),
             removals: std::sync::Mutex::new(removals),
+            unreadable,
             #[cfg(any(test, feature = "integration-test-support"))]
             test_gc_selection: Default::default(),
         };
@@ -435,12 +516,13 @@ impl FileMap {
         };
         #[cfg(feature = "telemetry")]
         telemetry.file_entries.update(allocated.file_entries.load(Ordering::Relaxed));
+        // Durable before the slice gets data, which can be in another database.
+        self.storage.put_value_sync(mc_seq_no, &PackageIndexEntry::new())?;
         let mut guard = self.elements.write().await;
         match guard.binary_search_by(|entry| entry.key.cmp(&mc_seq_no)) {
             Ok(index) => guard[index] = entry,
             Err(index) => guard.insert(index, entry),
         }
-        self.storage.put_value(&mc_seq_no.into(), &PackageIndexEntry::new())?;
         Ok(())
     }
 
@@ -499,7 +581,7 @@ impl FileMap {
         log::info!(target: TARGET, "Archives GC: found {} unneeded slices", slices.len());
 
         for key in slices {
-            let _deletion = self.protection.deletion().await;
+            let deletion = self.protection.deletion().await;
             // Skip and retry next cycle on outstanding refs.
             let entry = {
                 let mut guard = self.elements.write().await;
@@ -531,7 +613,7 @@ impl FileMap {
             // Closes the package files.
             drop(entry);
             crate::durability::crash_point("archive_gc.after_mark");
-            self.finish_removal(key).await;
+            self.finish_removal(key, deletion).await;
         }
         log::info!(target: TARGET, "Archives GC finished.");
         Ok(())
@@ -545,16 +627,16 @@ impl FileMap {
     async fn retry_removals(&self) -> Result<()> {
         let keys: Vec<_> = self.removals()?.keys().copied().collect();
         for key in keys {
-            let _deletion = self.protection.deletion().await;
-            self.finish_removal(key).await;
+            let deletion = self.protection.deletion().await;
+            self.finish_removal(key, deletion).await;
         }
         Ok(())
     }
 
-    /// The caller holds the deletion side of the repair protection. After a
+    /// `deletion` is the deletion side of the repair protection. After a
     /// failure the slice stays hidden and marked, and is tried again later.
-    async fn finish_removal(&self, key: u32) {
-        match self.try_finish_removal(key).await {
+    async fn finish_removal(&self, key: u32, deletion: OwnedRwLockWriteGuard<()>) {
+        match self.try_finish_removal(key, deletion).await {
             Ok(()) => log::info!(target: TARGET, "Archives GC: collected {key}."),
             Err(e) => log::error!(
                 target: TARGET,
@@ -563,9 +645,13 @@ impl FileMap {
         }
     }
 
-    async fn try_finish_removal(&self, key: u32) -> Result<()> {
+    async fn try_finish_removal(
+        &self,
+        key: u32,
+        deletion: OwnedRwLockWriteGuard<()>,
+    ) -> Result<()> {
         let Some(removal) = self.removals()?.get(&key).cloned() else { return Ok(()) };
-        // Imports and migrations, which create packages, wait for the caller's
+        // Imports and migrations, which create packages, wait for the
         // guard. So the set is still right when the files are deleted.
         let in_use: BTreeSet<_> = {
             let elements = self.elements.read().await;
@@ -578,7 +664,7 @@ impl FileMap {
             };
             removal.packages.iter().filter(live).cloned().collect()
         };
-        removal.run(&in_use).await?;
+        let _deletion = removal.run(&in_use, deletion).await?;
         // Last, because the entry names what is left to remove.
         self.storage.delete_raw_sync(U32Key::from(key).key())?;
         crate::durability::crash_point("archive_gc.after_index_delete");
@@ -595,6 +681,30 @@ impl FileMap {
         Ok(())
     }
 
+    /// Refuses a block of `mc_seq_no` that was assigned to the slice `key` when
+    /// it belongs to a slice that could not be read: creating that slice anew
+    /// would overwrite it, and an earlier slice is the wrong place.
+    pub fn ensure_readable(&self, key: u32, mc_seq_no: u32) -> Result<()> {
+        match self.unreadable.range(key..=mc_seq_no.max(key)).next() {
+            Some((hidden, _)) => Err(ArchiveSliceClosed::new(*hidden).into()),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuses a block of `mc_seq_no` if the slice that has it could not be
+    /// read: the slice found before that one does not have the block.
+    pub async fn ensure_open(&self, mc_seq_no: u32) -> Result<()> {
+        if self.unreadable.is_empty() {
+            return Ok(());
+        }
+        let found = self.get_closest_id(mc_seq_no).await;
+        self.ensure_readable(found.unwrap_or(0), mc_seq_no)
+    }
+
+    pub fn ensure_all_open(&self) -> Result<()> {
+        self.ensure_readable(0, u32::MAX)
+    }
+
     pub async fn get(&self, mc_seq_no: u32) -> Option<Arc<FileDescription>> {
         let guard = self.elements.read().await;
         log::trace!(
@@ -608,22 +718,46 @@ impl FileMap {
         }
     }
 
+    /// The slice with the first blocks that `f` does not call less, or the last
+    /// one with blocks. An error if a slice that could not be read has them.
     pub async fn get_closest_by(
         &self,
-        mut f: impl FnMut(&FileMapEntry) -> std::cmp::Ordering,
-    ) -> Option<Arc<FileDescription>> {
+        mut f: impl FnMut(&BlocksRanges) -> std::cmp::Ordering,
+    ) -> Result<Option<Arc<FileDescription>>> {
         let guard = self.elements.read().await;
         log::trace!(
             target: TARGET,
             "Searching for file description (elements count = {})",
             guard.len()
         );
+        let filled = |entry: &FileMapEntry| entry.value.blocks_ranges().iter().next().is_some();
         let index = closest_nonempty_range(
             guard.len(),
-            |index| guard[index].value.blocks_ranges().iter().next().is_some(),
-            |index| f(&guard[index]),
-        )?;
-        Some(Arc::clone(&guard[index].value))
+            |index| filled(&guard[index]),
+            |index| f(guard[index].value.blocks_ranges()),
+        );
+        let found = index.map(|index| &guard[index]);
+        let order = found.map(|entry| f(entry.value.blocks_ranges()));
+        // The last slice whose blocks are all before what is looked for.
+        let before = match order {
+            Some(std::cmp::Ordering::Less) => found,
+            _ => guard[..index.unwrap_or(0)].iter().rfind(|entry| filled(entry)),
+        };
+        for (hidden, ranges) in &self.unreadable {
+            if found.is_some_and(|entry| entry.key < *hidden)
+                && order.is_some_and(|order| order.is_ge())
+            {
+                break;
+            }
+            // Without ranges, it can have what is between the slices around it.
+            let unknown = ranges.iter().next().is_none()
+                && order.is_none_or(|order| order.is_ne())
+                && before.is_none_or(|entry| entry.key < *hidden);
+            if unknown || f(ranges).is_ge() {
+                return Err(ArchiveSliceClosed::new(*hidden).into());
+            }
+        }
+        Ok(found.map(|entry| Arc::clone(&entry.value)))
     }
 
     pub async fn get_closest(&self, mc_seq_no: u32) -> Option<Arc<FileDescription>> {
