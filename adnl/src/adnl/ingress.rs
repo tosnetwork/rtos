@@ -11,7 +11,8 @@
 //! handled, so packets waiting for decryption are bounded by the budgets'
 //! concurrency, not by time. A source may introduce at most
 //! `unique_peers_per_source` peer identities a window, and packets may create
-//! at most `max_inbound_peers` peers for each local identity.
+//! at most `max_inbound_peers` peers for each local identity. Of those that
+//! are idle, a node regularly removes all but `max_idle_inbound_peers`.
 //!
 //! Message parts are charged to the part budgets of their source. One
 //! source holds at most `part_source_transfers` transfers and
@@ -44,8 +45,11 @@ pub struct IngressLimits {
     /// reference peer-pair ceiling). Peers added by the node itself are not
     /// counted.
     pub max_inbound_peers: usize,
-    /// Seconds without a packet after which a packet-created peer is idle
-    /// and may make room for a new one (the reference idle mark).
+    /// Idle peers of that kind a local identity keeps (the reference limit).
+    /// The rest is removed regularly, those idle for the longest time first.
+    pub max_idle_inbound_peers: usize,
+    /// Seconds without use after which a packet-created peer is idle (the
+    /// reference idle mark).
     pub inbound_peer_idle_sec: u32,
     /// Distinct peer identities one source may introduce to a local
     /// identity in a window (the reference per-IP limit).
@@ -69,6 +73,7 @@ impl Default for IngressLimits {
             max_queued_bytes: 256 << 20,
             preauth: true,
             max_inbound_peers: 1 << 16,
+            max_idle_inbound_peers: 2048,
             inbound_peer_idle_sec: 130,
             unique_peers_per_source: 60,
             unique_peers_window_sec: 60.0,
@@ -87,6 +92,7 @@ impl IngressLimits {
             max_queued_bytes: usize::MAX,
             preauth: false,
             max_inbound_peers: usize::MAX,
+            max_idle_inbound_peers: usize::MAX,
             inbound_peer_idle_sec: u32::MAX,
             unique_peers_per_source: usize::MAX,
             unique_peers_window_sec: 60.0,

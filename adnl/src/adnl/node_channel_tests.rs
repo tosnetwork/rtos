@@ -27,13 +27,18 @@ struct Pair {
 
 impl Pair {
     async fn node(seed: u8) -> TestNode {
+        Self::node_with_limits(seed, IngressLimits::default()).await
+    }
+
+    async fn node_with_limits(seed: u8, limits: IngressLimits) -> TestNode {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = socket.local_addr().unwrap().port();
-        let (_, config) = AdnlNodeConfig::from_ip_address_and_private_keys(
+        let (_, mut config) = AdnlNodeConfig::from_ip_address_and_private_keys(
             &format!("127.0.0.1:{port}"),
             vec![([seed; 32], 0)],
         )
         .unwrap();
+        config.set_ingress_limits(limits);
         let node = AdnlNode::with_config(
             config,
             #[cfg(feature = "dump")]
@@ -45,7 +50,11 @@ impl Pair {
     }
 
     async fn new() -> Self {
-        let node = Self::node(81).await;
+        Self::with_limits(IngressLimits::default()).await
+    }
+
+    async fn with_limits(limits: IngressLimits) -> Self {
+        let node = Self::node_with_limits(81, limits).await;
         let local = node.0.key_by_tag(0).unwrap();
         let remote: Arc<dyn KeyOption> =
             Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[82; 32]).unwrap();
@@ -1019,4 +1028,123 @@ async fn a_private_peer_is_greeted_once_and_only_after_a_removal() {
     assert_eq!(pair.sent(), 1, "nothing is repeated");
     assert!(pair.channel(true).is_none() && pair.channel(false).is_none());
     assert_eq!(sent_to_new(), 0);
+}
+
+/// A packet that was decrypted with the channel of the old entry does not move the counters of
+/// the new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_packet_on_an_old_channel_leaves_the_counters_of_the_new_peer() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    pair.request(&channel_key(110)).await;
+    pair.use_channel().await;
+    let old = pair.channel(false).unwrap();
+    pair.node.0.delete_peer(pair.peers.local(), pair.peers.other()).unwrap();
+    let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
+    pair.node.0.add_peer(pair.peers.local(), &address, None, &pair.remote).unwrap().unwrap();
+    let packet =
+        AdnlPacketContents { seqno: Some(1_000_000), confirm_seqno: Some(0), ..Default::default() };
+    let admitted = pair.node.0.admission.admit(100, None, None).unwrap();
+    let checked = pair
+        .node
+        .0
+        .check_packet(
+            &packet,
+            &AdnlSendMethodDetailed::FastNormal,
+            pair.peers.local(),
+            Some(&old),
+            &admitted,
+        )
+        .await;
+    let peers = pair.node.0.peers(pair.peers.local()).unwrap();
+    let peer = peers.map_of.get(pair.peers.other()).unwrap();
+    let first = peer.val().recv_state.normal_history.update(1, TARGET).await.unwrap();
+    assert!(first && checked.is_err());
+}
+
+/// Of the peers that packets created, a few idle ones are kept, and those stay that were used
+/// last. Peers that this node added itself are never removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_inbound_peers_are_removed_and_no_others() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let idle_sec = 1;
+    let pair = Pair::with_limits(IngressLimits {
+        inbound_peer_idle_sec: idle_sec,
+        ..IngressLimits::default()
+    })
+    .await;
+    let (node, local) = (&pair.node.0, pair.peers.local());
+    let peers = node.peers(local).unwrap();
+    let keys: Vec<_> = (140..150).map(channel_key).collect();
+    let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
+    for key in &keys {
+        node.add_inbound_peer(local, &address, None, key).unwrap().unwrap();
+    }
+    let there = || {
+        let known = |key: &Arc<dyn KeyOption>| node.have_peer(local, key.id()).unwrap();
+        keys.iter().map(known).collect::<Vec<_>>()
+    };
+    tokio::time::sleep(Duration::from_millis(4100)).await;
+    let now = node.elapsed_sec();
+    assert!(now >= 4);
+    for (n, key) in keys.iter().enumerate() {
+        // The first are idle for the longest time, the last two are just idle.
+        let used = if n < 8 { n as u32 / 4 } else { now - idle_sec };
+        peers.map_of.get(key.id()).unwrap().val().last_used_sec.store(used, Ordering::Relaxed);
+    }
+    // One is asked for its address, one gets a message, and one this node adds itself.
+    node.peer_ip_address(local, keys[0].id()).unwrap().unwrap();
+    let to = AdnlPeers::with_keys(local.clone(), keys[1].id().clone());
+    node.push_peer_to_refresh(&to).unwrap();
+    node.add_peer(local, &address, None, &keys[2]).unwrap().unwrap();
+    peers.map_of.get(keys[2].id()).unwrap().val().last_used_sec.store(0, Ordering::Relaxed);
+    let own = peers.map_of.get(pair.peers.other()).unwrap();
+    own.val().last_used_sec.store(0, Ordering::Relaxed);
+    assert_eq!(peers.inbound.load(Ordering::Relaxed), 9);
+
+    node.evict_idle_inbound_peers(&peers, local, 7);
+    assert!(there().iter().all(|there| *there), "seven of the nine are idle");
+    node.evict_idle_inbound_peers(&peers, local, 6);
+    assert_eq!(there().iter().position(|there| !there), Some(3), "the only one of its age");
+    assert_eq!(peers.inbound.load(Ordering::Relaxed), 8);
+    node.evict_idle_inbound_peers(&peers, local, 2);
+    let kept = [true, true, true, false, false, false, false, false, true, true];
+    assert_eq!(there(), kept);
+    node.evict_idle_inbound_peers(&peers, local, 0);
+    assert_eq!(there()[..3], [true; 3]);
+    assert_eq!(there()[3..], [false; 7]);
+    assert_eq!(peers.inbound.load(Ordering::Relaxed), 2);
+    assert!(node.have_peer(local, pair.peers.other()).unwrap());
+}
+
+/// A peer that is found idle may be added by this node itself before it is removed. It stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_peer_that_this_node_adds_is_not_removed() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let limits = IngressLimits { inbound_peer_idle_sec: 0, ..IngressLimits::default() };
+    let pair = Pair::with_limits(limits).await;
+    let (node, local) = (pair.node.0.clone(), pair.peers.local().clone());
+    let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let evict = {
+        let (node, local, stop) = (node.clone(), local.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let peers = node.peers(&local).unwrap();
+            while !stop.load(Ordering::Relaxed) {
+                node.evict_idle_inbound_peers(&peers, &local, 0);
+            }
+        })
+    };
+    let key = channel_key(151);
+    for round in 0..5000 {
+        node.add_inbound_peer(&local, &address, None, &key).unwrap().unwrap();
+        node.add_peer(&local, &address, None, &key).unwrap().unwrap();
+        for _ in 0..20 {
+            assert!(node.have_peer(&local, key.id()).unwrap(), "round {round}");
+        }
+        node.delete_peer(&local, key.id()).unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    evict.join().unwrap();
+    assert_eq!(node.ingress_stats().inbound_peers, 0);
 }

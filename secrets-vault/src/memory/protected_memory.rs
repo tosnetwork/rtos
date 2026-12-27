@@ -177,9 +177,11 @@ impl PlatformMemory for ProtectedMemoryInner {
 impl ProtectedMemoryInner {
     pub fn new(size: usize) -> anyhow::Result<Self> {
         let (ptr, size_allocated) = Self::alloc_page(size)?;
+        // From here on the pages are given back if a step fails.
+        let ret = Self { ptr, size_allocated, size_used: size };
         Self::lock_page(ptr, size_allocated)?;
         Self::protect_page(ptr, false, false)?; // NoAccess
-        Ok(Self { ptr, size_allocated, size_used: size })
+        Ok(ret)
     }
 
     pub fn from_slice(data: &[u8]) -> anyhow::Result<Self> {

@@ -810,6 +810,22 @@ impl DhtNode {
         Ok(Some(ret))
     }
 
+    /// Add the node that a query names if it is the sender of the query. Any other node is left
+    /// out, or one sender could fill the list. The query is answered in any case.
+    fn add_querying_peer(&self, network: &Arc<DhtNetwork>, peer: &Node, sender: &Arc<KeyId>) {
+        let add = || -> Result<()> {
+            let key: Arc<dyn KeyOption> = (&peer.id).try_into()?;
+            if key.id() != sender {
+                fail!("it names node {}", key.id())
+            }
+            self.add_peer_to_dht_network(network, peer)?;
+            Ok(())
+        };
+        if let Err(e) = add() {
+            log::debug!(target: TARGET, "Node in DHT query from {sender} is not added: {e}")
+        }
+    }
+
     fn create_network(
         main_key: Arc<dyn KeyOption>,
         adnl: &Arc<AdnlNode>,
@@ -1409,7 +1425,7 @@ impl Subscriber for DhtNode {
     async fn try_consume_query_bundle(
         &self,
         mut objects: Vec<TLObject>,
-        _peers: &AdnlPeers,
+        peers: &AdnlPeers,
     ) -> Result<QueryResult> {
         if objects.len() != 2 {
             return Ok(QueryResult::RejectedBundle(objects));
@@ -1421,7 +1437,7 @@ impl Subscriber for DhtNode {
                 return Ok(QueryResult::RejectedBundle(objects));
             }
         };
-        self.add_peer_to_dht_network(&self.network, &other_node)?;
+        self.add_querying_peer(&self.network, &other_node, peers.other());
         let ret = self.try_process_query(&self.network, objects.remove(0)).await?;
         if let QueryResult::Rejected(object) = ret {
             fail!("Unexpected DHT query {:?}", object);
@@ -1429,3 +1445,7 @@ impl Subscriber for DhtNode {
         Ok(ret)
     }
 }
+
+#[cfg(test)]
+#[path = "querying_peer_tests.rs"]
+mod querying_peer_tests;
