@@ -716,6 +716,56 @@ fn a_value_counts_for_the_sender_that_has_less() {
     }
 }
 
+/// Store a value that ends after `seconds`, or the same one again without a change.
+fn put(store: &values::ValueStore, sender: Sender, seed: u8, seconds: i32) -> Result<DhtKeyId> {
+    let value = lives(seed, seconds);
+    let id = key_id(&value);
+    let counter = Arc::new(AtomicU64::new(0));
+    store.update(id, Version::get(), sender, &counter, |old| {
+        Ok(Some(value).filter(|_| old.is_none()))
+    })?;
+    Ok(id)
+}
+
+/// The first value of a node often arrives before its address is proven. It leaves the share of
+/// the unproven senders when the node stores it again, although it has not changed.
+#[test]
+fn an_unchanged_value_counts_for_a_proven_sender() {
+    let store = values::ValueStore::with_limit(100);
+    let id = put(&store, Sender::Unproven, 1, 600).unwrap();
+    assert_eq!(store.sender_of(&id), Some(Sender::Unproven));
+    assert_eq!(put(&store, Sender::Address(1), 1, 600).unwrap(), id);
+    assert_eq!(store.sender_of(&id), Some(Sender::Address(1)));
+}
+
+#[test]
+fn a_sender_with_as_many_values_as_others_loses_its_own() {
+    for (sender, other) in [(1, 2), (2, 1)].map(|(a, b)| (Sender::Address(a), Sender::Address(b))) {
+        let store = values::ValueStore::with_limit(3);
+        // Those of the other sender expire first.
+        let others = [1, 2].map(|seed| put(&store, other, seed, 300).unwrap());
+        let first = put(&store, sender, 3, 600).unwrap();
+        let second = put(&store, sender, 4, 900).unwrap();
+        assert_eq!(others.map(|id| store.sender_of(&id)), [Some(other); 2], "{sender:?} stores");
+        assert_eq!([first, second].map(|id| store.sender_of(&id)), [None, Some(sender)]);
+    }
+}
+
+/// Otherwise two senders with nearly as many values could move one to and fro.
+#[test]
+fn a_value_moves_only_to_a_sender_that_has_less_even_with_it() {
+    let (old, new) = (Sender::Address(1), Sender::Address(2));
+    for (count, expected) in [(2, old), (3, old), (4, new)] {
+        let store = values::ValueStore::with_limit(100);
+        let ids: Vec<_> = (0..count).map(|seed| put(&store, old, seed, 600).unwrap()).collect();
+        for seed in 100..102 {
+            put(&store, new, seed, 600).unwrap();
+        }
+        put(&store, new, 0, 600).unwrap();
+        assert_eq!(store.sender_of(&ids[0]), Some(expected), "{count} values against 2");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_value_that_no_node_took_is_reported() {
     let node = dht_at(4275, 175).await;
