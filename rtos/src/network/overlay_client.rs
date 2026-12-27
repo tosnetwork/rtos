@@ -53,7 +53,11 @@ use std::{
 };
 
 const TIMEOUT_LATENCY_SEC: Duration = Duration::from_secs(1);
-const TIMEOUT_STORE_OVERLAY_NODE_SEC: Duration = Duration::from_secs(600);
+/// Other nodes use our overlay record for this long after it was signed, and
+/// keep it in the DHT for this long after it was stored.
+const OVERLAY_NODE_LIFETIME: Duration = Duration::from_secs(600);
+/// Several renewals fit into the lifetime, so that one that fails does no harm.
+const OVERLAY_NODE_RENEWAL: Duration = Duration::from_secs(200);
 const ADNL_ATTEMPTS: u32 = 50;
 const TIMEOUT_DELTA: u64 = 50; // Milliseconds
 const TIMEOUT_NO_NEIGHBOURS: u64 = 1000; // Milliseconds
@@ -345,7 +349,7 @@ impl OverlayClient {
 
         let saving_to_dht_handle = if !is_semiprivate {
             Some(tasks.spawn_result("overlay DHT announcements", || {
-                start_saving_to_dht_worker(ctx.clone())
+                start_saving_to_dht_worker(ctx.clone(), OVERLAY_NODE_RENEWAL)
             })?)
         } else {
             None
@@ -421,7 +425,7 @@ impl OverlayClient {
             let ctx = self.ctx.clone();
             let _ = self.tasks.spawn_cancelable("overlay delayed deactivation", async move {
                 // Wait while dht announce expires
-                tokio::time::sleep(TIMEOUT_STORE_OVERLAY_NODE_SEC + Duration::from_secs(60)).await;
+                tokio::time::sleep(OVERLAY_NODE_LIFETIME + Duration::from_secs(60)).await;
                 if !ctx.is_active.load(Ordering::Relaxed) {
                     ctx.cancellation_token.cancel();
                 }
@@ -1066,18 +1070,36 @@ impl OverlayClient {
     }
 }
 
+fn sign_overlay_node(ctx: &OverlayClientContext) -> Result<OverlayNodeV1> {
+    match ctx.overlay_node().get_signed_node(&ctx.id, ctx.is_semiprivate)? {
+        OverlayNodeInfo::V1(node) => Ok(node),
+        OverlayNodeInfo::V2(_) => fail!("Unexpected V2 overlay node in overlay client"),
+    }
+}
+
+/// Keep our overlay record in the DHT. Each time it is signed again, because
+/// other nodes refuse a record that was signed too long ago.
 fn start_saving_to_dht_worker(
     ctx: Arc<OverlayClientContext>,
+    renewal: Duration,
 ) -> Result<tokio::task::JoinHandle<()>> {
-    let OverlayNodeInfo::V1(node) =
-        ctx.overlay_node().get_signed_node(&ctx.id, ctx.is_semiprivate)?
-    else {
-        fail!("Unexpected V2 overlay node in overlay client")
-    };
+    // An overlay that cannot sign its record fails here and not in the worker
+    sign_overlay_node(&ctx)?;
     let ret = spawn_cancelable(ctx.cancellation_token.clone(), async move {
         loop {
+            // A client that is not used any more is not announced, so that its
+            // record has expired by the time it stops
+            if !ctx.is_active.load(Ordering::Relaxed) {
+                tokio::time::sleep(TIMEOUT_LATENCY_SEC).await;
+                continue;
+            }
+            let started = tokio::time::Instant::now();
             log::debug!("{}: saving_to_dht_worker: saving...", ctx.id);
-            match ctx.dht_node().store_overlay_node(&ctx.id_full, &node).await {
+            let result = match sign_overlay_node(&ctx) {
+                Ok(node) => ctx.dht_node().store_overlay_node(&ctx.id_full, &node).await,
+                Err(e) => Err(e),
+            };
+            match result {
                 Ok(_res) => log::debug!("{}: saving_to_dht_worker: saved", ctx.id),
                 Err(e) => {
                     log::error!("{}: saving_to_dht_worker: error: {e}", ctx.id);
@@ -1085,7 +1107,8 @@ fn start_saving_to_dht_worker(
                     continue;
                 }
             }
-            tokio::time::sleep(TIMEOUT_STORE_OVERLAY_NODE_SEC).await;
+            // The time that storing took counts, it can be long
+            tokio::time::sleep(renewal.saturating_sub(started.elapsed())).await;
         }
     });
     Ok(ret)
@@ -1350,5 +1373,96 @@ mod warning_budget_tests {
         network.stop_adnl().await.unwrap();
         // One warning for the undecodable one, and nothing counted besides it.
         assert_eq!(outcome.unwrap_or_else(|panic| resume_unwind(panic)), (true, 0));
+    }
+}
+
+#[cfg(test)]
+mod dht_record_tests {
+    use super::*;
+    use crate::network::node_network::NodeNetwork;
+    use futures::FutureExt;
+    use std::panic::{resume_unwind, AssertUnwindSafe};
+
+    async fn started_network(tag: &str, address: &str) -> Arc<NodeNetwork> {
+        let network = crate::test_helper::create_network(None, Some(tag), address).await.unwrap();
+        network.start().await.unwrap();
+        network
+    }
+
+    /// The time when the overlay record that another DHT node finds was signed.
+    async fn found_version(dht: &Arc<DhtNode>, id: &Arc<OverlayShortId>) -> Option<i32> {
+        let mut search =
+            OverlayNodesSearchContext::with_params(id, DhtSearchPolicy::FastSearch(5)).unwrap();
+        let found = dht.find_overlay_nodes(&mut search).await.unwrap();
+        found.iter().map(|(_, node)| node.version()).max()
+    }
+
+    /// Wait until another DHT node finds a record that was signed after `version`.
+    async fn wait_for_later(dht: &Arc<DhtNode>, id: &Arc<OverlayShortId>, version: i32) -> i32 {
+        for _ in 0..100 {
+            match found_version(dht, id).await {
+                Some(found) if found > version => return found,
+                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+        panic!("no overlay record signed after {version} was found")
+    }
+
+    #[test]
+    fn several_renewals_fit_into_the_lifetime() {
+        assert!(OVERLAY_NODE_RENEWAL * 3 <= OVERLAY_NODE_LIFETIME);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_overlay_record_is_renewed_while_the_client_is_active() {
+        let ours = started_network("overlay_record_ours", "127.0.0.1:4011").await;
+        let other = started_network("overlay_record_other", "127.0.0.1:4012").await;
+        // The networks are stopped on every path: one left running would hang
+        // the test instead of letting it fail.
+        let outcome = AssertUnwindSafe(async {
+            let context = ours.context().clone();
+            let (dht, other_dht) = (&context.stack.dht, &other.context().stack.dht);
+            dht.add_peer(&other_dht.get_signed_node().unwrap()).unwrap().unwrap();
+            other_dht.add_peer(&dht.get_signed_node().unwrap()).unwrap().unwrap();
+            let key = context.stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY).unwrap();
+            dht.store_ip_address(&key).await.unwrap();
+
+            let (workchain, shard) = (0, 0x8000000000000000u64 as i64);
+            let id = context.stack.overlay.calc_overlay_short_id(workchain, shard).unwrap();
+            let client = OverlayClient::new_public(
+                id.clone(),
+                context.stack.overlay.calc_overlay_id(workchain, shard).unwrap(),
+                context.clone(),
+                ours.cancellation_token().clone(),
+                DhtSearchPolicy::default(),
+                None,
+                Arc::new(OwnedTasks::new(ours.cancellation_token().child_token())),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            let _worker =
+                start_saving_to_dht_worker(client.ctx.clone(), Duration::from_secs(1)).unwrap();
+            let mut version = 0;
+            for _ in 0..3 {
+                version = wait_for_later(other_dht, &id, version).await;
+            }
+
+            // Not announced any more once it is not used, but again when it is
+            client.deactivate();
+            // A record that is being stored right now may still arrive
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let last = found_version(other_dht, &id).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert_eq!(found_version(other_dht, &id).await, Some(last));
+            client.activate().unwrap();
+            wait_for_later(other_dht, &id, last).await;
+        })
+        .catch_unwind()
+        .await;
+        ours.stop_adnl().await.unwrap();
+        other.stop_adnl().await.unwrap();
+        outcome.unwrap_or_else(|panic| resume_unwind(panic));
     }
 }

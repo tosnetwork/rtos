@@ -54,6 +54,7 @@ const SHARD_MASTER: i64 = i64::MIN;
 const RLDP_PREFIX: &[u8] = b"NPRLDP";
 const RLDP_MAX_ANSWER: u64 = 16 << 20;
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(3500);
 
 struct Events {
@@ -448,25 +449,29 @@ async fn run(opts: Options) -> Result<()> {
         ),
     );
 
-    let OverlayNodeInfoV1(signed_public) = signed_v1(&overlay, &public_short)?;
     let end = Instant::now() + Duration::from_secs(opts.duration);
     {
-        // Republish like the node network: retry quickly until stored.
+        // Republish like the node network: retry quickly until stored, and sign
+        // the overlay record again each time.
         let (dht, member) = (dht.clone(), member.clone());
+        let (overlay, public_short) = (overlay.clone(), public_short.clone());
         tokio::spawn(async move {
             loop {
                 let address = matches!(
                     tokio::time::timeout(STEP_TIMEOUT, dht.store_ip_address(&member)).await,
                     Ok(Ok(true))
                 );
-                let node = matches!(
-                    tokio::time::timeout(
-                        STEP_TIMEOUT,
-                        dht.store_overlay_node(&public_full, &signed_public)
-                    )
-                    .await,
-                    Ok(Ok(true))
-                );
+                let node = match signed_v1(&overlay, &public_short) {
+                    Ok(OverlayNodeInfoV1(signed)) => matches!(
+                        tokio::time::timeout(
+                            STEP_TIMEOUT,
+                            dht.store_overlay_node(&public_full, &signed)
+                        )
+                        .await,
+                        Ok(Ok(true))
+                    ),
+                    Err(_) => false,
+                };
                 let pause = if address && node { 60 } else { 3 };
                 tokio::time::sleep(Duration::from_secs(pause)).await;
             }
@@ -623,7 +628,12 @@ async fn run(opts: Options) -> Result<()> {
             "probes" => serde_json::Value::Object(summary),
         ),
     );
-    Ok(())
+    tokio::time::timeout(STOP_TIMEOUT, async {
+        quic.shutdown_and_wait().await?;
+        adnl.stop_checked().await
+    })
+    .await
+    .map_err(|_| error!("the network did not stop in time"))?
 }
 
 struct OverlayNodeInfoV1(rtos_api::ton::overlay::node::Node);
@@ -740,10 +750,11 @@ fn main() {
             run(opts).await
         }
     });
+    // No task may run any more when the exit handlers free what it uses.
+    runtime.shutdown_timeout(STOP_TIMEOUT);
     if let Err(e) = result {
         eprintln!("net peer failed: {e}");
         std::process::exit(1);
     }
-    // Owned network tasks are not drained: the process ends with the run.
     std::process::exit(0);
 }
