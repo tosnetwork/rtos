@@ -4,11 +4,11 @@ use super::*;
 use crate::adnl::node::AdnlNodeConfig;
 use rtos_block::{Ed25519KeyOption, ZeroizingBytes};
 
-fn key(seed: u8) -> Arc<dyn KeyOption> {
+pub(super) fn key(seed: u8) -> Arc<dyn KeyOption> {
     Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&[seed; 32]).unwrap()
 }
 
-async fn dht_at(port: u16, seed: u8) -> Arc<DhtNode> {
+pub(super) async fn dht_at(port: u16, seed: u8) -> Arc<DhtNode> {
     let config = AdnlNodeConfig::from_ip_address_and_private_keys(
         &format!("127.0.0.1:{port}"),
         vec![([seed; 32], 0)],
