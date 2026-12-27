@@ -24,7 +24,8 @@ permissions:
 
 concurrency:
   group: formal-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A run on main finishes, so that merges in quick succession do not leave main unchecked.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   bounded-proofs:

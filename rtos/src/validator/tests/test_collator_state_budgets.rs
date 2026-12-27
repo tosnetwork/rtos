@@ -4,6 +4,10 @@
 use super::*;
 use rtos_block::{Augmentation, CurrencyCollection, ShardAccount};
 
+/// The tests are about what is written and not about how fast: a collation that takes longer than
+/// the default limits of a node, as it may in a build that is not optimized, is not stopped.
+const COLLATION_TIME_LIMIT_MS: u32 = 600_000;
+
 fn owning(count: u32) -> Result<CurrencyCollection> {
     let mut result = CurrencyCollection::with_coins(1);
     for id in 1..=count {
@@ -20,9 +24,10 @@ async fn collate_over(change: impl FnOnce(&mut ShardStateUnsplit) -> Result<()>)
     let file = tempfile::NamedTempFile::new()?;
     std::fs::write(file.path(), rtos_block::write_boc(&state.serialize()?)?)?;
     let path = file.path().to_str().unwrap();
-    let bundle =
+    let mut bundle =
         CollatorTestBundle::build_with_zero_state(path, &["src/tests/static/basestate0.boc"])
             .await?;
+    bundle.set_collation_time_limit(COLLATION_TIME_LIMIT_MS);
     let bundle = Arc::new(bundle);
     let id = bundle.index.last_mc_state.clone();
     let prev = bundle.index.prev_blocks.clone();

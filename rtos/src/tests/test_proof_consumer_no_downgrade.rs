@@ -159,7 +159,7 @@ fn proof_consumers_never_downgrade() {
     let files = rtosctl_sources();
     assert!(files.len() > 100, "scan found only {} files", files.len());
     let consumers = documented_consumers(DOC);
-    assert_eq!(consumers.len(), 3, "{consumers:?}");
+    assert_eq!(consumers.len(), 4, "{consumers:?}");
     assert!(consumers.contains(PROVEN_ELECTOR), "{consumers:?}");
     let problems = violations(&files, DOC);
     assert!(problems.is_empty(), "proof consumers:\n{}", problems.join("\n"));
