@@ -265,11 +265,10 @@ impl Talk {
                 let id = &found.val().recv.normal.id;
                 Some([id[0], id[1], id[2], id[3]])
             });
-            let method = AdnlSendMethodDetailed::FastNormal;
             Kept {
                 channels,
                 date: peer.send_state.reinit_date(),
-                numbers: [peer.send_state.seqno(&method), peer.recv_state.seqno(&method)],
+                numbers: [&peer.send_state, &peer.recv_state].map(|s| s.normal_history.seqno()),
                 seen: peer.last_recv_sec.load(Ordering::Relaxed),
             }
         })

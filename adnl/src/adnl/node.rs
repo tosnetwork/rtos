@@ -57,6 +57,7 @@ use secrets_vault::vault_block::get_key_option_factory;
 use std::{
     borrow::Cow,
     cmp::{max, min},
+    collections::HashMap,
     convert::TryInto,
     fmt::{self, Debug, Display, Formatter},
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -440,16 +441,26 @@ declare_counted!(
     struct AdnlChannel {
         local_key: Arc<KeyId>,
         other_key: Arc<KeyId>,
+        // Public part of the key that this node made the channel with.
+        own_channel_key: [u8; 32],
+        own_channel_date: i32,
+        // Date that the peer gave with its key, compared without a sign.
+        peer_channel_date: u32,
         flags: AtomicU64,
         recv: ChannelSide,
         send: ChannelSide,
     }
 );
 
+/// Stream and urgent packets exist only inside a channel and are counted with it, so that a new
+/// channel starts from zero and an old one cannot disturb it. Normal packets are counted
+/// together with those outside a channel, see `PeerState`.
 struct ChannelSide {
     normal: SubchannelSide,
     stream: SubchannelSide,
+    stream_history: PeerHistory,
     urgent: SubchannelSide,
+    urgent_history: PeerHistory,
 }
 
 struct SubchannelSide {
@@ -460,14 +471,15 @@ struct SubchannelSide {
 impl AdnlChannel {
     const CHANNEL_RESET: u64 = 0x8000000000000000;
     const ESTABLISHED: u64 = 0x4000000000000000;
-    const SEQNO_RESET: u64 = 0x2000000000000000;
     const MASK_TIMESTAMP: u64 = 0x0FFFFFFFFFFFFFFF;
 
     fn with_keys(
         local_key: &Arc<KeyId>,
         channel_pvt_key: &Arc<dyn KeyOption>,
+        own_channel_date: i32,
         other_key: &Arc<KeyId>,
         channel_pub_key: &[u8; 32],
+        peer_channel_date: i32,
         counter: Arc<AtomicU64>,
     ) -> Result<Self> {
         let fwd_secret_pd = channel_pvt_key.shared_secret(channel_pub_key)?;
@@ -496,21 +508,26 @@ impl AdnlChannel {
         let ret = Self {
             local_key: local_key.clone(),
             other_key: other_key.clone(),
+            own_channel_key: channel_pvt_key.pub_key()?.try_into()?,
+            own_channel_date,
+            peer_channel_date: peer_channel_date as u32,
             flags: AtomicU64::new(0),
-            recv: Self::build_side(fwd_secret)?,
-            send: Self::build_side(rev_secret)?,
+            recv: Self::build_side(fwd_secret, PeerHistory::for_recv)?,
+            send: Self::build_side(rev_secret, PeerHistory::for_send)?,
             counter: counter.into(),
         };
         Ok(ret)
     }
 
-    fn build_side(normal_secret: [u8; 32]) -> Result<ChannelSide> {
+    fn build_side(normal_secret: [u8; 32], history: fn() -> PeerHistory) -> Result<ChannelSide> {
         let stream_secret = Self::build_stream_secret(&normal_secret);
         let urgent_secret = Self::build_urgent_secret(&normal_secret);
         let ret = ChannelSide {
             normal: SubchannelSide { id: Self::calc_id(&normal_secret)?, secret: normal_secret },
             stream: SubchannelSide { id: Self::calc_id(&stream_secret)?, secret: stream_secret },
+            stream_history: history(),
             urgent: SubchannelSide { id: Self::calc_id(&urgent_secret)?, secret: urgent_secret },
+            urgent_history: history(),
         };
         Ok(ret)
     }
@@ -635,6 +652,8 @@ impl AdnlChannel {
 
 struct AdnlNodeAddress {
     channel_key: Arc<dyn KeyOption>,
+    // When the key was made. A peer ignores a key that is not newer than the one it has.
+    channel_key_date: i32,
     ip_version_address_adnl: AtomicPair,
     ip_version_address_quic: AtomicPair,
     key: Arc<dyn KeyOption>,
@@ -645,9 +664,11 @@ impl AdnlNodeAddress {
         ip_address_adnl: &IpAddress,
         ip_address_quic: Option<&IpAddress>,
         key: &Arc<dyn KeyOption>,
+        channel_key_date: i32,
     ) -> Result<Self> {
         let ret = Self {
             channel_key: get_key_option_factory().generate()?,
+            channel_key_date,
             ip_version_address_adnl: AtomicPair::new(
                 ip_address_adnl.version as u64,
                 ip_address_adnl.address,
@@ -1148,21 +1169,31 @@ impl Peer {
         )
     }
 
-    async fn try_reinit(&self, reinit_date: i32) -> Result<bool> {
-        let old_reinit_date = self.send_state.reinit_date();
-        match reinit_date.cmp(&old_reinit_date) {
-            std::cmp::Ordering::Equal => Ok(true),
-            std::cmp::Ordering::Greater => {
-                // Refresh reinit state
-                self.send_state.reset_reinit_date(reinit_date);
-                if old_reinit_date != 0 {
-                    self.send_state.reset_seqno().await?;
-                    self.recv_state.reset_seqno().await?;
-                }
-                Ok(true)
-            }
-            std::cmp::Ordering::Less => Ok(reinit_date == 0),
-        }
+    /// Counts what this node sends by this method. Outside a channel there are only normal
+    /// packets.
+    fn send_history<'a>(
+        &'a self,
+        channel: Option<&'a AdnlChannel>,
+        method: &AdnlSendMethodDetailed,
+    ) -> &'a PeerHistory {
+        self.send_state.history(channel.map(|channel| &channel.send), method)
+    }
+
+    /// The start date of the peer, and a number for a packet to it. The date is read first: if a
+    /// new one arrives in between, the packet goes out with the old date and is refused. A number
+    /// from before with the new date would be taken, and then all the lower ones refused.
+    fn date_and_next_seqno(&self, sent: &PeerHistory) -> (i32, u64) {
+        let date = self.send_state.reinit_date();
+        (date, sent.next_seqno())
+    }
+
+    /// Counts what this node receives by this method.
+    fn recv_history<'a>(
+        &'a self,
+        channel: Option<&'a AdnlChannel>,
+        method: &AdnlSendMethodDetailed,
+    ) -> &'a PeerHistory {
+        self.recv_state.history(channel.map(|channel| &channel.recv), method)
     }
 
     #[cfg(feature = "telemetry")]
@@ -1383,12 +1414,22 @@ impl PeerHistory {
         Ok(true)
     }
 
-    async fn reset(&self, seqno: u64) -> Result<()> {
+    fn seqno(&self) -> u64 {
+        self.seqno.load(Ordering::Relaxed)
+    }
+
+    fn next_seqno(&self) -> u64 {
+        self.seqno.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Count from this number on. Does not wait like `update`, because an update that is in
+    /// transit elsewhere takes only a moment and never sleeps.
+    fn reset(&self, seqno: u64) -> Result<()> {
         if let Some(log) = &self.log {
             loop {
                 let index = log.index.load(Ordering::Relaxed);
                 if index == Self::IN_TRANSIT {
-                    tokio::task::yield_now().await;
+                    std::thread::yield_now();
                     continue;
                 }
                 if log
@@ -1433,9 +1474,8 @@ struct PeerTelemetry {
 }
 
 struct PeerState {
+    // Normal packets inside and outside of channels
     normal_history: PeerHistory,
-    stream_history: PeerHistory,
-    urgent_history: PeerHistory,
     reinit_date: AtomicI32,
     #[cfg(feature = "telemetry")]
     telemetry: Arc<PeerTelemetry>,
@@ -1450,8 +1490,6 @@ impl PeerState {
     ) -> Self {
         Self {
             normal_history: PeerHistory::for_recv(),
-            stream_history: PeerHistory::for_recv(),
-            urgent_history: PeerHistory::for_recv(),
             reinit_date: AtomicI32::new(reinit_date),
             #[cfg(feature = "telemetry")]
             telemetry: telemetry.unwrap_or_else(|| Self::create_telemetry(node, peers, false)),
@@ -1465,56 +1503,31 @@ impl PeerState {
     ) -> Self {
         Self {
             normal_history: PeerHistory::for_send(),
-            stream_history: PeerHistory::for_send(),
-            urgent_history: PeerHistory::for_send(),
             reinit_date: AtomicI32::new(0),
             #[cfg(feature = "telemetry")]
             telemetry: telemetry.unwrap_or_else(|| Self::create_telemetry(node, peers, true)),
         }
     }
 
-    fn next_seqno(&self, method: &AdnlSendMethodDetailed) -> u64 {
-        match method {
-            AdnlSendMethodDetailed::FastNormal => {
-                self.normal_history.seqno.fetch_add(1, Ordering::Relaxed) + 1
-            }
-            AdnlSendMethodDetailed::FastUrgent => {
-                self.urgent_history.seqno.fetch_add(1, Ordering::Relaxed) + 1
-            }
-            AdnlSendMethodDetailed::Safe => {
-                self.stream_history.seqno.fetch_add(1, Ordering::Relaxed) + 1
-            }
+    fn history<'a>(
+        &'a self,
+        side: Option<&'a ChannelSide>,
+        method: &AdnlSendMethodDetailed,
+    ) -> &'a PeerHistory {
+        match (side, method) {
+            (Some(side), AdnlSendMethodDetailed::FastUrgent) => &side.urgent_history,
+            (Some(side), AdnlSendMethodDetailed::Safe) => &side.stream_history,
+            (Some(_), AdnlSendMethodDetailed::FastNormal) | (None, _) => &self.normal_history,
         }
     }
 
+    /// Whoever sees a new date here also sees the counters as they were reset for it.
     fn reinit_date(&self) -> i32 {
-        self.reinit_date.load(Ordering::Relaxed)
+        self.reinit_date.load(Ordering::Acquire)
     }
 
     fn reset_reinit_date(&self, reinit_date: i32) {
-        self.reinit_date.store(reinit_date, Ordering::Relaxed)
-    }
-
-    async fn reset_seqno(&self) -> Result<()> {
-        self.normal_history.reset(0).await?;
-        self.stream_history.reset(0).await?;
-        self.urgent_history.reset(0).await
-    }
-
-    fn seqno(&self, method: &AdnlSendMethodDetailed) -> u64 {
-        match method {
-            AdnlSendMethodDetailed::FastNormal => self.normal_history.seqno.load(Ordering::Relaxed),
-            AdnlSendMethodDetailed::FastUrgent => self.urgent_history.seqno.load(Ordering::Relaxed),
-            AdnlSendMethodDetailed::Safe => self.stream_history.seqno.load(Ordering::Relaxed),
-        }
-    }
-
-    async fn save_seqno(&self, seqno: u64, method: &AdnlSendMethodDetailed) -> Result<bool> {
-        match method {
-            AdnlSendMethodDetailed::FastNormal => self.normal_history.update(seqno, TARGET).await,
-            AdnlSendMethodDetailed::FastUrgent => self.urgent_history.update(seqno, TARGET).await,
-            AdnlSendMethodDetailed::Safe => self.stream_history.update(seqno, TARGET).await,
-        }
+        self.reinit_date.store(reinit_date, Ordering::Release)
     }
 
     #[cfg(feature = "telemetry")]
@@ -1594,6 +1607,48 @@ impl Peers {
     /// The lock guards no data of its own, so a panic elsewhere does not spoil it.
     fn change_channels(&self) -> MutexGuard<'_, ()> {
         self.channel_change.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Start dates to give to peers. A peer that is removed and added again needs a later date than
+/// before, because this node counts its packets anew. The others get the start date of the node:
+/// they may know it from an address record and use it in their first packet, and a node refuses a
+/// packet with an earlier date than it expects.
+struct StartDates {
+    /// For peers that are not in the map.
+    others: i32,
+    /// For the peers that were removed, by the local and the other key.
+    removed: HashMap<(Arc<KeyId>, Arc<KeyId>), i32>,
+    limit: usize,
+}
+
+impl StartDates {
+    /// As many as the packet-created peers that one local identity may have
+    const MAX_REMOVED: usize = 1 << 16;
+
+    fn new(start: i32, limit: usize) -> Self {
+        Self { others: start, removed: HashMap::new(), limit }
+    }
+
+    fn date(&self, local_key: &Arc<KeyId>, other_key: &Arc<KeyId>) -> i32 {
+        let known = self.removed.get(&(local_key.clone(), other_key.clone())).copied();
+        known.map_or(self.others, |date| date.max(self.others))
+    }
+
+    /// Whether the peer was removed before. It may have been added again since.
+    fn is_removed(&self, local_key: &Arc<KeyId>, other_key: &Arc<KeyId>) -> bool {
+        self.removed.contains_key(&(local_key.clone(), other_key.clone()))
+    }
+
+    /// Remember that a peer with this date is removed. If there are too many, all are forgotten
+    /// and every peer gets a date that is later than theirs. A date that is too late costs a peer
+    /// only its first packet, but one that is not later would shut a peer out.
+    fn remove(&mut self, local_key: &Arc<KeyId>, other_key: &Arc<KeyId>, date: i32) {
+        self.removed.insert((local_key.clone(), other_key.clone()), date.saturating_add(1));
+        if self.removed.len() > self.limit {
+            let latest = self.removed.drain().map(|(_, date)| date).max();
+            self.others = latest.unwrap_or(self.others).max(self.others);
+        }
     }
 }
 
@@ -2428,6 +2483,8 @@ pub struct AdnlReplyWithStatus {
 pub struct AdnlNode {
     channels_incinerator: lockfree::map::SharedIncin<Arc<KeyId>, Arc<AdnlChannel>>,
     channels_recv: Arc<ChannelsRecv>,
+    /// Date of the last channel key made, for any peer.
+    channel_key_date: AtomicI32,
     config: AdnlNodeConfig,
     options: AtomicU32,
     peers: lockfree::map::Map<Arc<KeyId>, Arc<Peers>>,
@@ -2439,6 +2496,7 @@ pub struct AdnlNode {
     send_pipeline: SendPipeline,
     start: Instant,
     start_timestamp: i32,
+    start_dates: Mutex<StartDates>,
     stop: Arc<Stopper>,
     tasks: Arc<AdnlTasks>,
     transfers: Arc<lockfree::map::Map<TransferId, Arc<Transfer>>>,
@@ -2594,9 +2652,11 @@ impl AdnlNode {
             transfers: Arc::new(AtomicU64::new(0)),
         };
         let admission = RecvAdmission::new(config.ingress_limits.clone());
+        let start_timestamp = Version::get();
         let ret = Self {
             channels_incinerator: incinerator,
             channels_recv: Arc::new(lockfree::map::Map::new()),
+            channel_key_date: AtomicI32::new(0),
             config,
             options: AtomicU32::new(Self::DEFAULT_TIMEOUT_CHANNEL_RESET_SEC as u32),
             peers,
@@ -2612,7 +2672,8 @@ impl AdnlNode {
                 telemetry.urgent.send_queue_packets.clone(),
             ),
             start: Instant::now(),
-            start_timestamp: Version::get(),
+            start_timestamp,
+            start_dates: Mutex::new(StartDates::new(start_timestamp, StartDates::MAX_REMOVED)),
             stop: Arc::new(Stopper::new()),
             tasks: AdnlTasks::new(),
             transfers: Arc::new(lockfree::map::Map::new()),
@@ -3111,7 +3172,11 @@ impl AdnlNode {
 
     /// Delete idle packet-created peers of one local identity, at most once
     /// a second. Returns how many were deleted.
-    fn evict_idle_inbound_peers(&self, peers: &Arc<Peers>) -> Result<usize> {
+    fn evict_idle_inbound_peers(
+        &self,
+        peers: &Arc<Peers>,
+        local_key: &Arc<KeyId>,
+    ) -> Result<usize> {
         let now = self.elapsed_sec();
         let last = peers.eviction_scan_sec.load(Ordering::Relaxed);
         if last == now && now != 0
@@ -3132,15 +3197,7 @@ impl AdnlNode {
                 continue;
             }
             let key = peer.key().clone();
-            {
-                let _change = peers.change_channels();
-                for channels in [&peers.channels_send, &peers.channels_wait] {
-                    if let Some(channel) = channels.remove(&key) {
-                        self.drop_receive_subchannels(channel.val());
-                    }
-                }
-            }
-            if self.delete_peer_from_peers(peers, &key)? {
+            if self.delete_peer_from_peers(peers, local_key, &key)? {
                 evicted += 1;
             }
         }
@@ -3167,7 +3224,7 @@ impl AdnlNode {
         let reserved = if inbound && peers.map_of.get(peer_key.id()).is_none() {
             let limit = self.admission.limits().max_inbound_peers;
             if !reserve_count(&peers.inbound, limit) {
-                self.evict_idle_inbound_peers(&peers)?;
+                self.evict_idle_inbound_peers(&peers, local_key)?;
                 if !reserve_count(&peers.inbound, limit) {
                     self.admission.refused_inbound_peers.fetch_add(1, Ordering::Relaxed);
                     fail!("Inbound ADNL peer limit of {limit} reached for {local_key}")
@@ -3179,6 +3236,8 @@ impl AdnlNode {
         };
         let mut error = None;
         let mut ret = peer_key.id().clone();
+        // The peer must not be added and removed elsewhere after its start date is chosen here.
+        let change = peers.change_channels();
         let result = peers.map_of.insert_with(ret.clone(), |key, inserted, found| {
             if let Some((_, found)) = found {
                 ret = key.clone();
@@ -3196,6 +3255,7 @@ impl AdnlNode {
                     peer_ip_address,
                     peer_ip_address_quic,
                     peer_key,
+                    self.next_channel_key_date(),
                 );
                 match address {
                     Ok(address) => {
@@ -3204,7 +3264,7 @@ impl AdnlNode {
                         let peer = Peer {
                             address,
                             recv_state: PeerState::for_receive_with_reinit_date(
-                                self.start_timestamp,
+                                self.start_dates().date(local_key, key),
                                 #[cfg(feature = "telemetry")]
                                 self,
                                 #[cfg(feature = "telemetry")]
@@ -3238,6 +3298,7 @@ impl AdnlNode {
                 }
             }
         });
+        drop(change);
         let created = matches!(result, lockfree::map::Insertion::Created);
         if reserved && !created {
             release_count(&peers.inbound);
@@ -3304,7 +3365,7 @@ impl AdnlNode {
         if let Some(removed) = self.peers.remove(key) {
             let removed = removed.val();
             for peer in removed.map_of.iter() {
-                ret = self.delete_peer_from_peers(removed, peer.key())? || ret;
+                ret = self.delete_peer_from_peers(removed, key, peer.key())? || ret;
             }
         }
         ret = self.config.delete_key(key, tag)? || ret;
@@ -3316,7 +3377,7 @@ impl AdnlNode {
         let peers = self.peers.get(local_key).ok_or_else(|| {
             error!("Try to remove peer {} from unknown local key {}", peer_key, local_key)
         })?;
-        self.delete_peer_from_peers(peers.val(), peer_key)
+        self.delete_peer_from_peers(peers.val(), local_key, peer_key)
     }
 
     /// Number of seconds elapsed since node start
@@ -3331,6 +3392,16 @@ impl AdnlNode {
         })?;
         let have = peers.val().map_of.get(peer).is_some();
         Ok(have)
+    }
+
+    /// Check whether this node has removed the peer and not added it again
+    pub(crate) fn is_removed_peer(
+        &self,
+        local_key: &Arc<KeyId>,
+        peer: &Arc<KeyId>,
+    ) -> Result<bool> {
+        let removed = self.start_dates().is_removed(local_key, peer);
+        Ok(removed && !self.have_peer(local_key, peer)?)
     }
 
     /// Get ADNL channel reset timeout
@@ -3656,11 +3727,26 @@ impl AdnlNode {
         }
     }
 
+    fn start_dates(&self) -> MutexGuard<'_, StartDates> {
+        self.start_dates.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Date for a new channel key. It is later than that of every key before, also within one
+    /// second and after the clock was set back, because a peer ignores a key that is not newer
+    /// than the one it has. A date ahead of the clock does no harm: peers compare the dates of
+    /// keys only with each other.
+    fn next_channel_key_date(&self) -> i32 {
+        self.channel_key_date.fetch_max(Version::get().saturating_sub(1), Ordering::Relaxed);
+        self.channel_key_date.fetch_add(1, Ordering::Relaxed).saturating_add(1)
+    }
+
     /// Reset peers
     pub fn reset_peers(&self, to_reset: &AdnlPeers) -> Result<()> {
         let local_key = to_reset.local();
         let other_key = to_reset.other();
         let peers = self.peers(local_key)?;
+        // The key changes together with the channels, so that no channel is added with the old one.
+        let change = peers.change_channels();
         let peer = peers.map_of.get(other_key).ok_or_else(|| {
             error!("Try to reset unknown peer pair {} -> {}", local_key, other_key)
         })?;
@@ -3671,19 +3757,9 @@ impl AdnlNode {
             &IpAddress { address, version: Version::get() },
             None,
             &peer.address.key,
+            self.next_channel_key_date(),
         )?;
-        // One channel may be waiting while another one is still sent on.
-        let removed = {
-            let _change = peers.change_channels();
-            [&peers.channels_wait, &peers.channels_send].map(|channels| {
-                let removed = channels.remove(other_key);
-                if let Some(channel) = &removed {
-                    self.drop_receive_subchannels(channel.val());
-                }
-                removed.is_some()
-            })
-        };
-        if removed.contains(&true) {
+        if self.drop_channels(&peers, other_key) {
             let peer = Peer {
                 address,
                 recv_state: PeerState::for_receive_with_reinit_date(
@@ -3711,6 +3787,7 @@ impl AdnlNode {
             self.telemetry.allocated.peers.update(self.allocated.peers.load(Ordering::Relaxed));
             peers.map_of.insert(other_key.clone(), peer);
         }
+        drop(change);
         self.push_peer_to_refresh(to_reset)
     }
 
@@ -3804,67 +3881,110 @@ impl AdnlNode {
         &self.stop
     }
 
-    async fn add_subchannels(&self, channel: Arc<AdnlChannel>, wait: bool) -> Result<()> {
+    /// Add the channel that a request or a confirmation from the peer names, unless this node
+    /// has it already. Returns false if the peer has a newer channel key and nothing changes.
+    fn add_channel(&self, channel: &Arc<AdnlChannel>, confirmed: bool) -> Result<bool> {
         let peers = self.peers(&channel.local_key)?;
-        let peer = peers.map_of.get(&channel.other_key).ok_or_else(|| {
-            error!("Cannot add subchannels to unknown peer {}", channel.other_key)
-        })?;
-        let peer = peer.val();
-        let (ready, added) = self.add_waiting_channel(&peers, &channel);
-        if added {
-            peer.send_state.stream_history.reset(0).await?;
-            peer.recv_state.stream_history.reset(0).await?;
-            peer.send_state.urgent_history.reset(0).await?;
-            peer.recv_state.urgent_history.reset(0).await?;
-            let flags = channel.flags.fetch_or(AdnlChannel::SEQNO_RESET, Ordering::Relaxed);
-            if flags & AdnlChannel::SEQNO_RESET != 0 {
-                fail!("INTERNAL ERROR: mismatch in channel seqno reset")
-            }
-        }
-        // Nothing may be sent on the channel before its counters are set
-        while ready.flags.load(Ordering::Relaxed) & AdnlChannel::SEQNO_RESET == 0 {
-            tokio::task::yield_now().await
-        }
-        if !wait {
+        let Some(channel) = self.add_waiting_channel(&peers, channel)? else {
+            log::debug!(
+                target: TARGET,
+                "Ignore old channel key {} -> {}",
+                channel.local_key, channel.other_key
+            );
+            return Ok(false);
+        };
+        if confirmed {
             // The peer confirms that it has the channel, so it can be sent on
-            self.use_channel_for_sending(&peers, &ready);
+            self.use_channel_for_sending(&peers, &channel);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Let a new channel wait until the peer shows that it has it. It takes the
-    /// place of every channel with this peer. Returns the channel to use, and
-    /// whether that is the new one.
+    /// place of every channel with this peer. Returns the channel to use, which is
+    /// the known one if it has the same keys, or nothing if the known one stays
+    /// because the key of the peer is not newer.
     fn add_waiting_channel(
         &self,
         peers: &Peers,
         channel: &Arc<AdnlChannel>,
-    ) -> (Arc<AdnlChannel>, bool) {
+    ) -> Result<Option<Arc<AdnlChannel>>> {
+        let other_key = &channel.other_key;
         let _change = peers.change_channels();
-        // Several requests for one channel can be on the way at once, and a late
-        // one may arrive when the channel is already in use. The same pair of keys
-        // is the same channel: keep it, because counting its packets from zero
-        // again would make each side refuse the packets of the other.
-        if let Some(found) = self.channels_recv.get(&channel.recv.normal.id) {
-            if let Subchannel::Normal(known) = found.val() {
-                if known.local_key == channel.local_key && known.other_key == channel.other_key {
-                    return (known.clone(), false);
-                }
-            }
+        let peer = peers
+            .map_of
+            .get(other_key)
+            .ok_or_else(|| error!("Cannot add a channel to unknown peer {other_key}"))?;
+        let own_key: [u8; 32] = peer.val().address.channel_key.pub_key()?.try_into()?;
+        if channel.own_channel_key != own_key {
+            fail!("The peer {other_key} was reset while a channel was added")
         }
         for channels in [&peers.channels_wait, &peers.channels_send] {
-            if let Some(replaced) = channels.remove(&channel.other_key) {
-                self.drop_receive_subchannels(replaced.val());
+            let Some(known) = channels.get(other_key) else { continue };
+            let known = known.val();
+            // Several requests for one channel can be on the way at once, and a late
+            // one may arrive when the channel is already in use. The same pair of keys
+            // is the same channel: keep it, because counting its packets from zero
+            // again would make each side refuse the packets of the other.
+            if known.recv.normal.id == channel.recv.normal.id {
+                return Ok(Some(known.clone()));
+            }
+            // A late message may also bring a key that the peer no longer uses.
+            if channel.peer_channel_date <= known.peer_channel_date {
+                return Ok(None);
             }
         }
-        peers.channels_wait.insert(channel.other_key.clone(), channel.clone());
+        self.drop_channels(peers, other_key);
+        // The channel has to be known before a packet on it can arrive.
+        peers.channels_wait.insert(other_key.clone(), channel.clone());
         self.channels_recv
             .insert(channel.recv.normal.id.clone(), Subchannel::Normal(channel.clone()));
         self.channels_recv
             .insert(channel.recv.stream.id.clone(), Subchannel::Stream(channel.clone()));
         self.channels_recv
             .insert(channel.recv.urgent.id.clone(), Subchannel::Urgent(channel.clone()));
-        (channel.clone(), true)
+        Ok(Some(channel.clone()))
+    }
+
+    /// Forget all channels with this peer. The caller holds the lock for changes.
+    fn drop_channels(&self, peers: &Peers, other_key: &Arc<KeyId>) -> bool {
+        let mut dropped = false;
+        for channels in [&peers.channels_wait, &peers.channels_send] {
+            if let Some(channel) = channels.remove(other_key) {
+                self.drop_receive_subchannels(channel.val());
+                dropped = true;
+            }
+        }
+        dropped
+    }
+
+    /// Take notice of the date since when the peer counts its packets. If it is a new one, the
+    /// peer has started again and has no channel with this node any more. Returns false if the
+    /// date is an old one.
+    fn try_reinit(&self, peers: &Peers, peer: &Peer, reinit_date: i32) -> Result<bool> {
+        // Packets with a new date may arrive together. One of them starts anew, and the others
+        // go on only after that: they must not add a channel that is dropped then, and their
+        // numbers must not be compared with those from before.
+        let _change = peers.change_channels();
+        let old_reinit_date = peer.send_state.reinit_date();
+        match reinit_date.cmp(&old_reinit_date) {
+            std::cmp::Ordering::Equal => return Ok(true),
+            std::cmp::Ordering::Less => return Ok(reinit_date == 0),
+            std::cmp::Ordering::Greater => (),
+        }
+        // The peer may have been reset or added again while its packet was checked. The channels
+        // belong to the new entry then, and the date would only be noted in the old one.
+        let key = peer.address.key.id();
+        if !peers.map_of.get(key).is_some_and(|now| std::ptr::eq(now.val(), peer)) {
+            fail!("The peer {key} was replaced while its packet was checked")
+        }
+        if old_reinit_date != 0 {
+            self.drop_channels(peers, key);
+            peer.send_state.normal_history.reset(0)?;
+            peer.recv_state.normal_history.reset(0)?;
+        }
+        peer.send_state.reset_reinit_date(reinit_date);
+        Ok(true)
     }
 
     fn can_send_loopback_message(&self, peers: &AdnlPeers) -> bool {
@@ -3982,7 +4102,7 @@ impl AdnlNode {
                 fail!("Source reinit date is too new: {}", reinit_date)
             }
             //let other_reinit_date = peer.send_state.reinit_date();
-            if !peer.try_reinit(*reinit_date).await? {
+            if !self.try_reinit(&peers, peer, *reinit_date)? {
                 fail!("Source reinit date is too old: {}", reinit_date)
             }
             // let other_reinit_date = peer.send_state.reinit_date();
@@ -4061,7 +4181,7 @@ impl AdnlNode {
             // }
         }
         if let Some(address_reinit_date) = address_reinit_date {
-            if !peer.try_reinit(address_reinit_date).await? {
+            if !self.try_reinit(&peers, peer, address_reinit_date)? {
                 log::warn!(
                     target: TARGET,
                     "Address list reinit date is too old: {}",
@@ -4069,8 +4189,11 @@ impl AdnlNode {
                 )
             }
         }
+        let channel = channel.map(|channel| channel.as_ref());
+        let sent = peer.send_history(channel, method);
+        let received = peer.recv_history(channel, method);
         if let Some(seqno) = &packet.confirm_seqno {
-            let local_seqno = peer.send_state.seqno(method);
+            let local_seqno = sent.seqno();
             if *seqno as u64 > local_seqno {
                 fail!(
                     "{local_key} <- {ret}: peer confirmed too new ADNL packet seqno \
@@ -4079,7 +4202,7 @@ impl AdnlNode {
             }
         }
         if let Some(seqno) = &packet.seqno {
-            match peer.recv_state.save_seqno(*seqno as u64, method).await {
+            match received.update(*seqno as u64, TARGET).await {
                 Err(e) => {
                     fail!("Peer {ret} ({:?}): {e}", channel.map(|ch| ch.other_key.clone()))
                 }
@@ -4092,8 +4215,8 @@ impl AdnlNode {
             "recv packet {} -> {local_key} {:?}, seqno S{} R{}, method {method}",
             peer.address.key.id(),
             packet.seqno,
-            peer.send_state.seqno(method),
-            peer.recv_state.seqno(method)
+            sent.seqno(),
+            received.seqno()
         );
         Ok(Some(ret))
     }
@@ -4101,8 +4224,9 @@ impl AdnlNode {
     fn create_channel(
         &self,
         peers: &AdnlPeers,
-        local_pub: &mut Option<[u8; 32]>,
+        local_pub: Option<&[u8; 32]>,
         other_pub: &[u8; 32],
+        other_date: i32,
         context: &str,
     ) -> Result<Arc<AdnlChannel>> {
         let local_key = peers.local();
@@ -4113,9 +4237,10 @@ impl AdnlNode {
         } else {
             fail!("Channel {} with unknown peer {} -> {}", context, local_key, other_key)
         };
-        let local_pvt_key = &peer.val().address.channel_key;
+        let address = &peer.val().address;
+        let local_pvt_key = &address.channel_key;
         let local_pub_key = local_pvt_key.pub_key()?;
-        if let Some(ref local_pub) = local_pub {
+        if let Some(local_pub) = local_pub {
             if local_pub_key != local_pub {
                 fail!(
                     "Mismatch in key for channel {}\n{} / {}",
@@ -4124,14 +4249,14 @@ impl AdnlNode {
                     base64_encode(other_pub)
                 )
             }
-        } else {
-            local_pub.replace(local_pub_key.try_into()?);
         }
         let channel = AdnlChannel::with_keys(
             local_key,
             local_pvt_key,
+            address.channel_key_date,
             other_key,
             other_pub,
+            other_date,
             self.allocated.channels.clone(),
         )?;
         #[cfg(feature = "telemetry")]
@@ -4159,9 +4284,7 @@ impl AdnlNode {
             self.use_channel_for_sending(&peers, channel);
         }
         // Restore channel health
-        let was = channel
-            .flags
-            .swap(AdnlChannel::ESTABLISHED | AdnlChannel::SEQNO_RESET, Ordering::Relaxed);
+        let was = channel.flags.swap(AdnlChannel::ESTABLISHED, Ordering::Relaxed);
         if (was & AdnlChannel::MASK_TIMESTAMP) != 0 {
             log::debug!(
                 target: TARGET,
@@ -4172,8 +4295,21 @@ impl AdnlNode {
         Ok(version)
     }
 
-    fn delete_peer_from_peers(&self, peers: &Arc<Peers>, peer_key: &Arc<KeyId>) -> Result<bool> {
+    /// The channels go together with the peer. If the peer is added again, it gets a new key and
+    /// counts its packets anew, so an old channel would be of no use to either side. The other
+    /// side learns that from a later start date, as after a reset.
+    fn delete_peer_from_peers(
+        &self,
+        peers: &Arc<Peers>,
+        local_key: &Arc<KeyId>,
+        peer_key: &Arc<KeyId>,
+    ) -> Result<bool> {
+        let change = peers.change_channels();
+        let Some(peer) = peers.map_of.get(peer_key) else { return Ok(false) };
+        self.start_dates().remove(local_key, peer_key, peer.val().recv_state.reinit_date());
         let Some(_removed) = peers.map_of.remove(peer_key) else { return Ok(false) };
+        self.drop_channels(peers, peer_key);
+        drop(change);
         if _removed.val().inbound.swap(false, Ordering::Relaxed) {
             release_count(&peers.inbound);
         }
@@ -4448,17 +4584,16 @@ impl AdnlNode {
                 None
             }
             AdnlMessage::Adnl_Message_ConfirmChannel(confirm) => {
-                let mut local_pub = Some(confirm.peer_key.as_slice().clone());
                 let channel = self.create_channel(
                     peers,
-                    &mut local_pub,
+                    Some(confirm.peer_key.as_slice()),
                     confirm.key.as_slice(),
+                    confirm.date,
                     "confirmation",
                 )?;
-                // self.channels_send.insert(peers.other().clone(), channel.clone());
-                // log::warn!(target: TARGET, "On recv confirm channel in {}", channel.local_key);
-                // self.add_receive_subchannels(channel).await?;
-                self.add_subchannels(channel, false).await?;
+                if !self.add_channel(&channel, true)? {
+                    return Ok(());
+                }
                 // Speed up channel establishment
                 Some(TaggedAdnlMessage {
                     object: AdnlMessage::Adnl_Message_Nop,
@@ -4467,26 +4602,23 @@ impl AdnlNode {
                 })
             }
             AdnlMessage::Adnl_Message_CreateChannel(create) => {
-                let mut local_pub = None;
-                let channel =
-                    self.create_channel(peers, &mut local_pub, create.key.as_slice(), "creation")?;
-                let msg = if let Some(local_pub) = local_pub {
-                    ConfirmChannel {
-                        key: UInt256::with_array(local_pub),
-                        peer_key: create.key.clone(),
-                        date: create.date,
-                    }
-                    .into_boxed()
-                } else {
-                    fail!("INTERNAL ERROR: local key mismatch in channel creation")
-                };
-                // self.channels_wait
-                //     .insert(peers.other().clone(), channel.clone())
-                //     .or(self.channels_send.remove(peers.other()))
-                //     .and_then(|removed| self.drop_receive_subchannels(removed.val()));
-                // log::warn!(target: TARGET, "On recv create channel in {}", channel.local_key);
-                // self.add_receive_subchannels(channel).await?;
-                self.add_subchannels(channel, true).await?;
+                let channel = self.create_channel(
+                    peers,
+                    None,
+                    create.key.as_slice(),
+                    create.date,
+                    "creation",
+                )?;
+                if !self.add_channel(&channel, false)? {
+                    // A confirmation would tell the peer that this node has the channel
+                    return Ok(());
+                }
+                let msg = ConfirmChannel {
+                    key: UInt256::with_array(channel.own_channel_key),
+                    peer_key: create.key.clone(),
+                    date: channel.own_channel_date,
+                }
+                .into_boxed();
                 Some(TaggedAdnlMessage {
                     object: msg,
                     #[cfg(feature = "telemetry")]
@@ -4740,7 +4872,9 @@ impl AdnlNode {
         }
     }
 
-    fn push_peer_to_refresh(&self, peers: &AdnlPeers) -> Result<()> {
+    /// Send an empty message, so that the peer learns the start date and the channel key it has to
+    /// use from now on. Nothing waits for an answer, and the message is not repeated.
+    pub(crate) fn push_peer_to_refresh(&self, peers: &AdnlPeers) -> Result<()> {
         self.send_message_to_peer(
             TaggedAdnlMessage {
                 object: AdnlMessage::Adnl_Message_Nop,
@@ -4792,6 +4926,8 @@ impl AdnlNode {
             peer: &Peer,
             mut method: AdnlSendMethodDetailed,
         ) -> (AdnlSendMethodDetailed, MessageRepeat) {
+            let channel = channel.map(|channel| channel.as_ref());
+            let received = peer.recv_history(channel, &method).seqno();
             if (method == AdnlSendMethodDetailed::Safe) && channel.is_none() {
                 // Stream is available only with channel
                 method = AdnlSendMethodDetailed::FastNormal;
@@ -4803,15 +4939,15 @@ impl AdnlNode {
                     method = AdnlSendMethodDetailed::FastNormal;
                 } else {
                     // No need if no priority replies
-                    if peer.recv_state.seqno(&method) == 0 {
-                        if peer.send_state.seqno(&method) > AdnlNode::MAX_PRIORITY_ATTEMPTS {
+                    if received == 0 {
+                        if peer.send_history(channel, &method).seqno()
+                            > AdnlNode::MAX_PRIORITY_ATTEMPTS
+                        {
                             method = AdnlSendMethodDetailed::FastNormal;
                         }
                     }
                 }
-                if (method == AdnlSendMethodDetailed::FastUrgent)
-                    && (peer.recv_state.seqno(&method) == 0)
-                {
+                if (method == AdnlSendMethodDetailed::FastUrgent) && (received == 0) {
                     MessageRepeat::Required
                 } else {
                     MessageRepeat::NotNeeded
@@ -4852,7 +4988,7 @@ impl AdnlNode {
             Some(
                 CreateChannel {
                     key: UInt256::with_array(pub_key.try_into()?),
-                    date: Version::get(),
+                    date: peer.address.channel_key_date,
                 }
                 .into_boxed(),
             )
@@ -4954,6 +5090,10 @@ impl AdnlNode {
         method: AdnlSendMethodDetailed,
         #[cfg(feature = "telemetry")] tag: u32,
     ) -> Result<()> {
+        let counted = channel.map(|channel| channel.as_ref());
+        let sent = peer.send_history(counted, &method);
+        let received = peer.recv_history(counted, &method);
+        let (peer_reinit_date, seqno) = peer.date_and_next_seqno(sent);
         let mut pkt = AdnlPacketContents {
             rand1: Self::gen_rand().into(),
             from: if channel.is_some() { None } else { Some(source.try_into()?) },
@@ -4972,16 +5112,12 @@ impl AdnlNode {
                 addr_list
             }),
             priority_address: None,
-            seqno: Some(peer.send_state.next_seqno(&method) as i64),
-            confirm_seqno: Some(peer.recv_state.seqno(&method) as i64),
+            seqno: Some(seqno as i64),
+            confirm_seqno: Some(received.seqno() as i64),
             recv_addr_list_version: None,
             recv_priority_addr_list_version: None,
             reinit_date: if channel.is_some() { None } else { Some(peer.recv_state.reinit_date()) },
-            dst_reinit_date: if channel.is_some() {
-                None
-            } else {
-                Some(peer.send_state.reinit_date())
-            },
+            dst_reinit_date: if channel.is_some() { None } else { Some(peer_reinit_date) },
             signature: None,
             rand2: Self::gen_rand().into(),
         };
@@ -5028,8 +5164,8 @@ impl AdnlNode {
             "send packet {} -> {}, seqno S{} R{}, method {method}",
             source.id(),
             peer.address.key.id(),
-            peer.send_state.seqno(&method),
-            peer.recv_state.seqno(&method)
+            sent.seqno(),
+            received.seqno()
         );
         #[cfg(feature = "telemetry")]
         peer.update_send_stats(data.len() as u64, source.id());
@@ -5101,7 +5237,7 @@ impl AdnlNode {
 
     fn try_reset_peers(&self, channel: &Arc<AdnlChannel>, peers: &AdnlPeers) -> Result<bool> {
         let flags = channel.flags.load(Ordering::Relaxed);
-        let flags = flags & (AdnlChannel::ESTABLISHED | AdnlChannel::SEQNO_RESET);
+        let flags = flags & AdnlChannel::ESTABLISHED;
         let now = Version::get() as u64;
         let timeout = self.get_channel_reset_timeout();
 
