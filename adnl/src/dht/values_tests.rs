@@ -176,7 +176,9 @@ fn cases() -> Vec<(DhtValue, Vec<(&'static str, DhtValue)>)> {
     other_owner.key.id = overlay(2).0;
     let mut not_an_overlay = from_anybody((&owner).try_into().unwrap());
     not_an_overlay.key.update_rule = UpdateRule::Dht_UpdateRule_OverlayNodes;
-    not_an_overlay.value = good_nodes.value.clone();
+    let owner_id = OverlayShortId::from_data(*owner.id().data());
+    not_an_overlay.value = overlay_value(1, vec![overlay_node(&owner_id, 223, now)]).value;
+    not_an_overlay.key.key = DhtNode::dht_key_from_key_id(owner.id(), "nodes");
     let mut too_many = good_nodes.clone();
     let many: Vec<_> = (0..8).map(|n| overlay_node(&id, 230 + n, now)).collect();
     too_many.value = overlay_value(1, many).value;
@@ -417,4 +419,80 @@ async fn an_answer_names_a_limited_number_of_nodes() {
     node.adnl.stop().await;
     let expected = [(3, 3), (10, 10), (11, 10), (1000, 10), (-1, 10), (i32::MIN, 10)];
     assert_eq!(named, expected.map(|(k, n)| (k, Some(n), Some(n))));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn values_from_others_are_limited_in_time_and_size() {
+    let node = dht_at(4216, 216).await;
+    let client = dht_at(4217, 217).await;
+    for dht in [&node, &client] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    let to = client.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+    let ready = client.ping(&to).await;
+    let lives = |seed: u8, seconds: i32| {
+        let mut value = address_value(&key(seed), 9);
+        value.ttl = Version::get() + seconds;
+        signed(value, &key(seed))
+    };
+    let named = |length: usize| {
+        let id = Overlay { name: vec![1; length].into() }.into_boxed();
+        let short_id = OverlayShortId::from_data(hash_boxed(&id).unwrap());
+        let mut value = overlay_value(1, vec![overlay_node(&short_id, 223, Version::get())]);
+        value.key.id = id;
+        value.key.key = DhtNode::dht_key_from_key_id(&short_id, "nodes");
+        value
+    };
+    let values = vec![lives(1, 2), lives(2, 3600), lives(3, 3700), named(32), named(2048)];
+    let keys: Vec<_> = values.iter().map(key_id).collect();
+    let stored = store(&client, &to, values).await;
+    let kept: Vec<_> = keys.iter().map(|key| node.network.search_dht_key(key).is_some()).collect();
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let before = node.allocated.values.load(std::sync::atomic::Ordering::Relaxed);
+    let another = store(&client, &to, vec![lives(4, 600)]).await;
+    let after = node.allocated.values.load(std::sync::atomic::Ordering::Relaxed);
+    client.adnl.stop().await;
+    node.adnl.stop().await;
+    assert!(ready.unwrap());
+    let stored: Vec<_> = stored.into_iter().map(|stored| stored.unwrap()).collect();
+    assert_eq!(stored, [true, true, false, true, false]);
+    // The first one may be over by the time that the refused ones are.
+    assert_eq!(kept[1..], [true, false, true, false]);
+    assert!(another.into_iter().all(|stored| stored.unwrap()));
+    assert!((2..=3).contains(&before), "{before}");
+    assert_eq!(after, 3, "the expired value is gone");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_values_that_expire_first_make_room_but_not_own_ones() {
+    let node = dht_at(4218, 218).await;
+    let client = dht_at(4219, 219).await;
+    for dht in [&node, &client] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    let to = client.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+    let ready = client.ping(&to).await;
+    node.network.storage.set_limit(4);
+    let now = Version::get();
+    let lives = |seed: u8, seconds: i32| {
+        let mut value = address_value(&key(seed), 9);
+        value.ttl = now + seconds;
+        signed(value, &key(seed))
+    };
+    let own = lives(1, 300);
+    node.process_store_signed_value(&node.network, key_id(&own), own.clone(), true).unwrap();
+    let mut stored = Vec::new();
+    for (seed, seconds) in [(2, 900), (3, 700), (4, 800), (5, 600), (6, 1000), (4, 1100)] {
+        stored.extend(store(&client, &to, vec![lives(seed, seconds)]).await);
+    }
+    let kept: Vec<_> = (1..=6)
+        .filter(|seed| node.network.search_dht_key(&key_id(&lives(*seed, 1))).is_some())
+        .collect();
+    let count = node.allocated.values.load(std::sync::atomic::Ordering::Relaxed);
+    client.adnl.stop().await;
+    node.adnl.stop().await;
+    assert!(ready.unwrap());
+    assert!(stored.into_iter().all(|stored| stored.unwrap()));
+    assert_eq!(kept, [1, 2, 4, 6]);
+    assert_eq!(count, 4);
 }

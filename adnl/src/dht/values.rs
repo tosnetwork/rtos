@@ -3,11 +3,118 @@
 //! that somebody stores here and for one that a lookup returns.
 use super::*;
 use rtos_api::ton::overlay::MemberCertificate as MemberCertificateBoxed;
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Mutex, MutexGuard, PoisonError},
+};
 
 /// Bytes of the content of a value at most
 pub(super) const MAX_VALUE_SIZE: usize = 768;
 const MAX_KEY_NAME_LENGTH: usize = 127;
 const MAX_KEY_INDEX: i32 = 15;
+/// Bytes of a whole value that others store here at most. The name of an overlay has no limit of
+/// its own.
+const MAX_STORED_SIZE: usize = 2048;
+/// Seconds that a value from others may live at most: an hour and some difference of the clocks
+const MAX_LIFETIME: i32 = 3600 + 60;
+
+/// Values by key, and in the order in which they expire. When there are too many, those that
+/// expire first go, but never the ones that this node stored itself.
+pub(super) struct ValueStore(Mutex<Values>);
+
+struct Values {
+    by_key: HashMap<DhtKeyId, StoredValue>,
+    by_end: BTreeSet<(i32, DhtKeyId)>,
+    limit: usize,
+}
+
+struct StoredValue {
+    value: ValueObject,
+    own: bool,
+}
+
+impl ValueStore {
+    pub(super) fn with_limit(limit: usize) -> Self {
+        Self(Mutex::new(Values { by_key: HashMap::new(), by_end: BTreeSet::new(), limit }))
+    }
+
+    pub(super) fn get(&self, key: &DhtKeyId, now: i32) -> Option<DhtValue> {
+        let mut values = self.lock();
+        values.remove_expired(now);
+        values.by_key.get(key).map(|stored| stored.value.object.clone())
+    }
+
+    /// Put the value that `change` makes from the known one, if it makes any.
+    pub(super) fn update(
+        &self,
+        key: DhtKeyId,
+        now: i32,
+        own: bool,
+        counter: &Arc<AtomicU64>,
+        change: impl FnOnce(Option<&DhtValue>) -> Result<Option<DhtValue>>,
+    ) -> Result<bool> {
+        let mut values = self.lock();
+        values.remove_expired(now);
+        let old = values.by_key.get_mut(&key);
+        let new = change(old.as_ref().map(|old| &old.value.object))?;
+        let own = own || old.as_ref().is_some_and(|old| old.own);
+        let Some(object) = new else {
+            if let Some(old) = old {
+                old.own = own
+            }
+            return Ok(false);
+        };
+        let end = object.ttl;
+        let value = ValueObject { object, counter: counter.clone().into() };
+        if let Some(old) = values.by_key.insert(key, StoredValue { value, own }) {
+            values.by_end.remove(&(old.value.object.ttl, key));
+        }
+        values.by_end.insert((end, key));
+        values.remove_excess();
+        Ok(true)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Values> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_limit(&self, limit: usize) {
+        self.lock().limit = limit
+    }
+}
+
+impl Values {
+    fn remove_expired(&mut self, now: i32) {
+        while let Some((_, key)) = self.by_end.first().filter(|(end, _)| *end <= now).copied() {
+            self.by_end.pop_first();
+            self.by_key.remove(&key);
+        }
+    }
+
+    fn remove_excess(&mut self) {
+        while self.by_key.len() > self.limit {
+            let is_own = |key| self.by_key.get(key).is_some_and(|stored| stored.own);
+            let Some(first) = self.by_end.iter().find(|(_, key)| !is_own(key)).copied() else {
+                break;
+            };
+            self.by_end.remove(&first);
+            self.by_key.remove(&first.1);
+        }
+    }
+}
+
+/// Further limits for a value that somebody else stores here
+pub(super) fn check_from_others(value: &DhtValue, now: i32) -> Result<()> {
+    if value.ttl > now.saturating_add(MAX_LIFETIME) {
+        fail!("DHT value expires too late, at {}", value.ttl)
+    }
+    let size = serialize_boxed(&value.clone().into_boxed())?.len();
+    if size > MAX_STORED_SIZE {
+        fail!("DHT value has {size} bytes with its key")
+    }
+    Ok(())
+}
 
 /// Check that a value belongs under this DHT key ID, comes from the owner of the key and has not
 /// expired.
