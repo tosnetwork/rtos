@@ -17,6 +17,8 @@ use std::{
 
 /// Active nodes in a bucket at most, and as many for backup
 pub(super) const BUCKET_SIZE: usize = 10;
+/// A value belongs on this node if fewer active nodes than this are nearer to its key.
+const MAX_NEARER_NODES: usize = 2 * BUCKET_SIZE;
 /// Seconds between two pings to a node that answers
 const PING_INTERVAL: u32 = 60;
 /// Seconds after which a node is pinged that is not active but sends us something, and after which
@@ -269,6 +271,14 @@ impl NodeTable {
             nodes.ready().map(|node| (distance(node.id.data(), key), &node.node)).collect();
         ret.sort_unstable_by_key(|(distance, _)| *distance);
         ret.into_iter().take(limit).map(|(_, node)| node.object.clone()).collect()
+    }
+
+    /// Whether this node is one of those that keep the value with this key
+    pub(super) fn is_near(&self, key: &DhtKeyId) -> bool {
+        let nodes = self.lock();
+        let own = distance(&nodes.own_id, key);
+        let nearer = nodes.ready().filter(|node| distance(node.id.data(), key) < own);
+        nearer.take(MAX_NEARER_NODES).count() < MAX_NEARER_NODES
     }
 
     /// All nodes: those from the configuration first, then the active ones, then the others

@@ -994,6 +994,9 @@ impl DhtNode {
     ) -> Result<Stored> {
         values::check_from_others(&query.value, Version::get())?;
         let dht_key_id = hash(query.value.key.key.clone())?;
+        if !network.nodes.is_near(&dht_key_id) {
+            fail!("Other nodes are nearer to the key of a DHT value")
+        }
         match query.value.key.update_rule {
             UpdateRule::Dht_UpdateRule_Signature => {
                 self.process_store_signed_value(network, dht_key_id, query.value, sender)?

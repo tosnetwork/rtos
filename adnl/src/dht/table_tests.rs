@@ -6,6 +6,7 @@ use crate::{
     dht::{
         lookup::DhtIterator,
         querying_peer_tests::{ask, dht_at, key, signed_node},
+        values::Sender,
         AddressSearchContext, DhtSearchPolicy, NodeObject,
     },
 };
@@ -13,7 +14,7 @@ use rtos_api::{
     ton::{
         adnl::{address::address::Udp, Address},
         dht::nodes::Nodes as NamedNodes,
-        rpc::dht::FindNode,
+        rpc::dht::{FindNode, Store},
     },
     Signing, TLObject,
 };
@@ -232,6 +233,29 @@ fn only_a_newer_record_replaces_a_known_one() {
     // A node that is known already may be named in the configuration too.
     table.add_bootstrap(id(0, 1), node(7), 0);
     assert_eq!(table.all().len(), 2);
+}
+
+#[test]
+fn a_value_is_kept_by_the_nodes_nearest_to_its_key() {
+    let far = *id(0, 0).data();
+    let near = *id(7, 0).data();
+    let table = NodeTable::new(OWN_ID);
+    let add = |nodes: std::ops::Range<u32>, answers: bool| {
+        for n in nodes {
+            // Nodes in the bucket of the far key, and in those that are nearer to it than we are
+            let id = id(0, n * 7 + 1);
+            table.add_bootstrap(id.clone(), node(0), 0);
+            if answers {
+                table.answered(&id, 0);
+            }
+        }
+    };
+    add(0..1000, false);
+    assert!(table.is_near(&far), "nodes that never answered do not count");
+    add(0..MAX_NEARER_NODES as u32 - 1, true);
+    assert!(table.is_near(&far));
+    add(0..MAX_NEARER_NODES as u32, true);
+    assert!(!table.is_near(&far) && table.is_near(&near) && table.is_near(&OWN_ID));
 }
 
 #[test]
@@ -513,4 +537,26 @@ async fn an_answer_adds_as_many_nodes_as_were_asked_for() {
     liar.adnl.stop().await;
     assert!(answered.unwrap());
     assert_eq!((known, inbound), (11, 10));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn values_for_nearer_nodes_are_refused() {
+    let dht = dht_at(4274, 174).await;
+    let owner = key(175);
+    let value = DhtNode::sign_value("address", b"any".to_vec(), &owner).unwrap();
+    let value_key = hash(value.key.key.clone()).unwrap();
+    let nodes = &dht.network.nodes;
+    let near = |n: usize| {
+        let mut id = value_key;
+        id[31] ^= n as u8;
+        KeyId::from_data(id)
+    };
+    let store = || {
+        dht.process_store(&dht.network, Store { value: value.clone() }, Sender::Unproven).is_ok()
+    };
+    for n in 0..MAX_NEARER_NODES {
+        nodes.add_bootstrap(near(n), node(0), 0);
+        nodes.answered(&near(n), 0);
+        assert_eq!(store(), n + 1 < MAX_NEARER_NODES, "{} nodes are nearer", n + 1);
+    }
 }
