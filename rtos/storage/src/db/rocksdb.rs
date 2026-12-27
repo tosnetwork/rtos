@@ -471,6 +471,11 @@ impl RocksDb {
         Ok(())
     }
 
+    /// For a table that was dropped through the native handle.
+    pub(crate) fn forget_table(&self, name: &str) {
+        self.locks.remove(name);
+    }
+
     pub fn drop_table_force(&self, name: &str) -> Result<()> {
         if self.drop_table(name).is_err() {
             self.db().drop_cf(name)?;

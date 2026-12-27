@@ -290,6 +290,8 @@ fn table(
     drop(cf);
     if pass == Pass::Cleanup && !retained && db.cf_handle(&name).is_some() {
         db.drop_cf(&name)?;
+        // Or the running process could not create the table again.
+        database.forget_table(&name);
         database.sync_wal()?;
     }
     Ok(())
