@@ -2235,7 +2235,16 @@ impl OverlayNode {
     ) -> Result<Vec<Arc<KeyId>>> {
         let mut ret = Vec::new();
         for (ip, quic_ip, key) in peers {
+            let returns = self.adnl.is_removed_peer(local_adnl_key, key.id())?;
             if let Some(peer) = self.adnl.add_peer(local_adnl_key, &ip, quic_ip.as_ref(), &key)? {
+                if returns {
+                    // The peer may still use the channel from before it was removed. If it does
+                    // not hear from this node, it only finds out when its reset timer runs out.
+                    let peers = AdnlPeers::with_keys(local_adnl_key.clone(), peer.clone());
+                    if let Err(e) = self.adnl.push_peer_to_refresh(&peers) {
+                        log::warn!(target: TARGET, "Cannot greet private peer {peer}: {e}");
+                    }
+                }
                 ret.push(peer)
             }
         }

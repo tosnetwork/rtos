@@ -927,3 +927,71 @@ async fn a_peer_added_by_several_tasks_never_gets_an_earlier_start_date() {
         task.join().unwrap();
     }
 }
+
+/// A private peer that is removed and added again hears from this node at once, and does not go
+/// on sending on the old channel until its reset timer runs out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_private_peer_that_is_added_again_can_ask_at_once() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let talk = Talk::new().await;
+    let back = talk.back();
+    let ask_client = || async {
+        let query = TaggedTlObject {
+            object: rtos_api::ton::rpc::adnl::Ping { value: 7 }.into_tl_object(),
+            #[cfg(feature = "telemetry")]
+            tag: 0,
+        };
+        talk.server.0.query(&query, &back, Some(1000)).await.unwrap().is_some()
+    };
+    let overlay = crate::overlay::OverlayNode::with_params(talk.client.0.clone(), &[0; 32], 0);
+    let overlay = overlay.unwrap();
+    for round in 0..3 {
+        for _ in 0..12 {
+            assert!(ask_client().await, "round {round}");
+        }
+        assert!(talk.client.0.delete_peer(talk.peers.local(), talk.peers.other()).unwrap());
+        let remote = talk.server.0.key_by_tag(0).unwrap();
+        let address = talk.server.0.ip_address_adnl().to_string();
+        let address = IpAddress::from_versioned_string(&address, None).unwrap();
+        let peer = vec![(address, None, remote)];
+        let added = overlay.add_private_peers_to_adnl(talk.peers.local(), peer).unwrap();
+        assert_eq!(added.len(), 1);
+        // The client itself sends nothing more. Its greeting may still be on the way.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert!(ask_client().await);
+}
+
+/// Only a peer that was removed is greeted, and only once, also if it does not answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_private_peer_is_greeted_once_and_only_after_a_removal() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    pair.node.0.start_over_udp(vec![Arc::new(Echo)]).await.unwrap();
+    let overlay = crate::overlay::OverlayNode::with_params(pair.node.0.clone(), &[0; 32], 0);
+    let overlay = overlay.unwrap();
+    let add = |key: &Arc<dyn KeyOption>| {
+        let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
+        let peer = vec![(address, None, key.clone())];
+        assert_eq!(overlay.add_private_peers_to_adnl(pair.peers.local(), peer).unwrap().len(), 1);
+    };
+    add(&pair.remote);
+    assert_eq!(pair.sent(), 0, "the peer was there before");
+    let new = channel_key(118);
+    add(&new);
+    let peers = pair.node.0.peers(pair.peers.local()).unwrap();
+    let sent_to_new = || {
+        let peer = peers.map_of.get(new.id()).unwrap();
+        peer.val().send_state.normal_history.seqno()
+    };
+    assert_eq!(sent_to_new(), 0, "the peer is new");
+
+    assert!(pair.node.0.delete_peer(pair.peers.local(), pair.peers.other()).unwrap());
+    add(&pair.remote);
+    assert_eq!(pair.sent(), 1);
+    add(&pair.remote);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(pair.sent(), 1, "nothing is repeated");
+    assert!(pair.channel(true).is_none() && pair.channel(false).is_none());
+    assert_eq!(sent_to_new(), 0);
+}

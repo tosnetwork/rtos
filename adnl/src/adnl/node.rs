@@ -1635,6 +1635,11 @@ impl StartDates {
         known.map_or(self.others, |date| date.max(self.others))
     }
 
+    /// Whether the peer was removed before. It may have been added again since.
+    fn is_removed(&self, local_key: &Arc<KeyId>, other_key: &Arc<KeyId>) -> bool {
+        self.removed.contains_key(&(local_key.clone(), other_key.clone()))
+    }
+
     /// Remember that a peer with this date is removed. If there are too many, all are forgotten
     /// and every peer gets a date that is later than theirs. A date that is too late costs a peer
     /// only its first packet, but one that is not later would shut a peer out.
@@ -3389,6 +3394,16 @@ impl AdnlNode {
         Ok(have)
     }
 
+    /// Check whether this node has removed the peer and not added it again
+    pub(crate) fn is_removed_peer(
+        &self,
+        local_key: &Arc<KeyId>,
+        peer: &Arc<KeyId>,
+    ) -> Result<bool> {
+        let removed = self.start_dates().is_removed(local_key, peer);
+        Ok(removed && !self.have_peer(local_key, peer)?)
+    }
+
     /// Get ADNL channel reset timeout
     pub fn get_channel_reset_timeout(&self) -> u64 {
         (self.options.load(Ordering::Relaxed) & Self::OPTION_MASK_TIMEOUT_CHANNEL_RESET_SEC) as u64
@@ -4851,7 +4866,9 @@ impl AdnlNode {
         }
     }
 
-    fn push_peer_to_refresh(&self, peers: &AdnlPeers) -> Result<()> {
+    /// Send an empty message, so that the peer learns the start date and the channel key it has to
+    /// use from now on. Nothing waits for an answer, and the message is not repeated.
+    pub(crate) fn push_peer_to_refresh(&self, peers: &AdnlPeers) -> Result<()> {
         self.send_message_to_peer(
             TaggedAdnlMessage {
                 object: AdnlMessage::Adnl_Message_Nop,
