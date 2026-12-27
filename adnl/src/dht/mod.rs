@@ -718,7 +718,8 @@ impl DhtNode {
         .await
     }
 
-    /// Store own overlay node
+    /// Store own overlay node. Returns false if others have a list without it, for example because
+    /// their list is full, and an error if no other node took it.
     pub async fn store_overlay_node(
         self: &Arc<Self>,
         overlay_id: &OverlayId,
@@ -1221,6 +1222,8 @@ impl DhtNode {
         value.sign(key)
     }
 
+    /// Store a value on other nodes. Tells whether they give it back afterwards, and fails if none
+    /// of them confirmed that it is stored.
     async fn store_value(
         self: &Arc<Self>,
         key: DhtKey,
@@ -1235,6 +1238,7 @@ impl DhtNode {
         let policy = DhtSearchPolicy::FullSearch(Self::MAX_TASKS);
         let mut iter = None;
         let mut peer = self.network.known_peers.next(&mut iter);
+        let mut is_confirmed = false;
         while peer.is_some() {
             let (wait, mut queue_reader) = Wait::new();
             while let Some(next) = peer {
@@ -1268,13 +1272,18 @@ impl DhtNode {
                     wait.respond(ret)
                 });
             }
-            while wait.wait(&mut queue_reader, false).await.is_some() {}
+            while let Some(stored) = wait.wait(&mut queue_reader, false).await {
+                is_confirmed |= stored.is_some()
+            }
             if check_vals(
                 self.find_value(&key_id, check_type, &policy, check_all, &mut None).await?,
             )? {
                 return Ok(true);
             }
             peer = self.network.known_peers.next(&mut iter);
+        }
+        if !is_confirmed {
+            fail!("No DHT node confirmed that it stored the value")
         }
         Ok(false)
     }

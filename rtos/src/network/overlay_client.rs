@@ -58,6 +58,8 @@ const TIMEOUT_LATENCY_SEC: Duration = Duration::from_secs(1);
 const OVERLAY_NODE_LIFETIME: Duration = Duration::from_secs(600);
 /// Several renewals fit into the lifetime, so that one that fails does no harm.
 const OVERLAY_NODE_RENEWAL: Duration = Duration::from_secs(200);
+/// Wait before another try if no DHT node took the record, as at the start.
+const OVERLAY_NODE_RETRY: Duration = Duration::from_secs(5);
 const ADNL_ATTEMPTS: u32 = 50;
 const TIMEOUT_DELTA: u64 = 50; // Milliseconds
 const TIMEOUT_NO_NEIGHBOURS: u64 = 1000; // Milliseconds
@@ -1102,8 +1104,8 @@ fn start_saving_to_dht_worker(
             match result {
                 Ok(_res) => log::debug!("{}: saving_to_dht_worker: saved", ctx.id),
                 Err(e) => {
-                    log::error!("{}: saving_to_dht_worker: error: {e}", ctx.id);
-                    tokio::time::sleep(TIMEOUT_LATENCY_SEC).await;
+                    log::warn!("{}: saving_to_dht_worker: error: {e}", ctx.id);
+                    tokio::time::sleep(OVERLAY_NODE_RETRY.min(renewal)).await;
                     continue;
                 }
             }
@@ -1408,6 +1410,54 @@ mod dht_record_tests {
         panic!("no overlay record signed after {version} was found")
     }
 
+    async fn public_client(network: &NodeNetwork) -> (Arc<OverlayShortId>, Arc<OverlayClient>) {
+        let context = network.context().clone();
+        let (workchain, shard) = (0, 0x8000000000000000u64 as i64);
+        let id = context.stack.overlay.calc_overlay_short_id(workchain, shard).unwrap();
+        let client = OverlayClient::new_public(
+            id.clone(),
+            context.stack.overlay.calc_overlay_id(workchain, shard).unwrap(),
+            context,
+            network.cancellation_token().clone(),
+            DhtSearchPolicy::default(),
+            None,
+            Arc::new(OwnedTasks::new(network.cancellation_token().child_token())),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        (id, client)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_overlay_record_is_stored_soon_after_a_dht_node_is_known() {
+        let ours = started_network("overlay_retry_ours", "127.0.0.1:4013").await;
+        let other = started_network("overlay_retry_other", "127.0.0.1:4014").await;
+        let observer = started_network("overlay_retry_observer", "127.0.0.1:4015").await;
+        let outcome = AssertUnwindSafe(async {
+            let (dht, other_dht) = (&ours.context().stack.dht, &other.context().stack.dht);
+            let (id, _client) = public_client(&ours).await;
+            // The first try finds no DHT node.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            dht.add_peer(&other_dht.get_signed_node().unwrap()).unwrap().unwrap();
+            let key = ours.context().stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY).unwrap();
+            dht.store_ip_address(&key).await.unwrap();
+            tokio::time::sleep(OVERLAY_NODE_RETRY * 2).await;
+            // Our node has its own record too, so that it must be gone before anybody looks.
+            ours.stop_adnl().await.unwrap();
+            let observer_dht = &observer.context().stack.dht;
+            observer_dht.add_peer(&other_dht.get_signed_node().unwrap()).unwrap().unwrap();
+            wait_for_later(observer_dht, &id, 0).await;
+        })
+        .catch_unwind()
+        .await;
+        ours.stop_adnl().await.unwrap();
+        observer.stop_adnl().await.unwrap();
+        other.stop_adnl().await.unwrap();
+        outcome.unwrap_or_else(|panic| resume_unwind(panic));
+    }
+
     #[test]
     fn several_renewals_fit_into_the_lifetime() {
         assert!(OVERLAY_NODE_RENEWAL * 3 <= OVERLAY_NODE_LIFETIME);
@@ -1427,21 +1477,7 @@ mod dht_record_tests {
             let key = context.stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY).unwrap();
             dht.store_ip_address(&key).await.unwrap();
 
-            let (workchain, shard) = (0, 0x8000000000000000u64 as i64);
-            let id = context.stack.overlay.calc_overlay_short_id(workchain, shard).unwrap();
-            let client = OverlayClient::new_public(
-                id.clone(),
-                context.stack.overlay.calc_overlay_id(workchain, shard).unwrap(),
-                context.clone(),
-                ours.cancellation_token().clone(),
-                DhtSearchPolicy::default(),
-                None,
-                Arc::new(OwnedTasks::new(ours.cancellation_token().child_token())),
-                None,
-                None,
-            )
-            .await
-            .unwrap();
+            let (id, client) = public_client(&ours).await;
             let _worker =
                 start_saving_to_dht_worker(client.ctx.clone(), Duration::from_secs(1)).unwrap();
             let mut version = 0;

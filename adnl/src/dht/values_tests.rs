@@ -715,3 +715,28 @@ fn a_value_counts_for_the_sender_that_has_less() {
         assert_eq!(store.sender_of(&id), Some(expected), "{second:?} after {first:?}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_value_that_no_node_took_is_reported() {
+    let node = dht_at(4275, 175).await;
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    let nobody_known = node.store_ip_address(node.key()).await;
+
+    // This one answers no query to store a value.
+    let (refuses, answers) = serve(4276, 176).await;
+    node.add_peer(&refuses.get_signed_node().unwrap()).unwrap().unwrap();
+    let not_confirmed = node.store_ip_address(node.key()).await;
+    // Somebody has another address of ours. It was not taken there, but the check finds one.
+    *answers.0.lock().unwrap() = Some(address_value(node.key(), 9));
+    let other_found = node.store_ip_address(node.key()).await;
+
+    let takes = dht_at(4277, 177).await;
+    takes.adnl.start_over_udp(vec![takes.clone()]).await.unwrap();
+    node.add_peer(&takes.get_signed_node().unwrap()).unwrap().unwrap();
+    let confirmed = node.store_ip_address(node.key()).await;
+    for dht in [&node, &refuses, &takes] {
+        dht.adnl.stop().await;
+    }
+    assert!(nobody_known.is_err() && not_confirmed.is_err() && other_found.is_err());
+    assert!(confirmed.is_ok(), "{confirmed:?}");
+}
