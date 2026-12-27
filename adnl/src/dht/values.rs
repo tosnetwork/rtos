@@ -23,24 +23,42 @@ const MAX_NODE_AGE: i32 = 600;
 /// Seconds that a clock elsewhere may be ahead of ours
 const MAX_NODE_AHEAD: i32 = 60;
 
-/// Values by key, and in the order in which they expire. When there are too many, those that
-/// expire first go, but never the ones that this node stored itself.
+/// Who stored a value here. The keys of a sender cost nothing, so that it counts by its IP
+/// address. All senders whose address is not proven count as one.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(super) enum Sender {
+    Own,
+    Unproven,
+    Address(u32),
+}
+
+/// Values by key, and in the order in which they expire. When there are too many, the sender with
+/// the most values loses the one that expires first. The values that this node stored itself stay.
 pub(super) struct ValueStore(Mutex<Values>);
 
 struct Values {
     by_key: HashMap<DhtKeyId, StoredValue>,
     by_end: BTreeSet<(i32, DhtKeyId)>,
+    by_sender: HashMap<Sender, BTreeSet<(i32, DhtKeyId)>>,
+    /// How many values the senders have, without our own ones
+    counts: BTreeSet<(usize, Sender)>,
     limit: usize,
 }
 
 struct StoredValue {
     value: ValueObject,
-    own: bool,
+    sender: Sender,
 }
 
 impl ValueStore {
     pub(super) fn with_limit(limit: usize) -> Self {
-        Self(Mutex::new(Values { by_key: HashMap::new(), by_end: BTreeSet::new(), limit }))
+        Self(Mutex::new(Values {
+            by_key: HashMap::new(),
+            by_end: BTreeSet::new(),
+            by_sender: HashMap::new(),
+            counts: BTreeSet::new(),
+            limit,
+        }))
     }
 
     pub(super) fn get(&self, key: &DhtKeyId, now: i32) -> Option<DhtValue> {
@@ -49,34 +67,38 @@ impl ValueStore {
         values.by_key.get(key).map(|stored| stored.value.object.clone())
     }
 
-    /// Put the value that `change` makes from the known one, if it makes any.
+    /// Put the value that `change` makes from the known one, if it makes any. Fails if there is
+    /// no room for it.
     pub(super) fn update(
         &self,
         key: DhtKeyId,
         now: i32,
-        own: bool,
+        sender: Sender,
         counter: &Arc<AtomicU64>,
         change: impl FnOnce(Option<&DhtValue>) -> Result<Option<DhtValue>>,
     ) -> Result<bool> {
         let mut values = self.lock();
         values.remove_expired(now);
-        let old = values.by_key.get_mut(&key);
-        let new = change(old.as_ref().map(|old| &old.value.object))?;
-        let own = own || old.as_ref().is_some_and(|old| old.own);
-        let Some(object) = new else {
-            if let Some(old) = old {
-                old.own = own
+        let old = values.by_key.get(&key);
+        let new = change(old.map(|old| &old.value.object))?;
+        let old_sender = old.map(|old| old.sender);
+        let sender = old_sender.map_or(sender, |old| values.sender_to_charge(old, sender));
+        let changed = new.is_some();
+        if changed || old_sender.is_some_and(|old| old != sender) {
+            let old = values.remove(&key);
+            let value = match new {
+                Some(object) => Some(ValueObject { object, counter: counter.clone().into() }),
+                None => old.map(|old| old.value),
+            };
+            if let Some(value) = value {
+                values.insert(key, StoredValue { value, sender });
             }
-            return Ok(false);
-        };
-        let end = object.ttl;
-        let value = ValueObject { object, counter: counter.clone().into() };
-        if let Some(old) = values.by_key.insert(key, StoredValue { value, own }) {
-            values.by_end.remove(&(old.value.object.ttl, key));
         }
-        values.by_end.insert((end, key));
-        values.remove_excess();
-        Ok(true)
+        values.remove_excess(sender);
+        if !values.by_key.contains_key(&key) {
+            fail!("No room for another DHT value from {sender:?}")
+        }
+        Ok(changed)
     }
 
     fn lock(&self) -> MutexGuard<'_, Values> {
@@ -87,24 +109,81 @@ impl ValueStore {
     pub(super) fn set_limit(&self, limit: usize) {
         self.lock().limit = limit
     }
+
+    #[cfg(test)]
+    pub(super) fn sender_of(&self, key: &DhtKeyId) -> Option<Sender> {
+        self.lock().by_key.get(key).map(|stored| stored.sender)
+    }
 }
 
 impl Values {
-    fn remove_expired(&mut self, now: i32) {
-        while let Some((_, key)) = self.by_end.first().filter(|(end, _)| *end <= now).copied() {
-            self.by_end.pop_first();
-            self.by_key.remove(&key);
+    fn count(&self, sender: Sender) -> usize {
+        self.by_sender.get(&sender).map_or(0, |values| values.len())
+    }
+
+    /// Who counts for a value when somebody else stores it too. It moves only to a sender that
+    /// has less, so that nobody can take over the values of others and then lose them.
+    fn sender_to_charge(&self, old: Sender, new: Sender) -> Sender {
+        match (old, new) {
+            (Sender::Own, _) | (_, Sender::Own) => Sender::Own,
+            (Sender::Unproven, _) => new,
+            (_, Sender::Unproven) => old,
+            _ if self.count(new).saturating_add(1) < self.count(old) => new,
+            _ => old,
         }
     }
 
-    fn remove_excess(&mut self) {
+    fn insert(&mut self, key: DhtKeyId, stored: StoredValue) {
+        let (end, sender) = (stored.value.object.ttl, stored.sender);
+        self.change_sender(sender, |values| values.insert((end, key)));
+        self.by_end.insert((end, key));
+        self.by_key.insert(key, stored);
+    }
+
+    fn remove(&mut self, key: &DhtKeyId) -> Option<StoredValue> {
+        let stored = self.by_key.remove(key)?;
+        let end = stored.value.object.ttl;
+        self.by_end.remove(&(end, *key));
+        self.change_sender(stored.sender, |values| values.remove(&(end, *key)));
+        Some(stored)
+    }
+
+    fn change_sender(
+        &mut self,
+        sender: Sender,
+        change: impl FnOnce(&mut BTreeSet<(i32, DhtKeyId)>) -> bool,
+    ) {
+        let values = self.by_sender.entry(sender).or_default();
+        let before = values.len();
+        change(values);
+        let after = values.len();
+        if after == 0 {
+            self.by_sender.remove(&sender);
+        }
+        if sender != Sender::Own {
+            self.counts.remove(&(before, sender));
+            if after > 0 {
+                self.counts.insert((after, sender));
+            }
+        }
+    }
+
+    fn remove_expired(&mut self, now: i32) {
+        while let Some((_, key)) = self.by_end.first().filter(|(end, _)| *end <= now).copied() {
+            self.remove(&key);
+        }
+    }
+
+    /// If several senders have the most values, the one that stored now loses one.
+    fn remove_excess(&mut self, sender: Sender) {
         while self.by_key.len() > self.limit {
-            let is_own = |key| self.by_key.get(key).is_some_and(|stored| stored.own);
-            let Some(first) = self.by_end.iter().find(|(_, key)| !is_own(key)).copied() else {
-                break;
-            };
-            self.by_end.remove(&first);
-            self.by_key.remove(&first.1);
+            let Some((most, mut largest)) = self.counts.last().copied() else { break };
+            if self.counts.contains(&(most, sender)) {
+                largest = sender
+            }
+            let first = self.by_sender.get(&largest).and_then(|values| values.first().copied());
+            let Some((_, key)) = first else { break };
+            self.remove(&key);
         }
     }
 }
