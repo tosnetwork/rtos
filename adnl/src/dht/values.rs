@@ -255,6 +255,14 @@ pub(super) fn is_fresh(node: &OverlayNodeV1, now: i32) -> bool {
     (now.saturating_sub(MAX_NODE_AGE)..=now.saturating_add(MAX_NODE_AHEAD)).contains(&node.version)
 }
 
+/// Whether a stored value is worth an answer. A list of overlay nodes lives longer than the records
+/// in it. Nobody can use one with old records only, while "not found" names other DHT nodes.
+pub(super) fn is_usable(value: &DhtValue, now: i32) -> bool {
+    value.key.update_rule != UpdateRule::Dht_UpdateRule_OverlayNodes
+        || DhtNode::deserialize_overlay_nodes(&value.value)
+            .is_ok_and(|nodes| nodes.iter().any(|node| is_fresh(node, now)))
+}
+
 /// Each node in the list signs for itself. Old records do no harm beside a fresh one.
 fn check_overlay_nodes(value: &DhtValue, now: i32) -> Result<()> {
     if !matches!(value.key.id, PublicKey::Pub_Overlay(_)) {

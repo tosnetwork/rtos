@@ -479,6 +479,42 @@ async fn old_overlay_nodes_in_a_list_are_not_used() {
     assert_eq!(ports, [10]);
 }
 
+/// A node may still have a list when all records in it are too old. It must then name other nodes,
+/// so that a search gets to one with a list that can be used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_with_old_overlay_nodes_only_does_not_end_a_search() {
+    let (node, next) = (dht_at(4283, 183).await, dht_at(4284, 184).await);
+    let client = dht_at(4285, 185).await;
+    let (_, id) = overlay(1);
+    let now = Version::get();
+    let keep = |dht: &DhtNode, value: DhtValue| {
+        let (key, counter) = (key_id(&value), Arc::new(AtomicU64::new(0)));
+        dht.network.storage.update(key, now, Sender::Own, &counter, |_| Ok(Some(value))).unwrap()
+    };
+    let old = |seed, age| overlay_node(&id, seed, now - age);
+    keep(&node, overlay_value(1, vec![old(186, 9_000), old(187, 700)]));
+    // A list with old and new records is served as it was stored.
+    let mixed = overlay_value(1, vec![old(186, 9_000), old(188, 60)]);
+    keep(&next, mixed.clone());
+    keep(&next, address_value(&key(188), 10));
+    for dht in [&node, &next, &client] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    let ready = node.ping(&node.add_peer(&next.get_signed_node().unwrap()).unwrap().unwrap()).await;
+    client.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+    let mut context =
+        OverlayNodesSearchContext::with_params(&id, DhtSearchPolicy::default()).unwrap();
+    let found = client.find_overlay_nodes(&mut context).await;
+    let served = next.network.search_dht_key(&key_id(&mixed));
+    for dht in [&node, &next, &client] {
+        dht.adnl.stop().await;
+    }
+    assert!(ready.unwrap());
+    let ports: Vec<_> = found.unwrap().iter().map(|(ip, _)| ip.port()).collect();
+    assert_eq!(ports, [10]);
+    assert_eq!(served, Some(mixed));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_names_a_limited_number_of_nodes() {
     let node = dht_at(4214, 214).await;

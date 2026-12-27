@@ -341,7 +341,8 @@ impl DhtNetwork {
     }
 
     fn search_dht_key(&self, key: &DhtKeyId) -> Option<DhtValue> {
-        self.storage.get(key, Version::get())
+        let now = Version::get();
+        self.storage.get(key, now).filter(|value| values::is_usable(value, now))
     }
 
     fn set_good_peer(&self, peer: &Arc<KeyId>, elapsed_sec: u32) {
