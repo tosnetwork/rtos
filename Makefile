@@ -1,6 +1,7 @@
 # Config vars
 clippy                     = rtos_block rtos_block_json emulator rtos_api
-simple                     = adnl assembler block block_json emulator lockfree pq_consensus pq_crypto raptorq rtosctl rtos secrets-vault tl
+network_and_tools          = adnl lockfree pq_consensus pq_crypto raptorq rtosctl secrets-vault tl
+vm_and_blocks              = assembler block block_json emulator
 ci_run                     = block executor vm
 perf_cmd                   = "record -F 997 --call-graph dwarf,16384 -g -o ./target/perf.data"
 check                      =
@@ -65,7 +66,24 @@ fmt:
 
 #### Tests
 
-test: $(addprefix test-, $(simple)) $(addprefix test-ci_run-, $(ci_run))
+# CI runs each group on a machine of its own. A new package goes into one of them, `make test` is all of them.
+# ci/test_test_groups.py compares the names with those in CI and finds a package that is in no group.
+test_groups = node node-libraries network-and-tools vm-and-blocks
+
+test: $(addprefix tests-, $(test_groups))
+	@:
+
+tests-node: test-rtos-node
+	@:
+
+tests-node-libraries: test-rtos-packages
+	@:
+
+tests-network-and-tools: $(addprefix test-, $(network_and_tools))
+	@:
+
+tests-vm-and-blocks: $(addprefix test-, $(vm_and_blocks)) $(addprefix test-ci_run-, $(ci_run))
+	@:
 
 test-ci_run-%:
 	@cargo test $(what) $(config) --package rtos_$* --features "ci_run" -- --nocapture
@@ -110,7 +128,13 @@ test-consensus-common:
 
 # The node binaries are a sibling prerequisite rather than this target's own
 # recipe: under `make -k` a failed package must not skip them.
-test-rtos: test-storage test-catchain test-consensus-common test-simplex test-validator_session test-rtos-bins test-rtos-lib test-rtos-process
+test-rtos: test-rtos-packages test-rtos-node
+	@:
+
+test-rtos-packages: test-storage test-catchain test-consensus-common test-simplex test-validator_session
+	@:
+
+test-rtos-node: test-rtos-bins test-rtos-lib test-rtos-process
 	@:
 
 test-rtos-bins:

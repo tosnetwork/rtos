@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Check that CI runs every group of `make test` and that every package is in one of them."""
+
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+# Packages without a target of their own, and why.
+NOT_IN_A_GROUP = {
+    "compat_test": "needs a build of the C++ node and is run by hand",
+}
+
+
+def commands(target):
+    """The commands of a make target, without running them."""
+    output = subprocess.run(
+        ["make", "--no-print-directory", "-n", target], cwd=ROOT, check=True, capture_output=True, text=True
+    ).stdout
+    return [line.strip() for line in output.splitlines() if "test" in line and "$(MAKE)" not in line]
+
+
+def main():
+    makefile = (ROOT / "Makefile").read_text()
+    in_make = re.search(r"^test_groups = (.+)$", makefile, re.MULTILINE)
+    in_ci = re.search(r"^        group: \[(.+)\]$", (ROOT / ".github/workflows/ci.yml").read_text(), re.MULTILINE)
+    if in_make is None or in_ci is None:
+        sys.exit("the groups were not found in the Makefile or in ci.yml")
+    groups = in_make[1].split()
+    if sorted(groups) != sorted(name.strip() for name in in_ci[1].split(",")):
+        sys.exit(f"the groups differ: the Makefile has {in_make[1]}; ci.yml has {in_ci[1]}")
+
+    by_group = [command for group in groups for command in commands(f"tests-{group}")]
+    twice = sorted({command for command in by_group if by_group.count(command) > 1})
+    if twice:
+        sys.exit("in more than one group:\n" + "\n".join(twice))
+
+    metadata = json.loads(
+        subprocess.run(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        ).stdout
+    )
+    tested = set(re.findall(r"--package (\S+)", "\n".join(by_group)))
+    if any("--bins" in command for command in by_group):
+        tested.add("rtos")
+    packages = {package["name"] for package in metadata["packages"]}
+    missing = sorted(packages - tested - set(NOT_IN_A_GROUP))
+    if missing:
+        sys.exit("in no group: " + ", ".join(missing))
+    unknown = sorted((tested | set(NOT_IN_A_GROUP)) - packages)
+    if unknown:
+        sys.exit("not a package: " + ", ".join(unknown))
+    print(f"{len(groups)} groups, {len(by_group)} commands, {len(tested)} packages")
+
+
+if __name__ == "__main__":
+    main()
