@@ -429,6 +429,34 @@ async fn overlay_nodes_are_merged_up_to_the_size_of_a_value() {
     assert!((3..20).contains(&most), "{most}");
 }
 
+#[tokio::test]
+async fn our_own_node_stays_in_our_list_of_overlay_nodes() {
+    let dht = dht_at(4222, 222).await;
+    let (_, short_id) = overlay(1);
+    let now = Version::get();
+    let own = overlay_node(&short_id, 223, now);
+    let store = |node: &OverlayNodeV1, own: bool| {
+        let value = overlay_value(1, vec![node.clone()]);
+        let key_id = key_id(&value);
+        dht.process_store_overlay_nodes(&dht.network, key_id, value, own).unwrap();
+        let value = dht.network.search_dht_key(&key_id).unwrap();
+        DhtNode::deserialize_overlay_nodes(&value.value).unwrap()
+    };
+    let mut most = 0;
+    for n in 0..30 {
+        store(&overlay_node(&short_id, 100 + n, now), false);
+        if n == 10 {
+            assert!(store(&own, true).contains(&own));
+        }
+    }
+    for n in 0..100 {
+        let nodes = store(&overlay_node(&short_id, 100 + n, now), false);
+        assert!(nodes.contains(&own), "after {n} others");
+        most = most.max(nodes.len());
+    }
+    assert!(most < 10, "{most}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn old_overlay_nodes_in_a_list_are_not_used() {
     let node = dht_at(4220, 220).await;

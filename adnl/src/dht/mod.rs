@@ -57,10 +57,10 @@ use rtos_api::{
 };
 use rtos_block::{base64_encode, error, fail, KeyId, KeyOption, Result, UInt256};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     convert::TryInto,
     fmt::{self, Display, Formatter},
-    sync::{atomic::AtomicU64, Arc},
+    sync::{atomic::AtomicU64, Arc, Mutex, PoisonError},
 };
 #[cfg(feature = "telemetry")]
 use std::{sync::atomic::Ordering, time::Instant};
@@ -315,6 +315,9 @@ struct DhtNetwork {
     node_key: Arc<dyn KeyOption>,
     query_prefix: Vec<u8>,
     storage: values::ValueStore,
+    /// The nodes that this node announced itself in overlays, by the key of the list. They are
+    /// always in our own list.
+    own_overlay_nodes: Mutex<HashMap<DhtKeyId, PublicKey>>,
 }
 
 impl DhtNetwork {
@@ -853,6 +856,7 @@ impl DhtNode {
             node_key,
             query_prefix: Vec::new(),
             storage: values::ValueStore::with_limit(Self::MAX_VALUES),
+            own_overlay_nodes: Mutex::new(HashMap::new()),
         };
         let query = DhtQuery { node };
         serialize_boxed_inplace(&mut ret.query_prefix, &query)?;
@@ -1097,6 +1101,14 @@ impl DhtNode {
             fail!("Wrong DHT key for OverlayNodes")
         }
         let nodes = Self::deserialize_overlay_nodes(&value.value)?;
+        let own_node = {
+            let mut own_nodes =
+                network.own_overlay_nodes.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(node) = nodes.first().filter(|_| own) {
+                own_nodes.insert(dht_key_id, node.id.clone());
+            }
+            own_nodes.get(&dht_key_id).cloned()
+        };
         self.update_value(network, dht_key_id, own, |old_value| {
             let mut object = value;
             let mut old_nodes = Vec::new();
@@ -1104,7 +1116,8 @@ impl DhtNode {
                 old_nodes = Self::deserialize_overlay_nodes(&old_value.value)?;
                 object.ttl = object.ttl.max(old_value.ttl);
             }
-            object.value = values::merge_overlay_nodes(old_nodes, nodes, now)?.into();
+            object.value =
+                values::merge_overlay_nodes(old_nodes, nodes, own_node.as_ref(), now)?.into();
             log::trace!(target: TARGET, "Store Overlay Nodes result {object:?}");
             Ok(Some(object).filter(|object| Some(object) != old_value))
         })

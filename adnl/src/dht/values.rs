@@ -2,6 +2,7 @@
 //! Which DHT values are accepted. The rules are those of the reference node. They hold for a value
 //! that somebody stores here and for one that a lookup returns.
 use super::*;
+use rand::seq::SliceRandom;
 use rtos_api::ton::overlay::MemberCertificate as MemberCertificateBoxed;
 use std::{
     collections::{BTreeSet, HashMap},
@@ -201,10 +202,12 @@ fn check_overlay_nodes(value: &DhtValue, now: i32) -> Result<()> {
 }
 
 /// Put new overlay nodes into the list that is known. The latest record of each node stays unless
-/// it is too old. If the list becomes too long, nodes picked at random are left out.
+/// it is too old. If the list becomes too long, nodes picked at random are left out, but never
+/// the one that is `own`.
 pub(super) fn merge_overlay_nodes(
     mut nodes: Vec<OverlayNodeV1>,
     new: Vec<OverlayNodeV1>,
+    own: Option<&PublicKey>,
     now: i32,
 ) -> Result<Vec<u8>> {
     for node in new {
@@ -218,9 +221,13 @@ pub(super) fn merge_overlay_nodes(
     loop {
         let list = OverlayNodesV1 { nodes: nodes.clone().into() }.into_boxed();
         let list = serialize_boxed(&list)?;
-        if list.len() <= MAX_VALUE_SIZE || nodes.is_empty() {
+        if list.len() <= MAX_VALUE_SIZE {
             return Ok(list);
         }
-        nodes.swap_remove(rand::thread_rng().gen_range(0..nodes.len()));
+        let others: Vec<_> = (0..nodes.len()).filter(|n| Some(&nodes[*n].id) != own).collect();
+        let Some(leave_out) = others.choose(&mut rand::thread_rng()) else {
+            fail!("The record of an overlay node has {} bytes", list.len())
+        };
+        nodes.swap_remove(*leave_out);
     }
 }
