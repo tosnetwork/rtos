@@ -663,10 +663,11 @@ impl AdnlNodeAddress {
         ip_address_adnl: &IpAddress,
         ip_address_quic: Option<&IpAddress>,
         key: &Arc<dyn KeyOption>,
+        channel_key_date: i32,
     ) -> Result<Self> {
         let ret = Self {
             channel_key: get_key_option_factory().generate()?,
-            channel_key_date: Version::get(),
+            channel_key_date,
             ip_version_address_adnl: AtomicPair::new(
                 ip_address_adnl.version as u64,
                 ip_address_adnl.address,
@@ -2430,6 +2431,8 @@ pub struct AdnlReplyWithStatus {
 pub struct AdnlNode {
     channels_incinerator: lockfree::map::SharedIncin<Arc<KeyId>, Arc<AdnlChannel>>,
     channels_recv: Arc<ChannelsRecv>,
+    /// Date of the last channel key made, for any peer.
+    channel_key_date: AtomicI32,
     config: AdnlNodeConfig,
     options: AtomicU32,
     peers: lockfree::map::Map<Arc<KeyId>, Arc<Peers>>,
@@ -2599,6 +2602,7 @@ impl AdnlNode {
         let ret = Self {
             channels_incinerator: incinerator,
             channels_recv: Arc::new(lockfree::map::Map::new()),
+            channel_key_date: AtomicI32::new(0),
             config,
             options: AtomicU32::new(Self::DEFAULT_TIMEOUT_CHANNEL_RESET_SEC as u32),
             peers,
@@ -3194,6 +3198,7 @@ impl AdnlNode {
                     peer_ip_address,
                     peer_ip_address_quic,
                     peer_key,
+                    self.next_channel_key_date(),
                 );
                 match address {
                     Ok(address) => {
@@ -3654,27 +3659,34 @@ impl AdnlNode {
         }
     }
 
+    /// Date for a new channel key. It is later than that of every key before, also within one
+    /// second and after the clock was set back, because a peer ignores a key that is not newer
+    /// than the one it has. A date ahead of the clock does no harm: peers compare the dates of
+    /// keys only with each other.
+    fn next_channel_key_date(&self) -> i32 {
+        self.channel_key_date.fetch_max(Version::get().saturating_sub(1), Ordering::Relaxed);
+        self.channel_key_date.fetch_add(1, Ordering::Relaxed).saturating_add(1)
+    }
+
     /// Reset peers
     pub fn reset_peers(&self, to_reset: &AdnlPeers) -> Result<()> {
         let local_key = to_reset.local();
         let other_key = to_reset.other();
         let peers = self.peers(local_key)?;
+        // The key changes together with the channels, so that no channel is added with the old one.
+        let change = peers.change_channels();
         let peer = peers.map_of.get(other_key).ok_or_else(|| {
             error!("Try to reset unknown peer pair {} -> {}", local_key, other_key)
         })?;
         log::warn!(target: TARGET, "Resetting peer pair {} -> {}", local_key, other_key);
         let peer = peer.val();
         let (_, address) = peer.address.ip_version_address_adnl.get();
-        let mut address = AdnlNodeAddress::from_ip_addresses_and_key(
+        let address = AdnlNodeAddress::from_ip_addresses_and_key(
             &IpAddress { address, version: Version::get() },
             None,
             &peer.address.key,
+            self.next_channel_key_date(),
         )?;
-        // Within one second, too, the new key must be newer for the peer than the old one.
-        let newer = peer.address.channel_key_date.saturating_add(1);
-        address.channel_key_date = address.channel_key_date.max(newer);
-        // The key changes together with the channels, so that no channel is added with the old one.
-        let change = peers.change_channels();
         if self.drop_channels(&peers, other_key) {
             let peer = Peer {
                 address,

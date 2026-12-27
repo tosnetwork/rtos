@@ -420,6 +420,37 @@ async fn a_channel_with_an_earlier_key_of_this_node_is_not_kept() {
     assert!(!Arc::ptr_eq(&new, &old) && pair.receiving(&new) && !pair.receiving(&old));
 }
 
+/// The peer compares only dates, so a key must have a later one than every key before it, however
+/// many are made in one second and whatever happens to the clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_new_channel_key_has_a_later_date() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let key_date = || pair.with_peer(|_, peer| peer.address.channel_key_date);
+    let add_again = || {
+        pair.node.0.delete_peer(pair.peers.local(), pair.peers.other()).unwrap();
+        let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
+        pair.node.0.add_peer(pair.peers.local(), &address, None, &pair.remote).unwrap().unwrap();
+    };
+    let start = Version::get();
+    let mut last = key_date();
+    assert!((start - 1..=start).contains(&last), "a key gets the time when it is made");
+    for round in 0..10 {
+        if round == 5 {
+            // As if the last key had been made before the clock was set back
+            last = start + 1000;
+            pair.node.0.channel_key_date.store(last, Ordering::Relaxed);
+        }
+        add_again();
+        assert!(key_date() > last, "round {round}: a peer that is added again");
+        last = key_date();
+        pair.request(&channel_key(114)).await;
+        pair.node.0.reset_peers(&pair.peers).unwrap();
+        assert!(key_date() > last, "round {round}: a peer that is reset");
+        last = key_date();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_request_replaces_the_waiting_and_the_used_channel() {
     let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
