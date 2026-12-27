@@ -19,18 +19,28 @@ fn source(root: &Path) -> PathBuf {
     root.join("source.pack")
 }
 
-/// Writes the source package with the proof and the data of block 1.
-fn write_source(path: &Path) -> Result<()> {
+pub(super) fn write_package(
+    path: &Path,
+    entries: &[(&PackageEntryId<&BlockIdExt>, &[u8])],
+) -> Result<()> {
     let mut bytes = PKG_HEADER_MAGIC.to_le_bytes().to_vec();
-    let id = block(1);
-    for (entry, data) in [
-        (PackageEntryId::Proof(&id), 1u32.to_le_bytes().to_vec()),
-        (PackageEntryId::Block(&id), vec![9; DATA]),
-    ] {
-        PackageEntry::with_data(entry.filename(), data).write_to_sync(&mut bytes)?;
+    for (entry, data) in entries {
+        PackageEntry::with_data(entry.filename(), data.to_vec()).write_to_sync(&mut bytes)?;
     }
     std::fs::write(path, bytes)?;
     Ok(())
+}
+
+/// Writes the source package with the proof and the data of block 1.
+fn write_source(path: &Path) -> Result<()> {
+    let id = block(1);
+    write_package(
+        path,
+        &[
+            (&PackageEntryId::Proof(&id), &1u32.to_le_bytes()),
+            (&PackageEntryId::Block(&id), &vec![9; DATA]),
+        ],
+    )
 }
 
 async fn import(manager: &ArchiveManager, path: &Path, move_file: bool) -> Result<()> {

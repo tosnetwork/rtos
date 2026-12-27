@@ -17,11 +17,11 @@ use super::{
 use crate::StorageTelemetry;
 use crate::{
     archives::{
-        archive_slice::ArchiveSlice,
+        archive_slice::{tables_hold_data, ArchiveSlice},
         db_provider::ArchiveDbProvider,
-        file_maps::{BlockRanges, FileDescription, FileMaps},
+        file_maps::{BlockRanges, FileDescription, FileMap, FileMaps},
         get_mc_seq_no,
-        package::PKG_HEADER_SIZE,
+        package::{sync_directory_and_parents, PKG_HEADER_SIZE},
         package_entry::PackageEntry,
         package_entry_id::{parse_short_filename, GetFileName, PackageEntryId},
         package_id::{PackageId, PackageType},
@@ -132,8 +132,8 @@ fn place_imported_package(
             fail!("Failed to copy {} to {}: {e}", source.display(), target.display());
         }
     }
-    for directory in target.ancestors().skip(1).filter(|path| !path.as_os_str().is_empty()) {
-        std::fs::File::open(directory)?.sync_all()?;
+    if let Some(directory) = target.parent() {
+        sync_directory_and_parents(directory)?;
     }
     if move_file && !moved {
         if let Err(e) = std::fs::remove_file(source) {
@@ -1105,6 +1105,9 @@ impl ArchiveManager {
         )?;
         let dir = slice_root_path.join(id.path());
         tokio::fs::create_dir_all(&dir).await?;
+        if let Some(slice) = self.open_unindexed_slice(&resolved, id, false).await? {
+            return self.register_slice(file_map, id, slice).await;
+        }
         let archive_slice = ArchiveSlice::new_empty(
             resolved.provider.clone(),
             &resolved.operation,
@@ -1117,12 +1120,58 @@ impl ArchiveManager {
             self.allocated.clone(),
         )
         .await?;
-        let fd = Arc::new(FileDescription::with_data(
-            id.clone(),
-            archive_slice,
-            false,
-            lockfree::map::Map::new(),
-        ));
+        self.register_slice(file_map, id, archive_slice).await
+    }
+
+    /// The tables of a slice can be in another database than its index entry, so
+    /// a power loss may take the entry alone. The slice is then used as it is,
+    /// under the same checks as at a start: its tables describe its packages.
+    async fn open_unindexed_slice(
+        &self,
+        resolved: &super::db_provider::ResolvedArchive,
+        id: &PackageId,
+        finalized: bool,
+    ) -> Result<Option<ArchiveSlice>> {
+        if !tables_hold_data(resolved.provider.db(), id.package_type(), id.id())? {
+            return Ok(None);
+        }
+        log::warn!(
+            target: TARGET,
+            "Archive slice {} has data but no index entry. It is put back into the index",
+            id.id()
+        );
+        ArchiveSlice::open_existing(
+            self.db.repair_protection(),
+            resolved.provider.clone(),
+            &resolved.operation,
+            resolved.root_path.clone(),
+            id.id(),
+            id.package_type(),
+            finalized,
+            #[cfg(feature = "telemetry")]
+            self.telemetry.clone(),
+            self.allocated.clone(),
+        )
+        .await
+        .map(Some)
+        .map_err(|e| {
+            let message = format!("Archive slice {} has data but no index entry: {e}", id.id());
+            e.context(message)
+        })
+    }
+
+    /// Puts a slice into the index. What its tables hold is made durable first
+    /// and the entry before any data, because they can be in two databases: an
+    /// entry without tables, or data without an entry, would block the slice.
+    async fn register_slice(
+        &self,
+        file_map: &FileMap,
+        id: &PackageId,
+        slice: ArchiveSlice,
+    ) -> Result<Arc<FileDescription>> {
+        slice.sync_index()?;
+        let ranges = slice.rebuild_block_ranges()?;
+        let fd = Arc::new(FileDescription::with_data(id.clone(), slice, false, ranges));
         file_map
             .put(
                 id.id(),
@@ -1298,6 +1347,10 @@ impl ArchiveManager {
         )?;
         let dir = slice_root_path.join(id.path());
         tokio::fs::create_dir_all(&dir).await?;
+        // Finalized like a new one, so no imported package is cut.
+        if let Some(slice) = self.open_unindexed_slice(&resolved, id, true).await? {
+            return self.register_slice(file_map, id, slice).await;
+        }
         let archive_slice = ArchiveSlice::new_for_import(
             resolved.provider.clone(),
             &resolved.operation,
@@ -1310,22 +1363,7 @@ impl ArchiveManager {
             self.allocated.clone(),
         )
         .await?;
-        let fd = Arc::new(FileDescription::with_data(
-            id.clone(),
-            archive_slice,
-            false,
-            lockfree::map::Map::new(),
-        ));
-        file_map
-            .put(
-                id.id(),
-                Arc::clone(&fd),
-                #[cfg(feature = "telemetry")]
-                &self.telemetry,
-                &self.allocated,
-            )
-            .await?;
-        Ok(fd)
+        self.register_slice(file_map, id, archive_slice).await
     }
 
     pub async fn trunc(&self, selection: Arc<TruncationSelection>) -> Result<()> {

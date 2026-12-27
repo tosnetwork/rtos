@@ -28,6 +28,8 @@ use std::{
 mod damaged_package;
 #[path = "test_import_interrupted.rs"]
 mod import_interrupted;
+#[path = "test_slice_power_loss.rs"]
+mod slice_power_loss;
 #[path = "test_startup_cleanup.rs"]
 mod startup_cleanup;
 #[path = "test_unreadable_slice.rs"]

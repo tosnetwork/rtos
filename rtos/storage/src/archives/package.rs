@@ -424,6 +424,16 @@ impl Package {
     /// File and directory entries are separate durability obligations.
     pub async fn sync_durable(&self, observer: crate::durability::SyncObservation) -> Result<()> {
         let operation = self.enter_operation()?;
+        self.sync_durable_in(&operation, observer).await
+    }
+
+    /// Also for a package that is opened while its view admits nobody else.
+    pub(super) async fn sync_durable_in(
+        &self,
+        parent: &ArchiveOperation,
+        observer: crate::durability::SyncObservation,
+    ) -> Result<()> {
+        let operation = self.inherit_operation(parent)?;
         let guard = self.lock_writer().await;
         let (phase, mut job) = operation.mutation_phase();
         let handoff = tokio::task::spawn_blocking(move || {
@@ -751,6 +761,14 @@ pub(super) fn remove_file_native(path: &Path) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// Makes the names in a directory and in all above it durable.
+pub(super) fn sync_directory_and_parents(directory: &Path) -> Result<()> {
+    for directory in directory.ancestors().filter(|path| !path.as_os_str().is_empty()) {
+        std::fs::File::open(directory)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Makes deletions in `directory` durable. A missing directory has no entries.

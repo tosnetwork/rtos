@@ -100,44 +100,80 @@ async fn newest_unreadable_slice_is_not_created_anew() -> Result<()> {
     Ok(())
 }
 
-/// Tables without an index entry are used only if they hold no data, as after
-/// a creation that did not finish.
+/// A slice whose tables hold data but that left the index is used as it is. If
+/// its tables are not complete, nothing is created over them.
 #[tokio::test]
-async fn slice_is_not_created_over_tables_with_data() -> Result<()> {
-    for finished in [true, false] {
+async fn slice_with_data_goes_back_into_the_index() -> Result<()> {
+    for (complete, import) in [(true, false), (true, true), (false, false), (false, true)] {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let (manager, db) = open(root, 0).await?;
-        if finished {
-            archive_all(&manager, &db, &[1]).await?;
-        } else {
-            manager.prepare_import_group(1, false).await?;
-            let base = PackageEntryInfo { seqno: 0, shard: ShardIdent::masterchain() };
-            let row = serde_cbor::to_vec(&PackageEntryMeta::with_data(0, 1, Some(&base)))?;
-            first_row(&db, 0, Some(&row))?;
-        }
+        let mut saved = archive_all(&manager, &db, &[1, 101]).await?;
         drop(manager);
-        let cf = db.db().cf_handle("files").unwrap();
-        db.db().delete_cf(&cf, 0u32.to_le_bytes())?;
-        drop(cf);
+        db.db().delete_cf(&db.db().cf_handle("files").unwrap(), 0u32.to_le_bytes())?;
+        if !complete {
+            let status = db.db().cf_handle("status_db_0").unwrap();
+            db.db().delete_cf(&status, b"SlicedMode")?;
+        }
         drop(db);
 
         let (manager, db) = open(root, 0).await?;
         let before = rows(&db, 0);
+        let files = [1, 101].map(|seqno| std::fs::read(pack(root, seqno)).unwrap());
         let next = unarchived_handle(&manager, &db, 2).await?;
-        let archived = manager.move_to_archive(&next, || Ok(())).await;
-        if finished {
-            let imported = manager.prepare_import_group(1, false).await;
-            for e in [imported.unwrap_err(), archived.unwrap_err()] {
-                assert!(format!("{e:#}").contains("still holds data"), "{e:#}");
-            }
-            assert!(rows(&db, 0) == before, "rows of a slice were changed");
-            assert!(index_keys(&db).is_empty());
+        let used = if import {
+            manager.prepare_import_group(1, false).await
         } else {
-            archived?;
-            next.set_archived();
-            assert_readable(&manager, &next).await;
+            manager.move_to_archive(&next, || Ok(())).await
+        };
+        if complete {
+            used?;
+            assert_eq!(index_keys(&db), [0]);
+            if !import {
+                next.set_archived();
+                saved.push(next);
+            }
+        } else {
+            let e = used.unwrap_err();
+            assert!(format!("{e:#}").contains("has data but no index entry"), "{e:#}");
+            assert!(rows(&db, 0) == before, "rows of the slice were changed");
+            assert!(index_keys(&db).is_empty());
+        }
+        for (seqno, file) in [1, 101].into_iter().zip(files) {
+            assert!(std::fs::read(pack(root, seqno))?.starts_with(&file), "a file was cut");
+        }
+        if complete {
+            for _ in 0..2 {
+                for handle in &saved {
+                    assert_readable(&manager, handle).await;
+                }
+            }
+            drop((manager, db));
+            let (manager, _db) = open(root, 0).await?;
+            for handle in &saved {
+                assert_readable(&manager, handle).await;
+            }
         }
     }
+    Ok(())
+}
+
+/// Tables without an index entry that hold no data are from a creation that did
+/// not finish.
+#[tokio::test]
+async fn slice_is_created_over_tables_without_data() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let (manager, db) = open(root, 0).await?;
+    manager.prepare_import_group(1, false).await?;
+    let base = PackageEntryInfo { seqno: 0, shard: ShardIdent::masterchain() };
+    let row = serde_cbor::to_vec(&PackageEntryMeta::with_data(0, 1, Some(&base)))?;
+    first_row(&db, 0, Some(&row))?;
+    drop(manager);
+    db.db().delete_cf(&db.db().cf_handle("files").unwrap(), 0u32.to_le_bytes())?;
+    drop(db);
+    let (manager, db) = open(root, 0).await?;
+    let handle = archive_block(&manager, &db, 2).await?;
+    assert_readable(&manager, &handle).await;
     Ok(())
 }

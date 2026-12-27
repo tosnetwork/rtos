@@ -3,13 +3,14 @@
 //! see. Every step can be repeated: the index entry of the slice names the
 //! files and stays until all of them and all tables are gone.
 use super::{
+    archive_slice::tables_hold_data,
     context::ArchiveProvider,
-    package::{remove_file_native, sync_directory_native},
+    package::{remove_file_native, sync_directory_native, PKG_HEADER_SIZE},
     package_entry_meta_db::PackageEntryInfo,
     package_id::{PackageId, PackageType},
     ARCHIVE_SLICE_SIZE,
 };
-use crate::TARGET;
+use crate::{db::rocksdb::RocksDb, TARGET};
 use rtos_block::{error, Result, ShardIdent};
 use std::{
     collections::BTreeSet,
@@ -78,6 +79,45 @@ pub(super) fn slice_packages(
         }
     }
     Ok(packages)
+}
+
+/// The package files of a slice that never got a block, although it is in the
+/// index: a power loss can take what its tables held. None if it is in use, or
+/// if a file holds data that no table describes, which is not thrown away.
+pub(super) fn unwritten_slice(
+    db: &RocksDb,
+    db_root_path: &Path,
+    package_type: PackageType,
+    archive_id: u32,
+    end: u32,
+) -> Result<Option<Vec<PackageEntryInfo>>> {
+    let [_, _, status, _] = slice_tables(package_type, archive_id);
+    if let Some(cf) = db.db().cf_handle(&status) {
+        if let Some(row) = db.db().iterator_cf(&cf, rocksdb::IteratorMode::Start).next() {
+            row?;
+            return Ok(None);
+        }
+    }
+    if tables_hold_data(db, package_type, archive_id)? {
+        return Ok(None);
+    }
+    let packages = slice_packages(db_root_path, package_type, archive_id, end)?;
+    for package in &packages {
+        let path = PackageId::with_values(package.seqno, package_type)
+            .full_path(db_root_path, &package.shard)?;
+        let size = std::fs::metadata(&path)?.len();
+        if size > PKG_HEADER_SIZE as u64 {
+            log::error!(
+                target: TARGET,
+                "The tables of archive slice {archive_id} are empty, but {} has {size} bytes. \
+                The file is kept. If its blocks are not needed or can be downloaded again, \
+                move it away and start again",
+                path.display()
+            );
+            return Ok(None);
+        }
+    }
+    Ok(Some(packages))
 }
 
 /// Lets a test hold a removal right before it deletes the file of this path.
