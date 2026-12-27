@@ -19,8 +19,11 @@ use rtos_api::{
     serialize_boxed,
     ton::{
         adnl::{
-            address::address::Udp, addresslist::AddressList, message::message::Part,
-            packetcontents::PacketContents, Address, Message,
+            address::address::Udp,
+            addresslist::AddressList,
+            message::message::{CreateChannel, Part},
+            packetcontents::PacketContents,
+            Address, Message,
         },
         PublicKey,
     },
@@ -278,6 +281,16 @@ impl Rig {
         false
     }
 
+    /// The same after a reset, when messages on the old channel may still get lost.
+    async fn honest_delivery_in_the_end(&self) -> bool {
+        for _ in 0..5 {
+            if self.honest_delivery().await {
+                return true;
+            }
+        }
+        false
+    }
+
     async fn settle(&self) -> IngressStats {
         tokio::time::sleep(Duration::from_millis(500)).await;
         self.receiver.ingress_stats()
@@ -480,4 +493,85 @@ async fn the_peer_table_is_bounded_and_idle_peers_make_room() {
     assert!(own_peer_served, "the node's own peer is untouched");
     assert!(after.inbound_peers >= 1 && after.inbound_peers <= 24);
     assert_eq!(after.refused_inbound_peers, 16, "the late peer found room");
+}
+
+/// Lowers the limit of locked memory for the whole test process, as service managers do, and
+/// raises it again at the end.
+struct LockedMemoryLimit(libc::rlimit);
+
+impl LockedMemoryLimit {
+    fn lower(bytes: libc::rlim_t) -> Self {
+        let mut old = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: both calls only access the given structures.
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut old), 0);
+            let new = libc::rlimit { rlim_cur: bytes.min(old.rlim_max), ..old };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_MEMLOCK, &new), 0);
+        }
+        Self(old)
+    }
+}
+
+impl Drop for LockedMemoryLimit {
+    fn drop(&mut self) {
+        // SAFETY: the call only reads the given structure.
+        unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &self.0) };
+    }
+}
+
+fn memory_mappings() -> usize {
+    std::fs::read_to_string("/proc/self/maps").unwrap().lines().count()
+}
+
+/// Many peers introduce themselves and ask for a channel. Locked and guarded memory is limited
+/// for the whole process, so they must not take any of it: the node still has its own keys, adds
+/// and resets its own peers and hears from them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_inbound_peers_take_no_protected_memory() {
+    let _serial = SERIAL.lock().await;
+    let run = "many_inbound_peers";
+    let _limit = LockedMemoryLimit::lower(1 << 20);
+    let rig = Rig::new(47160, IngressLimits::default()).await;
+    let served_before = rig.honest_delivery().await;
+    let before = memory_mappings();
+    for source in 0..10 {
+        let mut attacker = Attacker::new(attacker_ip(50 + source));
+        for _ in 0..50 {
+            attacker.key = Attacker::fresh_key();
+            attacker.seqno = 0;
+            let key = Attacker::fresh_key().pub_key().unwrap().try_into().unwrap();
+            let key = UInt256::with_array(key);
+            let request = CreateChannel { key, date: now() }.into_boxed();
+            attacker.send(&rig.receiver_key, rig.receiver_addr, request);
+            pace().await;
+        }
+    }
+    let stats = rig.settle().await;
+    report(run, &stats);
+    let mappings = memory_mappings().saturating_sub(before);
+    evidence(run, "new_mappings", mappings);
+
+    let (receiver, local) = (&rig.receiver, rig.receiver_key.id());
+    let own_key = secrets_vault::vault_block::get_key_option_factory().generate();
+    let added = (0..10)
+        .filter(|n| {
+            let ip = IpAddress::from_versioned_string(&format!("127.0.0.{}:9", 200 + n), None);
+            let key = Attacker::fresh_key();
+            receiver.add_peer(local, &ip.unwrap(), None, &key).is_ok_and(|added| added.is_some())
+        })
+        .count();
+    let honest = AdnlPeers::with_keys(local.clone(), rig.peers.local().clone());
+    let receiver_reset = receiver.reset_peers(&honest);
+    let served_after_receiver_reset = rig.honest_delivery_in_the_end().await;
+    let sender_reset = rig.honest.reset_peers(&rig.peers);
+    let served_after_sender_reset = rig.honest_delivery_in_the_end().await;
+    rig.stop().await;
+
+    assert!(served_before);
+    assert_eq!(stats.inbound_peers, 500);
+    assert!(mappings < 100, "{mappings} new mappings");
+    assert!(own_key.is_ok(), "the node can protect a new key");
+    assert_eq!(added, 10, "the node adds its own peers");
+    assert!(receiver_reset.is_ok() && served_after_receiver_reset);
+    assert!(sender_reset.is_ok() && served_after_sender_reset);
 }

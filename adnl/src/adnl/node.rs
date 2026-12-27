@@ -651,6 +651,10 @@ impl AdnlChannel {
 }
 
 struct AdnlNodeAddress {
+    // Kept in ordinary memory that is cleared when the key is dropped. Every peer has such a key,
+    // also one that a received packet introduced, while locked and guarded pages are limited for
+    // the whole process and have to last for the keys of the node itself. The secrets of the
+    // channels that come from this key are in ordinary memory too.
     channel_key: Arc<dyn KeyOption>,
     // When the key was made. A peer ignores a key that is not newer than the one it has.
     channel_key_date: i32,
@@ -667,7 +671,7 @@ impl AdnlNodeAddress {
         channel_key_date: i32,
     ) -> Result<Self> {
         let ret = Self {
-            channel_key: get_key_option_factory().generate()?,
+            channel_key: Ed25519KeyOption::<ZeroizingBytes>::generate()?,
             channel_key_date,
             ip_version_address_adnl: AtomicPair::new(
                 ip_address_adnl.version as u64,
