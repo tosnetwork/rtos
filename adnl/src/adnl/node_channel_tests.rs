@@ -315,6 +315,31 @@ async fn a_peer_that_has_started_again_brings_a_key_of_any_date() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_packet_for_a_replaced_peer_leaves_the_new_channel() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let start = Version::get();
+    assert!(pair.reinit(start));
+    pair.request(&channel_key(110)).await;
+    pair.use_channel().await;
+    // A packet that is being checked keeps the entry of the peer that it has found.
+    let peers = pair.node.0.peers(pair.peers.local()).unwrap();
+    let found = peers.map_of.get(pair.peers.other()).unwrap();
+    pair.node.0.reset_peers(&pair.peers).unwrap();
+    pair.request(&channel_key(111)).await;
+    pair.use_channel().await;
+    let used = pair.channel(false).unwrap();
+
+    assert!(pair.node.0.try_reinit(&peers, found.val(), start + 1).is_err());
+
+    assert!(pair.channel(false).is_some_and(|now| Arc::ptr_eq(&now, &used)));
+    assert!(pair.receiving(&used));
+    assert_eq!(pair.counters(), [3; 4]);
+    // The next packet finds the new entry.
+    assert!(pair.reinit(start + 1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_first_date_of_a_peer_leaves_its_channel() {
     let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
     let pair = Pair::new().await;

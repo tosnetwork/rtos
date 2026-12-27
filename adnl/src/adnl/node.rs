@@ -3972,8 +3972,14 @@ impl AdnlNode {
             std::cmp::Ordering::Less => return Ok(reinit_date == 0),
             std::cmp::Ordering::Greater => (),
         }
+        // The peer may have been reset or added again while its packet was checked. The channels
+        // belong to the new entry then, and the date would only be noted in the old one.
+        let key = peer.address.key.id();
+        if !peers.map_of.get(key).is_some_and(|now| std::ptr::eq(now.val(), peer)) {
+            fail!("The peer {key} was replaced while its packet was checked")
+        }
         if old_reinit_date != 0 {
-            self.drop_channels(peers, peer.address.key.id());
+            self.drop_channels(peers, key);
             peer.send_state.normal_history.reset(0)?;
             peer.recv_state.normal_history.reset(0)?;
         }
