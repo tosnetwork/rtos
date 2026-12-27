@@ -244,14 +244,16 @@ async fn slice_being_removed_is_not_the_newest() -> Result<()> {
     let (manager, db) = open(root, 0).await?;
     assert_eq!(index_keys(&db), [0, SLICE]);
     saved.push(archive_block(&manager, &db, 102).await?);
-    drop((manager, db));
-    let aside = pack(root, 1).with_extension("aside");
-    std::fs::rename(pack(root, 1), &aside)?;
+    drop(manager);
+    let row = first_row(&db, 0, None)?;
+    drop(db);
     for _ in 0..2 {
         let e = open(root, 0).await.err().expect("started without the newest slice");
-        assert!(format!("{e:#}").contains(&pack(root, 1).display().to_string()), "{e:#}");
+        assert!(format!("{e:#}").contains("Cannot open archive slice 0,"), "{e:#}");
     }
-    std::fs::rename(&aside, pack(root, 1))?;
+    let db = RocksDb::new(root, "db", None, AccessType::ReadWrite)?;
+    first_row(&db, 0, Some(&row))?;
+    drop(db);
     let (manager, _db) = open(root, 0).await?;
     for handle in &saved {
         assert_readable(&manager, handle).await;
