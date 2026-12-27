@@ -352,6 +352,45 @@ async fn the_first_packets_of_a_peer_that_has_started_again_are_all_taken() {
     }
 }
 
+/// Packets are sent while the peer starts again. None may take a number from before to the new
+/// start date.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_start_date_never_goes_out_with_an_old_number() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    // After each start the counter is set so far ahead that a number shows its round.
+    const ROUND: u64 = 1 << 40;
+    let pair = Arc::new(Pair::new().await);
+    let start = Version::get();
+    let stop = Arc::new(AtomicBool::new(false));
+    let senders: Vec<_> = (0..3)
+        .map(|_| {
+            let (pair, stop) = (pair.clone(), stop.clone());
+            std::thread::spawn(move || {
+                pair.with_peer(|_, peer| {
+                    let sent = &peer.send_state.normal_history;
+                    while !stop.load(Ordering::Relaxed) {
+                        let (date, seqno) = peer.date_and_next_seqno(sent);
+                        let round = date.saturating_sub(start).max(0) as u64;
+                        if seqno >= ROUND && seqno / ROUND < round {
+                            return Some((round, seqno / ROUND));
+                        }
+                    }
+                    None
+                })
+            })
+        })
+        .collect();
+    for round in 1..=20_000 {
+        assert!(pair.reinit(start + round));
+        pair.with_peer(|_, peer| peer.send_state.normal_history.reset(round as u64 * ROUND))
+            .unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    for sender in senders {
+        assert_eq!(sender.join().unwrap(), None, "a round with a number of an earlier one");
+    }
+}
+
 /// Tasks that still have the old channel go on with its counters and not with those of the new.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replaced_channel_does_not_change_the_counters_of_the_new_one() {

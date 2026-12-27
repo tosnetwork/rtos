@@ -1178,6 +1178,14 @@ impl Peer {
         self.send_state.history(channel.map(|channel| &channel.send), method)
     }
 
+    /// The start date of the peer, and a number for a packet to it. The date is read first: if a
+    /// new one arrives in between, the packet goes out with the old date and is refused. A number
+    /// from before with the new date would be taken, and then all the lower ones refused.
+    fn date_and_next_seqno(&self, sent: &PeerHistory) -> (i32, u64) {
+        let date = self.send_state.reinit_date();
+        (date, sent.next_seqno())
+    }
+
     /// Counts what this node receives by this method.
     fn recv_history<'a>(
         &'a self,
@@ -1512,12 +1520,13 @@ impl PeerState {
         }
     }
 
+    /// Whoever sees a new date here also sees the counters as they were reset for it.
     fn reinit_date(&self) -> i32 {
-        self.reinit_date.load(Ordering::Relaxed)
+        self.reinit_date.load(Ordering::Acquire)
     }
 
     fn reset_reinit_date(&self, reinit_date: i32) {
-        self.reinit_date.store(reinit_date, Ordering::Relaxed)
+        self.reinit_date.store(reinit_date, Ordering::Release)
     }
 
     #[cfg(feature = "telemetry")]
@@ -5011,6 +5020,7 @@ impl AdnlNode {
         let counted = channel.map(|channel| channel.as_ref());
         let sent = peer.send_history(counted, &method);
         let received = peer.recv_history(counted, &method);
+        let (peer_reinit_date, seqno) = peer.date_and_next_seqno(sent);
         let mut pkt = AdnlPacketContents {
             rand1: Self::gen_rand().into(),
             from: if channel.is_some() { None } else { Some(source.try_into()?) },
@@ -5029,16 +5039,12 @@ impl AdnlNode {
                 addr_list
             }),
             priority_address: None,
-            seqno: Some(sent.next_seqno() as i64),
+            seqno: Some(seqno as i64),
             confirm_seqno: Some(received.seqno() as i64),
             recv_addr_list_version: None,
             recv_priority_addr_list_version: None,
             reinit_date: if channel.is_some() { None } else { Some(peer.recv_state.reinit_date()) },
-            dst_reinit_date: if channel.is_some() {
-                None
-            } else {
-                Some(peer.send_state.reinit_date())
-            },
+            dst_reinit_date: if channel.is_some() { None } else { Some(peer_reinit_date) },
             signature: None,
             rand2: Self::gen_rand().into(),
         };
