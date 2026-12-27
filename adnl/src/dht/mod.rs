@@ -503,7 +503,11 @@ impl DhtNode {
                 }
                 while let Some((_, nodes_list)) = nodes_lists.pop() {
                     if let Ok(nodes_list) = nodes_list.downcast::<OverlayNodesV1Boxed>() {
+                        let now = Version::get();
                         for node in nodes_list.only().nodes {
+                            if !values::is_fresh(&node, now) {
+                                continue;
+                            }
                             let key: Arc<dyn KeyOption> = (&node.id).try_into()?;
                             let node_v1 = OverlayNodeInfo::V1(node);
                             ctx_search.resolve.add_node(node_v1, key, false)?;
@@ -1086,7 +1090,8 @@ impl DhtNode {
         own: bool,
     ) -> Result<bool> {
         log::trace!(target: TARGET, "Process Store Overlay Nodes {value:?}");
-        values::check(&dht_key_id, &value, Version::get())?;
+        let now = Version::get();
+        values::check(&dht_key_id, &value, now)?;
         let overlay_short_id = OverlayShortId::from_data(*value.key.key.id.as_slice());
         if Self::dht_key_from_key_id(&overlay_short_id, "nodes") != value.key.key {
             fail!("Wrong DHT key for OverlayNodes")
@@ -1094,11 +1099,12 @@ impl DhtNode {
         let nodes = Self::deserialize_overlay_nodes(&value.value)?;
         self.update_value(network, dht_key_id, own, |old_value| {
             let mut object = value;
+            let mut old_nodes = Vec::new();
             if let Some(old_value) = old_value {
-                let old_nodes = Self::deserialize_overlay_nodes(&old_value.value)?;
-                object.value = values::merge_overlay_nodes(old_nodes, nodes)?.into();
+                old_nodes = Self::deserialize_overlay_nodes(&old_value.value)?;
                 object.ttl = object.ttl.max(old_value.ttl);
             }
+            object.value = values::merge_overlay_nodes(old_nodes, nodes, now)?.into();
             log::trace!(target: TARGET, "Store Overlay Nodes result {object:?}");
             Ok(Some(object).filter(|object| Some(object) != old_value))
         })

@@ -32,6 +32,27 @@ impl Subscriber for Answers {
     }
 }
 
+/// Answers with those of the values that are asked for, without any check of its own.
+struct Holds(Vec<DhtValue>);
+
+#[async_trait::async_trait]
+impl Subscriber for Holds {
+    async fn try_consume_query(&self, object: TLObject, _: &AdnlPeers) -> Result<QueryResult> {
+        let query = match object.downcast::<FindValue>() {
+            Ok(query) => query,
+            Err(object) => return Ok(QueryResult::Rejected(object)),
+        };
+        match self.0.iter().find(|value| &key_id(value) == query.key.as_slice()) {
+            Some(value) => QueryResult::consume_boxed(
+                ValueFound { value: value.clone().into_boxed() }.into_boxed(),
+                #[cfg(feature = "telemetry")]
+                None,
+            ),
+            None => Ok(QueryResult::Rejected(query.into_tl_object())),
+        }
+    }
+}
+
 /// Sign a value again after a change, with the key of its owner or with another one.
 fn signed(mut value: DhtValue, key: &Arc<dyn KeyOption>) -> DhtValue {
     value.signature = Default::default();
@@ -172,6 +193,7 @@ fn cases() -> Vec<(DhtValue, Vec<(&'static str, DhtValue)>)> {
     signed_key.key.signature = vec![1; 64].into();
     let mut old_nodes = good_nodes.clone();
     old_nodes.ttl = now;
+    let signed_at = |version| overlay_value(1, vec![overlay_node(&id, 224, version)]);
     let mut other_owner = good_nodes.clone();
     other_owner.key.id = overlay(2).0;
     let mut not_an_overlay = from_anybody((&owner).try_into().unwrap());
@@ -192,6 +214,8 @@ fn cases() -> Vec<(DhtValue, Vec<(&'static str, DhtValue)>)> {
         ("nodes of another owner", other_owner),
         ("nodes of a key that is no overlay", not_an_overlay),
         ("no nodes", overlay_value(1, vec![])),
+        ("nodes signed too long ago", signed_at(now - 601)),
+        ("nodes signed in the future", signed_at(now + 120)),
         ("too many nodes", too_many),
     ];
 
@@ -384,7 +408,17 @@ async fn overlay_nodes_are_merged_up_to_the_size_of_a_value() {
     assert_eq!(store(vec![first.clone()], 700), (vec![first.clone(), second.clone()], 700));
     let renewed = overlay_node(&id, 223, now);
     assert_eq!(store(vec![renewed.clone()], 700), (vec![second.clone(), renewed.clone()], 700));
-    assert_eq!(store(vec![first], 700), (vec![second, renewed], 700));
+    assert_eq!(store(vec![first], 700), (vec![second.clone(), renewed.clone()], 700));
+
+    // Records that are too old make room, whether they were known or are new.
+    let (gone, soon_gone) =
+        (overlay_node(&id, 225, now - 9_000), overlay_node(&id, 226, now - 598));
+    let fresh = overlay_node(&id, 227, now);
+    let (nodes, _) = store(vec![gone, soon_gone.clone(), fresh.clone()], 700);
+    assert_eq!(nodes, [soon_gone, second, renewed.clone(), fresh.clone()]);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let (nodes, _) = store(vec![fresh], 700);
+    assert_eq!(nodes.len(), 3, "{nodes:?}");
 
     let mut most = 0;
     for n in 0..20 {
@@ -393,6 +427,27 @@ async fn overlay_nodes_are_merged_up_to_the_size_of_a_value() {
         assert!(nodes.len() + 1 >= most, "only what does not fit is left out");
     }
     assert!((3..20).contains(&most), "{most}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_overlay_nodes_in_a_list_are_not_used() {
+    let node = dht_at(4220, 220).await;
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    let list = dht_at(4221, 221).await;
+    let (_, id) = overlay(1);
+    let now = Version::get();
+    let nodes = vec![overlay_node(&id, 223, now - 9_000), overlay_node(&id, 224, now)];
+    let known =
+        [overlay_value(1, nodes), address_value(&key(223), 9), address_value(&key(224), 10)];
+    list.adnl.start_over_udp(vec![Arc::new(Holds(known.to_vec()))]).await.unwrap();
+    node.add_peer(&list.get_signed_node().unwrap()).unwrap().unwrap();
+    let mut context =
+        OverlayNodesSearchContext::with_params(&id, DhtSearchPolicy::default()).unwrap();
+    let found = node.find_overlay_nodes(&mut context).await;
+    node.adnl.stop().await;
+    list.adnl.stop().await;
+    let ports: Vec<_> = found.unwrap().iter().map(|(ip, _)| ip.port()).collect();
+    assert_eq!(ports, [10]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

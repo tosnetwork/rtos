@@ -17,6 +17,10 @@ const MAX_KEY_INDEX: i32 = 15;
 const MAX_STORED_SIZE: usize = 2048;
 /// Seconds that a value from others may live at most: an hour and some difference of the clocks
 const MAX_LIFETIME: i32 = 3600 + 60;
+/// Seconds after it was signed that the record of an overlay node is used
+const MAX_NODE_AGE: i32 = 600;
+/// Seconds that a clock elsewhere may be ahead of ours
+const MAX_NODE_AHEAD: i32 = 60;
 
 /// Values by key, and in the order in which they expire. When there are too many, those that
 /// expire first go, but never the ones that this node stored itself.
@@ -141,7 +145,7 @@ pub(super) fn check(key_id: &DhtKeyId, value: &DhtValue, now: i32) -> Result<()>
     match &value.key.update_rule {
         UpdateRule::Dht_UpdateRule_Signature => check_signed(value),
         UpdateRule::Dht_UpdateRule_Anybody => check_from_anybody(value),
-        UpdateRule::Dht_UpdateRule_OverlayNodes => check_overlay_nodes(value),
+        UpdateRule::Dht_UpdateRule_OverlayNodes => check_overlay_nodes(value, now),
     }
 }
 
@@ -166,8 +170,13 @@ fn check_from_anybody(value: &DhtValue) -> Result<()> {
     Ok(())
 }
 
-/// Each node in the list signs for itself.
-fn check_overlay_nodes(value: &DhtValue) -> Result<()> {
+/// Whether the record of an overlay node was signed recently enough to be used.
+pub(super) fn is_fresh(node: &OverlayNodeV1, now: i32) -> bool {
+    (now.saturating_sub(MAX_NODE_AGE)..=now.saturating_add(MAX_NODE_AHEAD)).contains(&node.version)
+}
+
+/// Each node in the list signs for itself. Old records do no harm beside a fresh one.
+fn check_overlay_nodes(value: &DhtValue, now: i32) -> Result<()> {
     if !matches!(value.key.id, PublicKey::Pub_Overlay(_)) {
         fail!("DHT value with overlay nodes does not belong to an overlay")
     }
@@ -185,14 +194,18 @@ fn check_overlay_nodes(value: &DhtValue) -> Result<()> {
         }
         OverlayUtils::verify_node(&overlay_id, node)?;
     }
+    if !nodes.iter().any(|node| is_fresh(node, now)) {
+        fail!("DHT value has only old overlay nodes")
+    }
     Ok(())
 }
 
-/// Put new overlay nodes into the list that is known. The latest record of each node stays. If
-/// the list becomes too long, nodes picked at random are left out.
+/// Put new overlay nodes into the list that is known. The latest record of each node stays unless
+/// it is too old. If the list becomes too long, nodes picked at random are left out.
 pub(super) fn merge_overlay_nodes(
     mut nodes: Vec<OverlayNodeV1>,
     new: Vec<OverlayNodeV1>,
+    now: i32,
 ) -> Result<Vec<u8>> {
     for node in new {
         match nodes.iter_mut().find(|known| known.id == node.id) {
@@ -201,6 +214,7 @@ pub(super) fn merge_overlay_nodes(
             None => nodes.push(node),
         }
     }
+    nodes.retain(|node| is_fresh(node, now));
     loop {
         let list = OverlayNodesV1 { nodes: nodes.clone().into() }.into_boxed();
         let list = serialize_boxed(&list)?;
