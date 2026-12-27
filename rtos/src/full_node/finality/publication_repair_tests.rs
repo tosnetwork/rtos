@@ -26,6 +26,24 @@ async fn request_for(engine: &Arc<Engine>, block: &BlockStuff) -> McFinalRepairR
     }
 }
 
+/// The files that hold the archived blocks, at least one.
+fn archive_packages(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut pending = vec![root.join("archive/packages")];
+    let mut packages = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "pack") {
+                packages.push(path);
+            }
+        }
+    }
+    assert!(!packages.is_empty(), "nothing was archived");
+    packages
+}
+
 async fn reconnect(pair: &Pair) {
     for (local, remote) in [(&pair.receiver, &pair.provider), (&pair.provider, &pair.receiver)] {
         let local_adnl = &local.network().context().stack.adnl;
@@ -81,23 +99,15 @@ async fn mc_live_repair_real_peer_restores_missing_artifacts_and_reopens() {
             } else {
                 PackageEntryId::Block(pair.master.id()).filename_short()
             });
-            // Normal MC apply archives its artifacts. Withdraw real package
-            // files after join, leaving the database's archived/applied flags.
-            // This is an explicit storage-loss simulation, not a GC claim.
-            let mut pending = vec![root.join("archive/packages")];
-            let mut removed = 0;
-            while let Some(dir) = pending.pop() {
-                for entry in std::fs::read_dir(dir).unwrap() {
-                    let path = entry.unwrap().path();
-                    if path.is_dir() {
-                        pending.push(path);
-                    } else if path.extension().is_some_and(|ext| ext == "pack") {
-                        std::fs::rename(&path, path.with_extension("withdrawn")).unwrap();
-                        removed += 1;
-                    }
-                }
+            // Normal MC apply archives its artifacts. Their content is lost while
+            // the node is stopped, and the archived/applied flags stay. The
+            // files keep their length: without one of the newest slice the start
+            // is refused. This is an explicit storage-loss simulation.
+            for path in archive_packages(&root) {
+                let mut bytes = std::fs::read(&path).unwrap();
+                bytes[4..].fill(0);
+                std::fs::write(&path, bytes).unwrap();
             }
-            assert!(removed > 0, "must withdraw actual archived files");
             drop(std::mem::replace(&mut pair.receiver, pair.provider.clone()));
             pair.receiver = open_engine(&pair._dir.path().join("receiver")).await;
             reconnect(&pair).await;
@@ -491,23 +501,13 @@ async fn mc_live_repair_missing_artifacts_without_peer_defers_without_custody() 
         pair.receiver.clone().wait_stop().await.unwrap();
         master.await.unwrap();
         shards.await.unwrap();
-        // Genuine applied artifacts disappear; do not clear metadata flags.
-        let mut pending = vec![root.join("archive/packages")];
-        let mut removed = 0;
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    pending.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "pack") {
-                    std::fs::rename(&path, path.with_extension("withdrawn")).unwrap();
-                    removed += 1;
-                }
-            }
-        }
-        assert!(removed > 0);
         drop(std::mem::replace(&mut pair.receiver, pair.provider.clone()));
         pair.receiver = open_engine(&pair._dir.path().join("receiver")).await;
+        // Genuine applied artifacts disappear under the running node; do not
+        // clear metadata flags. A start without them would be refused.
+        for path in archive_packages(&root) {
+            std::fs::rename(&path, path.with_extension("withdrawn")).unwrap();
+        }
         pair.receiver.initialize_test_full_node_overlays().await.unwrap();
         let client = pair.receiver.overlay_client(pair.master.id().shard()).await.unwrap();
         assert_eq!(
