@@ -1412,12 +1412,14 @@ impl PeerHistory {
         self.seqno.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    async fn reset(&self, seqno: u64) -> Result<()> {
+    /// Count from this number on. Does not wait like `update`, because an update that is in
+    /// transit elsewhere takes only a moment and never sleeps.
+    fn reset(&self, seqno: u64) -> Result<()> {
         if let Some(log) = &self.log {
             loop {
                 let index = log.index.load(Ordering::Relaxed);
                 if index == Self::IN_TRANSIT {
-                    tokio::task::yield_now().await;
+                    std::thread::yield_now();
                     continue;
                 }
                 if log
@@ -3878,27 +3880,23 @@ impl AdnlNode {
     /// Take notice of the date since when the peer counts its packets. If it is a new one, the
     /// peer has started again and has no channel with this node any more. Returns false if the
     /// date is an old one.
-    async fn try_reinit(&self, peers: &Peers, peer: &Peer, reinit_date: i32) -> Result<bool> {
-        {
-            // Packets with a new date may arrive together. None of them may add a channel
-            // before the old ones are dropped, and only one may drop them.
-            let _change = peers.change_channels();
-            let old_reinit_date = peer.send_state.reinit_date();
-            match reinit_date.cmp(&old_reinit_date) {
-                std::cmp::Ordering::Equal => return Ok(true),
-                std::cmp::Ordering::Less => return Ok(reinit_date == 0),
-                std::cmp::Ordering::Greater => (),
-            }
-            if old_reinit_date != 0 {
-                self.drop_channels(peers, peer.address.key.id());
-            }
-            peer.send_state.reset_reinit_date(reinit_date);
-            if old_reinit_date == 0 {
-                return Ok(true);
-            }
+    fn try_reinit(&self, peers: &Peers, peer: &Peer, reinit_date: i32) -> Result<bool> {
+        // Packets with a new date may arrive together. One of them starts anew, and the others
+        // go on only after that: they must not add a channel that is dropped then, and their
+        // numbers must not be compared with those from before.
+        let _change = peers.change_channels();
+        let old_reinit_date = peer.send_state.reinit_date();
+        match reinit_date.cmp(&old_reinit_date) {
+            std::cmp::Ordering::Equal => return Ok(true),
+            std::cmp::Ordering::Less => return Ok(reinit_date == 0),
+            std::cmp::Ordering::Greater => (),
         }
-        peer.send_state.normal_history.reset(0).await?;
-        peer.recv_state.normal_history.reset(0).await?;
+        if old_reinit_date != 0 {
+            self.drop_channels(peers, peer.address.key.id());
+            peer.send_state.normal_history.reset(0)?;
+            peer.recv_state.normal_history.reset(0)?;
+        }
+        peer.send_state.reset_reinit_date(reinit_date);
         Ok(true)
     }
 
@@ -4014,7 +4012,7 @@ impl AdnlNode {
                 fail!("Source reinit date is too new: {}", reinit_date)
             }
             //let other_reinit_date = peer.send_state.reinit_date();
-            if !self.try_reinit(&peers, peer, *reinit_date).await? {
+            if !self.try_reinit(&peers, peer, *reinit_date)? {
                 fail!("Source reinit date is too old: {}", reinit_date)
             }
             // let other_reinit_date = peer.send_state.reinit_date();
@@ -4093,7 +4091,7 @@ impl AdnlNode {
             // }
         }
         if let Some(address_reinit_date) = address_reinit_date {
-            if !self.try_reinit(&peers, peer, address_reinit_date).await? {
+            if !self.try_reinit(&peers, peer, address_reinit_date)? {
                 log::warn!(
                     target: TARGET,
                     "Address list reinit date is too old: {}",

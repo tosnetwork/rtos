@@ -98,10 +98,18 @@ impl Pair {
         get(&peers, peer.val())
     }
 
-    async fn reinit(&self, date: i32) -> bool {
+    fn reinit(&self, date: i32) -> bool {
         let peers = self.node.0.peers(self.peers.local()).unwrap();
         let peer = peers.map_of.get(self.peers.other()).unwrap();
-        self.node.0.try_reinit(&peers, peer.val(), date).await.unwrap()
+        self.node.0.try_reinit(&peers, peer.val(), date).unwrap()
+    }
+
+    /// A packet with this number arrives outside a channel. Returns false if it is refused.
+    fn received(&self, seqno: u64) -> bool {
+        self.with_peer(|_, peer| {
+            let update = peer.recv_state.normal_history.update(seqno, TARGET);
+            futures::executor::block_on(update).unwrap()
+        })
     }
 
     /// Packets sent outside a channel or in the normal part of one.
@@ -289,16 +297,16 @@ async fn a_peer_that_has_started_again_brings_a_key_of_any_date() {
     let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
     let pair = Pair::new().await;
     let start = Version::get();
-    assert!(pair.reinit(start).await);
+    assert!(pair.reinit(start));
     pair.request_at(&channel_key(107), start + 50).await;
     pair.use_channel().await;
     let old = pair.channel(false).unwrap();
     assert!(pair.sent() > 0);
 
-    assert!(pair.reinit(start).await && pair.reinit(0).await && !pair.reinit(start - 1).await);
+    assert!(pair.reinit(start) && pair.reinit(0) && !pair.reinit(start - 1));
     assert!(pair.channel(false).is_some() && pair.receiving(&old));
 
-    assert!(pair.reinit(start + 1).await);
+    assert!(pair.reinit(start + 1));
     assert!(pair.channel(false).is_none() && !pair.receiving(&old));
     assert_eq!(pair.sent(), 0);
     pair.request_at(&channel_key(108), start).await;
@@ -312,9 +320,36 @@ async fn a_first_date_of_a_peer_leaves_its_channel() {
     let pair = Pair::new().await;
     pair.request(&channel_key(109)).await;
     pair.use_channel().await;
-    assert!(pair.reinit(Version::get()).await);
+    assert!(pair.reinit(Version::get()));
     assert!(pair.channel(false).is_some());
     assert_eq!(pair.counters(), [3; 4]);
+}
+
+/// Several packets of a peer that has started again are processed at once, and none is refused
+/// because of the packets from before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_packets_of_a_peer_that_has_started_again_are_all_taken() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Arc::new(Pair::new().await);
+    let start = Version::get();
+    assert!(pair.reinit(start));
+    for round in 1..=3000 {
+        assert!(pair.received(100_000));
+        let together = Arc::new(std::sync::Barrier::new(3));
+        let packets: Vec<_> = (1..=3)
+            .map(|seqno| {
+                let (pair, together) = (pair.clone(), together.clone());
+                std::thread::spawn(move || {
+                    together.wait();
+                    assert!(pair.reinit(start + round));
+                    pair.received(seqno)
+                })
+            })
+            .collect();
+        for packet in packets {
+            assert!(packet.join().unwrap(), "round {round}");
+        }
+    }
 }
 
 /// Tasks that still have the old channel go on with its counters and not with those of the new.
