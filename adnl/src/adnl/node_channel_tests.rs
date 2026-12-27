@@ -481,6 +481,17 @@ async fn all_parts_of_a_message_are_sent_with_the_same_priority() {
     assert_eq!(pair.counters()[0], 21);
 }
 
+#[tokio::test]
+async fn a_query_that_is_not_sent_is_forgotten() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let unknown = AdnlPeers::with_keys(pair.peers.local().clone(), channel_key(114).id().clone());
+    let query = rtos_api::ton::rpc::dht::Ping { random_id: 1 }.into_tl_object().into();
+    let known = || pair.node.0.queries.iter().count();
+    assert!(pair.node.0.query(&query, &unknown, None).await.is_err());
+    assert_eq!(known(), 0);
+}
+
 /// The first packet on a channel may arrive as soon as the channel is known.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_packet_right_after_the_channel_is_known_is_counted() {

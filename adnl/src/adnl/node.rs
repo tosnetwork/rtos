@@ -5251,14 +5251,18 @@ impl AdnlNode {
             "Send {}",
             Self::get_query_print_id(&query_id, peers.other(), &method)
         );
-        let (channel, repeat) = if self.can_send_loopback_message(peers) {
+        let sent = if self.can_send_loopback_message(peers) {
             self.queue_send_loopback_packets
                 .send(LoopbackData::Message((msg.object, peers.clone())))
-                .map_err(|e| error!("Error when sending loopback ADNL query: {e}"))?;
-            (None, MessageRepeat::Unapplicable)
+                .map(|_| (None, MessageRepeat::Unapplicable))
+                .map_err(|e| error!("Error when sending loopback ADNL query: {e}"))
         } else {
-            self.send_message_to_peer(msg, peers, method.clone())?
+            self.send_message_to_peer(msg, peers, method.clone())
         };
+        let (channel, repeat) = sent.inspect_err(|_| {
+            // Nobody waits for the answer, and no timeout is set that would remove the query.
+            self.queries.remove(&query_id);
+        })?;
         self.queue_monitor_queries
             .push((timeout_ms.unwrap_or(Self::TIMEOUT_QUERY_MAX_MS), query_id));
         let ret = QuerySendContext { channel, method, query_id, repeat, reply_ping: ping, profile };
