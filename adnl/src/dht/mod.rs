@@ -1128,8 +1128,7 @@ impl DhtNode {
                 old_nodes = Self::deserialize_overlay_nodes(&old_value.value)?;
                 object.ttl = object.ttl.max(old_value.ttl);
             }
-            object.value =
-                values::merge_overlay_nodes(old_nodes, nodes, own_node.as_ref(), now)?.into();
+            object.value = values::merge_overlay_nodes(old_nodes, nodes, own_node.as_ref(), now)?;
             log::trace!(target: TARGET, "Store Overlay Nodes result {object:?}");
             Ok(Some(object).filter(|object| Some(object) != old_value))
         })
@@ -1341,7 +1340,7 @@ impl DhtNode {
         };
         match object.downcast::<Store>() {
             Ok(query) => QueryResult::consume_boxed(
-                self.process_store(&network, query, self.sender(peers)?)?,
+                self.process_store(network, query, self.sender(peers)?)?,
                 #[cfg(feature = "telemetry")]
                 None,
             ),
