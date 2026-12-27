@@ -3170,12 +3170,12 @@ impl AdnlNode {
         self.add_peer_with_origin(local_key, peer_ip_address, peer_ip_address_quic, peer_key, false)
     }
 
-    /// Add a peer that a received packet introduced. Such peers are bounded per
+    /// Add a peer that a received packet or another node introduced. Such peers are bounded per
     /// local identity by `IngressLimits::max_inbound_peers`, as the reference
     /// node bounds its peer pairs. When the ceiling is reached, peers created
     /// this way that have been idle for `inbound_peer_idle_sec` make room.
     /// Peers this node added itself are never evicted or refused.
-    fn add_inbound_peer(
+    pub(crate) fn add_inbound_peer(
         &self,
         local_key: &Arc<KeyId>,
         peer_ip_address: &IpAddress,

@@ -709,11 +709,12 @@ impl DhtNode {
         ret
     }
 
-    /// Tell ADNL the address of a node before something is sent to it.
+    /// Tell ADNL the address of a node before something is sent to it. The peer may be removed
+    /// again when it is not used, so that nodes which others name cannot fill the list of peers.
     fn make_reachable(&self, node: &Node) -> Result<()> {
         let (key, adnl_addr, quic_addr) = Self::address_of(node)?;
         let own_id = self.network.node_key.id();
-        self.adnl.add_peer(own_id, &adnl_addr, quic_addr.as_ref(), &key)?;
+        self.adnl.add_inbound_peer(own_id, &adnl_addr, quic_addr.as_ref(), &key)?;
         Ok(())
     }
 

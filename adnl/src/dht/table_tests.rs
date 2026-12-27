@@ -506,8 +506,11 @@ async fn an_answer_adds_as_many_nodes_as_were_asked_for() {
     let to = node.add_peer(&liar.get_signed_node().unwrap()).unwrap().unwrap();
     let answered = node.find_dht_nodes(&to).await;
     let known = node.network.nodes.all().len();
+    // After the pings they are peers, but not such that stay forever.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let inbound = node.adnl.ingress_stats().inbound_peers;
     node.adnl.stop().await;
     liar.adnl.stop().await;
     assert!(answered.unwrap());
-    assert_eq!(known, 11);
+    assert_eq!((known, inbound), (11, 10));
 }
