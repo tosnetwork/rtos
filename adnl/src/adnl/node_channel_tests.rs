@@ -563,6 +563,8 @@ struct Talk {
 impl Talk {
     async fn new() -> Self {
         let (server, client) = (Pair::node(91).await, Pair::node(92).await);
+        // The dates of the two sides differ, so that one cannot be taken for the other.
+        server.0.channel_key_date.store(Version::get() + 1000, Ordering::Relaxed);
         server.0.start_over_udp(vec![Arc::new(Echo)]).await.unwrap();
         client.0.start_over_udp(vec![Arc::new(Echo)]).await.unwrap();
         let local = client.0.key_by_tag(0).unwrap();
@@ -646,6 +648,7 @@ async fn both_sides_know_the_date_of_the_key_of_the_other() {
     };
     let client = channel(&talk.client, talk.peers.local(), talk.peers.other());
     let server = channel(&talk.server, talk.peers.other(), talk.peers.local());
+    assert!(client.own_channel_date < server.own_channel_date);
     assert_eq!(client.peer_channel_date, server.own_channel_date as u32);
     assert_eq!(server.peer_channel_date, client.own_channel_date as u32);
 }
