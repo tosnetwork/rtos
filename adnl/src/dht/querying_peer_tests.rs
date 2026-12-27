@@ -9,10 +9,11 @@ pub(super) fn key(seed: u8) -> Arc<dyn KeyOption> {
 }
 
 pub(super) async fn dht_at(port: u16, seed: u8) -> Arc<DhtNode> {
-    let config = AdnlNodeConfig::from_ip_address_and_private_keys(
-        &format!("127.0.0.1:{port}"),
-        vec![([seed; 32], 0)],
-    );
+    dht_at_ip(&format!("127.0.0.1:{port}"), seed).await
+}
+
+pub(super) async fn dht_at_ip(address: &str, seed: u8) -> Arc<DhtNode> {
+    let config = AdnlNodeConfig::from_ip_address_and_private_keys(address, vec![([seed; 32], 0)]);
     let adnl = AdnlNode::with_config(
         config.unwrap().1,
         #[cfg(feature = "dump")]

@@ -660,6 +660,9 @@ struct AdnlNodeAddress {
     channel_key_date: i32,
     ip_version_address_adnl: AtomicPair,
     ip_version_address_quic: AtomicPair,
+    // The IP address that the peer had first, and whether it had another one since.
+    first_ip: u32,
+    has_moved: AtomicBool,
     key: Arc<dyn KeyOption>,
 }
 
@@ -681,6 +684,8 @@ impl AdnlNodeAddress {
                 Some(q) => AtomicPair::new(q.version as u64, q.address),
                 None => AtomicPair::new(0, 0),
             },
+            first_ip: ip_address_adnl.ip(),
+            has_moved: AtomicBool::new(false),
             key: key.clone(),
         };
         Ok(ret)
@@ -694,11 +699,15 @@ impl AdnlNodeAddress {
                 |old_version, new_version| old_version < new_version,
             );
         }
-        self.ip_version_address_adnl.update(
+        let updated = self.ip_version_address_adnl.update(
             ip_address_adnl.version as u64,
             ip_address_adnl.address,
             |old_version, new_version| old_version < new_version,
-        )
+        );
+        if updated && ip_address_adnl.ip() != self.first_ip {
+            self.has_moved.store(true, Ordering::Relaxed);
+        }
+        updated
     }
 }
 
@@ -3556,6 +3565,18 @@ impl AdnlNode {
             None
         };
         Ok(Some((adnl_addr, quic_addr)))
+    }
+
+    /// The IP address of a peer if it is certain that packets reach the peer there. A peer names
+    /// its address itself, but it can use a channel only after it received our key for it. If the
+    /// address has changed, it is not known to which one the key went.
+    pub(crate) fn proven_ip_address(&self, peers: &AdnlPeers) -> Result<Option<u32>> {
+        let known = self.peers(peers.local())?;
+        let Some(peer) = known.map_of.get(peers.other()) else { return Ok(None) };
+        let address = &peer.val().address;
+        let is_proven = !address.has_moved.load(Ordering::Relaxed)
+            && known.channels_send.get(peers.other()).is_some();
+        Ok(is_proven.then_some(address.first_ip))
     }
 
     /// Send query

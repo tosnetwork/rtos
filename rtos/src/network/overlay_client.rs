@@ -46,7 +46,7 @@ use rtos_block::{error, fail, KeyId, KeyOption, Result};
 use std::{
     collections::VecDeque,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU32, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -58,6 +58,8 @@ const TIMEOUT_LATENCY_SEC: Duration = Duration::from_secs(1);
 const OVERLAY_NODE_LIFETIME: Duration = Duration::from_secs(600);
 /// Several renewals fit into the lifetime, so that one that fails does no harm.
 const OVERLAY_NODE_RENEWAL: Duration = Duration::from_secs(200);
+/// Wait before another try if no DHT node took the record, as at the start.
+const OVERLAY_NODE_RETRY: Duration = Duration::from_secs(5);
 const ADNL_ATTEMPTS: u32 = 50;
 const TIMEOUT_DELTA: u64 = 50; // Milliseconds
 const TIMEOUT_NO_NEIGHBOURS: u64 = 1000; // Milliseconds
@@ -94,12 +96,35 @@ impl WarningBudget {
     }
 }
 
+/// Whether a client is used, and how often that has changed: the number of changes is even while
+/// it is active. So a timer can tell whether the client was inactive all the time.
+#[derive(Default)]
+struct Activity(AtomicU32);
+
+impl Activity {
+    fn is_active(&self) -> bool {
+        self.0.load(Ordering::Relaxed).is_multiple_of(2)
+    }
+
+    /// Returns the number of this change, or nothing if there is no change.
+    fn set(&self, active: bool) -> Option<u32> {
+        let change =
+            |changes: u32| (changes.is_multiple_of(2) != active).then(|| changes.wrapping_add(1));
+        let old = self.0.fetch_update(Ordering::Relaxed, Ordering::Relaxed, change).ok()?;
+        Some(old.wrapping_add(1))
+    }
+
+    fn is_last_change(&self, change: u32) -> bool {
+        self.0.load(Ordering::Relaxed) == change
+    }
+}
+
 struct OverlayClientContext {
     id: Arc<OverlayShortId>,
     id_full: OverlayId,
     neighbours_manager: Arc<Neighbours>,
     cancellation_token: tokio_util::sync::CancellationToken,
-    is_active: AtomicBool,
+    activity: Activity,
     network_context: Arc<NetworkContext>,
     is_semiprivate: bool,
     undecodable_warnings: WarningBudget,
@@ -342,7 +367,7 @@ impl OverlayClient {
             network_context,
             neighbours_manager,
             cancellation_token,
-            is_active: AtomicBool::new(true),
+            activity: Activity::default(),
             is_semiprivate,
             undecodable_warnings: WarningBudget::default(),
         });
@@ -421,12 +446,21 @@ impl OverlayClient {
     }
 
     pub fn deactivate(&self) {
-        if !self.is_died() && self.ctx.is_active.swap(false, Ordering::Relaxed) {
+        // Until others do not use our record from the DHT any more
+        self.deactivate_for(OVERLAY_NODE_LIFETIME + Duration::from_secs(60))
+    }
+
+    /// Stop the client if it is not activated again within this time.
+    fn deactivate_for(&self, time: Duration) {
+        if self.is_died() {
+            return;
+        }
+        if let Some(change) = self.ctx.activity.set(false) {
             let ctx = self.ctx.clone();
             let _ = self.tasks.spawn_cancelable("overlay delayed deactivation", async move {
-                // Wait while dht announce expires
-                tokio::time::sleep(OVERLAY_NODE_LIFETIME + Duration::from_secs(60)).await;
-                if !ctx.is_active.load(Ordering::Relaxed) {
+                tokio::time::sleep(time).await;
+                // If the client was used again since, a later timer counts
+                if ctx.activity.is_last_change(change) {
                     ctx.cancellation_token.cancel();
                 }
             });
@@ -435,7 +469,7 @@ impl OverlayClient {
 
     pub fn delete(&self) -> Result<bool> {
         self.tasks.stop();
-        self.ctx.is_active.store(false, Ordering::Relaxed);
+        self.ctx.activity.set(false);
         let mut deleted = self.deletion.lock().unwrap();
         if *deleted {
             return Ok(false);
@@ -460,11 +494,11 @@ impl OverlayClient {
     }
 
     pub fn is_active(&self) -> bool {
-        !self.is_died() && self.ctx.is_active.load(Ordering::Relaxed)
+        !self.is_died() && self.ctx.activity.is_active()
     }
 
     pub fn activate(&self) -> Result<()> {
-        self.ctx.is_active.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.ctx.activity.set(true);
         if self.is_died() {
             fail!("OverlayClient is already died. Need to recreate it");
         }
@@ -1089,7 +1123,7 @@ fn start_saving_to_dht_worker(
         loop {
             // A client that is not used any more is not announced, so that its
             // record has expired by the time it stops
-            if !ctx.is_active.load(Ordering::Relaxed) {
+            if !ctx.activity.is_active() {
                 tokio::time::sleep(TIMEOUT_LATENCY_SEC).await;
                 continue;
             }
@@ -1102,8 +1136,8 @@ fn start_saving_to_dht_worker(
             match result {
                 Ok(_res) => log::debug!("{}: saving_to_dht_worker: saved", ctx.id),
                 Err(e) => {
-                    log::error!("{}: saving_to_dht_worker: error: {e}", ctx.id);
-                    tokio::time::sleep(TIMEOUT_LATENCY_SEC).await;
+                    log::warn!("{}: saving_to_dht_worker: error: {e}", ctx.id);
+                    tokio::time::sleep(OVERLAY_NODE_RETRY.min(renewal)).await;
                     continue;
                 }
             }
@@ -1408,6 +1442,79 @@ mod dht_record_tests {
         panic!("no overlay record signed after {version} was found")
     }
 
+    async fn public_client(network: &NodeNetwork) -> (Arc<OverlayShortId>, Arc<OverlayClient>) {
+        let context = network.context().clone();
+        let (workchain, shard) = (0, 0x8000000000000000u64 as i64);
+        let id = context.stack.overlay.calc_overlay_short_id(workchain, shard).unwrap();
+        let client = OverlayClient::new_public(
+            id.clone(),
+            context.stack.overlay.calc_overlay_id(workchain, shard).unwrap(),
+            context,
+            network.cancellation_token().clone(),
+            DhtSearchPolicy::default(),
+            None,
+            Arc::new(OwnedTasks::new(network.cancellation_token().child_token())),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        (id, client)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_overlay_record_is_stored_soon_after_a_dht_node_is_known() {
+        let ours = started_network("overlay_retry_ours", "127.0.0.1:4013").await;
+        let other = started_network("overlay_retry_other", "127.0.0.1:4014").await;
+        let observer = started_network("overlay_retry_observer", "127.0.0.1:4015").await;
+        let outcome = AssertUnwindSafe(async {
+            let (dht, other_dht) = (&ours.context().stack.dht, &other.context().stack.dht);
+            let (id, _client) = public_client(&ours).await;
+            // The first try finds no DHT node.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            dht.add_peer(&other_dht.get_signed_node().unwrap()).unwrap().unwrap();
+            let key = ours.context().stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY).unwrap();
+            dht.store_ip_address(&key).await.unwrap();
+            tokio::time::sleep(OVERLAY_NODE_RETRY * 2).await;
+            // Our node has its own record too, so that it must be gone before anybody looks.
+            ours.stop_adnl().await.unwrap();
+            let observer_dht = &observer.context().stack.dht;
+            observer_dht.add_peer(&other_dht.get_signed_node().unwrap()).unwrap().unwrap();
+            wait_for_later(observer_dht, &id, 0).await;
+        })
+        .catch_unwind()
+        .await;
+        ours.stop_adnl().await.unwrap();
+        observer.stop_adnl().await.unwrap();
+        other.stop_adnl().await.unwrap();
+        outcome.unwrap_or_else(|panic| resume_unwind(panic));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_stops_only_after_it_was_inactive_all_the_time() {
+        let network = started_network("overlay_inactive", "127.0.0.1:4016").await;
+        let outcome = AssertUnwindSafe(async {
+            let (_, client) = public_client(&network).await;
+            let after = |seconds: u64| tokio::time::sleep(Duration::from_secs(seconds));
+            client.deactivate_for(Duration::from_secs(4));
+            after(2).await;
+            client.activate().unwrap();
+            after(1).await;
+            client.deactivate_for(Duration::from_secs(4));
+            // Again without a change, which must start no other timer
+            client.deactivate_for(Duration::ZERO);
+            after(3).await;
+            assert!(!client.is_died(), "the first timer stopped the client");
+            assert!(!client.is_active());
+            after(3).await;
+            assert!(client.is_died() && client.activate().is_err());
+        })
+        .catch_unwind()
+        .await;
+        network.stop_adnl().await.unwrap();
+        outcome.unwrap_or_else(|panic| resume_unwind(panic));
+    }
+
     #[test]
     fn several_renewals_fit_into_the_lifetime() {
         assert!(OVERLAY_NODE_RENEWAL * 3 <= OVERLAY_NODE_LIFETIME);
@@ -1427,21 +1534,7 @@ mod dht_record_tests {
             let key = context.stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY).unwrap();
             dht.store_ip_address(&key).await.unwrap();
 
-            let (workchain, shard) = (0, 0x8000000000000000u64 as i64);
-            let id = context.stack.overlay.calc_overlay_short_id(workchain, shard).unwrap();
-            let client = OverlayClient::new_public(
-                id.clone(),
-                context.stack.overlay.calc_overlay_id(workchain, shard).unwrap(),
-                context.clone(),
-                ours.cancellation_token().clone(),
-                DhtSearchPolicy::default(),
-                None,
-                Arc::new(OwnedTasks::new(ours.cancellation_token().child_token())),
-                None,
-                None,
-            )
-            .await
-            .unwrap();
+            let (id, client) = public_client(&ours).await;
             let _worker =
                 start_saving_to_dht_worker(client.ctx.clone(), Duration::from_secs(1)).unwrap();
             let mut version = 0;

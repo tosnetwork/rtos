@@ -1,7 +1,8 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! Bad values are neither stored nor believed when another node answers with them.
 use super::{
-    querying_peer_tests::{dht_at, key},
+    querying_peer_tests::{dht_at, dht_at_ip, key},
+    values::Sender,
     *,
 };
 use futures::future::join_all;
@@ -28,6 +29,27 @@ impl Subscriber for Answers {
                 None,
             ),
             Err(object) => Ok(QueryResult::Rejected(object)),
+        }
+    }
+}
+
+/// Answers with those of the values that are asked for, without any check of its own.
+struct Holds(Vec<DhtValue>);
+
+#[async_trait::async_trait]
+impl Subscriber for Holds {
+    async fn try_consume_query(&self, object: TLObject, _: &AdnlPeers) -> Result<QueryResult> {
+        let query = match object.downcast::<FindValue>() {
+            Ok(query) => query,
+            Err(object) => return Ok(QueryResult::Rejected(object)),
+        };
+        match self.0.iter().find(|value| &key_id(value) == query.key.as_slice()) {
+            Some(value) => QueryResult::consume_boxed(
+                ValueFound { value: value.clone().into_boxed() }.into_boxed(),
+                #[cfg(feature = "telemetry")]
+                None,
+            ),
+            None => Ok(QueryResult::Rejected(query.into_tl_object())),
         }
     }
 }
@@ -84,7 +106,7 @@ fn overlay_value(name: u8, nodes: Vec<OverlayNodeV1>) -> DhtValue {
             signature: Default::default(),
             update_rule: UpdateRule::Dht_UpdateRule_OverlayNodes,
         },
-        ttl: Version::get() + 600,
+        ttl: Version::get() + 3600,
         signature: Default::default(),
         value: serialize_boxed(&OverlayNodesV1 { nodes: nodes.into() }.into_boxed())
             .unwrap()
@@ -172,6 +194,7 @@ fn cases() -> Vec<(DhtValue, Vec<(&'static str, DhtValue)>)> {
     signed_key.key.signature = vec![1; 64].into();
     let mut old_nodes = good_nodes.clone();
     old_nodes.ttl = now;
+    let signed_at = |version| overlay_value(1, vec![overlay_node(&id, 224, version)]);
     let mut other_owner = good_nodes.clone();
     other_owner.key.id = overlay(2).0;
     let mut not_an_overlay = from_anybody((&owner).try_into().unwrap());
@@ -192,6 +215,8 @@ fn cases() -> Vec<(DhtValue, Vec<(&'static str, DhtValue)>)> {
         ("nodes of another owner", other_owner),
         ("nodes of a key that is no overlay", not_an_overlay),
         ("no nodes", overlay_value(1, vec![])),
+        ("nodes signed too long ago", signed_at(now - 601)),
+        ("nodes signed in the future", signed_at(now + 120)),
         ("too many nodes", too_many),
     ];
 
@@ -291,6 +316,23 @@ async fn an_address_from_a_liar_is_not_used() {
     assert_eq!(found, [Some(9), None]);
 }
 
+#[tokio::test]
+async fn our_own_values_live_for_an_hour() {
+    let node = dht_at(4278, 178).await;
+    let overlay_id = [9; 32];
+    let name = Overlay { name: overlay_id.to_vec().into() };
+    let short_id = OverlayShortId::from_data(hash(name).unwrap());
+    let ours = overlay_node(&short_id, 178, Version::get());
+    // No other node is known, but the values are in our own store.
+    let _ = node.store_ip_address(node.key()).await;
+    let _ = node.store_overlay_node(&overlay_id, &ours).await;
+    for (id, name) in [(node.key().id(), "address"), (&short_id, "nodes")] {
+        let key = hash(DhtNode::dht_key_from_key_id(id, name)).unwrap();
+        let lifetime = node.network.search_dht_key(&key).unwrap().ttl - Version::get();
+        assert!((3590..=3600).contains(&lifetime), "{name}: {lifetime} s");
+    }
+}
+
 /// Send values to a node. Tells for each whether the node confirmed that it is stored.
 async fn store(from: &DhtNode, to: &Arc<KeyId>, values: Vec<DhtValue>) -> Vec<Result<bool>> {
     let peers = AdnlPeers::with_keys(from.key().id().clone(), to.clone());
@@ -352,7 +394,7 @@ async fn overlay_nodes_are_merged_up_to_the_size_of_a_value() {
         let mut value = overlay_value(1, nodes);
         value.ttl = now + ttl;
         let key_id = key_id(&value);
-        dht.process_store(&dht.network, Store { value }).unwrap();
+        dht.process_store(&dht.network, Store { value }, Sender::Unproven).unwrap();
         let value = dht.network.search_dht_key(&key_id).unwrap();
         values::check(&key_id, &value, now).unwrap();
         let mut nodes = DhtNode::deserialize_overlay_nodes(&value.value).unwrap();
@@ -367,7 +409,17 @@ async fn overlay_nodes_are_merged_up_to_the_size_of_a_value() {
     assert_eq!(store(vec![first.clone()], 700), (vec![first.clone(), second.clone()], 700));
     let renewed = overlay_node(&id, 223, now);
     assert_eq!(store(vec![renewed.clone()], 700), (vec![second.clone(), renewed.clone()], 700));
-    assert_eq!(store(vec![first], 700), (vec![second, renewed], 700));
+    assert_eq!(store(vec![first], 700), (vec![second.clone(), renewed.clone()], 700));
+
+    // Records that are too old make room, whether they were known or are new.
+    let (gone, soon_gone) =
+        (overlay_node(&id, 225, now - 9_000), overlay_node(&id, 226, now - 598));
+    let fresh = overlay_node(&id, 227, now);
+    let (nodes, _) = store(vec![gone, soon_gone.clone(), fresh.clone()], 700);
+    assert_eq!(nodes, [soon_gone, second, renewed.clone(), fresh.clone()]);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let (nodes, _) = store(vec![fresh], 700);
+    assert_eq!(nodes.len(), 3, "{nodes:?}");
 
     let mut most = 0;
     for n in 0..20 {
@@ -376,6 +428,91 @@ async fn overlay_nodes_are_merged_up_to_the_size_of_a_value() {
         assert!(nodes.len() + 1 >= most, "only what does not fit is left out");
     }
     assert!((3..20).contains(&most), "{most}");
+}
+
+#[tokio::test]
+async fn our_own_node_stays_in_our_list_of_overlay_nodes() {
+    let dht = dht_at(4222, 222).await;
+    let (_, short_id) = overlay(1);
+    let now = Version::get();
+    let own = overlay_node(&short_id, 223, now);
+    let store = |node: &OverlayNodeV1, sender: Sender| {
+        let value = overlay_value(1, vec![node.clone()]);
+        let key_id = key_id(&value);
+        dht.process_store_overlay_nodes(&dht.network, key_id, value, sender).unwrap();
+        let value = dht.network.search_dht_key(&key_id).unwrap();
+        DhtNode::deserialize_overlay_nodes(&value.value).unwrap()
+    };
+    let mut most = 0;
+    for n in 0..30 {
+        store(&overlay_node(&short_id, 100 + n, now), Sender::Unproven);
+        if n == 10 {
+            assert!(store(&own, Sender::Own).contains(&own));
+        }
+    }
+    for n in 0..100 {
+        let nodes = store(&overlay_node(&short_id, 100 + n, now), Sender::Unproven);
+        assert!(nodes.contains(&own), "after {n} others");
+        most = most.max(nodes.len());
+    }
+    assert!(most < 10, "{most}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_overlay_nodes_in_a_list_are_not_used() {
+    let node = dht_at(4220, 220).await;
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    let list = dht_at(4221, 221).await;
+    let (_, id) = overlay(1);
+    let now = Version::get();
+    let nodes = vec![overlay_node(&id, 223, now - 9_000), overlay_node(&id, 224, now)];
+    let known =
+        [overlay_value(1, nodes), address_value(&key(223), 9), address_value(&key(224), 10)];
+    list.adnl.start_over_udp(vec![Arc::new(Holds(known.to_vec()))]).await.unwrap();
+    node.add_peer(&list.get_signed_node().unwrap()).unwrap().unwrap();
+    let mut context =
+        OverlayNodesSearchContext::with_params(&id, DhtSearchPolicy::default()).unwrap();
+    let found = node.find_overlay_nodes(&mut context).await;
+    node.adnl.stop().await;
+    list.adnl.stop().await;
+    let ports: Vec<_> = found.unwrap().iter().map(|(ip, _)| ip.port()).collect();
+    assert_eq!(ports, [10]);
+}
+
+/// A node may still have a list when all records in it are too old. It must then name other nodes,
+/// so that a search gets to one with a list that can be used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_with_old_overlay_nodes_only_does_not_end_a_search() {
+    let (node, next) = (dht_at(4283, 183).await, dht_at(4284, 184).await);
+    let client = dht_at(4285, 185).await;
+    let (_, id) = overlay(1);
+    let now = Version::get();
+    let keep = |dht: &DhtNode, value: DhtValue| {
+        let (key, counter) = (key_id(&value), Arc::new(AtomicU64::new(0)));
+        dht.network.storage.update(key, now, Sender::Own, &counter, |_| Ok(Some(value))).unwrap()
+    };
+    let old = |seed, age| overlay_node(&id, seed, now - age);
+    keep(&node, overlay_value(1, vec![old(186, 9_000), old(187, 700)]));
+    // A list with old and new records is served as it was stored.
+    let mixed = overlay_value(1, vec![old(186, 9_000), old(188, 60)]);
+    keep(&next, mixed.clone());
+    keep(&next, address_value(&key(188), 10));
+    for dht in [&node, &next, &client] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    let ready = node.ping(&node.add_peer(&next.get_signed_node().unwrap()).unwrap().unwrap()).await;
+    client.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+    let mut context =
+        OverlayNodesSearchContext::with_params(&id, DhtSearchPolicy::default()).unwrap();
+    let found = client.find_overlay_nodes(&mut context).await;
+    let served = next.network.search_dht_key(&key_id(&mixed));
+    for dht in [&node, &next, &client] {
+        dht.adnl.stop().await;
+    }
+    assert!(ready.unwrap());
+    let ports: Vec<_> = found.unwrap().iter().map(|(ip, _)| ip.port()).collect();
+    assert_eq!(ports, [10]);
+    assert_eq!(served, Some(mixed));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -480,7 +617,7 @@ async fn the_values_that_expire_first_make_room_but_not_own_ones() {
         signed(value, &key(seed))
     };
     let own = lives(1, 300);
-    node.process_store_signed_value(&node.network, key_id(&own), own.clone(), true).unwrap();
+    node.process_store_signed_value(&node.network, key_id(&own), own.clone(), Sender::Own).unwrap();
     let mut stored = Vec::new();
     for (seed, seconds) in [(2, 900), (3, 700), (4, 800), (5, 600), (6, 1000), (4, 1100)] {
         stored.extend(store(&client, &to, vec![lives(seed, seconds)]).await);
@@ -492,7 +629,200 @@ async fn the_values_that_expire_first_make_room_but_not_own_ones() {
     client.adnl.stop().await;
     node.adnl.stop().await;
     assert!(ready.unwrap());
-    assert!(stored.into_iter().all(|stored| stored.unwrap()));
+    let stored: Vec<_> = stored.into_iter().map(|stored| stored.unwrap()).collect();
+    // What is not kept is not confirmed either.
+    assert_eq!(stored, [true, true, true, false, true, true]);
     assert_eq!(kept, [1, 2, 4, 6]);
     assert_eq!(count, 4);
+}
+
+fn lives(seed: u8, seconds: i32) -> DhtValue {
+    let mut value = address_value(&key(seed), 9);
+    value.ttl = Version::get() + seconds;
+    signed(value, &key(seed))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_sender_cannot_push_out_the_values_of_others() {
+    let node = dht_at(4223, 223).await;
+    let honest = dht_at_ip("127.0.0.2:4224", 224).await;
+    // The same sender with one key after the other
+    let greedy = [
+        dht_at_ip("127.0.0.3:4225", 225).await,
+        dht_at_ip("127.0.0.3:4226", 226).await,
+        dht_at_ip("127.0.0.3:4227", 227).await,
+    ];
+    let mut others = Vec::new();
+    for dht in [&node, &honest].into_iter().chain(&greedy) {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    for dht in [&honest].into_iter().chain(&greedy) {
+        let to = dht.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+        others.push((dht, dht.ping(&to).await, to));
+    }
+    node.network.storage.set_limit(30);
+    let kept = |seeds: std::ops::Range<u8>| {
+        let is_kept = |seed: &u8| node.network.search_dht_key(&key_id(&lives(*seed, 1))).is_some();
+        seeds.filter(is_kept).count()
+    };
+    let first = store(others[0].0, &others[0].2, (0..8).map(|n| lives(n, 600)).collect()).await;
+    for (n, (dht, _, to)) in others[1..].iter().enumerate() {
+        let from = 20 + 40 * n as u8;
+        store(dht, to, (from..from + 40).map(|n| lives(n, 3600)).collect()).await;
+    }
+    let after_flood = (kept(0..8), kept(20..140));
+    // One that ends before all others of the greedy sender is not kept and not confirmed.
+    let refused = store(others[1].0, &others[1].2, vec![lives(150, 900)]).await;
+    let accepted = store(others[0].0, &others[0].2, vec![lives(151, 300)]).await;
+    let at_the_end = (kept(0..8), kept(20..140), kept(150..152));
+    let count = node.allocated.values.load(std::sync::atomic::Ordering::Relaxed);
+    for dht in [&node, &honest].into_iter().chain(&greedy) {
+        dht.adnl.stop().await;
+    }
+    assert!(others.into_iter().all(|(_, ready, _)| ready.unwrap()));
+    assert!(first.into_iter().all(|stored| stored.unwrap()));
+    assert_eq!(after_flood, (8, 22));
+    assert!(!refused.into_iter().any(|stored| stored.unwrap()));
+    assert!(accepted.into_iter().all(|stored| stored.unwrap()));
+    assert_eq!(at_the_end, (8, 21, 1));
+    assert_eq!(count, 30);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sender_counts_by_an_address_only_if_it_is_proven() {
+    let node = dht_at(4228, 228).await;
+    let other = dht_at_ip("127.0.0.2:4229", 229).await;
+    for dht in [&node, &other] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    let peers = AdnlPeers::with_keys(node.key().id().clone(), other.key().id().clone());
+    let unknown = node.sender(&peers).unwrap();
+    let to = node.add_peer(&other.get_signed_node().unwrap()).unwrap().unwrap();
+    let named = node.sender(&peers).unwrap();
+    let mut ready = node.ping(&to).await;
+    let to_node = other.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+    ready = ready.and(other.ping(&to_node).await).and(node.ping(&to).await);
+    let proven = node.sender(&peers).unwrap();
+    // The peer names other addresses, and then the first one again.
+    let mut moved = Vec::new();
+    for (n, ip) in ["127.0.0.9:4229", "127.0.0.2:4229"].into_iter().enumerate() {
+        let version = Version::get() + 10 + n as i32;
+        let address = IpAddress::from_versioned_string(ip, Some(version)).unwrap();
+        node.adnl.add_peer(peers.local(), &address, None, &other.key()).unwrap();
+        moved.push(node.sender(&peers).unwrap());
+    }
+    node.adnl.stop().await;
+    other.adnl.stop().await;
+    assert!(ready.unwrap());
+    assert_eq!([unknown, named], [Sender::Unproven; 2]);
+    assert_eq!(proven, Sender::Address(0x7f000002));
+    assert_eq!(moved, [Sender::Unproven; 2]);
+}
+
+#[test]
+fn a_value_counts_for_the_sender_that_has_less() {
+    use Sender::{Address, Own, Unproven};
+    // Who stores a value after whom, and whose value goes then when a third sender stores one:
+    // the first sender has 3 values more, the second one more.
+    let cases = [
+        (Address(1), Address(2), Address(2)),
+        (Address(2), Address(1), Address(2)),
+        (Unproven, Address(1), Address(1)),
+        (Address(1), Unproven, Address(1)),
+        (Address(1), Own, Own),
+        (Own, Address(1), Own),
+    ];
+    for (first, second, expected) in cases {
+        let store = values::ValueStore::with_limit(100);
+        let counter = Arc::new(AtomicU64::new(0));
+        let put = |sender, seed: u8| {
+            let value = lives(seed, 600);
+            let id = key_id(&value);
+            store.update(id, Version::get(), sender, &counter, |_| Ok(Some(value))).unwrap();
+            id
+        };
+        for (sender, seeds) in [(Address(1), 1..4), (Address(2), 4..5)] {
+            for seed in seeds {
+                put(sender, seed);
+            }
+        }
+        put(first, 9);
+        let id = put(second, 9);
+        assert_eq!(store.sender_of(&id), Some(expected), "{second:?} after {first:?}");
+    }
+}
+
+/// Store a value that ends after `seconds`, or the same one again without a change.
+fn put(store: &values::ValueStore, sender: Sender, seed: u8, seconds: i32) -> Result<DhtKeyId> {
+    let value = lives(seed, seconds);
+    let id = key_id(&value);
+    let counter = Arc::new(AtomicU64::new(0));
+    store.update(id, Version::get(), sender, &counter, |old| {
+        Ok(Some(value).filter(|_| old.is_none()))
+    })?;
+    Ok(id)
+}
+
+/// The first value of a node often arrives before its address is proven. It leaves the share of
+/// the unproven senders when the node stores it again, although it has not changed.
+#[test]
+fn an_unchanged_value_counts_for_a_proven_sender() {
+    let store = values::ValueStore::with_limit(100);
+    let id = put(&store, Sender::Unproven, 1, 600).unwrap();
+    assert_eq!(store.sender_of(&id), Some(Sender::Unproven));
+    assert_eq!(put(&store, Sender::Address(1), 1, 600).unwrap(), id);
+    assert_eq!(store.sender_of(&id), Some(Sender::Address(1)));
+}
+
+#[test]
+fn a_sender_with_as_many_values_as_others_loses_its_own() {
+    for (sender, other) in [(1, 2), (2, 1)].map(|(a, b)| (Sender::Address(a), Sender::Address(b))) {
+        let store = values::ValueStore::with_limit(3);
+        // Those of the other sender expire first.
+        let others = [1, 2].map(|seed| put(&store, other, seed, 300).unwrap());
+        let first = put(&store, sender, 3, 600).unwrap();
+        let second = put(&store, sender, 4, 900).unwrap();
+        assert_eq!(others.map(|id| store.sender_of(&id)), [Some(other); 2], "{sender:?} stores");
+        assert_eq!([first, second].map(|id| store.sender_of(&id)), [None, Some(sender)]);
+    }
+}
+
+/// Otherwise two senders with nearly as many values could move one to and fro.
+#[test]
+fn a_value_moves_only_to_a_sender_that_has_less_even_with_it() {
+    let (old, new) = (Sender::Address(1), Sender::Address(2));
+    for (count, expected) in [(2, old), (3, old), (4, new)] {
+        let store = values::ValueStore::with_limit(100);
+        let ids: Vec<_> = (0..count).map(|seed| put(&store, old, seed, 600).unwrap()).collect();
+        for seed in 100..102 {
+            put(&store, new, seed, 600).unwrap();
+        }
+        put(&store, new, 0, 600).unwrap();
+        assert_eq!(store.sender_of(&ids[0]), Some(expected), "{count} values against 2");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_value_that_no_node_took_is_reported() {
+    let node = dht_at(4275, 175).await;
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    let nobody_known = node.store_ip_address(node.key()).await;
+
+    // This one answers no query to store a value.
+    let (refuses, answers) = serve(4276, 176).await;
+    node.add_peer(&refuses.get_signed_node().unwrap()).unwrap().unwrap();
+    let not_confirmed = node.store_ip_address(node.key()).await;
+    // Somebody has another address of ours. It was not taken there, but the check finds one.
+    *answers.0.lock().unwrap() = Some(address_value(node.key(), 9));
+    let other_found = node.store_ip_address(node.key()).await;
+
+    let takes = dht_at(4277, 177).await;
+    takes.adnl.start_over_udp(vec![takes.clone()]).await.unwrap();
+    node.add_peer(&takes.get_signed_node().unwrap()).unwrap().unwrap();
+    let confirmed = node.store_ip_address(node.key()).await;
+    for dht in [&node, &refuses, &takes] {
+        dht.adnl.stop().await;
+    }
+    assert!(nobody_known.is_err() && not_confirmed.is_err() && other_found.is_err());
+    assert!(confirmed.is_ok(), "{confirmed:?}");
 }

@@ -57,15 +57,16 @@ use rtos_api::{
 };
 use rtos_block::{base64_encode, error, fail, KeyId, KeyOption, Result, UInt256};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     convert::TryInto,
     fmt::{self, Display, Formatter},
-    sync::{atomic::AtomicU64, Arc},
+    sync::{atomic::AtomicU64, Arc, Mutex, PoisonError},
 };
 #[cfg(feature = "telemetry")]
 use std::{sync::atomic::Ordering, time::Instant};
 
 mod values;
+use values::Sender;
 
 pub const TARGET: &str = "dht";
 
@@ -315,6 +316,9 @@ struct DhtNetwork {
     node_key: Arc<dyn KeyOption>,
     query_prefix: Vec<u8>,
     storage: values::ValueStore,
+    /// The nodes that this node announced itself in overlays, by the key of the list. They are
+    /// always in our own list.
+    own_overlay_nodes: Mutex<HashMap<DhtKeyId, PublicKey>>,
 }
 
 impl DhtNetwork {
@@ -337,7 +341,8 @@ impl DhtNetwork {
     }
 
     fn search_dht_key(&self, key: &DhtKeyId) -> Option<DhtValue> {
-        self.storage.get(key, Version::get())
+        let now = Version::get();
+        self.storage.get(key, now).filter(|value| values::is_usable(value, now))
     }
 
     fn set_good_peer(&self, peer: &Arc<KeyId>, elapsed_sec: u32) {
@@ -380,7 +385,9 @@ impl DhtNode {
     const MAX_PEERS: u32 = 65536;
     const MAX_TASKS: u8 = 5;
     const MAX_VALUES: usize = 100_000;
-    const TIMEOUT_VALUE: i32 = 600; // Seconds
+    /// Seconds that our own values live. They are stored again much more often, but when a store
+    /// is full, those that expire first go first.
+    const TIMEOUT_VALUE: i32 = 3600;
 
     /// Nodes that one answer names at most, whatever the query asks for
     const MAX_NODES_IN_ANSWER: u32 = 10;
@@ -501,7 +508,11 @@ impl DhtNode {
                 }
                 while let Some((_, nodes_list)) = nodes_lists.pop() {
                     if let Ok(nodes_list) = nodes_list.downcast::<OverlayNodesV1Boxed>() {
+                        let now = Version::get();
                         for node in nodes_list.only().nodes {
+                            if !values::is_fresh(&node, now) {
+                                continue;
+                            }
                             let key: Arc<dyn KeyOption> = (&node.id).try_into()?;
                             let node_v1 = OverlayNodeInfo::V1(node);
                             ctx_search.resolve.add_node(node_v1, key, false)?;
@@ -671,7 +682,7 @@ impl DhtNode {
         let key = Self::dht_key_from_key_id(key.id(), "address");
         let key_id = hash(key.clone())?;
         log::debug!(target: TARGET, "Storing DHT key ID {}", base64_encode(&key_id[..]));
-        self.process_store_signed_value(&self.network, key_id, value.clone(), true)?;
+        self.process_store_signed_value(&self.network, key_id, value.clone(), Sender::Own)?;
         self.store_value(
             key,
             value,
@@ -708,7 +719,8 @@ impl DhtNode {
         .await
     }
 
-    /// Store own overlay node
+    /// Store own overlay node. Returns false if others have a list without it, for example because
+    /// their list is full, and an error if no other node took it.
     pub async fn store_overlay_node(
         self: &Arc<Self>,
         overlay_id: &OverlayId,
@@ -731,7 +743,12 @@ impl DhtNode {
             signature: Default::default(),
             value: serialize_boxed(&nodes)?.into(),
         };
-        self.process_store_overlay_nodes(&self.network, hash(key.clone())?, value.clone(), true)?;
+        self.process_store_overlay_nodes(
+            &self.network,
+            hash(key.clone())?,
+            value.clone(),
+            Sender::Own,
+        )?;
         self.store_value(
             key,
             value,
@@ -847,6 +864,7 @@ impl DhtNode {
             node_key,
             query_prefix: Vec::new(),
             storage: values::ValueStore::with_limit(Self::MAX_VALUES),
+            own_overlay_nodes: Mutex::new(HashMap::new()),
         };
         let query = DhtQuery { node };
         serialize_boxed_inplace(&mut ret.query_prefix, &query)?;
@@ -1061,15 +1079,20 @@ impl DhtNode {
         Ok(DhtPong { random_id: query.random_id })
     }
 
-    fn process_store(&self, network: &Arc<DhtNetwork>, query: Store) -> Result<Stored> {
+    fn process_store(
+        &self,
+        network: &Arc<DhtNetwork>,
+        query: Store,
+        sender: Sender,
+    ) -> Result<Stored> {
         values::check_from_others(&query.value, Version::get())?;
         let dht_key_id = hash(query.value.key.key.clone())?;
         match query.value.key.update_rule {
             UpdateRule::Dht_UpdateRule_Signature => {
-                self.process_store_signed_value(network, dht_key_id, query.value, false)?
+                self.process_store_signed_value(network, dht_key_id, query.value, sender)?
             }
             UpdateRule::Dht_UpdateRule_OverlayNodes => {
-                self.process_store_overlay_nodes(network, dht_key_id, query.value, false)?
+                self.process_store_overlay_nodes(network, dht_key_id, query.value, sender)?
             }
             _ => fail!("Unsupported store query {:?}", query),
         };
@@ -1081,22 +1104,32 @@ impl DhtNode {
         network: &Arc<DhtNetwork>,
         dht_key_id: DhtKeyId,
         value: DhtValue,
-        own: bool,
+        sender: Sender,
     ) -> Result<bool> {
         log::trace!(target: TARGET, "Process Store Overlay Nodes {value:?}");
-        values::check(&dht_key_id, &value, Version::get())?;
+        let now = Version::get();
+        values::check(&dht_key_id, &value, now)?;
         let overlay_short_id = OverlayShortId::from_data(*value.key.key.id.as_slice());
         if Self::dht_key_from_key_id(&overlay_short_id, "nodes") != value.key.key {
             fail!("Wrong DHT key for OverlayNodes")
         }
         let nodes = Self::deserialize_overlay_nodes(&value.value)?;
-        self.update_value(network, dht_key_id, own, |old_value| {
+        let own_node = {
+            let mut own_nodes =
+                network.own_overlay_nodes.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(node) = nodes.first().filter(|_| sender == Sender::Own) {
+                own_nodes.insert(dht_key_id, node.id.clone());
+            }
+            own_nodes.get(&dht_key_id).cloned()
+        };
+        self.update_value(network, dht_key_id, sender, |old_value| {
             let mut object = value;
+            let mut old_nodes = Vec::new();
             if let Some(old_value) = old_value {
-                let old_nodes = Self::deserialize_overlay_nodes(&old_value.value)?;
-                object.value = values::merge_overlay_nodes(old_nodes, nodes)?.into();
+                old_nodes = Self::deserialize_overlay_nodes(&old_value.value)?;
                 object.ttl = object.ttl.max(old_value.ttl);
             }
+            object.value = values::merge_overlay_nodes(old_nodes, nodes, own_node.as_ref(), now)?;
             log::trace!(target: TARGET, "Store Overlay Nodes result {object:?}");
             Ok(Some(object).filter(|object| Some(object) != old_value))
         })
@@ -1107,10 +1140,10 @@ impl DhtNode {
         network: &Arc<DhtNetwork>,
         dht_key_id: DhtKeyId,
         value: DhtValue,
-        own: bool,
+        sender: Sender,
     ) -> Result<bool> {
         values::check(&dht_key_id, &value, Version::get())?;
-        self.update_value(network, dht_key_id, own, |old_value| {
+        self.update_value(network, dht_key_id, sender, |old_value| {
             Ok(Some(value).filter(|value| old_value.is_none_or(|old| old.ttl < value.ttl)))
         })
     }
@@ -1119,13 +1152,13 @@ impl DhtNode {
         &self,
         network: &Arc<DhtNetwork>,
         dht_key_id: DhtKeyId,
-        own: bool,
+        sender: Sender,
         change: impl FnOnce(Option<&DhtValue>) -> Result<Option<DhtValue>>,
     ) -> Result<bool> {
         let changed = network.storage.update(
             dht_key_id,
             Version::get(),
-            own,
+            sender,
             &self.allocated.values,
             change,
         )?;
@@ -1189,6 +1222,8 @@ impl DhtNode {
         value.sign(key)
     }
 
+    /// Store a value on other nodes. Tells whether they give it back afterwards, and fails if none
+    /// of them confirmed that it is stored.
     async fn store_value(
         self: &Arc<Self>,
         key: DhtKey,
@@ -1203,6 +1238,7 @@ impl DhtNode {
         let policy = DhtSearchPolicy::FullSearch(Self::MAX_TASKS);
         let mut iter = None;
         let mut peer = self.network.known_peers.next(&mut iter);
+        let mut is_confirmed = false;
         while peer.is_some() {
             let (wait, mut queue_reader) = Wait::new();
             while let Some(next) = peer {
@@ -1236,7 +1272,9 @@ impl DhtNode {
                     wait.respond(ret)
                 });
             }
-            while wait.wait(&mut queue_reader, false).await.is_some() {}
+            while let Some(stored) = wait.wait(&mut queue_reader, false).await {
+                is_confirmed |= stored.is_some()
+            }
             if check_vals(
                 self.find_value(&key_id, check_type, &policy, check_all, &mut None).await?,
             )? {
@@ -1244,13 +1282,22 @@ impl DhtNode {
             }
             peer = self.network.known_peers.next(&mut iter);
         }
+        if !is_confirmed {
+            fail!("No DHT node confirmed that it stored the value")
+        }
         Ok(false)
+    }
+
+    fn sender(&self, peers: &AdnlPeers) -> Result<Sender> {
+        let address = self.adnl.proven_ip_address(peers)?;
+        Ok(address.map_or(Sender::Unproven, Sender::Address))
     }
 
     async fn try_process_query(
         &self,
         network: &Arc<DhtNetwork>,
         object: TLObject,
+        peers: &AdnlPeers,
     ) -> Result<QueryResult> {
         let object = match object.downcast::<DhtPing>() {
             Ok(query) => {
@@ -1294,7 +1341,7 @@ impl DhtNode {
         };
         match object.downcast::<Store>() {
             Ok(query) => QueryResult::consume_boxed(
-                self.process_store(&network, query)?,
+                self.process_store(network, query, self.sender(peers)?)?,
                 #[cfg(feature = "telemetry")]
                 None,
             ),
@@ -1375,8 +1422,8 @@ impl Subscriber for DhtNode {
         self.telemetry.values.update(self.allocated.values.load(Ordering::Relaxed));
     }
 
-    async fn try_consume_query(&self, object: TLObject, _peers: &AdnlPeers) -> Result<QueryResult> {
-        self.try_process_query(&self.network, object).await
+    async fn try_consume_query(&self, object: TLObject, peers: &AdnlPeers) -> Result<QueryResult> {
+        self.try_process_query(&self.network, object, peers).await
     }
 
     async fn try_consume_query_bundle(
@@ -1395,7 +1442,7 @@ impl Subscriber for DhtNode {
             }
         };
         self.add_querying_peer(&self.network, &other_node, peers.other());
-        let ret = self.try_process_query(&self.network, objects.remove(0)).await?;
+        let ret = self.try_process_query(&self.network, objects.remove(0), peers).await?;
         if let QueryResult::Rejected(object) = ret {
             fail!("Unexpected DHT query {:?}", object);
         }
