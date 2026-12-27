@@ -371,10 +371,6 @@ impl AddressCacheWithBads {
         }
     }
 
-    pub(crate) fn given(&self, iter: &AddressCacheIterator) -> Option<Arc<KeyId>> {
-        self.peers.given(iter)
-    }
-
     pub(crate) fn next(&self, iter: &mut Option<AddressCacheIterator>) -> Option<Arc<KeyId>> {
         loop {
             let ret = if let Some(iter) = iter {
@@ -425,10 +421,6 @@ impl AddressCacheWithBads {
 
     pub(crate) fn random_set(&self, dst: &AddressCache, n: u32) -> Result<()> {
         self.peers.random_set_may_skip(dst, Some((&self.bads, &self.policy)), n)
-    }
-
-    pub(crate) fn score(&self, peer: &Arc<KeyId>) -> Option<u8> {
-        self.bads.get(peer).map(|peer| peer.val().score.load(Ordering::Relaxed))
     }
 
     fn update_score(score: &AtomicU8, old: u8, new: u8) -> bool {
