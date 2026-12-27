@@ -43,7 +43,7 @@ fn table(nodes: &[Arc<KeyId>]) -> NodeTable {
     let table = NodeTable::new(OWN_ID);
     for id in nodes {
         assert!(table.add(id.clone(), node(0), 0));
-        table.answered(id);
+        table.answered(id, 0);
     }
     table
 }
@@ -53,8 +53,21 @@ fn ids(nodes: Vec<NodeWithId>) -> HashSet<Arc<KeyId>> {
 }
 
 fn active(table: &NodeTable) -> HashSet<Arc<KeyId>> {
-    let nodes = table.for_lookup().into_iter();
-    ids(nodes.filter(|(rank, _)| *rank == Rank::First).map(|(_, node)| node).collect())
+    let nodes = table.lock();
+    let active = nodes.buckets.values().flat_map(|bucket| &bucket.active);
+    active.chain(&nodes.bootstrap).map(|node| node.id.clone()).collect()
+}
+
+fn ping_all(table: &NodeTable, now: u32) -> HashSet<Arc<KeyId>> {
+    let mut ret = HashSet::new();
+    loop {
+        let pinged = ids(table.to_ping(now));
+        if pinged.is_empty() {
+            return ret;
+        }
+        assert!(pinged.len() <= MAX_PINGS_AT_ONCE + 1);
+        ret.extend(pinged);
+    }
 }
 
 #[test]
@@ -85,7 +98,7 @@ fn a_node_gets_an_active_place_when_it_answers() {
     }
     assert!(active(&table).is_empty() && table.nearest(&OWN_ID, 100).is_empty());
     for id in first {
-        table.answered(id);
+        table.answered(id, 0);
     }
     assert_eq!(active(&table), first.iter().cloned().collect());
     assert_eq!(table.nearest(&OWN_ID, 100).len(), BUCKET_SIZE);
@@ -93,10 +106,87 @@ fn a_node_gets_an_active_place_when_it_answers() {
     // All active places are taken now. These wait until one is free.
     for id in second {
         assert!(table.add(id.clone(), node(0), 0));
-        table.answered(id);
+        table.answered(id, 0);
     }
     assert_eq!(active(&table), first.iter().cloned().collect());
     assert!(!table.add(id(0, 1000), node(0), 1000), "a node that answers keeps its place");
+}
+
+#[test]
+fn a_node_that_stops_to_answer_loses_its_place() {
+    let (alive, dead, waiting, bootstrap) = (id(0, 1), id(0, 2), id(0, 3), id(1, 0));
+    let table = table(&[alive.clone(), dead.clone()]);
+    table.add_bootstrap(bootstrap.clone(), node(0), 0);
+    table.answered(&bootstrap, 0);
+    let mut now = 0;
+    for missed in 1..=MAX_MISSED_PINGS + 1 {
+        assert!(active(&table).contains(&dead), "it missed {} pings", missed - 1);
+        assert_eq!(ping_all(&table, now).len(), 3);
+        assert!(ping_all(&table, now + PING_INTERVAL - 1).is_empty(), "too early");
+        table.answered(&alive, now);
+        table.answered(&bootstrap, now);
+        now += PING_INTERVAL;
+    }
+    assert_eq!(active(&table), HashSet::from([alive.clone(), bootstrap.clone()]));
+    assert!(ids(table.all()).contains(&dead), "it is a backup now");
+
+    // It is pinged less and less often, but the node from the configuration is not.
+    let mut pings = 0;
+    let mut bootstrap_pings = Vec::new();
+    for second in now..now + 24 * 3600 {
+        let pinged = ids(table.to_ping(second));
+        pings += u32::from(pinged.contains(&dead));
+        if pinged.contains(&alive) {
+            table.answered(&alive, second);
+        }
+        if pinged.contains(&bootstrap) {
+            bootstrap_pings.push(second - now);
+        }
+    }
+    assert!((24 * 60..24 * 60 + 20).contains(&bootstrap_pings.len()));
+    assert!((10..60).contains(&pings), "{pings} pings in a day");
+    table.add(waiting, node(0), 0);
+    table.answered(&dead, now);
+    assert!(active(&table).contains(&dead), "it answers again");
+}
+
+#[test]
+fn a_node_that_comes_back_is_pinged_soon() {
+    let (away, there) = (id(0, 1), id(0, 2));
+    let table = NodeTable::new(OWN_ID);
+    table.add(away.clone(), node(0), 0);
+    let last = (0..24 * 3600).filter(|now| !table.to_ping(*now).is_empty()).last().unwrap();
+    let start = last + 1000;
+    assert!((last + 1..start).all(|now| table.to_ping(now).is_empty()));
+    // It sends queries again and again, which must not cause a ping each time.
+    let pinged = |id: &Arc<KeyId>, range: std::ops::Range<u32>| -> Vec<u32> {
+        let mut ret = Vec::new();
+        for n in range {
+            table.contacted(id, start + n);
+            if ids(table.to_ping(start + n)).contains(id) {
+                ret.push(n)
+            }
+        }
+        ret
+    };
+    assert_eq!(pinged(&away, 0..12), [5, 11]);
+    // An active node is pinged as always.
+    table.add(there.clone(), node(0), start + 100);
+    table.to_ping(start + 100);
+    table.answered(&there, start + 100);
+    assert_eq!(pinged(&there, 101..170), [160]);
+}
+
+#[test]
+fn a_bootstrap_node_that_starts_late_is_found_soon() {
+    let table = NodeTable::new(OWN_ID);
+    table.add_bootstrap(id(0, 1), node(0), 0);
+    let pinged = |range: std::ops::Range<u32>| -> Vec<u32> {
+        range.filter(|now| !table.to_ping(*now).is_empty()).collect()
+    };
+    assert_eq!(pinged(0..80), [0, 5, 15, 30, 50, 75]);
+    table.answered(&id(0, 1), 80);
+    assert_eq!(pinged(81..300), [105, 165, 225, 285]);
 }
 
 #[test]
@@ -155,7 +245,7 @@ fn a_lookup_asks_backup_nodes_last() {
     let answering = BUCKET_SIZE as u32 + 2;
     for n in 0..answering {
         table.add(id(1, n), node(0), 0);
-        table.answered(&id(1, n));
+        table.answered(&id(1, n), 0);
     }
     let key = Arc::new(*id(0, 6).data());
     let own_id = KeyId::from_data(OWN_ID);
@@ -275,6 +365,76 @@ async fn dead_nodes_do_not_stop_lookups() {
             dht.adnl.stop().await;
         }
     }
+}
+
+#[test]
+fn a_node_that_misses_pings_is_asked_last() {
+    let (alive, dead) = (id(0, 1), id(0, 2));
+    let (bootstrap, dead_bootstrap) = (id(0, 3), id(0, 4));
+    let table = table(&[alive.clone(), dead.clone()]);
+    table.add_bootstrap(bootstrap.clone(), node(0), 0);
+    table.add_bootstrap(dead_bootstrap.clone(), node(0), 0);
+    let silent = || -> HashSet<_> {
+        let nodes = table.for_lookup().into_iter();
+        nodes.filter(|(rank, _)| *rank != Rank::First).map(|(_, (id, _))| id).collect()
+    };
+    assert!(silent().is_empty(), "nobody was pinged yet");
+    ping_all(&table, 0);
+    assert!(silent().is_empty(), "the answers may still arrive");
+    table.answered(&alive, 0);
+    table.answered(&bootstrap, 0);
+    ping_all(&table, PING_INTERVAL);
+    assert_eq!(silent(), HashSet::from([dead.clone(), dead_bootstrap.clone()]));
+    table.answered(&dead, PING_INTERVAL);
+    table.answered(&dead_bootstrap, PING_INTERVAL);
+    assert!(silent().is_empty(), "they answer again");
+}
+
+/// A node of the configuration that is gone must not make each lookup wait for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dead_bootstrap_node_does_not_delay_lookups() {
+    let (server, client) = (dht_at(4290, 175).await, dht_at(4291, 176).await);
+    let gone = dht_at(4292, 177).await;
+    for dht in [&server, &gone] {
+        client.add_peer(&dht.get_signed_node().unwrap()).unwrap().unwrap();
+    }
+    for dht in [&server, &client] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    // Until it has missed two pings
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let start = Instant::now();
+    let stored = client.store_ip_address(client.key()).await;
+    let mut context =
+        AddressSearchContext::with_params(&id(0, 0), DhtSearchPolicy::FastSearch(5)).unwrap();
+    let found = client.find_address(&mut context).await;
+    let time = start.elapsed();
+    server.adnl.stop().await;
+    client.adnl.stop().await;
+    assert!(stored.unwrap() && found.unwrap().is_none());
+    assert!(time < Duration::from_secs(2), "{time:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nodes_become_active_without_any_lookup() {
+    let (server, client) = (dht_at(4270, 170).await, dht_at(4271, 171).await);
+    client.add_peer(&server.get_signed_node().unwrap()).unwrap().unwrap();
+    for dht in [&server, &client] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    // The client pings the server, which then pings the client.
+    let start = Instant::now();
+    let both_active = || {
+        let answers = |dht: &DhtNode| dht.network.nodes.nearest(&OWN_ID, 10).len();
+        answers(&server) == 1 && answers(&client) == 1
+    };
+    while !both_active() && start.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ok = both_active();
+    server.adnl.stop().await;
+    client.adnl.stop().await;
+    assert!(ok);
 }
 
 /// Others look for the address of a new node at once, so it does not wait for dead nodes.

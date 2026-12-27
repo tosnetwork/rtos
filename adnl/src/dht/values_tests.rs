@@ -528,7 +528,7 @@ async fn an_answer_names_a_limited_number_of_nodes() {
         other.id = (&key).try_into().unwrap();
         other.signature = Default::default();
         node.add_peer(&other.sign(&key).unwrap()).unwrap().unwrap();
-        node.network.nodes.answered(key.id());
+        node.network.nodes.answered(key.id(), 0);
     }
     let to = client.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
     let peers = AdnlPeers::with_keys(client.key().id().clone(), to);
@@ -568,6 +568,11 @@ async fn values_from_others_are_limited_in_time_and_size() {
     }
     let to = client.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
     let ready = client.ping(&to).await;
+    // The node pings the client too. If the first packets of that arrive while a message of several
+    // parts is being sent, ADNL gives up on the message.
+    while node.network.nodes.nearest(client.key().id().data(), 1).is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let lives = |seed: u8, seconds: i32| {
         let mut value = address_value(&key(seed), 9);
         value.ttl = Version::get() + seconds;

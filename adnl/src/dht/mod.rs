@@ -56,10 +56,12 @@ use rtos_block::{base64_encode, error, fail, KeyId, KeyOption, Result, UInt256};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     convert::TryInto,
-    sync::{atomic::AtomicU64, Arc, Mutex, PoisonError},
+    sync::{
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex, PoisonError, Weak,
+    },
+    time::Instant,
 };
-#[cfg(feature = "telemetry")]
-use std::{sync::atomic::Ordering, time::Instant};
 
 mod lookup;
 mod table;
@@ -244,7 +246,10 @@ impl DhtNetwork {
 
 /// DHT Node
 pub struct DhtNode {
+    this: Weak<Self>,
     adnl: Arc<AdnlNode>,
+    /// Second in which the nodes to ping were last looked for
+    last_ping_check: AtomicU32,
     network: Arc<DhtNetwork>,
     #[cfg(feature = "telemetry")]
     telemetry: DhtTelemetry,
@@ -277,14 +282,16 @@ impl DhtNode {
         let allocated =
             DhtAlloc { peers: Arc::new(AtomicU64::new(0)), values: Arc::new(AtomicU64::new(0)) };
         let network = Self::create_network(node_key.clone(), &adnl)?;
-        let ret = Self {
+        let ret = Arc::new_cyclic(|this| Self {
+            this: this.clone(),
             adnl,
+            last_ping_check: AtomicU32::new(u32::MAX),
             network,
             #[cfg(feature = "telemetry")]
             telemetry,
             allocated,
-        };
-        Ok(Arc::new(ret))
+        });
+        Ok(ret)
     }
 
     /// Add a DHT node from the configuration. It is never removed, and lookups always use it.
@@ -718,6 +725,7 @@ impl DhtNode {
             if key.id() != sender {
                 fail!("it names node {}", key.id())
             }
+            network.nodes.contacted(sender, self.adnl.elapsed_sec());
             let known = network.nodes.get(sender);
             if known.is_some_and(|known| known.object.version >= peer.version) {
                 return Ok(());
@@ -1096,7 +1104,7 @@ impl DhtNode {
         let peers = AdnlPeers::with_keys(network.node_key.id().clone(), dst.clone());
         let result = self.adnl.query_with_prefix(prefix, query, &peers, None).await?;
         if result.is_some() {
-            network.nodes.answered(dst);
+            network.nodes.answered(dst, self.adnl.elapsed_sec());
         }
         Ok(result)
     }
@@ -1268,14 +1276,35 @@ impl DhtNode {
         }
         Ok(ValueAnswer::Found(value.key, object))
     }
+
+    /// Ping the nodes whose time has come. An answer brings the latest record of the node, and
+    /// the query tells it about this node.
+    fn ping_nodes(&self) {
+        let now = self.adnl.elapsed_sec();
+        if self.last_ping_check.swap(now, Ordering::Relaxed) == now {
+            return;
+        }
+        let Some(dht) = self.this.upgrade() else { return };
+        for (id, _) in self.network.nodes.to_ping(now) {
+            let dht = dht.clone();
+            self.adnl.tasks().spawn_cancelable("DHT ping", async move {
+                if let Err(e) = dht.get_signed_address_list(&id).await {
+                    log::debug!(target: TARGET, "Ping of DHT node {id}: {e}")
+                }
+            });
+        }
+    }
 }
 
 #[async_trait::async_trait]
 impl Subscriber for DhtNode {
-    #[cfg(feature = "telemetry")]
     async fn poll(&self, _start: &Arc<Instant>) {
-        self.telemetry.peers.update(self.allocated.peers.load(Ordering::Relaxed));
-        self.telemetry.values.update(self.allocated.values.load(Ordering::Relaxed));
+        self.ping_nodes();
+        #[cfg(feature = "telemetry")]
+        {
+            self.telemetry.peers.update(self.allocated.peers.load(Ordering::Relaxed));
+            self.telemetry.values.update(self.allocated.values.load(Ordering::Relaxed));
+        }
     }
 
     async fn try_consume_query(&self, object: TLObject, peers: &AdnlPeers) -> Result<QueryResult> {

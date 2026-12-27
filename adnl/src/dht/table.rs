@@ -4,8 +4,9 @@
 //! places for a few active nodes and as many for backup.
 //!
 //! Anybody can name any number of nodes, so a new node is only a backup. It gets an active place
-//! when it has answered us. Lookups and our answers to others use active nodes. The nodes that the configuration names are kept apart: they are
-//! never removed, and lookups use them always.
+//! when it has answered us, and loses that place when it stops to answer. Lookups and our answers
+//! to others use active nodes. The nodes that the configuration names are kept apart: they are
+//! never removed, and lookups use them like active ones.
 use super::{DhtKeyId, DhtNode, NodeObject};
 use rtos_api::ton::dht::node::Node;
 use rtos_block::KeyId;
@@ -16,8 +17,20 @@ use std::{
 
 /// Active nodes in a bucket at most, and as many for backup
 pub(super) const BUCKET_SIZE: usize = 10;
+/// Seconds between two pings to a node that answers
+const PING_INTERVAL: u32 = 60;
+/// Seconds after which a node is pinged that is not active but sends us something, and after which
+/// one from the configuration that does not answer is pinged again. The latter becomes longer with
+/// each ping.
+const EARLY_PING: u32 = 5;
+/// Seconds between two pings to a node that has not answered for a long time, at most
+const MAX_PING_INTERVAL: u32 = 4 * 3600;
+/// A node that has not answered more pings than this one after another is not active any more.
+const MAX_MISSED_PINGS: u32 = 3;
 /// Seconds after which a node that does not answer may lose its place to another one
 const REPLACE_AFTER: u32 = 60;
+/// Pings that are sent at once at most
+const MAX_PINGS_AT_ONCE: usize = 32;
 
 /// How far two keys are from each other. The smaller one is nearer.
 pub(super) type Distance = [u8; 32];
@@ -33,8 +46,8 @@ pub(super) enum Rank {
     First,
     /// Backup nodes that answer, asked if there are too few of the first
     Backup,
-    /// Backup nodes that did not answer yet, asked if no other node answers. A dead one costs the
-    /// time of a query.
+    /// Nodes that miss pings, and backup nodes that never answered, asked if no other node answers.
+    /// A dead one costs the time of a query, and one that is alive soon answers our ping.
     Silent,
 }
 
@@ -44,14 +57,25 @@ pub(super) type NodeWithId = (Arc<KeyId>, Arc<NodeObject>);
 struct KnownNode {
     id: Arc<KeyId>,
     node: Arc<NodeObject>,
-    /// Whether the node has answered
+    /// Whether the node has answered and has not missed too many pings since
     is_ready: bool,
     failed_from: u32,
+    missed_pings: u32,
+    ping_interval: u32,
+    next_ping: u32,
 }
 
 impl KnownNode {
     fn new(id: Arc<KeyId>, node: Arc<NodeObject>, now: u32) -> Self {
-        Self { id, node, is_ready: false, failed_from: now }
+        Self {
+            id,
+            node,
+            is_ready: false,
+            failed_from: now,
+            missed_pings: 0,
+            ping_interval: PING_INTERVAL,
+            next_ping: now,
+        }
     }
 
     fn update(&mut self, node: Arc<NodeObject>) {
@@ -62,6 +86,30 @@ impl KnownNode {
 
     fn answered(&mut self) {
         self.is_ready = true;
+        self.missed_pings = 0;
+        self.ping_interval = PING_INTERVAL;
+    }
+
+    /// The node has sent us something. If it was away for long, its next ping may be hours ahead.
+    fn contacted(&mut self, now: u32) {
+        if !self.is_ready {
+            self.ping_interval = PING_INTERVAL;
+            self.next_ping = self.next_ping.min(now.saturating_add(EARLY_PING));
+        }
+    }
+
+    /// Count a ping that is sent now. It counts as missed until an answer arrives.
+    fn ping(&mut self, now: u32) {
+        self.missed_pings = self.missed_pings.saturating_add(1);
+        if self.missed_pings > MAX_MISSED_PINGS {
+            let longer = self.ping_interval.saturating_add(self.ping_interval / 10);
+            self.ping_interval = longer.min(MAX_PING_INTERVAL);
+            if self.is_ready {
+                self.is_ready = false;
+                self.failed_from = now;
+            }
+        }
+        self.next_ping = now.saturating_add(self.ping_interval);
     }
 
     fn with_id(&self) -> NodeWithId {
@@ -96,7 +144,11 @@ impl Bucket {
     }
 
     /// Active places are for nodes that answer. A backup node that does takes a free one.
-    fn move_nodes(&mut self) {
+    fn move_nodes(&mut self, now: u32) {
+        while let Some(n) = self.active.iter().position(|node| !node.is_ready) {
+            let node = self.active.swap_remove(n);
+            self.add_backup(node, now);
+        }
         while self.active.len() < BUCKET_SIZE {
             let Some(n) = self.backup.iter().position(|node| node.is_ready) else { break };
             let node = self.backup.swap_remove(n);
@@ -153,13 +205,48 @@ impl NodeTable {
         self.lock().find_mut(id).map(|known| known.node.clone())
     }
 
+    /// A node has sent us a query.
+    pub(super) fn contacted(&self, id: &Arc<KeyId>, now: u32) {
+        if let Some(known) = self.lock().find_mut(id) {
+            known.contacted(now)
+        }
+    }
+
     /// A node has answered a query of ours.
-    pub(super) fn answered(&self, id: &Arc<KeyId>) {
+    pub(super) fn answered(&self, id: &Arc<KeyId>, now: u32) {
         let mut nodes = self.lock();
         if let Some(known) = nodes.find_mut(id) {
             known.answered();
-            nodes.bucket_of(id).move_nodes();
+            nodes.bucket_of(id).move_nodes(now);
         }
+    }
+
+    /// The nodes to ping now. The caller sends the pings and reports the answers.
+    pub(super) fn to_ping(&self, now: u32) -> Vec<NodeWithId> {
+        let mut nodes = self.lock();
+        let mut ret = Vec::new();
+        let Nodes { buckets, bootstrap, .. } = &mut *nodes;
+        for node in bootstrap.iter_mut().filter(|node| node.next_ping <= now) {
+            node.ping(now);
+            // Everybody depends on these, so it is worth to look soon whether they are back.
+            let interval = match node.is_ready {
+                true => PING_INTERVAL,
+                false => EARLY_PING.saturating_mul(node.missed_pings).min(PING_INTERVAL),
+            };
+            node.next_ping = now.saturating_add(interval);
+            ret.push(node.with_id());
+        }
+        for bucket in buckets.values_mut() {
+            for node in bucket.nodes_mut().filter(|node| node.next_ping <= now) {
+                if ret.len() >= MAX_PINGS_AT_ONCE {
+                    break;
+                }
+                node.ping(now);
+                ret.push(node.with_id());
+            }
+            bucket.move_nodes(now);
+        }
+        ret
     }
 
     /// The nodes for a lookup, and when to ask them
@@ -167,10 +254,12 @@ impl NodeTable {
         let nodes = self.lock();
         let active = nodes.buckets.values().flat_map(|bucket| &bucket.active);
         let backup = nodes.buckets.values().flat_map(|bucket| &bucket.backup);
-        let first = active.chain(&nodes.bootstrap).map(|node| (Rank::First, node.with_id()));
-        let others = backup
-            .map(|node| (if node.is_ready { Rank::Backup } else { Rank::Silent }, node.with_id()));
-        first.chain(others).collect()
+        let first = active.chain(&nodes.bootstrap).map(|node| (Rank::First, node));
+        let others =
+            backup.map(|node| (if node.is_ready { Rank::Backup } else { Rank::Silent }, node));
+        // The last ping may still be on its way.
+        let rank = |rank, node: &KnownNode| if node.missed_pings > 1 { Rank::Silent } else { rank };
+        first.chain(others).map(|(usual, node)| (rank(usual, node), node.with_id())).collect()
     }
 
     /// The nodes that answer, those nearest to a key first
