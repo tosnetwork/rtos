@@ -88,7 +88,7 @@ fn damage(db: &Arc<RocksDb>, key: u32, restore: Option<Vec<u8>>) -> Result<Vec<u
 }
 
 /// An unreadable slice that contains the cutoff stays as it is: it can be read
-/// again when the damage is repaired.
+/// again when the damage is repaired. If it is the newest, the start is refused.
 #[tokio::test]
 async fn unreadable_slice_of_the_cutoff_is_not_removed() -> Result<()> {
     let needed = 3 * SLICE / 4 + 1;
@@ -102,11 +102,18 @@ async fn unreadable_slice_of_the_cutoff_is_not_removed() -> Result<()> {
         let row = damage(&db, 0, None)?;
         drop(db);
 
-        let (manager, db) = open(root, SLICE / 2).await?;
-        assert!(readable(&manager, &saved[1]).await.is_err(), "the slice was not damaged");
+        let started = open(root, SLICE / 2).await;
+        let db = if seqnos.contains(&(SLICE + 1)) {
+            let (manager, db) = started?;
+            assert!(readable(&manager, &saved[1]).await.is_err(), "the slice was not damaged");
+            db
+        } else {
+            assert!(started.is_err(), "started without the newest slice");
+            drop(started);
+            RocksDb::new(root, "db", None, AccessType::ReadWrite)?
+        };
         assert!(index_keys(&db).contains(&0), "a live slice left the index");
         assert!(pack(root, needed).exists(), "a file of a live slice was deleted");
-        drop(manager);
         damage(&db, 0, Some(row))?;
         drop(db);
 

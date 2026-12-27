@@ -300,7 +300,7 @@ async fn finished_import_survives_a_power_loss() -> Result<()> {
 
 /// What an earlier version could leave: the entry is there, the rows of the
 /// tables are lost. With no data in the files the slice is created anew. Data
-/// that no table describes is kept, and the slice stays closed.
+/// that no table describes is kept, and the start is refused.
 #[tokio::test]
 async fn entry_without_tables_is_repaired_if_no_data_is_lost() -> Result<()> {
     for (epochs, data) in [(true, false), (true, true), (false, false), (false, true)] {
@@ -334,20 +334,19 @@ async fn entry_without_tables_is_repaired_if_no_data_is_lost() -> Result<()> {
         }
         let left = std::fs::read(&file)?;
 
-        let mut net = Net::open(root, epochs).await?;
         if data {
             for _ in 0..2 {
-                let e = net.put(&new, || Ok(())).await.unwrap_err();
-                assert!(format!("{e:#}").contains("could not be read at the start"), "{e:#}");
+                let e = Net::open(root, epochs).await.err().expect("started without the slice");
+                let message = format!("{e:#}");
+                assert!(message.contains(&format!("archive slice {SLICE}")), "{message}");
+                assert!(message.contains(&file.display().to_string()), "{message}");
+                assert!(message.contains("move it away and start again"), "{message}");
                 assert_eq!(std::fs::read(&file)?, left);
-                drop(net);
-                net = Net::open(root, epochs).await?;
             }
-            drop(net);
-            // What the log tells the operator to do.
+            // What the error tells the operator to do.
             std::fs::rename(&file, side.path().join("aside"))?;
-            net = Net::open(root, epochs).await?;
         }
+        let net = Net::open(root, epochs).await?;
         net.put(&new, || Ok(())).await?;
         drop(net);
         let net = Net::open(root, epochs).await?;
@@ -390,17 +389,16 @@ async fn slice_without_its_split_depth_is_not_opened() -> Result<()> {
     let files = [0, 100].map(|seqno| package(root, false, seqno));
     let before = files.each_ref().map(|file| std::fs::read(file).unwrap());
 
-    let next = handles.get(block(103), 103)?;
     for _ in 0..2 {
-        let net = Net::open(root, false).await?;
+        let e = Net::open(root, false).await.err().expect("started without the slice");
+        assert!(format!("{e:#}").contains("Cannot open archive slice 0,"), "{e:#}");
         assert_eq!(files.each_ref().map(|file| std::fs::read(file).unwrap()), before);
-        assert!(net.put(&next, || Ok(())).await.is_err());
     }
-    let net = Net::open(root, false).await?;
-    let status = net.db.db().cf_handle("status_db_0").unwrap();
-    net.db.db().put_cf(&status, b"ShardSplitDepth", depth)?;
+    let db = RocksDb::new(root, "db", None, AccessType::ReadWrite)?;
+    let status = db.db().cf_handle("status_db_0").unwrap();
+    db.db().put_cf(&status, b"ShardSplitDepth", depth)?;
     drop(status);
-    drop(net);
+    drop(db);
     let net = Net::open(root, false).await?;
     for handle in &saved {
         assert_readable(&net.manager, handle).await;

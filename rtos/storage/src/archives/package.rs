@@ -138,13 +138,10 @@ pub(super) struct UnusablePackage {
     pub reason: anyhow::Error,
 }
 impl UnusablePackage {
-    /// The system could not give access to the file. That says nothing about
-    /// its content, unlike a file that is not there or ends too early.
     pub(super) fn is_access_error(&self) -> bool {
-        use std::io::ErrorKind::{NotFound, UnexpectedEof};
         self.reason
             .downcast_ref::<std::io::Error>()
-            .is_some_and(|e| !matches!(e.kind(), NotFound | UnexpectedEof))
+            .is_some_and(super::bounded_read::is_access_error)
     }
 }
 impl std::fmt::Display for UnusablePackage {

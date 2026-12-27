@@ -582,6 +582,8 @@ impl ArchiveManager {
             let package_id = if handle.is_key_block()? {
                 PackageId::for_key_block(get_mc_seq_no(handle) / KEY_ARCHIVE_PACKAGE_SIZE)
             } else {
+                // If the slice of the block is closed, another one is found.
+                // It does not have the entry, so that is missing as well.
                 let found = current.file_maps.files().get_closest_id(get_mc_seq_no(handle)).await;
                 let _checked = current.view.inherit(&operation)?;
                 let id = found.ok_or_else(|| {
@@ -810,6 +812,11 @@ impl ArchiveManager {
 
     pub async fn get_archive_id(&self, mc_seq_no: u32, shard: &ShardIdent) -> Option<u64> {
         let current = self.snapshot();
+        if let Err(e) = current.file_maps.files().ensure_open(mc_seq_no).await {
+            // Neither another slice nor the key archive has the blocks.
+            log::warn!(target: TARGET, "No archive for {mc_seq_no}: {e}");
+            return None;
+        }
         if let Some(id) = current.file_maps.files().get_closest_archive_id(mc_seq_no, shard).await {
             Some(id)
         } else if shard.is_masterchain() {
@@ -832,6 +839,8 @@ impl ArchiveManager {
             u64::from(limit),
             super::bounded_read::ARCHIVE_RANGE_MAX_BYTES,
         )?;
+        let slice = archive_id as u32;
+        current.file_maps.files().ensure_readable(slice, slice)?;
         let fd = match self
             .get_file_desc_in(&operation, &PackageId::for_block(archive_id as u32))
             .await?
@@ -1187,8 +1196,11 @@ impl ArchiveManager {
     async fn get_package_id(&self, mc_seq_no: u32, is_key: bool) -> Result<PackageId> {
         let current = self.snapshot();
         if is_key {
-            Ok(PackageId::for_key_block(mc_seq_no / KEY_ARCHIVE_PACKAGE_SIZE))
+            let id = mc_seq_no / KEY_ARCHIVE_PACKAGE_SIZE;
+            current.file_maps.key_files().ensure_readable(id, id)?;
+            Ok(PackageId::for_key_block(id))
         } else {
+            current.file_maps.files().ensure_open(mc_seq_no).await?;
             let package_id = current
                 .file_maps
                 .files()
@@ -1366,6 +1378,16 @@ impl ArchiveManager {
         self.register_slice(file_map, id, archive_slice).await
     }
 
+    /// A truncation rewrites the archive and needs every file of it. So it is
+    /// refused, before anything changes, while a slice is closed.
+    pub fn check_truncation(&self) -> Result<()> {
+        let current = self.snapshot();
+        for files in [current.file_maps.files(), current.file_maps.key_files()] {
+            files.ensure_all_open().map_err(|e| error!("Cannot truncate the archive: {e}"))?;
+        }
+        Ok(())
+    }
+
     pub async fn trunc(&self, selection: Arc<TruncationSelection>) -> Result<()> {
         #[cfg(not(target_os = "linux"))]
         {
@@ -1375,6 +1397,7 @@ impl ArchiveManager {
         #[cfg(target_os = "linux")]
         {
             let _serial = self.recovery_mutex.lock().await;
+            self.check_truncation()?;
             let current = self.snapshot();
             let protection = self.db.repair_protection().clone();
             {
@@ -1450,7 +1473,7 @@ impl ArchiveManager {
         seqno: u32,
     ) -> Result<Option<(BlockIdExt, Vec<u8>)>> {
         if let Some(fd) =
-            self.lookup_file_descr_by(prefix, &mut |br| br.compare_seqno(&seqno)).await
+            self.lookup_file_descr_by(prefix, &mut |br| br.compare_seqno(&seqno)).await?
         {
             return fd.archive_slice().lookup_block_by_seqno(prefix, seqno).await;
         }
@@ -1462,7 +1485,7 @@ impl ArchiveManager {
         prefix: &AccountIdPrefixFull,
         lt: u64,
     ) -> Result<Option<(BlockIdExt, Vec<u8>)>> {
-        if let Some(fd) = self.lookup_file_descr_by(prefix, &mut |br| br.compare_lt(&lt)).await {
+        if let Some(fd) = self.lookup_file_descr_by(prefix, &mut |br| br.compare_lt(&lt)).await? {
             return fd.archive_slice().lookup_block_by_lt(prefix, lt).await;
         }
         Ok(None)
@@ -1475,7 +1498,7 @@ impl ArchiveManager {
         f: Box<dyn FnMut(BlockIdExt, Vec<u8>) -> Result<bool> + Send + 'a>,
     ) -> Result<()> {
         if let Some(fd) =
-            self.lookup_file_descr_by(prefix, &mut |br| br.compare_utime(&utime)).await
+            self.lookup_file_descr_by(prefix, &mut |br| br.compare_utime(&utime)).await?
         {
             return fd.archive_slice().lookup_blocks_by_utime(prefix, utime, f).await;
         }
@@ -1502,7 +1525,7 @@ impl ArchiveManager {
         seqno: u32,
     ) -> Result<Option<(BlockIdExt, Vec<u8>)>> {
         if let Some(fd) =
-            self.lookup_file_descr_by(prefix, &mut |br| br.compare_seqno(&seqno)).await
+            self.lookup_file_descr_by(prefix, &mut |br| br.compare_seqno(&seqno)).await?
         {
             return fd.archive_slice().lookup_proof_by_seqno(prefix, seqno).await;
         }
@@ -1513,7 +1536,7 @@ impl ArchiveManager {
         &self,
         prefix: &AccountIdPrefixFull,
         compare: &mut F,
-    ) -> Option<Arc<FileDescription>>
+    ) -> Result<Option<Arc<FileDescription>>>
     where
         F: FnMut(&BlockRanges) -> std::cmp::Ordering + Send,
     {
@@ -1521,8 +1544,7 @@ impl ArchiveManager {
         current
             .file_maps
             .files()
-            .get_closest_by(|entry| {
-                let blocks_ranges = entry.value().blocks_ranges();
+            .get_closest_by(|blocks_ranges| {
                 let mut result = std::cmp::Ordering::Less;
                 if prefix.workchain_id == MASTERCHAIN_ID {
                     if let Some(g) = blocks_ranges.get(&ShardIdent::masterchain()) {

@@ -11,7 +11,7 @@ use super::{
     ARCHIVE_SLICE_SIZE,
 };
 use crate::{db::rocksdb::RocksDb, TARGET};
-use rtos_block::{error, Result, ShardIdent};
+use rtos_block::{error, fail, Result, ShardIdent};
 use std::{
     collections::BTreeSet,
     io::ErrorKind,
@@ -82,8 +82,8 @@ pub(super) fn slice_packages(
 }
 
 /// The package files of a slice that never got a block, although it is in the
-/// index: a power loss can take what its tables held. None if it is in use, or
-/// if a file holds data that no table describes, which is not thrown away.
+/// index: a power loss can take what its tables held. None if it is in use. A
+/// file with data that no table describes is an error: it is not thrown away.
 pub(super) fn unwritten_slice(
     db: &RocksDb,
     db_root_path: &Path,
@@ -107,14 +107,12 @@ pub(super) fn unwritten_slice(
             .full_path(db_root_path, &package.shard)?;
         let size = std::fs::metadata(&path)?.len();
         if size > PKG_HEADER_SIZE as u64 {
-            log::error!(
-                target: TARGET,
+            fail!(
                 "The tables of archive slice {archive_id} are empty, but {} has {size} bytes. \
                 The file is kept. If its blocks are not needed or can be downloaded again, \
                 move it away and start again",
                 path.display()
             );
-            return Ok(None);
         }
     }
     Ok(Some(packages))
