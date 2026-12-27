@@ -1087,6 +1087,12 @@ fn start_saving_to_dht_worker(
     sign_overlay_node(&ctx)?;
     let ret = spawn_cancelable(ctx.cancellation_token.clone(), async move {
         loop {
+            // A client that is not used any more is not announced, so that its
+            // record has expired by the time it stops
+            if !ctx.is_active.load(Ordering::Relaxed) {
+                tokio::time::sleep(TIMEOUT_LATENCY_SEC).await;
+                continue;
+            }
             let started = tokio::time::Instant::now();
             log::debug!("{}: saving_to_dht_worker: saving...", ctx.id);
             let result = match sign_overlay_node(&ctx) {
@@ -1408,7 +1414,7 @@ mod dht_record_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_overlay_record_is_signed_again_for_each_renewal() {
+    async fn the_overlay_record_is_renewed_while_the_client_is_active() {
         let ours = started_network("overlay_record_ours", "127.0.0.1:4011").await;
         let other = started_network("overlay_record_other", "127.0.0.1:4012").await;
         // The networks are stopped on every path: one left running would hang
@@ -1442,6 +1448,16 @@ mod dht_record_tests {
             for _ in 0..3 {
                 version = wait_for_later(other_dht, &id, version).await;
             }
+
+            // Not announced any more once it is not used, but again when it is
+            client.deactivate();
+            // A record that is being stored right now may still arrive
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let last = found_version(other_dht, &id).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert_eq!(found_version(other_dht, &id).await, Some(last));
+            client.activate().unwrap();
+            wait_for_later(other_dht, &id, last).await;
         })
         .catch_unwind()
         .await;
