@@ -5064,7 +5064,8 @@ impl AdnlNode {
             _ => fail!("Unexpected message to send {:?}", msg.object),
         };
 
-        let (mut method, mut repeat) = calc_repeat(channel.as_ref(), peer, method);
+        // Decided once for all parts: the first answer may arrive while they are being sent.
+        let (method, repeat) = calc_repeat(channel.as_ref(), peer, method);
         if (size <= Self::MAX_ADNL_MESSAGE) || (AdnlSendMethodDetailed::Safe == method) {
             if let Some(create_channel_msg) = create_channel_msg {
                 log::trace!(target: TARGET, "Send with message {:?}", create_channel_msg);
@@ -5111,29 +5112,20 @@ impl AdnlNode {
                     #[cfg(feature = "telemetry")]
                     msg.tag,
                 )?
-            } else {
-                repeat = MessageRepeat::Unapplicable
-            };
+            }
             while offset < data.len() {
                 let part_msg =
                     build_part_message(&data[..], &hash, &mut offset, Self::MAX_ADNL_MESSAGE);
-                let (upd_method, upd_repeat) = calc_repeat(channel.as_ref(), peer, method);
                 self.send_packet(
                     peer,
                     &src,
                     channel.as_ref(),
                     Some(part_msg),
                     None,
-                    upd_method.clone(),
+                    method.clone(),
                     #[cfg(feature = "telemetry")]
                     msg.tag,
                 )?;
-                method = upd_method;
-                if let MessageRepeat::Unapplicable = &repeat {
-                    repeat = upd_repeat
-                } else if repeat != upd_repeat {
-                    fail!("INTERNAL ERROR: bad repeat in ADNL message part")
-                }
             }
         };
         Ok((channel, repeat))
@@ -5280,14 +5272,18 @@ impl AdnlNode {
             "Send {}",
             Self::get_query_print_id(&query_id, peers.other(), &method)
         );
-        let (channel, repeat) = if self.can_send_loopback_message(peers) {
+        let sent = if self.can_send_loopback_message(peers) {
             self.queue_send_loopback_packets
                 .send(LoopbackData::Message((msg.object, peers.clone())))
-                .map_err(|e| error!("Error when sending loopback ADNL query: {e}"))?;
-            (None, MessageRepeat::Unapplicable)
+                .map(|_| (None, MessageRepeat::Unapplicable))
+                .map_err(|e| error!("Error when sending loopback ADNL query: {e}"))
         } else {
-            self.send_message_to_peer(msg, peers, method.clone())?
+            self.send_message_to_peer(msg, peers, method.clone())
         };
+        let (channel, repeat) = sent.inspect_err(|_| {
+            // Nobody waits for the answer, and no timeout is set that would remove the query.
+            self.queries.remove(&query_id);
+        })?;
         self.queue_monitor_queries
             .push((timeout_ms.unwrap_or(Self::TIMEOUT_QUERY_MAX_MS), query_id));
         let ret = QuerySendContext { channel, method, query_id, repeat, reply_ping: ping, profile };

@@ -442,6 +442,56 @@ async fn a_replaced_channel_does_not_change_the_counters_of_the_new_one() {
     pair.count(&pair.channel(false).unwrap(), 4..=5).await;
 }
 
+/// A query of 20 KiB is sent in 21 parts, as the query itself has a header.
+fn long_query(id: UInt256) -> TaggedAdnlMessage {
+    let query = vec![0; 20 * AdnlNode::MAX_ADNL_MESSAGE];
+    TaggedAdnlMessage {
+        object: AdnlQueryMessage { query_id: id, query }.into_boxed(),
+        #[cfg(feature = "telemetry")]
+        tag: 0,
+    }
+}
+
+/// The first query to a peer may be long. There is no channel yet, and so no priority.
+#[tokio::test]
+async fn all_parts_of_a_first_message_are_sent() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let before = pair.sent();
+    let query = long_query(UInt256::rand());
+    let (_, repeat) = pair.node.0.send_message_to_peer(query, &pair.peers, URGENT).unwrap();
+    assert_eq!(repeat, MessageRepeat::NotNeeded);
+    assert_eq!(pair.sent() - before, 21);
+}
+
+#[tokio::test]
+async fn all_parts_of_a_message_are_sent_with_the_same_priority() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    pair.request(&channel_key(113)).await;
+    pair.packet_on(&pair.channel(true).unwrap());
+    let send = || {
+        let query = long_query(UInt256::rand());
+        pair.node.0.send_message_to_peer(query, &pair.peers, URGENT).unwrap().1
+    };
+    // The peer has not answered with priority, and this takes more parts than there are tries.
+    assert_eq!(send(), MessageRepeat::Required);
+    assert_eq!(pair.counters(), [21, 0, 0, 0]);
+    assert_eq!(send(), MessageRepeat::NotNeeded);
+    assert_eq!(pair.counters()[0], 21);
+}
+
+#[tokio::test]
+async fn a_query_that_is_not_sent_is_forgotten() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let unknown = AdnlPeers::with_keys(pair.peers.local().clone(), channel_key(114).id().clone());
+    let query = rtos_api::ton::rpc::dht::Ping { random_id: 1 }.into_tl_object().into();
+    let known = || pair.node.0.queries.iter().count();
+    assert!(pair.node.0.query(&query, &unknown, None).await.is_err());
+    assert_eq!(known(), 0);
+}
+
 /// The first packet on a channel may arrive as soon as the channel is known.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_packet_right_after_the_channel_is_known_is_counted() {
