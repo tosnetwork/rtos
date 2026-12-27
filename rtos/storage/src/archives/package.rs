@@ -138,10 +138,13 @@ pub(super) struct UnusablePackage {
     pub reason: anyhow::Error,
 }
 impl UnusablePackage {
-    pub(super) fn is_access_error(&self) -> bool {
+    /// The system could not give access to the file. That says nothing about
+    /// its content, unlike a file that is not there or ends too early.
+    fn is_access_error(&self) -> bool {
+        use std::io::ErrorKind::{NotFound, UnexpectedEof};
         self.reason
             .downcast_ref::<std::io::Error>()
-            .is_some_and(super::bounded_read::is_access_error)
+            .is_some_and(|e| !matches!(e.kind(), NotFound | UnexpectedEof))
     }
 }
 impl std::fmt::Display for UnusablePackage {
@@ -166,8 +169,8 @@ impl std::fmt::Display for UnusablePackage {
         write!(
             f,
             "Put back an intact copy of this node's own file, of at least {} bytes (the file \
-            of another node has other offsets), or restore the whole database: the node does not \
-            download the blocks of a package again",
+            of another node has other offsets), or restore the whole database: the node cannot \
+            download blocks into it before the archive opens",
             committed.saturating_add(PKG_HEADER_SIZE as u64)
         )
     }

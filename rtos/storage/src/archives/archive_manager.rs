@@ -1383,7 +1383,12 @@ impl ArchiveManager {
     pub fn check_truncation(&self) -> Result<()> {
         let current = self.snapshot();
         for files in [current.file_maps.files(), current.file_maps.key_files()] {
-            files.ensure_all_open().map_err(|e| error!("Cannot truncate the archive: {e}"))?;
+            files.ensure_all_open().map_err(|e| {
+                error!(
+                    "Cannot truncate the archive: {e}. The log of the start names the cause. If \
+                    rows of its tables are lost, restore the whole database"
+                )
+            })?;
         }
         Ok(())
     }

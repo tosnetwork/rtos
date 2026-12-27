@@ -406,17 +406,15 @@ impl FileMap {
                     {
                         return Err(e);
                     }
-                    // Without the newest slice no block can be applied, so the
-                    // start is refused. An older one is only read: it stays
-                    // closed and its files are kept. A file that could not be
-                    // accessed may be intact, so that cause is to be fixed.
-                    let package = e.downcast_ref::<UnusablePackage>();
-                    let refused = Some(key) == last || package.is_some_and(|p| p.is_access_error());
-                    if protected || (refused && !unneeded) {
-                        if package.is_some() {
-                            // It names the file and says what to do.
-                            return Err(e);
-                        }
+                    // A package that the index needs can be put back. Without
+                    // it, the next blocks could be written over what is left.
+                    let package = e.is::<UnusablePackage>();
+                    if protected || (package && !unneeded) {
+                        return Err(e);
+                    }
+                    // Without the newest slice no block can be applied. An
+                    // older one with lost rows stays closed.
+                    if Some(key) == last && !unneeded {
                         let advice = match &unchecked {
                             Some((checked, reason)) if *checked == key => reason.to_string(),
                             _ => "Restore the whole database".to_owned(),
@@ -732,19 +730,30 @@ impl FileMap {
             "Searching for file description (elements count = {})",
             guard.len()
         );
+        let filled = |entry: &FileMapEntry| entry.value.blocks_ranges().iter().next().is_some();
         let index = closest_nonempty_range(
             guard.len(),
-            |index| guard[index].value.blocks_ranges().iter().next().is_some(),
+            |index| filled(&guard[index]),
             |index| f(guard[index].value.blocks_ranges()),
         );
         let found = index.map(|index| &guard[index]);
+        let order = found.map(|entry| f(entry.value.blocks_ranges()));
+        // The last slice whose blocks are all before what is looked for.
+        let before = match order {
+            Some(std::cmp::Ordering::Less) => found,
+            _ => guard[..index.unwrap_or(0)].iter().rfind(|entry| filled(entry)),
+        };
         for (hidden, ranges) in &self.unreadable {
-            if found
-                .is_some_and(|entry| entry.key < *hidden && f(entry.value.blocks_ranges()).is_ge())
+            if found.is_some_and(|entry| entry.key < *hidden)
+                && order.is_some_and(|order| order.is_ge())
             {
                 break;
             }
-            if f(ranges).is_ge() {
+            // Without ranges, it can have what is between the slices around it.
+            let unknown = ranges.iter().next().is_none()
+                && order.is_none_or(|order| order.is_ne())
+                && before.is_none_or(|entry| entry.key < *hidden);
+            if unknown || f(ranges).is_ge() {
                 return Err(ArchiveSliceClosed::new(*hidden).into());
             }
         }

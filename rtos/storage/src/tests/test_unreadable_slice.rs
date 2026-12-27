@@ -305,12 +305,13 @@ async fn lookups(manager: &ArchiveManager, seqno: u32) -> [Result<Option<u32>>; 
 #[tokio::test]
 async fn closed_slice_is_not_answered_from_another_one() -> Result<()> {
     use crate::archives::bounded_read::{
-        may_be_intact, ArchiveArtifactMissing, ArchiveReadLimits, ArchiveSliceClosed,
+        ArchiveArtifactMissing, ArchiveReadLimits, ArchiveSliceClosed,
     };
     let limits = ArchiveReadLimits { data_bytes: 1000, filename_bytes: 1000 };
     let key_flag = crate::block_handle_db::FLAG_KEY_BLOCK;
     let mc = ShardIdent::masterchain();
-    for closed in [0, SLICE] {
+    // With and without the ranges of its blocks in the index.
+    for (closed, ranges) in [(0, true), (0, false), (SLICE, true), (SLICE, false)] {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let (manager, db) = open(root, 0).await?;
@@ -327,12 +328,19 @@ async fn closed_slice_is_not_answered_from_another_one() -> Result<()> {
             }
             ids.push(manager.get_archive_id(seqno, &mc).await.expect("no archive"));
         }
-        drop((manager, db));
-        let file = pack(root, closed);
-        std::fs::rename(&file, file.with_extension("aside"))?;
+        drop(manager);
+        let row = first_row(&db, closed, None)?;
+        if !ranges {
+            let entry = serde_cbor::to_vec(&PackageIndexEntry::new())?;
+            db.db().put_cf(&db.db().cf_handle("files").unwrap(), closed.to_le_bytes(), entry)?;
+        }
+        drop(db);
 
         let (manager, db) = open(root, 0).await?;
         assert_readable(&manager, &key).await;
+        for found in lookups(&manager, 3 * SLICE).await {
+            assert_eq!(found?, None, "a block that is not there yet");
+        }
         for (handle, id) in saved.iter().zip(&ids) {
             let seqno = handle.id().seq_no();
             let entry = PackageEntryId::Proof(handle.id());
@@ -351,7 +359,7 @@ async fn closed_slice_is_not_answered_from_another_one() -> Result<()> {
                 continue;
             }
             let e = read.unwrap_err();
-            assert!(e.is::<ArchiveSliceClosed>() && may_be_intact(&e), "{e:#}");
+            assert!(e.is::<ArchiveSliceClosed>(), "{e:#}");
             assert!(format!("{e:#}").contains(&format!("Archive slice {closed} is")), "{e:#}");
             // A repair of the block restores it as one that is not here.
             assert!(bounded.unwrap_err().is::<ArchiveArtifactMissing>());
@@ -361,8 +369,9 @@ async fn closed_slice_is_not_answered_from_another_one() -> Result<()> {
                 assert!(found.unwrap_err().is::<ArchiveSliceClosed>());
             }
         }
-        drop((manager, db));
-        std::fs::rename(file.with_extension("aside"), &file)?;
+        drop(manager);
+        first_row(&db, closed, Some(&row))?;
+        drop(db);
         let (manager, _db) = open(root, 0).await?;
         for handle in &saved {
             assert_readable(&manager, handle).await;
@@ -380,10 +389,13 @@ async fn closed_slice_of_the_key_archive_is_reported() -> Result<()> {
     let (manager, db) = open(root, 0).await?;
     let old = key_block(&manager, &db, 1).await?;
     let new = key_block(&manager, &db, KEY_ARCHIVE_PACKAGE_SIZE + 1).await?;
-    drop((manager, db));
-    let file =
-        PackageId::for_key_block(0).full_path(root.join("db"), &ShardIdent::masterchain())?;
-    std::fs::rename(&file, file.with_extension("aside"))?;
+    drop(manager);
+    let status = db.db().cf_handle("status_key_db_0").unwrap();
+    for row in db.db().iterator_cf(&status, rocksdb::IteratorMode::Start) {
+        db.db().delete_cf(&status, row?.0)?;
+    }
+    drop(status);
+    drop(db);
     let (manager, _db) = open(root, 0).await?;
     let e = manager.get_file(&old, &PackageEntryId::Proof(old.id())).await.unwrap_err();
     assert!(e.is::<ArchiveSliceClosed>(), "{e:#}");
@@ -394,16 +406,16 @@ async fn closed_slice_of_the_key_archive_is_reported() -> Result<()> {
 }
 
 /// A truncation is refused before it changes anything if a slice is closed, and
-/// is possible once the file is back.
+/// is possible once the slice is repaired.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn truncation_with_a_closed_slice_is_refused() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     let (manager, db) = open(root, 0).await?;
     let saved = archive_all(&manager, &db, &[1, SLICE + 1, SLICE + 2]).await?;
-    drop((manager, db));
-    let file = pack(root, 1);
-    std::fs::rename(&file, file.with_extension("aside"))?;
+    drop(manager);
+    let row = first_row(&db, 0, None)?;
+    drop(db);
     let selection = || {
         let top = BlockIdExt::with_params(
             ShardIdent::full(0),
@@ -421,14 +433,16 @@ async fn truncation_with_a_closed_slice_is_refused() -> Result<()> {
         let e = manager.trunc(selection()?).await.unwrap_err();
         assert!(format!("{e:#}").contains("Cannot truncate the archive"), "{e:#}");
         assert!(format!("{e:#}").contains("Archive slice 0 is in the index"), "{e:#}");
+        assert!(format!("{e:#}").contains("restore the whole database"), "{e:#}");
         assert!(rows(&db, SLICE) == before, "rows were changed");
         assert_eq!(std::fs::read(pack(root, SLICE))?, newest);
         assert_readable(&manager, &saved[2]).await;
     }
     // The archive is still in use.
     archive_block(&manager, &db, SLICE + 3).await?;
-    drop((manager, db));
-    std::fs::rename(file.with_extension("aside"), &file)?;
+    drop(manager);
+    first_row(&db, 0, Some(&row))?;
+    drop(db);
     let (manager, _db) = open(root, 0).await?;
     manager.trunc(selection()?).await?;
     assert_readable(&manager, &saved[0]).await;

@@ -67,8 +67,8 @@ impl std::fmt::Display for ArchiveArtifactMissing {
 impl std::error::Error for ArchiveArtifactMissing {}
 
 /// The block belongs to an archive slice that is in the index but could not be
-/// read at the start. Its files may be put back, so this says nothing about
-/// what they hold, and nothing recorded about the block may change.
+/// read at the start. Another slice that is found in its place does not have
+/// the block.
 #[derive(Debug)]
 pub struct ArchiveSliceClosed(u32);
 impl ArchiveSliceClosed {
@@ -88,44 +88,11 @@ impl std::fmt::Display for ArchiveSliceClosed {
 }
 impl std::error::Error for ArchiveSliceClosed {}
 
-/// The system could not give access to a file. Unlike a file that is not there
-/// or ends too early, that says nothing about its content.
-pub(super) fn is_access_error(error: &std::io::Error) -> bool {
-    use std::io::ErrorKind::{NotFound, UnexpectedEof};
-    !matches!(error.kind(), NotFound | UnexpectedEof)
-}
-
-/// A read of an archived block failed for a reason that does not show that its
-/// data is lost: the slice or the archive is closed, or the system could not
-/// give access to the file.
-pub fn may_be_intact(error: &anyhow::Error) -> bool {
-    error.is::<ArchiveSliceClosed>()
-        || error.is::<super::context::ArchiveContextError>()
-        || error.downcast_ref::<ArchiveReadNotStarted>().is_some_and(|e| is_access_error(&e.0))
-        || error.downcast_ref::<std::io::Error>().is_some_and(is_access_error)
-}
-
 pub fn check_length(resource: &'static str, requested: u64, limit: usize) -> Result<usize> {
     if requested > limit as u64 {
         return Err(ArchiveReadLimitExceeded { resource, requested, limit }.into());
     }
     Ok(usize::try_from(requested)?)
-}
-
-#[test]
-fn only_a_lost_file_is_not_called_intact() {
-    use std::io::{Error, ErrorKind::*};
-    for (kind, intact) in
-        [(NotFound, false), (UnexpectedEof, false), (PermissionDenied, true), (Other, true)]
-    {
-        assert_eq!(may_be_intact(&Error::from(kind).into()), intact, "{kind:?}");
-        let open = ArchiveReadNotStarted::from_open(Error::from(kind));
-        assert_eq!(may_be_intact(&open.into()), intact, "{kind:?}");
-    }
-    assert!(may_be_intact(&ArchiveSliceClosed::new(0).into()));
-    assert!(may_be_intact(&super::context::ArchiveContextError::Closed(0).into()));
-    assert!(!may_be_intact(&ArchiveArtifactMissing::new("offset").into()));
-    assert!(!may_be_intact(&rtos_block::error!("Package file header mismatch")));
 }
 
 #[cfg(test)]
