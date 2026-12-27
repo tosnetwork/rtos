@@ -448,25 +448,29 @@ async fn run(opts: Options) -> Result<()> {
         ),
     );
 
-    let OverlayNodeInfoV1(signed_public) = signed_v1(&overlay, &public_short)?;
     let end = Instant::now() + Duration::from_secs(opts.duration);
     {
-        // Republish like the node network: retry quickly until stored.
+        // Republish like the node network: retry quickly until stored, and sign
+        // the overlay record again each time.
         let (dht, member) = (dht.clone(), member.clone());
+        let (overlay, public_short) = (overlay.clone(), public_short.clone());
         tokio::spawn(async move {
             loop {
                 let address = matches!(
                     tokio::time::timeout(STEP_TIMEOUT, dht.store_ip_address(&member)).await,
                     Ok(Ok(true))
                 );
-                let node = matches!(
-                    tokio::time::timeout(
-                        STEP_TIMEOUT,
-                        dht.store_overlay_node(&public_full, &signed_public)
-                    )
-                    .await,
-                    Ok(Ok(true))
-                );
+                let node = match signed_v1(&overlay, &public_short) {
+                    Ok(OverlayNodeInfoV1(signed)) => matches!(
+                        tokio::time::timeout(
+                            STEP_TIMEOUT,
+                            dht.store_overlay_node(&public_full, &signed)
+                        )
+                        .await,
+                        Ok(Ok(true))
+                    ),
+                    Err(_) => false,
+                };
                 let pause = if address && node { 60 } else { 3 };
                 tokio::time::sleep(Duration::from_secs(pause)).await;
             }
