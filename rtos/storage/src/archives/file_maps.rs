@@ -246,11 +246,6 @@ declare_counted!(
         value: Arc<FileDescription>,
     }
 );
-impl FileMapEntry {
-    pub fn value(&self) -> &FileDescription {
-        &self.value
-    }
-}
 
 #[cfg(any(test, feature = "integration-test-support"))]
 type GcSelectionPause = (tokio::sync::oneshot::Sender<Vec<u32>>, Arc<tokio::sync::Notify>);
