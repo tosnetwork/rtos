@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Check that CI runs every group of `make test` and that every package is in one of them."""
+"""Check that the groups of tests in CI are all of `make test`, and that `make test` leaves out no target
+and no package without a reason. The packages with a feature `ci_run` must be tested with it. A package that
+is tested both with and without that feature needs only the first to pass this check."""
 
 import json
 import pathlib
@@ -14,13 +16,19 @@ NOT_IN_A_GROUP = {
     "compat_test": "needs a build of the C++ node and is run by hand",
 }
 
+# Targets that `make test` does not reach, and why.
+NOT_IN_MAKE_TEST = {
+    "test-overlay": "the tests of test-adnl-overlay again, one at a time, for use by hand",
+}
+
 
 def commands(target):
-    """The commands of a make target, without running them."""
+    """The test commands of a make target, without running them."""
     output = subprocess.run(
         ["make", "--no-print-directory", "-n", target], cwd=ROOT, check=True, capture_output=True, text=True
     ).stdout
-    return [line.strip() for line in output.splitlines() if "test" in line and "$(MAKE)" not in line]
+    lines = output.replace("\\\n", " ").splitlines()
+    return [" ".join(line.split()) for line in lines if line.startswith(("cargo test ", "bash "))]
 
 
 def main():
@@ -38,6 +46,15 @@ def main():
     if twice:
         sys.exit("in more than one group:\n" + "\n".join(twice))
 
+    whole = commands("test")
+    if sorted(by_group) != sorted(whole):
+        differ = sorted(set(by_group) ^ set(whole))
+        sys.exit("only in `make test` or only in a group:\n" + "\n".join(differ))
+    targets = set(re.findall(r"^(test-[\w-]+):", makefile, re.MULTILINE))
+    left_out = sorted(name for name in targets - set(NOT_IN_MAKE_TEST) if not set(commands(name)) <= set(whole))
+    if left_out:
+        sys.exit("`make test` does not reach: " + ", ".join(left_out))
+
     metadata = json.loads(
         subprocess.run(
             ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
@@ -51,6 +68,13 @@ def main():
     missing = sorted(packages - tested - set(NOT_IN_A_GROUP))
     if missing:
         sys.exit("in no group: " + ", ".join(missing))
+    with_feature = {
+        name for command in by_group if '"ci_run"' in command for name in re.findall(r"--package (\S+)", command)
+    }
+    needs_feature = {package["name"] for package in metadata["packages"] if "ci_run" in package["features"]}
+    without = sorted(needs_feature - with_feature - {"rtos"})
+    if without:
+        sys.exit("tested without the feature ci_run: " + ", ".join(without))
     unknown = sorted((tested | set(NOT_IN_A_GROUP)) - packages)
     if unknown:
         sys.exit("not a package: " + ", ".join(unknown))

@@ -183,6 +183,8 @@ jobs:
         with:
           workspaces: . -> target
           shared-key: tests-${{ matrix.group }}
+          # The dependencies are built also when a test fails.
+          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Reserve swap for memory-intensive tests
@@ -212,7 +214,7 @@ jobs:
       - name: Check native input audit
         run: python3 ci/test_audit_native_inputs.py
 
-      - name: Every test is in one group
+      - name: The groups run all of make test
         run: python3 ci/test_test_groups.py
 
       - name: Build workspace binary tests
