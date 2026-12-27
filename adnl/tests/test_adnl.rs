@@ -429,6 +429,10 @@ impl Display for SendMode {
 
 fn run_adnl_session(mode: SendMode, ip1: &str, ip2: &str) {
     const ATTEMPTS: i64 = 100;
+    // Sending sets the reset timer, and any packet from the other node clears it. While a channel
+    // is set up, nodes also send packets without a message for the subscriber. A late one may
+    // clear the timer before the status is read, but only a few of them are sent.
+    const MAX_CLEARED: usize = 4;
 
     fn now() -> u64 {
         UnixTime::now()
@@ -440,6 +444,7 @@ fn run_adnl_session(mode: SendMode, ip1: &str, ip2: &str) {
         reset_timeout: Option<u64>,
         mode: &SendMode,
         phase: &str,
+        cleared: &mut usize,
     ) {
         assert!(
             status.method == expected_method,
@@ -448,6 +453,10 @@ fn run_adnl_session(mode: SendMode, ip1: &str, ip2: &str) {
         );
         if let Some(reset_at) = status.reset_at {
             if let Some(reset_timeout) = reset_timeout {
+                if reset_at == 0 && *cleared < MAX_CLEARED {
+                    *cleared += 1;
+                    return;
+                }
                 let expected = now() + reset_timeout;
                 assert!(
                     (reset_at + 1) >= expected, // current second tolerance
@@ -498,6 +507,7 @@ fn run_adnl_session(mode: SendMode, ip1: &str, ip2: &str) {
                 let peers1 = AdnlPeers::with_keys(peer1.clone(), peer2.clone());
                 let peers2 = AdnlPeers::with_keys(peer2.clone(), peer1.clone());
                 for p in 0..2 {
+                    let (mut cleared1, mut cleared2) = (0, 0);
                     for n in 0..ATTEMPTS {
                         for k in 0..2 {
                             let mock = if k == 0 { MOCK_MESSAGE } else { &MOCK_BIG_MESSAGE };
@@ -552,6 +562,7 @@ fn run_adnl_session(mode: SendMode, ip1: &str, ip2: &str) {
                                     Some(reset_timeout1),
                                     &mode,
                                     "msg 1->2",
+                                    &mut cleared1,
                                 );
                             }
                             let status = node2
@@ -567,6 +578,7 @@ fn run_adnl_session(mode: SendMode, ip1: &str, ip2: &str) {
                                     Some(reset_timeout2),
                                     &mode,
                                     "msg 2->1",
+                                    &mut cleared2,
                                 );
                             }
                         }
@@ -646,7 +658,14 @@ fn run_adnl_session(mode: SendMode, ip1: &str, ip2: &str) {
                         if n > 1 {
                             // Skip first iterations to avoid channel setup side effect
                             // Queries may invoke message repeats
-                            check_status(&res.status, method1_sent, None, &mode, "query 1->2");
+                            check_status(
+                                &res.status,
+                                method1_sent,
+                                None,
+                                &mode,
+                                "query 1->2",
+                                &mut 0,
+                            );
                         }
                         match res.reply.unwrap().downcast::<AdnlPongBoxed>() {
                             Ok(pong) => assert!(pong.value() == &n),
@@ -659,7 +678,14 @@ fn run_adnl_session(mode: SendMode, ip1: &str, ip2: &str) {
                         if n > 1 {
                             // Skip first iterations to avoid channel setup side effect
                             // Queries may invoke message repeats
-                            check_status(&res.status, method2_sent, None, &mode, "query 2->1");
+                            check_status(
+                                &res.status,
+                                method2_sent,
+                                None,
+                                &mode,
+                                "query 2->1",
+                                &mut 0,
+                            );
                         }
                         match res.reply.unwrap().downcast::<AdnlPongBoxed>() {
                             Ok(pong) => assert!(pong.value() == &n),
