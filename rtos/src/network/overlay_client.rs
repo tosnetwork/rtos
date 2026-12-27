@@ -46,7 +46,7 @@ use rtos_block::{error, fail, KeyId, KeyOption, Result};
 use std::{
     collections::VecDeque,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU32, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -96,12 +96,35 @@ impl WarningBudget {
     }
 }
 
+/// Whether a client is used, and how often that has changed: the number of changes is even while
+/// it is active. So a timer can tell whether the client was inactive all the time.
+#[derive(Default)]
+struct Activity(AtomicU32);
+
+impl Activity {
+    fn is_active(&self) -> bool {
+        self.0.load(Ordering::Relaxed).is_multiple_of(2)
+    }
+
+    /// Returns the number of this change, or nothing if there is no change.
+    fn set(&self, active: bool) -> Option<u32> {
+        let change =
+            |changes: u32| (changes.is_multiple_of(2) != active).then(|| changes.wrapping_add(1));
+        let old = self.0.fetch_update(Ordering::Relaxed, Ordering::Relaxed, change).ok()?;
+        Some(old.wrapping_add(1))
+    }
+
+    fn is_last_change(&self, change: u32) -> bool {
+        self.0.load(Ordering::Relaxed) == change
+    }
+}
+
 struct OverlayClientContext {
     id: Arc<OverlayShortId>,
     id_full: OverlayId,
     neighbours_manager: Arc<Neighbours>,
     cancellation_token: tokio_util::sync::CancellationToken,
-    is_active: AtomicBool,
+    activity: Activity,
     network_context: Arc<NetworkContext>,
     is_semiprivate: bool,
     undecodable_warnings: WarningBudget,
@@ -344,7 +367,7 @@ impl OverlayClient {
             network_context,
             neighbours_manager,
             cancellation_token,
-            is_active: AtomicBool::new(true),
+            activity: Activity::default(),
             is_semiprivate,
             undecodable_warnings: WarningBudget::default(),
         });
@@ -423,12 +446,21 @@ impl OverlayClient {
     }
 
     pub fn deactivate(&self) {
-        if !self.is_died() && self.ctx.is_active.swap(false, Ordering::Relaxed) {
+        // Until others do not use our record from the DHT any more
+        self.deactivate_for(OVERLAY_NODE_LIFETIME + Duration::from_secs(60))
+    }
+
+    /// Stop the client if it is not activated again within this time.
+    fn deactivate_for(&self, time: Duration) {
+        if self.is_died() {
+            return;
+        }
+        if let Some(change) = self.ctx.activity.set(false) {
             let ctx = self.ctx.clone();
             let _ = self.tasks.spawn_cancelable("overlay delayed deactivation", async move {
-                // Wait while dht announce expires
-                tokio::time::sleep(OVERLAY_NODE_LIFETIME + Duration::from_secs(60)).await;
-                if !ctx.is_active.load(Ordering::Relaxed) {
+                tokio::time::sleep(time).await;
+                // If the client was used again since, a later timer counts
+                if ctx.activity.is_last_change(change) {
                     ctx.cancellation_token.cancel();
                 }
             });
@@ -437,7 +469,7 @@ impl OverlayClient {
 
     pub fn delete(&self) -> Result<bool> {
         self.tasks.stop();
-        self.ctx.is_active.store(false, Ordering::Relaxed);
+        self.ctx.activity.set(false);
         let mut deleted = self.deletion.lock().unwrap();
         if *deleted {
             return Ok(false);
@@ -462,11 +494,11 @@ impl OverlayClient {
     }
 
     pub fn is_active(&self) -> bool {
-        !self.is_died() && self.ctx.is_active.load(Ordering::Relaxed)
+        !self.is_died() && self.ctx.activity.is_active()
     }
 
     pub fn activate(&self) -> Result<()> {
-        self.ctx.is_active.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.ctx.activity.set(true);
         if self.is_died() {
             fail!("OverlayClient is already died. Need to recreate it");
         }
@@ -1091,7 +1123,7 @@ fn start_saving_to_dht_worker(
         loop {
             // A client that is not used any more is not announced, so that its
             // record has expired by the time it stops
-            if !ctx.is_active.load(Ordering::Relaxed) {
+            if !ctx.activity.is_active() {
                 tokio::time::sleep(TIMEOUT_LATENCY_SEC).await;
                 continue;
             }
@@ -1455,6 +1487,31 @@ mod dht_record_tests {
         ours.stop_adnl().await.unwrap();
         observer.stop_adnl().await.unwrap();
         other.stop_adnl().await.unwrap();
+        outcome.unwrap_or_else(|panic| resume_unwind(panic));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_stops_only_after_it_was_inactive_all_the_time() {
+        let network = started_network("overlay_inactive", "127.0.0.1:4016").await;
+        let outcome = AssertUnwindSafe(async {
+            let (_, client) = public_client(&network).await;
+            let after = |seconds: u64| tokio::time::sleep(Duration::from_secs(seconds));
+            client.deactivate_for(Duration::from_secs(4));
+            after(2).await;
+            client.activate().unwrap();
+            after(1).await;
+            client.deactivate_for(Duration::from_secs(4));
+            // Again without a change, which must start no other timer
+            client.deactivate_for(Duration::ZERO);
+            after(3).await;
+            assert!(!client.is_died(), "the first timer stopped the client");
+            assert!(!client.is_active());
+            after(3).await;
+            assert!(client.is_died() && client.activate().is_err());
+        })
+        .catch_unwind()
+        .await;
+        network.stop_adnl().await.unwrap();
         outcome.unwrap_or_else(|panic| resume_unwind(panic));
     }
 
