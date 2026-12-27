@@ -1020,3 +1020,35 @@ async fn a_private_peer_is_greeted_once_and_only_after_a_removal() {
     assert!(pair.channel(true).is_none() && pair.channel(false).is_none());
     assert_eq!(sent_to_new(), 0);
 }
+
+/// A packet that was decrypted with the channel of the old entry does not move the counters of
+/// the new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_packet_on_an_old_channel_leaves_the_counters_of_the_new_peer() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    pair.request(&channel_key(110)).await;
+    pair.use_channel().await;
+    let old = pair.channel(false).unwrap();
+    pair.node.0.delete_peer(pair.peers.local(), pair.peers.other()).unwrap();
+    let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
+    pair.node.0.add_peer(pair.peers.local(), &address, None, &pair.remote).unwrap().unwrap();
+    let packet =
+        AdnlPacketContents { seqno: Some(1_000_000), confirm_seqno: Some(0), ..Default::default() };
+    let admitted = pair.node.0.admission.admit(100, None, None).unwrap();
+    let checked = pair
+        .node
+        .0
+        .check_packet(
+            &packet,
+            &AdnlSendMethodDetailed::FastNormal,
+            pair.peers.local(),
+            Some(&old),
+            &admitted,
+        )
+        .await;
+    let peers = pair.node.0.peers(pair.peers.local()).unwrap();
+    let peer = peers.map_of.get(pair.peers.other()).unwrap();
+    let first = peer.val().recv_state.normal_history.update(1, TARGET).await.unwrap();
+    assert!(first && checked.is_err());
+}

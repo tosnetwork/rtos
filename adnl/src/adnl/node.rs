@@ -4080,6 +4080,13 @@ impl AdnlNode {
             fail!("Unknown peer {ret}, {disposition}");
         };
         let peer = peer.val();
+        if let Some(channel) = channel {
+            // The peer may have been reset or added again since the packet was decrypted. The new
+            // entry counts its packets anew, and a number from before would shut out the next ones.
+            if peer.address.channel_key.pub_key()? != channel.own_channel_key.as_slice() {
+                fail!("The peer {ret} was replaced while a packet on its channel was checked")
+            }
+        }
         if check {
             // The encryption of a channel authenticates its packets. Outside of a channel anyone
             // can encrypt a packet for this node, so only the signature proves who sent it. It is
