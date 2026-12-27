@@ -600,11 +600,18 @@ struct Talk {
 
 impl Talk {
     async fn new() -> Self {
+        Self::with_subscribers([Arc::new(Echo), Arc::new(Echo)]).await
+    }
+
+    /// Both nodes answer queries, and the server and the client have one more subscriber each.
+    async fn with_subscribers<S: Subscriber + 'static>(
+        [server_too, client_too]: [Arc<S>; 2],
+    ) -> Self {
         let (server, client) = (Pair::node(91).await, Pair::node(92).await);
         // The dates of the two sides differ, so that one cannot be taken for the other.
         server.0.channel_key_date.store(Version::get() + 1000, Ordering::Relaxed);
-        server.0.start_over_udp(vec![Arc::new(Echo)]).await.unwrap();
-        client.0.start_over_udp(vec![Arc::new(Echo)]).await.unwrap();
+        server.0.start_over_udp(vec![server_too, Arc::new(Echo)]).await.unwrap();
+        client.0.start_over_udp(vec![client_too, Arc::new(Echo)]).await.unwrap();
         let local = client.0.key_by_tag(0).unwrap();
         let remote = server.0.key_by_tag(0).unwrap();
         client.0.add_peer(local.id(), server.0.ip_address_adnl(), None, &remote).unwrap().unwrap();
@@ -636,7 +643,7 @@ impl Talk {
 
     /// The server gets a request from the client that has been on the way for long.
     async fn late_request(&self, key: UInt256, date: i32) {
-        let back = AdnlPeers::with_keys(self.peers.other().clone(), self.peers.local().clone());
+        let back = self.back();
         self.server
             .0
             .process_message(
@@ -698,6 +705,101 @@ async fn queries_are_answered_after_a_reset() {
     let talk = Talk::new().await;
     for _ in 0..3 {
         talk.client.0.reset_peers(&talk.peers).unwrap();
+        for _ in 0..12 {
+            assert!(talk.ask().await);
+        }
+    }
+}
+
+struct Count(AtomicU64);
+
+#[async_trait::async_trait]
+impl Subscriber for Count {
+    async fn try_consume_custom(&self, _: &[u8], _: &AdnlPeers) -> Result<bool> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(true)
+    }
+}
+
+impl Talk {
+    fn back(&self) -> AdnlPeers {
+        AdnlPeers::with_keys(self.peers.other().clone(), self.peers.local().clone())
+    }
+
+    /// The client removes the server and adds it again.
+    fn add_again(&self) {
+        assert!(self.client.0.delete_peer(self.peers.local(), self.peers.other()).unwrap());
+        let remote = self.server.0.key_by_tag(0).unwrap();
+        let address = self.server.0.ip_address_adnl();
+        self.client.0.add_peer(self.peers.local(), address, None, &remote).unwrap().unwrap();
+    }
+
+    async fn tell(&self, from_client: bool) {
+        let data = TaggedByteSlice {
+            object: &[1, 2, 3, 4],
+            #[cfg(feature = "telemetry")]
+            tag: 0,
+        };
+        let (node, peers) = if from_client {
+            (&self.client, self.peers.clone())
+        } else {
+            (&self.server, self.back())
+        };
+        node.0.send_custom(&data, &peers).await.unwrap();
+    }
+
+    /// Wait until so many messages have arrived. They may still be on the way.
+    async fn arrived(count: &Count, expected: u64) -> bool {
+        for _ in 0..300 {
+            if count.0.load(Ordering::Relaxed) >= expected {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+}
+
+/// The numbers of the packets start from one for a peer that is added again. The other side must
+/// not compare them with the many from before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_arrive_after_the_peer_is_removed_and_added_again() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let at = [Arc::new(Count(AtomicU64::new(0))), Arc::new(Count(AtomicU64::new(0)))];
+    let talk = Talk::with_subscribers(at.clone()).await;
+    // More than the window of numbers that are still compared one by one
+    let before = 2 * HISTORY_BITS as u64;
+    for sent in 1..=before {
+        talk.tell(true).await;
+        talk.tell(false).await;
+        if sent % 100 == 0 {
+            assert!(Talk::arrived(&at[0], sent).await && Talk::arrived(&at[1], sent).await);
+        }
+    }
+    for round in 0..3 {
+        assert!(Talk::arrived(&at[0], before + round).await);
+        assert!(Talk::arrived(&at[1], before + round).await);
+        talk.add_again();
+        talk.tell(true).await;
+        assert!(Talk::arrived(&at[0], before + round + 1).await, "round {round}: to the server");
+        talk.tell(false).await;
+        assert!(Talk::arrived(&at[1], before + round + 1).await, "round {round}: to the client");
+        for _ in 0..12 {
+            assert!(talk.ask().await, "round {round}");
+        }
+    }
+}
+
+/// A reset gives the peer a later start date. If the peer is then removed and added again, the
+/// date must not go back, because the other side refuses an earlier one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queries_are_answered_after_a_reset_and_a_removal() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let talk = Talk::new().await;
+    for _ in 0..3 {
+        talk.client.0.reset_peers(&talk.peers).unwrap();
+        assert!(talk.ask().await);
+        talk.add_again();
         for _ in 0..12 {
             assert!(talk.ask().await);
         }

@@ -2444,6 +2444,8 @@ pub struct AdnlNode {
     send_pipeline: SendPipeline,
     start: Instant,
     start_timestamp: i32,
+    /// Start date for the next peer, later than that of every removed one.
+    peer_start_date: AtomicI32,
     stop: Arc<Stopper>,
     tasks: Arc<AdnlTasks>,
     transfers: Arc<lockfree::map::Map<TransferId, Arc<Transfer>>>,
@@ -2599,6 +2601,7 @@ impl AdnlNode {
             transfers: Arc::new(AtomicU64::new(0)),
         };
         let admission = RecvAdmission::new(config.ingress_limits.clone());
+        let start_timestamp = Version::get();
         let ret = Self {
             channels_incinerator: incinerator,
             channels_recv: Arc::new(lockfree::map::Map::new()),
@@ -2618,7 +2621,8 @@ impl AdnlNode {
                 telemetry.urgent.send_queue_packets.clone(),
             ),
             start: Instant::now(),
-            start_timestamp: Version::get(),
+            start_timestamp,
+            peer_start_date: AtomicI32::new(start_timestamp),
             stop: Arc::new(Stopper::new()),
             tasks: AdnlTasks::new(),
             transfers: Arc::new(lockfree::map::Map::new()),
@@ -3186,8 +3190,10 @@ impl AdnlNode {
                     release_count(&peers.inbound);
                 }
                 lockfree::map::Preview::Discard
-            } else if inserted.is_some() {
+            } else if let Some(prepared) = inserted {
                 ret = key.clone();
+                // The peer may have been there and gone since this one was prepared.
+                prepared.recv_state.reset_reinit_date(self.peer_start_date.load(Ordering::Acquire));
                 lockfree::map::Preview::Keep
             } else {
                 let address = AdnlNodeAddress::from_ip_addresses_and_key(
@@ -3203,7 +3209,7 @@ impl AdnlNode {
                         let peer = Peer {
                             address,
                             recv_state: PeerState::for_receive_with_reinit_date(
-                                self.start_timestamp,
+                                self.peer_start_date.load(Ordering::Acquire),
                                 #[cfg(feature = "telemetry")]
                                 self,
                                 #[cfg(feature = "telemetry")]
@@ -4211,9 +4217,16 @@ impl AdnlNode {
     }
 
     /// The channels go together with the peer. If the peer is added again, it gets a new key and
-    /// counts its packets anew, so an old channel would be of no use to either side.
+    /// counts its packets anew, so an old channel would be of no use to either side. The other
+    /// side learns that from a later start date, as after a reset. One date for all peers is
+    /// enough, so that nothing has to be remembered of the removed ones. It moves on by a second
+    /// at most for each removal and stays behind the clock in practice.
     fn delete_peer_from_peers(&self, peers: &Arc<Peers>, peer_key: &Arc<KeyId>) -> Result<bool> {
         let change = peers.change_channels();
+        let Some(peer) = peers.map_of.get(peer_key) else { return Ok(false) };
+        // Before the removal, so that a peer added right after it gets the later date
+        let next = peer.val().recv_state.reinit_date().saturating_add(1);
+        self.peer_start_date.fetch_max(next, Ordering::AcqRel);
         let Some(_removed) = peers.map_of.remove(peer_key) else { return Ok(false) };
         self.drop_channels(peers, peer_key);
         drop(change);
