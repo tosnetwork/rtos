@@ -844,3 +844,86 @@ async fn queries_are_answered_after_a_reset_and_a_removal() {
         }
     }
 }
+
+/// Other nodes may know the start date of this node from its address record and use it in their
+/// first packet, so that only the peer that was removed gets a later one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_peer_that_was_removed_gets_a_later_start_date() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let (node, local) = (&pair.node.0, pair.peers.local());
+    let start = node.start_timestamp;
+    let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
+    let add = |key: &Arc<dyn KeyOption>, inbound: bool| {
+        let id = node.add_peer_with_origin(local, &address, None, key, inbound).unwrap().unwrap();
+        node.peers(local).unwrap().map_of.get(&id).unwrap().val().recv_state.reinit_date()
+    };
+    assert_eq!(add(&channel_key(117), false), start);
+    for round in 1..=3 {
+        assert!(node.delete_peer(local, pair.peers.other()).unwrap());
+        assert_eq!(add(&channel_key(120 + round as u8), false), start, "a new peer");
+        assert_eq!(add(&channel_key(130 + round as u8), true), start, "a new inbound peer");
+        assert_eq!(add(&pair.remote, round == 2), start + round, "the peer that was removed");
+    }
+    assert_eq!(node.build_address_list(None).unwrap().reinit_date, start);
+}
+
+/// Only so many removed peers are remembered. After that the date is later for all, so that no
+/// forgotten peer gets one that it has seen before.
+#[test]
+fn a_forgotten_peer_gets_a_later_start_date_too() {
+    let key = |n| KeyId::from_data([n; 32]);
+    let (one, two) = (key(1), key(2));
+    let mut dates = StartDates::new(100, 3);
+    dates.remove(&one, &key(10), 100);
+    dates.remove(&two, &key(10), 107);
+    dates.remove(&one, &key(11), 103);
+    dates.remove(&one, &key(11), 104);
+    assert_eq!(dates.removed.len(), 3, "a peer that is removed again takes no more room");
+    assert_eq!([&one, &two].map(|local| dates.date(local, &key(10))), [101, 108]);
+    assert_eq!([key(11), key(12)].map(|other| dates.date(&one, &other)), [105, 100]);
+
+    dates.remove(&one, &key(12), 100);
+
+    assert!(dates.removed.is_empty());
+    for local in [&one, &two] {
+        assert!([10, 11, 12, 13].iter().all(|n| dates.date(local, &key(*n)) == 108));
+    }
+    // A peer that was there all the time and still has an early date
+    dates.remove(&one, &key(13), 100);
+    assert_eq!(dates.date(&one, &key(13)), 108);
+    dates.remove(&one, &key(13), 108);
+    assert_eq!(dates.date(&one, &key(13)), 109);
+}
+
+/// Several tasks add and remove one peer. Whoever adds it, its date is later than all before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_added_by_several_tasks_never_gets_an_earlier_start_date() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Arc::new(Pair::new().await);
+    let tasks: Vec<_> = (0..4)
+        .map(|_| {
+            let pair = pair.clone();
+            std::thread::spawn(move || {
+                let (node, local, other) = (&pair.node.0, pair.peers.local(), pair.peers.other());
+                let address = IpAddress::from_versioned_string("127.0.0.1:9", None).unwrap();
+                let peers = node.peers(local).unwrap();
+                for round in 0..5000 {
+                    node.add_peer(local, &address, None, &pair.remote).unwrap().unwrap();
+                    {
+                        let _change = peers.change_channels();
+                        if let Some(peer) = peers.map_of.get(other) {
+                            let date = peer.val().recv_state.reinit_date();
+                            let needed = node.start_dates().date(local, other);
+                            assert!(date >= needed, "round {round}: {date} instead of {needed}");
+                        }
+                    }
+                    node.delete_peer(local, other).unwrap();
+                }
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.join().unwrap();
+    }
+}

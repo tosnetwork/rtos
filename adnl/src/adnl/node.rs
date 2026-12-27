@@ -57,6 +57,7 @@ use secrets_vault::vault_block::get_key_option_factory;
 use std::{
     borrow::Cow,
     cmp::{max, min},
+    collections::HashMap,
     convert::TryInto,
     fmt::{self, Debug, Display, Formatter},
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -1609,6 +1610,43 @@ impl Peers {
     }
 }
 
+/// Start dates to give to peers. A peer that is removed and added again needs a later date than
+/// before, because this node counts its packets anew. The others get the start date of the node:
+/// they may know it from an address record and use it in their first packet, and a node refuses a
+/// packet with an earlier date than it expects.
+struct StartDates {
+    /// For peers that are not in the map.
+    others: i32,
+    /// For the peers that were removed, by the local and the other key.
+    removed: HashMap<(Arc<KeyId>, Arc<KeyId>), i32>,
+    limit: usize,
+}
+
+impl StartDates {
+    /// As many as the packet-created peers that one local identity may have
+    const MAX_REMOVED: usize = 1 << 16;
+
+    fn new(start: i32, limit: usize) -> Self {
+        Self { others: start, removed: HashMap::new(), limit }
+    }
+
+    fn date(&self, local_key: &Arc<KeyId>, other_key: &Arc<KeyId>) -> i32 {
+        let known = self.removed.get(&(local_key.clone(), other_key.clone())).copied();
+        known.map_or(self.others, |date| date.max(self.others))
+    }
+
+    /// Remember that a peer with this date is removed. If there are too many, all are forgotten
+    /// and every peer gets a date that is later than theirs. A date that is too late costs a peer
+    /// only its first packet, but one that is not later would shut a peer out.
+    fn remove(&mut self, local_key: &Arc<KeyId>, other_key: &Arc<KeyId>, date: i32) {
+        self.removed.insert((local_key.clone(), other_key.clone()), date.saturating_add(1));
+        if self.removed.len() > self.limit {
+            let latest = self.removed.drain().map(|(_, date)| date).max();
+            self.others = latest.unwrap_or(self.others).max(self.others);
+        }
+    }
+}
+
 struct Queue<T> {
     queue: lockfree::queue::Queue<T>,
     #[cfg(feature = "telemetry")]
@@ -2453,8 +2491,7 @@ pub struct AdnlNode {
     send_pipeline: SendPipeline,
     start: Instant,
     start_timestamp: i32,
-    /// Start date for the next peer, later than that of every removed one.
-    peer_start_date: AtomicI32,
+    start_dates: Mutex<StartDates>,
     stop: Arc<Stopper>,
     tasks: Arc<AdnlTasks>,
     transfers: Arc<lockfree::map::Map<TransferId, Arc<Transfer>>>,
@@ -2631,7 +2668,7 @@ impl AdnlNode {
             ),
             start: Instant::now(),
             start_timestamp,
-            peer_start_date: AtomicI32::new(start_timestamp),
+            start_dates: Mutex::new(StartDates::new(start_timestamp, StartDates::MAX_REMOVED)),
             stop: Arc::new(Stopper::new()),
             tasks: AdnlTasks::new(),
             transfers: Arc::new(lockfree::map::Map::new()),
@@ -3130,7 +3167,11 @@ impl AdnlNode {
 
     /// Delete idle packet-created peers of one local identity, at most once
     /// a second. Returns how many were deleted.
-    fn evict_idle_inbound_peers(&self, peers: &Arc<Peers>) -> Result<usize> {
+    fn evict_idle_inbound_peers(
+        &self,
+        peers: &Arc<Peers>,
+        local_key: &Arc<KeyId>,
+    ) -> Result<usize> {
         let now = self.elapsed_sec();
         let last = peers.eviction_scan_sec.load(Ordering::Relaxed);
         if last == now && now != 0
@@ -3151,7 +3192,7 @@ impl AdnlNode {
                 continue;
             }
             let key = peer.key().clone();
-            if self.delete_peer_from_peers(peers, &key)? {
+            if self.delete_peer_from_peers(peers, local_key, &key)? {
                 evicted += 1;
             }
         }
@@ -3178,7 +3219,7 @@ impl AdnlNode {
         let reserved = if inbound && peers.map_of.get(peer_key.id()).is_none() {
             let limit = self.admission.limits().max_inbound_peers;
             if !reserve_count(&peers.inbound, limit) {
-                self.evict_idle_inbound_peers(&peers)?;
+                self.evict_idle_inbound_peers(&peers, local_key)?;
                 if !reserve_count(&peers.inbound, limit) {
                     self.admission.refused_inbound_peers.fetch_add(1, Ordering::Relaxed);
                     fail!("Inbound ADNL peer limit of {limit} reached for {local_key}")
@@ -3190,6 +3231,8 @@ impl AdnlNode {
         };
         let mut error = None;
         let mut ret = peer_key.id().clone();
+        // The peer must not be added and removed elsewhere after its start date is chosen here.
+        let change = peers.change_channels();
         let result = peers.map_of.insert_with(ret.clone(), |key, inserted, found| {
             if let Some((_, found)) = found {
                 ret = key.clone();
@@ -3199,10 +3242,8 @@ impl AdnlNode {
                     release_count(&peers.inbound);
                 }
                 lockfree::map::Preview::Discard
-            } else if let Some(prepared) = inserted {
+            } else if inserted.is_some() {
                 ret = key.clone();
-                // The peer may have been there and gone since this one was prepared.
-                prepared.recv_state.reset_reinit_date(self.peer_start_date.load(Ordering::Acquire));
                 lockfree::map::Preview::Keep
             } else {
                 let address = AdnlNodeAddress::from_ip_addresses_and_key(
@@ -3218,7 +3259,7 @@ impl AdnlNode {
                         let peer = Peer {
                             address,
                             recv_state: PeerState::for_receive_with_reinit_date(
-                                self.peer_start_date.load(Ordering::Acquire),
+                                self.start_dates().date(local_key, key),
                                 #[cfg(feature = "telemetry")]
                                 self,
                                 #[cfg(feature = "telemetry")]
@@ -3252,6 +3293,7 @@ impl AdnlNode {
                 }
             }
         });
+        drop(change);
         let created = matches!(result, lockfree::map::Insertion::Created);
         if reserved && !created {
             release_count(&peers.inbound);
@@ -3318,7 +3360,7 @@ impl AdnlNode {
         if let Some(removed) = self.peers.remove(key) {
             let removed = removed.val();
             for peer in removed.map_of.iter() {
-                ret = self.delete_peer_from_peers(removed, peer.key())? || ret;
+                ret = self.delete_peer_from_peers(removed, key, peer.key())? || ret;
             }
         }
         ret = self.config.delete_key(key, tag)? || ret;
@@ -3330,7 +3372,7 @@ impl AdnlNode {
         let peers = self.peers.get(local_key).ok_or_else(|| {
             error!("Try to remove peer {} from unknown local key {}", peer_key, local_key)
         })?;
-        self.delete_peer_from_peers(peers.val(), peer_key)
+        self.delete_peer_from_peers(peers.val(), local_key, peer_key)
     }
 
     /// Number of seconds elapsed since node start
@@ -3668,6 +3710,10 @@ impl AdnlNode {
                 wait_query(self, &context, peers).await
             }
         }
+    }
+
+    fn start_dates(&self) -> MutexGuard<'_, StartDates> {
+        self.start_dates.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Date for a new channel key. It is later than that of every key before, also within one
@@ -4230,15 +4276,16 @@ impl AdnlNode {
 
     /// The channels go together with the peer. If the peer is added again, it gets a new key and
     /// counts its packets anew, so an old channel would be of no use to either side. The other
-    /// side learns that from a later start date, as after a reset. One date for all peers is
-    /// enough, so that nothing has to be remembered of the removed ones. It moves on by a second
-    /// at most for each removal and stays behind the clock in practice.
-    fn delete_peer_from_peers(&self, peers: &Arc<Peers>, peer_key: &Arc<KeyId>) -> Result<bool> {
+    /// side learns that from a later start date, as after a reset.
+    fn delete_peer_from_peers(
+        &self,
+        peers: &Arc<Peers>,
+        local_key: &Arc<KeyId>,
+        peer_key: &Arc<KeyId>,
+    ) -> Result<bool> {
         let change = peers.change_channels();
         let Some(peer) = peers.map_of.get(peer_key) else { return Ok(false) };
-        // Before the removal, so that a peer added right after it gets the later date
-        let next = peer.val().recv_state.reinit_date().saturating_add(1);
-        self.peer_start_date.fetch_max(next, Ordering::AcqRel);
+        self.start_dates().remove(local_key, peer_key, peer.val().recv_state.reinit_date());
         let Some(_removed) = peers.map_of.remove(peer_key) else { return Ok(false) };
         self.drop_channels(peers, peer_key);
         drop(change);
