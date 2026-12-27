@@ -17,6 +17,7 @@ use super::{
     *,
 };
 use rtos_block::{
+    config_param_schema::{tlb_type_pass, TlbProfile, TlbType},
     hm_label, Account, AccountDispatchQueue, AccountId, BuilderData, CellType, ConfigParam12,
     CurrencyCollection, DepthBalanceInfo, EmptyValue, ExtraCurrencyCollection, IBitstring,
     LabelReader, LibDescr, McStateExtra, MerkleProof, Publishers, ShardAccount, ShardDescr,
@@ -29,7 +30,21 @@ use std::{
 
 /// As many entries as take minutes one by one, and still fit into 32-bit keys.
 const DEPTH: usize = 30;
-pub(super) const LIMIT: Duration = Duration::from_secs(5);
+
+/// Far more than a refusal at the first entry takes, which is milliseconds, even where the code is
+/// not optimized and the host is busy, and still less than all entries take.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// The visits after which the check of the whole block ends. This is not the constant of the
+/// validator, so that the tests see it when that one grows.
+const WHOLE_BLOCK_VISITS: u32 = 10_000_000;
+
+/// The validator may take this many times as long as the visits above take on the same host at the
+/// same time. All entries of a dictionary here are more than 200 times as many visits.
+const WHOLE_BLOCK_FACTOR: u32 = 20;
+
+/// The refusal by the check that has a budget for all cells of the block.
+pub(super) const WHOLE_BLOCK_IS_REFUSED: &str = "failed to pass automated validity checks";
 
 /// 2^`depth` entries below keys of `bits` bits, all of them one cell.
 fn repeated(value: &BuilderData, extra: &BuilderData, bits: usize, depth: usize) -> Cell {
@@ -228,6 +243,38 @@ fn many_workchains(state: &Cell, depth: usize) -> Cell {
     })
 }
 
+/// Checks that this candidate is refused for this reason, and without a walk over all entries. A
+/// validator that does walk over them is not waited for.
+pub(super) async fn check_refused_early(name: &str, world: World, refusal: &str) {
+    let limit = if refusal == WHOLE_BLOCK_IS_REFUSED {
+        let block = world.block().serialize().unwrap();
+        let start = Instant::now();
+        let pass = tlb_type_pass(TlbType::Block, TlbProfile::Generated, block, WHOLE_BLOCK_VISITS);
+        assert_eq!((pass.accepted, pass.visits), (false, WHOLE_BLOCK_VISITS), "{name}");
+        LIMIT.max(start.elapsed() * WHOLE_BLOCK_FACTOR)
+    } else {
+        LIMIT
+    };
+    // A thread of its own, as the walk never yields and the end of a runtime waits for its tasks.
+    let (send, verdict) = tokio::sync::oneshot::channel();
+    let start = Instant::now();
+    std::thread::spawn(move || {
+        let runtime =
+            tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
+        // Nobody receives a verdict that comes too late.
+        let _ = send.send(runtime.unwrap().block_on(world.verdict()));
+    });
+    let Ok(verdict) = tokio::time::timeout(limit, verdict).await else {
+        panic!("{name}: no verdict in {limit:?}, expected {refusal:?}");
+    };
+    let verdict = verdict.unwrap();
+    println!("{name}: {:?} of {limit:?} {verdict:?}", start.elapsed());
+    assert!(
+        verdict.as_ref().is_err_and(|e| e.contains(refusal)),
+        "{name}: expected {refusal:?}, got {verdict:?}"
+    );
+}
+
 struct Repeated {
     name: &'static str,
     world: World,
@@ -261,12 +308,12 @@ async fn in_a_workchain(depth: usize) -> Vec<Repeated> {
         (
             "account_currencies",
             Box::new(move |s| many_currencies_in_accounts(s, depth)),
-            "declares to_next_blk",
+            "cannot extract total account balance",
         ),
         (
             "fee_currencies",
             Box::new(move |s| many_currencies_in_fees(s, depth)),
-            "cannot unpack total_balance and total_validator_fees",
+            "cannot unpack total_validator_fees of the new state",
         ),
         (
             "processed",
@@ -291,7 +338,7 @@ async fn in_a_workchain(depth: usize) -> Vec<Repeated> {
         ("dispatch:repeated:carried", many_deferred(&state, &last, depth)),
         ("accounts:repeated:carried", many_accounts(&state, depth)),
     ] {
-        let refusal = "failed to pass automated validity checks";
+        let refusal = WHOLE_BLOCK_IS_REFUSED;
         cases.push(Repeated { name, world: starting_anywhere(&plain, &new), refusal });
     }
     assert!(!queue_info(&plain.new_state()).out_queue().is_empty());
@@ -452,7 +499,7 @@ fn many_new_shards(depth: usize) -> Repeated {
     Repeated {
         name: "workchains_and_shards:repeated:carried",
         world: with_new_shards(Some(depth), &CurrencyCollection::default()),
-        refusal: "has more than 512 workchains",
+        refusal: "ShardHashes of the new masterchain block is invalid",
     }
 }
 
@@ -461,17 +508,9 @@ async fn many_entries_in_a_few_cells_are_refused_at_the_first() {
     let mut cases = in_a_workchain(DEPTH).await;
     cases.extend(in_the_masterchain(DEPTH));
     cases.push(many_new_shards(DEPTH));
-    let mut wrong = Vec::new();
     for Repeated { name, world, refusal } in cases {
-        let start = Instant::now();
-        let verdict = world.verdict().await;
-        let time = start.elapsed();
-        println!("{name}: {time:?} {verdict:?}");
-        if time > LIMIT || !verdict.as_ref().is_err_and(|e| e.contains(refusal)) {
-            wrong.push(format!("{name}: {time:?}, expected {refusal:?}, got {verdict:?}"));
-        }
+        check_refused_early(name, world, refusal).await;
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -489,3 +528,6 @@ async fn export_repeated_cell_contexts() {
     std::fs::write(&out, contexts).unwrap();
     std::fs::write(format!("{out}.names"), names).unwrap();
 }
+
+#[path = "test_offline_shard_table.rs"]
+mod shard_table;

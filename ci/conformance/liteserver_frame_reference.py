@@ -132,6 +132,7 @@ FUNCTIONS = {
         0x5A8EE82C,
         [mode(1), ("if", 1, i32(0)), ("if", 1, i64(-(2**63)))],
     ),
+    "getNodeBuildRecords": (0xEAC2EAAD, []),
 }
 
 

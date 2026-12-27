@@ -86,18 +86,18 @@ class ReferenceEquivalenceTests(unittest.TestCase):
                 self.assertNotEqual(prefix, node_tree, prefix)
 
     def test_an_unexplained_node_change_is_refused(self):
+        # A node path that no record names, whatever the pins differ in.
+        path = "validator/not-in-the-record.cpp"
+        self.assertNotIn(path, self.record["changed_paths"])
         changed = dict(self.record)
-        changed["changed_paths"] = [
-            *self.record["changed_paths"],
-            "validator/manager.cpp",
-        ]
-        self.assertEqual(unexplained(changed), ["validator/manager.cpp"])
+        changed["changed_paths"] = [*self.record["changed_paths"], path]
+        self.assertEqual(unexplained(changed), [path])
         blank = dict(changed)
         blank["node_changes"] = {
             **self.record.get("node_changes", {}),
-            "validator/manager.cpp": " ",
+            path: " ",
         }
-        self.assertEqual(unexplained(blank), ["validator/manager.cpp"])
+        self.assertEqual(unexplained(blank), [path])
 
     @unittest.skipUnless(os.environ.get("TOS_REFERENCE"), "TOS_REFERENCE not set")
     def test_changed_paths_match_the_reference_history(self):

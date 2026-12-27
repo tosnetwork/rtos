@@ -6,10 +6,15 @@ on:
     paths-ignore:
       - "**/*.md"
       - "docs/**"
+  # Every night on main. A pull request can use the build caches of main but not those of another pull
+  # request, so this run also makes the caches that all pull requests start from.
+  schedule:
+    - cron: "17 17 * * *"
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -114,6 +119,7 @@ jobs:
         with:
           workspaces: . -> target
           shared-key: check
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy
         run: make clippy
@@ -126,41 +132,15 @@ jobs:
           python3 ci/check_execution_stack.py --self-test
           python3 ci/check_execution_stack.py
 
-  # Each bench runs once in criterion's test mode (or its own `--test` mode), so a
-  # bench whose inputs or expectations go stale fails here instead of only when
-  # someone benchmarks. A job of its own: the bench profile of the node crate
-  # takes long to build.
-  benches:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ${{ env.WORKING_DIR }}
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config clang libssl-dev libzstd-dev libgoogle-perftools-dev build-essential
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: . -> target
-          shared-key: benches
-
-      - name: Benches build and run once
-        run: |
-          cargo bench --locked -p rtos_vm -p rtos_executor -p rtos_block --bench benchmarks -- --test
-          cargo bench --locked -p raptorq --bench decode_benchmark --bench encode_benchmark -- --test
-          cargo bench --locked -p raptorq --features benchmarking --bench codec_benchmark --bench matrix_sparsity -- --test
-          cargo bench --locked -p adnl --bench bench_rldp -- --test
-          cargo bench --locked -p storage --bench shardstate_db1 --bench shardstate_db2 --bench shardstate_db3 -- --test
-          cargo bench --locked -p rtos --bench liteserver_pipeline -- --test
-
   tests:
     runs-on: ubuntu-latest
+    strategy:
+      # The other groups still run after a failure in one.
+      fail-fast: false
+      matrix:
+        group: [node, node-libraries, network-and-tools, vm-and-blocks]
     # Upstream uses the ton-large runner group for this workload. Budget the
-    # standard hosted runner. All of make test runs; the load test of the message
+    # standard hosted runner. The groups together are all of make test; the load test of the message
     # pool at its full size needs more memory and is run by hand.
     env:
       CARGO_BUILD_JOBS: "2"
@@ -199,11 +179,6 @@ jobs:
           done
           df -h .
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: . -> target
-          shared-key: tests
-
       - name: Reserve swap for memory-intensive tests
         run: |
           set -euo pipefail
@@ -231,18 +206,32 @@ jobs:
       - name: Check native input audit
         run: python3 ci/test_audit_native_inputs.py
 
+      - name: The groups run all of make test
+        run: python3 ci/test_test_groups.py
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: tests-${{ matrix.group }}
+          # The dependencies are built also when a test fails. This step comes after the checks above, since a
+          # failure there would save an empty cache. A cache is not replaced while its key stays the same: if the
+          # build itself failed early on main, delete the cache by hand.
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Build workspace binary tests
+        if: matrix.group == 'node'
         run: bash ci/run_with_resources.sh build-bins cargo test --release --bins --features ci_run --no-run
 
       - name: Run cargo tests
         # Every package runs even after a failure; the failures are listed at the end.
-        run: bash ci/run_with_resources.sh full-tests env NODE_SKIP_TEST_LOGS=yes bash ci/run_all_tests.sh
+        run: bash ci/run_with_resources.sh full-tests env NODE_SKIP_TEST_LOGS=yes RTOS_TEST_GROUP=${{ matrix.group }} bash ci/run_all_tests.sh
 
       - name: Retain test resource evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ci-tests-resources-${{ github.sha }}
+          name: ci-tests-resources-${{ matrix.group }}-${{ github.sha }}
           path: ${{ runner.temp }}/rtos-ci-resources
           if-no-files-found: warn
 
@@ -263,6 +252,7 @@ jobs:
         with:
           workspaces: . -> target
           shared-key: tests-net
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run network test
         run: cd rtos/tests/test_run_net && bash ./test_run_net_ci.sh

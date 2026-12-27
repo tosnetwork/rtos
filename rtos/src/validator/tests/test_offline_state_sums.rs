@@ -18,7 +18,7 @@ use rtos_block::{
     Coins, CurrencyCollection, DepthBalanceInfo, IBitstring, KeyMaxLt, McStateExtra, MerkleProof,
     ShardAccounts, SliceData, ValueFlow,
 };
-use std::{collections::HashSet, time::Instant};
+use std::collections::HashSet;
 
 #[path = "test_offline_block_sums.rs"]
 mod block_sums;
@@ -715,10 +715,9 @@ async fn a_value_kept_in_a_block_is_that_of_what_stands_below_it() {
 /// The block carries the cells itself and is read with a budget.
 #[tokio::test(flavor = "multi_thread")]
 async fn many_fees_in_a_few_cells_are_refused() {
-    let start = Instant::now();
-    let refusal = Some("failed to pass automated validity checks");
-    check_sums(vec![sum_case("shard_fees:repeated", block_sums::repeated_fees(30), refusal)]).await;
-    assert!(start.elapsed() < repeated_cells::LIMIT, "{:?}", start.elapsed());
+    let refusal = repeated_cells::WHOLE_BLOCK_IS_REFUSED;
+    let world = block_sums::repeated_fees(30);
+    repeated_cells::check_refused_early("shard_fees:repeated", world, refusal).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

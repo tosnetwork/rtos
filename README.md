@@ -16,7 +16,9 @@ messages. Use `rtosctl` to manage the node.
 RTOS supports TOS protocol version 17. The repository pins the C++ reference
 for shared test vectors in [VECTOR_REFERENCE](ci/conformance/VECTOR_REFERENCE).
 The following results describe local interoperability testing against
-[reference commit 59ee9e7ae](https://github.com/tosnetwork/tos/commit/59ee9e7ae46a555149181bd5edd7b6f3f1cb98c6).
+[reference commit 59ee9e7ae](https://github.com/tosnetwork/tos/commit/59ee9e7ae46a555149181bd5edd7b6f3f1cb98c6),
+the previous pin. The [equivalence record](ci/conformance/reference-equivalence.json)
+lists what differs at the current pin and what was run again.
 
 | Test | What was verified |
 |---|---|
@@ -153,6 +155,11 @@ Run a focused release test or the package targets used by CI.
 cargo test --release --locked -p rtos --lib -- --test-threads=8
 NODE_SKIP_TEST_LOGS=yes bash ci/run_all_tests.sh
 ```
+
+CI runs these targets in four groups on separate machines. Set `RTOS_TEST_GROUP`
+to one of `test_groups` in the [Makefile](Makefile) to run one group.
+The benches run every night, and on a pull request that changes a bench or the
+Cargo files.
 
 For shared conformance tests, set `TOS_REFERENCE` to a clean TOS checkout at
 the pinned revision and choose a new output directory.

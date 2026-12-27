@@ -87,6 +87,75 @@ pub struct ArchiveManager {
     allocated: Arc<StorageAlloc>,
 }
 
+/// Puts the package `source` in the place of `target` in one step, and returns
+/// its size without the header. The new file is durable on return, so the index
+/// may name its data. Until the rename, `target` is as it was before.
+fn place_imported_package(
+    source: &Path,
+    target: &Path,
+    temporary: &Path,
+    move_file: bool,
+) -> Result<u64> {
+    let failed = |action: &str, e: std::io::Error| {
+        error!("Failed to {action} {} for {}: {e}", source.display(), target.display())
+    };
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| failed("create the directory of", e))?;
+    }
+    let mut file = std::fs::File::open(source).map_err(|e| failed("open", e))?;
+    let length = file.metadata()?.len();
+    let size = length
+        .checked_sub(PKG_HEADER_SIZE as u64)
+        .ok_or_else(|| error!("Package file {} is too short ({length} bytes)", source.display()))?;
+    let moved = move_file && {
+        file.sync_all().map_err(|e| failed("sync", e))?;
+        match std::fs::rename(source, target) {
+            Ok(()) => true,
+            Err(e) if e.kind() == ErrorKind::CrossesDevices => false,
+            Err(e) => return Err(failed("move", e)),
+        }
+    };
+    if !moved {
+        remove_if_exists(temporary)?;
+        let copied = copy_and_sync(&mut file, temporary, length)
+            .and_then(|_| Ok(std::fs::rename(temporary, target)?));
+        if let Err(e) = copied {
+            if let Err(e) = remove_if_exists(temporary) {
+                log::warn!(target: TARGET, "{e}");
+            }
+            fail!("Failed to copy {} to {}: {e}", source.display(), target.display());
+        }
+    }
+    for directory in target.ancestors().skip(1).filter(|path| !path.as_os_str().is_empty()) {
+        std::fs::File::open(directory)?.sync_all()?;
+    }
+    if move_file && !moved {
+        if let Err(e) = std::fs::remove_file(source) {
+            log::warn!(target: TARGET, "Can't remove imported {}: {e}", source.display());
+        }
+    }
+    Ok(size)
+}
+
+fn copy_and_sync(source: &mut std::fs::File, path: &Path, length: u64) -> Result<()> {
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let copied = std::io::copy(source, &mut file)?;
+    if copied != length {
+        fail!("{copied} bytes were copied, not {length}");
+    }
+    file.sync_all()?;
+    Ok(())
+}
+
+fn remove_if_exists(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            Err(error!("Can't remove {}: {e}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Suffix of temporary files an unapplied artifact is written to before it
 /// is published under its final name.
 pub(crate) const UNAPPLIED_TEMPORARY_SUFFIX: &str = "unapplied-tmp";
@@ -215,6 +284,9 @@ impl ArchiveManager {
     }
 
     pub const ARCHIVE_DIR: &'static str = "archive";
+    /// Copy of a package that is being imported. It is outside the directory of
+    /// the packages, where every file must have an owner in the index.
+    const IMPORT_TEMPORARY: &'static str = "archive/import.tmp";
 
     pub async fn with_node_data(
         binding: ArchiveProvider,
@@ -580,6 +652,7 @@ impl ArchiveManager {
         Fut: std::future::Future<Output = Result<()>>,
     {
         let _migration = self.db.repair_protection().deletion().await;
+        let _routing = handle.archive_routing_lock().lock().await;
         if handle.is_archived() {
             return Ok(());
         }
@@ -996,6 +1069,7 @@ impl ArchiveManager {
         let operation = current.view.enter()?;
         let file_map = current.file_maps.get(id.package_type());
         assert!(file_map.get(id.id()).await.is_none());
+        file_map.ensure_not_removing(id.id())?;
         let resolved = match id.package_type() {
             PackageType::KeyBlocks => super::db_provider::ResolvedArchive {
                 provider: current.view.binding().clone(),
@@ -1116,7 +1190,7 @@ impl ArchiveManager {
     ) -> Result<()> {
         let current = self.snapshot();
         let _admission = current.view.enter()?;
-        let _replacement = self.db.repair_protection().deletion().await;
+        let replacement = self.db.repair_protection().deletion().await;
         if self.db.repair_protection().archive_range(0, None) {
             fail!("Archive package replacement conflicts with persistent repair custody");
         }
@@ -1126,40 +1200,16 @@ impl ArchiveManager {
         let pkg_id = PackageId::for_block(archive_id);
         let target_path = pkg_id.full_path(fd.archive_slice().db_root_path(), shard)?;
 
-        if target_path.exists() {
-            tokio::fs::remove_file(&target_path).await.map_err(|e| {
-                error!("Failed to remove existing file {}: {}", target_path.display(), e)
-            })?;
-        } else {
-            if let Some(parent) = target_path.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-        }
-
-        if move_file {
-            tokio::fs::rename(source_path, &target_path).await.map_err(|e| {
-                error!(
-                    "Failed to move {} to {}: {}",
-                    source_path.display(),
-                    target_path.display(),
-                    e
-                )
-            })?;
-        } else {
-            tokio::fs::copy(source_path, &target_path).await.map_err(|e| {
-                error!(
-                    "Failed to copy {} to {}: {}",
-                    source_path.display(),
-                    target_path.display(),
-                    e
-                )
-            })?;
-        }
-
-        let file_len = tokio::fs::metadata(&target_path).await?.len();
-        let file_size = file_len.checked_sub(PKG_HEADER_SIZE as u64).ok_or_else(|| {
-            error!("Package file {} is too short ({} bytes)", target_path.display(), file_len)
-        })?;
+        let temporary = fd.archive_slice().db_root_path().join(Self::IMPORT_TEMPORARY);
+        let source = source_path.to_path_buf();
+        // The guard goes with the files: a cancelled import still finishes this
+        // step before another one can use the same names.
+        let (file_size, _replacement) = tokio::task::spawn_blocking(move || {
+            let size = place_imported_package(&source, &target_path, &temporary, move_file)?;
+            Ok::<_, anyhow::Error>((size, replacement))
+        })
+        .await
+        .map_err(|e| error!("Package import task failed: {e}"))??;
 
         fd.archive_slice().import_package_entries(archive_id, &shard, file_size, entries).await?;
 
@@ -1210,6 +1260,7 @@ impl ArchiveManager {
         let current = self.snapshot();
         let operation = current.view.enter()?;
         let file_map = current.file_maps.get(id.package_type());
+        file_map.ensure_not_removing(id.id())?;
         let resolved = match id.package_type() {
             PackageType::KeyBlocks => super::db_provider::ResolvedArchive {
                 provider: current.view.binding().clone(),
