@@ -54,6 +54,7 @@ const SHARD_MASTER: i64 = i64::MIN;
 const RLDP_PREFIX: &[u8] = b"NPRLDP";
 const RLDP_MAX_ANSWER: u64 = 16 << 20;
 const STEP_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_TIMEOUT: Duration = Duration::from_secs(20);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(3500);
 
 struct Events {
@@ -627,7 +628,12 @@ async fn run(opts: Options) -> Result<()> {
             "probes" => serde_json::Value::Object(summary),
         ),
     );
-    Ok(())
+    tokio::time::timeout(STOP_TIMEOUT, async {
+        quic.shutdown_and_wait().await?;
+        adnl.stop_checked().await
+    })
+    .await
+    .map_err(|_| error!("the network did not stop in time"))?
 }
 
 struct OverlayNodeInfoV1(rtos_api::ton::overlay::node::Node);
@@ -744,10 +750,11 @@ fn main() {
             run(opts).await
         }
     });
+    // No task may run any more when the exit handlers free what it uses.
+    runtime.shutdown_timeout(STOP_TIMEOUT);
     if let Err(e) = result {
         eprintln!("net peer failed: {e}");
         std::process::exit(1);
     }
-    // Owned network tasks are not drained: the process ends with the run.
     std::process::exit(0);
 }
