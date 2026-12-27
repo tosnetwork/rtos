@@ -156,6 +156,11 @@ cargo test --release --locked -p rtos --lib -- --test-threads=8
 NODE_SKIP_TEST_LOGS=yes bash ci/run_all_tests.sh
 ```
 
+CI runs these targets in four groups on separate machines. Set `RTOS_TEST_GROUP`
+to one of `test_groups` in the [Makefile](Makefile) to run one group.
+The benches run every night, and on a pull request that changes a bench or the
+Cargo files.
+
 For shared conformance tests, set `TOS_REFERENCE` to a clean TOS checkout at
 the pinned revision and choose a new output directory.
 

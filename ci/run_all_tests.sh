@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run every `make test` target even when an earlier one fails, then list the
+# Run every `make test` target even when an earlier one fails, or those of the one
+# group named in RTOS_TEST_GROUP (see `test_groups` in the Makefile), then list the
 # failed targets and tests and exit with make's status. The full log is kept
 # beside the resource evidence.
 set -uo pipefail
@@ -8,7 +9,8 @@ task_log_dir=${CI_RESOURCE_DIR:-${RUNNER_TEMP:-/tmp}/rtos-ci-resources}
 mkdir -p -- "$task_log_dir"
 task_log="$task_log_dir/full-tests.log"
 
-make -k test "$@" 2>&1 | tee -- "$task_log"
+task_target=test${RTOS_TEST_GROUP:+s-$RTOS_TEST_GROUP}
+make -k "$task_target" "$@" 2>&1 | tee -- "$task_log"
 task_status=${PIPESTATUS[0]}
 
 if (( task_status != 0 )); then
