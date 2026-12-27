@@ -869,8 +869,8 @@ impl DhtNode {
                     break;
                 };
                 lookups.push(async move {
-                    let answer = self.query_node(&node, query).await;
-                    (node, answer)
+                    let named = self.nodes_near(&node, query).await;
+                    (node, named)
                 });
             }
             let (node, answer) = tokio::select! {
@@ -881,20 +881,24 @@ impl DhtNode {
                 }
                 else => break,
             };
-            let nodes = answer.and_then(|answer| match answer {
-                Some(answer) => Query::parse::<_, NodesBoxed>(answer, &query.object).map(Some),
-                None => Ok(None),
-            });
-            match nodes {
-                Ok(Some(nodes)) => {
-                    let named = self.learn_nodes(nodes.only().nodes, Self::MAX_NODES_IN_ANSWER);
-                    iter.answered(node, named);
-                }
+            match answer {
+                Ok(Some(named)) => iter.answered(node, named),
                 Ok(None) => (),
                 Err(e) => log::warn!(target: TARGET, "FindNode error: {e}"),
             }
         }
         is_stored
+    }
+
+    /// The nodes near to a key that a node names, or nothing if it does not answer
+    async fn nodes_near(
+        &self,
+        node: &NodeWithId,
+        query: &TaggedTlObject,
+    ) -> Result<Option<Vec<NodeWithId>>> {
+        let Some(answer) = self.query_node(node, query).await? else { return Ok(None) };
+        let nodes: NodesBoxed = Query::parse(answer, &query.object)?;
+        Ok(Some(self.learn_nodes(nodes.only().nodes, Self::MAX_NODES_IN_ANSWER)))
     }
 
     async fn store_on_node(&self, node: &NodeWithId, value: &TaggedTlObject) -> bool {
@@ -1254,10 +1258,15 @@ impl DhtNode {
         };
         let ret = match Query::parse(answer, &query.object)? {
             DhtValueResult::Dht_ValueFound(value) => {
-                self.found_value(value.value.only(), key, check).unwrap_or_else(|e| {
-                    log::warn!(target: TARGET, "Bad DHT value from {}: {e}", node.0);
-                    ValueAnswer::NotFound(Vec::new())
-                })
+                match self.found_value(value.value.only(), key, check) {
+                    Ok(found) => found,
+                    Err(e) => {
+                        log::warn!(target: TARGET, "Bad DHT value from {}: {e}", node.0);
+                        // An answer with a value names no nodes, so ask for them.
+                        let named = self.nodes_near(node, &Self::find_node_query(key)).await?;
+                        ValueAnswer::NotFound(named.unwrap_or_default())
+                    }
+                }
             }
             DhtValueResult::Dht_ValueNotFound(nodes) => {
                 let named = self.learn_nodes(nodes.nodes.nodes, Self::NODES_WITHOUT_VALUE);

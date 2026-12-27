@@ -13,7 +13,7 @@ use rtos_api::ton::{
 };
 use std::sync::Mutex;
 
-/// Answers each query for a value with the one that it was given.
+/// Answers each query for a value with the one that it was given, and names no nodes.
 struct Answers(Mutex<Option<DhtValue>>);
 
 #[async_trait::async_trait]
@@ -21,6 +21,16 @@ impl Subscriber for Answers {
     async fn try_consume_query(&self, object: TLObject, _: &AdnlPeers) -> Result<QueryResult> {
         let Some(value) = self.0.lock().unwrap().clone() else {
             return Ok(QueryResult::Rejected(object));
+        };
+        let object = match object.downcast::<FindNode>() {
+            Ok(_) => {
+                return QueryResult::consume(
+                    Nodes::default(),
+                    #[cfg(feature = "telemetry")]
+                    None,
+                )
+            }
+            Err(object) => object,
         };
         match object.downcast::<FindValue>() {
             Ok(_) => QueryResult::consume_boxed(
@@ -513,6 +523,37 @@ async fn a_list_with_old_overlay_nodes_only_does_not_end_a_search() {
     let ports: Vec<_> = found.unwrap().iter().map(|(ip, _)| ip.port()).collect();
     assert_eq!(ports, [10]);
     assert_eq!(served, Some(mixed));
+}
+
+/// Some nodes answer with a value that cannot be used, such as a list of old overlay nodes. They
+/// may still know the nodes that have a good one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bad_value_does_not_end_a_search() {
+    let (node, next) = (dht_at(4286, 186).await, dht_at(4287, 187).await);
+    let client = dht_at(4288, 188).await;
+    let good = address_value(&key(189), 10);
+    let mut bad = good.clone();
+    bad.value = address_value(&key(189), 11).value;
+    node.adnl.start_over_udp(vec![Arc::new(Holds(vec![bad])), node.clone()]).await.unwrap();
+    for dht in [&next, &client] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    let ready = node.ping(&node.add_peer(&next.get_signed_node().unwrap()).unwrap().unwrap()).await;
+    let to_next = client.add_peer(&next.get_signed_node().unwrap()).unwrap().unwrap();
+    let stored = store(&client, &to_next, vec![good]).await;
+    // The other client knows only the node with the bad value.
+    let other = dht_at(4289, 190).await;
+    other.adnl.start_over_udp(vec![other.clone()]).await.unwrap();
+    other.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+    let mut context =
+        AddressSearchContext::with_params(key(189).id(), DhtSearchPolicy::FastSearch(5)).unwrap();
+    let found = other.find_address(&mut context).await;
+    for dht in [&node, &next, &client, &other] {
+        dht.adnl.stop().await;
+    }
+    assert!(ready.unwrap() && stored.into_iter().all(|stored| stored.unwrap()));
+    let (address, _, _) = found.unwrap().unwrap();
+    assert_eq!(address.port(), 10);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
