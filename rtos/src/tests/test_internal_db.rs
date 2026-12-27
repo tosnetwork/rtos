@@ -1889,72 +1889,49 @@ impl ArchivedBlocks {
     }
 }
 
-/// A read of a block in a closed archive slice changes nothing: with the file
-/// back, every block is read again.
+/// Whatever keeps the archive from giving a block, a read of it marks the block
+/// as not stored. It can then be fetched, stored and read again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn read_in_a_closed_slice_does_not_lose_the_block() -> Result<()> {
-    // Block 101 is in another package of the same slice, which is intact.
-    let blocks = ArchivedBlocks::new(&[1, 101, 201, 20_001]).await?;
-    let package = blocks.package();
-    let away = blocks.dir.path().join("away");
-    std::fs::rename(&package, &away)?;
-    let db = blocks.open().await?;
-    for id in &blocks.ids[..2] {
-        for _ in 0..2 {
-            let handle = db.load_block_handle(id)?.unwrap();
-            for read in [
-                db.load_block_data_raw(&handle).await,
-                db.load_block_proof_raw(&handle, false).await,
-            ] {
-                let e = read.unwrap_err();
-                assert!(
-                    e.is::<storage::archives::bounded_read::ArchiveSliceClosed>(),
-                    "block {}: {e:#}",
-                    id.seq_no()
-                );
-            }
-            assert!(handle.is_archived() && handle.has_data() && handle.has_proof());
-        }
-    }
-    check_block(&db, &blocks.ids[3]).await;
-    ArchivedBlocks::close(db).await?;
-    std::fs::rename(&away, &package)?;
-    let db = blocks.open().await?;
-    for id in &blocks.ids {
-        check_block(&db, id).await;
-    }
-    ArchivedBlocks::close(db).await
-}
-
-/// A file that cannot be accessed for now does not lose its blocks. A file that
-/// is gone does, so that they can be stored again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn access_error_does_not_lose_the_block() -> Result<()> {
-    for lost in [false, true] {
+async fn unreadable_block_can_be_stored_again() -> Result<()> {
+    for cause in ["gone", "access error", "closed slice"] {
         for proof in [false, true] {
-            let blocks = ArchivedBlocks::new(&[1]).await?;
-            let db = blocks.open().await?;
-            let package = blocks.package();
-            std::fs::rename(&package, blocks.dir.path().join("away"))?;
-            if !lost {
-                // It opens, but the system refuses to read it.
-                std::fs::create_dir(&package)?;
+            let blocks = ArchivedBlocks::new(&[1, 20_001]).await?;
+            let mut db = blocks.open().await?;
+            if cause == "closed slice" {
+                let node_db = db.recovery_node_db.clone();
+                let rows = node_db.db().cf_handle("entry_meta_db_0").unwrap();
+                node_db.db().delete_cf(&rows, 0u32.to_le_bytes())?;
+                drop(rows);
+                drop(node_db);
+                ArchivedBlocks::close(db).await?;
+                db = blocks.open().await?;
+            } else {
+                let package = blocks.package();
+                std::fs::remove_file(&package)?;
+                if cause == "access error" {
+                    // It opens, but the system refuses to read it.
+                    std::fs::create_dir(&package)?;
+                }
             }
-            let handle = db.load_block_handle(&blocks.ids[0])?.unwrap();
+            let id = &blocks.ids[0];
+            let handle = db.load_block_handle(id)?.unwrap();
             let read = if proof {
                 db.load_block_proof_raw(&handle, false).await
             } else {
                 db.load_block_data_raw(&handle).await
             };
-            assert!(read.is_err());
-            assert_eq!(handle.is_archived(), !lost);
-            assert_eq!(handle.has_proof(), !(lost && proof));
-            assert_eq!(handle.has_data(), !lost || proof);
-            if !lost {
-                std::fs::remove_dir(&package)?;
-                std::fs::rename(blocks.dir.path().join("away"), &package)?;
-                check_block(&db, &blocks.ids[0]).await;
-            }
+            let e = read.expect_err(cause);
+            assert_eq!(
+                e.is::<storage::archives::bounded_read::ArchiveSliceClosed>(),
+                cause == "closed slice",
+                "{e:#}"
+            );
+            assert!(!handle.is_archived(), "{cause}");
+            assert_eq!([handle.has_data(), handle.has_proof()], [proof, !proof], "{cause}");
+            store_block(&db, id, None).await?;
+            db.load_block_data_raw(&handle).await?;
+            db.load_block_proof_raw(&handle, false).await?;
+            check_block(&db, &blocks.ids[1]).await;
             ArchivedBlocks::close(db).await?;
         }
     }

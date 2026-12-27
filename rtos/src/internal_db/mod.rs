@@ -1533,25 +1533,23 @@ impl InternalDb {
         self.load_artifact_raw(handle, &entry_id, || handle.reset_data()).await
     }
 
-    /// A block that the archive has lost is marked as not stored, so that it
-    /// can be stored again. If its data may be intact, nothing is changed: with
-    /// the cause gone, the block is read again.
+    /// A block that the archive does not give is marked as not stored, whatever
+    /// the reason is: only then do the callers fetch it again.
     async fn load_artifact_raw(
         &self,
         handle: &Arc<BlockHandle>,
         entry_id: &PackageEntryId<&BlockIdExt>,
         reset: impl FnOnce(),
     ) -> Result<Vec<u8>> {
-        use storage::archives::bounded_read::may_be_intact;
         match self.archive_manager.get_file(handle, entry_id).await {
-            Err(e) if handle.is_archived() && !may_be_intact(&e) => (),
+            Err(_) if handle.is_archived() => (),
             result => return result,
         }
         // The block can have been replaced or moved during the read. The lock
         // excludes both, so what fails now is what the flags stand for.
         let _routing = handle.archive_routing_lock().lock().await;
         match self.archive_manager.get_file(handle, entry_id).await {
-            Err(e) if handle.is_archived() && !may_be_intact(&e) => {
+            Err(e) if handle.is_archived() => {
                 log::error!("Archive corrupted for {entry_id}: {e}. Resetting flags for retry.");
                 reset();
                 handle.reset_archived();

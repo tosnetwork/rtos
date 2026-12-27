@@ -305,26 +305,14 @@ async fn cli_truncation_interrupted_before_deletion_is_finished_on_restart() {
 }
 
 /// With an older archive slice closed a truncation is refused before a cursor
-/// moves. With the file back the same request is done.
+/// moves. With the slice repaired the same request is done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn truncation_with_a_closed_slice_moves_no_cursor() {
     let Fixture { dir, engine, parent, target, .. } = fixture(false).await;
-    // A block in a newer slice, so that the slice of the fixture is an old one.
-    let newer = BlockIdExt::with_params(
-        ShardIdent::masterchain(),
-        20_001,
-        UInt256::from([7; 32]),
-        UInt256::from([8; 32]),
-    );
-    let block = BlockStuff::fake_block(newer.clone(), None, false).unwrap();
-    let handle = engine.db().store_block_data(&block, None).await.unwrap().to_any();
-    let proof = BlockProofStuff::fake(&newer).unwrap();
-    engine.db().store_block_proof(&newer, Some(handle), &proof, None).await.unwrap();
-    engine.db().archive_block(&newer, None).await.unwrap();
+    archive_block_of_a_newer_slice(&engine).await;
     let root = PathBuf::from(engine.db_root_dir().unwrap());
     close(engine).await;
-    let package = root.join("archive/packages/arch0000/archive.00000.pack");
-    std::fs::rename(&package, dir.path().join("away")).unwrap();
+    let row = first_row_of_the_first_slice(&root, None);
 
     let engine = open_engine(dir.path()).await;
     let run = std::panic::AssertUnwindSafe(async {
@@ -354,7 +342,7 @@ async fn truncation_with_a_closed_slice_moves_no_cursor() {
     close(engine).await;
     run.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 
-    std::fs::rename(dir.path().join("away"), &package).unwrap();
+    first_row_of_the_first_slice(&root, Some(&row));
     let engine = open_engine(dir.path()).await;
     let run = std::panic::AssertUnwindSafe(async {
         engine.truncate_database_to_top(parent.id().seq_no()).await.unwrap();

@@ -44,6 +44,142 @@ fn archive_packages(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     packages
 }
 
+/// Makes the slice with the blocks of a fixture an older one.
+async fn archive_block_of_a_newer_slice(engine: &Arc<Engine>) {
+    let id = BlockIdExt::with_params(
+        ShardIdent::masterchain(),
+        20_001,
+        UInt256::from([7; 32]),
+        UInt256::from([8; 32]),
+    );
+    let block = BlockStuff::fake_block(id.clone(), None, false).unwrap();
+    let handle = engine.db().store_block_data(&block, None).await.unwrap().to_any();
+    let proof = BlockProofStuff::fake(&id).unwrap();
+    engine.db().store_block_proof(&id, Some(handle), &proof, None).await.unwrap();
+    engine.db().archive_block(&id, None).await.unwrap();
+}
+
+/// Takes the row without which the first archive slice cannot be opened, or
+/// puts it back.
+fn first_row_of_the_first_slice(root: &std::path::Path, restore: Option<&[u8]>) -> Vec<u8> {
+    let db = publication_repair_dependency_tests::open_cells_for_fault_injection(root);
+    let rows = db.db().cf_handle("entry_meta_db_0").unwrap();
+    let key = 0u32.to_le_bytes();
+    if let Some(row) = restore {
+        db.db().put_cf(&rows, key, row).unwrap();
+        return row.to_vec();
+    }
+    let row = db.db().get_cf(&rows, key).unwrap().expect("no row to take");
+    db.db().delete_cf(&rows, key).unwrap();
+    row
+}
+
+/// Why the receiver cannot read a block that it has applied and archived.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unreadable {
+    No,
+    Gone,
+    NoAccess,
+    ClosedSlice,
+}
+
+/// Restarts the receiver, connected to the provider, without its archived
+/// blocks. The flags of the blocks still say that it has them.
+async fn restart_without_archive(pair: &mut Pair, cause: Unreadable) {
+    let root = std::path::PathBuf::from(pair.receiver.db_root_dir().unwrap());
+    if cause == Unreadable::ClosedSlice {
+        archive_block_of_a_newer_slice(&pair.receiver).await;
+    }
+    pair.receiver.clone().wait_stop().await.unwrap();
+    drop(std::mem::replace(&mut pair.receiver, pair.provider.clone()));
+    if cause == Unreadable::ClosedSlice {
+        first_row_of_the_first_slice(&root, None);
+    }
+    pair.receiver = open_engine(&pair._dir.path().join("receiver")).await;
+    if matches!(cause, Unreadable::Gone | Unreadable::NoAccess) {
+        // A start without the files would be refused.
+        for path in archive_packages(&root) {
+            std::fs::rename(&path, path.with_extension("aside")).unwrap();
+            if cause == Unreadable::NoAccess {
+                // It opens, but the system refuses to read it.
+                std::fs::create_dir(&path).unwrap();
+            }
+        }
+    }
+    reconnect(pair).await;
+    let handle = pair.receiver.load_block_handle(pair.master.id()).unwrap().unwrap();
+    assert!(handle.is_archived() && handle.has_data() && handle.has_proof());
+}
+
+/// A warm start walks back over the blocks whose state was lost. One that it
+/// cannot read is fetched from a peer, whatever the cause is. This runs only that
+/// step: the last block of the fixture does not authenticate from its pin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn warm_start_fetches_a_block_that_it_cannot_read() {
+    use Unreadable::*;
+    for cause in [No, Gone, NoAccess, ClosedSlice] {
+        let mut pair = Pair::with_propagation_profile("included", false, true).await;
+        let result = std::panic::AssertUnwindSafe(async {
+            let (master, shards) = pair.apply_by_normal_clients().await;
+            restart_without_archive(&mut pair, cause).await;
+            master.await.unwrap();
+            shards.await.unwrap();
+            let asked = || pair.provider.overlays_router().unwrap().test_block_download_queries();
+            let id = pair.master.id();
+            let handle = pair.receiver.load_block_handle(id).unwrap().unwrap();
+            for start in 1..=2 {
+                handle.reset_state();
+                let before = asked();
+                tokio::time::timeout(
+                    Duration::from_secs(60),
+                    crate::boot::ensure_block_chain_for_state(&pair.receiver, id),
+                )
+                .await
+                .expect("the start hangs")
+                .unwrap_or_else(|e| panic!("{cause:?}, start {start}: {e:#}"));
+                // The second start has what the first one fetched.
+                assert_eq!(asked() > before, cause != No && start == 1, "{cause:?}, start {start}");
+            }
+            assert_eq!(pair.receiver.load_block_raw(&handle).await.unwrap(), pair.master.data());
+        })
+        .catch_unwind()
+        .await;
+        pair.receiver.clone().wait_stop().await.unwrap();
+        pair.provider.clone().wait_stop().await.unwrap();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+/// A closed slice counts as a missing block for the repair of a final too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mc_live_repair_real_peer_restores_a_block_of_a_closed_slice() {
+    let mut pair = Pair::with_propagation_profile("included", false, true).await;
+    let result = std::panic::AssertUnwindSafe(async {
+        let (master, shards) = pair.apply_by_normal_clients().await;
+        let expected = request(&pair).await;
+        restart_without_archive(&mut pair, Unreadable::ClosedSlice).await;
+        master.await.unwrap();
+        shards.await.unwrap();
+        let before = pair.provider.overlays_router().unwrap().test_block_download_queries();
+        let custody = repair_mc_final(pair.receiver.clone(), expected).await.unwrap();
+        assert_eq!(custody.block_id(), pair.master.id());
+        assert!(pair.provider.overlays_router().unwrap().test_block_download_queries() > before);
+        drop(custody);
+        let handle = pair.receiver.load_block_handle(pair.master.id()).unwrap().unwrap();
+        assert_eq!(pair.receiver.load_block_raw(&handle).await.unwrap(), pair.master.data());
+        pair.receiver.load_block_proof(&handle, false).await.unwrap();
+    })
+    .catch_unwind()
+    .await;
+    pair.receiver.clone().wait_stop().await.unwrap();
+    pair.provider.clone().wait_stop().await.unwrap();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 async fn reconnect(pair: &Pair) {
     for (local, remote) in [(&pair.receiver, &pair.provider), (&pair.provider, &pair.receiver)] {
         let local_adnl = &local.network().context().stack.adnl;
@@ -101,8 +237,8 @@ async fn mc_live_repair_real_peer_restores_missing_artifacts_and_reopens() {
             });
             // Normal MC apply archives its artifacts. Their content is lost while
             // the node is stopped, and the archived/applied flags stay. The
-            // files keep their length: without one of the newest slice the start
-            // is refused. This is an explicit storage-loss simulation.
+            // files keep their length: without one of them the start is refused.
+            // This is an explicit storage-loss simulation.
             for path in archive_packages(&root) {
                 let mut bytes = std::fs::read(&path).unwrap();
                 bytes[4..].fill(0);
