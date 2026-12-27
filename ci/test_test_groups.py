@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check that the groups of tests in CI are all of `make test`, and that `make test` leaves out no target
 and no package without a reason. The packages with a feature `ci_run` must be tested with it. A package that
-is tested both with and without that feature needs only the first to pass this check."""
+is tested both with and without that feature needs only the first to pass this check. Conditions on single
+steps in ci.yml are not looked at."""
 
 import json
 import pathlib
@@ -34,12 +35,15 @@ def commands(target):
 def main():
     makefile = (ROOT / "Makefile").read_text()
     in_make = re.search(r"^test_groups = (.+)$", makefile, re.MULTILINE)
-    in_ci = re.search(r"^        group: \[(.+)\]$", (ROOT / ".github/workflows/ci.yml").read_text(), re.MULTILINE)
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    in_ci = re.search(r"^        group: \[(.+)\]$", workflow, re.MULTILINE)
     if in_make is None or in_ci is None:
         sys.exit("the groups were not found in the Makefile or in ci.yml")
     groups = in_make[1].split()
     if sorted(groups) != sorted(name.strip() for name in in_ci[1].split(",")):
         sys.exit(f"the groups differ: the Makefile has {in_make[1]}; ci.yml has {in_ci[1]}")
+    if "RTOS_TEST_GROUP=${{ matrix.group }} bash ci/run_all_tests.sh" not in workflow or "exclude:" in workflow:
+        sys.exit("ci.yml does not run each group of its matrix")
 
     by_group = [command for group in groups for command in commands(f"tests-{group}")]
     twice = sorted({command for command in by_group if by_group.count(command) > 1})
@@ -72,7 +76,10 @@ def main():
         name for command in by_group if '"ci_run"' in command for name in re.findall(r"--package (\S+)", command)
     }
     needs_feature = {package["name"] for package in metadata["packages"] if "ci_run" in package["features"]}
-    without = sorted(needs_feature - with_feature - {"rtos"})
+    # The commands of the node name no package.
+    if all('"ci_run"' in command for command in by_group if "--package" not in command):
+        with_feature.add("rtos")
+    without = sorted(needs_feature - with_feature)
     if without:
         sys.exit("tested without the feature ci_run: " + ", ".join(without))
     unknown = sorted((tested | set(NOT_IN_A_GROUP)) - packages)

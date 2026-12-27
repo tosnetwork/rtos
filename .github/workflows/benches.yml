@@ -11,8 +11,11 @@ on:
       - "**/benches/**"
       # Files outside of these directories that benches include or read.
       - common/src/**
-      - executor/src/tests/common/**
       - block/src/tests/data/**
+      - block/src/tests/test_utils.rs
+      - executor/real_boc/**
+      - executor/src/tests/common/**
+      - executor/src/tests/data/**
       - "**/Cargo.toml"
       - Cargo.lock
       - rust-toolchain.toml

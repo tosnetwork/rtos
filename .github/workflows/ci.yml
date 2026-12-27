@@ -179,14 +179,6 @@ jobs:
           done
           df -h .
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: . -> target
-          shared-key: tests-${{ matrix.group }}
-          # The dependencies are built also when a test fails.
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       - name: Reserve swap for memory-intensive tests
         run: |
           set -euo pipefail
@@ -216,6 +208,16 @@ jobs:
 
       - name: The groups run all of make test
         run: python3 ci/test_test_groups.py
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: tests-${{ matrix.group }}
+          # The dependencies are built also when a test fails. This step comes after the checks above, since a
+          # failure there would save an empty cache. A cache is not replaced while its key stays the same: if the
+          # build itself failed early on main, delete the cache by hand.
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build workspace binary tests
         if: matrix.group == 'node'
