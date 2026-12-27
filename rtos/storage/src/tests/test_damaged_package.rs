@@ -1,5 +1,6 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
-//! A start never deletes or replaces a package file it cannot use.
+//! A start never deletes or replaces a package file it cannot use. Without the
+//! last slice it is refused; an older slice stays closed.
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
@@ -100,23 +101,37 @@ async fn refusal(root: &Path, last_unneeded: u32) -> String {
 }
 
 /// Neither the first start nor the next one touches the file; both name it.
-/// With the file restored everything is readable.
+/// With the file restored everything is readable. An older slice stops the
+/// start only if its file could not be accessed.
 #[tokio::test]
-async fn every_start_refuses_a_damaged_package_and_keeps_it() -> Result<()> {
+async fn start_refuses_a_damaged_package_and_keeps_it() -> Result<()> {
+    let older = &[1, 301, SLICE + 1][..];
     let cases = [
-        // The last slice, a slice before it, and one that contains the cutoff.
-        (1, &[1, 301][..], 0),
-        (1, &[1, 301, SLICE + 1][..], 0),
-        (1, &[1, 301, SLICE + 1][..], SLICE / 2),
+        // The last slice, a slice before it, one that contains the cutoff, and
+        // a finalized one, which has no writer.
+        (&[1, 301][..], 0, false),
+        (older, 0, false),
+        (older, SLICE / 2, false),
+        (older, SLICE / 2, true),
     ];
     for kind in ALL {
-        for (damaged, seqnos, cutoff) in cases {
+        for (seqnos, cutoff, finalized) in cases {
+            // A finalized package is only read, so it may be read-only.
+            if (seqnos == older && DAMAGED.contains(&kind))
+                || (finalized && kind == Damage::ReadOnly)
+            {
+                continue;
+            }
             let dir = tempfile::tempdir()?;
             let root = dir.path();
             let (manager, db) = open(root, 0).await?;
             let saved = archive_all(&manager, &db, seqnos).await?;
-            drop((manager, db));
-            let path = pack(root, damaged);
+            drop(manager);
+            if finalized {
+                finalize(&db, 0)?;
+            }
+            drop(db);
+            let path = pack(root, 1);
             let original = std::fs::read(&path)?;
             if !damage(&path, kind) {
                 continue;
@@ -126,6 +141,7 @@ async fn every_start_refuses_a_damaged_package_and_keeps_it() -> Result<()> {
                 let message = refusal(root, cutoff).await;
                 assert_eq!(content(&path), left, "{kind:?}, start {start}: {message}");
                 assert_names(&message, &path, kind);
+                assert!(pack(root, 301).exists(), "a file of a live slice was deleted");
             }
             restore(&path, &original);
             let (manager, _db) = open(root, cutoff).await?;
@@ -137,34 +153,50 @@ async fn every_start_refuses_a_damaged_package_and_keeps_it() -> Result<()> {
     Ok(())
 }
 
-/// A finalized slice has no writer, but the same rule.
+/// Nothing is written to a slice before the last one, so damage in it does not
+/// stop the start. The slice stays closed, its files stay as they are, and the
+/// last slice is read and written as usual. With the file restored, everything
+/// is readable.
 #[tokio::test]
-async fn finalized_slice_keeps_a_damaged_package() -> Result<()> {
-    // A finalized package is only read, so it may be read-only.
-    for kind in ALL.into_iter().filter(|kind| *kind != Damage::ReadOnly) {
-        let dir = tempfile::tempdir()?;
-        let root = dir.path();
-        let (manager, db) = open(root, 0).await?;
-        let saved = archive_all(&manager, &db, &[1, 301, SLICE + 1]).await?;
-        drop(manager);
-        finalize(&db, 0)?;
-        drop(db);
-        let path = pack(root, 1);
-        let original = std::fs::read(&path)?;
-        if !damage(&path, kind) {
-            continue;
-        }
-        let left = content(&path);
-        for _ in 0..2 {
-            let message = refusal(root, SLICE / 2).await;
-            assert_names(&message, &path, kind);
-            assert_eq!(content(&path), left);
-            assert!(pack(root, 301).exists(), "a file of a live slice was deleted");
-        }
-        restore(&path, &original);
-        let (manager, _db) = open(root, SLICE / 2).await?;
-        for handle in &saved {
-            assert_readable(&manager, handle).await;
+async fn older_slice_with_a_damaged_package_is_closed() -> Result<()> {
+    for kind in DAMAGED {
+        for (cutoff, finalized) in [(0, false), (SLICE / 2, false), (0, true)] {
+            let dir = tempfile::tempdir()?;
+            let root = dir.path();
+            let (manager, db) = open(root, 0).await?;
+            let mut saved = archive_all(&manager, &db, &[1, 301, SLICE + 1]).await?;
+            drop(manager);
+            if finalized {
+                finalize(&db, 0)?;
+            }
+            drop(db);
+            let path = pack(root, 1);
+            let original = std::fs::read(&path)?;
+            let intact = std::fs::read(pack(root, 301))?;
+            assert!(damage(&path, kind));
+            let left = content(&path);
+            for start in 1..=2 {
+                let (manager, db) = open(root, cutoff).await?;
+                for handle in &saved[..2] {
+                    let read = readable(&manager, handle).await;
+                    assert!(read.is_err(), "{kind:?}: a block of the closed slice was read");
+                }
+                let late = unarchived_handle(&manager, &db, 401 + start).await?;
+                let e = manager.move_to_archive(&late, || Ok(())).await.unwrap_err();
+                assert!(format!("{e:#}").contains("Archive slice 0 is in the index"), "{e:#}");
+                saved.push(archive_block(&manager, &db, SLICE + 1 + start).await?);
+                for handle in &saved[2..] {
+                    assert_readable(&manager, handle).await;
+                }
+                drop((manager, db));
+                assert_eq!(content(&path), left, "{kind:?}, start {start}");
+                assert_eq!(std::fs::read(pack(root, 301))?, intact);
+            }
+            restore(&path, &original);
+            let (manager, _db) = open(root, cutoff).await?;
+            for handle in &saved {
+                assert_readable(&manager, handle).await;
+            }
         }
     }
     Ok(())

@@ -399,9 +399,14 @@ impl FileMap {
                     {
                         return Err(e);
                     }
-                    // Without a slice whose package is damaged, the next blocks
-                    // could be written over what is left of it.
-                    if protected || (e.is::<UnusablePackage>() && !unneeded) {
+                    // Without the newest slice no block can be applied, so the
+                    // start is refused. An older one is only read: it stays
+                    // closed and its files are kept. A file that could not be
+                    // accessed may be intact, so that cause is to be fixed.
+                    let refused = e
+                        .downcast_ref::<UnusablePackage>()
+                        .is_some_and(|package| Some(key) == last || package.is_access_error());
+                    if protected || (refused && !unneeded) {
                         return Err(e);
                     }
                     if unneeded {
