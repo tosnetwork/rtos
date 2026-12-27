@@ -13,7 +13,7 @@ names() {
 library=$(cargo test --lib --package rtos "$@" -- --list | names)
 # All binaries are asked for as `make test-rtos-bins` does: for one of them cargo chooses other features
 # and builds it again.
-program=$(cargo test --bins "$@" --no-run --message-format=json | python3 -c '
+program=$(cargo test --bins "$@" --no-run --message-format=json-render-diagnostics | python3 -c '
 import json, sys
 
 for line in sys.stdin:
