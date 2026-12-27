@@ -390,6 +390,9 @@ impl DhtNode {
     const MAX_TASKS: u8 = 5;
     const TIMEOUT_VALUE: i32 = 600; // Seconds
 
+    /// Nodes that one answer names at most, whatever the query asks for
+    const MAX_NODES_IN_ANSWER: u32 = 10;
+
     /// Constructor
     pub fn with_adnl_node(adnl: Arc<AdnlNode>, key_tag: usize) -> Result<Arc<Self>> {
         let node_key = adnl.key_by_tag(key_tag)?;
@@ -995,14 +998,20 @@ impl DhtNode {
         }
     }
 
+    /// Number of nodes to name in an answer. A negative number reads as unsigned.
+    fn nodes_in_answer(asked: i32) -> usize {
+        (asked as u32).min(Self::MAX_NODES_IN_ANSWER) as usize
+    }
+
     fn process_find_node(&self, network: &Arc<DhtNetwork>, query: &FindNode) -> Result<Nodes> {
         log::trace!(target: TARGET, "Process FindNode query {:?}", query);
+        let limit = Self::nodes_in_answer(query.k);
         let key1 = network.node_key.id().data();
         let key2 = query.key.as_slice();
         let mut dist = 0u8;
         let mut ret = Vec::new();
         for i in 0..32 {
-            if ret.len() == query.k as usize {
+            if ret.len() == limit {
                 break;
             }
             let mut subdist = dist;
@@ -1017,7 +1026,7 @@ impl DhtNode {
                     if let Some(bucket) = network.buckets.get(&subdist) {
                         for node in bucket.val().iter() {
                             ret.push(node.val().object.clone());
-                            if ret.len() == query.k as usize {
+                            if ret.len() == limit {
                                 break;
                             }
                         }
@@ -1025,7 +1034,7 @@ impl DhtNode {
                     xor <<= shift + 1;
                     subdist = subdist.saturating_add(1);
                 }
-                if ret.len() == query.k as usize {
+                if ret.len() == limit {
                     break;
                 }
             }
@@ -1046,7 +1055,9 @@ impl DhtNode {
             ValueFound { value: value.into_boxed() }.into_boxed()
         } else {
             ValueNotFound {
-                nodes: Nodes { nodes: network.get_known_nodes(query.k as usize)?.into() },
+                nodes: Nodes {
+                    nodes: network.get_known_nodes(Self::nodes_in_answer(query.k))?.into(),
+                },
             }
             .into_boxed()
         };

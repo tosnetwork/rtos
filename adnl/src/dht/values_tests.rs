@@ -375,3 +375,46 @@ async fn overlay_nodes_are_merged_up_to_the_size_of_a_value() {
     }
     assert!((3..20).contains(&most), "{most}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_names_a_limited_number_of_nodes() {
+    let node = dht_at(4214, 214).await;
+    let client = dht_at(4215, 215).await;
+    for dht in [&node, &client] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    for seed in 1..=60 {
+        let key = key(seed);
+        let mut other = node.get_signed_node().unwrap();
+        other.id = (&key).try_into().unwrap();
+        other.signature = Default::default();
+        node.add_peer(&other.sign(&key).unwrap()).unwrap().unwrap();
+    }
+    let to = client.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+    let peers = AdnlPeers::with_keys(client.key().id().clone(), to);
+    // The key that differs from that of the node in its first bit has the most nodes near it.
+    let mut far = *node.key().id().data();
+    far[0] ^= 0x80;
+    let far = UInt256::with_array(far);
+    let mut named = Vec::new();
+    for k in [3, 10, 11, 1000, -1, i32::MIN] {
+        let query = FindNode { key: far.clone(), k }.into_tl_object().into();
+        let nodes = client.adnl.query(&query, &peers, None).await.map(|answer| {
+            let nodes: NodesBoxed = Query::parse(answer.unwrap(), &query.object).unwrap();
+            nodes.only().nodes.len()
+        });
+        let query = FindValue { key: far.clone(), k }.into_tl_object().into();
+        let instead =
+            client.adnl.query(&query, &peers, None).await.map(|answer| {
+                match Query::parse(answer.unwrap(), &query.object).unwrap() {
+                    DhtValueResult::Dht_ValueNotFound(nodes) => nodes.nodes.nodes.len(),
+                    found => panic!("{found:?}"),
+                }
+            });
+        named.push((k, nodes.ok(), instead.ok()));
+    }
+    client.adnl.stop().await;
+    node.adnl.stop().await;
+    let expected = [(3, 3), (10, 10), (11, 10), (1000, 10), (-1, 10), (i32::MIN, 10)];
+    assert_eq!(named, expected.map(|(k, n)| (k, Some(n), Some(n))));
+}
