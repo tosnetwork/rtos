@@ -1,6 +1,6 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
-//! Shard overlay certificates pushed between real nodes over ADNL: the issuer
-//! scan of one node reaches the receiver registered on another node's
+//! Shard overlay certificates pushed between real nodes over ADNL and QUIC: the
+//! issuer scan of one node reaches the receiver registered on another node's
 //! full-node identity, through the network's own subscriber list.
 
 use super::*;
@@ -475,6 +475,98 @@ async fn pushed_certificates_cross_the_network_only_where_accepted() -> Result<(
     assert!(!c_base, "a certificate by a non-root issuer is refused under the wildcard");
     assert_eq!(before, after, "an unconfigured sender is refused");
     assert_eq!(inherited, Some(true));
+    Ok(())
+}
+
+/// Send `data` as a QUIC message between the full-node identities, to the QUIC
+/// address the receiver listens on. ADNL carries nothing of it.
+async fn send_over_quic(sender: &Node, receiver: &Node, data: Vec<u8>) {
+    let stack = &sender.network().context().stack;
+    let to = &receiver.network().context().stack.adnl;
+    let quic_address = to.ip_address_quic().expect("the receiver has a QUIC address");
+    stack
+        .adnl
+        .add_peer(
+            sender.full_node.id(),
+            to.ip_address_adnl(),
+            Some(quic_address),
+            &receiver.full_node,
+        )
+        .unwrap();
+    let peers =
+        AdnlPeers::with_keys(sender.full_node.id().clone(), receiver.full_node.id().clone());
+    stack.quic.as_ref().unwrap().message(data, Some(&stack.adnl), &peers).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn certificates_pushed_over_quic_are_imported_before_the_overlay_is_asked() -> Result<()> {
+    let bootstrap = EmulatorNetworkBootstrap::build(1)?;
+    let (state, roots) = applied_state(&bootstrap)?;
+    // B accepts the issuer A; D is a stranger to B and accepts nobody.
+    let issuer_id = hex::encode(seed_key(11).id().data());
+    let b = node(&bootstrap, 21, false, accepting(&[issuer_id]), &state, &[]).await?;
+    let nobody = ShardOverlayCertificatePolicy::default;
+    let d = node(&bootstrap, 41, false, nobody(), &state, &[]).await?;
+    let a = node(&bootstrap, 10, true, nobody(), &state, &[]).await?;
+    for node in [&a, &b, &d] {
+        node.router.update_public_authorization(&roots, &[]).await?;
+    }
+    let signer =
+        a.router.local_transport_signer(&roots, &[]).await?.expect("the issuer holds a root");
+    let push = |subject: &Node, shard: &ShardIdent| -> Vec<u8> {
+        let issued = a
+            .router
+            .shard_certificates()
+            .issue_shard_overlay_certificates(
+                &signer,
+                &[subject.full_node.id().clone()],
+                &[shard.clone()],
+                rtos_block::UnixTime::now() as i32 + 3600,
+            )
+            .unwrap();
+        let message = issued.into_iter().next().unwrap().message.unwrap();
+        rtos_api::serialize_boxed(&message).unwrap()
+    };
+    let mc = ShardIdent::MASTERCHAIN;
+    let base = ShardIdent::BASE_WORKCHAIN;
+    // An error of one subscriber hides a message from every later one.
+    let faults = b.network().test_broadcast_faults.clone();
+    faults.refuse_custom_messages();
+
+    // The sender is judged by the identity the QUIC handshake proved.
+    send_over_quic(&d, &b, push(&b, &base)).await;
+    send_over_quic(&a, &b, push(&b, &mc)).await;
+    let b_mc = wait_held(&b, &mc).await;
+    let b_source = a_source_after(&b, &mc);
+    // Anything else is still handed on to the overlay.
+    let other = vec![7u8; 16];
+    send_over_quic(&d, &b, other.clone()).await;
+    let mut handed_on = false;
+    for _ in 0..100 {
+        handed_on = faults.refused_custom_messages().contains(&other);
+        if handed_on {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let asked = faults.refused_custom_messages();
+    // D's connection has now carried a later message, so its push has arrived.
+    let b_base = held(&b, &base);
+    // A node that accepts nobody has no receiver on QUIC either.
+    send_over_quic(&a, &d, push(&d, &mc)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let d_mc = held(&d, &mc);
+
+    for node in [&a, &b, &d] {
+        node.stop().await;
+    }
+    assert!(b_mc, "the accepted issuer's push is imported");
+    assert_eq!(b_source.as_ref(), Some(b.full_node.id()), "B now sends as its full-node key");
+    assert!(!b_base, "an unconfigured sender is refused");
+    assert!(handed_on, "a message of another kind reaches the overlay");
+    let tag = push_constructor().to_le_bytes();
+    assert!(!asked.iter().any(|message| message.starts_with(&tag)), "pushes never reach it");
+    assert!(!d_mc, "a node accepting nobody imports nothing");
     Ok(())
 }
 

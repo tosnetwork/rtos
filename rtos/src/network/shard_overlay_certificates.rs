@@ -10,7 +10,7 @@
 //! transport roots of the applied masterchain state.
 //!
 //! Operators reach these sources through the control queries that sign and
-//! import certificates, and through certificates pushed over ADNL by an
+//! import certificates, and through certificates pushed over ADNL or QUIC by an
 //! issuer started with `--auto-sign`; a receiver accepts pushes only from the
 //! senders named by `--accept-certs-from`.
 
@@ -748,7 +748,7 @@ impl ShardOverlayCertificates {
     }
 }
 
-/// The ADNL receiver of pushed certificates on the full-node identity, and
+/// The receiver of certificates pushed over ADNL or QUIC to the full-node identity, and
 /// the route of certificate control queries to the full node. It is created
 /// with the network; the full node binds itself once it exists, and every
 /// request also checks that the full node is serving.

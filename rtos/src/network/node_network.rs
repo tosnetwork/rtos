@@ -249,6 +249,12 @@ impl NodeNetwork {
         let rldp = RldpNode::with_params(adnl.clone(), vec![overlay_subscriber.clone()], None)?;
         overlay.set_rldp(rldp.clone())?;
 
+        let overlay_key = adnl.key_by_tag(Self::TAG_OVERLAY_KEY)?;
+        let shard_certificate_endpoint = Arc::new(ShardCertificateEndpoint::new(
+            config.shard_overlay_certificate_policy().clone(),
+            overlay_key.id().clone(),
+        ));
+
         // Initialize QUIC transport (lazy: no endpoint bound until add_key() is called).
         // Validator ADNL keys are registered when a validator set is activated.
         #[cfg(test)]
@@ -263,8 +269,10 @@ impl NodeNetwork {
                 });
             #[cfg(not(test))]
             let subscriber: Arc<dyn adnl::common::Subscriber> = overlay_subscriber;
+            // Subscribers are asked in order and an error ends the round, so the
+            // certificate receiver comes first: it declines every other message.
             let quic = adnl::QuicNode::new(
-                vec![subscriber],
+                vec![shard_certificate_endpoint.clone(), subscriber],
                 cancellation_token.clone(),
                 tokio::runtime::Handle::current(),
                 None,
@@ -288,14 +296,9 @@ impl NodeNetwork {
 
         let dht_key = adnl.key_by_tag(Self::TAG_DHT_KEY)?;
 
-        let overlay_key = adnl.key_by_tag(Self::TAG_OVERLAY_KEY)?;
         let (config_handler, config_handler_context) =
             NodeConfigHandler::create(config, tokio::runtime::Handle::current())?;
 
-        let shard_certificate_endpoint = Arc::new(ShardCertificateEndpoint::new(
-            config_handler.shard_overlay_certificate_policy().clone(),
-            overlay_key.id().clone(),
-        ));
         let stack = Arc::new(NetworkStack { adnl, dht, overlay, rldp, quic });
 
         //TODO: remove CatchainClient and configure overlay manager to track private peers

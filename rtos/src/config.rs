@@ -1112,6 +1112,11 @@ impl TonNodeConfig {
     pub fn set_shard_overlay_certificate_policy(&mut self, policy: ShardOverlayCertificatePolicy) {
         self.shard_overlay_certificate_policy = policy;
     }
+
+    /// The startup policy of shard overlay certificate pushes.
+    pub fn shard_overlay_certificate_policy(&self) -> &ShardOverlayCertificatePolicy {
+        &self.shard_overlay_certificate_policy
+    }
     pub fn restore_db(&self) -> bool {
         self.restore_db
     }
@@ -2278,7 +2283,6 @@ pub struct NodeConfigHandler {
     key_ring: Arc<lockfree::map::Map<String, Arc<dyn KeyOption>>>,
     validator_keys: Arc<ValidatorKeys>,
     consensus_transport_bindings: Vec<ConsensusTransportBinding>,
-    shard_overlay_certificate_policy: ShardOverlayCertificatePolicy,
     public_rebroadcast: bool,
     ext_messages: Arc<ExtMessagesSetting>,
 }
@@ -2349,7 +2353,6 @@ impl NodeConfigHandler {
             key_ring: Arc::new(lockfree::map::Map::new()),
             validator_keys: Arc::new(ValidatorKeys::new()),
             consensus_transport_bindings: bindings,
-            shard_overlay_certificate_policy: config.shard_overlay_certificate_policy.clone(),
             public_rebroadcast: config.public_rebroadcast,
             ext_messages: Arc::new(ExtMessagesSetting {
                 live: Arc::new(atomic::AtomicBool::new(config.ext_messages_broadcast_disabled)),
@@ -2588,11 +2591,6 @@ impl NodeConfigHandler {
             Some(Some(_)) => fail!("Bad answer (Result needed)!"),
             None => fail!("Waiting returned an internal error!"),
         }
-    }
-
-    /// The startup policy of shard overlay certificate pushes.
-    pub fn shard_overlay_certificate_policy(&self) -> &ShardOverlayCertificatePolicy {
-        &self.shard_overlay_certificate_policy
     }
 
     /// Whether this run relays fast-sync and custom overlay broadcasts to the
