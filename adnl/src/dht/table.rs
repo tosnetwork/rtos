@@ -4,14 +4,18 @@
 //! places for a few active nodes and as many for backup.
 //!
 //! Anybody can name any number of nodes, so a new node is only a backup. It gets an active place
-//! when it has answered us, and loses that place when it stops to answer. Lookups and our answers
-//! to others use active nodes. The nodes that the configuration names are kept apart: they are
-//! never removed, and lookups use them like active ones.
+//! when it has answered us. When it stops to answer, it is not used any more and leaves the place to
+//! another node that needs it. Lookups and our answers to others use active nodes. The nodes that
+//! the configuration names are kept apart: they are never removed, and lookups use them like active
+//! ones.
+//!
+//! Keys cost nothing, but addresses do. So nodes count by the IP address that they have proven with
+//! an answer, and a few nodes of one address count as much as those of others.
 use super::{DhtKeyId, DhtNode, NodeObject};
 use rtos_api::ton::dht::node::Node;
 use rtos_block::KeyId;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -31,6 +35,8 @@ const MAX_PING_INTERVAL: u32 = 4 * 3600;
 const MAX_MISSED_PINGS: u32 = 3;
 /// Seconds after which a node that does not answer may lose its place to another one
 const REPLACE_AFTER: u32 = 60;
+/// Nodes of one IP address that count as much as those of others
+const NODES_PER_ADDRESS: usize = 2;
 /// Pings that are sent at once at most
 const MAX_PINGS_AT_ONCE: usize = 32;
 
@@ -39,6 +45,33 @@ pub(super) type Distance = [u8; 32];
 
 pub(super) fn distance(key1: &DhtKeyId, key2: &DhtKeyId) -> Distance {
     std::array::from_fn(|n| key1[n] ^ key2[n])
+}
+
+/// In which turn an address gets a place for one more node if it has `count` already
+pub(super) fn turn(count: usize) -> usize {
+    count / NODES_PER_ADDRESS
+}
+
+/// Order nodes so that the IP addresses take turns, each with a few nodes, and leave the order as it
+/// is otherwise. Keys cost nothing, but addresses do. So somebody with many keys on one address
+/// gets few of the first places if others want them. If all nodes have the same address, nothing
+/// changes. Only an address that is proven may be given here: anybody can claim one.
+pub(super) fn take_turns<T>(
+    nodes: impl IntoIterator<Item = T>,
+    address: impl Fn(&T) -> Option<u32>,
+) -> Vec<T> {
+    let mut before: HashMap<_, usize> = HashMap::new();
+    let mut ret: Vec<_> = nodes
+        .into_iter()
+        .map(|node| {
+            let count = before.entry(address(&node)).or_default();
+            let turn = turn(*count);
+            *count = count.saturating_add(1);
+            (turn, node)
+        })
+        .collect();
+    ret.sort_by_key(|(turn, _)| *turn);
+    ret.into_iter().map(|(_, node)| node).collect()
 }
 
 /// The order in which a lookup asks nodes
@@ -59,6 +92,8 @@ pub(super) type NodeWithId = (Arc<KeyId>, Arc<NodeObject>);
 struct KnownNode {
     id: Arc<KeyId>,
     node: Arc<NodeObject>,
+    /// The IP address that the node has proven last
+    address: Option<u32>,
     /// Whether the node has answered and has not missed too many pings since
     is_ready: bool,
     failed_from: u32,
@@ -72,6 +107,7 @@ impl KnownNode {
         Self {
             id,
             node,
+            address: None,
             is_ready: false,
             failed_from: now,
             missed_pings: 0,
@@ -86,7 +122,8 @@ impl KnownNode {
         }
     }
 
-    fn answered(&mut self) {
+    fn answered(&mut self, address: Option<u32>) {
+        self.address = address;
         self.is_ready = true;
         self.missed_pings = 0;
         self.ping_interval = PING_INTERVAL;
@@ -108,6 +145,7 @@ impl KnownNode {
             self.ping_interval = longer.min(MAX_PING_INTERVAL);
             if self.is_ready {
                 self.is_ready = false;
+                self.address = None;
                 self.failed_from = now;
             }
         }
@@ -127,16 +165,29 @@ struct Bucket {
 
 impl Bucket {
     /// Put a node into a backup place that is free, or into that of the node which has not
-    /// answered for the longest time.
+    /// answered for the longest time. For a node with a proven address any that never proved one
+    /// gives way, and otherwise one whose address has more nodes here.
     fn add_backup(&mut self, node: KnownNode, now: u32) -> bool {
         if self.backup.len() < BUCKET_SIZE {
             self.backup.push(node);
             return true;
         }
         let replaceable = self.backup.iter_mut().filter(|known| {
-            !known.is_ready && known.failed_from.saturating_add(REPLACE_AFTER) < now
+            let is_old = known.failed_from.saturating_add(REPLACE_AFTER) < now;
+            let is_only_named = known.address.is_none() && node.address.is_some();
+            !known.is_ready && (is_old || is_only_named)
         });
-        match replaceable.min_by_key(|known| known.failed_from) {
+        if let Some(known) = replaceable.min_by_key(|known| known.failed_from) {
+            *known = node;
+            return true;
+        }
+        if node.address.is_none() {
+            return false;
+        }
+        let known = self.active.iter().chain(&self.backup);
+        let last = take_turns(known.chain([&node]), |known| known.address).pop();
+        let Some(last) = last.map(|last| last.id.clone()) else { return false };
+        match self.backup.iter_mut().find(|known| known.id == last) {
             Some(known) => {
                 *known = node;
                 true
@@ -145,17 +196,19 @@ impl Bucket {
         }
     }
 
-    /// Active places are for nodes that answer. A backup node that does takes a free one.
-    fn move_nodes(&mut self, now: u32) {
-        while let Some(n) = self.active.iter().position(|node| !node.is_ready) {
-            let node = self.active.swap_remove(n);
-            self.add_backup(node, now);
-        }
-        while self.active.len() < BUCKET_SIZE {
-            let Some(n) = self.backup.iter().position(|node| node.is_ready) else { break };
-            let node = self.backup.swap_remove(n);
-            self.active.push(node);
-        }
+    /// Active places are for nodes that answer. Those that have one keep it, unless a node of an
+    /// address with fewer nodes needs it. A node that does not answer any more is not used from its
+    /// active place, but it stays there while no other node needs the place.
+    fn move_nodes(&mut self) {
+        let is_ready = |node: &KnownNode| node.is_ready;
+        let (mut ready, silent): (Vec<_>, Vec<_>) = self.active.drain(..).partition(is_ready);
+        let (waiting, others): (Vec<_>, Vec<_>) = self.backup.drain(..).partition(is_ready);
+        ready.extend(waiting);
+        self.active = take_turns(ready, |node| node.address);
+        self.active.extend(silent);
+        // Each node had a place before, so there is one for each of the rest.
+        self.backup = self.active.split_off(self.active.len().min(BUCKET_SIZE));
+        self.backup.extend(others);
     }
 
     fn nodes_mut(&mut self) -> impl Iterator<Item = &mut KnownNode> {
@@ -190,8 +243,15 @@ impl NodeTable {
         nodes.bootstrap.push(KnownNode::new(id, node, now));
     }
 
-    /// Add a node that anybody named, or update it. Tells whether it is known now.
-    pub(super) fn add(&self, id: Arc<KeyId>, node: Arc<NodeObject>, now: u32) -> bool {
+    /// Add a node that anybody named, or update it. The address is given only if the node has
+    /// proven it. Tells whether the node is known now.
+    pub(super) fn add(
+        &self,
+        id: Arc<KeyId>,
+        node: Arc<NodeObject>,
+        address: Option<u32>,
+        now: u32,
+    ) -> bool {
         let mut nodes = self.lock();
         if let Some(known) = nodes.find_mut(&id) {
             known.update(node);
@@ -200,7 +260,9 @@ impl NodeTable {
         if id.data() == &nodes.own_id {
             return false;
         }
-        nodes.bucket_of(&id).add_backup(KnownNode::new(id, node, now), now)
+        let mut new = KnownNode::new(id.clone(), node, now);
+        new.address = address;
+        nodes.bucket_of(&id).add_backup(new, now)
     }
 
     pub(super) fn get(&self, id: &Arc<KeyId>) -> Option<Arc<NodeObject>> {
@@ -214,12 +276,12 @@ impl NodeTable {
         }
     }
 
-    /// A node has answered a query of ours.
-    pub(super) fn answered(&self, id: &Arc<KeyId>, now: u32) {
+    /// A node has answered a query of ours, and so it has proven its address.
+    pub(super) fn answered(&self, id: &Arc<KeyId>, address: Option<u32>) {
         let mut nodes = self.lock();
         if let Some(known) = nodes.find_mut(id) {
-            known.answered();
-            nodes.bucket_of(id).move_nodes(now);
+            known.answered(address);
+            nodes.bucket_of(id).move_nodes();
         }
     }
 
@@ -246,7 +308,7 @@ impl NodeTable {
                 node.ping(now);
                 ret.push(node.with_id());
             }
-            bucket.move_nodes(now);
+            bucket.move_nodes();
         }
         ret
     }
@@ -264,21 +326,27 @@ impl NodeTable {
         first.chain(others).map(|(usual, node)| (rank(usual, node), node.with_id())).collect()
     }
 
-    /// The nodes that answer, those nearest to a key first
+    /// The nodes that answer, those nearest to a key first, but the addresses take turns
     pub(super) fn nearest(&self, key: &DhtKeyId, limit: usize) -> Vec<Node> {
         let nodes = self.lock();
-        let mut ret: Vec<_> =
-            nodes.ready().map(|node| (distance(node.id.data(), key), &node.node)).collect();
-        ret.sort_unstable_by_key(|(distance, _)| *distance);
-        ret.into_iter().take(limit).map(|(_, node)| node.object.clone()).collect()
+        let mut ret: Vec<_> = nodes.ready().collect();
+        ret.sort_by_cached_key(|node| distance(node.id.data(), key));
+        let ret = take_turns(ret, |node| node.address).into_iter().take(limit);
+        ret.map(|node| node.node.object.clone()).collect()
     }
 
-    /// Whether this node is one of those that keep the value with this key
+    /// Whether this node is one of those that keep the value with this key. Each address counts
+    /// for a few nodes only, so that nobody with one can keep values from the nodes of others.
     pub(super) fn is_near(&self, key: &DhtKeyId) -> bool {
         let nodes = self.lock();
         let own = distance(&nodes.own_id, key);
         let nearer = nodes.ready().filter(|node| distance(node.id.data(), key) < own);
-        nearer.take(MAX_NEARER_NODES).count() < MAX_NEARER_NODES
+        let mut by_address: HashMap<_, usize> = HashMap::new();
+        for node in nearer {
+            let count = by_address.entry(node.address).or_default();
+            *count = count.saturating_add(1).min(NODES_PER_ADDRESS);
+        }
+        by_address.values().sum::<usize>() < MAX_NEARER_NODES
     }
 
     /// All nodes: those from the configuration first, then the active ones, then the others

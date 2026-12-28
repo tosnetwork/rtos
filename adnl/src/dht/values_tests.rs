@@ -569,7 +569,7 @@ async fn an_answer_names_a_limited_number_of_nodes() {
         other.id = (&key).try_into().unwrap();
         other.signature = Default::default();
         node.add_peer(&other.sign(&key).unwrap()).unwrap().unwrap();
-        node.network.nodes.answered(key.id(), 0);
+        node.network.nodes.answered(key.id(), Some(u32::from(seed)));
     }
     let to = client.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
     let peers = AdnlPeers::with_keys(client.key().id().clone(), to);

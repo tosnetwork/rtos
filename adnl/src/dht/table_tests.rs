@@ -35,6 +35,12 @@ fn id(bucket: u8, n: u32) -> Arc<KeyId> {
     KeyId::from_data(id)
 }
 
+/// Each node has an address of its own.
+fn address(id: &KeyId) -> Option<u32> {
+    let id = id.data();
+    Some(u32::from_be_bytes([id[0], id[29], id[30], id[31]]))
+}
+
 fn node(version: i32) -> Arc<NodeObject> {
     let object = Node { version, ..Default::default() };
     Arc::new(NodeObject { object, counter: Arc::new(AtomicU64::new(0)).into() })
@@ -43,8 +49,8 @@ fn node(version: i32) -> Arc<NodeObject> {
 fn table(nodes: &[Arc<KeyId>]) -> NodeTable {
     let table = NodeTable::new(OWN_ID);
     for id in nodes {
-        assert!(table.add(id.clone(), node(0), 0));
-        table.answered(id, 0);
+        assert!(table.add(id.clone(), node(0), None, 0));
+        table.answered(id, address(id));
     }
     table
 }
@@ -56,7 +62,11 @@ fn ids(nodes: Vec<NodeWithId>) -> HashSet<Arc<KeyId>> {
 fn active(table: &NodeTable) -> HashSet<Arc<KeyId>> {
     let nodes = table.lock();
     let active = nodes.buckets.values().flat_map(|bucket| &bucket.active);
-    active.chain(&nodes.bootstrap).map(|node| node.id.clone()).collect()
+    active
+        .filter(|node| node.is_ready)
+        .chain(&nodes.bootstrap)
+        .map(|node| node.id.clone())
+        .collect()
 }
 
 fn ping_all(table: &NodeTable, now: u32) -> HashSet<Arc<KeyId>> {
@@ -79,14 +89,14 @@ fn the_number_of_nodes_is_limited() {
     table.add_bootstrap(bootstrap.clone(), node(0), 0);
     for n in 100..10_100 {
         // They come over a long time, so that they replace each other.
-        table.add(id(0, n), node(0), n);
+        table.add(id(0, n), node(0), None, n);
     }
     let nodes = ids(table.all());
     assert_eq!(nodes.len(), 1 + good.len() + BUCKET_SIZE);
     assert!(nodes.contains(&bootstrap) && good.iter().all(|id| nodes.contains(id)));
     // Other buckets have places of their own.
-    assert!(table.add(id(1, 1), node(0), 0));
-    assert!(!table.add(KeyId::from_data(OWN_ID), node(0), 0), "this node itself");
+    assert!(table.add(id(1, 1), node(0), None, 0));
+    assert!(!table.add(KeyId::from_data(OWN_ID), node(0), None, 0), "this node itself");
 }
 
 #[test]
@@ -95,22 +105,22 @@ fn a_node_gets_an_active_place_when_it_answers() {
     let nodes: Vec<_> = (0..2 * BUCKET_SIZE as u32).map(|n| id(0, n)).collect();
     let (first, second) = nodes.split_at(BUCKET_SIZE);
     for id in first {
-        assert!(table.add(id.clone(), node(0), 0));
+        assert!(table.add(id.clone(), node(0), None, 0));
     }
     assert!(active(&table).is_empty() && table.nearest(&OWN_ID, 100).is_empty());
     for id in first {
-        table.answered(id, 0);
+        table.answered(id, address(id));
     }
     assert_eq!(active(&table), first.iter().cloned().collect());
     assert_eq!(table.nearest(&OWN_ID, 100).len(), BUCKET_SIZE);
 
     // All active places are taken now. These wait until one is free.
     for id in second {
-        assert!(table.add(id.clone(), node(0), 0));
-        table.answered(id, 0);
+        assert!(table.add(id.clone(), node(0), None, 0));
+        table.answered(id, address(id));
     }
     assert_eq!(active(&table), first.iter().cloned().collect());
-    assert!(!table.add(id(0, 1000), node(0), 1000), "a node that answers keeps its place");
+    assert!(!table.add(id(0, 1000), node(0), None, 1000), "a node that answers keeps its place");
 }
 
 #[test]
@@ -118,14 +128,14 @@ fn a_node_that_stops_to_answer_loses_its_place() {
     let (alive, dead, waiting, bootstrap) = (id(0, 1), id(0, 2), id(0, 3), id(1, 0));
     let table = table(&[alive.clone(), dead.clone()]);
     table.add_bootstrap(bootstrap.clone(), node(0), 0);
-    table.answered(&bootstrap, 0);
+    table.answered(&bootstrap, address(&bootstrap));
     let mut now = 0;
     for missed in 1..=MAX_MISSED_PINGS + 1 {
         assert!(active(&table).contains(&dead), "it missed {} pings", missed - 1);
         assert_eq!(ping_all(&table, now).len(), 3);
         assert!(ping_all(&table, now + PING_INTERVAL - 1).is_empty(), "too early");
-        table.answered(&alive, now);
-        table.answered(&bootstrap, now);
+        table.answered(&alive, address(&alive));
+        table.answered(&bootstrap, address(&bootstrap));
         now += PING_INTERVAL;
     }
     assert_eq!(active(&table), HashSet::from([alive.clone(), bootstrap.clone()]));
@@ -138,7 +148,7 @@ fn a_node_that_stops_to_answer_loses_its_place() {
         let pinged = ids(table.to_ping(second));
         pings += u32::from(pinged.contains(&dead));
         if pinged.contains(&alive) {
-            table.answered(&alive, second);
+            table.answered(&alive, address(&alive));
         }
         if pinged.contains(&bootstrap) {
             bootstrap_pings.push(second - now);
@@ -146,8 +156,8 @@ fn a_node_that_stops_to_answer_loses_its_place() {
     }
     assert!((24 * 60..24 * 60 + 20).contains(&bootstrap_pings.len()));
     assert!((10..60).contains(&pings), "{pings} pings in a day");
-    table.add(waiting, node(0), 0);
-    table.answered(&dead, now);
+    table.add(waiting, node(0), None, 0);
+    table.answered(&dead, address(&dead));
     assert!(active(&table).contains(&dead), "it answers again");
 }
 
@@ -155,7 +165,7 @@ fn a_node_that_stops_to_answer_loses_its_place() {
 fn a_node_that_comes_back_is_pinged_soon() {
     let (away, there) = (id(0, 1), id(0, 2));
     let table = NodeTable::new(OWN_ID);
-    table.add(away.clone(), node(0), 0);
+    table.add(away.clone(), node(0), None, 0);
     let last = (0..24 * 3600).filter(|now| !table.to_ping(*now).is_empty()).last().unwrap();
     let start = last + 1000;
     assert!((last + 1..start).all(|now| table.to_ping(now).is_empty()));
@@ -172,9 +182,9 @@ fn a_node_that_comes_back_is_pinged_soon() {
     };
     assert_eq!(pinged(&away, 0..12), [5, 11]);
     // An active node is pinged as always.
-    table.add(there.clone(), node(0), start + 100);
+    table.add(there.clone(), node(0), None, start + 100);
     table.to_ping(start + 100);
-    table.answered(&there, start + 100);
+    table.answered(&there, address(&there));
     assert_eq!(pinged(&there, 101..170), [160]);
 }
 
@@ -186,7 +196,7 @@ fn a_bootstrap_node_that_starts_late_is_found_soon() {
         range.filter(|now| !table.to_ping(*now).is_empty()).collect()
     };
     assert_eq!(pinged(0..80), [0, 5, 15, 30, 50, 75]);
-    table.answered(&id(0, 1), 80);
+    table.answered(&id(0, 1), address(&id(0, 1)));
     assert_eq!(pinged(81..300), [105, 165, 225, 285]);
 }
 
@@ -194,11 +204,11 @@ fn a_bootstrap_node_that_starts_late_is_found_soon() {
 fn a_dead_backup_node_is_replaced_after_a_while() {
     let table = NodeTable::new(OWN_ID);
     for n in 0..BUCKET_SIZE as u32 {
-        assert!(table.add(id(0, n), node(0), n));
+        assert!(table.add(id(0, n), node(0), None, n));
     }
     let new = id(0, 100);
-    assert!(!table.add(new.clone(), node(0), REPLACE_AFTER), "too early");
-    assert!(table.add(new.clone(), node(0), REPLACE_AFTER + 1));
+    assert!(!table.add(new.clone(), node(0), None, REPLACE_AFTER), "too early");
+    assert!(table.add(new.clone(), node(0), None, REPLACE_AFTER + 1));
     let nodes = ids(table.all());
     assert!(nodes.contains(&new) && !nodes.contains(&id(0, 0)), "the oldest one goes first");
     assert_eq!(nodes.len(), BUCKET_SIZE);
@@ -209,7 +219,7 @@ fn an_answer_names_the_nearest_active_nodes() {
     let table = table(&[1, 2, 3, 4, 5].map(|n| id(0, n)));
     for n in 1..=6 {
         // The version tells which node it is.
-        table.add(id(0, n), node(n as i32), 0);
+        table.add(id(0, n), node(n as i32), None, 0);
     }
     let nearest = |limit| -> Vec<i32> {
         table.nearest(id(0, 6).data(), limit).iter().map(|node| node.version).collect()
@@ -225,7 +235,7 @@ fn only_a_newer_record_replaces_a_known_one() {
     table.add_bootstrap(id(0, 2), node(5), 0);
     for (version, expected) in [(5, 5), (4, 5), (6, 6)] {
         for n in [1, 2] {
-            assert!(table.add(id(0, n), node(version), 0));
+            assert!(table.add(id(0, n), node(version), None, 0));
             assert_eq!(table.get(&id(0, n)).unwrap().object.version, expected);
         }
     }
@@ -246,7 +256,7 @@ fn a_value_is_kept_by_the_nodes_nearest_to_its_key() {
             let id = id(0, n * 7 + 1);
             table.add_bootstrap(id.clone(), node(0), 0);
             if answers {
-                table.answered(&id, 0);
+                table.answered(&id, address(&id));
             }
         }
     };
@@ -263,13 +273,13 @@ fn a_lookup_asks_backup_nodes_last() {
     let table = table(&[id(0, 1), id(0, 2)]);
     table.add_bootstrap(id(0, 3), node(0), 0);
     for n in 4..=6 {
-        table.add(id(0, n), node(0), 0);
+        table.add(id(0, n), node(0), None, 0);
     }
     // Only the first of these get active places.
     let answering = BUCKET_SIZE as u32 + 2;
     for n in 0..answering {
-        table.add(id(1, n), node(0), 0);
-        table.answered(&id(1, n), 0);
+        table.add(id(1, n), node(0), None, 0);
+        table.answered(&id(1, n), address(&id(1, n)));
     }
     let key = Arc::new(*id(0, 6).data());
     let own_id = KeyId::from_data(OWN_ID);
@@ -289,7 +299,7 @@ fn a_lookup_asks_backup_nodes_last() {
     // If one answers, those that never did are not asked.
     let mut iter = lookup();
     let first = iter.next(0).unwrap();
-    iter.answered(first, Vec::new());
+    iter.answered(first, None, Vec::new());
     assert_eq!(rest(iter).len(), 2 + answering as usize);
 
     // They are not asked either while others may still answer.
@@ -309,9 +319,13 @@ fn a_lookup_asks_backup_nodes_last() {
         let mut asked = Vec::new();
         while let Some(node) = iter.next(0) {
             asked.push(node.0.clone());
-            iter.answered(node, if asked.len() == 1 { named(range.clone()) } else { Vec::new() });
+            iter.answered(
+                node,
+                None,
+                if asked.len() == 1 { named(range.clone()) } else { Vec::new() },
+            );
         }
-        assert_eq!(asked.len(), 10, "{range:?}");
+        assert!((10..=11).contains(&asked.len()), "{range:?}: {}", asked.len());
         assert_eq!(asked.iter().filter(|id| id.data()[0] == 0x80).count(), nearest, "{range:?}");
     }
 
@@ -320,7 +334,7 @@ fn a_lookup_asks_backup_nodes_last() {
     let mut asked = 0;
     while iter.next(0).is_some() {
         asked += 1;
-        iter.answered((id(1, asked), node(0)), named(1000 * asked..1000 * asked + 10));
+        iter.answered((id(1, asked), node(0)), None, named(1000 * asked..1000 * asked + 10));
     }
     assert!(asked <= 50, "{asked} nodes asked");
 }
@@ -400,17 +414,17 @@ fn a_node_that_misses_pings_is_asked_last() {
     table.add_bootstrap(dead_bootstrap.clone(), node(0), 0);
     let silent = || -> HashSet<_> {
         let nodes = table.for_lookup().into_iter();
-        nodes.filter(|(rank, _)| *rank != Rank::First).map(|(_, (id, _))| id).collect()
+        nodes.filter(|(rank, _)| *rank == Rank::Silent).map(|(_, (id, _))| id).collect()
     };
     assert!(silent().is_empty(), "nobody was pinged yet");
     ping_all(&table, 0);
     assert!(silent().is_empty(), "the answers may still arrive");
-    table.answered(&alive, 0);
-    table.answered(&bootstrap, 0);
+    table.answered(&alive, address(&alive));
+    table.answered(&bootstrap, address(&bootstrap));
     ping_all(&table, PING_INTERVAL);
     assert_eq!(silent(), HashSet::from([dead.clone(), dead_bootstrap.clone()]));
-    table.answered(&dead, PING_INTERVAL);
-    table.answered(&dead_bootstrap, PING_INTERVAL);
+    table.answered(&dead, address(&dead));
+    table.answered(&dead_bootstrap, address(&dead_bootstrap));
     assert!(silent().is_empty(), "they answer again");
 }
 
@@ -556,7 +570,235 @@ async fn values_for_nearer_nodes_are_refused() {
     };
     for n in 0..MAX_NEARER_NODES {
         nodes.add_bootstrap(near(n), node(0), 0);
-        nodes.answered(&near(n), 0);
+        nodes.answered(&near(n), address(&near(n)));
         assert_eq!(store(), n + 1 < MAX_NEARER_NODES, "{} nodes are nearer", n + 1);
     }
+}
+
+/// Add nodes with these numbers to the bucket and let them answer from one address.
+fn add_all(table: &NodeTable, bucket: u8, nodes: std::ops::Range<u32>, address: u32, now: u32) {
+    for id in nodes.map(|n| id(bucket, n)) {
+        table.add(id.clone(), node(0), Some(address), now);
+        table.answered(&id, Some(address));
+    }
+}
+
+fn count(nodes: &HashSet<Arc<KeyId>>, numbers: std::ops::Range<u32>) -> usize {
+    numbers.filter(|n| nodes.contains(&id(0, *n))).count()
+}
+
+#[test]
+fn addresses_take_turns() {
+    let nodes = [(1, 'a'), (1, 'b'), (1, 'c'), (2, 'd'), (1, 'e'), (1, 'f'), (2, 'g'), (3, 'h')];
+    let order = |nodes: &[(u32, char)]| -> String {
+        take_turns(nodes, |(address, _)| Some(*address)).iter().map(|(_, name)| *name).collect()
+    };
+    assert_eq!(order(&nodes), "abdghcef");
+    assert_eq!(order(&nodes[..3]), "abc");
+    assert_eq!(order(&[]), "");
+}
+
+#[test]
+fn one_address_takes_no_places_that_others_need() {
+    let table = NodeTable::new(OWN_ID);
+    // Many keys on one address come first. While nobody else is there they have all places.
+    add_all(&table, 0, 0..100, 1, 0);
+    assert_eq!(count(&active(&table), 0..100), BUCKET_SIZE);
+    assert_eq!(table.all().len(), 2 * BUCKET_SIZE);
+
+    // A name is not enough to take a place of a node that answers, also not one with an address
+    // that is the same.
+    assert!(!table.add(id(0, 200), node(0), None, 1000));
+    assert!(!table.add(id(0, 200), node(0), Some(1), 1000));
+    for n in 200..218 {
+        assert!(table.add(id(0, n), node(0), Some(n), 1000), "node {n}");
+        table.answered(&id(0, n), Some(n));
+    }
+    assert_eq!(count(&active(&table), 0..100), 2);
+    assert_eq!(count(&active(&table), 200..218), BUCKET_SIZE - 2);
+    assert_eq!(table.all().len(), 2 * BUCKET_SIZE);
+    // The others keep their places when still more keys come.
+    let before = active(&table);
+    add_all(&table, 0, 300..400, 1, 2000);
+    add_all(&table, 0, 400..420, 400, 2000);
+    assert_eq!(active(&table), before);
+}
+
+/// Anybody can name dead nodes again and again. They do not keep a new node out.
+#[test]
+fn a_node_with_a_proven_address_needs_no_free_place() {
+    let table = NodeTable::new(OWN_ID);
+    let mut dead = 100;
+    for now in 0..600 {
+        for _ in 0..3 {
+            dead += 1;
+            table.add(id(0, dead), node(0), None, now);
+        }
+        if now % 100 == 50 {
+            let new = id(0, now / 100);
+            assert!(table.add(new.clone(), node(0), address(&new), now));
+            table.answered(&new, address(&new));
+        }
+    }
+    assert_eq!(active(&table), (0..6).map(|n| id(0, n)).collect());
+
+    // Nor does a new one take the place of a node that answers while there are such names.
+    let table = NodeTable::new(OWN_ID);
+    let on_one_server = 0..BUCKET_SIZE as u32 + 2;
+    add_all(&table, 0, on_one_server.clone(), 1, 0);
+    for n in 100..200 {
+        table.add(id(0, n), node(0), None, 0);
+    }
+    assert_eq!(table.all().len(), 2 * BUCKET_SIZE);
+    assert!(table.add(id(0, 200), node(0), Some(2), 1));
+    let known = ids(table.all());
+    assert!(known.contains(&id(0, 200)));
+    assert_eq!(count(&known, on_one_server), BUCKET_SIZE + 2);
+}
+
+/// While the network is gone no node answers. They are all there when it comes back.
+#[test]
+fn nodes_keep_their_places_without_a_network() {
+    let table = NodeTable::new(OWN_ID);
+    let all: HashSet<_> = (0..2 * BUCKET_SIZE as u32).map(|n| id(0, n)).collect();
+    for id in &all {
+        table.add(id.clone(), node(0), None, 0);
+        table.answered(id, address(id));
+    }
+    for now in 0..3600 {
+        table.to_ping(now);
+    }
+    assert!(active(&table).is_empty());
+    assert_eq!(ids(table.all()), all);
+    // One that answers again needs a place, and all are taken by those that do not.
+    let back = table.lock().buckets.values().flat_map(|b| &b.backup).next().unwrap().id.clone();
+    table.answered(&back, address(&back));
+    assert_eq!(active(&table), HashSet::from([back]));
+    assert_eq!(ids(table.all()), all);
+}
+
+/// Several honest nodes on one server
+#[test]
+fn nodes_on_one_address_keep_their_places_while_there_is_room() {
+    let table = NodeTable::new(OWN_ID);
+    add_all(&table, 0, 0..6, 1, 0);
+    // Others come, go and come back.
+    for round in 0..5 {
+        let now = 1000 * round;
+        add_all(&table, 0, 10..14, 2 + round, now);
+        assert_eq!(count(&active(&table), 0..20), BUCKET_SIZE, "round {round}");
+        for second in now..now + 600 {
+            for (id, _) in table.to_ping(second) {
+                if id.data()[31] < 6 {
+                    table.answered(&id, Some(1));
+                }
+            }
+            assert_eq!(count(&active(&table), 0..6), 6, "second {second}");
+        }
+        assert_eq!(count(&active(&table), 10..14), 0);
+    }
+}
+
+#[test]
+fn one_address_does_not_keep_values_from_a_node() {
+    let far = *id(0, 0).data();
+    for (addresses, is_near) in [(1, true), (9, true), (10, false), (100, false)] {
+        let table = NodeTable::new(OWN_ID);
+        for n in 0..100 {
+            table.add_bootstrap(id(0, n + 1), node(0), 0);
+            table.answered(&id(0, n + 1), Some(n % addresses));
+        }
+        assert_eq!(table.is_near(&far), is_near, "{addresses} addresses");
+    }
+}
+
+#[test]
+fn an_answer_names_nodes_of_other_addresses_too() {
+    let table = NodeTable::new(OWN_ID);
+    for n in 1..=100 {
+        table.add_bootstrap(id(0, n), node(n as i32), 0);
+        table.answered(&id(0, n), Some(if n > 90 { n } else { 0 }));
+    }
+    let named: Vec<_> = table.nearest(id(0, 0).data(), 10).iter().map(|n| n.version).collect();
+    // 96 to 98 and 91 to 95 of other addresses. The nearest one is that with the lowest number.
+    assert_eq!(named, [1, 2, 91, 92, 93, 94, 95, 96, 97, 98]);
+    let far = id(1, 0);
+    assert_eq!(table.nearest(far.data(), 100).len(), 100);
+}
+
+/// A lookup in a network where `liars` nodes of `addresses` addresses are nearest to the key and
+/// name each other. Returns the honest ones among those that get a value, and all of these.
+fn lookup_among_liars(liars: u32, addresses: u32, honest: &[u32]) -> (usize, usize) {
+    let table = NodeTable::new(OWN_ID);
+    let all_honest = 1000..1000 + honest.len() as u32;
+    for n in [0, 1, 1000, 1001].into_iter().filter(|n| *n < liars || *n >= 1000) {
+        table.add(id(0, n), node(0), None, 0);
+        table.answered(&id(0, n), Some(n));
+    }
+    let key = Arc::new(*id(0, 0).data());
+    let mut iter = DhtIterator::new(key, &KeyId::from_data(OWN_ID), &table);
+    let mut asked = 0;
+    while let Some(next) = iter.next(0) {
+        asked += 1;
+        let n = u32::from_be_bytes(next.0.data()[28..].try_into().unwrap());
+        let (address, named) = if n < 1000 {
+            let start = (asked * 10) % liars.max(1);
+            (n % addresses, (start..start + 10).filter(|n| *n < liars).collect::<Vec<_>>())
+        } else {
+            (honest[n as usize - 1000], all_honest.clone().collect())
+        };
+        let named = named.into_iter().map(|n| (id(0, n), node(0))).collect();
+        iter.answered(next, Some(address), named);
+    }
+    assert!(asked <= 50, "{asked} nodes asked");
+    let chosen: Vec<_> = iter.nearest().map(|(id, _)| id.data()[30] >= 3).collect();
+    (chosen.iter().filter(|is_honest| **is_honest).count(), chosen.len())
+}
+
+#[test]
+fn a_lookup_finds_nodes_of_other_addresses() {
+    let own_addresses: Vec<u32> = (100..120).collect();
+    let (honest, all) = lookup_among_liars(100, 1, &own_addresses);
+    assert_eq!((honest, all), (8, 18), "the ten nearest ones get the value too");
+    let (honest, _) = lookup_among_liars(100, 3, &own_addresses);
+    assert_eq!(honest, 4);
+    // All honest nodes on one server share the places with the other address.
+    let (honest, _) = lookup_among_liars(100, 1, &[100; 20]);
+    assert!(honest >= 4, "{honest}");
+    // Without liars nothing changes, whatever the addresses are.
+    assert_eq!(lookup_among_liars(0, 1, &own_addresses), (10, 10));
+    assert_eq!(lookup_among_liars(0, 1, &[100; 20]), (10, 10));
+}
+
+/// Anybody can claim the address of somebody else.
+#[test]
+fn a_claimed_address_does_not_count() {
+    let table = NodeTable::new(OWN_ID);
+    let claims = signed_with_address(0x7f000001);
+    for n in 0..3 {
+        table.add(id(0, n), claims.clone(), None, 0);
+        table.answered(&id(0, n), Some(n));
+    }
+    table.add(id(0, 100), node(0), None, 0);
+    table.answered(&id(0, 100), Some(100));
+    let lookup = || {
+        let key = Arc::new(*id(0, 0).data());
+        DhtIterator::new(key, &KeyId::from_data(OWN_ID), &table)
+    };
+    for (address, next) in [(0x7f000002, 2), (0x7f000001, 100)] {
+        let mut iter = lookup();
+        for n in 0..2 {
+            let node = iter.next(0).unwrap();
+            assert_eq!(node.0, id(0, n));
+            iter.answered(node, Some(address), Vec::new());
+        }
+        assert_eq!(iter.next(0).unwrap().0, id(0, next), "they answered from {address:x}");
+    }
+}
+
+fn signed_with_address(ip: i32) -> Arc<NodeObject> {
+    let addrs = vec![Address::Adnl_Address_Udp(Udp { ip, port: 1 })].into();
+    let mut object = Node { id: (&key(1)).try_into().unwrap(), ..Default::default() };
+    object.addr_list.addrs = addrs;
+    Arc::new(NodeObject { object, counter: Arc::new(AtomicU64::new(0)).into() })
 }

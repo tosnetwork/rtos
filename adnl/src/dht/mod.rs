@@ -543,7 +543,8 @@ impl DhtNode {
         if &id != dst {
             fail!("DHT node {dst} answered with the address of {id}")
         }
-        self.network.nodes.add(id, node, self.adnl.elapsed_sec());
+        let address = self.proven_address(&id);
+        self.network.nodes.add(id, node, address, self.adnl.elapsed_sec());
         Ok(true)
     }
 
@@ -704,7 +705,7 @@ impl DhtNode {
             match self.check_node(&node) {
                 Ok((id, node)) => {
                     let now = self.adnl.elapsed_sec();
-                    self.network.nodes.add(id.clone(), node.clone(), now);
+                    self.network.nodes.add(id.clone(), node.clone(), None, now);
                     ret.push((id, node));
                 }
                 Err(e) => log::warn!(target: TARGET, "Bad node in a DHT answer: {e}"),
@@ -736,7 +737,7 @@ impl DhtNode {
                 return Ok(());
             }
             let (id, node) = self.check_node(peer)?;
-            network.nodes.add(id, node, self.adnl.elapsed_sec());
+            network.nodes.add(id, node, self.proven_address(sender), self.adnl.elapsed_sec());
             Ok(())
         };
         if let Err(e) = add() {
@@ -829,12 +830,13 @@ impl DhtNode {
             }
             let Some((node, answer)) = answers.recv().await else { break };
             running -= 1;
+            let address = self.proven_address(&node.0);
             match answer {
                 Ok(Some(ValueAnswer::Found(key, object))) => {
-                    iter.answered(node, Vec::new());
+                    iter.answered(node, address, Vec::new());
                     ret.push((key, object));
                 }
-                Ok(Some(ValueAnswer::NotFound(named))) => iter.answered(node, named),
+                Ok(Some(ValueAnswer::NotFound(named))) => iter.answered(node, address, named),
                 Ok(None) => (),
                 Err(e) => log::warn!(target: TARGET, "ERROR: {}", e),
             }
@@ -885,8 +887,9 @@ impl DhtNode {
                 }
                 else => break,
             };
+            let address = self.proven_address(&node.0);
             match answer {
-                Ok(Some(named)) => iter.answered(node, named),
+                Ok(Some(named)) => iter.answered(node, address, named),
                 Ok(None) => (),
                 Err(e) => log::warn!(target: TARGET, "FindNode error: {e}"),
             }
@@ -1116,7 +1119,8 @@ impl DhtNode {
         let peers = AdnlPeers::with_keys(network.node_key.id().clone(), dst.clone());
         let result = self.adnl.query_with_prefix(prefix, query, &peers, None).await?;
         if result.is_some() {
-            network.nodes.answered(dst, self.adnl.elapsed_sec());
+            let address = self.proven_address(dst);
+            network.nodes.answered(dst, address);
         }
         Ok(result)
     }
@@ -1183,6 +1187,12 @@ impl DhtNode {
             fail!("No DHT node confirmed that it stored the value")
         }
         Ok(false)
+    }
+
+    /// The IP address of a node if it has proven it
+    fn proven_address(&self, node: &Arc<KeyId>) -> Option<u32> {
+        let peers = AdnlPeers::with_keys(self.network.node_key.id().clone(), node.clone());
+        self.adnl.proven_ip_address(&peers).ok().flatten()
     }
 
     /// Who stores a value here. If the address is not proven, the sender is asked for a proof, so
