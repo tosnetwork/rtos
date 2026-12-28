@@ -1,7 +1,7 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! Bad values are neither stored nor believed when another node answers with them.
 use super::{
-    querying_peer_tests::{dht_at, dht_at_ip, key},
+    querying_peer_tests::{dht_at, dht_at_ip, key, signed_node},
     values::Sender,
     *,
 };
@@ -937,6 +937,66 @@ fn a_value_moves_only_to_a_sender_that_has_less_even_with_it() {
         put(&store, new, 0, 600).unwrap();
         assert_eq!(store.sender_of(&ids[0]), Some(expected), "{count} values against 2");
     }
+}
+
+/// More nodes than are asked at a time do not answer, and all are nearer to the value than the one
+/// that has it. A query fails after 5 s only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_does_not_answer_delays_a_lookup_for_a_second() {
+    let node = dht_at(4302, 211).await;
+    let honest = dht_at(4303, 212).await;
+    let not_there = dht_at(4304, 213).await;
+    let dead: Vec<_> = (214..222).map(key).collect();
+    for key in &dead {
+        node.add_peer(&signed_node(&not_there, key)).unwrap().unwrap();
+    }
+    node.add_peer(&honest.get_signed_node().unwrap()).unwrap().unwrap();
+    let value_id = |owner: &Arc<dyn KeyOption>| {
+        hash(DhtNode::dht_key_from_key_id(owner.id(), "address")).unwrap()
+    };
+    let owner = (0..200)
+        .map(key)
+        .find(|owner| {
+            let value = value_id(owner);
+            let last = table::distance(honest.key().id().data(), &value);
+            dead.iter().all(|key| table::distance(key.id().data(), &value) < last)
+        })
+        .unwrap();
+    let store = Store { value: address_value(&owner, 9) };
+    honest.process_store(&honest.network, store, Sender::Unproven).unwrap();
+    for dht in [&node, &honest] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    let mut context =
+        AddressSearchContext::with_params(owner.id(), DhtSearchPolicy::FullSearch(5)).unwrap();
+    let start = std::time::Instant::now();
+    let found = node.find_address(&mut context).await.unwrap();
+    let time = start.elapsed();
+    for dht in [&node, &honest] {
+        dht.adnl.stop().await;
+    }
+    assert!(found.is_some());
+    assert!(time < std::time::Duration::from_secs(4), "{time:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lookup_ends_before_all_dead_nodes_are_asked() {
+    let node = dht_at(4305, 223).await;
+    let not_there = dht_at(4306, 224).await;
+    for seed in 225..240 {
+        node.add_peer(&signed_node(&not_there, &key(seed))).unwrap().unwrap();
+    }
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    // One after the other, each for a second
+    let mut context =
+        AddressSearchContext::with_params(key(240).id(), DhtSearchPolicy::FullSearch(1)).unwrap();
+    let start = std::time::Instant::now();
+    let found = node.find_address(&mut context).await.unwrap();
+    let time = start.elapsed();
+    node.adnl.stop().await;
+    assert!(found.is_none());
+    // Those who look for an address wait for 10 s.
+    assert!(time < std::time::Duration::from_secs(10), "{time:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

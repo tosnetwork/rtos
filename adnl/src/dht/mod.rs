@@ -66,7 +66,7 @@ use std::{
 mod lookup;
 mod table;
 mod values;
-use lookup::DhtIterator;
+use lookup::{DhtIterator, Running, MAX_LOOKUP_TIME};
 use table::{NodeTable, NodeWithId};
 use values::Sender;
 
@@ -810,12 +810,13 @@ impl DhtNode {
         };
         let enough = if all { limit } else { 1 };
         let mut ret = Vec::new();
-        let mut running = 0;
+        let mut running = Running::default();
+        let end = tokio::time::Instant::now() + MAX_LOOKUP_TIME;
         let (sender, mut answers) = tokio::sync::mpsc::unbounded_channel();
         while ret.len() < enough {
-            while running < limit && to_ask > 0 {
-                let Some(node) = iter.next(running) else { break };
-                running += 1;
+            while running.count_fast() < limit && to_ask > 0 {
+                let Some(node) = iter.next(running.count()) else { break };
+                running.add(&node.0);
                 to_ask -= 1;
                 let dht = self.clone();
                 let (key_id, query, sender) = (key_id.clone(), query.clone(), sender.clone());
@@ -825,11 +826,15 @@ impl DhtNode {
                     sender.send((node, answer)).ok();
                 });
             }
-            if running == 0 {
+            if running.count() == 0 {
                 break;
             }
-            let Some((node, answer)) = answers.recv().await else { break };
-            running -= 1;
+            let (node, answer) = tokio::select! {
+                Some(answer) = answers.recv() => answer,
+                _ = running.next_slow() => continue,
+                _ = tokio::time::sleep_until(end) => break,
+            };
+            running.remove(&node.0);
             let address = self.proven_address(&node.0);
             match answer {
                 Ok(Some(ValueAnswer::Found(key, object))) => {
@@ -857,16 +862,24 @@ impl DhtNode {
         FindNode { key: UInt256::with_array(*key), k }.into_tl_object().into()
     }
 
-    /// Send a value to the nodes nearest to its key. Tells whether any of them took it.
+    /// Send a value to the nodes nearest to its key. Tells whether any of them took it. After the
+    /// time for a lookup it goes to those that were found by then.
     async fn store_on_nearest_nodes(&self, key_id: &Arc<DhtKeyId>, value: &TaggedTlObject) -> bool {
         let mut iter = self.new_lookup(key_id.clone());
         let query = &Self::find_node_query(key_id);
         let (mut lookups, mut stores) = (FuturesUnordered::new(), FuturesUnordered::new());
         let mut chosen = HashSet::new();
         let mut is_stored = false;
+        let mut running = Running::default();
+        let end = tokio::time::Instant::now() + MAX_LOOKUP_TIME;
         loop {
-            while lookups.len() < Self::MAX_TASKS as usize {
-                let Some(node) = iter.next(lookups.len()) else {
+            let is_late = tokio::time::Instant::now() >= end;
+            if is_late {
+                lookups.clear();
+            }
+            while is_late || running.count_fast() < Self::MAX_TASKS as usize {
+                let next = if is_late { None } else { iter.next(running.count()) };
+                let Some(node) = next else {
                     // The others may be dead, so the value does not wait for their answers.
                     for node in iter.nearest().filter(|(id, _)| chosen.insert(id.clone())) {
                         let node = node.clone();
@@ -874,6 +887,7 @@ impl DhtNode {
                     }
                     break;
                 };
+                running.add(&node.0);
                 lookups.push(async move {
                     let named = self.nodes_near(&node, query).await;
                     (node, named)
@@ -885,8 +899,11 @@ impl DhtNode {
                     is_stored |= stored;
                     continue;
                 }
+                _ = running.next_slow(), if !lookups.is_empty() => continue,
+                _ = tokio::time::sleep_until(end), if !lookups.is_empty() => continue,
                 else => break,
             };
+            running.remove(&node.0);
             let address = self.proven_address(&node.0);
             match answer {
                 Ok(Some(named)) => iter.answered(node, address, named),

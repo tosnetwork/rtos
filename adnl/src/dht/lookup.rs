@@ -13,12 +13,19 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::{self, Display, Formatter},
     sync::Arc,
+    time::Duration,
 };
+use tokio::time::Instant;
 
 /// The nearest nodes that a lookup looks for
 const NEAREST_NODES: usize = 10;
 /// Nodes that one lookup asks at most, so that others cannot keep it busy without end
 const MAX_ASKED_NODES: usize = 50;
+
+/// Time after which a query that has no answer yet does not keep others from being asked
+const SLOW_ANSWER: Duration = Duration::from_secs(1);
+/// Time for one lookup at most. Those who wait for an address give up after 10 s.
+pub(super) const MAX_LOOKUP_TIME: Duration = Duration::from_secs(8);
 
 /// Who named a node: this node itself or the address of another one
 type Source = Option<Option<u32>>;
@@ -166,6 +173,37 @@ impl DhtIterator {
             if rank < waiting.rank {
                 (waiting.rank, waiting.source) = (rank, source);
             }
+        }
+    }
+}
+
+/// The nodes that are being asked, and since when
+#[derive(Default)]
+pub(super) struct Running(Vec<(Arc<KeyId>, Instant)>);
+
+impl Running {
+    pub(super) fn add(&mut self, node: &Arc<KeyId>) {
+        self.0.push((node.clone(), Instant::now()))
+    }
+
+    pub(super) fn remove(&mut self, node: &Arc<KeyId>) {
+        self.0.retain(|(running, _)| running != node)
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Those that may still answer soon
+    pub(super) fn count_fast(&self) -> usize {
+        self.0.iter().filter(|(_, start)| start.elapsed() < SLOW_ANSWER).count()
+    }
+
+    /// Wait until one more of them is slow.
+    pub(super) async fn next_slow(&self) {
+        match self.0.iter().find(|(_, start)| start.elapsed() < SLOW_ANSWER) {
+            Some((_, start)) => tokio::time::sleep_until(*start + SLOW_ANSWER).await,
+            None => std::future::pending().await,
         }
     }
 }

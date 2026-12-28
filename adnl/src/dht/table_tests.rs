@@ -5,7 +5,7 @@ use crate::{
     adnl::common::{hash, AdnlPeers, QueryResult, Subscriber},
     dht::{
         lookup::DhtIterator,
-        querying_peer_tests::{ask, dht_at, key, signed_node},
+        querying_peer_tests::{ask, dht_at, dht_at_ip, key, signed_node},
         values::Sender,
         AddressSearchContext, DhtSearchPolicy, NodeObject,
     },
@@ -826,4 +826,61 @@ fn signed_with_address(ip: i32) -> Arc<NodeObject> {
     let mut object = Node { id: (&key(1)).try_into().unwrap(), ..Default::default() };
     object.addr_list.addrs = addrs;
     Arc::new(NodeObject { object, counter: Arc::new(AtomicU64::new(0)).into() })
+}
+
+/// Answers with nodes that do not exist and are nearest to the key, new ones each time.
+struct NamesDeadNodes(AtomicU64);
+
+#[async_trait::async_trait]
+impl Subscriber for NamesDeadNodes {
+    async fn try_consume_query(&self, object: TLObject, _: &AdnlPeers) -> Result<QueryResult> {
+        let named = (0..10).map(|_| {
+            let mut secret = [0xDD; 32];
+            let n = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            secret[..8].copy_from_slice(&n.to_le_bytes());
+            let key = Ed25519KeyOption::<ZeroizingBytes>::from_private_key(&secret).unwrap();
+            let key: Arc<dyn KeyOption> = key;
+            let mut object = Node { id: (&key).try_into().unwrap(), ..Default::default() };
+            let udp = Udp { ip: 0x7f000063, port: 9 };
+            object.addr_list.addrs = vec![Address::Adnl_Address_Udp(udp)].into();
+            object.sign(&key).unwrap()
+        });
+        match object.downcast::<FindNode>() {
+            Ok(_) => QueryResult::consume(
+                NamedNodes { nodes: named.collect::<Vec<_>>().into() },
+                #[cfg(feature = "telemetry")]
+                None,
+            ),
+            Err(object) => Ok(QueryResult::Rejected(object)),
+        }
+    }
+}
+
+/// Those who look for an address wait for 10 s, and a store is tried again only after it has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dead_nodes_that_others_name_do_not_delay_a_store_for_long() {
+    let node = dht_at(4297, 197).await;
+    let honest = dht_at_ip("127.0.0.2:4298", 198).await;
+    let mut liars = Vec::new();
+    for n in 0..4 {
+        let liar = dht_at_ip(&format!("127.0.0.{}:4299", 3 + n), 199 + n).await;
+        let names = Arc::new(NamesDeadNodes(AtomicU64::new(1000 * u64::from(n))));
+        liar.adnl.start_over_udp(vec![names]).await.unwrap();
+        node.add_peer(&liar.get_signed_node().unwrap()).unwrap().unwrap();
+        liars.push(liar);
+    }
+    node.add_peer(&honest.get_signed_node().unwrap()).unwrap().unwrap();
+    for dht in [&node, &honest] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    let start = Instant::now();
+    let stored = node.store_ip_address(node.key()).await;
+    let time = start.elapsed();
+    let value = DhtNode::dht_key_from_key_id(node.key().id(), "address");
+    let is_kept = honest.network.search_dht_key(&hash(value).unwrap()).is_some();
+    for dht in liars.iter().chain([&node, &honest]) {
+        dht.adnl.stop().await;
+    }
+    assert!(stored.is_ok() && is_kept);
+    assert!(time < Duration::from_secs(16), "{time:?}");
 }
