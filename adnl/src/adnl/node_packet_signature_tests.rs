@@ -206,7 +206,8 @@ impl Talk {
     /// peer was seen last, so that any packet counted as one of the peer changes it.
     const NOT_SEEN: u32 = u32::MAX;
 
-    async fn node(seed: u8) -> StartedNode {
+    /// A node, and a socket that keeps its port until the node is started.
+    async fn node(seed: u8) -> (StartedNode, UdpSocket) {
         let reservation = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = reservation.local_addr().unwrap().port();
         let (_, config) = AdnlNodeConfig::from_ip_address_and_private_keys(
@@ -219,13 +220,16 @@ impl Talk {
             #[cfg(feature = "dump")]
             None,
         );
-        StartedNode(node.await.unwrap())
+        (StartedNode(node.await.unwrap()), reservation)
     }
 
     async fn new() -> Self {
-        let (server, client) = (Self::node(74).await, Self::node(75).await);
+        let ((server, server_port), (client, client_port)) =
+            (Self::node(74).await, Self::node(75).await);
         let (tx, witnessed) = mpsc::unbounded_channel();
+        drop(server_port);
         server.0.start_over_udp(vec![Arc::new(Witness(tx))]).await.unwrap();
+        drop(client_port);
         client.0.start_over_udp(Vec::new()).await.unwrap();
         let (local, remote) = (client.0.key_by_tag(0).unwrap(), server.0.key_by_tag(0).unwrap());
         client.0.add_peer(local.id(), server.0.ip_address_adnl(), None, &remote).unwrap().unwrap();
