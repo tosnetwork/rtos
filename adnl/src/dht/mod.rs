@@ -337,7 +337,7 @@ impl DhtNode {
         ctx_search: &mut AddressSearchContext,
     ) -> Result<Option<(IpAddress, Option<IpAddress>, Arc<dyn KeyOption>)>> {
         let mut addr_list = self
-            .find_value(
+            .find_value_or_own(
                 &ctx_search.key_id,
                 |object| object.is::<AddressListBoxed>(),
                 &ctx_search.policy,
@@ -384,7 +384,7 @@ impl DhtNode {
         loop {
             if ctx_search.resolve.search.is_empty() {
                 let mut nodes_lists = self
-                    .find_value(
+                    .find_value_or_own(
                         &ctx_search.key_id,
                         |object| object.is::<OverlayNodesV1Boxed>(),
                         &ctx_search.resolve.policy,
@@ -849,6 +849,29 @@ impl DhtNode {
         log::debug!(target: TARGET, "FindValue, {} found, {iter}", ret.len());
         if iter.is_finished() {
             iter_opt.take();
+        }
+        Ok(ret)
+    }
+
+    /// Find a value. If no other node has it, the one that is stored here is used. That may be the
+    /// only one, since a node that starts first gets the values of the others but has nobody to ask.
+    /// Others come first, because a value here may be older than theirs.
+    async fn find_value_or_own(
+        self: &Arc<Self>,
+        key_id: &Arc<DhtKeyId>,
+        check: impl Fn(&TLObject) -> bool + Copy + Send + 'static,
+        policy: &DhtSearchPolicy,
+        all: bool,
+        iter_opt: &mut Option<DhtIterator>,
+    ) -> Result<Vec<(DhtKeyDescription, TLObject)>> {
+        let mut ret = self.find_value(key_id, check, policy, all, iter_opt).await?;
+        if ret.is_empty() && iter_opt.is_none() {
+            if let Some(value) = self.network.search_dht_key(key_id) {
+                let object = deserialize_boxed(&value.value)?;
+                if check(&object) {
+                    ret.push((value.key, object));
+                }
+            }
         }
         Ok(ret)
     }

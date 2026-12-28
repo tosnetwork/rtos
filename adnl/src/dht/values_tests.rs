@@ -1023,3 +1023,55 @@ async fn a_value_that_no_node_took_is_reported() {
     assert!(nobody_known.is_err() && not_confirmed.is_err() && other_found.is_err());
     assert!(confirmed.is_ok(), "{confirmed:?}");
 }
+
+/// The node that starts first holds the values of the others, but no other node has them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_value_that_only_this_node_has_is_found() {
+    let node = dht_at(4300, 100).await;
+    let (other, truth) = serve(4301, 101).await;
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    let owner = key(102);
+    let find = |policy: DhtSearchPolicy| {
+        let (node, id) = (node.clone(), owner.id().clone());
+        async move {
+            let mut context = AddressSearchContext::with_params(&id, policy).unwrap();
+            loop {
+                let found = node.find_address(&mut context).await.unwrap();
+                if found.is_some() || !context.can_iterate() {
+                    return found.map(|(address, _, _)| address.port());
+                }
+            }
+        }
+    };
+    let nobody = find(DhtSearchPolicy::FullSearch(5)).await;
+    let own = address_value(&owner, 10);
+    let give = |value: DhtValue| {
+        node.process_store(&node.network, Store { value }, Sender::Unproven).unwrap();
+    };
+    give(own.clone());
+    let mut found = Vec::new();
+    for policy in [DhtSearchPolicy::FullSearch(5), DhtSearchPolicy::FastSearch(1)] {
+        found.push(find(policy).await);
+    }
+    // One that another node has comes first.
+    *truth.0.lock().unwrap() = Some(address_value(&owner, 11));
+    node.add_peer(&other.get_signed_node().unwrap()).unwrap().unwrap();
+    let elsewhere = find(DhtSearchPolicy::FullSearch(5)).await;
+
+    // The same for the nodes of an overlay
+    let (_, overlay_id) = overlay(7);
+    let now = Version::get();
+    *truth.0.lock().unwrap() = None;
+    give(overlay_value(7, vec![overlay_node(&overlay_id, 102, now)]));
+    let mut context =
+        OverlayNodesSearchContext::with_params(&overlay_id, DhtSearchPolicy::FullSearch(5))
+            .unwrap();
+    let nodes = node.find_overlay_nodes(&mut context).await.unwrap();
+    for dht in [&node, &other] {
+        dht.adnl.stop().await;
+    }
+    assert_eq!(nobody, None);
+    assert_eq!(found, [Some(10), Some(10)]);
+    assert_eq!(elsewhere, Some(11));
+    assert_eq!(nodes.len(), 1);
+}
