@@ -29,6 +29,7 @@ pub(crate) struct BroadcastFaults(
     Mutex<Option<RepairLoss>>,
     Mutex<Option<RepairCapture>>,
     Mutex<Option<([u8; 32], Arc<Mutex<Vec<Vec<u8>>>>)>>,
+    Mutex<Option<Vec<Vec<u8>>>>,
 );
 
 struct RepairCapture {
@@ -50,6 +51,27 @@ pub(crate) struct RepairReceipts {
 }
 
 impl BroadcastFaults {
+    /// From now on the overlay answers every custom message with an error.
+    pub fn refuse_custom_messages(&self) {
+        *self.4.lock().unwrap() = Some(vec![]);
+    }
+
+    /// The messages the overlay was asked about and refused.
+    pub fn refused_custom_messages(&self) -> Vec<Vec<u8>> {
+        self.4.lock().unwrap().clone().unwrap_or_default()
+    }
+
+    fn refuse(&self, bytes: &[u8]) -> bool {
+        match self.4.lock().unwrap().as_mut() {
+            Some(refused) => {
+                assert!(refused.len() < 1024, "refusal fixture exceeded its observation budget");
+                refused.push(bytes.to_vec());
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn capture_candidate_replies(&self, peer: [u8; 32]) -> Arc<Mutex<Vec<Vec<u8>>>> {
         let replies = Arc::new(Mutex::new(Vec::new()));
         *self.3.lock().unwrap() = Some((peer, replies.clone()));
@@ -209,6 +231,9 @@ pub(crate) struct ObservedOverlay {
 #[async_trait::async_trait]
 impl Subscriber for ObservedOverlay {
     async fn try_consume_custom(&self, bytes: &[u8], peers: &AdnlPeers) -> Result<bool> {
+        if self.faults.refuse(bytes) {
+            rtos_block::fail!("overlay refuses every custom message");
+        }
         let selected = self.faults.classify(bytes, peers);
         if selected.as_ref().is_some_and(|receipt| receipt.dropped) {
             self.faults.record(selected.unwrap());
