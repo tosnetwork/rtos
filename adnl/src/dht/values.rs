@@ -18,6 +18,8 @@ const MAX_KEY_INDEX: i32 = 15;
 const MAX_STORED_SIZE: usize = 2048;
 /// Seconds that a value from others may live at most: an hour and some difference of the clocks
 const MAX_LIFETIME: i32 = 3600 + 60;
+/// Addresses that are remembered for a value at most
+const MAX_ADDRESSES: usize = 4;
 /// Seconds after it was signed that the record of an overlay node is used
 const MAX_NODE_AGE: i32 = 600;
 /// Seconds that a clock elsewhere may be ahead of ours
@@ -33,13 +35,15 @@ pub(super) enum Sender {
 }
 
 /// Values by key, and in the order in which they expire. When there are too many, the sender with
-/// the most values loses the one that expires first. The values that this node stored itself stay.
+/// the most values loses one: of those that the fewest proven addresses have stored, the one that
+/// expires first. So a sender that takes over a value of others and then stores too many loses its
+/// own ones first. The values that this node stored itself stay.
 pub(super) struct ValueStore(Mutex<Values>);
 
 struct Values {
     by_key: HashMap<DhtKeyId, StoredValue>,
     by_end: BTreeSet<(i32, DhtKeyId)>,
-    by_sender: HashMap<Sender, BTreeSet<(i32, DhtKeyId)>>,
+    by_sender: HashMap<Sender, BTreeSet<Place>>,
     /// How many values the senders have, without our own ones
     counts: BTreeSet<(usize, Sender)>,
     limit: usize,
@@ -48,6 +52,18 @@ struct Values {
 struct StoredValue {
     value: ValueObject,
     sender: Sender,
+    /// Some of the proven addresses that have stored it
+    addresses: Vec<u32>,
+}
+
+/// Where a value is among those of its sender: how many addresses have stored it, and when it
+/// expires
+type Place = (usize, i32, DhtKeyId);
+
+impl StoredValue {
+    fn place(&self, key: &DhtKeyId) -> Place {
+        (self.addresses.len(), self.value.object.ttl, *key)
+    }
 }
 
 impl ValueStore {
@@ -82,16 +98,25 @@ impl ValueStore {
         let old = values.by_key.get(&key);
         let new = change(old.map(|old| &old.value.object))?;
         let old_sender = old.map(|old| old.sender);
+        let mut addresses = old.map_or_else(Vec::new, |old| old.addresses.clone());
+        let is_new_address = match sender {
+            Sender::Address(ip) if addresses.len() < MAX_ADDRESSES && !addresses.contains(&ip) => {
+                addresses.push(ip);
+                true
+            }
+            _ => false,
+        };
         let sender = old_sender.map_or(sender, |old| values.sender_to_charge(old, sender));
         let changed = new.is_some();
-        if changed || old_sender.is_some_and(|old| old != sender) {
+        let moved = old_sender.is_some_and(|old| old != sender);
+        if changed || moved || is_new_address {
             let old = values.remove(&key);
             let value = match new {
                 Some(object) => Some(ValueObject { object, counter: counter.clone().into() }),
                 None => old.map(|old| old.value),
             };
             if let Some(value) = value {
-                values.insert(key, StoredValue { value, sender });
+                values.insert(key, StoredValue { value, sender, addresses });
             }
         }
         values.remove_excess(sender);
@@ -135,7 +160,8 @@ impl Values {
 
     fn insert(&mut self, key: DhtKeyId, stored: StoredValue) {
         let (end, sender) = (stored.value.object.ttl, stored.sender);
-        self.change_sender(sender, |values| values.insert((end, key)));
+        let place = stored.place(&key);
+        self.change_sender(sender, |values| values.insert(place));
         self.by_end.insert((end, key));
         self.by_key.insert(key, stored);
     }
@@ -144,15 +170,11 @@ impl Values {
         let stored = self.by_key.remove(key)?;
         let end = stored.value.object.ttl;
         self.by_end.remove(&(end, *key));
-        self.change_sender(stored.sender, |values| values.remove(&(end, *key)));
+        self.change_sender(stored.sender, |values| values.remove(&stored.place(key)));
         Some(stored)
     }
 
-    fn change_sender(
-        &mut self,
-        sender: Sender,
-        change: impl FnOnce(&mut BTreeSet<(i32, DhtKeyId)>) -> bool,
-    ) {
+    fn change_sender(&mut self, sender: Sender, change: impl FnOnce(&mut BTreeSet<Place>) -> bool) {
         let values = self.by_sender.entry(sender).or_default();
         let before = values.len();
         change(values);
@@ -182,7 +204,7 @@ impl Values {
                 largest = sender
             }
             let first = self.by_sender.get(&largest).and_then(|values| values.first().copied());
-            let Some((_, key)) = first else { break };
+            let Some((.., key)) = first else { break };
             self.remove(&key);
         }
     }

@@ -939,6 +939,59 @@ fn a_value_moves_only_to_a_sender_that_has_less_even_with_it() {
     }
 }
 
+/// A sender with few values can take over the list of an overlay. If it stores too many then, its
+/// own values go before those that more addresses have stored.
+#[test]
+fn values_from_several_addresses_go_last() {
+    // How many addresses store the shared value and those of the flood, and whether it stays. The
+    // sender that takes it over counts for it too.
+    let cases = [(1, 1, true), (1, 2, false), (2, 2, true), (4, 3, true), (4, 4, false)];
+    for (shared_by, flood_by, stays) in cases {
+        let store = values::ValueStore::with_limit(60);
+        let address = |n: u32| Sender::Address(n);
+        // Those that share a value have others too.
+        for n in 0..shared_by {
+            for seed in 0..3 {
+                put(&store, address(n), 200 + 3 * n as u8 + seed, 600).unwrap();
+            }
+        }
+        let shared = put(&store, address(0), 1, 300).unwrap();
+        for n in 1..shared_by {
+            put(&store, address(n), 1, 300).unwrap();
+        }
+        let greedy = address(100);
+        put(&store, greedy, 1, 300).unwrap();
+        let taken = store.sender_of(&shared);
+        for seed in 20..120 {
+            for n in 0..flood_by {
+                let _ = put(&store, address(100 + n), seed, 900);
+            }
+        }
+        // Another sender needs some room, which those with the most values have to make.
+        for seed in 130..140 {
+            put(&store, address(50), seed, 600).unwrap();
+        }
+        assert_eq!(taken, Some(greedy));
+        let case = format!("shared by {shared_by}, flood by {flood_by}");
+        assert_eq!(store.sender_of(&shared).is_some(), stays, "{case}");
+    }
+}
+
+/// Senders that are not proven, and the same address once more, make no value last.
+#[test]
+fn only_other_proven_addresses_make_a_value_last() {
+    let (one, two) = (Sender::Address(1), Sender::Address(2));
+    for (again, stays) in [(one, false), (Sender::Unproven, false), (two, true)] {
+        let store = values::ValueStore::with_limit(3);
+        let first = put(&store, one, 1, 300).unwrap();
+        assert_eq!(put(&store, again, 1, 300).unwrap(), first);
+        for seed in 2..5 {
+            put(&store, one, seed, 600).unwrap();
+        }
+        assert_eq!(store.sender_of(&first).is_some(), stays, "{again:?} stores it again");
+    }
+}
+
 /// More nodes than are asked at a time do not answer, and all are nearer to the value than the one
 /// that has it. A query fails after 5 s only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
