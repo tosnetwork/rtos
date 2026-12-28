@@ -252,25 +252,28 @@ impl AdnlHandshake {
         }
         for key in keys.iter() {
             if key.val().id().data().eq(&buf[0..32]) {
-                let mut range = if let Some(len) = len { 96..96 + len } else { 96..buf.len() };
+                let range = if let Some(len) = len { 96..96 + len } else { 96..buf.len() };
                 if accept_versioning && (buf.len() >= 100) {
                     if let Some(version) = AdnlCryptoUtils::decode_version(
                         &buf[64..68].try_into()?,
                         &buf[..64],
                         &buf[68..100],
                     ) {
-                        range.start += 4;
-                        let mut tmp = Vec::with_capacity(buf.len() - range.end + range.start);
-                        tmp.extend_from_slice(&buf[range.start..range.end]);
+                        // A packet without a version may look as if it had one. A failed try
+                        // must change nothing.
+                        let versioned = range.start + 4..range.end;
+                        let tmp = buf[versioned.clone()].to_vec();
                         let version = Some(version);
                         let shared_secret = key.val().shared_secret(buf[32..64].try_into()?)?;
                         let guard = shared_secret.lock()?;
                         let shared_secret_data: &[u8] = &guard;
-                        if process(buf, shared_secret_data.try_into()?, &range, &version).is_ok() {
+                        if process(buf, shared_secret_data.try_into()?, &versioned, &version)
+                            .is_ok()
+                        {
                             return Ok((Some(key.key().clone()), version));
                         }
                         drop(guard);
-                        buf[range.start..range.end].copy_from_slice(&tmp);
+                        buf[versioned].copy_from_slice(&tmp);
                     }
                 }
 
@@ -767,6 +770,10 @@ impl AtomicPair {
 #[cfg(test)]
 #[path = "atomic_pair_tests.rs"]
 mod atomic_pair_tests;
+
+#[cfg(test)]
+#[path = "handshake_version_tests.rs"]
+mod handshake_version_tests;
 
 #[cfg(test)]
 #[path = "stream_frame_cap_tests.rs"]
