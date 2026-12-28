@@ -6,7 +6,7 @@ name: Benches
 # built from in Cargo. A change of the code that a bench calls is found by the run of the next night.
 on:
   pull_request:
-    branches: ["main", "release/**"]
+    branches: ["main", "release/**", "feat/validator-isolation"]
     paths:
       - "**/benches/**"
       # Files outside of these directories that benches include or read.

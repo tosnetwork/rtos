@@ -2,7 +2,7 @@ name: Conformance
 
 on:
   pull_request:
-    branches: ["main", "release/**"]
+    branches: ["main", "release/**", "feat/validator-isolation"]
     paths-ignore:
       - "**/*.md"
       - "docs/**"
