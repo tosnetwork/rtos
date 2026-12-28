@@ -1,7 +1,7 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! Bad values are neither stored nor believed when another node answers with them.
 use super::{
-    querying_peer_tests::{dht_at, dht_at_ip, key},
+    querying_peer_tests::{dht_at, dht_at_ip, key, signed_node},
     values::Sender,
     *,
 };
@@ -13,7 +13,7 @@ use rtos_api::ton::{
 };
 use std::sync::Mutex;
 
-/// Answers each query for a value with the one that it was given.
+/// Answers each query for a value with the one that it was given, and names no nodes.
 struct Answers(Mutex<Option<DhtValue>>);
 
 #[async_trait::async_trait]
@@ -21,6 +21,16 @@ impl Subscriber for Answers {
     async fn try_consume_query(&self, object: TLObject, _: &AdnlPeers) -> Result<QueryResult> {
         let Some(value) = self.0.lock().unwrap().clone() else {
             return Ok(QueryResult::Rejected(object));
+        };
+        let object = match object.downcast::<FindNode>() {
+            Ok(_) => {
+                return QueryResult::consume(
+                    Nodes::default(),
+                    #[cfg(feature = "telemetry")]
+                    None,
+                )
+            }
+            Err(object) => object,
         };
         match object.downcast::<FindValue>() {
             Ok(_) => QueryResult::consume_boxed(
@@ -515,6 +525,37 @@ async fn a_list_with_old_overlay_nodes_only_does_not_end_a_search() {
     assert_eq!(served, Some(mixed));
 }
 
+/// Some nodes answer with a value that cannot be used, such as a list of old overlay nodes. They
+/// may still know the nodes that have a good one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bad_value_does_not_end_a_search() {
+    let (node, next) = (dht_at(4286, 186).await, dht_at(4287, 187).await);
+    let client = dht_at(4288, 188).await;
+    let good = address_value(&key(189), 10);
+    let mut bad = good.clone();
+    bad.value = address_value(&key(189), 11).value;
+    node.adnl.start_over_udp(vec![Arc::new(Holds(vec![bad])), node.clone()]).await.unwrap();
+    for dht in [&next, &client] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    let ready = node.ping(&node.add_peer(&next.get_signed_node().unwrap()).unwrap().unwrap()).await;
+    let to_next = client.add_peer(&next.get_signed_node().unwrap()).unwrap().unwrap();
+    let stored = store(&client, &to_next, vec![good]).await;
+    // The other client knows only the node with the bad value.
+    let other = dht_at(4289, 190).await;
+    other.adnl.start_over_udp(vec![other.clone()]).await.unwrap();
+    other.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+    let mut context =
+        AddressSearchContext::with_params(key(189).id(), DhtSearchPolicy::FastSearch(5)).unwrap();
+    let found = other.find_address(&mut context).await;
+    for dht in [&node, &next, &client, &other] {
+        dht.adnl.stop().await;
+    }
+    assert!(ready.unwrap() && stored.into_iter().all(|stored| stored.unwrap()));
+    let (address, _, _) = found.unwrap().unwrap();
+    assert_eq!(address.port(), 10);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_names_a_limited_number_of_nodes() {
     let node = dht_at(4214, 214).await;
@@ -528,6 +569,7 @@ async fn an_answer_names_a_limited_number_of_nodes() {
         other.id = (&key).try_into().unwrap();
         other.signature = Default::default();
         node.add_peer(&other.sign(&key).unwrap()).unwrap().unwrap();
+        node.network.nodes.answered(key.id(), Some(u32::from(seed)));
     }
     let to = client.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
     let peers = AdnlPeers::with_keys(client.key().id().clone(), to);
@@ -567,6 +609,11 @@ async fn values_from_others_are_limited_in_time_and_size() {
     }
     let to = client.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
     let ready = client.ping(&to).await;
+    // The node pings the client too. If the first packets of that arrive while a message of several
+    // parts is being sent, ADNL gives up on the message.
+    while node.network.nodes.nearest(client.key().id().data(), 1).is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let lives = |seed: u8, seconds: i32| {
         let mut value = address_value(&key(seed), 9);
         value.ttl = Version::get() + seconds;
@@ -711,12 +758,102 @@ async fn a_sender_counts_by_an_address_only_if_it_is_proven() {
         node.adnl.add_peer(peers.local(), &address, None, &other.key()).unwrap();
         moved.push(node.sender(&peers).unwrap());
     }
+    // It really is at the last one and answers there. Nobody has answered at the other one.
+    let mut again = Vec::new();
+    while again.last() != Some(&proven) && again.len() < 100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        again.push(node.sender(&peers).unwrap());
+    }
     node.adnl.stop().await;
     other.adnl.stop().await;
     assert!(ready.unwrap());
     assert_eq!([unknown, named], [Sender::Unproven; 2]);
     assert_eq!(proven, Sender::Address(0x7f000002));
     assert_eq!(moved, [Sender::Unproven; 2]);
+    assert_eq!(again.pop(), Some(proven));
+    assert!(again.into_iter().all(|sender| sender == Sender::Unproven));
+}
+
+/// Only a real answer proves the new address, and only as long as the peer does not move on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moved_sender_proves_its_new_address() {
+    let node = dht_at(4293, 193).await;
+    let old = dht_at_ip("127.0.0.2:4294", 194).await;
+    let peers = AdnlPeers::with_keys(node.key().id().clone(), old.key().id().clone());
+    let move_to = |ip: &str, later: i32| {
+        let address = IpAddress::from_versioned_string(ip, Some(Version::get() + later)).unwrap();
+        node.adnl.add_peer(peers.local(), &address, None, &old.key()).unwrap();
+    };
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    old.adnl.start_over_udp(vec![old.clone()]).await.unwrap();
+    move_to("127.0.0.2:4294", 0);
+    let mut answers = vec![node.ping(peers.other()).await];
+    let mut senders = vec![node.sender(&peers).unwrap()];
+    old.adnl.stop().await;
+
+    // It starts again elsewhere, with a later start date.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let new = dht_at_ip("127.0.0.3:4294", 194).await;
+    new.adnl.start_over_udp(vec![new.clone()]).await.unwrap();
+    move_to("127.0.0.3:4294", 10);
+    senders.push(node.sender(&peers).unwrap());
+    // It knows nothing of the old channel, and a ping on that is lost.
+    for _ in 0..4 {
+        answers.push(node.ping(peers.other()).await);
+        senders.push(node.sender(&peers).unwrap());
+        if senders.last() != Some(&Sender::Unproven) {
+            break;
+        }
+        let to_node = new.add_peer(&node.get_signed_node().unwrap()).unwrap().unwrap();
+        let _ = new.ping(&to_node).await;
+    }
+    let found = senders.last().copied();
+    move_to("127.0.0.9:4294", 20);
+    let moved_on = node.sender(&peers).unwrap();
+    for dht in [&node, &new] {
+        dht.adnl.stop().await;
+    }
+    assert!(answers.remove(0).unwrap());
+    assert_eq!(senders[..2], [Sender::Address(0x7f000002), Sender::Unproven]);
+    assert_eq!(found, Some(Sender::Address(0x7f000003)), "{answers:?} {senders:?}");
+    assert_eq!(moved_on, Sender::Unproven);
+}
+
+/// The pings may go to somebody who has never sent anything, and somebody may cause many of them.
+/// That must not keep others from proving their address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_sender_without_a_proof_is_asked_once_at_a_time() {
+    let node = dht_at(4295, 195).await;
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    let silent = tokio::net::UdpSocket::bind("127.0.0.9:4296").await.unwrap();
+    let senders = 20;
+    for seed in 0..senders {
+        let address = IpAddress::from_versioned_string("127.0.0.9:4296", Some(1)).unwrap();
+        node.adnl.add_peer(node.key().id(), &address, None, &key(seed)).unwrap();
+        let peers = AdnlPeers::with_keys(node.key().id().clone(), key(seed).id().clone());
+        for _ in 0..3 {
+            assert_eq!(node.sender(&peers).unwrap(), Sender::Unproven);
+        }
+    }
+    let mut sizes = Vec::new();
+    let mut buf = [0; 2048];
+    let wait = std::time::Duration::from_secs(1);
+    while let Ok(size) = tokio::time::timeout(wait, silent.recv(&mut buf)).await {
+        sizes.push(size.unwrap());
+    }
+    let asked = node.asked_for_proof().len();
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    let left = node.asked_for_proof().len();
+
+    // Others wait for answers that never come, as many as are remembered.
+    let (kept, new) = (key(100).id().clone(), key(101).id().clone());
+    node.asked_for_proof().extend((0..DhtNode::MAX_ASKED_FOR_PROOF).map(|_| kept.clone()));
+    node.ask_for_proof(&new);
+    let last = node.asked_for_proof().back().cloned();
+    let after = (node.asked_for_proof().len(), last);
+    node.adnl.stop().await;
+    assert_eq!((sizes.len(), asked, left), (senders as usize, senders as usize, 0));
+    assert_eq!(after, (DhtNode::MAX_ASKED_FOR_PROOF, Some(new)));
 }
 
 #[test]
@@ -802,6 +939,119 @@ fn a_value_moves_only_to_a_sender_that_has_less_even_with_it() {
     }
 }
 
+/// A sender with few values can take over the list of an overlay. If it stores too many then, its
+/// own values go before those that more addresses have stored.
+#[test]
+fn values_from_several_addresses_go_last() {
+    // How many addresses store the shared value and those of the flood, and whether it stays. The
+    // sender that takes it over counts for it too.
+    let cases = [(1, 1, true), (1, 2, false), (2, 2, true), (4, 3, true), (4, 4, false)];
+    for (shared_by, flood_by, stays) in cases {
+        let store = values::ValueStore::with_limit(60);
+        let address = |n: u32| Sender::Address(n);
+        // Those that share a value have others too.
+        for n in 0..shared_by {
+            for seed in 0..3 {
+                put(&store, address(n), 200 + 3 * n as u8 + seed, 600).unwrap();
+            }
+        }
+        let shared = put(&store, address(0), 1, 300).unwrap();
+        for n in 1..shared_by {
+            put(&store, address(n), 1, 300).unwrap();
+        }
+        let greedy = address(100);
+        put(&store, greedy, 1, 300).unwrap();
+        let taken = store.sender_of(&shared);
+        for seed in 20..120 {
+            for n in 0..flood_by {
+                let _ = put(&store, address(100 + n), seed, 900);
+            }
+        }
+        // Another sender needs some room, which those with the most values have to make.
+        for seed in 130..140 {
+            put(&store, address(50), seed, 600).unwrap();
+        }
+        assert_eq!(taken, Some(greedy));
+        let case = format!("shared by {shared_by}, flood by {flood_by}");
+        assert_eq!(store.sender_of(&shared).is_some(), stays, "{case}");
+    }
+}
+
+/// Senders that are not proven, and the same address once more, make no value last.
+#[test]
+fn only_other_proven_addresses_make_a_value_last() {
+    let (one, two) = (Sender::Address(1), Sender::Address(2));
+    for (again, stays) in [(one, false), (Sender::Unproven, false), (two, true)] {
+        let store = values::ValueStore::with_limit(3);
+        let first = put(&store, one, 1, 300).unwrap();
+        assert_eq!(put(&store, again, 1, 300).unwrap(), first);
+        for seed in 2..5 {
+            put(&store, one, seed, 600).unwrap();
+        }
+        assert_eq!(store.sender_of(&first).is_some(), stays, "{again:?} stores it again");
+    }
+}
+
+/// More nodes than are asked at a time do not answer, and all are nearer to the value than the one
+/// that has it. A query fails after 5 s only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_does_not_answer_delays_a_lookup_for_a_second() {
+    let node = dht_at(4302, 211).await;
+    let honest = dht_at(4303, 212).await;
+    let not_there = dht_at(4304, 213).await;
+    let dead: Vec<_> = (214..222).map(key).collect();
+    for key in &dead {
+        node.add_peer(&signed_node(&not_there, key)).unwrap().unwrap();
+    }
+    node.add_peer(&honest.get_signed_node().unwrap()).unwrap().unwrap();
+    let value_id = |owner: &Arc<dyn KeyOption>| {
+        hash(DhtNode::dht_key_from_key_id(owner.id(), "address")).unwrap()
+    };
+    let owner = (0..200)
+        .map(key)
+        .find(|owner| {
+            let value = value_id(owner);
+            let last = table::distance(honest.key().id().data(), &value);
+            dead.iter().all(|key| table::distance(key.id().data(), &value) < last)
+        })
+        .unwrap();
+    let store = Store { value: address_value(&owner, 9) };
+    honest.process_store(&honest.network, store, Sender::Unproven).unwrap();
+    for dht in [&node, &honest] {
+        dht.adnl.start_over_udp(vec![dht.clone()]).await.unwrap();
+    }
+    let mut context =
+        AddressSearchContext::with_params(owner.id(), DhtSearchPolicy::FullSearch(5)).unwrap();
+    let start = std::time::Instant::now();
+    let found = node.find_address(&mut context).await.unwrap();
+    let time = start.elapsed();
+    for dht in [&node, &honest] {
+        dht.adnl.stop().await;
+    }
+    assert!(found.is_some());
+    assert!(time < std::time::Duration::from_secs(4), "{time:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lookup_ends_before_all_dead_nodes_are_asked() {
+    let node = dht_at(4305, 223).await;
+    let not_there = dht_at(4306, 224).await;
+    for seed in 225..240 {
+        node.add_peer(&signed_node(&not_there, &key(seed))).unwrap().unwrap();
+    }
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    // One after the other, each for a second
+    let mut context =
+        AddressSearchContext::with_params(key(240).id(), DhtSearchPolicy::FullSearch(1)).unwrap();
+    let start = std::time::Instant::now();
+    let found = node.find_address(&mut context).await.unwrap();
+    let time = start.elapsed();
+    node.adnl.stop().await;
+    assert!(found.is_none());
+    // Those who look for an address wait for 10 s.
+    assert!(time < std::time::Duration::from_secs(10), "{time:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_value_that_no_node_took_is_reported() {
     let node = dht_at(4275, 175).await;
@@ -825,4 +1075,56 @@ async fn a_value_that_no_node_took_is_reported() {
     }
     assert!(nobody_known.is_err() && not_confirmed.is_err() && other_found.is_err());
     assert!(confirmed.is_ok(), "{confirmed:?}");
+}
+
+/// The node that starts first holds the values of the others, but no other node has them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_value_that_only_this_node_has_is_found() {
+    let node = dht_at(4300, 100).await;
+    let (other, truth) = serve(4301, 101).await;
+    node.adnl.start_over_udp(vec![node.clone()]).await.unwrap();
+    let owner = key(102);
+    let find = |policy: DhtSearchPolicy| {
+        let (node, id) = (node.clone(), owner.id().clone());
+        async move {
+            let mut context = AddressSearchContext::with_params(&id, policy).unwrap();
+            loop {
+                let found = node.find_address(&mut context).await.unwrap();
+                if found.is_some() || !context.can_iterate() {
+                    return found.map(|(address, _, _)| address.port());
+                }
+            }
+        }
+    };
+    let nobody = find(DhtSearchPolicy::FullSearch(5)).await;
+    let own = address_value(&owner, 10);
+    let give = |value: DhtValue| {
+        node.process_store(&node.network, Store { value }, Sender::Unproven).unwrap();
+    };
+    give(own.clone());
+    let mut found = Vec::new();
+    for policy in [DhtSearchPolicy::FullSearch(5), DhtSearchPolicy::FastSearch(1)] {
+        found.push(find(policy).await);
+    }
+    // One that another node has comes first.
+    *truth.0.lock().unwrap() = Some(address_value(&owner, 11));
+    node.add_peer(&other.get_signed_node().unwrap()).unwrap().unwrap();
+    let elsewhere = find(DhtSearchPolicy::FullSearch(5)).await;
+
+    // The same for the nodes of an overlay
+    let (_, overlay_id) = overlay(7);
+    let now = Version::get();
+    *truth.0.lock().unwrap() = None;
+    give(overlay_value(7, vec![overlay_node(&overlay_id, 102, now)]));
+    let mut context =
+        OverlayNodesSearchContext::with_params(&overlay_id, DhtSearchPolicy::FullSearch(5))
+            .unwrap();
+    let nodes = node.find_overlay_nodes(&mut context).await.unwrap();
+    for dht in [&node, &other] {
+        dht.adnl.stop().await;
+    }
+    assert_eq!(nobody, None);
+    assert_eq!(found, [Some(10), Some(10)]);
+    assert_eq!(elsewhere, Some(11));
+    assert_eq!(nodes.len(), 1);
 }

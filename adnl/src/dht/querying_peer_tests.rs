@@ -24,7 +24,7 @@ pub(super) async fn dht_at_ip(address: &str, seed: u8) -> Arc<DhtNode> {
     DhtNode::with_adnl_node(adnl, 0).unwrap()
 }
 
-fn signed_node(dht: &DhtNode, key: &Arc<dyn KeyOption>) -> Node {
+pub(super) fn signed_node(dht: &DhtNode, key: &Arc<dyn KeyOption>) -> Node {
     let node = Node {
         id: key.try_into().unwrap(),
         addr_list: dht.adnl.build_address_list(None).unwrap(),
@@ -45,7 +45,7 @@ fn listed(dht: &DhtNode) -> Vec<Arc<KeyId>> {
     }
 }
 
-async fn ask(dht: &DhtNode, sender: &Arc<KeyId>, node: Node) {
+pub(super) async fn ask(dht: &DhtNode, sender: &Arc<KeyId>, node: Node) {
     let query = vec![DhtQuery { node }.into_tl_object(), DhtPing { random_id: 7 }.into_tl_object()];
     let peers = AdnlPeers::with_keys(dht.key().id().clone(), sender.clone());
     let answer = dht.try_consume_query_bundle(query, &peers).await.unwrap();
@@ -64,7 +64,8 @@ async fn a_query_adds_its_sender_and_no_other_node() {
 
     ask(&dht, sender.id(), signed_node(&dht, &sender)).await;
     assert_eq!(listed(&dht), [sender.id().clone()]);
-    assert!(known(sender.id()));
+    // Its packets are what makes it a peer.
+    assert!(!known(sender.id()));
 
     // A node that cannot be used does not keep the query from being answered.
     let mut unsigned = signed_node(&dht, &other);
@@ -89,7 +90,8 @@ async fn a_node_that_queries_over_the_network_is_added() {
     let to = client.add_peer(&server.get_signed_node().unwrap()).unwrap().unwrap();
 
     // The packets of the client come from its own key, but the query names another node.
-    let other = DhtQuery { node: signed_node(&client, &key(206)) };
+    let named = key(206);
+    let other = DhtQuery { node: signed_node(&client, &named) };
     let prefix = serialize_boxed(&other).unwrap();
     let query = DhtPing { random_id: 7 }.into_tl_object().into();
     let peers = AdnlPeers::with_keys(client.key().id().clone(), to.clone());
@@ -101,7 +103,7 @@ async fn a_node_that_queries_over_the_network_is_added() {
     client.adnl.stop().await;
     server.adnl.stop().await;
     assert!(answer.unwrap().is_some(), "the query is answered");
-    assert!(after_other.is_empty(), "{after_other:?}");
+    assert!(!after_other.contains(named.id()), "{after_other:?}");
     assert!(answered.unwrap());
     assert_eq!(after_own, [client.key().id().clone()]);
 }

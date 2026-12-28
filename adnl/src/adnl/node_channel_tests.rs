@@ -492,6 +492,27 @@ async fn a_query_that_is_not_sent_is_forgotten() {
     assert_eq!(known(), 0);
 }
 
+/// A lookup that takes too long stops to wait for the answers.
+#[tokio::test]
+async fn a_query_that_nobody_waits_for_is_forgotten() {
+    let _socket_lifecycle = crate::test_process::socket_lifecycle().await;
+    let pair = Pair::new().await;
+    let query = rtos_api::ton::rpc::dht::Ping { random_id: 1 }.into_tl_object().into();
+    let known = || pair.node.0.queries.iter().count();
+    {
+        let answer = pair.node.0.query(&query, &pair.peers, None);
+        let wait = std::time::Duration::from_millis(100);
+        assert!(tokio::time::timeout(wait, answer).await.is_err());
+    }
+    assert_eq!(known(), 0);
+    // It was there while somebody waited.
+    let mut answer = Box::pin(pair.node.0.query(&query, &pair.peers, None));
+    assert!(futures::poll!(answer.as_mut()).is_pending());
+    assert_eq!(known(), 1);
+    drop(answer);
+    assert_eq!(known(), 0);
+}
+
 /// The first packet on a channel may arrive as soon as the channel is known.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_packet_right_after_the_channel_is_known_is_counted() {

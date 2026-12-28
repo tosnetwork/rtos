@@ -14,19 +14,16 @@ use crate::adnl::telemetry::Metric;
 use crate::{
     adnl::{
         common::{
-            add_counted_object_to_map_with_update, add_unbound_object_to_map, hash, hash_boxed,
-            AdnlPeers, CountedObject, Counter, Query, QueryResult, Subscriber, TaggedTlObject,
-            Version, Wait,
+            hash, hash_boxed, AdnlPeers, CountedObject, Counter, Query, QueryResult, Subscriber,
+            TaggedTlObject, Version, Wait,
         },
-        node::{
-            AddressCache, AddressCacheIterator, AddressCacheWithBads, AdnlNode, BadPolicy,
-            IpAddress,
-        },
+        node::{AddressCache, AdnlNode, IpAddress},
     },
     declare_counted,
     overlay::{OverlayId, OverlayShortId, OverlayUtils},
     OverlayNodeInfo,
 };
+use futures::stream::{FuturesUnordered, StreamExt};
 use rand::Rng;
 use rtos_api::{
     deserialize_boxed, serialize_boxed, serialize_boxed_inplace,
@@ -57,114 +54,25 @@ use rtos_api::{
 };
 use rtos_block::{base64_encode, error, fail, KeyId, KeyOption, Result, UInt256};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     convert::TryInto,
-    fmt::{self, Display, Formatter},
-    sync::{atomic::AtomicU64, Arc, Mutex, PoisonError},
+    sync::{
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+    },
+    time::Instant,
 };
-#[cfg(feature = "telemetry")]
-use std::{sync::atomic::Ordering, time::Instant};
 
+mod lookup;
+mod table;
 mod values;
+use lookup::{DhtIterator, Running, MAX_LOOKUP_TIME};
+use table::{NodeTable, NodeWithId};
 use values::Sender;
 
 pub const TARGET: &str = "dht";
 
-pub struct DhtIterator {
-    iter: Option<AddressCacheIterator>,
-    key_id: Arc<DhtKeyId>,
-    order: Vec<(u8, Arc<KeyId>)>,
-}
-
-impl DhtIterator {
-    fn with_key_id(dht: &DhtNetwork, key_id: Arc<DhtKeyId>) -> Self {
-        let mut ret = Self { iter: None, key_id, order: Vec::new() };
-        ret.update(dht);
-        ret
-    }
-
-    fn update(&mut self, dht: &DhtNetwork) {
-        let mut next = if let Some(iter) = &self.iter {
-            dht.known_peers.given(iter)
-        } else {
-            dht.known_peers.next(&mut self.iter)
-        };
-        while let Some(peer) = next {
-            let mut affinity = DhtNode::get_affinity(peer.data(), &self.key_id);
-            if let Some(score) = dht.known_peers.score(&peer) {
-                let new_affinity = affinity.saturating_sub(score);
-                log::debug!(
-                    target: TARGET,
-                    "Bad DHT peer {}, score {} affinity {} -> {}",
-                    peer, score, affinity, new_affinity
-                );
-                affinity = new_affinity;
-            }
-            let add = if let Some((top_affinity, _)) = self.order.last() {
-                (*top_affinity <= affinity) || (self.order.len() < DhtNode::MAX_TASKS as usize)
-            } else {
-                true
-            };
-            if add {
-                self.order.push((affinity, peer))
-            }
-            next = dht.known_peers.next(&mut self.iter)
-        }
-        self.order.sort_unstable_by_key(|(affinity, _)| *affinity);
-        if let Some((top_affinity, _)) = self.order.last() {
-            let mut drop_to = 0;
-            while self.order.len() - drop_to > DhtNode::MAX_TASKS as usize {
-                let (affinity, _) = self.order[drop_to];
-                if affinity < *top_affinity {
-                    drop_to += 1
-                } else {
-                    break;
-                }
-            }
-            self.order.drain(0..drop_to);
-        }
-        if log::log_enabled!(log::Level::Debug) {
-            let mut out = format!("DHT search list for {}:\n", base64_encode(&self.key_id[..]));
-            for (affinity, key_id) in self.order.iter().rev() {
-                out.push_str(format!("order {} - {}\n", affinity, key_id).as_str())
-            }
-            log::debug!(target: TARGET, "{}", out);
-        }
-    }
-}
-
-impl Display for DhtIterator {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        if let Some(iter) = &self.iter {
-            write!(f, "{} DHT peer(s) selected of {:?}", self.order.len(), iter)
-        } else {
-            write!(f, "no DHT peers yet")
-        }
-    }
-}
-
 type DhtKeyId = [u8; 32];
-
-struct DhtKeyIdDumper {
-    dump: Option<String>,
-}
-
-impl DhtKeyIdDumper {
-    fn with_params(level: log::Level, src: &DhtKeyId) -> Self {
-        let dump = if log::log_enabled!(level) { Some(base64_encode(src)) } else { None };
-        Self { dump }
-    }
-}
-
-impl Display for DhtKeyIdDumper {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        if let Some(dump) = &self.dump {
-            write!(f, "{}", dump)
-        } else {
-            fmt::Result::Ok(())
-        }
-    }
-}
 
 declare_counted!(
     struct NodeObject {
@@ -177,6 +85,15 @@ declare_counted!(
         object: DhtValue,
     }
 );
+
+/// What a node that was asked for a value has answered
+enum ValueAnswer {
+    Found(DhtKeyDescription, TLObject),
+    NotFound(Vec<NodeWithId>),
+}
+
+/// Goes over the DHT nodes that were known when it started.
+pub struct KnownPeersIterator(std::vec::IntoIter<Arc<KeyId>>);
 
 #[derive(Clone)]
 pub enum DhtSearchPolicy {
@@ -311,8 +228,7 @@ impl OverlayNodesSearchContext {
 }
 
 struct DhtNetwork {
-    buckets: lockfree::map::Map<u8, lockfree::map::Map<Arc<KeyId>, NodeObject>>,
-    known_peers: AddressCacheWithBads,
+    nodes: NodeTable,
     node_key: Arc<dyn KeyOption>,
     query_prefix: Vec<u8>,
     storage: values::ValueStore,
@@ -322,55 +238,20 @@ struct DhtNetwork {
 }
 
 impl DhtNetwork {
-    pub fn get_known_nodes(&self, limit: usize) -> Result<Vec<Node>> {
-        if limit == 0 {
-            fail!("It is useless to ask for zero known nodes")
-        }
-        let mut ret = Vec::new();
-        for i in 0..=255 {
-            if let Some(bucket) = self.buckets.get(&i) {
-                for node in bucket.val().iter() {
-                    ret.push(node.val().object.clone());
-                    if ret.len() == limit {
-                        return Ok(ret);
-                    }
-                }
-            }
-        }
-        Ok(ret)
-    }
-
     fn search_dht_key(&self, key: &DhtKeyId) -> Option<DhtValue> {
         let now = Version::get();
         self.storage.get(key, now).filter(|value| values::is_usable(value, now))
-    }
-
-    fn set_good_peer(&self, peer: &Arc<KeyId>, elapsed_sec: u32) {
-        if let Some(score) = self.known_peers.amnesty(peer, elapsed_sec) {
-            log::info!(target: TARGET, "Make DHT peer {peer} feel good: {score}");
-        }
-    }
-
-    fn set_query_result(
-        &self,
-        result: Option<TLObject>,
-        peer: &Arc<KeyId>,
-        elapsed_sec: u32,
-    ) -> Result<Option<TLObject>> {
-        if result.is_some() {
-            self.set_good_peer(peer, elapsed_sec)
-        } else {
-            if let Some(score) = self.known_peers.penalty(peer, elapsed_sec)? {
-                log::info!(target: TARGET, "Make DHT peer {peer} feel bad: {score}");
-            }
-        }
-        Ok(result)
     }
 }
 
 /// DHT Node
 pub struct DhtNode {
+    this: Weak<Self>,
     adnl: Arc<AdnlNode>,
+    /// Second in which the nodes to ping were last looked for
+    last_ping_check: AtomicU32,
+    /// Peers that are pinged now because they stored a value and their address is not proven
+    asked_for_proof: Mutex<VecDeque<Arc<KeyId>>>,
     network: Arc<DhtNetwork>,
     #[cfg(feature = "telemetry")]
     telemetry: DhtTelemetry,
@@ -380,17 +261,18 @@ pub struct DhtNode {
 impl DhtNode {
     const BITS: [u8; 16] = [4, 3, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0];
 
-    const BLOCK_LATENCY_SEC: u32 = 10;
-    const MAX_FAIL_COUNT: u8 = 5;
     const MAX_PEERS: u32 = 65536;
     const MAX_TASKS: u8 = 5;
     const MAX_VALUES: usize = 100_000;
+    const MAX_ASKED_FOR_PROOF: usize = 1000;
     /// Seconds that our own values live. They are stored again much more often, but when a store
     /// is full, those that expire first go first.
     const TIMEOUT_VALUE: i32 = 3600;
 
     /// Nodes that one answer names at most, whatever the query asks for
     const MAX_NODES_IN_ANSWER: u32 = 10;
+    /// Nodes that a query for a value asks for
+    const NODES_WITHOUT_VALUE: u32 = 6;
 
     /// Constructor
     pub fn with_adnl_node(adnl: Arc<AdnlNode>, key_tag: usize) -> Result<Arc<Self>> {
@@ -403,19 +285,35 @@ impl DhtNode {
         let allocated =
             DhtAlloc { peers: Arc::new(AtomicU64::new(0)), values: Arc::new(AtomicU64::new(0)) };
         let network = Self::create_network(node_key.clone(), &adnl)?;
-        let ret = Self {
+        let ret = Arc::new_cyclic(|this| Self {
+            this: this.clone(),
             adnl,
+            last_ping_check: AtomicU32::new(u32::MAX),
+            asked_for_proof: Mutex::new(VecDeque::new()),
             network,
             #[cfg(feature = "telemetry")]
             telemetry,
             allocated,
-        };
-        Ok(Arc::new(ret))
+        });
+        Ok(ret)
     }
 
-    /// Add DHT peer                
+    /// Add a DHT node from the configuration. It is never removed, and lookups always use it.
     pub fn add_peer(&self, peer: &Node) -> Result<Option<Arc<KeyId>>> {
-        self.add_peer_to_dht_network(&self.network, peer)
+        let (id, node) = match self.check_node(peer) {
+            Ok(checked) => checked,
+            Err(e) => {
+                log::warn!(target: TARGET, "Cannot use DHT node: {e}");
+                return Ok(None);
+            }
+        };
+        let (key, adnl_addr, quic_addr) = Self::address_of(peer)?;
+        let own_id = self.network.node_key.id();
+        if self.adnl.add_peer(own_id, &adnl_addr, quic_addr.as_ref(), &key)?.is_none() {
+            return Ok(None);
+        }
+        self.network.nodes.add_bootstrap(id.clone(), node, self.adnl.elapsed_sec());
+        Ok(Some(id))
     }
 
     /// Fetch address of node (locally) with given key ID
@@ -439,7 +337,7 @@ impl DhtNode {
         ctx_search: &mut AddressSearchContext,
     ) -> Result<Option<(IpAddress, Option<IpAddress>, Arc<dyn KeyOption>)>> {
         let mut addr_list = self
-            .find_value(
+            .find_value_or_own(
                 &ctx_search.key_id,
                 |object| object.is::<AddressListBoxed>(),
                 &ctx_search.policy,
@@ -456,22 +354,14 @@ impl DhtNode {
 
     /// Find DHT nodes
     pub async fn find_dht_nodes(&self, dst: &Arc<KeyId>) -> Result<bool> {
-        let query =
-            FindNode { key: UInt256::with_array(*self.network.node_key.id().data()), k: 10 }
-                .into_tl_object()
-                .into();
+        let query = Self::find_node_query(self.network.node_key.id().data());
         let answer = self.query_with_prefix(&self.network, dst, &query).await?;
         let answer: NodesBoxed = if let Some(answer) = answer {
             Query::parse(answer, &query.object)?
         } else {
             return Ok(false);
         };
-        let src = answer.only().nodes;
-        log::debug!(target: TARGET, "-------- Found DHT nodes:");
-        for node in src.iter() {
-            log::debug!(target: TARGET, "{:?}", node);
-            self.add_peer_to_dht_network(&self.network, node)?;
-        }
+        self.learn_nodes(answer.only().nodes, Self::MAX_NODES_IN_ANSWER);
         Ok(true)
     }
 
@@ -487,14 +377,14 @@ impl DhtNode {
             if let Some(iter) = &ctx_search.iter {
                 iter.to_string()
             } else {
-                format!("{} DHT peer(s) to query", self.network.known_peers.all().count())
+                "new one".to_string()
             }
         );
         let mut postponed = VecDeque::new();
         loop {
             if ctx_search.resolve.search.is_empty() {
                 let mut nodes_lists = self
-                    .find_value(
+                    .find_value_or_own(
                         &ctx_search.key_id,
                         |object| object.is::<OverlayNodesV1Boxed>(),
                         &ctx_search.resolve.policy,
@@ -620,14 +510,24 @@ impl DhtNode {
         Ok(ret)
     }
 
-    /// Get DHT peer via iterator
-    pub fn get_known_peer(&self, iter: &mut Option<AddressCacheIterator>) -> Option<Arc<KeyId>> {
-        self.network.known_peers.next(iter)
+    /// Get one after the other the DHT nodes that lookups would use now
+    pub fn get_known_peer(&self, iter: &mut Option<KnownPeersIterator>) -> Option<Arc<KeyId>> {
+        let iter = iter.get_or_insert_with(|| {
+            let mut nodes = self.network.nodes.for_lookup();
+            nodes.sort_by_key(|(rank, _)| *rank);
+            let ids: Vec<_> = nodes.into_iter().map(|(_, (id, _))| id).collect();
+            KnownPeersIterator(ids.into_iter())
+        });
+        iter.0.next()
     }
 
     /// Get known DHT nodes
     pub fn get_known_nodes(&self, limit: usize) -> Result<Vec<Node>> {
-        self.network.get_known_nodes(limit)
+        if limit == 0 {
+            fail!("It is useless to ask for zero known nodes")
+        }
+        let nodes = self.network.nodes.all().into_iter().take(limit);
+        Ok(nodes.map(|(_, node)| node.object.clone()).collect())
     }
 
     /// Get signed address list
@@ -639,7 +539,12 @@ impl DhtNode {
         } else {
             return Ok(false);
         };
-        self.add_peer_to_dht_network(&self.network, &answer.only())?;
+        let (id, node) = self.check_node(&answer.only())?;
+        if &id != dst {
+            fail!("DHT node {dst} answered with the address of {id}")
+        }
+        let address = self.proven_address(&id);
+        self.network.nodes.add(id, node, address, self.adnl.elapsed_sec());
         Ok(true)
     }
 
@@ -773,55 +678,49 @@ impl DhtNode {
         .await
     }
 
-    fn add_peer_to_dht_network(
-        &self,
-        network: &Arc<DhtNetwork>,
-        peer: &Node,
-    ) -> Result<Option<Arc<KeyId>>> {
-        if let Err(e) = DhtNode::verify_other_node(peer) {
-            log::warn!(target: TARGET, "Error when verifying DHT peer: {}", e);
-            return Ok(None);
-        }
-        let (adnl_addr, quic_addr) =
-            if let Some(addrs) = AdnlNode::parse_address_list(&peer.addr_list)? {
-                addrs
-            } else {
-                log::warn!(target: TARGET, "Wrong DHT peer address {:?}", peer.addr_list);
-                return Ok(None);
-            };
-        let peer_key: Arc<dyn KeyOption> = (&peer.id).try_into()?;
-        let ret =
-            self.adnl.add_peer(network.node_key.id(), &adnl_addr, quic_addr.as_ref(), &peer_key)?;
-        let ret = if let Some(ret) = ret { ret } else { return Ok(None) };
-        if network.known_peers.all().put(ret.clone())? {
-            let key1 = network.node_key.id().data();
-            let key2 = ret.data();
-            let affinity = DhtNode::get_affinity(key1, key2);
-            add_unbound_object_to_map(
-                &network.buckets,
-                affinity,
-                || Ok(lockfree::map::Map::new()),
-            )?;
-            if let Some(bucket) = network.buckets.get(&affinity) {
-                add_counted_object_to_map_with_update(bucket.val(), ret.clone(), |old_node| {
-                    if let Some(old_node) = old_node {
-                        if old_node.object.version >= peer.version {
-                            return Ok(None);
-                        }
-                    }
-                    let ret = NodeObject {
-                        object: peer.clone(),
-                        counter: self.allocated.peers.clone().into(),
-                    };
-                    #[cfg(feature = "telemetry")]
-                    self.telemetry.peers.update(self.allocated.peers.load(Ordering::Relaxed));
-                    Ok(Some(ret))
-                })?;
+    /// The key and the addresses of a node
+    fn address_of(node: &Node) -> Result<(Arc<dyn KeyOption>, IpAddress, Option<IpAddress>)> {
+        let key: Arc<dyn KeyOption> = (&node.id).try_into()?;
+        let (adnl_addr, quic_addr) = AdnlNode::parse_address_list(&node.addr_list)?
+            .ok_or_else(|| error!("Wrong DHT node address {:?}", node.addr_list))?;
+        Ok((key, adnl_addr, quic_addr))
+    }
+
+    /// Check that a node signed its record and has an address.
+    fn check_node(&self, node: &Node) -> Result<NodeWithId> {
+        let (key, _, _) = Self::address_of(node)?;
+        node.clone().verify(&key)?;
+        let object =
+            NodeObject { object: node.clone(), counter: self.allocated.peers.clone().into() };
+        #[cfg(feature = "telemetry")]
+        self.telemetry.peers.update(self.allocated.peers.load(Ordering::Relaxed));
+        Ok((key.id().clone(), Arc::new(object)))
+    }
+
+    /// Remember the nodes that an answer names, but not more than were asked for. Returns the good
+    /// ones, also those for which the table has no place.
+    fn learn_nodes(&self, nodes: impl IntoIterator<Item = Node>, asked: u32) -> Vec<NodeWithId> {
+        let mut ret = Vec::new();
+        for node in nodes.into_iter().take(asked as usize) {
+            match self.check_node(&node) {
+                Ok((id, node)) => {
+                    let now = self.adnl.elapsed_sec();
+                    self.network.nodes.add(id.clone(), node.clone(), None, now);
+                    ret.push((id, node));
+                }
+                Err(e) => log::warn!(target: TARGET, "Bad node in a DHT answer: {e}"),
             }
-        } else {
-            network.set_good_peer(&ret, self.adnl.elapsed_sec())
         }
-        Ok(Some(ret))
+        ret
+    }
+
+    /// Tell ADNL the address of a node before something is sent to it. The peer may be removed
+    /// again when it is not used, so that nodes which others name cannot fill the list of peers.
+    fn make_reachable(&self, node: &Node) -> Result<()> {
+        let (key, adnl_addr, quic_addr) = Self::address_of(node)?;
+        let own_id = self.network.node_key.id();
+        self.adnl.add_inbound_peer(own_id, &adnl_addr, quic_addr.as_ref(), &key)?;
+        Ok(())
     }
 
     /// Add the node that a query names if it is the sender of the query. Any other node is left
@@ -832,7 +731,13 @@ impl DhtNode {
             if key.id() != sender {
                 fail!("it names node {}", key.id())
             }
-            self.add_peer_to_dht_network(network, peer)?;
+            network.nodes.contacted(sender, self.adnl.elapsed_sec());
+            let known = network.nodes.get(sender);
+            if known.is_some_and(|known| known.object.version >= peer.version) {
+                return Ok(());
+            }
+            let (id, node) = self.check_node(peer)?;
+            network.nodes.add(id, node, self.proven_address(sender), self.adnl.elapsed_sec());
             Ok(())
         };
         if let Err(e) = add() {
@@ -852,15 +757,8 @@ impl DhtNode {
             version: Version::get(),
         };
         let node = local_node.sign(&node_key)?;
-        let policy = BadPolicy {
-            amnesty: 1,
-            latency: Self::BLOCK_LATENCY_SEC,
-            penalty: 2,
-            to_block: Self::MAX_FAIL_COUNT,
-        };
         let mut ret = DhtNetwork {
-            buckets: lockfree::map::Map::new(),
-            known_peers: AddressCacheWithBads::with_params(Self::MAX_PEERS, policy),
+            nodes: NodeTable::new(*node_key.id().data()),
             node_key,
             query_prefix: Vec::new(),
             storage: values::ValueStore::with_limit(Self::MAX_VALUES),
@@ -894,92 +792,184 @@ impl DhtNode {
         all: bool,
         iter_opt: &mut Option<DhtIterator>,
     ) -> Result<Vec<(DhtKeyDescription, TLObject)>> {
-        let iter =
-            iter_opt.get_or_insert_with(|| DhtIterator::with_key_id(&self.network, key_id.clone()));
-        if &iter.key_id != key_id {
+        let iter = iter_opt.get_or_insert_with(|| self.new_lookup(key_id.clone()));
+        if iter.key_id() != key_id {
             fail!("INTERNAL ERROR: DHT key mismatch in value search")
         }
-        let mut ret = Vec::new();
-        let query: TaggedTlObject =
-            FindValue { key: UInt256::from_slice(&key_id[..]), k: 6 }.into_tl_object().into();
-        let key_dumper = DhtKeyIdDumper::with_params(log::Level::Debug, key_id);
+        let query: TaggedTlObject = FindValue {
+            key: UInt256::from_slice(&key_id[..]),
+            k: Self::NODES_WITHOUT_VALUE as i32,
+        }
+        .into_tl_object()
+        .into();
         let query = Arc::new(query);
-        let (wait, mut queue_reader) = Wait::new();
-        let mut known_peers = self.network.known_peers.all().count();
-        log::debug!(
-            target: TARGET,
-            "FindValue with DHT key ID {} query, {}",
-            key_dumper, iter
-        );
-        let limit = match &policy {
-            DhtSearchPolicy::FastSearch(limit) => *limit,
-            DhtSearchPolicy::FullSearch(limit) => *limit,
-        } as usize;
-        loop {
-            while let Some((_, peer)) = iter.order.pop() {
+        log::debug!(target: TARGET, "FindValue, {iter}");
+        let (limit, mut to_ask) = match &policy {
+            DhtSearchPolicy::FastSearch(limit) => (*limit as usize, *limit as usize),
+            DhtSearchPolicy::FullSearch(limit) => (*limit as usize, usize::MAX),
+        };
+        let enough = if all { limit } else { 1 };
+        let mut ret = Vec::new();
+        let mut running = Running::default();
+        let end = tokio::time::Instant::now() + MAX_LOOKUP_TIME;
+        let (sender, mut answers) = tokio::sync::mpsc::unbounded_channel();
+        while ret.len() < enough {
+            while running.count_fast() < limit && to_ask > 0 {
+                let Some(node) = iter.next(running.count()) else { break };
+                running.add(&node.0);
+                to_ask -= 1;
                 let dht = self.clone();
-                let key_id = key_id.clone();
-                let peer = peer.clone();
-                let query = query.clone();
-                let wait = wait.clone();
-                let reqs = wait.request_immediate();
+                let (key_id, query, sender) = (key_id.clone(), query.clone(), sender.clone());
                 tokio::spawn(async move {
-                    match dht.value_query(&dht.network, &peer, &query, &key_id, check).await {
-                        Ok(found) => wait.respond(found),
-                        Err(e) => {
-                            log::warn!(target: TARGET, "ERROR: {}", e);
-                            wait.respond(None)
-                        }
-                    }
+                    let answer = dht.value_query(&node, &query, &key_id, check).await;
+                    // Nobody waits any more if the lookup has found enough.
+                    sender.send((node, answer)).ok();
                 });
-                if reqs >= limit {
-                    break;
-                }
             }
-            log::debug!(
-                target: TARGET,
-                "FindValue with DHT key ID {} query, {} parallel reqs, {}",
-                key_dumper, wait.count(), iter
-            );
-            let mut finished = match &policy {
-                DhtSearchPolicy::FastSearch(_) => true,
-                DhtSearchPolicy::FullSearch(_) => false,
-            };
-            loop {
-                match wait.wait(&mut queue_reader, !all).await {
-                    Some(None) => (),
-                    Some(Some(val)) => ret.push(val),
-                    None => finished = true,
-                }
-                // Update iterator if required
-                if all || ret.is_empty() || finished {
-                    let updated_known_peers = self.network.known_peers.all().count();
-                    if updated_known_peers != known_peers {
-                        iter.update(&self.network);
-                        known_peers = updated_known_peers;
-                    }
-                }
-                // Add more tasks if required
-                if !all || (ret.len() < limit) || finished {
-                    break;
-                }
-            }
-            // Stop if possible
-            if (all && (ret.len() >= limit)) || (!all && !ret.is_empty()) || finished {
+            if running.count() == 0 {
                 break;
             }
+            let (node, answer) = tokio::select! {
+                Some(answer) = answers.recv() => answer,
+                _ = running.next_slow() => continue,
+                _ = tokio::time::sleep_until(end) => break,
+            };
+            running.remove(&node.0);
+            let address = self.proven_address(&node.0);
+            match answer {
+                Ok(Some(ValueAnswer::Found(key, object))) => {
+                    iter.answered(node, address, Vec::new());
+                    ret.push((key, object));
+                }
+                Ok(Some(ValueAnswer::NotFound(named))) => iter.answered(node, address, named),
+                Ok(None) => (),
+                Err(e) => log::warn!(target: TARGET, "ERROR: {}", e),
+            }
         }
-        if iter.order.is_empty() {
+        log::debug!(target: TARGET, "FindValue, {} found, {iter}", ret.len());
+        if iter.is_finished() {
             iter_opt.take();
         }
         Ok(ret)
+    }
+
+    /// Find a value. If no other node has it, the one that is stored here is used. That may be the
+    /// only one, since a node that starts first gets the values of the others but has nobody to ask.
+    /// Others come first, because a value here may be older than theirs.
+    async fn find_value_or_own(
+        self: &Arc<Self>,
+        key_id: &Arc<DhtKeyId>,
+        check: impl Fn(&TLObject) -> bool + Copy + Send + 'static,
+        policy: &DhtSearchPolicy,
+        all: bool,
+        iter_opt: &mut Option<DhtIterator>,
+    ) -> Result<Vec<(DhtKeyDescription, TLObject)>> {
+        let mut ret = self.find_value(key_id, check, policy, all, iter_opt).await?;
+        if ret.is_empty() && iter_opt.is_none() {
+            if let Some(value) = self.network.search_dht_key(key_id) {
+                let object = deserialize_boxed(&value.value)?;
+                if check(&object) {
+                    ret.push((value.key, object));
+                }
+            }
+        }
+        Ok(ret)
+    }
+
+    fn new_lookup(&self, key_id: Arc<DhtKeyId>) -> DhtIterator {
+        DhtIterator::new(key_id, self.network.node_key.id(), &self.network.nodes)
+    }
+
+    fn find_node_query(key: &DhtKeyId) -> TaggedTlObject {
+        let k = Self::MAX_NODES_IN_ANSWER as i32;
+        FindNode { key: UInt256::with_array(*key), k }.into_tl_object().into()
+    }
+
+    /// Send a value to the nodes nearest to its key. Tells whether any of them took it. After the
+    /// time for a lookup it goes to those that were found by then.
+    async fn store_on_nearest_nodes(&self, key_id: &Arc<DhtKeyId>, value: &TaggedTlObject) -> bool {
+        let mut iter = self.new_lookup(key_id.clone());
+        let query = &Self::find_node_query(key_id);
+        let (mut lookups, mut stores) = (FuturesUnordered::new(), FuturesUnordered::new());
+        let mut chosen = HashSet::new();
+        let mut is_stored = false;
+        let mut running = Running::default();
+        let end = tokio::time::Instant::now() + MAX_LOOKUP_TIME;
+        loop {
+            let is_late = tokio::time::Instant::now() >= end;
+            if is_late {
+                lookups.clear();
+            }
+            while is_late || running.count_fast() < Self::MAX_TASKS as usize {
+                let next = if is_late { None } else { iter.next(running.count()) };
+                let Some(node) = next else {
+                    // The others may be dead, so the value does not wait for their answers.
+                    for node in iter.nearest().filter(|(id, _)| chosen.insert(id.clone())) {
+                        let node = node.clone();
+                        stores.push(async move { self.store_on_node(&node, value).await });
+                    }
+                    break;
+                };
+                running.add(&node.0);
+                lookups.push(async move {
+                    let named = self.nodes_near(&node, query).await;
+                    (node, named)
+                });
+            }
+            let (node, answer) = tokio::select! {
+                Some(answer) = lookups.next() => answer,
+                Some(stored) = stores.next() => {
+                    is_stored |= stored;
+                    continue;
+                }
+                _ = running.next_slow(), if !lookups.is_empty() => continue,
+                _ = tokio::time::sleep_until(end), if !lookups.is_empty() => continue,
+                else => break,
+            };
+            running.remove(&node.0);
+            let address = self.proven_address(&node.0);
+            match answer {
+                Ok(Some(named)) => iter.answered(node, address, named),
+                Ok(None) => (),
+                Err(e) => log::warn!(target: TARGET, "FindNode error: {e}"),
+            }
+        }
+        is_stored
+    }
+
+    /// The nodes near to a key that a node names, or nothing if it does not answer
+    async fn nodes_near(
+        &self,
+        node: &NodeWithId,
+        query: &TaggedTlObject,
+    ) -> Result<Option<Vec<NodeWithId>>> {
+        let Some(answer) = self.query_node(node, query).await? else { return Ok(None) };
+        let nodes: NodesBoxed = Query::parse(answer, &query.object)?;
+        Ok(Some(self.learn_nodes(nodes.only().nodes, Self::MAX_NODES_IN_ANSWER)))
+    }
+
+    async fn store_on_node(&self, node: &NodeWithId, value: &TaggedTlObject) -> bool {
+        match self.query_node(node, value).await {
+            Ok(Some(answer)) => match Query::parse::<TLObject, Stored>(answer, &value.object) {
+                Ok(_) => true, // Probably stored
+                Err(answer) => {
+                    log::debug!(target: TARGET, "Improper store reply: {answer:?}");
+                    false
+                }
+            },
+            Ok(None) => false, // No reply at all
+            Err(e) => {
+                log::warn!(target: TARGET, "Store error: {e:?}");
+                false
+            }
+        }
     }
 
     fn get_affinity(key1: &DhtKeyId, key2: &DhtKeyId) -> u8 {
         let mut ret = 0;
         for i in 0..32 {
             match key1[i] ^ key2[i] {
-                0 => ret += 8,
+                0 => ret = u8::saturating_add(ret, 8),
                 x => {
                     if (x & 0xF0) == 0 {
                         ret += Self::BITS[(x & 0x0F) as usize] + 4
@@ -1016,41 +1006,7 @@ impl DhtNode {
     fn process_find_node(&self, network: &Arc<DhtNetwork>, query: &FindNode) -> Result<Nodes> {
         log::trace!(target: TARGET, "Process FindNode query {:?}", query);
         let limit = Self::nodes_in_answer(query.k);
-        let key1 = network.node_key.id().data();
-        let key2 = query.key.as_slice();
-        let mut dist = 0u8;
-        let mut ret = Vec::new();
-        for i in 0..32 {
-            if ret.len() == limit {
-                break;
-            }
-            let mut subdist = dist;
-            let mut xor = key1[i] ^ key2[i];
-            while xor != 0 {
-                if (xor & 0xF0) == 0 {
-                    subdist = subdist.saturating_add(4);
-                    xor <<= 4;
-                } else {
-                    let shift = Self::BITS[(xor >> 4) as usize];
-                    subdist = subdist.saturating_add(shift);
-                    if let Some(bucket) = network.buckets.get(&subdist) {
-                        for node in bucket.val().iter() {
-                            ret.push(node.val().object.clone());
-                            if ret.len() == limit {
-                                break;
-                            }
-                        }
-                    }
-                    xor <<= shift + 1;
-                    subdist = subdist.saturating_add(1);
-                }
-                if ret.len() == limit {
-                    break;
-                }
-            }
-            dist = dist.saturating_add(8);
-        }
-        let ret = Nodes { nodes: ret.into() };
+        let ret = Nodes { nodes: network.nodes.nearest(query.key.as_slice(), limit) };
         log::trace!(target: TARGET, "FindNode result {:?}", ret);
         Ok(ret)
     }
@@ -1066,7 +1022,9 @@ impl DhtNode {
         } else {
             ValueNotFound {
                 nodes: Nodes {
-                    nodes: network.get_known_nodes(Self::nodes_in_answer(query.k))?.into(),
+                    nodes: network
+                        .nodes
+                        .nearest(query.key.as_slice(), Self::nodes_in_answer(query.k)),
                 },
             }
             .into_boxed()
@@ -1087,6 +1045,9 @@ impl DhtNode {
     ) -> Result<Stored> {
         values::check_from_others(&query.value, Version::get())?;
         let dht_key_id = hash(query.value.key.key.clone())?;
+        if !network.nodes.is_near(&dht_key_id) {
+            fail!("Other nodes are nearer to the key of a DHT value")
+        }
         match query.value.key.update_rule {
             UpdateRule::Dht_UpdateRule_Signature => {
                 self.process_store_signed_value(network, dht_key_id, query.value, sender)?
@@ -1173,9 +1134,7 @@ impl DhtNode {
         dst: &Arc<KeyId>,
         query: &TaggedTlObject,
     ) -> Result<Option<TLObject>> {
-        let peers = AdnlPeers::with_keys(network.node_key.id().clone(), dst.clone());
-        let result = self.adnl.query(query, &peers, None).await?;
-        network.set_query_result(result, dst, self.adnl.elapsed_sec())
+        self.query_with(network, dst, None, query).await
     }
 
     async fn query_with_prefix(
@@ -1184,12 +1143,36 @@ impl DhtNode {
         dst: &Arc<KeyId>,
         query: &TaggedTlObject,
     ) -> Result<Option<TLObject>> {
+        self.query_with(network, dst, Some(&network.query_prefix[..]), query).await
+    }
+
+    async fn query_with(
+        &self,
+        network: &Arc<DhtNetwork>,
+        dst: &Arc<KeyId>,
+        prefix: Option<&[u8]>,
+        query: &TaggedTlObject,
+    ) -> Result<Option<TLObject>> {
+        if let Some(node) = network.nodes.get(dst) {
+            self.make_reachable(&node.object)?;
+        }
         let peers = AdnlPeers::with_keys(network.node_key.id().clone(), dst.clone());
-        let result = self
-            .adnl
-            .query_with_prefix(Some(&network.query_prefix[..]), query, &peers, None)
-            .await?;
-        network.set_query_result(result, dst, self.adnl.elapsed_sec())
+        let result = self.adnl.query_with_prefix(prefix, query, &peers, None).await?;
+        if result.is_some() {
+            let address = self.proven_address(dst);
+            network.nodes.answered(dst, address);
+        }
+        Ok(result)
+    }
+
+    /// Ask a node that a lookup found. The table may have no place for it.
+    async fn query_node(
+        &self,
+        (id, node): &NodeWithId,
+        query: &TaggedTlObject,
+    ) -> Result<Option<TLObject>> {
+        self.make_reachable(&node.object)?;
+        self.query(&self.network, id, query).await
     }
 
     fn sign_key_description(name: &str, key: &Arc<dyn KeyOption>) -> Result<DhtKeyDescription> {
@@ -1234,63 +1217,60 @@ impl DhtNode {
     ) -> Result<bool> {
         let key_id = Arc::new(hash(key)?);
         let query: TaggedTlObject = Store { value }.into_tl_object().into();
-        let query = Arc::new(query);
+        let is_stored = self.store_on_nearest_nodes(&key_id, &query).await;
         let policy = DhtSearchPolicy::FullSearch(Self::MAX_TASKS);
-        let mut iter = None;
-        let mut peer = self.network.known_peers.next(&mut iter);
-        let mut is_confirmed = false;
-        while peer.is_some() {
-            let (wait, mut queue_reader) = Wait::new();
-            while let Some(next) = peer {
-                peer = self.network.known_peers.next(&mut iter);
-                let dht = self.clone();
-                let network = dht.network.clone();
-                let query = query.clone();
-                let wait = wait.clone();
-                wait.request();
-                tokio::spawn(async move {
-                    let ret = match dht.query(&network, &next, &query).await {
-                        Ok(Some(answer)) => {
-                            match Query::parse::<TLObject, Stored>(answer, &query.object) {
-                                Ok(_) => Some(()), // Probably stored
-                                Err(answer) => {
-                                    log::debug!(
-                                        target: TARGET,
-                                        "Improper store reply: {:?}",
-                                        answer
-                                    );
-                                    None
-                                }
-                            }
-                        }
-                        Ok(None) => None, // No reply at all
-                        Err(e) => {
-                            log::warn!(target: TARGET, "Store error: {:?}", e);
-                            None
-                        }
-                    };
-                    wait.respond(ret)
-                });
-            }
-            while let Some(stored) = wait.wait(&mut queue_reader, false).await {
-                is_confirmed |= stored.is_some()
-            }
-            if check_vals(
-                self.find_value(&key_id, check_type, &policy, check_all, &mut None).await?,
-            )? {
-                return Ok(true);
-            }
-            peer = self.network.known_peers.next(&mut iter);
+        let found = self.find_value(&key_id, check_type, &policy, check_all, &mut None).await?;
+        if check_vals(found)? {
+            return Ok(true);
         }
-        if !is_confirmed {
+        if !is_stored {
             fail!("No DHT node confirmed that it stored the value")
         }
         Ok(false)
     }
 
+    /// The IP address of a node if it has proven it
+    fn proven_address(&self, node: &Arc<KeyId>) -> Option<u32> {
+        let peers = AdnlPeers::with_keys(self.network.node_key.id().clone(), node.clone());
+        self.adnl.proven_ip_address(&peers).ok().flatten()
+    }
+
+    /// Who stores a value here. If the address is not proven, the sender is asked for a proof, so
+    /// that its next values count for the address.
     fn sender(&self, peers: &AdnlPeers) -> Result<Sender> {
-        let address = self.adnl.proven_ip_address(peers)?;
-        Ok(address.map_or(Sender::Unproven, Sender::Address))
+        if let Some(address) = self.adnl.proven_ip_address(peers)? {
+            return Ok(Sender::Address(address));
+        }
+        self.ask_for_proof(peers.other());
+        Ok(Sender::Unproven)
+    }
+
+    /// Ping a peer whose address is not proven. The ping may go to somebody who has never sent
+    /// anything, so that there is one at a time for each peer. If too many are asked, the one that
+    /// waits for the longest time may be asked again, but nobody is left out.
+    fn ask_for_proof(&self, peer: &Arc<KeyId>) {
+        let Some(dht) = self.this.upgrade() else { return };
+        {
+            let mut asked = self.asked_for_proof();
+            if asked.contains(peer) {
+                return;
+            }
+            if asked.len() >= Self::MAX_ASKED_FOR_PROOF {
+                asked.pop_front();
+            }
+            asked.push_back(peer.clone());
+        }
+        let peer = peer.clone();
+        self.adnl.tasks().spawn_cancelable("DHT proof of address", async move {
+            if let Err(e) = dht.ping(&peer).await {
+                log::debug!(target: TARGET, "Ping of DHT sender {peer}: {e}")
+            }
+            dht.asked_for_proof().retain(|asked| asked != &peer);
+        });
+    }
+
+    fn asked_for_proof(&self) -> MutexGuard<'_, VecDeque<Arc<KeyId>>> {
+        self.asked_for_proof.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn try_process_query(
@@ -1352,74 +1332,79 @@ impl DhtNode {
         }
     }
 
+    /// Ask a node for a value. Returns nothing if it does not answer.
     async fn value_query(
         &self,
-        network: &Arc<DhtNetwork>,
-        peer: &Arc<KeyId>,
-        query: &Arc<TaggedTlObject>,
-        key: &Arc<DhtKeyId>,
+        node: &NodeWithId,
+        query: &TaggedTlObject,
+        key: &DhtKeyId,
         check: impl Fn(&TLObject) -> bool,
-    ) -> Result<Option<(DhtKeyDescription, TLObject)>> {
-        let answer = self.query(network, peer, query).await?;
-        if let Some(answer) = answer {
-            let answer: DhtValueResult = Query::parse(answer, &query.object)?;
-            match answer {
-                DhtValueResult::Dht_ValueFound(value) => {
-                    let value = value.value.only();
-                    log::debug!(
-                        target: TARGET,
-                        "Found value for DHT key ID {}: {:?} / {:?}",
-                        base64_encode(&key[..]), value.key, value.value
-                    );
-                    if let Err(e) = values::check(key, &value, Version::get()) {
-                        log::warn!(target: TARGET, "Bad DHT value from {peer}: {e}");
-                        return Ok(None);
-                    }
-                    let object = deserialize_boxed(&value.value)?;
-                    if check(&object) {
-                        return Ok(Some((value.key, object)));
-                    }
-                    log::debug!(
-                        target: TARGET,
-                        "Improper value found, object {:?}",
-                        object
-                    );
-                }
-                DhtValueResult::Dht_ValueNotFound(nodes) => {
-                    let nodes = nodes.nodes.nodes;
-                    log::debug!(
-                        target: TARGET,
-                        "Value not found on {} for DHT key ID {}, suggested {} other nodes",
-                        peer, base64_encode(&key[..]), nodes.len()
-                    );
-                    for node in nodes.iter() {
-                        self.add_peer_to_dht_network(network, node)?;
+    ) -> Result<Option<ValueAnswer>> {
+        let Some(answer) = self.query_node(node, query).await? else {
+            return Ok(None);
+        };
+        let ret = match Query::parse(answer, &query.object)? {
+            DhtValueResult::Dht_ValueFound(value) => {
+                match self.found_value(value.value.only(), key, check) {
+                    Ok(found) => found,
+                    Err(e) => {
+                        log::warn!(target: TARGET, "Bad DHT value from {}: {e}", node.0);
+                        // An answer with a value names no nodes, so ask for them.
+                        let named = self.nodes_near(node, &Self::find_node_query(key)).await?;
+                        ValueAnswer::NotFound(named.unwrap_or_default())
                     }
                 }
             }
-        } else {
-            log::debug!(
-                target: TARGET,
-                "No answer from {} to FindValue with DHT key ID {} query",
-                peer, base64_encode(&key[..])
-            );
-        }
-        Ok(None)
+            DhtValueResult::Dht_ValueNotFound(nodes) => {
+                let named = self.learn_nodes(nodes.nodes.nodes, Self::NODES_WITHOUT_VALUE);
+                ValueAnswer::NotFound(named)
+            }
+        };
+        Ok(Some(ret))
     }
 
-    fn verify_other_node(node: &Node) -> Result<()> {
-        let other_key: Arc<dyn KeyOption> = (&node.id).try_into()?;
-        let mut node = node.clone();
-        node.verify(&other_key)
+    fn found_value(
+        &self,
+        value: DhtValue,
+        key: &DhtKeyId,
+        check: impl Fn(&TLObject) -> bool,
+    ) -> Result<ValueAnswer> {
+        values::check(key, &value, Version::get())?;
+        let object = deserialize_boxed(&value.value)?;
+        if !check(&object) {
+            fail!("improper object {object:?}")
+        }
+        Ok(ValueAnswer::Found(value.key, object))
+    }
+
+    /// Ping the nodes whose time has come. An answer brings the latest record of the node, and
+    /// the query tells it about this node.
+    fn ping_nodes(&self) {
+        let now = self.adnl.elapsed_sec();
+        if self.last_ping_check.swap(now, Ordering::Relaxed) == now {
+            return;
+        }
+        let Some(dht) = self.this.upgrade() else { return };
+        for (id, _) in self.network.nodes.to_ping(now) {
+            let dht = dht.clone();
+            self.adnl.tasks().spawn_cancelable("DHT ping", async move {
+                if let Err(e) = dht.get_signed_address_list(&id).await {
+                    log::debug!(target: TARGET, "Ping of DHT node {id}: {e}")
+                }
+            });
+        }
     }
 }
 
 #[async_trait::async_trait]
 impl Subscriber for DhtNode {
-    #[cfg(feature = "telemetry")]
     async fn poll(&self, _start: &Arc<Instant>) {
-        self.telemetry.peers.update(self.allocated.peers.load(Ordering::Relaxed));
-        self.telemetry.values.update(self.allocated.values.load(Ordering::Relaxed));
+        self.ping_nodes();
+        #[cfg(feature = "telemetry")]
+        {
+            self.telemetry.peers.update(self.allocated.peers.load(Ordering::Relaxed));
+            self.telemetry.values.update(self.allocated.values.load(Ordering::Relaxed));
+        }
     }
 
     async fn try_consume_query(&self, object: TLObject, peers: &AdnlPeers) -> Result<QueryResult> {
