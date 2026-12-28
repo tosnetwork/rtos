@@ -6,8 +6,7 @@
 //! Anybody can name any number of nodes, so a new node is only a backup. It gets an active place
 //! when it has answered us. When it stops to answer, it is not used any more and leaves the place to
 //! another node that needs it. Lookups and our answers to others use active nodes. The nodes that
-//! the configuration names are kept apart: they are never removed, and lookups use them like active
-//! ones.
+//! the configuration names are kept apart: they are never removed, and each lookup asks them.
 //!
 //! Keys cost nothing, but addresses do. So nodes count by the IP address that they have proven with
 //! an answer, and a few nodes of one address count as much as those of others.
@@ -77,7 +76,10 @@ pub(super) fn take_turns<T>(
 /// The order in which a lookup asks nodes
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Rank {
-    /// Active nodes, nodes from the configuration, and those that an answer named
+    /// Nodes from the configuration. Nobody can choose the keys of these, so that each lookup asks
+    /// them, however many others are nearer.
+    Configured,
+    /// Active nodes, and those that an answer named
     First,
     /// Backup nodes that answer, asked if there are too few of the first
     Backup,
@@ -318,12 +320,17 @@ impl NodeTable {
         let nodes = self.lock();
         let active = nodes.buckets.values().flat_map(|bucket| &bucket.active);
         let backup = nodes.buckets.values().flat_map(|bucket| &bucket.backup);
-        let first = active.chain(&nodes.bootstrap).map(|node| (Rank::First, node));
+        let configured = nodes.bootstrap.iter().map(|node| (Rank::Configured, node));
+        let active = active.map(|node| (Rank::First, node));
         let others =
             backup.map(|node| (if node.is_ready { Rank::Backup } else { Rank::Silent }, node));
         // The last ping may still be on its way.
         let rank = |rank, node: &KnownNode| if node.missed_pings > 1 { Rank::Silent } else { rank };
-        first.chain(others).map(|(usual, node)| (rank(usual, node), node.with_id())).collect()
+        configured
+            .chain(active)
+            .chain(others)
+            .map(|(usual, node)| (rank(usual, node), node.with_id()))
+            .collect()
     }
 
     /// The nodes that answer, those nearest to a key first, but the addresses take turns

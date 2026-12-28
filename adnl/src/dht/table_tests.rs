@@ -288,10 +288,11 @@ fn a_lookup_asks_backup_nodes_last() {
         std::iter::from_fn(|| iter.next(0)).map(|(id, _)| id).collect()
     };
 
-    // No node answers. The nearest of each kind come first: 6 ^ 2 = 4, 6 ^ 3 = 5, 6 ^ 1 = 7.
+    // No node answers. That from the configuration comes first, then the nearest of each kind:
+    // 6 ^ 2 = 4, 6 ^ 1 = 7.
     let asked = rest(lookup());
     assert_eq!(asked.len(), 6 + answering as usize);
-    assert_eq!(asked[..3], [2, 3, 1].map(|n| id(0, n)));
+    assert_eq!(asked[..3], [3, 2, 1].map(|n| id(0, n)));
     let waiting = HashSet::from([id(1, answering - 2), id(1, answering - 1)]);
     assert_eq!(asked[3 + BUCKET_SIZE..][..2].iter().cloned().collect::<HashSet<_>>(), waiting);
     assert_eq!(asked[5 + BUCKET_SIZE..], [6, 4, 5].map(|n| id(0, n)));
@@ -675,6 +676,30 @@ fn nodes_keep_their_places_without_a_network() {
     table.answered(&back, address(&back));
     assert_eq!(active(&table), HashSet::from([back]));
     assert_eq!(ids(table.all()), all);
+}
+
+/// Nobody can choose the keys of the nodes in the configuration, so each lookup and store uses them.
+#[test]
+fn nodes_from_the_configuration_are_always_asked() {
+    let table = NodeTable::new(OWN_ID);
+    // More than the nodes that a lookup looks for
+    let configured: HashSet<_> = (0..12).map(|n| id(3, n)).collect();
+    for id in &configured {
+        table.add_bootstrap(id.clone(), node(0), 0);
+    }
+    for n in 0..100 {
+        table.add(id(n as u8 % 2, n), node(0), None, 0);
+        table.answered(&id(n as u8 % 2, n), Some(n));
+    }
+    let key = Arc::new(*id(0, 0).data());
+    let mut iter = DhtIterator::new(key, &KeyId::from_data(OWN_ID), &table);
+    while let Some(next) = iter.next(0) {
+        let address = address(&next.0);
+        iter.answered(next, address, Vec::new());
+    }
+    let chosen: HashSet<_> = iter.nearest().map(|(id, _)| id.clone()).collect();
+    assert!(configured.is_subset(&chosen));
+    assert_eq!(chosen.len(), 10 + configured.len());
 }
 
 /// Several honest nodes on one server

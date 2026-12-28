@@ -40,6 +40,7 @@ pub struct DhtIterator {
     answered: BTreeMap<Distance, (Option<u32>, NodeWithId)>,
     asked: usize,
     asked_from: HashMap<Source, usize>,
+    configured: HashSet<Arc<KeyId>>,
     /// Whether silent nodes are asked already
     asks_silent: bool,
 }
@@ -53,9 +54,13 @@ impl DhtIterator {
             answered: BTreeMap::new(),
             asked: 0,
             asked_from: HashMap::new(),
+            configured: HashSet::new(),
             asks_silent: false,
         };
         for (rank, node) in nodes.for_lookup() {
+            if rank == Rank::Configured {
+                ret.configured.insert(node.0.clone());
+            }
             ret.add(rank, None, node);
         }
         ret
@@ -87,11 +92,9 @@ impl DhtIterator {
         self.find_next().is_none()
     }
 
-    /// The best node to ask, if there is one that could be among the nearest ones
+    /// The best node to ask, if there is one that could be among the nearest ones or that is to be
+    /// asked in any case
     fn find_next(&self) -> Option<(Rank, Distance)> {
-        if self.asked >= MAX_ASKED_NODES {
-            return None;
-        }
         let mut by_address: HashMap<_, Vec<&Distance>> = HashMap::new();
         for (distance, (address, _)) in &self.answered {
             by_address.entry(*address).or_default().push(distance);
@@ -104,6 +107,8 @@ impl DhtIterator {
         let last = last
             .map(|(distance, (address, _))| (count(address, &|known| known < distance), distance));
         let is_useful = |(distance, candidate): &(&Distance, &Candidate)| match candidate.rank {
+            Rank::Configured => true,
+            _ if self.asked >= MAX_ASKED_NODES => false,
             Rank::Silent => self.answered.is_empty(),
             Rank::First | Rank::Backup => last.is_none_or(|last| {
                 (count(&candidate.claimed, &|known| known < *distance), *distance) < last
@@ -132,11 +137,17 @@ impl DhtIterator {
     }
 
     /// The nodes that get a value: the nearest ones that answered, as in the reference node, so
-    /// that others look for it there, and the nearest ones when the addresses take turns
+    /// that others look for it there, the nearest ones when the addresses take turns, and those
+    /// from the configuration
     pub(super) fn nearest(&self) -> impl Iterator<Item = &NodeWithId> {
         let nearest = self.answered.iter().take(NEAREST_NODES);
-        let nodes: BTreeMap<_, _> =
-            nearest.chain(self.spread().into_iter().take(NEAREST_NODES)).collect();
+        let is_configured =
+            |(_, node): &(_, &(_, NodeWithId))| self.configured.contains(&node.1 .0);
+        let configured = self.answered.iter().filter(is_configured);
+        let nodes: BTreeMap<_, _> = nearest
+            .chain(self.spread().into_iter().take(NEAREST_NODES))
+            .chain(configured)
+            .collect();
         nodes.into_values().map(|(_, node)| node)
     }
 
