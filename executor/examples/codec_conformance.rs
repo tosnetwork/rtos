@@ -434,6 +434,23 @@ mod protocol_tests {
         }
     }
 
+    /// The family is a copy of the reference repository's own `config-param-46` vectors.
+    #[test]
+    fn config_param46_matches_native_schema() {
+        let rows =
+            include_str!("../src/tests/data/conformance/codec/fixtures/config-param-46.jsonl");
+        assert_eq!(rows.lines().count(), 14);
+        for line in rows.lines() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(
+                run_codec(&row["context"]).unwrap(),
+                row["effects"],
+                "{}",
+                row["metadata"]["fixture_id"]
+            );
+        }
+    }
+
     #[test]
     fn decimal_protocol_matches_cpp() {
         let rows: Vec<_> =
