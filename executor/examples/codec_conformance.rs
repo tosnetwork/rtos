@@ -434,11 +434,11 @@ mod protocol_tests {
         }
     }
 
-    /// The family is a copy of the reference repository's own `config-param-46` vectors.
+    /// The family is a copy of the reference repository's own `config-param-46` vectors. It is
+    /// outside the fixture directory because the pinned reference build lacks the parameter.
     #[test]
     fn config_param46_matches_native_schema() {
-        let rows =
-            include_str!("../src/tests/data/conformance/codec/fixtures/config-param-46.jsonl");
+        let rows = include_str!("../src/tests/data/config-param-46.jsonl");
         assert_eq!(rows.lines().count(), 14);
         for line in rows.lines() {
             let row: Value = serde_json::from_str(line).unwrap();
