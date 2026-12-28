@@ -1736,12 +1736,20 @@ struct QuerySendContext {
     query_id: QueryId,
     destination: Option<(u64, u32)>,
     repeat: MessageRepeat,
+    queries: Arc<QueryCache>,
     reply_ping: Arc<tokio::sync::Barrier>,
 }
 
 impl QuerySendContext {
     fn get_query_print_id(&self, peer: &Arc<KeyId>) -> String {
         AdnlNode::get_query_print_id(&self.query_id, peer, &self.method)
+    }
+}
+
+impl Drop for QuerySendContext {
+    /// Nobody else removes the query if the caller stops to wait for the answer.
+    fn drop(&mut self) {
+        self.queries.remove(&self.query_id);
     }
 }
 
@@ -5327,6 +5335,7 @@ impl AdnlNode {
             query_id,
             destination,
             repeat,
+            queries: self.queries.clone(),
             reply_ping,
             profile,
         };
