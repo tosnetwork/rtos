@@ -1,7 +1,7 @@
 // Copyright 2026 RTOS contributors. SPDX-License-Identifier: GPL-3.0-or-later
 //! Shard overlay certificates pushed between real nodes over ADNL and QUIC: the
-//! issuer scan of one node reaches the receiver registered on another node's
-//! full-node identity, through the network's own subscriber list.
+//! issuer scan of one node, sent from its validator transport identity, reaches
+//! the receiver registered on another node's full-node identity, through the network's own subscriber list.
 
 use super::*;
 use crate::{
@@ -252,13 +252,16 @@ async fn build_node(
             applied: std::sync::RwLock::new(Some(state.clone())),
         });
         let local = network.context().stack.adnl.key_by_tag(NodeNetwork::TAG_OVERLAY_KEY)?;
+        let transport = validator.then(|| bootstrap.validators[0].adnl_key.id());
         for peer in known {
-            network.context().stack.adnl.add_peer(
-                local.id(),
-                peer.network().context().stack.adnl.ip_address_adnl(),
-                None,
-                &peer.full_node,
-            )?;
+            for identity in std::iter::once(local.id()).chain(transport) {
+                network.context().stack.adnl.add_peer(
+                    identity,
+                    peer.network().context().stack.adnl.ip_address_adnl(),
+                    None,
+                    &peer.full_node,
+                )?;
+            }
         }
         let router =
             FullNodeOverlaysRouter::create(engine, network.clone(), DhtSearchPolicy::default())?;
@@ -332,12 +335,13 @@ fn accepting(values: &[String]) -> ShardOverlayCertificatePolicy {
     policy
 }
 
-fn knows(sender: &Node, receiver: &Node) {
+/// Give the `identity` of `sender` the address of `receiver`.
+fn knows(sender: &Node, identity: &Arc<KeyId>, receiver: &Node) {
     let stack = &sender.network().context().stack;
     stack
         .adnl
         .add_peer(
-            sender.full_node.id(),
+            identity,
             receiver.network().context().stack.adnl.ip_address_adnl(),
             None,
             &receiver.full_node,
@@ -345,15 +349,19 @@ fn knows(sender: &Node, receiver: &Node) {
         .unwrap();
 }
 
-async fn send_raw(sender: &Node, receiver: &Node, message: &ImportShardOverlayCertificate) {
+async fn send_raw(
+    sender: &Node,
+    identity: &Arc<KeyId>,
+    receiver: &Node,
+    message: &ImportShardOverlayCertificate,
+) {
     let bytes = rtos_api::serialize_boxed(message).unwrap();
     let data = TaggedByteSlice {
         object: &bytes,
         #[cfg(feature = "telemetry")]
         tag: push_constructor(),
     };
-    let peers =
-        AdnlPeers::with_keys(sender.full_node.id().clone(), receiver.full_node.id().clone());
+    let peers = AdnlPeers::with_keys(identity.clone(), receiver.full_node.id().clone());
     sender.network().context().stack.adnl.send_custom(&data, &peers).await.unwrap();
 }
 
@@ -375,15 +383,20 @@ async fn wait_held(node: &Node, shard: &ShardIdent) -> bool {
 async fn pushed_certificates_cross_the_network_only_where_accepted() -> Result<()> {
     let bootstrap = EmulatorNetworkBootstrap::build(1)?;
     let (state, roots) = applied_state(&bootstrap)?;
-    let issuer_id = seed_key(11).id().clone();
+    // The issuer sends from its validator transport identity, not from its
+    // full-node identity.
+    let issuer_id = bootstrap.validators[0].adnl_key.id().clone();
+    assert_eq!(roots, [issuer_id.clone()]);
     let (b_seed, c_seed, d_seed) = (21u8, 31u8, 41u8);
-    // B accepts the issuer; C accepts any sender; D accepts nobody.
-    let b =
-        node(&bootstrap, b_seed, false, accepting(&[hex::encode(issuer_id.data())]), &state, &[])
-            .await?;
+    // B accepts the issuer; C accepts any validator; D accepts nobody.
+    // B names also the issuer's full-node identity, which is in no set.
+    let named = [&issuer_id, seed_key(11).id()].map(|id| hex::encode(id.data()));
+    let b = node(&bootstrap, b_seed, false, accepting(&named), &state, &[]).await?;
     let c = node(&bootstrap, c_seed, false, accepting(&["*".to_string()]), &state, &[]).await?;
-    let d = node(&bootstrap, d_seed, false, ShardOverlayCertificatePolicy::default(), &state, &[])
-        .await?;
+    // D has a target and no validator transport identity to sign and send with.
+    let mut without_identity = ShardOverlayCertificatePolicy::default();
+    without_identity.add_auto_sign(&hex::encode(c.full_node.id().data()))?;
+    let d = node(&bootstrap, d_seed, false, without_identity, &state, &[]).await?;
     let mut issuing = ShardOverlayCertificatePolicy::default();
     issuing.add_auto_sign(&hex::encode(b.full_node.id().data()))?;
     issuing.add_auto_sign(&hex::encode(d.full_node.id().data()))?;
@@ -392,23 +405,27 @@ async fn pushed_certificates_cross_the_network_only_where_accepted() -> Result<(
         node.router.update_public_authorization(&roots, &[]).await?;
     }
     for receiver in [&b, &c, &d] {
-        knows(&a, receiver);
+        knows(&a, &issuer_id, receiver);
     }
-    knows(&d, &b);
-    knows(&d, &c);
+    knows(&a, a.full_node.id(), &b);
+    knows(&a, a.full_node.id(), &c);
+    knows(&d, d.full_node.id(), &b);
+    knows(&d, d.full_node.id(), &c);
     let mc = ShardIdent::MASTERCHAIN;
     let base = ShardIdent::BASE_WORKCHAIN;
 
     // The issuer's scan: one certificate per target and shard.
     let sent = a.router.issue_certificates_once().await?;
+    let sent_without_identity = d.router.issue_certificates_once().await?;
     let b_mc = wait_held(&b, &mc).await;
     let b_base = wait_held(&b, &base).await;
     let b_source = a_source_after(&b, &mc);
     // D receives the same pushes but has no receiver registered.
     let d_any = held(&d, &mc) || held(&d, &base);
 
-    // D, no validator, forwards a validator-issued certificate: C accepts it
-    // through `*`, B refuses D as an unconfigured sender.
+    // D and the full-node identity of the issuer are no validator transport
+    // identities: C refuses a validator-issued certificate from them under
+    // `*`, and takes the same one from the issuer's transport identity.
     let signer =
         a.router.local_transport_signer(&roots, &[]).await?.expect("the issuer holds a root");
     let forward = |subject: &Node, shard: &ShardIdent| -> ImportShardOverlayCertificate {
@@ -428,9 +445,13 @@ async fn pushed_certificates_cross_the_network_only_where_accepted() -> Result<(
             .unwrap()
     };
     let to_c = forward(&c, &mc);
-    send_raw(&d, &c, &to_c).await;
+    send_raw(&d, d.full_node.id(), &c, &to_c).await;
+    send_raw(&a, a.full_node.id(), &c, &to_c).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let c_from_strangers = held(&c, &mc);
+    send_raw(&a, &issuer_id, &c, &to_c).await;
     let c_mc = wait_held(&c, &mc).await;
-    // An issuer that is no validator root is refused even under `*`.
+    // An issuer that is no validator root is refused also from a validator.
     let stranger = seed_key(99);
     let base_overlay =
         KeyId::from_data(*c.router.overlay_client(&base).await?.overlay_client().id().data());
@@ -446,15 +467,25 @@ async fn pushed_certificates_cross_the_network_only_where_accepted() -> Result<(
             MAX_FEC_BROADCAST_SIZE,
         )?,
     };
-    send_raw(&d, &c, &forged).await;
+    send_raw(&a, &issuer_id, &c, &forged).await;
     // B already holds a base certificate; a newer one forwarded by the
     // unconfigured D must leave it unchanged.
     let before = b.router.shard_certificates().adnl_certificate(&base).map(|c| c.expire_at());
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let to_b_newer = forward(&b, &base);
-    send_raw(&d, &b, &to_b_newer).await;
+    send_raw(&d, d.full_node.id(), &b, &to_b_newer).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let after = b.router.shard_certificates().adnl_certificate(&base).map(|c| c.expire_at());
+    // The same certificate from a sender that B names, though it is no validator.
+    send_raw(&a, a.full_node.id(), &b, &to_b_newer).await;
+    let mut named_sender = None;
+    for _ in 0..100 {
+        named_sender = b.router.shard_certificates().adnl_certificate(&base).map(|c| c.expire_at());
+        if named_sender != before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let c_base = held(&c, &base);
 
     // A newly created overlay of B reads the live external-message setting.
@@ -468,33 +499,30 @@ async fn pushed_certificates_cross_the_network_only_where_accepted() -> Result<(
         node.stop().await;
     }
     assert_eq!(sent, 4, "two shards for each of the two targets");
+    assert_eq!(sent_without_identity, 0, "nothing is sent without a validator identity");
     assert!(b_mc && b_base, "the accepted issuer's pushes are imported");
     assert_eq!(b_source.as_ref(), Some(b.full_node.id()), "B now sends as its full-node key");
     assert!(!d_any, "a node accepting nobody imports nothing");
-    assert!(c_mc, "a wildcard accepts a non-validator forwarding a validator certificate");
+    assert!(!c_from_strangers, "a wildcard refuses a sender that is no validator transport");
+    assert!(c_mc, "a wildcard accepts a validator transport identity");
     assert!(!c_base, "a certificate by a non-root issuer is refused under the wildcard");
     assert_eq!(before, after, "an unconfigured sender is refused");
+    assert!(named_sender > before, "a named sender needs no place in a validator set");
     assert_eq!(inherited, Some(true));
     Ok(())
 }
 
-/// Send `data` as a QUIC message between the full-node identities, to the QUIC
-/// address the receiver listens on. ADNL carries nothing of it.
-async fn send_over_quic(sender: &Node, receiver: &Node, data: Vec<u8>) {
+/// Send `data` as a QUIC message from `identity` to the full-node identity and
+/// the QUIC address of the receiver. ADNL carries nothing of it.
+async fn send_over_quic(sender: &Node, identity: &Arc<KeyId>, receiver: &Node, data: Vec<u8>) {
     let stack = &sender.network().context().stack;
     let to = &receiver.network().context().stack.adnl;
     let quic_address = to.ip_address_quic().expect("the receiver has a QUIC address");
     stack
         .adnl
-        .add_peer(
-            sender.full_node.id(),
-            to.ip_address_adnl(),
-            Some(quic_address),
-            &receiver.full_node,
-        )
+        .add_peer(identity, to.ip_address_adnl(), Some(quic_address), &receiver.full_node)
         .unwrap();
-    let peers =
-        AdnlPeers::with_keys(sender.full_node.id().clone(), receiver.full_node.id().clone());
+    let peers = AdnlPeers::with_keys(identity.clone(), receiver.full_node.id().clone());
     stack.quic.as_ref().unwrap().message(data, Some(&stack.adnl), &peers).await.unwrap();
 }
 
@@ -502,13 +530,16 @@ async fn send_over_quic(sender: &Node, receiver: &Node, data: Vec<u8>) {
 async fn certificates_pushed_over_quic_are_imported_before_the_overlay_is_asked() -> Result<()> {
     let bootstrap = EmulatorNetworkBootstrap::build(1)?;
     let (state, roots) = applied_state(&bootstrap)?;
-    // B accepts the issuer A; D is a stranger to B and accepts nobody.
-    let issuer_id = hex::encode(seed_key(11).id().data());
-    let b = node(&bootstrap, 21, false, accepting(&[issuer_id]), &state, &[]).await?;
+    // B names the full-node identity of A, which is no validator transport
+    // identity; C accepts any validator; D is a stranger and accepts nobody.
+    let transport = bootstrap.validators[0].adnl_key.id().clone();
+    let named = hex::encode(seed_key(11).id().data());
+    let b = node(&bootstrap, 21, false, accepting(&[named]), &state, &[]).await?;
+    let c = node(&bootstrap, 31, false, accepting(&["*".to_string()]), &state, &[]).await?;
     let nobody = ShardOverlayCertificatePolicy::default;
     let d = node(&bootstrap, 41, false, nobody(), &state, &[]).await?;
     let a = node(&bootstrap, 10, true, nobody(), &state, &[]).await?;
-    for node in [&a, &b, &d] {
+    for node in [&a, &b, &c, &d] {
         node.router.update_public_authorization(&roots, &[]).await?;
     }
     let signer =
@@ -534,13 +565,13 @@ async fn certificates_pushed_over_quic_are_imported_before_the_overlay_is_asked(
     faults.refuse_custom_messages();
 
     // The sender is judged by the identity the QUIC handshake proved.
-    send_over_quic(&d, &b, push(&b, &base)).await;
-    send_over_quic(&a, &b, push(&b, &mc)).await;
+    send_over_quic(&d, d.full_node.id(), &b, push(&b, &base)).await;
+    send_over_quic(&a, a.full_node.id(), &b, push(&b, &mc)).await;
     let b_mc = wait_held(&b, &mc).await;
     let b_source = a_source_after(&b, &mc);
     // Anything else is still handed on to the overlay.
     let other = vec![7u8; 16];
-    send_over_quic(&d, &b, other.clone()).await;
+    send_over_quic(&d, d.full_node.id(), &b, other.clone()).await;
     let mut handed_on = false;
     for _ in 0..100 {
         handed_on = faults.refused_custom_messages().contains(&other);
@@ -553,11 +584,17 @@ async fn certificates_pushed_over_quic_are_imported_before_the_overlay_is_asked(
     // D's connection has now carried a later message, so its push has arrived.
     let b_base = held(&b, &base);
     // A node that accepts nobody has no receiver on QUIC either.
-    send_over_quic(&a, &d, push(&d, &mc)).await;
+    send_over_quic(&a, a.full_node.id(), &d, push(&d, &mc)).await;
+    // The wildcard asks for a validator transport identity, on QUIC as well.
+    send_over_quic(&d, d.full_node.id(), &c, push(&c, &mc)).await;
+    send_over_quic(&a, a.full_node.id(), &c, push(&c, &mc)).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let d_mc = held(&d, &mc);
+    let c_from_strangers = held(&c, &mc);
+    send_over_quic(&a, &transport, &c, push(&c, &mc)).await;
+    let c_mc = wait_held(&c, &mc).await;
 
-    for node in [&a, &b, &d] {
+    for node in [&a, &b, &c, &d] {
         node.stop().await;
     }
     assert!(b_mc, "the accepted issuer's push is imported");
@@ -567,6 +604,8 @@ async fn certificates_pushed_over_quic_are_imported_before_the_overlay_is_asked(
     let tag = push_constructor().to_le_bytes();
     assert!(!asked.iter().any(|message| message.starts_with(&tag)), "pushes never reach it");
     assert!(!d_mc, "a node accepting nobody imports nothing");
+    assert!(!c_from_strangers, "a wildcard refuses a sender that is no validator transport");
+    assert!(c_mc, "a wildcard accepts a validator transport identity");
     Ok(())
 }
 
@@ -715,7 +754,7 @@ async fn the_issuer_scans_as_soon_as_the_full_node_serves() -> Result<()> {
         &bootstrap,
         21,
         false,
-        accepting(&[hex::encode(seed_key(11).id().data())]),
+        accepting(&[hex::encode(bootstrap.validators[0].adnl_key.id().data())]),
         &state,
         &[],
     )
