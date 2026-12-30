@@ -468,12 +468,16 @@ fn policy_follows_the_repeated_option_semantics() {
     policy.add_accept_certs_from(&id(3)).unwrap();
     assert_eq!(policy.accepted_senders().len(), 1);
     assert!(policy.receives() && !policy.accepts_from_any());
-    assert!(policy.accepts(&KeyId::from_data([3; 32])));
-    assert!(!policy.accepts(&KeyId::from_data([4; 32])));
+    let (named, validator) = (KeyId::from_data([3; 32]), KeyId::from_data([4; 32]));
+    let validators = [validator.clone()];
+    assert!(policy.accepts(&named, &validators));
+    assert!(!policy.accepts(&validator, &validators), "a validator is not named");
     policy.add_accept_certs_from("*").unwrap();
     policy.add_accept_certs_from(&id(5)).unwrap();
     assert!(policy.accepts_from_any(), "the wildcard stays in force");
-    assert!(policy.accepts(&KeyId::from_data([4; 32])));
+    assert!(policy.accepts(&validator, &validators));
+    assert!(!policy.accepts(&named, &validators), "a name does not replace the wildcard's rule");
+    assert!(!policy.accepts(&validator, &[]), "no validator set is known yet");
     for bad in ["zz", "0102", &"00".repeat(32), &format!("{}00", id(1)), "", "**"] {
         assert!(ShardOverlayCertificatePolicy::default().add_auto_sign(bad).is_err(), "{bad}");
         assert!(
