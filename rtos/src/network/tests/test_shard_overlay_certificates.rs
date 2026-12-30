@@ -326,11 +326,20 @@ fn pushed_import_adds_the_push_restrictions_only() {
     assert!(error(push(&sender, &configured, adnl.id(), &edge, now + 0.25)).contains("too soon"));
     // The console path truncates the same clock to whole seconds and accepts.
     assert!(sources.import_certificate(&shard(), adnl.id(), &edge, (now + 0.25) as i32).is_ok());
-    // A wildcard admits any sender, including one that is no validator, but
-    // the certificate's issuer must still be a validator root.
-    assert!(push(&other, &any, adnl.id(), &good, now).is_ok(), "non-validator forwarder");
+    // A wildcard admits only a validator transport root as the sender, and the
+    // certificate's issuer must be one too.
+    assert!(error(push(&other, &any, adnl.id(), &good, now)).contains("source is not a validator"));
+    assert!(push(a.id(), &any, adnl.id(), &good, now).is_ok(), "validator sender");
+    // The sender has its place as long as one of the applied sets holds it.
+    let leaving = key(6);
+    sources.update_authority(&roots(&[&a, &leaving]), None, NOW).unwrap();
+    assert!(push(leaving.id(), &any, adnl.id(), &good, now).is_ok());
+    sources.update_authority(&roots(&[&a]), None, NOW).unwrap();
+    assert!(error(push(leaving.id(), &any, adnl.id(), &good, now))
+        .contains("source is not a validator"));
     let by_stranger = issued(&stranger, &overlay, adnl.id(), NOW + 100, MAX_FEC_BROADCAST_SIZE);
-    assert!(error(push(&other, &any, adnl.id(), &by_stranger, now)).contains("not a validator"));
+    assert!(error(push(a.id(), &any, adnl.id(), &by_stranger, now))
+        .contains("issuer is not a validator"));
     assert!(push(&sender, &configured, adnl.id(), &good, now).is_ok());
     // Console import does not inherit the push-only restrictions.
     assert!(sources.import_certificate(&shard(), adnl.id(), &soon, NOW).is_ok());
@@ -459,12 +468,16 @@ fn policy_follows_the_repeated_option_semantics() {
     policy.add_accept_certs_from(&id(3)).unwrap();
     assert_eq!(policy.accepted_senders().len(), 1);
     assert!(policy.receives() && !policy.accepts_from_any());
-    assert!(policy.accepts(&KeyId::from_data([3; 32])));
-    assert!(!policy.accepts(&KeyId::from_data([4; 32])));
+    let (named, validator) = (KeyId::from_data([3; 32]), KeyId::from_data([4; 32]));
+    let validators = [validator.clone()];
+    assert!(policy.accepts(&named, &validators));
+    assert!(!policy.accepts(&validator, &validators), "a validator is not named");
     policy.add_accept_certs_from("*").unwrap();
     policy.add_accept_certs_from(&id(5)).unwrap();
     assert!(policy.accepts_from_any(), "the wildcard stays in force");
-    assert!(policy.accepts(&KeyId::from_data([4; 32])));
+    assert!(policy.accepts(&validator, &validators));
+    assert!(!policy.accepts(&named, &validators), "a name does not replace the wildcard's rule");
+    assert!(!policy.accepts(&validator, &[]), "no validator set is known yet");
     for bad in ["zz", "0102", &"00".repeat(32), &format!("{}00", id(1)), "", "**"] {
         assert!(ShardOverlayCertificatePolicy::default().add_auto_sign(bad).is_err(), "{bad}");
         assert!(

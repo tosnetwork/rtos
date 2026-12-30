@@ -48,7 +48,7 @@ struct Outcome {
 }
 
 async fn exchange(validator: &Node, observer: &Node) -> Result<Outcome> {
-    knows(validator, observer);
+    knows(validator, validator.full_node.id(), observer);
     // The transport key comes from the validator entry alone, as consensus
     // takes it: an explicit binding is not needed to report.
     assert!(validator.network().config_handler().consensus_transport_bindings()?.is_empty());

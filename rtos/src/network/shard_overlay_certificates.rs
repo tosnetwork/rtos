@@ -12,7 +12,8 @@
 //! Operators reach these sources through the control queries that sign and
 //! import certificates, and through certificates pushed over ADNL or QUIC by an
 //! issuer started with `--auto-sign`; a receiver accepts pushes only from the
-//! senders named by `--accept-certs-from`.
+//! senders named by `--accept-certs-from`. The issuer pushes from the validator
+//! transport identity that signs, which `*` requires of a sender.
 
 use crate::network::full_node_overlays::FullNodeOverlaysRouter;
 use adnl::{
@@ -145,7 +146,8 @@ impl ShardOverlayCertificatePolicy {
         Ok(())
     }
 
-    /// One `--accept-certs-from` value: a sender id, or `*` for any sender.
+    /// One `--accept-certs-from` value: a sender id, or `*` for any validator
+    /// transport identity.
     pub fn add_accept_certs_from(&mut self, value: &str) -> Result<()> {
         if value == "*" {
             self.accept_from_any = true;
@@ -173,10 +175,16 @@ impl ShardOverlayCertificatePolicy {
         self.accept_from_any || !self.accept_from.is_empty()
     }
 
-    /// Whether `sender` may deliver a certificate. It says nothing of the
+    /// Whether `sender` may deliver a certificate. Under `*` it must be one of
+    /// `validators`, the transport roots of the applied validator sets, also
+    /// when it is named; otherwise it must be named. It says nothing of the
     /// certificate's issuer, which is checked separately.
-    pub fn accepts(&self, sender: &Arc<KeyId>) -> bool {
-        self.accept_from_any || self.accept_from.contains(sender)
+    pub fn accepts(&self, sender: &Arc<KeyId>, validators: &[Arc<KeyId>]) -> bool {
+        if self.accept_from_any {
+            validators.contains(sender)
+        } else {
+            self.accept_from.contains(sender)
+        }
     }
 }
 
@@ -456,6 +464,16 @@ impl ShardOverlayCertificates {
         self.state().is_ok_and(|state| !state.roots.is_empty())
     }
 
+    /// Whether `policy` lets `sender` push certificates under the authority in
+    /// force.
+    pub(crate) fn accepts_sender(
+        &self,
+        policy: &ShardOverlayCertificatePolicy,
+        sender: &Arc<KeyId>,
+    ) -> Result<bool> {
+        Ok(policy.accepts(sender, &self.state()?.roots))
+    }
+
     /// Periodic re-signing while this node holds signing authority.
     pub fn refresh(&self, now: i32) -> Result<Vec<OverlayInstall>> {
         let mut state = self.state()?;
@@ -586,9 +604,8 @@ impl ShardOverlayCertificates {
 
     /// Push import: only from a sender the policy accepts, only for the
     /// full-node ADNL key, with at least a minute left at the fractional
-    /// time `now`, from a validator transport root of the applied sets
-    /// (also for a sender accepted through `*`); then the console checks at
-    /// `now` truncated to whole seconds.
+    /// time `now`, issued by a validator transport root of the applied sets;
+    /// then the console checks at `now` truncated to whole seconds.
     #[allow(clippy::too_many_arguments)]
     pub fn import_pushed_certificate(
         &self,
@@ -600,7 +617,10 @@ impl ShardOverlayCertificates {
         certificate: &CertificateTl,
         now: f64,
     ) -> Result<OverlayInstall> {
-        if !policy.accepts(sender) {
+        if !self.accepts_sender(policy, sender)? {
+            if policy.accepts_from_any() {
+                fail!("certificate source is not a validator: {sender}");
+            }
             fail!("certificate source is not configured: {sender}");
         }
         if signed_key != full_node_key {
@@ -800,12 +820,24 @@ impl ShardCertificateEndpoint {
         Ok(router)
     }
 
+    /// Whether `sender` may push. The validators are those the serving full
+    /// node knows; without one no sender passes `*`.
+    fn accepts_sender(&self, sender: &Arc<KeyId>) -> bool {
+        if !self.policy.accepts_from_any() {
+            return self.policy.accepts(sender, &[]);
+        }
+        self.serving_router()
+            .and_then(|router| router.accepts_certificate_sender(&self.policy, sender))
+            .unwrap_or(false)
+    }
+
     async fn receive(&self, data: &[u8], peers: &AdnlPeers) {
         let sender = peers.other();
-        if !self.policy.accepts(sender) {
+        if !self.accepts_sender(sender) {
             log::debug!(
-                "shard overlay cert ignored from unconfigured source={sender} dst={}",
-                peers.local()
+                "shard overlay cert ignored from source={sender} dst={}: {}",
+                peers.local(),
+                if self.policy.accepts_from_any() { "not a validator" } else { "not configured" }
             );
             return;
         }

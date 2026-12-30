@@ -1637,6 +1637,15 @@ impl FullNodeOverlaysRouter {
         self.shard_certificates.sign_overlay_certificate_wire(shard, subject, expire_at, max_size)
     }
 
+    /// Whether `policy` lets `sender` push certificates to this node.
+    pub(crate) fn accepts_certificate_sender(
+        &self,
+        policy: &ShardOverlayCertificatePolicy,
+        sender: &Arc<KeyId>,
+    ) -> Result<bool> {
+        self.shard_certificates.accepts_sender(policy, sender)
+    }
+
     /// A certificate pushed by `sender` for this node's full-node identity.
     pub(crate) fn import_pushed_shard_overlay_certificate(
         &self,
@@ -1710,7 +1719,6 @@ impl FullNodeOverlaysRouter {
         if targets.is_empty() {
             return Ok(0);
         }
-        let source = self.full_node_adnl_key()?.id().clone();
         let state = match self.engine.load_last_applied_mc_state().await {
             Ok(state) => state,
             Err(error) => {
@@ -1777,10 +1785,12 @@ impl FullNodeOverlaysRouter {
                 None => by_target.push((item.target, vec![message])),
             }
         }
+        // Sent from the validator transport identity that signs: a receiver under
+        // `*` accepts no other, and one with a list names the issuer by it.
         let sent = futures::future::join_all(
             by_target
                 .into_iter()
-                .map(|(target, messages)| self.push_certificates(&source, target, messages)),
+                .map(|(target, messages)| self.push_certificates(signer.id(), target, messages)),
         )
         .await;
         Ok(sent.into_iter().sum())
