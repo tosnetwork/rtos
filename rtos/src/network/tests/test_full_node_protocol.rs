@@ -648,6 +648,33 @@ fn neighbour_selection_matches_the_reference_distribution() {
     }
 }
 
+/// A peer that reports the next minor version, 3.3, is chosen like one of our
+/// own version: it is eligible, carries no penalty and gets batch requests.
+#[test]
+fn a_newer_minor_version_is_neither_refused_nor_penalised() {
+    use rand::SeedableRng;
+    let mut rng = rand::rngs::StdRng::seed_from_u64(3);
+    let newer = neighbour(1, 0, 0, 0);
+    newer.update_proto_version(
+        &rtos_api::ton::ton_node::capabilities::Capabilities { version_major: 3, version_minor: 3 }
+            .into_boxed(),
+    );
+    assert_eq!(newer.version(), (3, 3));
+    assert!(newer.requests_next_blocks_batch());
+    for unreliability in 0..=12 {
+        assert_eq!(
+            selection_weight(unreliability, 0, (3, 3)),
+            selection_weight(unreliability, 0, (3, 2)),
+        );
+    }
+    assert!(selection_weight(0, 0, (3, 1)) < selection_weight(0, 0, (3, 3)));
+    let older = neighbour(2, 0, 3, 1);
+    for _ in 0..100 {
+        let chosen = choose_from(&[older.clone(), newer.clone()], (3, 2), &mut rng).unwrap();
+        assert!(Arc::ptr_eq(&chosen, &newer));
+    }
+}
+
 /// The reference's archive-miss hint: a peer that answered archiveNotFound
 /// for a shard and seqno is left out of archive requests for that shard and
 /// the next ARCHIVE_MISS_SPAN seqnos for ARCHIVE_MISS_TTL, while another
