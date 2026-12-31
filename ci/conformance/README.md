@@ -259,6 +259,16 @@ the explorer's semantic decoder separately restricts status, origin kind, liabil
 caps, canonical Coins and entry count. Those RPC restrictions must not be added
 to consensus schema validation.
 
+The 14-row `config-param-46` family covers the address of the validator registry:
+accepted addresses, the zero address among them, and values with another size, tag
+or reference count, a library cell and a pruned branch. It is a byte copy of the
+family of the same name in the TOS tree, whose C++ build filled the effects.
+It lives in `executor/src/tests/data/config-param-46.jsonl`, outside the scanned
+fixture directories and the counts above, because the C++ build at
+`VECTOR_REFERENCE` does not know the parameter; it returns to the suite when the
+pin moves to a revision that does. Until then a unit test of the codec adapter
+replays it.
+
 Initial-fill provenance is beside the fixtures. Effects retain their recorded
 generation revision and are rechecked with the clean current C++ CLI. Use the
 shared `regenerate` command on the fixture and retain updated build/filler

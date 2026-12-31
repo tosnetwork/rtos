@@ -36,5 +36,10 @@ timings = [  ]
 harness = false
 name = 'benchmarks'
 
+# Its tests check the codec against the reference; tests of examples do not run by default.
+[[example]]
+name = 'codec_conformance'
+test = true
+
 [lib]
 bench = false
