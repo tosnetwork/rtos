@@ -41,7 +41,7 @@ ENV_LOOKUP = re.compile(r"^\[(?P<package>[A-Za-z0-9_.-]+) [^\]]+\] (?P<name>[A-Z
 # their own sources (registry crates pinned by Cargo.lock checksums, or
 # workspace crates whose sources are in this repository).
 STATIC_NATIVE = {
-    "aws-lc-sys": {"aws_lc_0_39_0_crypto"},
+    "aws-lc-sys": {"aws_lc_0_48_0_crypto"},
     "blst": {"blst"},
     "bzip2-sys": {"bz2"},
     "librocksdb-sys": {"rocksdb", "snappy"},

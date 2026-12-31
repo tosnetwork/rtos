@@ -410,6 +410,25 @@
    ]
   },
   {
+   "name": "array-const-fn-init",
+   "version": "0.1.1",
+   "source": "crates.io",
+   "license": "MIT/Apache-2.0",
+   "authors": [
+    "Harald Hoyer"
+   ],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/array-const-fn-init-0.1.1/LICENSE-APACHE",
+    "crates/array-const-fn-init-0.1.1/LICENSE-MIT"
+   ]
+  },
+  {
    "name": "arraydeque",
    "version": "0.5.1",
    "source": "crates.io",
@@ -560,7 +579,7 @@
   },
   {
    "name": "aws-lc-rs",
-   "version": "1.16.2",
+   "version": "1.20.0",
    "source": "crates.io",
    "license": "ISC AND (Apache-2.0 OR ISC)",
    "authors": [
@@ -573,12 +592,12 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/aws-lc-rs-1.16.2/LICENSE"
+    "crates/aws-lc-rs-1.20.0/LICENSE"
    ]
   },
   {
    "name": "aws-lc-sys",
-   "version": "0.39.0",
+   "version": "0.48.0",
    "source": "crates.io",
    "license": "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
    "authors": [
@@ -591,9 +610,9 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/aws-lc-sys-0.39.0/LICENSE",
-    "crates/aws-lc-sys-0.39.0/aws-lc/LICENSE",
-    "crates/aws-lc-sys-0.39.0/aws-lc/third_party/fiat/LICENSE"
+    "crates/aws-lc-sys-0.48.0/LICENSE",
+    "crates/aws-lc-sys-0.48.0/aws-lc/LICENSE",
+    "crates/aws-lc-sys-0.48.0/aws-lc/third_party/fiat/LICENSE"
    ]
   },
   {
@@ -700,6 +719,25 @@
    "license_files": [
     "crates/base64-0.22.1/LICENSE-APACHE",
     "crates/base64-0.22.1/LICENSE-MIT"
+   ]
+  },
+  {
+   "name": "base64",
+   "version": "0.23.1",
+   "source": "crates.io",
+   "license": "MIT OR Apache-2.0",
+   "authors": [
+    "Marshall Pierce"
+   ],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/base64-0.23.1/LICENSE-APACHE",
+    "crates/base64-0.23.1/LICENSE-MIT"
    ]
   },
   {
@@ -1015,6 +1053,25 @@
    "license_files_from": "crate",
    "license_files": [
     "crates/cfg_aliases-0.2.1/LICENSE"
+   ]
+  },
+  {
+   "name": "chacha20",
+   "version": "0.10.2",
+   "source": "crates.io",
+   "license": "MIT OR Apache-2.0",
+   "authors": [
+    "RustCrypto Developers"
+   ],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/chacha20-0.10.2/LICENSE-APACHE",
+    "crates/chacha20-0.10.2/LICENSE-MIT"
    ]
   },
   {
@@ -1344,6 +1401,25 @@
    ]
   },
   {
+   "name": "cpufeatures",
+   "version": "0.3.2",
+   "source": "crates.io",
+   "license": "MIT OR Apache-2.0",
+   "authors": [
+    "RustCrypto Developers"
+   ],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/cpufeatures-0.3.2/LICENSE-APACHE",
+    "crates/cpufeatures-0.3.2/LICENSE-MIT"
+   ]
+  },
+  {
    "name": "crc",
    "version": "3.4.0",
    "source": "crates.io",
@@ -1421,6 +1497,23 @@
    ]
   },
   {
+   "name": "critical-section",
+   "version": "1.2.0",
+   "source": "crates.io",
+   "license": "MIT OR Apache-2.0",
+   "authors": [],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/critical-section-1.2.0/LICENSE-APACHE",
+    "crates/critical-section-1.2.0/LICENSE-MIT"
+   ]
+  },
+  {
    "name": "crossbeam",
    "version": "0.8.4",
    "source": "crates.io",
@@ -1478,7 +1571,8 @@
    "authors": [],
    "static_native": false,
    "images": {
-    "rtos": "linked"
+    "rtos": "linked",
+    "rtosctl": "linked"
    },
    "license_files_from": "crate",
    "license_files": [
@@ -1614,7 +1708,7 @@
   },
   {
    "name": "curve25519-dalek",
-   "version": "4.1.3",
+   "version": "4.1.4",
    "source": "crates.io",
    "license": "BSD-3-Clause",
    "authors": [
@@ -1628,7 +1722,7 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/curve25519-dalek-4.1.3/LICENSE"
+    "crates/curve25519-dalek-4.1.4/LICENSE"
    ]
   },
   {
@@ -1971,7 +2065,8 @@
    ],
    "static_native": false,
    "images": {
-    "rtos": "linked"
+    "rtos": "linked",
+    "rtosctl": "linked"
    },
    "license_files_from": "crate",
    "license_files": [
@@ -2066,8 +2161,7 @@
    ],
    "static_native": false,
    "images": {
-    "rtos": "linked",
-    "rtosctl": "linked"
+    "rtos": "linked"
    },
    "license_files_from": "crate",
    "license_files": [
@@ -2147,7 +2241,7 @@
   },
   {
    "name": "external-ip",
-   "version": "6.0.0",
+   "version": "7.0.0",
    "source": "crates.io",
    "license": "MIT",
    "authors": [
@@ -2160,7 +2254,7 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/external-ip-6.0.0/LICENSE"
+    "crates/external-ip-7.0.0/LICENSE"
    ]
   },
   {
@@ -2183,7 +2277,7 @@
   },
   {
    "name": "fastbloom",
-   "version": "0.14.1",
+   "version": "0.17.0",
    "source": "crates.io",
    "license": "MIT OR Apache-2.0",
    "authors": [
@@ -2196,8 +2290,8 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/fastbloom-0.14.1/LICENSE-APACHE",
-    "crates/fastbloom-0.14.1/LICENSE-MIT"
+    "crates/fastbloom-0.17.0/LICENSE-APACHE",
+    "crates/fastbloom-0.17.0/LICENSE-MIT"
    ]
   },
   {
@@ -2304,7 +2398,8 @@
    ],
    "static_native": false,
    "images": {
-    "rtos": "linked"
+    "rtos": "linked",
+    "rtosctl": "linked"
    },
    "license_files_from": "crate",
    "license_files": [
@@ -2366,24 +2461,6 @@
    "license_files": [
     "crates/form_urlencoded-1.2.2/LICENSE-APACHE",
     "crates/form_urlencoded-1.2.2/LICENSE-MIT"
-   ]
-  },
-  {
-   "name": "fs_extra",
-   "version": "1.3.0",
-   "source": "crates.io",
-   "license": "MIT",
-   "authors": [
-    "Denis Kurilenko"
-   ],
-   "static_native": false,
-   "images": {
-    "rtos": "build_only",
-    "rtosctl": "build_only"
-   },
-   "license_files_from": "crate",
-   "license_files": [
-    "crates/fs_extra-1.3.0/LICENSE"
    ]
   },
   {
@@ -2709,7 +2786,7 @@
   },
   {
    "name": "h2",
-   "version": "0.4.13",
+   "version": "0.4.16",
    "source": "crates.io",
    "license": "MIT",
    "authors": [
@@ -2723,7 +2800,7 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/h2-0.4.13/LICENSE"
+    "crates/h2-0.4.16/LICENSE"
    ]
   },
   {
@@ -2909,8 +2986,8 @@
    ]
   },
   {
-   "name": "hickory-proto",
-   "version": "0.24.4",
+   "name": "hickory-net",
+   "version": "0.26.4",
    "source": "crates.io",
    "license": "MIT OR Apache-2.0",
    "authors": [
@@ -2923,13 +3000,32 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/hickory-proto-0.24.4/LICENSE-APACHE",
-    "crates/hickory-proto-0.24.4/LICENSE-MIT"
+    "crates/hickory-net-0.26.4/LICENSE-APACHE",
+    "crates/hickory-net-0.26.4/LICENSE-MIT"
+   ]
+  },
+  {
+   "name": "hickory-proto",
+   "version": "0.26.4",
+   "source": "crates.io",
+   "license": "MIT OR Apache-2.0",
+   "authors": [
+    "The contributors to Hickory DNS"
+   ],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/hickory-proto-0.26.4/LICENSE-APACHE",
+    "crates/hickory-proto-0.26.4/LICENSE-MIT"
    ]
   },
   {
    "name": "hickory-resolver",
-   "version": "0.24.4",
+   "version": "0.26.4",
    "source": "crates.io",
    "license": "MIT OR Apache-2.0",
    "authors": [
@@ -2942,8 +3038,8 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/hickory-resolver-0.24.4/LICENSE-APACHE",
-    "crates/hickory-resolver-0.24.4/LICENSE-MIT"
+    "crates/hickory-resolver-0.26.4/LICENSE-APACHE",
+    "crates/hickory-resolver-0.26.4/LICENSE-MIT"
    ]
   },
   {
@@ -3103,7 +3199,7 @@
   },
   {
    "name": "hyper",
-   "version": "1.8.1",
+   "version": "1.13.1",
    "source": "crates.io",
    "license": "MIT",
    "authors": [
@@ -3116,7 +3212,7 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/hyper-1.8.1/LICENSE"
+    "crates/hyper-1.13.1/LICENSE"
    ]
   },
   {
@@ -3148,7 +3244,6 @@
    ],
    "static_native": false,
    "images": {
-    "rtos": "linked",
     "rtosctl": "linked"
    },
    "license_files_from": "crate",
@@ -3159,7 +3254,7 @@
   },
   {
    "name": "hyper-util",
-   "version": "0.1.20",
+   "version": "0.1.23",
    "source": "crates.io",
    "license": "MIT",
    "authors": [
@@ -3172,7 +3267,7 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/hyper-util-0.1.20/LICENSE"
+    "crates/hyper-util-0.1.23/LICENSE"
    ]
   },
   {
@@ -3726,26 +3821,6 @@
    ]
   },
   {
-   "name": "linked-hash-map",
-   "version": "0.5.6",
-   "source": "crates.io",
-   "license": "MIT/Apache-2.0",
-   "authors": [
-    "Stepan Koltsov",
-    "Andrew Paseltiner"
-   ],
-   "static_native": false,
-   "images": {
-    "rtos": "linked",
-    "rtosctl": "linked"
-   },
-   "license_files_from": "crate",
-   "license_files": [
-    "crates/linked-hash-map-0.5.6/LICENSE-APACHE",
-    "crates/linked-hash-map-0.5.6/LICENSE-MIT"
-   ]
-  },
-  {
    "name": "linux-raw-sys",
    "version": "0.12.1",
    "source": "crates.io",
@@ -3892,25 +3967,6 @@
    "license_files_from": "crate",
    "license_files": [
     "crates/lru-0.16.3/LICENSE"
-   ]
-  },
-  {
-   "name": "lru-cache",
-   "version": "0.1.2",
-   "source": "crates.io",
-   "license": "MIT/Apache-2.0",
-   "authors": [
-    "Stepan Koltsov"
-   ],
-   "static_native": false,
-   "images": {
-    "rtos": "linked",
-    "rtosctl": "linked"
-   },
-   "license_files_from": "crate",
-   "license_files": [
-    "crates/lru-cache-0.1.2/LICENSE-APACHE",
-    "crates/lru-cache-0.1.2/LICENSE-MIT"
    ]
   },
   {
@@ -4221,6 +4277,24 @@
    ]
   },
   {
+   "name": "moka",
+   "version": "0.12.15",
+   "source": "crates.io",
+   "license": "(MIT OR Apache-2.0) AND Apache-2.0",
+   "authors": [],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/moka-0.12.15/LICENSE-APACHE",
+    "crates/moka-0.12.15/LICENSE-MIT",
+    "crates/moka-0.12.15/NOTICE"
+   ]
+  },
+  {
    "name": "native-tls",
    "version": "0.2.18",
    "source": "crates.io",
@@ -4230,7 +4304,6 @@
    ],
    "static_native": false,
    "images": {
-    "rtos": "linked",
     "rtosctl": "linked"
    },
    "license_files_from": "crate",
@@ -4576,7 +4649,7 @@
   },
   {
    "name": "openssl",
-   "version": "0.10.76",
+   "version": "0.10.80",
    "source": "crates.io",
    "license": "Apache-2.0",
    "authors": [
@@ -4589,8 +4662,8 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/openssl-0.10.76/LICENSE",
-    "crates/openssl-0.10.76/LICENSE-APACHE"
+    "crates/openssl-0.10.80/LICENSE",
+    "crates/openssl-0.10.80/LICENSE-APACHE"
    ]
   },
   {
@@ -4631,7 +4704,7 @@
   },
   {
    "name": "openssl-sys",
-   "version": "0.9.112",
+   "version": "0.9.119",
    "source": "crates.io",
    "license": "MIT",
    "authors": [
@@ -4645,7 +4718,7 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/openssl-sys-0.9.112/LICENSE-MIT"
+    "crates/openssl-sys-0.9.119/LICENSE-MIT"
    ],
    "system_shared_libraries": [
     "crypto",
@@ -4908,25 +4981,6 @@
    ]
   },
   {
-   "name": "pin-utils",
-   "version": "0.1.0",
-   "source": "crates.io",
-   "license": "MIT OR Apache-2.0",
-   "authors": [
-    "Josef Brandl"
-   ],
-   "static_native": false,
-   "images": {
-    "rtos": "linked",
-    "rtosctl": "linked"
-   },
-   "license_files_from": "crate",
-   "license_files": [
-    "crates/pin-utils-0.1.0/LICENSE-APACHE",
-    "crates/pin-utils-0.1.0/LICENSE-MIT"
-   ]
-  },
-  {
    "name": "pkcs1",
    "version": "0.7.5",
    "source": "crates.io",
@@ -5021,6 +5075,23 @@
    ]
   },
   {
+   "name": "portable-atomic",
+   "version": "1.13.1",
+   "source": "crates.io",
+   "license": "Apache-2.0 OR MIT",
+   "authors": [],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/portable-atomic-1.13.1/LICENSE-APACHE",
+    "crates/portable-atomic-1.13.1/LICENSE-MIT"
+   ]
+  },
+  {
    "name": "potential_utf",
    "version": "0.1.4",
    "source": "crates.io",
@@ -5074,6 +5145,24 @@
    "license_files": [
     "crates/ppv-lite86-0.2.21/LICENSE-APACHE",
     "crates/ppv-lite86-0.2.21/LICENSE-MIT"
+   ]
+  },
+  {
+   "name": "prefix-trie",
+   "version": "0.10.2",
+   "source": "crates.io",
+   "license": "MIT OR Apache-2.0",
+   "authors": [],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/prefix-trie-0.10.2/LICENSE-APACHE",
+    "crates/prefix-trie-0.10.2/LICENSE-MIT",
+    "crates/prefix-trie-0.10.2/NOTICE-THIRD-PARTY.md"
    ]
   },
   {
@@ -5223,7 +5312,7 @@
   },
   {
    "name": "quinn-proto",
-   "version": "0.11.14",
+   "version": "0.11.19",
    "source": "crates.io",
    "license": "MIT OR Apache-2.0",
    "authors": [],
@@ -5234,13 +5323,13 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/quinn-proto-0.11.14/LICENSE-APACHE",
-    "crates/quinn-proto-0.11.14/LICENSE-MIT"
+    "crates/quinn-proto-0.11.19/LICENSE-APACHE",
+    "crates/quinn-proto-0.11.19/LICENSE-MIT"
    ]
   },
   {
    "name": "quinn-udp",
-   "version": "0.5.14",
+   "version": "0.5.16",
    "source": "crates.io",
    "license": "MIT OR Apache-2.0",
    "authors": [],
@@ -5251,8 +5340,8 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/quinn-udp-0.5.14/LICENSE-APACHE",
-    "crates/quinn-udp-0.5.14/LICENSE-MIT"
+    "crates/quinn-udp-0.5.16/LICENSE-APACHE",
+    "crates/quinn-udp-0.5.16/LICENSE-MIT"
    ]
   },
   {
@@ -5293,6 +5382,27 @@
   },
   {
    "name": "rand",
+   "version": "0.10.5",
+   "source": "crates.io",
+   "license": "MIT OR Apache-2.0",
+   "authors": [
+    "The Rand Project Developers",
+    "The Rust Project Developers"
+   ],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/rand-0.10.5/COPYRIGHT",
+    "crates/rand-0.10.5/LICENSE-APACHE",
+    "crates/rand-0.10.5/LICENSE-MIT"
+   ]
+  },
+  {
+   "name": "rand",
    "version": "0.8.5",
    "source": "crates.io",
    "license": "MIT OR Apache-2.0",
@@ -5323,8 +5433,7 @@
    ],
    "static_native": false,
    "images": {
-    "rtos": "linked",
-    "rtosctl": "linked"
+    "rtos": "linked"
    },
    "license_files_from": "crate",
    "license_files": [
@@ -5379,6 +5488,26 @@
   },
   {
    "name": "rand_core",
+   "version": "0.10.1",
+   "source": "crates.io",
+   "license": "MIT OR Apache-2.0",
+   "authors": [
+    "The Rand Project Developers"
+   ],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/rand_core-0.10.1/COPYRIGHT",
+    "crates/rand_core-0.10.1/LICENSE-APACHE",
+    "crates/rand_core-0.10.1/LICENSE-MIT"
+   ]
+  },
+  {
+   "name": "rand_core",
    "version": "0.6.4",
    "source": "crates.io",
    "license": "MIT OR Apache-2.0",
@@ -5417,6 +5546,26 @@
     "crates/rand_core-0.9.5/COPYRIGHT",
     "crates/rand_core-0.9.5/LICENSE-APACHE",
     "crates/rand_core-0.9.5/LICENSE-MIT"
+   ]
+  },
+  {
+   "name": "rand_pcg",
+   "version": "0.10.3",
+   "source": "crates.io",
+   "license": "MIT OR Apache-2.0",
+   "authors": [
+    "The Rand Project Developers"
+   ],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/rand_pcg-0.10.3/COPYRIGHT",
+    "crates/rand_pcg-0.10.3/LICENSE-APACHE",
+    "crates/rand_pcg-0.10.3/LICENSE-MIT"
    ]
   },
   {
@@ -5598,6 +5747,25 @@
    "license_files": [
     "crates/reqwest-0.12.28/LICENSE-APACHE",
     "crates/reqwest-0.12.28/LICENSE-MIT"
+   ]
+  },
+  {
+   "name": "reqwest",
+   "version": "0.13.6",
+   "source": "crates.io",
+   "license": "MIT OR Apache-2.0",
+   "authors": [
+    "Sean McArthur"
+   ],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/reqwest-0.13.6/LICENSE-APACHE",
+    "crates/reqwest-0.13.6/LICENSE-MIT"
    ]
   },
   {
@@ -6043,7 +6211,7 @@
   },
   {
    "name": "rustls",
-   "version": "0.23.37",
+   "version": "0.23.46",
    "source": "crates.io",
    "license": "Apache-2.0 OR ISC OR MIT",
    "authors": [],
@@ -6054,9 +6222,9 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/rustls-0.23.37/LICENSE-APACHE",
-    "crates/rustls-0.23.37/LICENSE-ISC",
-    "crates/rustls-0.23.37/LICENSE-MIT"
+    "crates/rustls-0.23.46/LICENSE-APACHE",
+    "crates/rustls-0.23.46/LICENSE-ISC",
+    "crates/rustls-0.23.46/LICENSE-MIT"
    ]
   },
   {
@@ -6097,7 +6265,7 @@
   },
   {
    "name": "rustls-platform-verifier",
-   "version": "0.6.2",
+   "version": "0.7.1",
    "source": "crates.io",
    "license": "MIT OR Apache-2.0",
    "authors": [],
@@ -6108,13 +6276,13 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/rustls-platform-verifier-0.6.2/LICENSE-APACHE",
-    "crates/rustls-platform-verifier-0.6.2/LICENSE-MIT"
+    "crates/rustls-platform-verifier-0.7.1/LICENSE-APACHE",
+    "crates/rustls-platform-verifier-0.7.1/LICENSE-MIT"
    ]
   },
   {
    "name": "rustls-webpki",
-   "version": "0.103.10",
+   "version": "0.103.16",
    "source": "crates.io",
    "license": "ISC",
    "authors": [],
@@ -6125,7 +6293,7 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/rustls-webpki-0.103.10/LICENSE"
+    "crates/rustls-webpki-0.103.16/LICENSE"
    ]
   },
   {
@@ -6412,13 +6580,10 @@
   },
   {
    "name": "serde_json",
-   "version": "1.0.149",
+   "version": "1.0.157",
    "source": "crates.io",
    "license": "MIT OR Apache-2.0",
-   "authors": [
-    "Erick Tryzelaar",
-    "David Tolnay"
-   ],
+   "authors": [],
    "static_native": false,
    "images": {
     "rtos": "linked",
@@ -6426,8 +6591,8 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/serde_json-1.0.149/LICENSE-APACHE",
-    "crates/serde_json-1.0.149/LICENSE-MIT"
+    "crates/serde_json-1.0.157/LICENSE-APACHE",
+    "crates/serde_json-1.0.157/LICENSE-MIT"
    ]
   },
   {
@@ -6742,7 +6907,7 @@
   },
   {
    "name": "smallvec",
-   "version": "1.15.1",
+   "version": "1.16.8",
    "source": "crates.io",
    "license": "MIT OR Apache-2.0",
    "authors": [
@@ -6755,8 +6920,8 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/smallvec-1.15.1/LICENSE-APACHE",
-    "crates/smallvec-1.15.1/LICENSE-MIT"
+    "crates/smallvec-1.16.8/LICENSE-APACHE",
+    "crates/smallvec-1.16.8/LICENSE-MIT"
    ]
   },
   {
@@ -7070,6 +7235,25 @@
    "license_files_from": "crate",
    "license_files": [
     "crates/synstructure-0.13.2/LICENSE"
+   ]
+  },
+  {
+   "name": "tagptr",
+   "version": "0.2.0",
+   "source": "crates.io",
+   "license": "MIT/Apache-2.0",
+   "authors": [
+    "Oliver Giersch"
+   ],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/tagptr-0.2.0/LICENSE-APACHE",
+    "crates/tagptr-0.2.0/LICENSE-MIT"
    ]
   },
   {
@@ -7490,7 +7674,6 @@
    ],
    "static_native": false,
    "images": {
-    "rtos": "linked",
     "rtosctl": "linked"
    },
    "license_files_from": "crate",
@@ -7588,6 +7771,24 @@
    ]
   },
   {
+   "name": "tower-http",
+   "version": "0.7.1",
+   "source": "crates.io",
+   "license": "MIT",
+   "authors": [
+    "Tower Maintainers"
+   ],
+   "static_native": false,
+   "images": {
+    "rtos": "linked",
+    "rtosctl": "linked"
+   },
+   "license_files_from": "crate",
+   "license_files": [
+    "crates/tower-http-0.7.1/LICENSE"
+   ]
+  },
+  {
    "name": "tower-layer",
    "version": "0.3.3",
    "source": "crates.io",
@@ -7672,7 +7873,6 @@
    ],
    "static_native": false,
    "images": {
-    "rtos": "linked",
     "rtosctl": "linked"
    },
    "license_files_from": "crate",
@@ -8151,7 +8351,7 @@
   },
   {
    "name": "want",
-   "version": "0.3.1",
+   "version": "0.3.2",
    "source": "crates.io",
    "license": "MIT",
    "authors": [
@@ -8164,7 +8364,7 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/want-0.3.1/LICENSE"
+    "crates/want-0.3.2/LICENSE"
    ]
   },
   {
@@ -8186,7 +8386,7 @@
   },
   {
    "name": "webpki-roots",
-   "version": "1.0.6",
+   "version": "1.0.10",
    "source": "crates.io",
    "license": "CDLA-Permissive-2.0",
    "authors": [],
@@ -8197,7 +8397,7 @@
    },
    "license_files_from": "crate",
    "license_files": [
-    "crates/webpki-roots-1.0.6/LICENSE"
+    "crates/webpki-roots-1.0.10/LICENSE"
    ]
   },
   {
@@ -8557,8 +8757,8 @@
   }
  ],
  "summary": {
-  "crates": 461,
-  "linked_crates": 435,
+  "crates": 472,
+  "linked_crates": 447,
   "static_native_crates": [
    "aws-lc-sys",
    "blst",

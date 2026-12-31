@@ -52,7 +52,7 @@ time, and none was redirected to a system copy in the audited build.
 
 | Package | Version | Static libraries | Why it is in the build |
 |---|---|---|---|
-| `aws-lc-sys` | 0.39.0 | `aws_lc_0_39_0_crypto` | `rustls` through `aws-lc-rs` (HTTP clients) |
+| `aws-lc-sys` | 0.48.0 | `aws_lc_0_48_0_crypto` | `rustls` through `aws-lc-rs` (HTTP clients) |
 | `blst` | 0.3.16 | `blst` | BLS12-381 arithmetic in `rtos_block` |
 | `bzip2-sys` | 0.1.13+1.0.8 | `bz2` | RocksDB compression |
 | `librocksdb-sys` | 0.17.3+10.4.2 | `rocksdb`, `snappy` | storage |
@@ -71,7 +71,7 @@ needed at run time.
 
 | Library | Requested by | Located by |
 |---|---|---|
-| `libssl.so.3`, `libcrypto.so.3` | `openssl-sys` 0.9.112 (`openssl` crate, used by `rtos` and the tools) | `pkg-config`, default system paths; OpenSSL 3.0 headers from `/usr/include` |
+| `libssl.so.3`, `libcrypto.so.3` | `openssl-sys` 0.9.119 (`openssl` crate, used by `rtos` and the tools) | `pkg-config`, default system paths; OpenSSL 3.0 headers from `/usr/include` |
 | `libstdc++.so.6` | `librocksdb-sys` (RocksDB and Snappy are C++) | default system paths |
 | `libc.so.6`, `libm.so.6`, `libgcc_s.so.1`, dynamic loader | Rust standard library | default system paths |
 
